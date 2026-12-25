@@ -320,6 +320,10 @@ const PENDING_TABLES = new Set<string>([
   // #12328 Step 0 (#12301) -> Slice 1 (Wave 39B): ludy_projects.project_site_log and project_site_log_photo graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #12415 Step 0 (#12380) -> Slice 1 (Wave 40B): ludy_projects.project_subcontract and project_subcontract_cert graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
+  // #12626 (Projects Wave 42B Step 0): project punch list items, before/after/verification site photos, and client handover acceptance certificates. Land before their tables.
+  'ludy_projects.project_handovers',
+  'ludy_projects.project_punch_item_photos',
+  'ludy_projects.project_punch_items',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -608,6 +612,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_handover_pack', () => 'false'], // Projects Wave 31C Slice 1 (#10093); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_handovers', () => 'false'], // Projects Wave 42B Step 0 (#12626); per-project client handover acceptance certificates, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_intake_form', () => 'false'], // Projects Client Portal v2 Wave 17F (#8342); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_issue_template', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
@@ -617,6 +622,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_meta_field', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_meta_field_value', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_punch_item_photos', () => 'false'], // Projects Wave 42B Step 0 (#12626); per-punch-item before/after/verification site photos, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_punch_items', () => 'false'], // Projects Wave 42B Step 0 (#12626); per-project punch/snag list items, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_saved_view', () => 'false'], // Projects Software Delivery Pro (#6483 / #6484 / #6486, ADR-0065); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_site_log', () => 'false'], // Projects Wave 39B Step 0 (#12301); per-project daily site logs, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_site_log_photo', () => 'false'], // Projects Wave 39B Step 0 (#12301); per-site-log before/after progress photos, read in user and system contexts only, agent contexts read none.
@@ -1080,6 +1087,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_handover_pack',
+  'ludy_projects.project_handovers',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_label',
   'ludy_projects.project_material_issue',
@@ -1088,6 +1096,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_meta_field',
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
+  'ludy_projects.project_punch_item_photos',
+  'ludy_projects.project_punch_items',
   'ludy_projects.project_saved_view',
   'ludy_projects.project_site_log',
   'ludy_projects.project_site_log_photo',
@@ -1117,6 +1127,7 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_custom_field',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
+  'ludy_projects.project_handovers',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_material_issue',
   'ludy_projects.project_material_receipt',
@@ -1182,6 +1193,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_handover_pack', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_handovers', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_material_issue', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1190,6 +1202,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_meta_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_meta_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_punch_item_photos', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_punch_items', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_saved_view', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_site_log', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_site_log_photo', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1949,6 +1963,20 @@ const projectsDeliverableProofRevisionRow = (
     uploaded_by: o.owner,
   };
 };
+const projectsPunchItemRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  code: 'PL-001',
+  title: 'RLS matrix punch item',
+  description: 'RLS matrix punch item description',
+  location: 'Floor 1',
+  severity: 'major',
+  status: 'open',
+  resolution_note: '',
+  tainted: 'false',
+  created_by: o.owner,
+});
 const projectsSiteLogRow = (o: { id: string; owner: string }, projectId: string) => ({
   org_id: o.id,
   id: randomUUID(),
@@ -11217,6 +11245,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 42B Step 0 (#12626): per-project client handover acceptance certificate under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_handovers': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix handover updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          handover_number: 'HO-001',
+          title: 'RLS matrix handover certificate',
+          handover_date: '2026-12-25',
+          status: 'draft',
+          scope_summary: 'RLS matrix handover scope',
+          client_name: 'RLS Matrix Client Co',
+          client_contact: 'client@example.test',
+          portal_visible: 'false',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // Projects Client Portal v2 Wave 17F Slice 1 (#8342, step 0): per-project shareable public intake form link (256-bit token_hash, allowlisted fields, expiry/revocation, #2604 project_visibility); lands in PENDING_TABLES before its migration.
   'ludy_projects.project_intake_form': {
     make: (o) => {
@@ -11382,6 +11434,42 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           sort_key: 'a0',
           created_by: o.owner,
         },
+      };
+    },
+  },
+  // Projects Wave 42B Step 0 (#12626): per-punch-item before/after/verification site photo under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_punch_item_photos': {
+    update: { set: 'caption = caption', blindSet: "caption = 'RLS matrix punch photo updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const punchItem = projectsPunchItemRow(o, project.id);
+      const id = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_punch_items', values: punchItem },
+        ],
+        row: {
+          org_id: o.id,
+          id,
+          project_id: project.id,
+          punch_item_id: punchItem.id,
+          kind: 'before',
+          storage_key: `projects/${o.id}/${id}`,
+          caption: 'RLS matrix punch photo',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Wave 42B Step 0 (#12626): per-project punch/snag list item under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_punch_items': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix punch item updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsPunchItemRow(o, project.id),
       };
     },
   },
@@ -15360,6 +15448,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 : {}),
               ...(table === 'ludy_projects.project_subcontract' && 'code' in baseRow ? { code: `SUB-${String(++freshSeqNo).padStart(3, '0')}` } : {}),
               ...(table === 'ludy_projects.project_subcontract_cert' && 'cert_no' in baseRow ? { cert_no: ++freshSeqNo } : {}),
+              ...(table === 'ludy_projects.project_punch_items' && 'code' in baseRow ? { code: `PL-${String(++freshSeqNo).padStart(3, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_handovers' && 'handover_number' in baseRow
+                ? { handover_number: `HO-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
               ...(extra?.goalId ? { goal_id: extra.goalId } : {}),
