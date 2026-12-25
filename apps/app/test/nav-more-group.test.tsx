@@ -380,6 +380,7 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
     expect(menuNames(mktHtml)).toEqual([
       'Bài đăng',
       'Lịch đăng',
+      'Chiến dịch đa kênh',
       'Thông báo bài đăng',
       'Kênh đã kết nối',
       'Ý tưởng',

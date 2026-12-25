@@ -46,6 +46,10 @@ export const AI_FEATURES = {
   'social.landing_testimonials': 'social',
   // Uy operational coworker placement-matched print-card headline and CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4): zero DB writes, always tainted=true, deterministic AI-off fallback.
   'social.campaign_qr_copy_draft': 'social',
+  // Uy operational coworker starter multi-channel campaign kit draft (#12848, Wave I4): landing page + 3 social posts + email + promo suggestion strictly as tainted drafts for human review, zero auto-publish/send/spend, 100% AI-off fallback.
+  'social.marketing_campaign_kit_draft': 'social',
+  // Uy operational coworker post-campaign combined ROI brief (#12848, Wave I4): strictly zero-PII aggregates grouped by currency, grounded figures only, 100% deterministic AI-off fallback.
+  'social.marketing_campaign_roi_brief': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
