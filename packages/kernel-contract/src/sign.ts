@@ -768,11 +768,14 @@ export type SignDirectFieldValues = z.infer<typeof zSignDirectFieldValues>;
 export const SIGN_DIRECT_INTAKE_FIELD_TYPES = [
   'text',
   'tax_code',
+  'cccd',
   'email',
   'phone',
   'address',
   'number',
   'date',
+  'dropdown',
+  'checkbox',
 ] as const;
 export type SignDirectIntakeFieldType = (typeof SIGN_DIRECT_INTAKE_FIELD_TYPES)[number];
 export const zSignDirectIntakeFieldType = z.enum(SIGN_DIRECT_INTAKE_FIELD_TYPES);
@@ -780,6 +783,10 @@ export const zSignDirectIntakeFieldType = z.enum(SIGN_DIRECT_INTAKE_FIELD_TYPES)
 export const SIGN_DIRECT_INTAKE_MAX_FIELDS = 30;
 export const SIGN_DIRECT_INTAKE_MAX_LENGTH = 500;
 export const SIGN_DIRECT_INTAKE_DEFAULT_MAX_LENGTH = 200;
+export const SIGN_DIRECT_INTAKE_MAX_SECTION_LENGTH = 80;
+export const SIGN_DIRECT_INTAKE_MAX_OPTIONS = 20;
+export const SIGN_DIRECT_INTAKE_MAX_OPTION_LENGTH = 100;
+export const SIGN_DIRECT_INTAKE_MAX_SHOW_WHEN_LENGTH = 120;
 
 const SIGN_DIRECT_INTAKE_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const SIGN_DIRECT_INTAKE_RESERVED_KEYS = new Set(['__proto__', `${'construc'}tor`, 'prototype']);
@@ -798,6 +805,21 @@ export const zSignDirectIntakeFieldKey = z
   .regex(SIGN_DIRECT_INTAKE_KEY_PATTERN, 'Intake field key must start with a letter and use letters, digits, or _')
   .refine((k) => !SIGN_DIRECT_INTAKE_RESERVED_KEYS.has(k.toLowerCase()), 'Reserved intake field key');
 
+export type SignDirectIntakeShowWhen = {
+  key: string;
+  equals: string;
+};
+
+export const zSignDirectIntakeShowWhen: z.ZodType<SignDirectIntakeShowWhen, SignDirectIntakeShowWhen> = z.strictObject({
+  key: zSignDirectIntakeFieldKey,
+  equals: z
+    .string()
+    .trim()
+    .min(1)
+    .max(SIGN_DIRECT_INTAKE_MAX_SHOW_WHEN_LENGTH)
+    .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed'),
+});
+
 export type ZSignDirectIntakeFieldShape = {
   key: string;
   label: string;
@@ -805,26 +827,77 @@ export type ZSignDirectIntakeFieldShape = {
   required: boolean;
   maxLength?: number | null | undefined;
   placeholder?: string | null | undefined;
+  section?: string | null | undefined;
+  options?: string[] | null | undefined;
+  showWhen?: SignDirectIntakeShowWhen | null | undefined;
 };
 
-export const zSignDirectIntakeField: z.ZodType<ZSignDirectIntakeFieldShape, ZSignDirectIntakeFieldShape> = z.strictObject({
-  key: zSignDirectIntakeFieldKey,
-  label: z
-    .string()
-    .trim()
-    .min(1)
-    .max(120)
-    .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed'),
-  type: zSignDirectIntakeFieldType,
-  required: z.boolean(),
-  maxLength: z.number().int().min(1).max(SIGN_DIRECT_INTAKE_MAX_LENGTH).nullable().optional(),
-  placeholder: z
-    .string()
-    .max(120)
-    .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed')
-    .nullable()
-    .optional(),
-});
+export const zSignDirectIntakeField: z.ZodType<ZSignDirectIntakeFieldShape, ZSignDirectIntakeFieldShape> = z
+  .strictObject({
+    key: zSignDirectIntakeFieldKey,
+    label: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed'),
+    type: zSignDirectIntakeFieldType,
+    required: z.boolean(),
+    maxLength: z.number().int().min(1).max(SIGN_DIRECT_INTAKE_MAX_LENGTH).nullable().optional(),
+    placeholder: z
+      .string()
+      .max(120)
+      .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed')
+      .nullable()
+      .optional(),
+    section: z
+      .string()
+      .trim()
+      .min(1)
+      .max(SIGN_DIRECT_INTAKE_MAX_SECTION_LENGTH)
+      .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed')
+      .nullable()
+      .optional(),
+    options: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(SIGN_DIRECT_INTAKE_MAX_OPTION_LENGTH)
+          .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed'),
+      )
+      .min(1)
+      .max(SIGN_DIRECT_INTAKE_MAX_OPTIONS)
+      .refine((opts) => new Set(opts).size === opts.length, 'Dropdown options must be unique')
+      .nullable()
+      .optional(),
+    showWhen: zSignDirectIntakeShowWhen.nullable().optional(),
+  })
+  .superRefine((field, ctx) => {
+    if (field.type === 'dropdown') {
+      if (!field.options || field.options.length === 0) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['options'],
+          message: 'Dropdown intake fields require at least one option',
+        });
+      }
+    } else if (field.options !== undefined && field.options !== null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['options'],
+        message: 'Options are only allowed for dropdown intake fields',
+      });
+    }
+    if (field.showWhen && field.showWhen.key === field.key) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['showWhen', 'key'],
+        message: 'showWhen cannot reference the same field key',
+      });
+    }
+  });
 
 export type SignDirectIntakeField = z.infer<typeof zSignDirectIntakeField>;
 
@@ -832,14 +905,41 @@ export const zSignDirectIntakeSchema = z
   .array(zSignDirectIntakeField)
   .min(1)
   .max(SIGN_DIRECT_INTAKE_MAX_FIELDS)
-  .refine((items) => {
+  .superRefine((items, ctx) => {
     const seen = new Set<string>();
+    const conditionalKeys = new Set<string>();
     for (const item of items) {
-      if (seen.has(item.key)) return false;
+      if (seen.has(item.key)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Intake field keys must be unique',
+        });
+        return;
+      }
       seen.add(item.key);
+      if (item.showWhen) {
+        conditionalKeys.add(item.key);
+      }
     }
-    return true;
-  }, 'Intake field keys must be unique');
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item?.showWhen) {
+        if (!seen.has(item.showWhen.key)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [i, 'showWhen', 'key'],
+            message: 'showWhen must reference an existing intake field key',
+          });
+        } else if (conditionalKeys.has(item.showWhen.key)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [i, 'showWhen', 'key'],
+            message: 'showWhen must reference an unconditional intake field',
+          });
+        }
+      }
+    }
+  });
 
 export const zSignDirectIntakeValues = z
   .record(
