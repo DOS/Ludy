@@ -61365,6 +61365,11 @@ export const vi = {
         meter: {
           status: 'Xem mức dùng ngân sách AI',
         },
+        overage: {
+          mark_failed: 'Ghi nhận lượt báo cáo vượt hạn mức AI thất bại',
+          mark_reported: 'Đánh dấu các khoản vượt hạn mức AI đã báo cáo',
+          pending: 'Xem các khoản vượt hạn mức AI chờ báo cáo',
+        },
         step: {
           record: 'Ghi một lượt gọi AI vào sổ lượt gọi',
           record_member: 'Ghi một lượt gọi AI vào sổ lượt gọi',

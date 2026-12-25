@@ -61332,6 +61332,11 @@ export const en = {
         meter: {
           status: 'See where the AI budget stands',
         },
+        overage: {
+          mark_failed: 'Record a failed AI overage report attempt',
+          mark_reported: 'Mark AI overage events as reported',
+          pending: 'Read pending AI overage events to report',
+        },
         step: {
           record: 'Record an AI call in the call ledger',
           record_member: 'Record an AI call in the call ledger',

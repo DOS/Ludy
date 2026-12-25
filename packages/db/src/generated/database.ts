@@ -7137,10 +7137,10 @@ export interface KernelAiOverageEventTable {
   monthly_cap: ColumnType<string, string, NotGranted>;
   feature: ColumnType<string, string, NotGranted>;
   module: ColumnType<string, string, NotGranted>;
-  reported_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  attempts: ColumnType<number, number | undefined, number>;
+  reported_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  attempts: Generated<number>;
   next_attempt_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  last_error: ColumnType<string | null, string | null | undefined, string | null>;
+  last_error: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

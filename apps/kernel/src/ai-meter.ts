@@ -205,26 +205,20 @@ export function memberVyRunMeter(params: {
       await warmSnapshot();
       const usage = projectedUsage(call);
       const projected = usage ? aiCost([usage], params.price) : '0';
-      // Reserve first under lockAiBudgetOrg so commercial ceiling enforcement runs (and any stale
-      // DEPLOYMENT_DEFAULT_SETTER org row is disarmed) before enter_member_vy_context runs run.check.
+      try {
+        await params.vy.query('kernel.member_vy.run.check', /^0+(?:\.0+)?$/.test(projected) ? {} : { projectedCost: projected });
+      } catch (error: unknown) {
+        if (error instanceof DomainError && error.code === 'BUDGET_EXHAUSTED') {
+          throw new AiBudgetExhaustedError('module', null);
+        }
+        throw error;
+      }
       const reserved = await params.runtime.execute<AiBudgetReserve>(
         'kernel.ai.budget.reserve',
         { module: call.module, agentId: params.agentId, feature: call.feature, projectedCost: projected },
         { actor: params.actor, orgId: params.orgId },
       );
       if (!reserved.allowed) throw new AiBudgetExhaustedError(reserved.scope, reserved.retryAt);
-      try {
-        // projected is already held in ai_budget_reservation; run.check re-verifies member_vy entry, kill switches, and run liveness.
-        await params.vy.query('kernel.member_vy.run.check', {});
-      } catch (error: unknown) {
-        await params.runtime
-          .execute('kernel.ai.budget.release', { reservationId: reserved.reservationId }, { actor: params.actor, orgId: params.orgId })
-          .catch(() => undefined);
-        if (error instanceof DomainError && error.code === 'BUDGET_EXHAUSTED') {
-          throw new AiBudgetExhaustedError('module', null);
-        }
-        throw error;
-      }
       return reserved.reservationId;
     },
     record: async (call: AiCall, usage: AiUsage, reservationId?: string): Promise<void> => {

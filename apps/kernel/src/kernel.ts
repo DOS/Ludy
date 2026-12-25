@@ -1983,20 +1983,25 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             archive: { store: archiveStore, lagSeconds: config.ARCHIVE_LAG_SECONDS, restoreAlertDays: config.ARCHIVE_RESTORE_ALERT_DAYS },
             usageLimits: usageLimits(config),
             securityAlerts: alerts,
-            aiPrice: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK, audioPerMinute: config.AI_PRICE_AUDIO_PER_MIN, defaultMonthlyBudget: config.AI_DEFAULT_MONTHLY_BUDGET ?? null },
-            billingSnapshot: resolved.billing.snapshot
-              ? (orgId) => resolved.billing.snapshot!(orgId)
-              : SELF_HOST_BILLING_SNAPSHOT,
-            billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
-            ...(config.BILLING_USAGE_REPORT_URL && config.BILLING_ENTITLEMENTS_KEY_ID && config.BILLING_ENTITLEMENTS_SECRET
-              ? {
-                  billingUsageReport: {
-                    url: config.BILLING_USAGE_REPORT_URL,
-                    keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
-                    secret: config.BILLING_ENTITLEMENTS_SECRET,
-                  },
-                }
-              : {}),
+            aiPrice: {
+              inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK,
+              outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK,
+              audioPerMinute: config.AI_PRICE_AUDIO_PER_MIN,
+              defaultMonthlyBudget: config.AI_DEFAULT_MONTHLY_BUDGET ?? null,
+              billingSnapshot: resolved.billing.snapshot
+                ? (orgId) => resolved.billing.snapshot!(orgId)
+                : SELF_HOST_BILLING_SNAPSHOT,
+              billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
+              ...(config.BILLING_USAGE_REPORT_URL && config.BILLING_ENTITLEMENTS_KEY_ID && config.BILLING_ENTITLEMENTS_SECRET
+                ? {
+                    billingUsageReport: {
+                      url: config.BILLING_USAGE_REPORT_URL,
+                      keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+                      secret: config.BILLING_ENTITLEMENTS_SECRET,
+                    },
+                  }
+                : {}),
+            },
             ...(transcribeEnabled(config) ? { meetingsTranscribe: { provider: { baseURL: config.TRANSCRIBE_BASE_URL as string, apiKey: resolveTranscribeApiKey(config), model: config.TRANSCRIBE_MODEL as string, mode: config.TRANSCRIBE_API_MODE }, measurer: mediaMeasurerFor(config.MEDIA_URL, config.MEDIA_CALL_TIMEOUT_MS) } } : {}),
             outboxLagPauseSeconds: config.OUTBOX_LAG_PAUSE_SECONDS,
             ...(vapid ? { push: { sender: createPushSender(vapid), brand: config.BRAND_NAME } } : {}),

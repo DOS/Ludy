@@ -490,7 +490,6 @@ const buildMemberVyRunStart = (billingSnapshot?: BillingSnapshotPort) =>
     return { runId: run.id, resultId: result.id, expiresAt: run.expires_at.toISOString() };
   },
   });
-export const memberVyRunStart = buildMemberVyRunStart();
 
 // Internal worker-only start for system-scheduled member-Vy features declared in MEMBER_VY_FEATURES and ludy_kernel.member_vy_system_feature (#5073, ADR-0049 decisions 1 and 6).
 // Never touches click-only features and never supersedes an active run (VY_RUN_BUSY).
@@ -646,7 +645,6 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
     return { agentId: agent.id, runId, resultId, expiresAt: expiresAt.toISOString() };
   },
   });
-export const memberVyRunStartDaily = buildMemberVyRunStartDaily();
 
 // The member ends their own running run (#3033): a lost job otherwise holds the member's slot for the feature until the run expires (up to 4 hours for a meeting) and the member
 // has no way to free it. Only a running run of the caller's own Vy: another member's run, a finished run and an unknown id all answer `cancelled: false` the same way, so the answer
@@ -1054,7 +1052,6 @@ const buildMemberVyMeterCheck = (billingSnapshot?: BillingSnapshotPort) =>
       return rows[0]?.scope ? { allowed: false, scope: rows[0].scope, retryAt } : { allowed: true };
     },
   });
-export const memberVyMeterCheck = buildMemberVyMeterCheck();
 
 const buildMemberVyMeterReserve = (billingSnapshot?: BillingSnapshotPort) =>
   defineCommand({
@@ -1109,7 +1106,6 @@ const buildMemberVyMeterReserve = (billingSnapshot?: BillingSnapshotPort) =>
       return result;
     },
   });
-export const memberVyMeterReserve = buildMemberVyMeterReserve();
 
 const buildMemberVyMeterRecord = (billingSnapshot?: BillingSnapshotPort) =>
   defineCommand({
@@ -1147,7 +1143,6 @@ const buildMemberVyMeterRecord = (billingSnapshot?: BillingSnapshotPort) =>
       return { recorded: true };
     },
   });
-export const memberVyMeterRecord = buildMemberVyMeterRecord();
 
 export const memberVyMeterRelease = defineCommand({
   name: 'kernel.member_vy.meter.release',
@@ -1282,7 +1277,6 @@ const buildMemberVyRunCheck = (billingSnapshot?: BillingSnapshotPort) =>
       return { ok: true };
     },
   });
-export const memberVyRunCheck = buildMemberVyRunCheck();
 
 // The pieces of the recorder's own recording that are going on now, for the recorder's own live notes run (ADR-0052 L4a, #3110). The same shape and the same rules as the
 // finished audio below: the database function ludy_meetings.live_for_member_vy is the gate (this run's own context, the meeting its result row names, the run's member the
@@ -1598,5 +1592,3 @@ export function buildMemberVyQueries(options?: { billingSnapshot?: BillingSnapsh
   ];
 }
 
-export const memberVyCommands = buildMemberVyCommands();
-export const memberVyQueries = buildMemberVyQueries();

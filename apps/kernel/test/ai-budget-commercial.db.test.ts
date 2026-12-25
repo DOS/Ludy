@@ -323,6 +323,8 @@ suite('open-core AiMeter commercial ceiling and overage reporting on PostgreSQL 
       ),
     );
     expect(overages.rows.map((r) => r.amount)).toEqual(['10.000000', '30.000000']);
+    // Mark test (b)'s overage events reported so later sweep tests only see their own orgs.
+    await admin((c) => c.query('UPDATE ludy_kernel.ai_overage_event SET reported_at = pg_catalog.now() WHERE org_id = $1', [o.orgId]));
   });
 
   it('(c) ignores DEPLOYMENT_DEFAULT_SETTER under commercial snapshot while still enforcing owner hard-stop policy', async () => {

@@ -1261,13 +1261,18 @@ export interface WorkerDeps {
   // The AI model's price per million input and output tokens, in the unit of the ai_cost limit. Unset: AI costs 0. Its
   // defaultMonthlyBudget (AI_DEFAULT_MONTHLY_BUDGET, #2382) is the monthly AI budget an org with none of its own gets;
   // unset: none.
-  aiPrice?: { inputPerMTok: string; outputPerMTok: string; audioPerMinute?: string; defaultMonthlyBudget?: string | null };
-  // Server-side Billing snapshot port for AiMeter commercial cap and overage recording (#12738 Slice 1B).
-  billingSnapshot?: BillingSnapshotPort | undefined;
-  // True when BILLING_ENTITLEMENTS_URL is configured (hosted commercial mode); skips deployment-default seeding sweep.
-  billingCommercial?: boolean | undefined;
-  // Optional signed HTTP overage batch reporter config (active ONLY when BILLING_USAGE_REPORT_URL is set).
-  billingUsageReport?: BillingOverageReportConfig | undefined;
+  aiPrice?: {
+    inputPerMTok: string;
+    outputPerMTok: string;
+    audioPerMinute?: string;
+    defaultMonthlyBudget?: string | null;
+    // Server-side Billing snapshot port for AiMeter commercial cap and overage recording (#12738 Slice 1B).
+    billingSnapshot?: BillingSnapshotPort | undefined;
+    // True when BILLING_ENTITLEMENTS_URL is configured (hosted commercial mode); skips deployment-default seeding sweep.
+    billingCommercial?: boolean | undefined;
+    // Optional signed HTTP overage batch reporter config (active ONLY when BILLING_USAGE_REPORT_URL is set).
+    billingUsageReport?: BillingOverageReportConfig | undefined;
+  };
   // Transcription of a meeting as the recorder's own Vy (#2578, M4b): the provider's endpoint. Unset: no job is queued or worked (the module works with it off).
   meetingsTranscribe?: { provider: MeetingsTranscribeDeps['provider']; measurer: MeetingsTranscribeDeps['measurer'] };
   // Back-pressure (#894): above this outbox lag the agent, bulk mail, archive and retention queues stop fetching
@@ -1560,10 +1565,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   if (finance) console.log(`[extract] up to ${extractWorkers(deps.extract)} extract job(s) at once`);
   // The AI budget meter of the worker's own model calls (#2382): an extraction counts against its org as the system.
   const defaultAiBudget = deps.aiPrice?.defaultMonthlyBudget ?? null;
+  const billingSnapshot = deps.aiPrice?.billingSnapshot;
+  const billingCommercial = deps.aiPrice?.billingCommercial;
   const aiMeter = systemMeter(deps.runtime, {
     price: deps.aiPrice,
     defaultMonthlyBudget: defaultAiBudget,
-    billingSnapshot: deps.billingSnapshot,
+    billingSnapshot,
   });
   // Run with the agent sweep: gives an org with no budget the deployment's default, and tells the owners and admins once
   // when a budget crossed its warning percentage or 100%. Documents waiting for the budget need no sweep: their own read
@@ -1578,18 +1585,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.error(`[ai-budget] sweep: ${what} failed`, error instanceof Error ? error.message : error);
       }
     };
-    if (defaultAiBudget && !deps.billingCommercial) {
+    if (defaultAiBudget && !billingCommercial) {
       await attempt('gave the default budget to', async () => {
         const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_kernel.ai_budget_seed_due(${AI_BUDGET_SWEEP_LIMIT}::int)`.execute(deps.workerDb);
         for (const row of rows) await deps.runtime.execute('kernel.ai.budget.ensure_default', { monthlyLimit: defaultAiBudget }, { actor: system, orgId: row.org_id });
         return rows.length;
       });
-    } else if (deps.billingCommercial && deps.billingSnapshot) {
+    } else if (billingCommercial && billingSnapshot) {
       await attempt('disarmed legacy deployment defaults for', async () => {
         const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_kernel.ai_budget_default_armed_orgs(${AI_BUDGET_SWEEP_LIMIT}::int)`.execute(deps.workerDb);
         let disarmed = 0;
         for (const row of rows) {
-          const snap = await deps.billingSnapshot!(row.org_id).catch(() => ({ kind: 'unavailable' as const }));
+          const snap = await billingSnapshot(row.org_id).catch(() => ({ kind: 'unavailable' as const }));
           if (snap.kind === 'fresh') {
             await deps.runtime.execute('kernel.ai.budget.ensure_default', { monthlyLimit: defaultAiBudget ?? '0' }, { actor: system, orgId: row.org_id });
             disarmed += 1;
@@ -2702,7 +2709,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       provider: deps.meetingsTranscribe.provider,
       measurer: deps.meetingsTranscribe.measurer,
       price: { inputPerMTok: deps.aiPrice?.inputPerMTok ?? '0', outputPerMTok: deps.aiPrice?.outputPerMTok ?? '0', audioPerMinute: deps.aiPrice?.audioPerMinute ?? '0' },
-      billingSnapshot: deps.billingSnapshot,
+      billingSnapshot,
     };
     await boss.work<MeetingsTranscribeJob>(QUEUES.meetingsTranscribe, { batchSize: 1 }, async ([job]) => {
       // The audio is opened through a kernel command, which no gate refuses: an org whose Meetings is off (ADR-0053) must not have it sent to a provider.
@@ -3259,7 +3266,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         workerDb: deps.workerDb,
         writer: briefWriter,
         price: deps.aiPrice ? { inputPerMTok: deps.aiPrice.inputPerMTok, outputPerMTok: deps.aiPrice.outputPerMTok } : undefined,
-        billingSnapshot: deps.billingSnapshot,
+        billingSnapshot,
       });
       if (done.prepared + done.failures > 0) console.log(`[meetings-brief-daily] prepared ${done.prepared}, failures ${done.failures}`);
       // The lines this sweep writes expire after 36 hours: delete the expired ones here too, a few batches a pass (#5788), so an expiry is not left to the nightly run.
@@ -5396,7 +5403,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
   // Signed idempotent AI overage batch reporter (#12738 Slice 1B): active ONLY when BILLING_USAGE_REPORT_URL is set.
   let reportingOverage = false;
-  const billingOverageConfig = deps.billingUsageReport;
+  const billingOverageConfig = deps.aiPrice?.billingUsageReport;
   const billingOverageSweep = async () => {
     if (!billingOverageConfig || reportingOverage) return;
     reportingOverage = true;

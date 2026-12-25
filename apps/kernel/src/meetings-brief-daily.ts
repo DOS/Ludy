@@ -183,7 +183,7 @@ export async function purgeExpiredMorningBriefLines(workerDb: Db, limit = 500): 
 
 /** Prepares and stores daily morning briefing Vy prep lines for one due member, closing ai_run in finally. */
 export async function runMeetingsBriefDailyForMember(
-  deps: { runtime: Runtime; workerDb: Db; writer: MeetingsBriefWriter; price?: AiPrice | undefined },
+  deps: { runtime: Runtime; workerDb: Db; writer: MeetingsBriefWriter; price?: AiPrice | undefined; billingSnapshot?: BillingSnapshotPort | undefined },
   row: BriefDailyDueRow,
 ): Promise<BriefDailyMemberOutcome> {
   if (!(await deps.runtime.appOn(row.org_id, 'meetings').catch(() => false))) {
@@ -406,7 +406,7 @@ export async function runMeetingsBriefDailySweep(deps: BriefDailySweepDeps): Pro
     done.found += 1;
     try {
       const outcome = await runMeetingsBriefDailyForMember(
-        { runtime: deps.runtime, workerDb: deps.workerDb, writer: deps.writer, price: deps.price },
+        { runtime: deps.runtime, workerDb: deps.workerDb, writer: deps.writer, price: deps.price, billingSnapshot: deps.billingSnapshot },
         row,
       );
       if (outcome.status === 'prepared') done.prepared += 1;
