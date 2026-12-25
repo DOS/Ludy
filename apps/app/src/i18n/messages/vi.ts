@@ -26639,7 +26639,7 @@ export const vi = {
         offeredBadge: 'Đã gửi lời mời',
         cancelledDepositsHeading: 'Đã hủy có đặt cọc',
         refundNeededBadge: 'Đã cọc · Cần hoàn tiền',
-        depositHoldExpiredBadge: 'Hết hạn giữ cọc',
+        depositHoldExpiredBadge: 'Đã hủy · Chờ cọc',
       },
     },
     filters: {

@@ -26610,7 +26610,7 @@ export const en = {
         offeredBadge: 'Offer sent',
         cancelledDepositsHeading: 'Cancelled with deposits',
         refundNeededBadge: 'Paid · Refund needed',
-        depositHoldExpiredBadge: 'Deposit hold expired',
+        depositHoldExpiredBadge: 'Cancelled · Deposit pending',
       },
     },
     filters: {

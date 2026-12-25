@@ -192,6 +192,8 @@ export const zGroupSessionRegistrationView = z.strictObject({
   id: zId,
   sessionId: zId,
   partyId: zId.nullable(),
+  suggestedPartyId: zId.nullable().optional(),
+  suggestedPartyName: z.string().nullable().optional(),
   visitorName: z.string().nullable(),
   email: z.string().nullable(),
   phone: z.string().nullable(),
@@ -291,6 +293,7 @@ export type GroupSessionCancelRegistrationInput = z.infer<typeof zGroupSessionCa
 export const zGroupSessionCheckInInput = z.strictObject({
   registrationId: zId,
   status: z.enum(GROUP_SESSION_CHECK_IN_STATUSES),
+  partyId: zId.nullable().optional(),
   redeemServicePackId: zId.nullable().optional(),
   undoServicePackCredit: z.boolean().optional(),
 });

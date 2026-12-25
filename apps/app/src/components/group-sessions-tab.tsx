@@ -531,6 +531,7 @@ function RosterSheet({
     mutationFn: (vars: {
       registrationId: string;
       status: 'checked_in' | 'no_show' | 'confirmed';
+      partyId?: string | null;
       redeemServicePackId?: string | null;
       undoServicePackCredit?: boolean;
     }) => client.crm.groupSessions.checkIn(vars),
@@ -775,6 +776,7 @@ function RosterSheet({
                                         {reg.eligiblePacks.map((pack) => (
                                           <NativeSelectOption key={pack.packId} value={pack.packId}>
                                             {pack.name} ({pack.remainingSessions}/{pack.totalSessions})
+                                            {reg.partyId === null && reg.suggestedPartyName ? ` · ${reg.suggestedPartyName}` : ''}
                                           </NativeSelectOption>
                                         ))}
                                       </NativeSelect>
@@ -789,7 +791,12 @@ function RosterSheet({
                                           registrationId: reg.id,
                                           status: 'checked_in',
                                           ...(selectedPackId && !reg.creditLedgerId
-                                            ? { redeemServicePackId: selectedPackId }
+                                            ? {
+                                                redeemServicePackId: selectedPackId,
+                                                ...(reg.partyId === null && reg.suggestedPartyId
+                                                  ? { partyId: reg.suggestedPartyId }
+                                                  : {}),
+                                              }
                                             : {}),
                                         })
                                       }

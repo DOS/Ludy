@@ -1191,7 +1191,6 @@ function GroupSessionBook({
       return null;
     }
   });
-  const [statusView, setStatusView] = useState<PublicGroupSessionStatusResult | null>(null);
 
   const fields = useFieldErrors<'name' | 'email'>((field) => {
     if (field === 'name') return form.name.trim() ? null : t('nameRequired');
@@ -1203,7 +1202,6 @@ function GroupSessionBook({
     onSuccess: (res) => {
       if (res) {
         setRegistered(res);
-        setStatusView(null);
         try {
           window.sessionStorage.setItem(storageKey, JSON.stringify(res));
         } catch {
@@ -1232,39 +1230,14 @@ function GroupSessionBook({
     },
   });
 
-  const liveStatus = statusView ?? statusQuery.data ?? null;
-
-  const pollStatus = useMutation({
-    mutationFn: (sessionToken: string) => post<PublicGroupSessionStatusResult>(path, { sessionToken }),
-    onSuccess: (res) => {
-      if (res) setStatusView(res);
-    },
-  });
+  const liveStatus = statusQuery.data ?? null;
 
   const selfCancel = useMutation({
     mutationFn: (sessionToken: string) =>
       post<PublicGroupSessionCancelResult>(path, { sessionToken, action: 'cancel' }),
-    onSuccess: (res) => {
-      if (res && registered) {
-        setStatusView({
-          sessionId: res.sessionId,
-          title: registered.title,
-          startsAt: registered.startsAt,
-          endsAt: registered.endsAt,
-          locationKind: registered.locationKind,
-          locationText: registered.locationText,
-          sessionStatus: 'scheduled',
-          status: res.status,
-          waitlistPosition: null,
-          checkedInAt: null,
-          cancelledAt: res.cancelledAt,
-          maxAttendees: res.maxAttendees,
-          confirmedCount: res.confirmedCount,
-          remainingSeats: res.remainingSeats,
-          deposit: null,
-        });
-        onRefresh();
-      }
+    onSuccess: () => {
+      void statusQuery.refetch();
+      onRefresh();
     },
   });
 
@@ -1332,15 +1305,15 @@ function GroupSessionBook({
             registrationStatus={activeStatus}
           />
         )}
-        {(pollStatus.error || selfCancel.error) && <ErrorText>{errorMessage(pollStatus.error ?? selfCancel.error)}</ErrorText>}
+        {(statusQuery.error || selfCancel.error) && <ErrorText>{errorMessage(statusQuery.error ?? selfCancel.error)}</ErrorText>}
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"
             size="sm"
             variant="outline"
             className={PHONE_TARGET}
-            loading={pollStatus.isPending || statusQuery.isFetching}
-            onClick={() => pollStatus.mutate(registered.token)}
+            loading={statusQuery.isFetching}
+            onClick={() => void statusQuery.refetch()}
             data-testid="public-group-session-refresh-status"
           >
             {t('groupSessions.refreshStatus')}
@@ -1367,7 +1340,6 @@ function GroupSessionBook({
             className={PHONE_TARGET}
             onClick={() => {
               setRegistered(null);
-              setStatusView(null);
               setSelected(null);
               register.reset();
               try {

@@ -397,7 +397,7 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
   });
 
   it('supports 1-tap attendance check-in with Wave G2 service pack credit redemption, undo, and cross-party refusal', async () => {
-    const { orgId, owner, partyId, otherPartyId } = await makeOrg('checkin-pack');
+    const { orgId, slug, owner, partyId, otherPartyId } = await makeOrg('checkin-pack');
     const actor = asUser(owner);
 
     const et = await rt.execute<EventType>(
@@ -525,6 +525,45 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     );
     expect(detailAfterNoShow.session.confirmedCount).toBe(1);
     expect(detailAfterNoShow.session.noShowCount).toBe(1);
+
+    // Public self-registration leaves party_id null; staff roster suggests matching contact + eligible packs,
+    // and staff-confirmed partyId on check_in links the contact and redeems a prepaid pack credit cleanly.
+    const pubGuestEmail = await admin(async (c) => {
+      const r = await c.query<{ email: string }>(
+        `SELECT email FROM ludy_kernel.party WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, otherPartyId],
+      );
+      return r.rows[0]!.email;
+    });
+    const pubReg = await groupSessionPublicRegister(rt, slug, et.slug, {
+      sessionId: session.id,
+      name: 'Public Pack Guest',
+      email: pubGuestEmail,
+    });
+    expect(pubReg!.status).toBe('confirmed');
+    const rosterWithPub = await rt.query<GroupSessionDetailView>(
+      'crm.group_session.get',
+      { sessionId: session.id },
+      { actor, orgId },
+    );
+    const pubRow = rosterWithPub.registrations.find((r) => r.id === pubReg!.registrationId);
+    expect(pubRow?.partyId).toBeNull();
+    expect(pubRow?.suggestedPartyId).toBe(otherPartyId);
+    expect(pubRow?.eligiblePacks.map((p) => p.packId)).toContain(otherPack.id);
+
+    const linkedCheckIn = await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.check_in',
+      {
+        registrationId: pubReg!.registrationId,
+        status: 'checked_in',
+        partyId: otherPartyId,
+        redeemServicePackId: otherPack.id,
+      },
+      { actor, orgId },
+    );
+    expect(linkedCheckIn.partyId).toBe(otherPartyId);
+    expect(linkedCheckIn.servicePackId).toBe(otherPack.id);
+    expect(linkedCheckIn.creditLedgerId).not.toBeNull();
   });
 
   it('drafts and sends grounded Dy waitlist offer emails and Uy workshop promo copy with AI off', async () => {

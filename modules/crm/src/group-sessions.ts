@@ -346,11 +346,13 @@ async function loadEligiblePacksByParty(
 function toRegistrationView(
   r: RegistrationRow,
   eligiblePacks: readonly GroupSessionEligiblePackOption[] = [],
+  suggestedParty: { id: string; name: string } | null = null,
 ): GroupSessionRegistrationView {
   return zGroupSessionRegistrationView.parse({
     id: r.id,
     sessionId: r.session_id,
     partyId: r.party_id,
+    ...(suggestedParty ? { suggestedPartyId: suggestedParty.id, suggestedPartyName: suggestedParty.name } : {}),
     visitorName: r.visitor_name,
     email: r.email,
     phone: r.phone,
@@ -532,12 +534,65 @@ export const groupSessionGet = defineQuery({
       .limit(GROUP_SESSION_MAX_ATTENDEES_MAX + 200)
       .execute();
 
-    const partyIds = regs.map((r) => r.party_id).filter((id): id is string => id !== null);
+    // For unlinked public registrations, look up unambiguous email matches as staff-confirmed suggestions
+    // (never auto-linked without staff confirmation on check-in).
+    const unlinkedEmails = Array.from(
+      new Set(
+        regs
+          .filter((r) => r.party_id === null && r.email !== null && r.email.trim() !== '')
+          .map((r) => r.email!.trim().toLowerCase()),
+      ),
+    );
+    const suggestedByEmail = new Map<string, { id: string; name: string }>();
+    if (unlinkedEmails.length > 0) {
+      const { rows: matchRows } = await sql<{ email_lower: string; canonical_id: string; name: string }>`
+        SELECT DISTINCT pg_catalog.lower(p.email) AS email_lower,
+               COALESCE(p.duplicate_of, p.id) AS canonical_id,
+               p2.name
+          FROM ludy_kernel.party p
+          JOIN ludy_kernel.party p2
+            ON p2.org_id = p.org_id
+           AND p2.id = COALESCE(p.duplicate_of, p.id)
+         WHERE p.org_id = ${ctx.orgId}::uuid
+           AND p.email IS NOT NULL
+           AND pg_catalog.lower(p.email) = ANY(${unlinkedEmails}::text[])
+           AND p2.erased_at IS NULL
+      `.execute(ctx.trx);
+      const grouped = new Map<string, Array<{ id: string; name: string }>>();
+      for (const m of matchRows) {
+        const list = grouped.get(m.email_lower) ?? [];
+        if (!list.some((x) => x.id === m.canonical_id)) {
+          list.push({ id: m.canonical_id, name: m.name });
+        }
+        grouped.set(m.email_lower, list);
+      }
+      for (const [emailLower, list] of grouped.entries()) {
+        if (list.length === 1) {
+          suggestedByEmail.set(emailLower, list[0]!);
+        }
+      }
+    }
+
+    const partyIds = Array.from(
+      new Set([
+        ...regs.map((r) => r.party_id).filter((id): id is string => id !== null),
+        ...Array.from(suggestedByEmail.values()).map((p) => p.id),
+      ]),
+    );
     const eligibleByParty = await loadEligiblePacksByParty(ctx, partyIds, session.eventTypeId, nowMs);
 
     return zGroupSessionDetailView.parse({
       session,
-      registrations: regs.map((r) => toRegistrationView(r as RegistrationRow, r.party_id ? (eligibleByParty.get(r.party_id) ?? []) : [])),
+      registrations: regs.map((r) => {
+        const suggested =
+          r.party_id === null && r.email ? (suggestedByEmail.get(r.email.trim().toLowerCase()) ?? null) : null;
+        const packOwnerId = r.party_id ?? suggested?.id ?? null;
+        return toRegistrationView(
+          r as RegistrationRow,
+          packOwnerId ? (eligibleByParty.get(packOwnerId) ?? []) : [],
+          suggested,
+        );
+      }),
     });
   },
 });
@@ -1552,11 +1607,27 @@ export const groupSessionCheckIn = defineCommand({
       nextCreditLedgerId = null;
     }
 
+    let nextPartyId = lockedReg.party_id;
+    if (input.partyId) {
+      const { rows: pRows } = await sql<{ canonical_id: string; erased_at: Date | string | null }>`
+        SELECT COALESCE(p.duplicate_of, p.id) AS canonical_id, p2.erased_at
+          FROM ludy_kernel.party p
+          JOIN ludy_kernel.party p2 ON p2.org_id = p.org_id AND p2.id = COALESCE(p.duplicate_of, p.id)
+         WHERE p.org_id = ${ctx.orgId}::uuid
+           AND p.id = ${input.partyId}::uuid
+         LIMIT 1
+      `.execute(ctx.trx);
+      if (!pRows[0] || pRows[0].erased_at !== null) {
+        throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ khách hàng này');
+      }
+      nextPartyId = pRows[0].canonical_id;
+    }
+
     if (input.status === 'checked_in' && input.redeemServicePackId) {
       if (nextCreditLedgerId !== null) {
         throw new DomainError('SERVICE_PACK_BOOKING_ALREADY_REDEEMED', 409, 'Lượt tham dự này đã được trừ buổi từ gói dịch vụ');
       }
-      if (!lockedReg.party_id) {
+      if (!nextPartyId) {
         throw new DomainError('SERVICE_PACK_PARTY_MISMATCH', 422, 'Lượt đăng ký chưa liên kết khách hàng nên không thể trừ buổi gói dịch vụ');
       }
       const pack = await ctx.trx
@@ -1575,7 +1646,7 @@ export const groupSessionCheckIn = defineCommand({
             ON pp.org_id = rp.org_id
            AND pp.id = ${pack.party_id}::uuid
          WHERE rp.org_id = ${ctx.orgId}::uuid
-           AND rp.id = ${lockedReg.party_id}::uuid
+           AND rp.id = ${nextPartyId}::uuid
            AND rp.erased_at IS NULL
          LIMIT 1
       `.execute(ctx.trx);
@@ -1597,13 +1668,19 @@ export const groupSessionCheckIn = defineCommand({
       nextCreditLedgerId = redeemed.entry.id;
     }
 
+    const clearPendingHoldExpiry =
+      (input.status === 'checked_in' || input.status === 'no_show') &&
+      lockedReg.deposit_status === 'pending' &&
+      lockedReg.deposit_expires_at !== null;
+
     const updated = await ctx.trx
       .updateTable('ludy_crm.group_session_registration')
       .set({
         status: input.status,
+        party_id: nextPartyId,
         checked_in_at: input.status === 'checked_in' ? (lockedReg.checked_in_at ?? ctx.now) : null,
         checked_in_by: input.status === 'checked_in' ? userId : null,
-        ...(holdExpired && (input.status === 'checked_in' || input.status === 'no_show') ? { deposit_expires_at: null } : {}),
+        ...(clearPendingHoldExpiry ? { deposit_expires_at: null } : {}),
         service_pack_id: nextServicePackId,
         credit_ledger_id: nextCreditLedgerId,
         updated_by: userId,
@@ -1814,7 +1891,16 @@ export const groupSessionMarkDepositPaid = defineCommand({
 
     const lockedReg = await ctx.trx
       .selectFrom('ludy_crm.group_session_registration')
-      .select(['id', 'status', 'deposit_status', 'deposit_amount', 'deposit_payment_code', 'deposit_expires_at'])
+      .select([
+        'id',
+        'status',
+        'deposit_status',
+        'deposit_amount',
+        'deposit_payment_code',
+        'deposit_expires_at',
+        'cancelled_at',
+        'cancelled_by',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.registrationId)
       .forUpdate()
@@ -1836,7 +1922,15 @@ export const groupSessionMarkDepositPaid = defineCommand({
       lockedReg.status === 'confirmed' &&
       lockedReg.deposit_expires_at !== null &&
       new Date(lockedReg.deposit_expires_at).getTime() <= ctx.now.getTime();
-    const needsSeatRestore = lockedReg.status === 'cancelled' || holdExpired;
+    // Distinguish automatic hold-expiry cancellation (cancelled_by IS NULL and cancelled_at >= deposit_expires_at)
+    // from deliberate guest/staff cancellation so intentional cancellations stay cancelled and flag refund-needed.
+    const wasExpiredHoldCancel =
+      lockedReg.status === 'cancelled' &&
+      lockedReg.cancelled_by === null &&
+      lockedReg.deposit_expires_at !== null &&
+      lockedReg.cancelled_at !== null &&
+      new Date(lockedReg.cancelled_at).getTime() >= new Date(lockedReg.deposit_expires_at).getTime();
+    const needsSeatRestore = wasExpiredHoldCancel || holdExpired;
     if (needsSeatRestore) {
       const confirmedCount = await countConfirmedSeats(ctx, session.id, ctx.now);
       if (confirmedCount >= session.max_attendees) {
