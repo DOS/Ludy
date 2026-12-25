@@ -782,7 +782,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
           pg_catalog.count(*) FILTER (
             WHERE a.status = 'maintenance'
               AND (a.updated_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                <= (${asOfDate}::date - ${PROJECT_EQUIPMENT_ADVISOR_LONG_MAINTENANCE_DAYS})
+                <= (${asOfDate}::date - ${PROJECT_EQUIPMENT_ADVISOR_LONG_MAINTENANCE_DAYS}::int)
           )::text AS long_maintenance_asset_count
         FROM ludy_projects.project_equipment_assets a
         WHERE a.org_id = ${ctx.orgId}::uuid
@@ -930,7 +930,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
           CASE
             WHEN a.status = 'maintenance'
               AND (a.updated_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                <= (${asOfDate}::date - ${PROJECT_EQUIPMENT_ADVISOR_LONG_MAINTENANCE_DAYS})
+                <= (${asOfDate}::date - ${PROJECT_EQUIPMENT_ADVISOR_LONG_MAINTENANCE_DAYS}::int)
             THEN 0
             WHEN a.status = 'maintenance' THEN 1
             WHEN a.status = 'checked_out' AND a.ownership_kind = 'rented' THEN 2
