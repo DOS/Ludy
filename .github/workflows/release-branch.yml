@@ -50,6 +50,7 @@ jobs:
       - name: Validate VERCEL_TOKEN against Vercel API
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          PROJECTS_JSON: ${{ vars.VERCEL_PREBUILT_PROJECTS_JSON }}
         run: |
           set -euo pipefail
           if [ -z "${VERCEL_TOKEN:-}" ]; then
@@ -65,21 +66,46 @@ jobs:
             rm -f "$body_file"
           }
           trap cleanup EXIT
-          status="$(printf 'header = "Authorization: Bearer %s"\n' "$VERCEL_TOKEN" \
-            | curl -q --silent --show-error --max-time 15 --proto '=https' --max-redirs 0 \
-                --config - -o "$body_file" -w '%{http_code}' \
-                'https://api.vercel.com/v2/user')"
-          if [ "$status" != "200" ]; then
+          call_vercel() {
+            local url="$1"
+            printf 'header = "Authorization: Bearer %s"\n' "$VERCEL_TOKEN" \
+              | curl -q --silent --show-error --max-time 15 --retry 2 --retry-delay 2 --retry-connrefused \
+                  --proto '=https' --max-redirs 0 \
+                  --config - -o "$body_file" -w '%{http_code}' "$url"
+          }
+          fail_http() {
+            local label="$1" status="$2" err_code err_msg invalid_token hint
             err_code="$(jq -r '.error.code // empty' "$body_file" 2>/dev/null || true)"
             err_msg="$(jq -r '.error.message // empty' "$body_file" 2>/dev/null || true)"
             invalid_token="$(jq -r '.error.invalidToken // empty' "$body_file" 2>/dev/null || true)"
-            echo "::error::Vercel token pre-flight failed (HTTP $status${err_code:+, code=$err_code}${invalid_token:+, invalidToken=$invalid_token}${err_msg:+, message=$err_msg}). Replace VERCEL_TOKEN in vercel-production with a long-lived team-scoped Vercel Access Token (see docs/runbooks/vercel-prebuilt.md)."
+            if [ "$status" = "401" ] || [ "$status" = "403" ]; then
+              hint=" Replace VERCEL_TOKEN in vercel-production with a long-lived team-scoped Vercel Access Token (see docs/runbooks/vercel-prebuilt.md)."
+            else
+              hint=" Check Vercel API availability and retry the release."
+            fi
+            echo "::error::Vercel token pre-flight ($label) failed (HTTP $status${err_code:+, code=$err_code}${invalid_token:+, invalidToken=$invalid_token}${err_msg:+, message=$err_msg}).$hint"
             exit 1
+          }
+
+          status="$(call_vercel 'https://api.vercel.com/v2/user')"
+          if [ "$status" != "200" ]; then
+            fail_http "user" "$status"
           fi
           user_id="$(jq -r '.user.id // .user.uid // empty' "$body_file" 2>/dev/null || true)"
           if [ -z "$user_id" ]; then
             echo "::error::Vercel token pre-flight returned HTTP 200 without a user object"
             exit 1
+          fi
+
+          if [ -n "${PROJECTS_JSON:-}" ]; then
+            org_id="$(jq -r '.orgId // empty' <<<"$PROJECTS_JSON" 2>/dev/null || true)"
+            app_project_id="$(jq -r '.app.projectId // empty' <<<"$PROJECTS_JSON" 2>/dev/null || true)"
+            if [[ "$org_id" =~ ^team_[A-Za-z0-9]{8,64}$ ]] && [[ "$app_project_id" =~ ^prj_[A-Za-z0-9]{8,64}$ ]]; then
+              scope_status="$(call_vercel "https://api.vercel.com/v6/deployments?projectId=${app_project_id}&teamId=${org_id}&limit=1")"
+              if [ "$scope_status" != "200" ]; then
+                fail_http "app project scope" "$scope_status"
+              fi
+            fi
           fi
           echo "Vercel token pre-flight passed (HTTP 200)." >> "$GITHUB_STEP_SUMMARY"
 

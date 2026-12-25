@@ -370,8 +370,8 @@ describe('.github/workflows/release-branch.yml', () => {
       expect(workflow).toContain("inputs.preflight_only != true");
 
       const script = extractStepRun('Validate VERCEL_TOKEN against Vercel API');
-      type CurlMode = 'ok' | 'invalid-token' | 'missing-user';
-      const runPreflight = (mode: CurlMode, token: string) => {
+      type CurlMode = 'ok' | 'invalid-token' | 'missing-user' | 'server-error' | 'scope-denied';
+      const runPreflight = (mode: CurlMode, token: string, projectsJson = '') => {
         const dir = mkdtempSync(join(tmpdir(), 'ludy-vercel-preflight-'));
         tempDirs.push(dir);
         const binDir = join(dir, 'bin');
@@ -386,28 +386,49 @@ describe('.github/workflows/release-branch.yml', () => {
         writeFileSync(curlStdin, '');
 
         const curlStub = join(binDir, 'curl');
-        const body =
-          mode === 'ok'
-            ? '{"user":{"id":"usr_test123"}}'
-            : mode === 'missing-user'
-              ? '{"user":{}}'
-              : '{"error":{"code":"forbidden","message":"Not authorized","invalidToken":true}}';
-        const httpStatus = mode === 'invalid-token' ? '403' : '200';
-
         writeFileSync(
           curlStub,
           [
             '#!/usr/bin/env bash',
             'set -euo pipefail',
             `echo "ARGS:$*" >> "${curlLog}"`,
-            `cat > "${curlStdin}"`,
+            `cat >> "${curlStdin}"`,
             'out=""',
+            'url=""',
             'while [ "$#" -gt 0 ]; do',
             '  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi',
+            '  url="$1"',
             '  shift',
             'done',
-            `printf '%s' '${body}' > "$out"`,
-            `printf '%s' '${httpStatus}'`,
+            `mode='${mode}'`,
+            'if [[ "$url" == *"/v6/deployments"* ]]; then',
+            '  if [ "$mode" = "scope-denied" ]; then',
+            '    printf \'%s\' \'{"error":{"code":"forbidden","message":"Not authorized for team"}}\' > "$out"',
+            '    printf "403"',
+            '  else',
+            '    printf \'%s\' \'{"deployments":[]}\' > "$out"',
+            '    printf "200"',
+            '  fi',
+            '  exit 0',
+            'fi',
+            'case "$mode" in',
+            '  invalid-token)',
+            '    printf \'%s\' \'{"error":{"code":"forbidden","message":"Not authorized","invalidToken":true}}\' > "$out"',
+            '    printf "403"',
+            '    ;;',
+            '  server-error)',
+            '    printf \'%s\' \'{"error":{"code":"internal_error","message":"Upstream error"}}\' > "$out"',
+            '    printf "503"',
+            '    ;;',
+            '  missing-user)',
+            '    printf \'%s\' \'{"user":{}}\' > "$out"',
+            '    printf "200"',
+            '    ;;',
+            '  *)',
+            '    printf \'%s\' \'{"user":{"id":"usr_test123"}}\' > "$out"',
+            '    printf "200"',
+            '    ;;',
+            'esac',
             '',
           ].join('\n'),
         );
@@ -421,6 +442,7 @@ describe('.github/workflows/release-branch.yml', () => {
             RUNNER_TEMP: runnerTemp,
             GITHUB_STEP_SUMMARY: summary,
             VERCEL_TOKEN: token,
+            PROJECTS_JSON: projectsJson,
           },
         });
         return {
@@ -447,23 +469,43 @@ describe('.github/workflows/release-branch.yml', () => {
       expect(rejected.status).toBe(1);
       expect(rejected.stdout).toContain('HTTP 403');
       expect(rejected.stdout).toContain('invalidToken=true');
+      expect(rejected.stdout).toContain('Replace VERCEL_TOKEN');
       expect(rejected.stdout).not.toContain(secret);
       expect(rejected.stderr).not.toContain(secret);
       expect(rejected.curlLog).not.toContain(secret);
       expect(rejected.tempLeftovers).toEqual([]);
+
+      const serverErr = runPreflight('server-error', secret);
+      expect(serverErr.status).toBe(1);
+      expect(serverErr.stdout).toContain('HTTP 503');
+      expect(serverErr.stdout).toContain('Check Vercel API availability');
+      expect(serverErr.stdout).not.toContain('Replace VERCEL_TOKEN');
+      expect(serverErr.tempLeftovers).toEqual([]);
 
       const noUser = runPreflight('missing-user', secret);
       expect(noUser.status).toBe(1);
       expect(noUser.stdout).toContain('without a user object');
       expect(noUser.tempLeftovers).toEqual([]);
 
-      const ok = runPreflight('ok', secret);
+      const projectsJson = JSON.stringify({
+        orgId: 'team_abcdefgh1234',
+        app: { projectId: 'prj_abcdefgh1234' },
+      });
+      const scopeDenied = runPreflight('scope-denied', secret, projectsJson);
+      expect(scopeDenied.status).toBe(1);
+      expect(scopeDenied.stdout).toContain('app project scope');
+      expect(scopeDenied.stdout).toContain('HTTP 403');
+      expect(scopeDenied.stdout).not.toContain(secret);
+      expect(scopeDenied.tempLeftovers).toEqual([]);
+
+      const ok = runPreflight('ok', secret, projectsJson);
       expect(ok.status).toBe(0);
       expect(ok.summary).toContain('Vercel token pre-flight passed (HTTP 200).');
       expect(ok.stdout).not.toContain(secret);
       expect(ok.stderr).not.toContain(secret);
       expect(ok.curlLog).not.toContain(secret);
       expect(ok.curlLog).toContain('https://api.vercel.com/v2/user');
+      expect(ok.curlLog).toContain('https://api.vercel.com/v6/deployments?projectId=prj_abcdefgh1234&teamId=team_abcdefgh1234&limit=1');
       expect(ok.curlStdin).toContain(`header = "Authorization: Bearer ${secret}"`);
       expect(ok.tempLeftovers).toEqual([]);
     });
@@ -908,6 +950,11 @@ describe('.github/workflows/deploy.yml release sync (#3580)', () => {
     expect(preflightBlock).toContain('actions/workflows/release-branch.yml/dispatches');
     expect(preflightBlock).toContain('preflight_only: "true"');
     expect(preflightBlock).toContain('Pre-flight Vercel token check');
+    expect(preflightBlock).toContain('actions: write');
+    expect(preflightBlock).toContain('contents: read');
+    expect(preflightBlock).not.toContain('contents: write');
+    expect(preflightBlock).not.toContain('packages: write');
+    expect(preflightBlock).toContain('/cancel');
 
     const buildBlock = workflow.slice(buildIdx, deployIdx);
     expect(buildBlock).toContain('needs: [target, vercel-preflight]');

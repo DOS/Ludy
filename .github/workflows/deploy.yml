@@ -422,7 +422,8 @@ jobs:
               echo "Transient error querying Vercel token pre-flight run $run_id; retrying..."
             fi
             if ((SECONDS >= deadline)); then
-              echo "::error::timed out waiting for Vercel token pre-flight run $run_id (${run_url:-unknown}) to complete"
+              gh api -X POST "repos/$REPO/actions/runs/$run_id/cancel" >/dev/null 2>&1 || true
+              echo "::error::timed out waiting for Vercel token pre-flight run $run_id (${run_url:-unknown}) to complete; requested cancellation"
               exit 1
             fi
             sleep 5
