@@ -333,6 +333,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 48 (#12628, Wave H2, graduated from Step 0 #12646): the proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message (`crm.group_session.send_waitlist_offer_approved`).
     // 49 (#12629, Wave H3, graduated from Step 0 #12638): the proposal-only twin for Dy to propose sending a gift card or store credit expiry reminder (`crm.gift_card.send_expiry_reminder_approved`).
     // 49/50 (#12847, Wave I3, Step 0): additive conditional pin for `crm.affiliate.send_settlement_notice_approved` (49 until registered, 50 once registered, then pinned strictly in Step 1).
+    // +1 (#12849, Wave I5, Step 0): additive conditional pin for `crm.restock_waitlist.send_notice_approved` (adds nothing until registered, one once registered, then pinned strictly in Step 1).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -358,7 +359,8 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.group_session.send_waitlist_offer_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved')).toBe(true);
     const hasAffiliateSettlementNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved');
-    const expectedPolicyVersion = 49 + Number(hasAffiliateSettlementNoticeProposal);
+    const hasRestockNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved');
+    const expectedPolicyVersion = 49 + Number(hasAffiliateSettlementNoticeProposal) + Number(hasRestockNoticeProposal);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

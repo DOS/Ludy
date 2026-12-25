@@ -395,6 +395,16 @@ One bullet for each invariant file, in the order they were added: a pull request
 
 **Unified Multi-Channel Campaign Workspace and Combined ROI Board, step 0 (Wave I4, Refs #12848).** Ahead of Wave I4 Step 1 creating `ludy_social.marketing_campaign` (`org_id`, `PRIMARY KEY (org_id, id)`, canonical sanitized `utm_campaign`, `NUMERIC(20,4)` optional `budget_amount` + `currency`, `apply_tenant_rls`, `ludy_kernel.org_purge` cleanup) and `ludy_social.marketing_campaign_item` (`org_id`, `PRIMARY KEY (org_id, id)`, composite `(org_id, campaign_id)` FK with covering index, org-scoped `asset_kind` + `asset_id` link, `apply_tenant_rls`, `ludy_kernel.org_purge` cleanup) plus zero-PII owner/admin company MCP read `social.mcp.campaigns:ludy.read`, Step 0 adds purely additive two-step pre-registrations without loosening any base invariant or changing runtime code or migrations: `'ludy_social.marketing_campaign'` and `'ludy_social.marketing_campaign_item'` in `PENDING_TABLES` and `ROW_FACTORIES` of `rls-matrix.db.test.ts`, and `'social.mcp.campaigns:ludy.read'` in `SOCIAL_READS` (pinned to `['owner', 'admin']`) of `mcp-scope.db.test.ts`. Zero new public HTTP routes, zero new `SECURITY DEFINER` SQL functions, zero new MCP scopes, zero new pg-boss queues, zero new approval presets, and zero `noIdempotency` commands are added. Step 1 graduates every pending entry into active enforcement and adds dedicated security invariants.
 
+**Time-Boxed Flash Sales, Limited-Quantity Drops and Restock Waitlist, step 0 (Wave I5, Refs #12849).** Ahead of Step 1, purely additive pre-registrations; no base invariant is loosened and no runtime code or migration changes.
+- `rls-matrix.db.test.ts`: `ludy_crm.restock_waitlist` in `PENDING_TABLES` and `ROW_FACTORIES` (`org_id`, `PRIMARY KEY (org_id, id)`, `apply_tenant_rls`; contact details stay on the linked `party`, so PDPL erasure and `ludy_kernel.org_purge` cover them).
+- `route-coverage.test.ts` and `app-gate-routes.test.ts`: `POST /p/:slug/restock-waitlist` in `PENDING` and as `gate: 'pending'`, with a test that keeps it POST-only once registered.
+- `org-app-public-definers.db.test.ts`: `ludy_social.landing_page_restock_waitlist_join(text,jsonb)` in `PENDING_CHECKED`. The suite checks the `social` gate; Step 1's own invariant must prove the `crm` gate, as for `landing_page_checkout`.
+- `mcp-proposals.db.test.ts` and `mcp-scope.db.test.ts`: the R2 proposal-only twin `crm.restock_waitlist.send_notice_approved` under `ludy.engage.write`. `approval-preset.db.test.ts` and `mcp-email-proposals.db.test.ts` expect one more `APPROVAL_POLICY_VERSION` only once it is registered.
+- `mcp-scope.db.test.ts`: `crm.mcp.restock_waitlist:ludy.read` and `crm.wake.restock_waitlist:ludy.read` in `CRM_READS`, pinned to `['owner', 'admin']`.
+- `mcp-wake-engage.test.ts`: `engage.catalog_restocked` in `DECISION_EVENTS` (ids, a day and enum words only: a wake body has no plain count, so the waiting count comes from the wake read).
+
+The flash price window and the atomic quantity cap add columns to the existing `ludy_social.landing_page_catalog_item` and need no entry here. Step 1 graduates every entry and adds dedicated invariants for overselling, cancellation release, the price window, the opaque 404 and erasure.
+
 ## How CI runs it
 
 From `.github/workflows/protected.yml`, on every PR:

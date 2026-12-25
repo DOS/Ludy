@@ -223,6 +223,8 @@ const PENDING_TABLES = new Set<string>([
   // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partners and append-only VND commission ledger. Land before their tables.
   'ludy_crm.affiliate_commission_ledger',
   'ludy_crm.affiliate_partner',
+  // #12849 (Wave I5, Step 0): opted-in contacts waiting for a sold-out mini-catalog item. Lands before its table.
+  'ludy_crm.restock_waitlist',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -3947,6 +3949,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'salutation = salutation' },
+  },
+  // #12849 (Wave I5, Step 0): one opted-in contact waiting for a sold-out mini-catalog item (org_id, PRIMARY KEY (org_id, id), composite FKs, contact details only on the linked
+  // party, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.restock_waitlist': {
+    make: (o) => {
+      const page = socialLandingPageRow(o);
+      const item = randomUUID();
+      const party = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: party, name: 'RLS restock waitlist party' } },
+          { table: 'ludy_social.landing_page', values: page },
+          {
+            table: 'ludy_social.landing_page_catalog_item',
+            values: { org_id: o.id, id: item, page_id: page.id, source_kind: 'custom', display_title: 'RLS restock item', unit_price: '100000', created_by: o.owner },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, catalog_item_id: item, party_id: party, status: 'waiting', consent_version: 'v1-draft-pending-62' },
+      };
+    },
+    update: { set: 'status = status' },
   },
   // #12304 (Wave E2, graduated from Step 0 #12317): recurring CRM retainers linked to a won deal or confirmed sales order (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.retainer': {
