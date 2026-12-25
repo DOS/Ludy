@@ -119,4 +119,47 @@ describe('order-payment-reminder (#12303)', () => {
     expect(enMsg).not.toContain('Transfer memo:');
     expect(enMsg).toContain(SAMPLE_FACTS_EN.publicUrl!);
   });
+
+  it('supports split-milestone reminder prompt and VI/EN composition (#12627)', () => {
+    const prompt = orderPaymentReminderPrompt({
+      locale: 'vi',
+      paymentStatus: 'unpaid',
+      hasPublicUrl: true,
+      hasVietQr: true,
+      isMilestone: true,
+    });
+    expect(prompt).toContain('Payment scope: single installment milestone.');
+    expect(prompt).not.toMatch(/\d/);
+
+    const viMilestone = buildFallbackOrderPaymentReminder({
+      ...SAMPLE_FACTS_VI,
+      total: '1100000',
+      paymentCode: 'LDYMABCD2345',
+      milestonePosition: 1,
+      milestoneCount: 2,
+      milestoneLabel: 'Đặt cọc 50%',
+      milestoneDueDate: '2027-06-15',
+    });
+    expect(viMilestone).toContain('Đơn hàng: DH-2027-0001');
+    expect(viMilestone).toContain('Đợt thanh toán 1/2: Đặt cọc 50%');
+    expect(viMilestone).toContain('1.100.000');
+    expect(viMilestone).toContain('Hạn thanh toán: 2027-06-15');
+    expect(viMilestone).toContain('Nội dung chuyển khoản: LDYMABCD2345');
+
+    const enMilestone = composeOrderPaymentReminder(
+      {
+        ...SAMPLE_FACTS_EN,
+        total: '625.25',
+        milestonePosition: 2,
+        milestoneCount: 3,
+        milestoneLabel: 'Delivery milestone',
+        milestoneDueDate: '2027-07-01',
+      },
+      ORDER_PAYMENT_REMINDER_TEMPLATE.en,
+    );
+    expect(enMilestone).toContain('Order: DH-2027-0002');
+    expect(enMilestone).toContain('Installment 2/3: Delivery milestone');
+    expect(enMilestone).toContain('Amount due:');
+    expect(enMilestone).toContain('Due date: 2027-07-01');
+  });
 });

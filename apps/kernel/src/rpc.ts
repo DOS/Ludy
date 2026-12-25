@@ -6844,6 +6844,7 @@ export function createRpcHandler(
           }),
         ),
         save: os.crm.quotes.save.handler(crmCommand('crm.quote.save')),
+        setMilestones: os.crm.quotes.setMilestones.handler(crmCommand('crm.quote.set_milestones')),
         applyPromo: os.crm.quotes.applyPromo.handler(crmCommand('crm.quote.apply_promo')),
         removePromo: os.crm.quotes.removePromo.handler(crmCommand('crm.quote.remove_promo')),
         deleteDraft: os.crm.quotes.deleteDraft.handler(crmCommand('crm.quote.delete_draft')),
@@ -7062,6 +7063,10 @@ export function createRpcHandler(
         confirmPayment: os.crm.salesOrders.confirmPayment.handler(crmCommand('crm.sales_order.confirm_payment')),
         dismissPaymentProposal: os.crm.salesOrders.dismissPaymentProposal.handler(crmCommand('crm.sales_order.dismiss_payment_proposal')),
         syncPaymentMatches: os.crm.salesOrders.syncPaymentMatches.handler(crmCommand('crm.sales_order.sync_payment_matches')),
+        setMilestones: os.crm.salesOrders.setMilestones.handler(crmCommand('crm.sales_order.set_milestones')),
+        markMilestonePaid: os.crm.salesOrders.markMilestonePaid.handler(crmCommand('crm.sales_order.mark_milestone_paid')),
+        waiveMilestone: os.crm.salesOrders.waiveMilestone.handler(crmCommand('crm.sales_order.waive_milestone')),
+        dismissMilestoneProposal: os.crm.salesOrders.dismissMilestoneProposal.handler(crmCommand('crm.sales_order.dismiss_milestone_proposal')),
         draftPaymentReminder: os.crm.salesOrders.draftPaymentReminder.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => draftOrderPaymentReminderForOrder(runtime, orderPaymentCoworker, orgId, actor, input)),
         ),

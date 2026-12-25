@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.gift_card (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
   kind text NOT NULL CHECK (kind IN ('gift_card', 'store_credit')),
-  code_norm text NOT NULL CHECK (code_norm ~ '^[A-Z0-9_-]{14,32}$'),
+  code_norm text NOT NULL CHECK (code_norm ~ '^[A-Z0-9_-]{4,32}$'),
   currency text NOT NULL DEFAULT 'VND' REFERENCES ludy_kernel.currency (code),
   initial_amount numeric(20,4) NOT NULL CHECK (initial_amount > 0),
   balance_amount numeric(20,4) NOT NULL CHECK (balance_amount >= 0),
@@ -591,6 +591,13 @@ BEGIN
   IF OLD.status IN ('pending_confirmation', 'confirmed') AND NEW.status = 'cancelled' THEN
     IF OLD.payment_status <> 'unpaid' THEN
       RAISE EXCEPTION 'ORDER_PAYMENT_LOCKED' USING ERRCODE = '42501', DETAIL = 'an order with confirmed or proposed payment cannot be cancelled';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM ludy_crm.sales_order_payment_milestone m
+      WHERE m.org_id = OLD.org_id AND m.order_id = OLD.id
+        AND (m.status = 'paid' OR m.proposed_ref_id IS NOT NULL)
+    ) THEN
+      RAISE EXCEPTION 'ORDER_PAYMENT_LOCKED' USING ERRCODE = '42501', DETAIL = 'an order with a paid or payment-proposed milestone cannot be cancelled';
     END IF;
     IF (v_new - 'status' - 'cancelled_at' - 'cancel_reason') IS DISTINCT FROM (v_old - 'status' - 'cancelled_at' - 'cancel_reason')
        OR NEW.cancelled_at IS NULL OR NEW.cancel_reason IS NULL THEN
@@ -1187,8 +1194,8 @@ BEGIN
     LIMIT 20
   ) qx;
 
-  -- 2. Confirmed & cancelled Sales Orders (LIMIT 20): payment status, VND VietQR candidates, fulfillment & zero-PII shipping tracking,
-  -- zero-UUID inline CSAT feedback state, plus Wave H5 warrantyLines & returnClaims.
+  -- 2. Confirmed & cancelled Sales Orders (LIMIT 20): payment status, milestones, VND VietQR candidates,
+  --    fulfillment & zero-PII shipping tracking, plus zero-UUID inline CSAT feedback state.
   SELECT COALESCE(
     pg_catalog.jsonb_agg(
       pg_catalog.jsonb_build_object(
@@ -1202,8 +1209,8 @@ BEGIN
         'currency', ox.currency,
         'subtotal', pg_catalog.trim_scale(ox.subtotal)::text,
         'vatAmount', pg_catalog.trim_scale(ox.vat_amount)::text,
-        'giftCardAppliedAmount', pg_catalog.trim_scale(COALESCE(ox.gift_card_applied_amount, 0))::text,
         'total', pg_catalog.trim_scale(ox.total)::text,
+        'giftCardAppliedAmount', pg_catalog.trim_scale(COALESCE(ox.gift_card_applied_amount, 0))::text,
         'paymentCode', CASE WHEN ox.currency = 'VND' THEN ox.payment_code ELSE NULL END,
         'paymentStatus', ox.effective_payment_status,
         'paymentPaidAt', CASE WHEN ox.payment_paid_at IS NOT NULL
@@ -1211,6 +1218,8 @@ BEGIN
           ELSE NULL END,
         'hasPartialCollection', ox.has_partial_collection,
         'vietQr', ox.viet_qr,
+        'milestones', ox.milestones,
+        'milestoneSummary', ox.milestone_summary,
         'fulfillment', pg_catalog.jsonb_build_object(
           'status', ox.fulfillment_status,
           'deliveredLines', ox.delivered_lines,
@@ -1237,7 +1246,14 @@ BEGIN
     ),
     '[]'::jsonb
   ),
-  COALESCE(pg_catalog.bool_or(ox.status = 'confirmed' AND ox.effective_payment_status = 'unpaid' AND GREATEST(ox.total - COALESCE(ox.gift_card_applied_amount, 0), 0) > 0 AND NOT ox.has_partial_collection), false)
+  COALESCE(pg_catalog.bool_or(
+    ox.status = 'confirmed'
+    AND ox.total > 0
+    AND ox.effective_payment_status = 'unpaid'
+    AND NOT ox.has_partial_collection
+    AND (ox.has_milestones OR GREATEST(ox.total - COALESCE(ox.gift_card_applied_amount, 0), 0) > 0)
+    AND (NOT ox.has_milestones OR (ox.next_unpaid_pos IS NOT NULL AND NOT ox.has_proposed_milestone))
+  ), false)
   INTO v_orders, v_has_unpaid_order
   FROM (
     SELECT
@@ -1250,13 +1266,19 @@ BEGIN
       o.currency,
       o.subtotal,
       o.vat_amount,
-      o.gift_card_applied_amount,
       o.total,
+      o.gift_card_applied_amount,
       o.payment_code,
       o.payment_paid_at,
       eff.effective_payment_status,
       pc.has_partial_collection,
+      ms.has_milestones,
+      ms.has_proposed_milestone,
+      ms.next_unpaid_pos,
+      ms.milestones,
+      ms.milestone_summary,
       CASE
+        WHEN ms.has_milestones THEN NULL
         WHEN v_finance_on AND o.status = 'confirmed' AND o.currency = 'VND' AND o.payment_code IS NOT NULL AND eff.effective_payment_status = 'paid'
           AND COALESCE(o.payment_paid_amount, GREATEST(o.total - COALESCE(o.gift_card_applied_amount, 0), 0)) > 0 THEN
           pg_catalog.jsonb_build_object(
@@ -1348,7 +1370,7 @@ BEGIN
         WHERE v_finance_on
           AND o.status = 'confirmed'
           AND o.currency = 'VND'
-          AND o.payment_code IS NOT NULL
+          AND o.total > 0
           AND eff.effective_payment_status = 'unpaid'
           AND NOT pc.has_partial_collection
           AND o.issuer_entity_id IS NOT NULL
@@ -1360,6 +1382,87 @@ BEGIN
         LIMIT 10
       ) c
     ) bank_c ON true
+    CROSS JOIN LATERAL (
+      SELECT
+        (pg_catalog.count(*) > 0) AS has_milestones,
+        COALESCE(pg_catalog.bool_or(m.status = 'pending' AND m.proposed_ref_id IS NOT NULL), false) AS has_proposed_milestone,
+        pg_catalog.min(m.position) FILTER (WHERE m.status = 'pending') AS next_unpaid_pos,
+        CASE WHEN pg_catalog.count(*) > 0 THEN
+          pg_catalog.jsonb_build_object(
+            'count', pg_catalog.count(*)::int,
+            'paidCount', pg_catalog.count(*) FILTER (WHERE m.status = 'paid')::int,
+            'waivedCount', pg_catalog.count(*) FILTER (WHERE m.status = 'waived')::int,
+            'pendingCount', pg_catalog.count(*) FILTER (WHERE m.status = 'pending')::int,
+            'paidAmount', pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount) FILTER (WHERE m.status = 'paid'), 0))::text,
+            'waivedAmount', pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount) FILTER (WHERE m.status = 'waived'), 0))::text,
+            'remainingAmount', pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount) FILTER (WHERE m.status = 'pending'), 0))::text,
+            'nextUnpaidPosition', pg_catalog.min(m.position) FILTER (WHERE m.status = 'pending')
+          )
+        ELSE NULL END AS milestone_summary,
+        COALESCE((
+          SELECT pg_catalog.jsonb_agg(
+            pg_catalog.jsonb_build_object(
+              'position', m2.position,
+              'label', m2.label,
+              'percent', CASE WHEN m2.percent IS NOT NULL THEN pg_catalog.trim_scale(m2.percent)::text ELSE NULL END,
+              'amount', pg_catalog.trim_scale(m2.amount)::text,
+              'dueDate', CASE WHEN m2.due_date IS NOT NULL THEN m2.due_date::text ELSE NULL END,
+              'status', m2.status,
+              'paidAt', CASE WHEN m2.paid_at IS NOT NULL
+                THEN pg_catalog.to_char(m2.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                ELSE NULL END,
+              'waivedAt', CASE WHEN m2.waived_at IS NOT NULL
+                THEN pg_catalog.to_char(m2.waived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                ELSE NULL END,
+              'paymentCode', CASE WHEN o.currency = 'VND' THEN m2.payment_code ELSE NULL END,
+              'vietQr', CASE
+                WHEN v_finance_on AND o.status = 'confirmed' AND o.currency = 'VND'
+                  AND m2.payment_code IS NOT NULL AND m2.status = 'paid' THEN
+                  pg_catalog.jsonb_build_object(
+                    'status', 'paid',
+                    'transferCode', m2.payment_code,
+                    'amount', pg_catalog.trim_scale(m2.amount)::text,
+                    'currency', 'VND',
+                    'bankCode', NULL,
+                    'accountNumber', NULL,
+                    'paidAt', CASE WHEN m2.paid_at IS NOT NULL
+                      THEN pg_catalog.to_char(m2.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                      ELSE NULL END
+                  )
+                WHEN v_finance_on AND o.status = 'confirmed' AND o.currency = 'VND'
+                  AND m2.payment_code IS NOT NULL
+                  AND m2.status = 'pending'
+                  AND m2.proposed_ref_id IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM ludy_crm.sales_order_payment_milestone m4
+                    WHERE m4.org_id = o.org_id AND m4.order_id = o.id AND m4.status = 'pending' AND m4.proposed_ref_id IS NOT NULL
+                  )
+                  AND m2.position = (
+                    SELECT pg_catalog.min(m3.position)
+                    FROM ludy_crm.sales_order_payment_milestone m3
+                    WHERE m3.org_id = o.org_id AND m3.order_id = o.id AND m3.status = 'pending'
+                  )
+                  AND eff.effective_payment_status = 'unpaid' AND NOT pc.has_partial_collection
+                  AND bank_c.candidates IS NOT NULL AND pg_catalog.jsonb_array_length(bank_c.candidates) > 0 THEN
+                  pg_catalog.jsonb_build_object(
+                    'status', 'pending',
+                    'transferCode', m2.payment_code,
+                    'amount', pg_catalog.trim_scale(m2.amount)::text,
+                    'currency', 'VND',
+                    'candidates', bank_c.candidates,
+                    'paidAt', NULL
+                  )
+                ELSE NULL
+              END
+            ) ORDER BY m2.position ASC
+          )
+          FROM ludy_crm.sales_order_payment_milestone m2
+          WHERE m2.org_id = o.org_id AND m2.order_id = o.id
+        ), '[]'::jsonb) AS milestones
+      FROM ludy_crm.sales_order_payment_milestone m
+      WHERE m.org_id = o.org_id AND m.order_id = o.id
+    ) ms
     CROSS JOIN LATERAL (
       SELECT
         pg_catalog.count(*)::int AS total_lines,
@@ -1986,11 +2089,20 @@ DECLARE
   v_order_total numeric(20, 4) := NULL;
   v_order_gift_card_code text := NULL;
   v_order_gift_card_applied numeric(20, 4) := NULL;
-  v_effective_payment_status text := 'unpaid';
-  v_has_partial_collection boolean := false;
   v_effective_gc_code text := NULL;
   v_effective_gc_applied numeric(20, 4) := 0;
   v_amount_due numeric(20, 4) := 0;
+  v_effective_payment_status text := 'unpaid';
+  v_has_partial_collection boolean := false;
+  v_has_order_milestones boolean := false;
+  v_has_quote_milestones boolean := false;
+  v_has_milestones boolean := false;
+  v_has_proposed_milestone boolean := false;
+  v_next_unpaid_pos smallint := NULL;
+  v_milestones jsonb := '[]'::jsonb;
+  v_milestone_summary jsonb := NULL;
+  v_can_pay_tranche boolean := false;
+  v_show_bank_note boolean := false;
 BEGIN
   IF p_token IS NULL OR p_token !~ '^[A-Za-z0-9_-]{43}$' THEN
     RETURN NULL;
@@ -2017,10 +2129,6 @@ BEGIN
   END IF;
   UPDATE ludy_crm.quote_link SET views = views + 1, first_viewed_at = coalesce(first_viewed_at, pg_catalog.now()) WHERE org_id = v_link.org_id AND id = v_link.id AND revoked_at IS NULL;
 
-  v_effective_gc_code := v_quote.gift_card_code;
-  v_effective_gc_applied := COALESCE(v_quote.gift_card_applied_amount, 0);
-  v_amount_due := GREATEST(v_quote.total - v_effective_gc_applied, 0);
-
   v_can_self_accept := (
     v_quote.status = 'sent'
     AND v_quote.valid_until >= v_today
@@ -2034,6 +2142,10 @@ BEGIN
       WHERE p.org_id = v_quote.org_id AND p.id = v_quote.party_id AND p.erased_at IS NULL
     )
   );
+
+  v_effective_gc_code := v_quote.gift_card_code;
+  v_effective_gc_applied := COALESCE(v_quote.gift_card_applied_amount, 0);
+  v_amount_due := GREATEST(v_quote.total - v_effective_gc_applied, 0);
 
   IF v_quote.status = 'accepted' THEN
     SELECT o.id, o.payment_code, COALESCE(o.payment_status, 'unpaid'), o.payment_paid_at, (o.status = 'cancelled'),
@@ -2086,7 +2198,183 @@ BEGIN
 
   v_finance_on := ludy_kernel.org_app_on(v_quote.org_id, 'finance');
 
-  IF v_quote.status IN ('sent', 'accepted') AND v_finance_on AND v_amount_due > 0 THEN
+  IF v_order_id IS NOT NULL THEN
+    SELECT EXISTS (
+      SELECT 1 FROM ludy_crm.sales_order_payment_milestone m
+      WHERE m.org_id = v_quote.org_id AND m.order_id = v_order_id
+    ) INTO v_has_order_milestones;
+  ELSE
+    SELECT EXISTS (
+      SELECT 1 FROM ludy_crm.quote_payment_milestone m
+      WHERE m.org_id = v_quote.org_id AND m.quote_id = v_quote.id
+    ) INTO v_has_quote_milestones;
+  END IF;
+
+  v_has_milestones := v_has_order_milestones OR v_has_quote_milestones;
+
+  v_can_pay_tranche := (
+    v_quote.status IN ('sent', 'accepted')
+    AND v_effective_payment_status = 'unpaid'
+    AND NOT v_order_settled
+    AND (v_quote.status = 'accepted' OR v_quote.customer_response_at IS NULL)
+    AND NOT v_order_cancelled
+    AND NOT v_has_partial_collection
+    AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today)
+  );
+
+  IF v_finance_on AND v_quote.status IN ('sent', 'accepted') AND v_quote.currency = 'VND'
+     AND v_can_pay_tranche AND v_quote.issuer_entity_id IS NOT NULL THEN
+    SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('bankCode', c.bank_code, 'accountNumber', c.account_number))
+    INTO v_vietqr_candidates
+    FROM (
+      SELECT b.bank_code, b.account_number
+      FROM ludy_finance.bank_account_number b
+      WHERE b.org_id = v_quote.org_id
+        AND b.legal_entity_id = v_quote.issuer_entity_id
+        AND b.bank_code IS NOT NULL
+        AND pg_catalog.left(b.bank_account, 4) <> '1122'
+      ORDER BY (pg_catalog.left(b.bank_account, 4) = '1121') DESC, b.created_at ASC, b.id ASC
+      LIMIT 10
+    ) c;
+  END IF;
+
+  IF v_has_order_milestones THEN
+    SELECT
+      pg_catalog.min(m.position) FILTER (WHERE m.status = 'pending'),
+      COALESCE(pg_catalog.bool_or(m.status = 'pending' AND m.proposed_ref_id IS NOT NULL), false)
+    INTO v_next_unpaid_pos, v_has_proposed_milestone
+    FROM ludy_crm.sales_order_payment_milestone m
+    WHERE m.org_id = v_quote.org_id AND m.order_id = v_order_id;
+
+    SELECT pg_catalog.jsonb_build_object(
+      'count', pg_catalog.count(*)::int,
+      'paidCount', pg_catalog.count(*) FILTER (WHERE m.status = 'paid')::int,
+      'waivedCount', pg_catalog.count(*) FILTER (WHERE m.status = 'waived')::int,
+      'pendingCount', pg_catalog.count(*) FILTER (WHERE m.status = 'pending')::int,
+      'paidAmount', pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount) FILTER (WHERE m.status = 'paid'), 0))::text,
+      'waivedAmount', pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount) FILTER (WHERE m.status = 'waived'), 0))::text,
+      'remainingAmount', pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount) FILTER (WHERE m.status = 'pending'), 0))::text,
+      'nextUnpaidPosition', v_next_unpaid_pos
+    )
+    INTO v_milestone_summary
+    FROM ludy_crm.sales_order_payment_milestone m
+    WHERE m.org_id = v_quote.org_id AND m.order_id = v_order_id;
+
+    SELECT COALESCE(
+      pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'position', m.position,
+          'label', m.label,
+          'percent', CASE WHEN m.percent IS NOT NULL THEN pg_catalog.trim_scale(m.percent)::text ELSE NULL END,
+          'amount', pg_catalog.trim_scale(m.amount)::text,
+          'dueKind', 'fixed_date',
+          'dueDays', NULL,
+          'dueDate', CASE WHEN m.due_date IS NOT NULL THEN m.due_date::text ELSE NULL END,
+          'status', m.status,
+          'paidAt', CASE WHEN m.paid_at IS NOT NULL
+            THEN pg_catalog.to_char(m.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END,
+          'waivedAt', CASE WHEN m.waived_at IS NOT NULL
+            THEN pg_catalog.to_char(m.waived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END,
+          'paymentCode', CASE WHEN v_quote.currency = 'VND' THEN m.payment_code ELSE NULL END,
+          'vietQr', CASE
+            WHEN v_finance_on AND v_quote.currency = 'VND' AND m.payment_code IS NOT NULL AND m.status = 'paid' THEN
+              pg_catalog.jsonb_build_object(
+                'status', 'paid',
+                'transferCode', m.payment_code,
+                'amount', pg_catalog.trim_scale(m.amount)::text,
+                'currency', 'VND',
+                'bankCode', NULL,
+                'accountNumber', NULL,
+                'paidAt', CASE WHEN m.paid_at IS NOT NULL
+                  THEN pg_catalog.to_char(m.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                  ELSE NULL END
+              )
+            WHEN v_finance_on AND v_quote.currency = 'VND' AND m.payment_code IS NOT NULL
+              AND m.status = 'pending' AND m.position = v_next_unpaid_pos
+              AND m.proposed_ref_id IS NULL AND NOT v_has_proposed_milestone
+              AND v_can_pay_tranche
+              AND v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
+              pg_catalog.jsonb_build_object(
+                'status', 'pending',
+                'transferCode', m.payment_code,
+                'amount', pg_catalog.trim_scale(m.amount)::text,
+                'currency', 'VND',
+                'candidates', v_vietqr_candidates,
+                'paidAt', NULL
+              )
+            ELSE NULL
+          END
+        ) ORDER BY m.position ASC
+      ),
+      '[]'::jsonb
+    )
+    INTO v_milestones
+    FROM ludy_crm.sales_order_payment_milestone m
+    WHERE m.org_id = v_quote.org_id AND m.order_id = v_order_id;
+  ELSIF v_has_quote_milestones THEN
+    SELECT pg_catalog.min(m.position)
+    INTO v_next_unpaid_pos
+    FROM ludy_crm.quote_payment_milestone m
+    WHERE m.org_id = v_quote.org_id AND m.quote_id = v_quote.id;
+
+    SELECT pg_catalog.jsonb_build_object(
+      'count', pg_catalog.count(*)::int,
+      'paidCount', CASE WHEN v_effective_payment_status = 'paid' THEN pg_catalog.count(*)::int ELSE 0 END,
+      'waivedCount', 0,
+      'pendingCount', CASE WHEN v_effective_payment_status = 'paid' THEN 0 ELSE pg_catalog.count(*)::int END,
+      'paidAmount', CASE WHEN v_effective_payment_status = 'paid' THEN pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount), 0))::text ELSE '0' END,
+      'waivedAmount', '0',
+      'remainingAmount', CASE WHEN v_effective_payment_status = 'paid' THEN '0' ELSE pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount), 0))::text END,
+      'nextUnpaidPosition', CASE WHEN v_effective_payment_status = 'paid' THEN NULL ELSE v_next_unpaid_pos END
+    )
+    INTO v_milestone_summary
+    FROM ludy_crm.quote_payment_milestone m
+    WHERE m.org_id = v_quote.org_id AND m.quote_id = v_quote.id;
+
+    SELECT COALESCE(
+      pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'position', m.position,
+          'label', m.label,
+          'percent', CASE WHEN m.percent IS NOT NULL THEN pg_catalog.trim_scale(m.percent)::text ELSE NULL END,
+          'amount', pg_catalog.trim_scale(m.amount)::text,
+          'dueKind', m.due_kind,
+          'dueDays', m.due_days,
+          'dueDate', CASE WHEN m.due_date IS NOT NULL THEN m.due_date::text ELSE NULL END,
+          'status', CASE WHEN v_effective_payment_status = 'paid' THEN 'paid' ELSE 'pending' END,
+          'paidAt', CASE WHEN v_effective_payment_status = 'paid' AND v_quote.payment_paid_at IS NOT NULL
+            THEN pg_catalog.to_char(v_quote.payment_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END,
+          'waivedAt', NULL,
+          'paymentCode', CASE WHEN v_quote.currency = 'VND' THEN m.payment_code ELSE NULL END,
+          'vietQr', CASE
+            WHEN v_finance_on AND v_quote.currency = 'VND' AND m.payment_code IS NOT NULL
+              AND v_effective_payment_status <> 'paid'
+              AND m.position = v_next_unpaid_pos
+              AND v_can_pay_tranche
+              AND v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
+              pg_catalog.jsonb_build_object(
+                'status', 'pending',
+                'transferCode', m.payment_code,
+                'amount', pg_catalog.trim_scale(m.amount)::text,
+                'currency', 'VND',
+                'candidates', v_vietqr_candidates,
+                'paidAt', NULL
+              )
+            ELSE NULL
+          END
+        ) ORDER BY m.position ASC
+      ),
+      '[]'::jsonb
+    )
+    INTO v_milestones
+    FROM ludy_crm.quote_payment_milestone m
+    WHERE m.org_id = v_quote.org_id AND m.quote_id = v_quote.id;
+  END IF;
+
+  IF v_quote.status IN ('sent', 'accepted') AND v_finance_on AND NOT v_has_milestones AND v_amount_due > 0 THEN
     SELECT pg_catalog.jsonb_build_object(
       'provider', i.provider,
       'status', i.status,
@@ -2140,38 +2428,24 @@ BEGIN
             THEN pg_catalog.to_char(v_quote.payment_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
             ELSE NULL END
         );
-      ELSIF v_effective_payment_status = 'unpaid'
-        AND NOT v_order_settled
-        AND (v_quote.status = 'accepted' OR v_quote.customer_response_at IS NULL)
-        AND NOT v_order_cancelled
-        AND NOT v_has_partial_collection
-        AND v_quote.issuer_entity_id IS NOT NULL
-        AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today) THEN
-        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('bankCode', c.bank_code, 'accountNumber', c.account_number))
-        INTO v_vietqr_candidates
-        FROM (
-          SELECT b.bank_code, b.account_number
-          FROM ludy_finance.bank_account_number b
-          WHERE b.org_id = v_quote.org_id
-            AND b.legal_entity_id = v_quote.issuer_entity_id
-            AND b.bank_code IS NOT NULL
-            AND pg_catalog.left(b.bank_account, 4) <> '1122'
-          ORDER BY (pg_catalog.left(b.bank_account, 4) = '1121') DESC, b.created_at ASC, b.id ASC
-          LIMIT 10
-        ) c;
-        IF v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
-          v_vietqr := pg_catalog.jsonb_build_object(
-            'status', 'pending',
-            'transferCode', v_quote.payment_code,
-            'amount', pg_catalog.trim_scale(v_amount_due)::text,
-            'currency', 'VND',
-            'candidates', v_vietqr_candidates,
-            'paidAt', NULL
-          );
-        END IF;
+      ELSIF v_can_pay_tranche
+        AND v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
+        v_vietqr := pg_catalog.jsonb_build_object(
+          'status', 'pending',
+          'transferCode', v_quote.payment_code,
+          'amount', pg_catalog.trim_scale(v_amount_due)::text,
+          'currency', 'VND',
+          'candidates', v_vietqr_candidates,
+          'paidAt', NULL
+        );
       END IF;
     END IF;
   END IF;
+
+  v_show_bank_note := CASE
+    WHEN v_has_milestones THEN (v_next_unpaid_pos IS NOT NULL AND NOT v_has_proposed_milestone AND v_can_pay_tranche)
+    ELSE (v_effective_payment_status = 'unpaid' AND v_amount_due > 0 AND NOT v_order_settled AND NOT v_has_partial_collection)
+  END;
 
   RETURN (
     SELECT pg_catalog.jsonb_build_object(
@@ -2190,9 +2464,9 @@ BEGIN
       'promoCode', v_quote.promo_code,
       'promoDiscountAmount', pg_catalog.trim_scale(v_quote.promo_discount_amount)::text,
       'promoTerms', v_promo_terms,
+      'total', v_quote.total::text,
       'giftCardCode', v_effective_gc_code,
       'giftCardAppliedAmount', pg_catalog.trim_scale(v_effective_gc_applied)::text,
-      'total', v_quote.total::text,
       'canSelfAccept', v_can_self_accept,
       'canRespond', v_can_respond,
       'acceptedByName', v_quote.accepted_by_name,
@@ -2219,7 +2493,7 @@ BEGIN
           'address', v_quote.seller_address,
           'phone', v_quote.seller_phone,
           'email', v_quote.seller_email,
-          'bankNote', CASE WHEN v_effective_payment_status = 'unpaid' AND v_amount_due > 0 AND NOT v_order_settled AND NOT v_has_partial_collection THEN v_quote.seller_bank_note ELSE NULL END)
+          'bankNote', CASE WHEN v_show_bank_note THEN v_quote.seller_bank_note ELSE NULL END)
         ELSE (
         SELECT pg_catalog.jsonb_build_object(
           'name', coalesce(e.name, t.name),
@@ -2227,7 +2501,7 @@ BEGIN
           'address', t.address,
           'phone', s.phone,
           'email', s.email,
-          'bankNote', CASE WHEN v_effective_payment_status = 'unpaid' AND v_amount_due > 0 AND NOT v_order_settled AND NOT v_has_partial_collection THEN s.bank_note ELSE NULL END)
+          'bankNote', CASE WHEN v_show_bank_note THEN s.bank_note ELSE NULL END)
         FROM ludy_kernel.tenant t
         LEFT JOIN ludy_kernel.legal_entity e ON e.org_id = t.org_id AND e.id = v_quote.issuer_entity_id
         LEFT JOIN ludy_crm.quote_setting s ON s.org_id = t.org_id
@@ -2258,20 +2532,11 @@ BEGIN
         FROM ludy_crm.quote_line l
         WHERE l.org_id = v_quote.org_id AND l.quote_id = v_quote.id), '[]'::jsonb),
       'paymentCollection', v_payment_collection,
-      'vietQr', v_vietqr));
+      'vietQr', v_vietqr,
+      'milestones', v_milestones,
+      'milestoneSummary', v_milestone_summary));
 END $$;
 REVOKE ALL ON FUNCTION ludy_crm.quote_link_view(text) FROM PUBLIC;
-DO $$
-DECLARE
-  r record;
-BEGIN
-  FOR r IN
-    SELECT rolname FROM pg_catalog.pg_roles
-    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
-  LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.quote_link_view(text) FROM %I', r.rolname);
-  END LOOP;
-END $$;
 GRANT EXECUTE ON FUNCTION ludy_crm.quote_link_view(text) TO ludy_app;
 
 -- ============================================================================
@@ -2295,6 +2560,13 @@ DECLARE
   v_vietqr jsonb := NULL;
   v_vietqr_candidates jsonb := NULL;
   v_has_partial_collection boolean := false;
+  v_has_milestones boolean := false;
+  v_has_proposed_milestone boolean := false;
+  v_next_unpaid_pos smallint := NULL;
+  v_milestones jsonb := '[]'::jsonb;
+  v_milestone_summary jsonb := NULL;
+  v_amount_due numeric(20, 4) := 0;
+  v_show_bank_note boolean := false;
   v_total_lines integer := 0;
   v_delivered_lines integer := 0;
   v_any_delivered boolean := false;
@@ -2302,7 +2574,6 @@ DECLARE
   v_shipments jsonb := '[]'::jsonb;
   v_return_claims jsonb := '[]'::jsonb;
   v_today_vn date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
-  v_amount_due numeric(20, 4) := 0;
 BEGIN
   IF p_token IS NULL OR pg_catalog.length(p_token) <> 43 OR p_token !~ '^[A-Za-z0-9_-]{43}$' THEN
     RETURN NULL;
@@ -2343,8 +2614,6 @@ BEGIN
   SET views = views + 1, first_viewed_at = COALESCE(first_viewed_at, pg_catalog.now())
   WHERE org_id = v_link.org_id AND id = v_link.id AND revoked_at IS NULL;
 
-  v_amount_due := GREATEST(v_order.total - COALESCE(v_order.gift_card_applied_amount, 0), 0);
-
   IF v_order.quote_id IS NOT NULL THEN
     SELECT COALESCE(q.payment_status, 'unpaid'), q.payment_code
     INTO v_quote_payment_status, v_quote_payment_code
@@ -2359,6 +2628,7 @@ BEGIN
   END;
 
   v_finance_on := ludy_kernel.org_app_on(v_order.org_id, 'finance');
+  v_amount_due := GREATEST(v_order.total - COALESCE(v_order.gift_card_applied_amount, 0), 0);
 
   -- Money already collected blocks a second transfer whether or not Finance is on now (#12423).
   IF v_order.status IN ('pending_confirmation', 'confirmed') THEN
@@ -2375,7 +2645,106 @@ BEGIN
     ) INTO v_has_partial_collection;
   END IF;
 
-  IF v_order.status IN ('pending_confirmation', 'confirmed') AND v_finance_on AND v_amount_due > 0 THEN
+  SELECT EXISTS (
+    SELECT 1 FROM ludy_crm.sales_order_payment_milestone m
+    WHERE m.org_id = v_order.org_id AND m.order_id = v_order.id
+  ) INTO v_has_milestones;
+
+  IF v_order.status IN ('pending_confirmation', 'confirmed') AND v_finance_on AND v_order.currency = 'VND'
+     AND v_order.total > 0
+     AND v_effective_payment_status = 'unpaid' AND NOT v_has_partial_collection AND v_order.issuer_entity_id IS NOT NULL THEN
+    SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('bankCode', c.bank_code, 'accountNumber', c.account_number))
+    INTO v_vietqr_candidates
+    FROM (
+      SELECT b.bank_code, b.account_number
+      FROM ludy_finance.bank_account_number b
+      WHERE b.org_id = v_order.org_id
+        AND b.legal_entity_id = v_order.issuer_entity_id
+        AND b.bank_code IS NOT NULL
+        AND pg_catalog.left(b.bank_account, 4) <> '1122'
+      ORDER BY (pg_catalog.left(b.bank_account, 4) = '1121') DESC, b.created_at ASC, b.id ASC
+      LIMIT 10
+    ) c;
+  END IF;
+
+  IF v_has_milestones THEN
+    SELECT
+      pg_catalog.min(m.position) FILTER (WHERE m.status = 'pending'),
+      COALESCE(pg_catalog.bool_or(m.status = 'pending' AND m.proposed_ref_id IS NOT NULL), false)
+    INTO v_next_unpaid_pos, v_has_proposed_milestone
+    FROM ludy_crm.sales_order_payment_milestone m
+    WHERE m.org_id = v_order.org_id AND m.order_id = v_order.id;
+
+    SELECT pg_catalog.jsonb_build_object(
+      'count', pg_catalog.count(*)::int,
+      'paidCount', pg_catalog.count(*) FILTER (WHERE m.status = 'paid')::int,
+      'waivedCount', pg_catalog.count(*) FILTER (WHERE m.status = 'waived')::int,
+      'pendingCount', pg_catalog.count(*) FILTER (WHERE m.status = 'pending')::int,
+      'paidAmount', pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount) FILTER (WHERE m.status = 'paid'), 0))::text,
+      'waivedAmount', pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount) FILTER (WHERE m.status = 'waived'), 0))::text,
+      'remainingAmount', pg_catalog.trim_scale(COALESCE(pg_catalog.sum(m.amount) FILTER (WHERE m.status = 'pending'), 0))::text,
+      'nextUnpaidPosition', v_next_unpaid_pos
+    )
+    INTO v_milestone_summary
+    FROM ludy_crm.sales_order_payment_milestone m
+    WHERE m.org_id = v_order.org_id AND m.order_id = v_order.id;
+
+    SELECT COALESCE(
+      pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'position', m.position,
+          'label', m.label,
+          'percent', CASE WHEN m.percent IS NOT NULL THEN pg_catalog.trim_scale(m.percent)::text ELSE NULL END,
+          'amount', pg_catalog.trim_scale(m.amount)::text,
+          'dueDate', CASE WHEN m.due_date IS NOT NULL THEN m.due_date::text ELSE NULL END,
+          'status', m.status,
+          'paidAt', CASE WHEN m.paid_at IS NOT NULL
+            THEN pg_catalog.to_char(m.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END,
+          'waivedAt', CASE WHEN m.waived_at IS NOT NULL
+            THEN pg_catalog.to_char(m.waived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END,
+          'paymentCode', CASE WHEN v_order.currency = 'VND' THEN m.payment_code ELSE NULL END,
+          'vietQr', CASE
+            WHEN v_finance_on AND v_order.status IN ('pending_confirmation', 'confirmed')
+              AND v_order.currency = 'VND' AND m.payment_code IS NOT NULL AND m.status = 'paid' THEN
+              pg_catalog.jsonb_build_object(
+                'status', 'paid',
+                'transferCode', m.payment_code,
+                'amount', pg_catalog.trim_scale(m.amount)::text,
+                'currency', 'VND',
+                'bankCode', NULL,
+                'accountNumber', NULL,
+                'paidAt', CASE WHEN m.paid_at IS NOT NULL
+                  THEN pg_catalog.to_char(m.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                  ELSE NULL END
+              )
+            WHEN v_finance_on AND v_order.status IN ('pending_confirmation', 'confirmed')
+              AND v_order.currency = 'VND' AND m.payment_code IS NOT NULL
+              AND m.status = 'pending' AND m.position = v_next_unpaid_pos
+              AND m.proposed_ref_id IS NULL AND NOT v_has_proposed_milestone
+              AND v_effective_payment_status = 'unpaid' AND NOT v_has_partial_collection
+              AND v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
+              pg_catalog.jsonb_build_object(
+                'status', 'pending',
+                'transferCode', m.payment_code,
+                'amount', pg_catalog.trim_scale(m.amount)::text,
+                'currency', 'VND',
+                'candidates', v_vietqr_candidates,
+                'paidAt', NULL
+              )
+            ELSE NULL
+          END
+        ) ORDER BY m.position ASC
+      ),
+      '[]'::jsonb
+    )
+    INTO v_milestones
+    FROM ludy_crm.sales_order_payment_milestone m
+    WHERE m.org_id = v_order.org_id AND m.order_id = v_order.id;
+  END IF;
+
+  IF v_order.status IN ('pending_confirmation', 'confirmed') AND v_finance_on AND NOT v_has_milestones AND v_amount_due > 0 THEN
     SELECT pg_catalog.jsonb_build_object(
       'provider', i.provider,
       'status', i.status,
@@ -2430,32 +2799,27 @@ BEGIN
         );
       ELSIF v_effective_payment_status = 'unpaid'
         AND NOT v_has_partial_collection
-        AND v_order.issuer_entity_id IS NOT NULL THEN
-        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('bankCode', c.bank_code, 'accountNumber', c.account_number))
-        INTO v_vietqr_candidates
-        FROM (
-          SELECT b.bank_code, b.account_number
-          FROM ludy_finance.bank_account_number b
-          WHERE b.org_id = v_order.org_id
-            AND b.legal_entity_id = v_order.issuer_entity_id
-            AND b.bank_code IS NOT NULL
-            AND pg_catalog.left(b.bank_account, 4) <> '1122'
-          ORDER BY (pg_catalog.left(b.bank_account, 4) = '1121') DESC, b.created_at ASC, b.id ASC
-          LIMIT 10
-        ) c;
-        IF v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
-          v_vietqr := pg_catalog.jsonb_build_object(
-            'status', 'pending',
-            'transferCode', v_order.payment_code,
-            'amount', pg_catalog.trim_scale(v_amount_due)::text,
-            'currency', 'VND',
-            'candidates', v_vietqr_candidates,
-            'paidAt', NULL
-          );
-        END IF;
+        AND v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
+        v_vietqr := pg_catalog.jsonb_build_object(
+          'status', 'pending',
+          'transferCode', v_order.payment_code,
+          'amount', pg_catalog.trim_scale(v_amount_due)::text,
+          'currency', 'VND',
+          'candidates', v_vietqr_candidates,
+          'paidAt', NULL
+        );
       END IF;
     END IF;
   END IF;
+
+  v_show_bank_note := (
+    v_order.status IN ('pending_confirmation', 'confirmed')
+    AND v_order.total > 0
+    AND v_effective_payment_status = 'unpaid'
+    AND NOT v_has_partial_collection
+    AND (v_has_milestones OR v_amount_due > 0)
+    AND (NOT v_has_milestones OR (v_next_unpaid_pos IS NOT NULL AND NOT v_has_proposed_milestone))
+  );
 
   -- Zero-PII line-level delivery progress.
   SELECT
@@ -2515,7 +2879,7 @@ BEGIN
     LIMIT 5
   ) s;
 
-  -- Zero-UUID, zero-internal-note order return/exchange/warranty claims (LIMIT 20).
+  -- Zero-UUID, zero-internal-note order return/exchange/warranty claims (LIMIT 20; carried from Wave H5 #12631).
   SELECT COALESCE(
     pg_catalog.jsonb_agg(
       pg_catalog.jsonb_build_object(
@@ -2564,9 +2928,9 @@ BEGIN
       'vatAmount', pg_catalog.trim_scale(v_order.vat_amount)::text,
       'promoCode', v_order.promo_code,
       'promoDiscountAmount', pg_catalog.trim_scale(v_order.promo_discount_amount)::text,
+      'total', pg_catalog.trim_scale(v_order.total)::text,
       'giftCardCode', v_order.gift_card_code,
       'giftCardAppliedAmount', pg_catalog.trim_scale(COALESCE(v_order.gift_card_applied_amount, 0))::text,
-      'total', pg_catalog.trim_scale(v_order.total)::text,
       'paymentCode', CASE WHEN v_order.currency = 'VND' THEN v_order.payment_code ELSE NULL END,
       'paymentStatus', v_effective_payment_status,
       'paymentPaidAt', CASE WHEN v_order.payment_paid_at IS NOT NULL
@@ -2579,11 +2943,7 @@ BEGIN
           'address', v_tenant.address,
           'phone', s.phone,
           'email', s.email,
-          'bankNote', CASE
-            WHEN v_order.status IN ('pending_confirmation', 'confirmed') AND v_effective_payment_status = 'unpaid' AND v_amount_due > 0 AND NOT v_has_partial_collection
-            THEN s.bank_note
-            ELSE NULL
-          END
+          'bankNote', CASE WHEN v_show_bank_note THEN s.bank_note ELSE NULL END
         )
         FROM (SELECT 1) AS _one
         LEFT JOIN ludy_kernel.legal_entity e ON e.org_id = v_order.org_id AND e.id = v_order.issuer_entity_id
@@ -2674,10 +3034,13 @@ BEGIN
       'returnClaims', v_return_claims,
       'paymentCollection', v_payment_collection,
       'vietQr', v_vietqr,
-      'hasPartialCollection', v_has_partial_collection
+      'hasPartialCollection', v_has_partial_collection,
+      'milestones', v_milestones,
+      'milestoneSummary', v_milestone_summary
     )
   );
 END $$;
+
 REVOKE ALL ON FUNCTION ludy_crm.sales_order_link_view(text) FROM PUBLIC;
 DO $$
 DECLARE
@@ -3694,7 +4057,7 @@ DECLARE
     'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
     'ludy_kernel.ai_step', 'ludy_kernel.coworker_provision_retry', 'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
     'ludy_finance.intake_item', 'ludy_finance.intake_classification_rule', 'ludy_finance.intake_batch', 'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.export_template', 'ludy_finance.balance_confirmation_request', 'ludy_finance.document_request_item', 'ludy_finance.document_request', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.payment_collection_webhook_event', 'ludy_finance.payment_collection_intent', 'ludy_finance.virtual_account_assignment', 'ludy_finance.payment_reminder_log', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_loyalty', 'ludy_crm.loyalty_tier', 'ludy_crm.party_profile', 'ludy_crm.price_list_item', 'ludy_crm.price_list', 'ludy_crm.item_bundle_line', 'ludy_crm.item_bundle', 'ludy_crm.sales_target', 'ludy_crm.rep_style_profile', 'ludy_crm.party_attention_seen', 'ludy_crm.party_whatsapp_consent', 'ludy_crm.whatsapp_template_send', 'ludy_crm.whatsapp_template', 'ludy_crm.whatsapp_template_config', 'ludy_crm.party_zns_consent', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.order_zns_template', 'ludy_crm.booking_zns_config', 'ludy_crm.session_credit_ledger', 'ludy_crm.customer_service_pack', 'ludy_crm.service_pack_template', 'ludy_crm.customer_feedback', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
-    'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.referral_conversion', 'ludy_crm.customer_referral_code', 'ludy_crm.referral_program', 'ludy_crm.promo_redemption', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.order_return_claim', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.customer_portal_link', 'ludy_crm.gift_card_ledger', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.gift_card', 'ludy_crm.promo_code', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
+    'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.referral_conversion', 'ludy_crm.customer_referral_code', 'ludy_crm.referral_program', 'ludy_crm.promo_redemption', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.order_return_claim', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.gift_card_ledger', 'ludy_crm.sales_order_payment_milestone', 'ludy_crm.customer_portal_link', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote_payment_milestone', 'ludy_crm.quote', 'ludy_crm.gift_card', 'ludy_crm.promo_code', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page',
     'ludy_social.campaign_qr_scan_daily', 'ludy_social.campaign_qr',

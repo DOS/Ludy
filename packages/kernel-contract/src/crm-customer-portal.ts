@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { CRM_PROMO_DISCOUNT_KINDS } from './crm-promo-codes.ts';
 import { REFERRAL_VOUCHER_STATUSES } from './crm-referrals.ts';
 import { zPublicOrderVietQr, ORDER_FULFILLMENT_STATUSES } from './crm-sales-orders.ts';
+import { zMilestoneSummary, zPublicSalesOrderMilestone } from './crm-payment-milestones.ts';
 import { zCustomerPortalPublicFeedbackStatus } from './crm-feedback.ts';
 import {
   ORDER_RETURN_TARGET_REF_PATTERN,
@@ -145,6 +146,8 @@ export const zCustomerPortalPublicOrder = z.strictObject({
   paymentPaidAt: z.string().nullable(),
   hasPartialCollection: z.boolean(),
   vietQr: zPublicOrderVietQr.nullable(),
+  milestones: z.array(zPublicSalesOrderMilestone).optional(),
+  milestoneSummary: zMilestoneSummary.nullable().optional(),
   fulfillment: z.strictObject({
     status: z.enum(ORDER_FULFILLMENT_STATUSES),
     deliveredLines: z.number().int(),

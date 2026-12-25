@@ -53,6 +53,7 @@ import {
   zEngageWakeLeads,
   zEngageWakeOccasions,
   zEngageWakeGiftCards,
+  zEngageWakeOrderMilestones,
   zEngageWakeServicePacks,
   zEngageWakeSocial,
   zEngageWakeAdsAutoboostRefusals,
@@ -76,11 +77,13 @@ import {
   type EngageWakeEmail,
   type EngageWakeEmailFacts,
   type EngageWakeLeads,
+  type EngageWakeOrderMilestones,
   type EngageWakeReadName,
   type EngageWakeGiftCards,
   type EngageWakeServicePacks,
   type EngageWakeShipmentStatus,
   type EngageWakeSocial,
+  type OrderMilestoneWakeUrgency,
   type SocialPackOccasion,
 } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -295,6 +298,37 @@ export function crmReferralRewardItems(read: EngageWakeCrmReferralRewards): Line
           reward_value: rewardValue,
           currency: currencyWord(r.currency),
           rewarded_on: r.rewardedOn,
+        },
+      });
+    }
+  }
+  return out;
+}
+
+// Deterministic UUIDs per urgency level so the seen-key fits `^engage_order_milestone_due(:<uuid>){1,3}:<yyyy-mm-dd>$`
+// and a milestone wakes once when due_soon and once again if it later becomes overdue (#12627, Wave H1).
+export const ORDER_MILESTONE_URGENCY_KEY_IDS: Readonly<Record<OrderMilestoneWakeUrgency, string>> = Object.freeze({
+  due_soon: '00000000-0000-4000-8000-0000000000b1',
+  overdue: '00000000-0000-4000-8000-0000000000b2',
+});
+
+// Sales order payment milestone due soon or overdue wake rule (crm.wake.order_milestones, #12627, Wave H1):
+// zero-PII ids, due day, decimal tranche amount, currency word, and urgency enum only.
+export function crmOrderMilestoneItems(read: EngageWakeOrderMilestones): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const m of read.milestones) {
+    const amount = wakeAmount(m.amount);
+    if (amount !== null) {
+      out.push({
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${m.milestoneId}:${ORDER_MILESTONE_URGENCY_KEY_IDS[m.urgency]}:${m.dueOn}`,
+        data: {
+          order_id: m.orderId,
+          milestone_id: m.milestoneId,
+          due_on: m.dueOn,
+          amount,
+          currency: currencyWord(m.currency),
+          urgency: m.urgency,
         },
       });
     }
@@ -655,7 +689,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.csat_low_received', 'engage.order_return_claim_received', 'engage.referral_won', 'engage.referral_reward_earned', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.order_milestone_due', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.csat_low_received', 'engage.order_return_claim_received', 'engage.referral_won', 'engage.referral_reward_earned', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const tracker: PassFaultTracker = { failed: new Map(), succeeded: new Set() };
@@ -1091,6 +1125,47 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           tracker,
         );
         if (znsUnknown) out.push(...crmZnsUnknownItems(znsUnknown));
+        // Sales order payment milestones due soon or overdue (#12627, Wave H1): zero-PII ids, due date, amount, currency, and urgency.
+        // Post-filter partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const orderMilestones = await readPages<EngageWakeOrderMilestones>(
+          runtime,
+          'crm.wake.order_milestones',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.order_milestones', grant, zEngageWakeOrderMilestones, raw, tracker),
+          (pages) => ({ milestones: pages.flatMap((p) => p.milestones) }),
+          (p) => p.milestones.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (orderMilestones && orderMilestones.milestones.length > 0) {
+          const uniquePartyIds = [...new Set(orderMilestones.milestones.map((m) => m.partyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(
+              `[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping order milestone wake items`,
+            );
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(
+              ...crmOrderMilestoneItems({
+                milestones: orderMilestones.milestones.filter((m) => !suppressed.has(m.partyId)),
+              }),
+            );
+          }
+        }
         // Dy's weekly sales note (#8181): Monday 07:00+ Vietnam time, once per org per week, skipped when CRM or Notes is switched off.
         if (!plan.appsOff.includes('crm') && !plan.appsOff.includes('notes')) {
           out.push(...salesWeekItems(now(), grant.orgId));

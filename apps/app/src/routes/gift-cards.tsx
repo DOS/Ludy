@@ -97,6 +97,8 @@ export function GiftCardsPage() {
   const [issueCreateLink, setIssueCreateLink] = useState(true);
   const [issueError, setIssueError] = useState<string | null>(null);
   const [issuedShareUrl, setIssuedShareUrl] = useState<string | null>(null);
+  const [issuedCardForLinkRetry, setIssuedCardForLinkRetry] = useState<{ id: string; code: string } | null>(null);
+  const [issuedLinkError, setIssuedLinkError] = useState<string | null>(null);
 
   // Redeem dialog state.
   const [redeemCard, setRedeemCard] = useState<GiftCardView | null>(null);
@@ -171,10 +173,15 @@ export function GiftCardsPage() {
         ...(issueNote.trim() !== '' ? { note: issueNote.trim() } : {}),
         expiresInDays,
       });
-      const publicLink = issueCreateLink
-        ? await client.crm.giftCards.linkCreate({ giftCardId: res.card.id })
-        : null;
-      return { ...res, publicLink };
+      if (!issueCreateLink) {
+        return { ...res, publicLink: null, linkError: null as string | null };
+      }
+      try {
+        const publicLink = await client.crm.giftCards.linkCreate({ giftCardId: res.card.id });
+        return { ...res, publicLink, linkError: null as string | null };
+      } catch (linkErr) {
+        return { ...res, publicLink: null, linkError: errorMessage(linkErr) };
+      }
     },
     onSuccess: (res) => {
       setIssueError(null);
@@ -184,11 +191,32 @@ export function GiftCardsPage() {
         const url = `${window.location.origin}${res.publicLink.path}`;
         setSessionLinks((prev) => ({ ...prev, [res.card.id]: url }));
         setIssuedShareUrl(url);
+        setIssuedCardForLinkRetry(null);
+        setIssuedLinkError(null);
+      } else if (res.linkError) {
+        setIssuedCardForLinkRetry({ id: res.card.id, code: res.card.code });
+        setIssuedLinkError(res.linkError);
       } else {
+        setIssuedCardForLinkRetry(null);
+        setIssuedLinkError(null);
         setIssueOpen(false);
       }
     },
     onError: (err) => setIssueError(errorMessage(err)),
+  });
+
+  const retryIssueLinkMutation = useMutation({
+    mutationFn: (giftCardId: string) => client.crm.giftCards.linkCreate({ giftCardId }),
+    onSuccess: (res) => {
+      const url = `${window.location.origin}${res.path}`;
+      setSessionLinks((prev) => ({ ...prev, [res.giftCardId]: url }));
+      setIssuedShareUrl(url);
+      setIssuedCardForLinkRetry(null);
+      setIssuedLinkError(null);
+      invalidateGiftCards();
+      toast(t('toast.linkCreated'), 'success');
+    },
+    onError: (err) => setIssuedLinkError(errorMessage(err)),
   });
 
   const redeemMutation = useMutation({
@@ -618,7 +646,17 @@ export function GiftCardsPage() {
       )}
 
       {/* Issue Gift Card / Store Credit Dialog */}
-      <Dialog open={issueOpen} onOpenChange={(open) => { setIssueOpen(open); if (!open) setIssuedShareUrl(null); }}>
+      <Dialog
+        open={issueOpen}
+        onOpenChange={(open) => {
+          setIssueOpen(open);
+          if (!open) {
+            setIssuedShareUrl(null);
+            setIssuedCardForLinkRetry(null);
+            setIssuedLinkError(null);
+          }
+        }}
+      >
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg" closeLabel={tCommon('close')} data-testid="gift-card-issue-dialog">
           <DialogHeader>
             <DialogTitle>{t('issueDialog.title')}</DialogTitle>
@@ -642,6 +680,27 @@ export function GiftCardsPage() {
                   }}
                 >
                   {t('actions.copyLink')}
+                </Button>
+                <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={() => setIssueOpen(false)}>
+                  {tCommon('close')}
+                </Button>
+              </div>
+            </div>
+          ) : issuedCardForLinkRetry ? (
+            <div className="space-y-4 py-2" data-testid="gift-card-issued-link-retry">
+              <p className="text-sm text-foreground">
+                {t('issueDialog.issuedLinkFailedHint', { code: issuedCardForLinkRetry.code })}
+              </p>
+              {issuedLinkError && <ErrorText>{issuedLinkError}</ErrorText>}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  disabled={retryIssueLinkMutation.isPending}
+                  onClick={() => retryIssueLinkMutation.mutate(issuedCardForLinkRetry.id)}
+                >
+                  {t('issueDialog.retryCreateLink')}
                 </Button>
                 <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={() => setIssueOpen(false)}>
                   {tCommon('close')}

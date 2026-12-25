@@ -589,7 +589,6 @@ export const giftCardIssue = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  target: () => ({ type: 'crm.gift_card', id: null }),
   handler: async (ctx, input): Promise<GiftCardIssueResult> => {
     const userId = requireUserActor(ctx.actor);
     const amount = money(input.amount);
@@ -836,7 +835,7 @@ export const giftCardRedeem = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: STAFF,
-  target: (input) => ({ type: 'crm.gift_card', id: input.giftCardId ?? null }),
+  target: (input) => (input.giftCardId ? { type: 'crm.gift_card', id: input.giftCardId } : null),
   handler: async (ctx, input): Promise<GiftCardRedeemResult> => {
     const userId = requireUserActor(ctx.actor);
 
@@ -1891,12 +1890,12 @@ export const giftCardSendExpiryReminder = defineCommand({
       throw new DomainError('GIFT_CARD_NO_EMAIL', 422, 'Khách hàng chưa có địa chỉ email để gửi nhắc hạn thẻ');
     }
 
-    const addrHash = mailAddressHash(email);
-    const [suppressed, unsub] = await Promise.all([
-      isSuppressed(ctx.trx, ctx.orgId, addrHash),
-      isEmailUnsubscribed(ctx.trx, ctx.orgId, addrHash),
-    ]);
-    if (suppressed || unsub) {
+    const addrHash = await mailAddressHash(ctx, email);
+    if (
+      (await isSuppressed(ctx, addrHash, 'transactional', ctx.now)) ||
+      (await isSuppressed(ctx, addrHash, 'marketing', ctx.now)) ||
+      (await isEmailUnsubscribed(ctx, email, party.canonicalId))
+    ) {
       throw new DomainError(
         'GIFT_CARD_EMAIL_SUPPRESSED',
         422,

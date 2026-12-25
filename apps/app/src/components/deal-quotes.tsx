@@ -48,6 +48,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { DealOrders, QuoteDecisionPanel, canDecideQuote, type QuoteDecisionMode } from './deal-orders.tsx';
+import { PaymentMilestoneEditor } from './payment-milestone-editor.tsx';
 import { ProposalSurface } from './proposal-surface.tsx';
 import { QuoteDealOffers } from './quote-deal-offers.tsx';
 import { QUOTE_SETTINGS_ID } from './quote-settings-card.tsx';
@@ -670,6 +671,12 @@ export function QuoteEditor({
   );
   const removePromo = useMutation(
     orpc.crm.quotes.removePromo.mutationOptions({
+      onSuccess: refreshQuotes,
+      onError: refreshQuotes,
+    }),
+  );
+  const setQuoteMilestones = useMutation(
+    orpc.crm.quotes.setMilestones.mutationOptions({
       onSuccess: refreshQuotes,
       onError: refreshQuotes,
     }),
@@ -1697,6 +1704,28 @@ export function QuoteEditor({
                     )}
                     {applyGiftCard.error && <ErrorText>{errorMessage(applyGiftCard.error)}</ErrorText>}
                   </div>
+                </div>
+              )}
+              {!readOnly && quote.status === 'draft' && (
+                <div className="space-y-1.5 border-t border-border pt-2.5">
+                  <PaymentMilestoneEditor
+                    mode="quote"
+                    total={quote.total}
+                    currency={quote.currency ?? 'VND'}
+                    existing={quote.milestones ?? []}
+                    disabled={dirty}
+                    saving={setQuoteMilestones.isPending}
+                    error={setQuoteMilestones.error ? errorMessage(setQuoteMilestones.error) : null}
+                    onSave={(milestones) =>
+                      setQuoteMilestones.mutate({
+                        quoteId: quote.id,
+                        version: quote.version,
+                        milestones,
+                      })
+                    }
+                    testIdPrefix="quote-milestone"
+                  />
+                  {dirty && <p className="text-xs text-muted-foreground">{t('orders.milestones.saveDraftFirst')}</p>}
                 </div>
               )}
               {invalid !== null && <ErrorText>{t('editor.lineInvalid', { n: String(invalid) })}</ErrorText>}

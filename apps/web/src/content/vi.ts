@@ -1,3 +1,4 @@
+import { pricingVi } from './pricing';
 import { N, team } from './roster';
 import { GITHUB_URL } from './site';
 // Vietnamese copy of the landing page (the default language). en.ts mirrors this shape; the Dictionary type keeps
@@ -698,41 +699,7 @@ export const vi = {
       { key: 'export', title: 'Không khóa dữ liệu', body: 'Xuất toàn bộ sổ sách Excel, ghi chú Markdown và tệp chứng từ gốc khi cần chuyển hệ thống.' },
     ],
   },
-  pricing: {
-    title: 'Chọn cách bắt đầu phù hợp',
-    lead: 'Dùng ngay bản Ludy Cloud không cần cấu hình, hoặc tự host miễn phí trên máy chủ riêng.',
-    cloud: {
-      badge: 'Khuyên dùng',
-      name: 'Ludy Cloud',
-      price: 'Dùng thử miễn phí',
-      body: 'Sẵn sàng dùng ngay cho đội ngũ doanh nghiệp nhỏ, không cần cài đặt hay bảo trì máy chủ.',
-      items: [
-        'Đủ 6 ứng dụng dùng chung một dữ liệu',
-        'Cập nhật tính năng mới và sao lưu tự động',
-        'Sẵn sàng dùng ngay với đội đồng nghiệp AI',
-        'Xuất toàn bộ dữ liệu bất cứ lúc nào',
-      ],
-      cta: 'Dùng thử miễn phí',
-    },
-    selfHost: {
-      tag: 'AGPL-3.0',
-      name: 'Tự host',
-      price: 'Miễn phí mãi mãi',
-      body: 'Toàn bộ mã nguồn mở chạy gọn bằng Docker Compose trên hạ tầng của công ty bạn.',
-      items: [
-        'Đầy đủ mọi phân hệ và bộ kiểm thử',
-        'Chạy một lệnh qua Docker Compose',
-        'Tự chọn model AI bất kỳ, hỗ trợ chạy nội bộ',
-        'Dữ liệu lưu hoàn toàn trên máy chủ riêng',
-      ],
-      command: 'git clone https://github.com/DOS/Ludy.git\ncd Ludy\ndocker compose up',
-      copy: 'Chép lệnh',
-      copied: 'Đã chép',
-      copyFail: 'Không chép được. Hãy chọn lệnh và chép thủ công.',
-      openHint: 'Sau khi khởi động, mở http://localhost:8080 để tạo tài khoản đầu tiên.',
-      cta: 'Hướng dẫn tự host',
-    },
-  },
+  pricing: pricingVi,
   faq: {
     title: 'Câu hỏi thường gặp',
     items: [

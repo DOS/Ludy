@@ -118,8 +118,8 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
 
   async function createDraftQuote(orgId: string, owner: string, partyId: string, unitPrice = '1500000') {
     const actor = asUser(owner);
-    const pipelines = await rt.query<Array<{ stages: PipelineStage[] }>>('crm.pipeline.list', {}, { actor, orgId });
-    const openStage = pipelines[0]!.stages.find((s) => s.kind === 'open')!;
+    const stages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor, orgId });
+    const openStage = stages.find((s) => s.kind === 'open')!;
     const deal = await rt.execute<Deal>(
       'crm.deal.create',
       {
@@ -342,9 +342,9 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
     ).rejects.toMatchObject({ code: 'GIFT_CARD_VOIDED', status: 409 });
 
     const listRes = await rt.query<GiftCardListResult>('crm.gift_card.list', {}, { actor, orgId });
-    expect(listRes.cards.length).toBe(2);
-    expect(listRes.activeCount).toBe(0);
-    expect(listRes.totalActiveBalanceVnd).toBe('0');
+    expect(listRes.cards.length).toBe(3);
+    expect(listRes.activeCount).toBe(1);
+    expect(listRes.totalActiveBalanceVnd).toBe('500000');
 
     const summary = await rt.query<GiftCardPartySummaryResult>(
       'crm.gift_card.party_summary',
@@ -608,8 +608,8 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
 
     // 2. Public quote self-accept deselecting an optional line so total < gift_card_applied_amount clamps & restores excess,
     //    then cancelling that order restores the remaining applied balance.
-    const pipelines = await rt.query<Array<{ stages: PipelineStage[] }>>('crm.pipeline.list', {}, { actor, orgId });
-    const openStage = pipelines[0]!.stages.find((s) => s.kind === 'open')!;
+    const stages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor, orgId });
+    const openStage = stages.find((s) => s.kind === 'open')!;
     const dealOpt = await rt.execute<Deal>(
       'crm.deal.create',
       { title: 'Deal Optional Lines', stageId: openStage.id, partyId, amount: '700000', currency: 'VND' },

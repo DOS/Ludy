@@ -179,6 +179,10 @@ export const crmWakeFacts = defineQuery({
         AND o.total > 0
         AND (q.id IS NULL OR q.payment_status = 'unpaid')
         AND GREATEST(o.total - COALESCE(o.gift_card_applied_amount, 0), 0) > 0
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_crm.sales_order_payment_milestone m
+          WHERE m.org_id = o.org_id AND m.order_id = o.id
+        )
         AND o.confirmed_at <= ${unpaidOrderBefore}::timestamptz
         AND o.confirmed_at >= ${raisedSince}::timestamptz
       ORDER BY o.confirmed_at DESC, o.id

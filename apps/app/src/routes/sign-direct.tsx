@@ -14,7 +14,7 @@ import { Stepper } from '@ludy/ui/components/stepper';
 import { cn } from '@ludy/ui/lib/utils';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
-import { SignPostSignReceiptCard } from '../components/sign/SignPostSignReceiptCard.tsx';
+import { PostSignReceiptCard } from '../components/sign/post-sign-receipt-card.tsx';
 import {
   getBrandedCtaAttributes,
   SignBrandedFooter,
@@ -348,8 +348,8 @@ export interface SignDirectCompletedViewProps {
 
 export function SignDirectCompletedView({ viewState, onPrint }: SignDirectCompletedViewProps) {
   return (
-    <div className="space-y-4" data-testid="sign-direct-completed">
-      <SignPostSignReceiptCard
+    <div className="w-full min-w-0 space-y-4" data-testid="sign-direct-completed">
+      <PostSignReceiptCard
         receipt={{
           title: viewState.title,
           orgName: viewState.orgName,
@@ -360,6 +360,7 @@ export function SignDirectCompletedView({ viewState, onPrint }: SignDirectComple
           completedAt: viewState.completedAt,
           hasSealedPdf: viewState.hasSealedPdf,
           hasCertificate: viewState.hasCertificate,
+          sealedSha256: viewState.sealedSha256,
           hasCountersigner: viewState.hasCountersigner,
           countersignerRoleLabel: viewState.countersignerRoleLabel,
           signers: viewState.signers,

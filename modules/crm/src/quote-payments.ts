@@ -105,6 +105,9 @@ export const quoteSyncPaymentMatches = defineCommand({
         .where('sent_at', 'is not', null)
         .where(
           sql<boolean>`NOT (status = 'accepted' AND EXISTS (SELECT 1 FROM ludy_crm.sales_order o WHERE o.org_id = ludy_crm.quote.org_id AND o.quote_id = ludy_crm.quote.id AND o.status = 'cancelled'))`,
+        )
+        .where(
+          sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_crm.quote_payment_milestone qm WHERE qm.org_id = ludy_crm.quote.org_id AND qm.quote_id = ludy_crm.quote.id)`,
         );
       if (input.quoteId) query = query.where('id', '=', input.quoteId);
       if (input.referenceId) {
@@ -311,6 +314,30 @@ export const quoteConfirmPayment = defineCommand({
     }
     if (quote.payment_status === 'paid') {
       throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá này đã được xác nhận thanh toán');
+    }
+    const [hasQuoteMilestones, hasOrderMilestones] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_crm.quote_payment_milestone')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('quote_id', '=', quote.id)
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_crm.sales_order_payment_milestone as m')
+        .innerJoin('ludy_crm.sales_order as o', (j) => j.onRef('o.org_id', '=', 'm.org_id').onRef('o.id', '=', 'm.order_id'))
+        .select('m.id')
+        .where('m.org_id', '=', ctx.orgId)
+        .where('o.quote_id', '=', quote.id)
+        .limit(1)
+        .executeTakeFirst(),
+    ]);
+    if (hasQuoteMilestones || hasOrderMilestones) {
+      throw new DomainError(
+        'ORDER_HAS_MILESTONES',
+        409,
+        'Báo giá này có lịch thanh toán theo đợt; hãy xác nhận thanh toán từng đợt trên đơn hàng',
+      );
     }
 
     const linkedOrder =

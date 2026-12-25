@@ -14,6 +14,7 @@ import {
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   GIFT_CARD_KINDS,
   MINUTES_WAKE_TYPE,
+  ORDER_MILESTONE_WAKE_URGENCIES,
   SOCIAL_PACK_OCCASIONS,
   PROJECTS_AUTOMATION_WAKE_TYPE,
   PROJECT_AUTOMATION_TASK_STATUSES,
@@ -111,6 +112,11 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.quote_overdue': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', valid_until: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
   // Confirmed sales order remaining unpaid past 24h (#12303, Wave E1): order id, confirmed date, amount, and currency word only (zero PII).
   'engage.order_unpaid': { scope: ENGAGE, fields: { order_id: 'id', confirmed_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
+  // Sales order payment milestone due soon or overdue (#12627, Wave H1): ids, due day, tranche amount, currency word, and urgency enum only (zero PII).
+  'engage.order_milestone_due': {
+    scope: ENGAGE,
+    fields: { order_id: 'id', milestone_id: 'id', due_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES, urgency: ORDER_MILESTONE_WAKE_URGENCIES },
+  },
   // Self-service landing-page mini-catalog order placed (#12504, Wave G1): ids, Vietnam placed_on day, decimal amount, currency word, and VIP tier word only (zero PII). Not a sweep rule (ENGAGE_WAKE_RULES).
   [SELF_SERVICE_ORDER_WAKE_TYPE]: { scope: ENGAGE, fields: { order_id: 'id', page_id: 'id', placed_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES, vip_tier: SELF_SERVICE_ORDER_VIP_TIERS } },
   // Customer loyalty tier upgrade & near-next-tier signals (#12391, Wave F5): ids, decimal amount, currency word, and Vietnam day only (zero PII).

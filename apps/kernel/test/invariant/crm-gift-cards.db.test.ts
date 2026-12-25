@@ -255,9 +255,8 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
     ).rejects.toMatchObject({ status: 404 });
 
     // Store credit is strictly bound to its customer party on quotes.
-    await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
-    const pipelines = await rt.query<Array<{ stages: PipelineStage[] }>>('crm.pipeline.list', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
-    const openStage = pipelines[0]!.stages.find((s) => s.kind === 'open')!;
+    const stages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    const openStage = stages.find((s) => s.kind === 'open')!;
     const dealOther = await rt.execute<{ id: string }>(
       'crm.deal.create',
       { title: 'Other party deal', stageId: openStage.id, partyId: orgA.otherPartyId, amount: '900000', currency: 'VND' },
@@ -455,7 +454,7 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
 
     // PDPL export includes gift card personal data; PDPL erasure scrubs recipient_label/note, revokes public link,
     // sets erased_at, and erases the pending expiry reminder proposal via engage_proposal_erase_gone.
-    const found = await rt.query<PersonalDataResult>(
+    const found = await rt.execute<PersonalDataResult>(
       'kernel.personal_data.find',
       { value: orgA.buyerEmail },
       { actor: asUser(orgA.owner, true), orgId: orgA.orgId },
@@ -581,5 +580,41 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
       { actor: asUser(viewer), orgId: orgB.orgId },
     );
     expect(viewerSummary.cards.find((c) => c.id === prefixed.card.id)?.code).toBe(expectedMasked);
+
+    // Viewer also sees only masked giftCardCode on crm.sales_order.get and crm.sales_order.payment_info.
+    const orderStages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(orgB.owner), orgId: orgB.orgId });
+    const orderOpenStage = orderStages.find((s) => s.kind === 'open')!;
+    const dealB = await rt.execute<{ id: string }>(
+      'crm.deal.create',
+      { title: 'Viewer Mask Order Deal', stageId: orderOpenStage.id, partyId: orgB.partyId, amount: '900000', currency: 'VND' },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    const directOrder = await rt.execute<{ id: string }>(
+      'crm.sales_order.create_direct',
+      {
+        dealId: dealB.id,
+        partyId: orgB.partyId,
+        currency: 'VND',
+        lines: [{ kind: 'item', description: 'Goi cham soc', unit: 'goi', quantity: '1', unitPrice: '900000', vatRate: '0%' }],
+      },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    await rt.execute<GiftCardRedeemResult>(
+      'crm.gift_card.redeem',
+      { giftCardId: prefixed.card.id, salesOrderId: directOrder.id, amount: '200000' },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    const viewerOrder = await rt.query<{ giftCardCode: string | null }>(
+      'crm.sales_order.get',
+      { orderId: directOrder.id },
+      { actor: asUser(viewer), orgId: orgB.orgId },
+    );
+    expect(viewerOrder.giftCardCode).toBe(expectedMasked);
+    const viewerPaymentInfo = await rt.query<{ giftCardCode: string | null }>(
+      'crm.sales_order.payment_info',
+      { orderId: directOrder.id },
+      { actor: asUser(viewer), orgId: orgB.orgId },
+    );
+    expect(viewerPaymentInfo.giftCardCode).toBe(expectedMasked);
   });
 });

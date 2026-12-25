@@ -368,7 +368,7 @@ function hasPayDiff(spec: {
   );
 }
 
-function rowHasPayChange(row: Pick<
+export function rowHasPayChange(row: Pick<
   RawLifecycleChangeRow,
   | 'previous_pay_basis'
   | 'new_pay_basis'
@@ -1363,24 +1363,50 @@ export const jobPayChangeCreate = defineCommand({
     }
 
     const effectivePayBasis = input.newPayBasis ?? baseline.pay_basis;
+    const effectiveBaseWage = input.newBaseWage ?? baseline.base_wage;
     const effectiveHourlyRate = input.newHourlyRate ?? baseline.hourly_rate;
     const effectivePieceRate = input.newPieceRate ?? baseline.piece_rate;
     assertPositiveBasisRate(effectivePayBasis, effectiveHourlyRate, effectivePieceRate);
-    const previousRateForAddendum =
-      baseline.pay_basis === 'monthly'
-        ? baseline.base_wage
-        : baseline.pay_basis === 'hourly'
-          ? baseline.hourly_rate
-          : baseline.piece_rate;
-    const newRateForAddendum =
-      effectivePayBasis === 'monthly'
-        ? (input.newBaseWage ?? null)
-        : effectivePayBasis === 'hourly'
-          ? (input.newHourlyRate ?? null)
-          : (input.newPieceRate ?? null);
+
+    const payChanged = hasPayDiff({
+      previousPayBasis: baseline.pay_basis,
+      newPayBasis: effectivePayBasis,
+      previousBaseWage: baseline.base_wage,
+      newBaseWage: effectiveBaseWage,
+      previousHourlyRate: baseline.hourly_rate,
+      newHourlyRate: effectiveHourlyRate,
+      previousPieceRate: baseline.piece_rate,
+      newPieceRate: effectivePieceRate,
+    });
+    const baseWageChanged =
+      input.newBaseWage !== undefined &&
+      input.newBaseWage !== null &&
+      !moneyEqualNullable(input.newBaseWage, baseline.base_wage);
+    const nonMonthlyRateChanged =
+      (input.newHourlyRate !== undefined &&
+        input.newHourlyRate !== null &&
+        !moneyEqualNullable(input.newHourlyRate, baseline.hourly_rate)) ||
+      (input.newPieceRate !== undefined &&
+        input.newPieceRate !== null &&
+        !moneyEqualNullable(input.newPieceRate, baseline.piece_rate));
+    const canStatePayInAddendum =
+      !payChanged ||
+      (locale.localizationPack === 'vn' &&
+        currency.trim().toUpperCase() === 'VND' &&
+        baseline.pay_basis === 'monthly' &&
+        effectivePayBasis === 'monthly' &&
+        !nonMonthlyRateChanged &&
+        baseWageChanged);
 
     let contractAddendumId: string | null = null;
     if (input.createAddendumDraft === true) {
+      if (!canStatePayInAddendum) {
+        throw new DomainError(
+          'HR_ADDENDUM_UNSUPPORTED_PAY_BASIS_OR_CURRENCY',
+          422,
+          'Phụ lục hợp đồng tự động chỉ hỗ trợ điều chỉnh lương tháng bằng VND theo chuẩn Việt Nam',
+        );
+      }
       const addendumId = randomUUID();
       const addendumNumber =
         input.addendumNumber ??
@@ -1400,8 +1426,8 @@ export const jobPayChangeCreate = defineCommand({
           addendum_number: addendumNumber,
           effective_on: input.effectiveOn,
           change_summary: changeSummary,
-          previous_pay_rate: newRateForAddendum !== null ? normalizeAddendumPayRate(previousRateForAddendum) : null,
-          new_pay_rate: normalizeAddendumPayRate(newRateForAddendum),
+          previous_pay_rate: payChanged ? normalizeAddendumPayRate(baseline.base_wage) : null,
+          new_pay_rate: payChanged ? normalizeAddendumPayRate(input.newBaseWage) : null,
           previous_title: input.newJobTitle ? empProfile.job_title : null,
           new_title: input.newJobTitle ?? null,
           status: 'draft',
@@ -1749,16 +1775,24 @@ export const jobPayChangeCancel = defineCommand({
     if (locked.contract_addendum_id !== null) {
       const linkedAddendum = await ctx.trx
         .selectFrom('ludy_hr.contract_addendum')
-        .select(['id', 'synced_employment_id'])
+        .select(['id', 'status', 'esign_status', 'synced_employment_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', locked.contract_addendum_id)
         .forUpdate()
         .executeTakeFirst();
-      if (linkedAddendum?.synced_employment_id !== null && linkedAddendum?.synced_employment_id !== undefined) {
+      const lockedHasPay = rowHasPayChange(locked);
+      if (
+        linkedAddendum &&
+        (linkedAddendum.synced_employment_id !== null ||
+          (!lockedHasPay &&
+            locked.status === 'scheduled' &&
+            linkedAddendum.status !== 'voided' &&
+            linkedAddendum.esign_status === 'completed'))
+      ) {
         throw new DomainError(
           'HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED',
           409,
-          'Không thể hủy yêu cầu vì phụ lục liên kết đã đồng bộ điều khoản lương vào hợp đồng',
+          'Không thể hủy yêu cầu vì phụ lục liên kết đã ký hoàn tất hoặc đã đồng bộ điều khoản lương vào hợp đồng',
         );
       }
     }
