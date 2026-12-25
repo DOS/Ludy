@@ -554,10 +554,10 @@ describe('RiskControlView Global route reachability & nav exposure (#12644)', ()
   it('exposes /$slug/accounting/risk-control in Global shell nav, sidebar, and router without VnOnlyRouteGuard', () => {
     expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/risk-control')).toBe(false);
     const riskControlNavItem = {
-      to: '/$slug/accounting/risk-control' as NavItem['to'],
+      to: '/$slug/accounting/risk-control',
       label: 'riskControl',
       module: 'finance',
-    } as NavItem;
+    } as unknown as NavItem;
     expect(
       isShellItemHidden(riskControlNavItem, {
         manager: true,
