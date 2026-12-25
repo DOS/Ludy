@@ -648,9 +648,10 @@ export function buildOnboardingStarterDraftVariables(input: {
   const cleanCompanyName = input.companyName
     ? neutralizeClientContractText(input.companyName).slice(0, 200)
     : '';
-  const partyAName =
-    cleanCompanyName ||
-    (input.locale === 'en' ? 'Company (Party A)' : 'Doanh nghiệp của bạn (Bên A)');
+  if (!cleanCompanyName) {
+    throw new Error('Organization name is required to render onboarding document.');
+  }
+  const partyAName = cleanCompanyName;
   const scopeMeta = ONBOARDING_STARTER_SCOPE_BY_KIND[input.starterKind];
   const effectiveDate =
     input.effectiveDate && /^\d{4}-\d{2}-\d{2}$/.test(input.effectiveDate.trim())
@@ -1139,7 +1140,7 @@ export async function sendOnboardingStarterDocument(
   // rendered PDF's exact {{signature, r1/r2}} anchor tags (avoiding misalignment and inspection version races).
   let detectedTags: readonly OnboardingDetectedTag[] = [];
   if (input.getEnvelope) {
-    const maxPolls = input.inspectPollAttempts ?? 4;
+    const maxPolls = input.inspectPollAttempts ?? 8;
     const pollDelayMs = input.inspectPollDelayMs ?? 800;
     for (let poll = 0; poll < maxPolls; poll += 1) {
       if (!input.isScopeCurrent()) {
@@ -1479,20 +1480,13 @@ export function OnboardingPacketDrawer({
       email: trimmedHireEmail || null,
       phone: trimmedHirePhone || null,
     };
-    const scopedOrgMeta =
+    let resolvedOrgMeta: {
+      name?: string | null;
+      taxCode?: string | null;
+      address?: string | null;
+    } | null =
       orgMembersQuery.data?.slug === slug
         ? (orgMembersQuery.data as { name?: string | null; taxCode?: string | null; address?: string | null })
-        : null;
-    const companyRepFallbackName =
-      scopedOrgMeta?.name?.trim() ||
-      (locale === 'en' ? 'Company Representative' : 'Đại diện công ty');
-    const repIdentity: OnboardingRecipientIdentity | null =
-      companyRepName.trim() || companyRepEmail.trim()
-        ? {
-            name: companyRepName.trim() || companyRepFallbackName,
-            email: companyRepEmail.trim() || null,
-            phone: null,
-          }
         : null;
     const describePacketError = (err: unknown): string =>
       formatSignSessionError(err, locale) ?? errorMessage(err);
@@ -1508,6 +1502,41 @@ export function OnboardingPacketDrawer({
         }
         pinnedSessionId = undefined;
       }
+
+      const hasStarterOption = selectedOptions.some(
+        (opt) => !opt.templateId && Boolean(opt.starterKind),
+      );
+      if (hasStarterOption && !resolvedOrgMeta?.name?.trim() && pinnedClient) {
+        const fetchedOrg = await pinnedClient.org.get();
+        if (!isStillActiveOrg()) return;
+        if (fetchedOrg?.slug === targetSlug) {
+          resolvedOrgMeta = fetchedOrg as {
+            name?: string | null;
+            taxCode?: string | null;
+            address?: string | null;
+          };
+        }
+      }
+      if (hasStarterOption && !resolvedOrgMeta?.name?.trim()) {
+        setSubmitError(
+          locale === 'en'
+            ? 'Could not load your organization name. Please reload and try again.'
+            : 'Chưa tải được tên doanh nghiệp của bạn. Vui lòng tải lại trang và thử lại.',
+        );
+        return;
+      }
+
+      const companyRepFallbackName =
+        resolvedOrgMeta?.name?.trim() ||
+        (locale === 'en' ? 'Company Representative' : 'Đại diện công ty');
+      const repIdentity: OnboardingRecipientIdentity | null =
+        companyRepName.trim() || companyRepEmail.trim()
+          ? {
+              name: companyRepName.trim() || companyRepFallbackName,
+              email: companyRepEmail.trim() || null,
+              phone: null,
+            }
+          : null;
 
       const fetchPinnedEnvelope = (
         envId: string,
@@ -1579,9 +1608,9 @@ export function OnboardingPacketDrawer({
               hire: hireIdentity,
               companyRep: repIdentity,
               companyRepName: companyRepName.trim() || null,
-              companyName: scopedOrgMeta?.name ?? null,
-              companyTaxCode: scopedOrgMeta?.taxCode ?? null,
-              companyAddress: scopedOrgMeta?.address ?? null,
+              companyName: resolvedOrgMeta?.name ?? null,
+              companyTaxCode: resolvedOrgMeta?.taxCode ?? null,
+              companyAddress: resolvedOrgMeta?.address ?? null,
               deliveryMode,
               locale,
               targetSlug,
@@ -1606,15 +1635,16 @@ export function OnboardingPacketDrawer({
               if (!isStillActiveOrg()) break;
               throw new SignSessionMismatchError();
             }
-            // Only auto-send when signature/date fields were aligned to the rendered PDF's detected anchor tags;
-            // if inspection is still pending, keep the envelope as draft so misaligned fallback boxes are never sent.
-            const finalStatus = createdStarter.fieldsAligned
-              ? await sendWithInspectRetry(
-                  createdStarter.envelopeId,
-                  envelopeTitle,
-                  createdStarter.version,
-                )
-              : 'draft';
+            // Only auto-send when signature/date fields were aligned to the rendered PDF's detected anchor tags
+            // and the starter kind does not require a user-entered monetary amount (internal_advance_request).
+            const finalStatus =
+              createdStarter.fieldsAligned && option.starterKind !== 'internal_advance_request'
+                ? await sendWithInspectRetry(
+                    createdStarter.envelopeId,
+                    envelopeTitle,
+                    createdStarter.version,
+                  )
+                : 'draft';
             outcomes.push({
               optionId: option.optionId,
               title: option.title,

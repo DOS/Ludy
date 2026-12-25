@@ -328,6 +328,7 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
       ...buildOnboardingStarterDraftVariables({
         starterKind: 'internal_employee_nda',
         hireName,
+        companyName: 'Công ty TNHH Bình An',
         locale: 'vi',
         effectiveDate: '2026-12-25',
       }),
@@ -387,6 +388,7 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
       ...buildOnboardingStarterDraftVariables({
         starterKind: 'employee_asset_handover',
         hireName: 'Trần Thị Bình',
+        companyName: 'Công ty TNHH Bình An',
         locale: 'vi',
         effectiveDate: '2026-12-25',
       }),
@@ -403,6 +405,7 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
         packetCode: 'ONB-261225-ABCD',
         hire: { name: 'Trần Thị Bình', email: 'binh.tran@example.com', phone: null },
         companyRep: { name: 'Lê Thu Hà', email: 'ha.le@example.com', phone: null },
+        companyName: 'Công ty TNHH Bình An',
         deliveryMode: 'email',
         locale: 'vi',
         targetSlug: 'acme',
@@ -435,6 +438,7 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
       packetCode: 'ONB-261225-ABCD',
       hire: { name: 'Phạm Gia Huy', email: 'huy.pham@example.com', phone: null },
       companyRep: { name: 'Lê Thu Hà', email: 'ha.le@example.com', phone: null },
+      companyName: 'Công ty TNHH Bình An',
       deliveryMode: 'email',
       locale: 'vi',
       targetSlug: 'org-a',
@@ -745,5 +749,34 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
       'acme',
       'sess-1',
     );
+  });
+
+  it('rejects missing companyName before calling renderStarterContractPdf or uploadPdf', async () => {
+    const renderStarterContractPdf = vi.fn();
+    const uploadPdf = vi.fn();
+
+    await expect(
+      sendOnboardingStarterDocument({
+        starterKind: 'internal_employee_nda',
+        envelopeTitle: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - NDA',
+        packetCode: 'ONB-261225-ABCD',
+        hire: { name: 'Nguyễn Minh Khôi', email: 'khoi@example.com', phone: null },
+        companyRep: { name: 'Lê Thu Hà', email: 'ha@example.com', phone: null },
+        companyName: null,
+        deliveryMode: 'email',
+        locale: 'vi',
+        targetSlug: 'acme',
+        expectedSessionId: 'sess-1',
+        isScopeCurrent: () => true,
+        renderStarterContractPdf,
+        uploadPdf,
+        createEnvelope: vi.fn(),
+        addSigner: vi.fn(),
+        setFields: vi.fn(),
+      }),
+    ).rejects.toThrow(/Organization name is required/i);
+
+    expect(renderStarterContractPdf).not.toHaveBeenCalled();
+    expect(uploadPdf).not.toHaveBeenCalled();
   });
 });
