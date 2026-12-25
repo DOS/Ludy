@@ -476,8 +476,12 @@ export function HrAttendancePage() {
   });
 
   const refreshAttendance = async () => {
-    await queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() });
-    await queryClient.invalidateQueries({ queryKey: orpc.hr.self.attendance.key() });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.self.attendance.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.team.leaveCalendar.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.team.absences.key() }),
+    ]);
   };
 
   const activeEntityIdRef = useRef('');
@@ -789,7 +793,7 @@ export function HrAttendancePage() {
                 highlightArrival={leaveCalendarDeepLink.viewLeaveCalendar}
                 onChanged={refreshAttendance}
               />
-              <HrApprovalHubPanel canManage={false} />
+              <HrApprovalHubPanel canManage={false} onChanged={refreshAttendance} />
             </TabsContent>
             {showShifts && l1RosterQ.data && (
               <TabsContent id="hr-attendance-member-tabpanel-shifts" value="shifts">

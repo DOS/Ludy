@@ -237,7 +237,16 @@ export function HrLeaveRequestDrawer({
           ? isGlobalPack(orgQ.data)
           : false;
 
+  const debouncedMatchesRaw =
+    rawPreviewInput !== null &&
+    debouncedInput !== null &&
+    debouncedInput.startOn === rawPreviewInput.startOn &&
+    debouncedInput.endOn === rawPreviewInput.endOn &&
+    debouncedInput.kind === rawPreviewInput.kind &&
+    debouncedInput.days === rawPreviewInput.days;
+
   const previewMatchesCurrent =
+    debouncedMatchesRaw &&
     preview !== undefined &&
     preview.startOn === startOn &&
     preview.endOn === endOn &&
