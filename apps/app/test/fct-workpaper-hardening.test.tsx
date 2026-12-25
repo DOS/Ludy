@@ -15,7 +15,6 @@ import { join } from 'node:path';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   vietnamToday,
@@ -26,7 +25,8 @@ import {
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { catalog } from '../src/i18n/runtime.ts';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { activeLocale, setActiveLocale } from '../src/i18n/runtime.ts';
 import { defaultFctPeriod, formatFctPeriodKey } from '../src/lib/fct.ts';
 import {
   FCT_SORT_ORDERS,
@@ -253,6 +253,12 @@ vi.mock('../src/lib/api.ts', async () => {
   return {
     orpc: node([]),
     client: {
+      inbox: {
+        request: async (input: Record<string, unknown>) => {
+          state.proposalCalls.push(input);
+          return { proposalId: PROPOSAL_1_ID };
+        },
+      },
       financeTax: {
         fctUpsert: async (input: Record<string, unknown>) => {
           state.upsertCalls.push(input);
@@ -315,6 +321,29 @@ function setSelectValue(node: FakeDomNode, nextValue: string): void {
   if (!option) throw new Error(`Option not found: ${nextValue}`);
   option.selected = true;
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+function clickNode(node: FakeDomNode | null): void {
+  node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function stubDownloadAnchorClick(capturedDownloads: string[]): () => void {
+  const doc = globalThis.document as unknown as {
+    createElement: (tag: string) => FakeDomNode & { click?: () => void; download?: string };
+  };
+  const origCreateElement = doc.createElement.bind(doc);
+  doc.createElement = (tag: string) => {
+    const el = origCreateElement(tag);
+    if (tag.toLowerCase() === 'a') {
+      el.click = () => {
+        capturedDownloads.push(el.download ?? '');
+      };
+    }
+    return el;
+  };
+  return () => {
+    doc.createElement = origCreateElement;
+  };
 }
 
 async function flushAsync(): Promise<void> {
@@ -663,12 +692,14 @@ describe('FCT 01/NTNN workpaper CSV, search, filter, sort & subtotals pure helpe
     ).toBe('cong-ty-acme-fct-01ntnn-workpaper-2026-06-draft-filtered.csv');
   });
 
-  it('downloads CSV via Blob with deferred URL.revokeObjectURL cleanup', () => {
+  it('downloads CSV via Blob with deferred URL.revokeObjectURL cleanup', async () => {
     vi.useFakeTimers();
     const dom = createScopedDomHarness();
     dom.installScopedDom();
     const createdBlobs: Blob[] = [];
     const revokedUrls: string[] = [];
+    const capturedDownloads: string[] = [];
+    const restoreAnchor = stubDownloadAnchorClick(capturedDownloads);
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
     URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
@@ -684,14 +715,16 @@ describe('FCT 01/NTNN workpaper CSV, search, filter, sort & subtotals pure helpe
       expect(ok).toBe(true);
       expect(createdBlobs).toHaveLength(1);
       expect(createdBlobs[0]?.type).toBe('text/csv;charset=utf-8');
+      expect(capturedDownloads).toEqual(['acme-01ntnn.csv']);
       expect(revokedUrls).toEqual([]);
       vi.advanceTimersByTime(FCT_WORKPAPER_CSV_REVOKE_DELAY_MS);
       expect(revokedUrls).toEqual(['blob:fct-test-url']);
     } finally {
+      restoreAnchor();
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
       vi.useRealTimers();
-      void dom.teardownScopedDom();
+      await dom.teardownScopedDom();
     }
   });
 });
@@ -700,8 +733,21 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
   let dom: ReturnType<typeof createScopedDomHarness>;
   let container: FakeDomNode;
   let root: ReturnType<typeof createRoot> | null = null;
+  let prevLocale: 'vi' | 'en' = 'vi';
+  let hadLocation = false;
+  let prevLocation: unknown;
 
   beforeEach(() => {
+    prevLocale = activeLocale();
+    hadLocation = 'location' in globalThis;
+    prevLocation = (globalThis as Record<string, unknown>).location;
+    (globalThis as Record<string, unknown>).location = {
+      href: 'http://localhost/acme/accounting/fct',
+      pathname: '/acme/accounting/fct',
+      search: '',
+      hash: '',
+    };
+
     state.qc.clear();
     state.slug = 'acme';
     state.legalEntityId = ENTITY_A;
@@ -731,7 +777,7 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
         treasuryName: 'KBNN Ha Noi',
         bankName: 'Vietcombank',
         subcode: '1701',
-        taxType: 'fct',
+        taxType: 'vat',
         taxTypeLabel: 'Thuế nhà thầu nước ngoài',
         suggestedReturnKind: 'fct_01_ntnn',
         taxPeriod: '2026-06',
@@ -747,11 +793,11 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
     state.apiFetchCalls = [];
 
     dom = createScopedDomHarness();
-    dom.installScopedDom();
+    const body = dom.installScopedDom();
     (globalThis.document as unknown as Record<string, unknown>).oninput = null;
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
-    container = dom.createElement('div');
-    dom.document.body.appendChild(container);
+    container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
   });
 
   afterEach(async () => {
@@ -762,16 +808,20 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
       root = null;
     }
     await dom.teardownScopedDom();
+    setActiveLocale(prevLocale);
+    if (hadLocation) (globalThis as Record<string, unknown>).location = prevLocation;
+    else delete (globalThis as Record<string, unknown>).location;
   });
 
   const renderPage = async (locale: 'en' | 'vi' = 'en') => {
+    setActiveLocale(locale);
     if (!root) root = createRoot(container as unknown as Element);
     await act(async () => {
       root?.render(
         <QueryClientProvider client={state.qc}>
-          <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+          <I18nProvider>
             <FctPage />
-          </IntlProvider>
+          </I18nProvider>
         </QueryClientProvider>,
       );
     });
@@ -820,6 +870,8 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
 
   it('supports live search, status chips, exposure/date sort, decimal.js subtotals, and synchronous CSV export with UTF-8 BOM', async () => {
     const capturedBlobs: Blob[] = [];
+    const capturedDownloads: string[] = [];
+    const restoreAnchor = stubDownloadAnchorClick(capturedDownloads);
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
     URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
@@ -844,8 +896,10 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
       // Default sort (highestTotalFct): Posted (6M) -> Draft (2.7M) -> Voided (2M)
       const rowIds = () =>
         container
-          .querySelectorAll('tr[data-testid^="fct-row-"]')
-          .map((n) => n.getAttribute('data-testid')?.replace('fct-row-', ''));
+          .querySelectorAll('tr')
+          .map((n) => n.getAttribute('data-testid'))
+          .filter((id): id is string => typeof id === 'string' && id.startsWith('fct-row-'))
+          .map((id) => id.replace('fct-row-', ''));
       expect(rowIds()).toEqual([ROW_POSTED_ID, ROW_DRAFT_ID, ROW_VOIDED_ID]);
 
       // Exact decimal.js subtotals exclude voided row under All (85,000,000 base / 8,700,831 total FCT)
@@ -855,23 +909,22 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
       expect(container.querySelector('[data-testid="fct-subtotal-total"]')?.textContent).toContain('8,700,831');
 
       // Switch sort to highestBaseVnd: Voided (100M) -> Posted (60M) -> Draft (25M)
-      const sortSelect = container.querySelector('[data-testid="fct-sort-select"] select') ??
-        container.querySelector('[data-testid="fct-sort-select"]');
+      const sortSelect = container.querySelector('[data-testid="fct-sort-select"]')!;
       await act(async () => {
-        setSelectValue(sortSelect!, 'highestBaseVnd');
+        setSelectValue(sortSelect, 'highestBaseVnd');
       });
       expect(rowIds()).toEqual([ROW_VOIDED_ID, ROW_POSTED_ID, ROW_DRAFT_ID]);
 
       // Click Draft status filter chip
       await act(async () => {
-        container.querySelector('[data-testid="fct-status-filter-draft"]')?.click();
+        clickNode(container.querySelector('[data-testid="fct-status-filter-draft"]'));
       });
       expect(rowIds()).toEqual([ROW_DRAFT_ID]);
       expect(container.querySelector('[data-testid="fct-subtotal-total"]')?.textContent).toContain('2,700,831');
 
       // Back to All, then verify synchronous live-query CSV read on click
       await act(async () => {
-        container.querySelector('[data-testid="fct-status-filter-all"]')?.click();
+        clickNode(container.querySelector('[data-testid="fct-status-filter-all"]'));
       });
       expect(rowIds()).toEqual([ROW_VOIDED_ID, ROW_POSTED_ID, ROW_DRAFT_ID]);
 
@@ -879,9 +932,10 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
       // Mutate DOM input value directly right before clicking export (without React re-render)
       valueSetter.call(searchInput, 'dan mach');
       await act(async () => {
-        container.querySelector('[data-testid="fct-export-workpaper-csv"]')?.click();
+        clickNode(container.querySelector('[data-testid="fct-export-workpaper-csv"]'));
       });
       expect(capturedBlobs).toHaveLength(1);
+      expect(capturedDownloads[0]).toMatch(/^acme-fct-01ntnn-workpaper-.*-filtered\.csv$/);
       const bytes = await capturedBlobs[0]!.arrayBuffer();
       const decoded = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
       expect(decoded.startsWith(FCT_WORKPAPER_CSV_UTF8_BOM)).toBe(true);
@@ -891,6 +945,8 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
       expect(container.querySelector('[data-testid="fct-filter-live-status"]')?.textContent).toContain(
         'Exported 1 rows',
       );
+      // Controlled search state stays synced with the synchronous live query read on click
+      expect(container.querySelector('[data-testid="fct-search-input"]')?.value).toBe('dan mach');
 
       // Live search with zero matches renders filtered empty card with reset button
       await act(async () => {
@@ -898,10 +954,11 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
       });
       expect(container.querySelector('[data-testid="fct-filtered-empty"]')).not.toBeNull();
       await act(async () => {
-        container.querySelector('[data-testid="fct-filtered-empty-reset"]')?.click();
+        clickNode(container.querySelector('[data-testid="fct-filtered-empty-reset"]'));
       });
       expect(rowIds()).toEqual([ROW_POSTED_ID, ROW_DRAFT_ID, ROW_VOIDED_ID]);
     } finally {
+      restoreAnchor();
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
@@ -918,16 +975,16 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
     const searchInput = container.querySelector('[data-testid="fct-search-input"]')!;
     await act(async () => {
       setInputValue(searchInput, 'meta');
-      container.querySelector('[data-testid="fct-status-filter-draft"]')?.click();
-      container.querySelector('[data-testid="fct-toggle-form"]')?.click();
-      container.querySelector(`[data-testid="fct-void-${ROW_DRAFT_ID}"]`)?.click();
+      clickNode(container.querySelector('[data-testid="fct-status-filter-draft"]'));
+      clickNode(container.querySelector('[data-testid="fct-toggle-form"]'));
+      clickNode(container.querySelector(`[data-testid="fct-void-${ROW_DRAFT_ID}"]`));
     });
     expect(container.querySelector('[data-testid="fct-draft-form-card"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="mock-confirm-dialog"]')).not.toBeNull();
 
     // Confirm Void -> sets actionNotice
     await act(async () => {
-      container.querySelector('[data-testid="mock-confirm-accept"]')?.click();
+      clickNode(container.querySelector('[data-testid="mock-confirm-accept"]'));
     });
     await waitUntil(
       () => container.textContent.includes(en.fct.messages.voided),
@@ -936,11 +993,11 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
 
     // Open R3 Post dialog and submit -> sets createdProposal
     await act(async () => {
-      container.querySelector(`[data-testid="fct-post-${ROW_DRAFT_ID}"]`)?.click();
+      clickNode(container.querySelector(`[data-testid="fct-post-${ROW_DRAFT_ID}"]`));
     });
     expect(container.querySelector('[data-testid="mock-confirm-dialog"]')).not.toBeNull();
     await act(async () => {
-      container.querySelector('[data-testid="mock-confirm-accept"]')?.click();
+      clickNode(container.querySelector('[data-testid="mock-confirm-accept"]'));
     });
     await waitUntil(
       () => container.querySelector('[data-testid="fct-proposal-created"]') !== null,
@@ -949,8 +1006,8 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
 
     // Re-open Void dialog and switch to Filing tab to dirty GNT upload state
     await act(async () => {
-      container.querySelector(`[data-testid="fct-void-${ROW_DRAFT_ID}"]`)?.click();
-      container.querySelector('[data-testid="fct-tab-filing"]')?.click();
+      clickNode(container.querySelector(`[data-testid="fct-void-${ROW_DRAFT_ID}"]`));
+      clickNode(container.querySelector('[data-testid="fct-tab-filing"]'));
     });
     await waitUntil(
       () => container.querySelector('[data-testid="fct-gnt-prefill-file-input"]') !== null,
@@ -984,7 +1041,7 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
 
     // Return to Assessments tab and verify search, filter, form all reset
     await act(async () => {
-      container.querySelector('[data-testid="fct-tab-assessments"]')?.click();
+      clickNode(container.querySelector('[data-testid="fct-tab-assessments"]'));
     });
     await waitUntil(
       () => container.querySelector('[data-testid="fct-search-input"]') !== null,
@@ -999,7 +1056,7 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
     // Dirty search + Post dialog, then switch tenant slug -> must also reset completely
     await act(async () => {
       setInputValue(container.querySelector('[data-testid="fct-search-input"]')!, 'meta');
-      container.querySelector(`[data-testid="fct-post-${ROW_DRAFT_ID}"]`)?.click();
+      clickNode(container.querySelector(`[data-testid="fct-post-${ROW_DRAFT_ID}"]`));
     });
     expect(container.querySelector('[data-testid="mock-confirm-dialog"]')).not.toBeNull();
 
@@ -1018,11 +1075,9 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
     await act(async () => {
       setInputValue(container.querySelector('[data-testid="fct-search-input"]')!, 'meta');
     });
-    const kindSelect =
-      container.querySelector('[data-testid="fct-period-kind"] select') ??
-      container.querySelector('[data-testid="fct-period-kind"]');
+    const kindSelect = container.querySelector('[data-testid="fct-period-kind"]')!;
     await act(async () => {
-      setSelectValue(kindSelect!, 'quarter');
+      setSelectValue(kindSelect, 'quarter');
     });
     await waitUntil(
       () => container.querySelector('[data-testid="fct-search-input"]') !== null,
@@ -1040,6 +1095,7 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
       initPeriod.quarter,
     );
     for (const locale of ['en', 'vi'] as const) {
+      setActiveLocale(locale);
       state.qc.clear();
       state.qc.setQueryData(['org', 'get'], { slug: 'acme', role: 'owner' });
       state.qc.setQueryData(
@@ -1048,9 +1104,9 @@ describe('FctPage tenant hardening, full scope reset, filters, CSV sync, and Vis
       );
       const html = renderToStaticMarkup(
         <QueryClientProvider client={state.qc}>
-          <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+          <I18nProvider>
             <FctPage />
-          </IntlProvider>
+          </I18nProvider>
         </QueryClientProvider>,
       );
 

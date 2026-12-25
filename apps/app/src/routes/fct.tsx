@@ -65,6 +65,7 @@ import {
 } from '../lib/fct.ts';
 import {
   FCT_STATUS_FILTERS,
+  FCT_WORKPAPER_CSV_REVOKE_DELAY_MS,
   buildFctWorkpaperCsv,
   computeFctFilteredSubtotals,
   countFctAssessmentsByStatus,
@@ -75,6 +76,7 @@ import {
   type FctSortOrder,
   type FctStatusFilter,
 } from '../lib/fct-workpaper-csv.ts';
+import { sanitizeDownloadFilename } from '../lib/save-file.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import {
@@ -344,33 +346,67 @@ export function FctPage() {
     },
   });
 
-  const postScopeRef = useRef(activeScopeKey);
   const postProposalMutation = useMutation({
-    ...orpc.inbox.request.mutationOptions({
-      onSuccess: (data, variables) => {
-        if (postScopeRef.current !== activeScopeRef.current) return;
-        const input = variables.input as { fct?: { assessmentId?: string } };
-        setCreatedProposal({
-          proposalId: data.proposalId,
-          assessmentId: input.fct?.assessmentId ?? '',
-        });
-        setPostTarget(null);
-        refreshPeriod();
-      },
-    }),
+    mutationFn: (payload: {
+      assessmentId: string;
+      postingDate: string;
+      scopeKey: string;
+    }) => {
+      if (!orgMatchesSlug || payload.scopeKey !== activeScopeRef.current) {
+        return Promise.reject(new Error('org_mismatch'));
+      }
+      return client.inbox.request({
+        command: 'finance.journal_voucher.record',
+        idempotencyKey: crypto.randomUUID(),
+        input: {
+          fct: {
+            assessmentId: payload.assessmentId,
+            ...(payload.postingDate.length === 10 ? { date: payload.postingDate } : {}),
+            ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+          },
+        },
+      });
+    },
+    onSuccess: (data, variables) => {
+      if (variables.scopeKey !== activeScopeRef.current) return;
+      setCreatedProposal({
+        proposalId: data.proposalId,
+        assessmentId: variables.assessmentId,
+      });
+      setPostTarget(null);
+      refreshPeriod();
+    },
   });
 
   const downloadExport = async (path: string, filename: string) => {
     if (!orgMatchesSlug) throw new Error('org_mismatch');
+    const scopeKey = activeScopeRef.current;
     const response = await apiFetch(`${path}?${exportQuery({ period }, entity.legalEntityId)}`);
-    const url = URL.createObjectURL(await response.blob());
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    if (scopeKey !== activeScopeRef.current) return;
+    const blob = await response.blob();
+    if (scopeKey !== activeScopeRef.current) return;
+    const safeFilename = sanitizeDownloadFilename(filename);
+    const url = URL.createObjectURL(blob);
+    let anchor: HTMLAnchorElement | null = null;
+    let clicked = false;
+    try {
+      anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = safeFilename;
+      anchor.rel = 'noopener noreferrer';
+      document.body.appendChild(anchor);
+      anchor.click();
+      clicked = true;
+    } finally {
+      anchor?.remove();
+      if (clicked) {
+        setTimeout(() => {
+          URL.revokeObjectURL(url);
+        }, FCT_WORKPAPER_CSV_REVOKE_DELAY_MS);
+      } else {
+        URL.revokeObjectURL(url);
+      }
+    }
   };
 
   const exportXlsx = useMutation({
@@ -718,6 +754,7 @@ export function FctPage() {
     if (!orgMatchesSlug || !report) return;
     // Read live search input synchronously on click so exported rows always match what the user typed (#12880).
     const liveQuery = searchInputRef.current ? searchInputRef.current.value : searchQuery;
+    if (liveQuery !== searchQuery) setSearchQuery(liveQuery);
     const liveAssessments = selectFctAssessments(report.assessments, {
       status: statusFilter,
       query: liveQuery,
@@ -1847,17 +1884,10 @@ export function FctPage() {
         confirm={t('dialogs.postConfirm')}
         onConfirm={() => {
           if (!orgMatchesSlug || !postTarget) return;
-          postScopeRef.current = activeScopeRef.current;
           postProposalMutation.mutate({
-            command: 'finance.journal_voucher.record',
-            idempotencyKey: crypto.randomUUID(),
-            input: {
-              fct: {
-                assessmentId: postTarget.id,
-                ...(postingDate.length === 10 ? { date: postingDate } : {}),
-                ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
-              },
-            },
+            assessmentId: postTarget.id,
+            postingDate,
+            scopeKey: activeScopeRef.current,
           });
         }}
       />
