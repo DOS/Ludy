@@ -13,7 +13,13 @@ import { ScreenTitle } from './components/ui.tsx';
 import { VnOnlyRouteGuard } from './components/vn-only-guard.tsx';
 import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
-import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut, maybeRedirectOauthLoginBeforeLoad } from './lib/oauth-login.ts';
+import {
+  clearOauthLoginAttempt,
+  clearOauthMfaAttempt,
+  clearOauthSignedOut,
+  isPostLogoutRedirectPending,
+  maybeRedirectOauthLoginBeforeLoad,
+} from './lib/oauth-login.ts';
 import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
 import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
@@ -246,7 +252,13 @@ const PreboardingPublicPage = lazyPage(['public-core', 'public-misc', 'hr'], () 
 
 async function requireSession() {
   await enforceSessionGuard({
-    onAuthenticated: () => ensureSignedOutListener({ navigateToLogin: () => void router.navigate({ to: '/login' }) }),
+    onAuthenticated: () =>
+      ensureSignedOutListener({
+        navigateToLogin: () => {
+          if (isPostLogoutRedirectPending()) return;
+          void router.navigate({ to: '/login' });
+        },
+      }),
     onRedirectToLogin: () => {
       throw redirect({ to: '/login' });
     },
@@ -272,7 +284,15 @@ function ErrorPage({ error }: ErrorComponentProps) {
         <p className="mt-2 text-sm text-muted-foreground">{error instanceof Error ? errorMessage(error) : t('unknownError')}</p>
         <div className="mt-6 flex justify-center gap-2">
           <Button variant="outline" size="lg" onClick={() => window.location.reload()}>{t('reload')}</Button>
-          <Button variant="ghost" size="lg" onClick={() => void signOut().then(() => window.location.assign('/login'))}>
+          <Button
+            variant="ghost"
+            size="lg"
+            onClick={() =>
+              void signOut().then(() => {
+                if (!isPostLogoutRedirectPending()) window.location.assign('/login');
+              })
+            }
+          >
             {t('signOut')}
           </Button>
         </div>
@@ -1042,15 +1062,11 @@ const financeReportsRoute = createRoute({
   path: 'accounting/reports',
   component: FinanceReportsPage,
 });
-// MISA-style Risk Control Hub (Wave 70a, Refs #8125).
+// Accounting Risk Control & Internal Controls Hub (Wave 70a #8125; Wave 19-5 Global parity #12644).
 const riskControlRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/risk-control',
-  component: () => (
-    <VnOnlyRouteGuard section="finance">
-      <RiskControlPage />
-    </VnOnlyRouteGuard>
-  ),
+  component: RiskControlPage,
 });
 // Circular 78/96 Form 01/TNDN: purchases without invoice (Wave 70d, Refs #8128).
 const form01TndnRoute = createRoute({
