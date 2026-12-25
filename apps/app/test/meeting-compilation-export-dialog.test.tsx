@@ -10,8 +10,8 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   HIGHLIGHT_REEL_LIMIT_MAX,
-  sectionsToText,
   type HighlightReel,
+  type MeetingOfTarget,
   type MeetingResults,
   type MinutesLinkItems,
   type Notes,
@@ -34,6 +34,7 @@ const state = vi.hoisted(() => ({
   inFlightResultsGet: 0,
   resultsDelayMs: 0,
   resultsImpl: null as null | ((meetingId: string, signal?: AbortSignal) => Promise<MeetingResults>),
+  byTargetImpl: null as null | (() => Promise<MeetingOfTarget[]>),
   notesImpl: null as null | ((meetingId: string) => Promise<Notes>),
   minutesLinkImpl: null as null | ((meetingId: string) => Promise<MinutesLinkItems>),
   reelImpl: null as null | (() => Promise<HighlightReel>),
@@ -78,6 +79,10 @@ vi.mock('../src/lib/api.ts', async () => {
                     members: [{ userId: USER_1, displayName: 'Nguyễn Minh An', email: 'an@acme.test', role: 'member' }],
                   };
                 }
+                if (route === 'meetings.links.byTarget') {
+                  if (state.byTargetImpl) return await state.byTargetImpl();
+                  return [];
+                }
                 if (route === 'meetings.results.get') {
                   const meetingId = (input as { meetingId: string }).meetingId;
                   state.inFlightResultsGet += 1;
@@ -95,9 +100,7 @@ vi.mock('../src/lib/api.ts', async () => {
                         id: `pub-${meetingId}`,
                         feature: 'manual',
                         stage: 'published',
-                        summary: sectionsToText('general', [
-                          { key: 'summary', text: `Tóm tắt đã chia sẻ cho ${meetingId.slice(-2)}.` },
-                        ]),
+                        summary: `Tóm tắt đã chia sẻ cho ${meetingId.slice(-2)}.`,
                         decisions: [`Chốt phương án cho cuộc họp ${meetingId.slice(-2)}`],
                         tainted: false,
                       },
@@ -320,6 +323,7 @@ const domHarness = createScopedDomHarness(() => {
   state.inFlightResultsGet = 0;
   state.resultsDelayMs = 0;
   state.resultsImpl = null;
+  state.byTargetImpl = null;
   state.notesImpl = null;
   state.minutesLinkImpl = null;
   state.reelImpl = null;
@@ -338,9 +342,13 @@ async function flush(): Promise<void> {
 }
 
 async function mount(node: ReactNode, locale: 'vi' | 'en' = 'vi'): Promise<{ container: FakeDomNode; root: Root }> {
-  const { container } = domHarness.installScopedDom();
+  const body = domHarness.installScopedDom();
+  (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+  (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+  const container = new FakeDomNode(1, 'div');
+  body.appendChild(container);
   const root = createRoot(container as unknown as Element);
-  domHarness.trackRoot(root);
+  domHarness.setMountedRoot(root);
   await act(async () => {
     root.render(
       <QueryClientProvider client={state.queryClient}>
@@ -352,6 +360,20 @@ async function mount(node: ReactNode, locale: 'vi' | 'en' = 'vi'): Promise<{ con
   });
   await flush();
   return { container, root };
+}
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+async function selectValue(node: FakeDomNode | null, nextValue: string): Promise<void> {
+  if (!node) throw new Error('Expected select node');
+  await act(async () => {
+    valueSetter.call(node, nextValue);
+    for (const opt of node.querySelectorAll('option')) {
+      opt.selected = opt.value === nextValue;
+    }
+    node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+  });
+  await flush();
 }
 
 async function click(node: FakeDomNode | null): Promise<void> {
@@ -374,6 +396,7 @@ async function click(node: FakeDomNode | null): Promise<void> {
 }
 
 beforeEach(() => {
+  state.queryClient.clear();
   setCurrentOrg('acme');
 });
 
@@ -590,6 +613,78 @@ describe('<MeetingCompilationExportDialog /> (#12819)', () => {
     });
     await flush();
     expect(container.querySelector('[data-testid="meeting-compilation-export-dialog"]')).toBeNull();
+  });
+
+  it('displays highlights truncation notice when reel.truncated is true and clears stale data + disables export buttons when reload fails', async () => {
+    state.reelImpl = async () => ({
+      items: [
+        {
+          highlightId: 'hl-cap-1',
+          meetingId: MEETING_1,
+          meetingTitle: 'Họp khởi động',
+          meetingStartedAt: '2026-12-23T02:00:00.000Z',
+          startSeconds: 65,
+          endSeconds: 80,
+          clipEndSeconds: 85,
+          quote: 'Xác nhận mốc bàn giao giai đoạn 1.',
+          speakerLabel: 'Nguyễn Minh An',
+          captionSegments: [],
+          mine: false,
+          markedBy: 'Nguyễn Minh An',
+          hasAudio: true,
+          hasVideo: false,
+          durationSeconds: 15,
+        },
+      ],
+      truncated: true,
+    });
+    let callCount = 0;
+    state.byTargetImpl = async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return [
+          {
+            linkId: '01900000-0000-7000-8000-000000012851',
+            meetingId: MEETING_1,
+            title: 'Họp khởi động',
+            startedAt: '2026-12-23T02:00:00.000Z',
+            status: 'ready',
+            visibility: 'org',
+            recorderUserId: USER_1,
+          },
+        ];
+      }
+      throw new Error('Network failure on reload');
+    };
+
+    const { container } = await mount(
+      <MeetingCompilationExportDialog
+        slug="acme"
+        orgId="org-acme"
+        orgName="Công ty Minh Khang"
+        orgRole="member"
+        scope={{ kind: 'party', targetId: PARTY_1, targetName: 'Khách hàng Đại Phát' }}
+        now={NOW}
+      />,
+    );
+
+    await click(container.querySelector('[data-testid="meeting-compilation-export-trigger"]'));
+    expect(container.querySelector('[data-testid="compilation-highlights-truncated-notice"]')?.textContent).toContain(
+      'đoạn nổi bật đầu tiên',
+    );
+    expect(container.querySelector('[data-testid="compilation-action-pdf"]')?.disabled).toBe(false);
+
+    // Change dateRange -> triggers reload which fails -> stale data cleared and all 4 export actions disabled!
+    const select = container.querySelector('[data-testid="compilation-date-range-select"]');
+    expect(select).not.toBeNull();
+    await selectValue(select, '7d');
+
+    expect(container.querySelector('[data-testid="compilation-fatal-error"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="compilation-kpis"]')).toBeNull();
+    expect(container.querySelector('[data-testid="compilation-action-pdf"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="compilation-action-md-download"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="compilation-action-md-copy"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="compilation-action-clean-share"]')?.disabled).toBe(true);
   });
 
   it('fails closed (runs ZERO RPCs) when active org context is null/pending', async () => {

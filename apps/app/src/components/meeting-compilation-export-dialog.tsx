@@ -120,6 +120,7 @@ interface LoadedCompilationState {
   readonly taskStatusesByMeetingId: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly failedMeetingIds: readonly string[];
   readonly highlights: readonly HighlightReelItem[];
+  readonly highlightsTruncated: boolean;
 }
 
 interface OrgGetSummary {
@@ -324,6 +325,7 @@ export function MeetingCompilationExportDialog({
 
     setLoading(true);
     setFatalError(null);
+    setLoaded(null);
     setNotesByMeetingId({});
     setLiveLinkByMeetingId({});
     setStatusNotice(null);
@@ -417,6 +419,7 @@ export function MeetingCompilationExportDialog({
             taskStatusesByMeetingId: {},
             failedMeetingIds: [],
             highlights: [],
+            highlightsTruncated: false,
           });
           setLoading(false);
           return;
@@ -509,10 +512,12 @@ export function MeetingCompilationExportDialog({
           taskStatusesByMeetingId,
           failedMeetingIds,
           highlights: Array.isArray(reel?.items) ? reel.items : [],
+          highlightsTruncated: Boolean(reel?.truncated),
         });
         setLoading(false);
       } catch (err) {
         if (signal.aborted || isAbortError(err) || generationRef.current !== generation) return;
+        setLoaded(null);
         setFatalError(err);
         setLoading(false);
       }
@@ -688,6 +693,7 @@ export function MeetingCompilationExportDialog({
       members: loaded.members,
       meetings: meetingInputs,
       highlights: loaded.highlights,
+      highlightsTruncated: loaded.highlightsTruncated,
       includePrivateMarkers: effectiveIncludePrivateMarkers,
       includeMinutesLinks,
       cap: COMPILATION_MEETINGS_CAP,
@@ -722,7 +728,7 @@ export function MeetingCompilationExportDialog({
     [pack, includeMinutesLinks],
   );
 
-  const exportDisabled = loading || notesLoading || linksLoading || !pack || pack.includedCount === 0;
+  const exportDisabled = loading || notesLoading || linksLoading || fatalError !== null || !pack || pack.includedCount === 0;
 
   const handleExportPdf = () => {
     if (!pack) return;
@@ -924,6 +930,14 @@ export function MeetingCompilationExportDialog({
                   <Alert role="status" data-testid="compilation-truncation-notice">
                     <AlertDescription>
                       {copy.truncationNotice(pack.includedCount, pack.totalMatchingCount)}
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+                {pack.highlightsTruncated && (
+                  <Alert role="status" data-testid="compilation-highlights-truncated-notice">
+                    <AlertDescription>
+                      {copy.highlightsTruncationNotice(pack.kpis.highlightsCount)}
                     </AlertDescription>
                   </Alert>
                 )}

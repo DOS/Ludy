@@ -5,6 +5,7 @@
 // media URLs/tickets, Unicode NFC Vietnamese preservation, bounded concurrency with AbortSignal, recorder-only
 // opt-in private moment markers, and XSS-escaped CSP-safe A4 print HTML with Blob print-tab / download fallback.
 import {
+  templateSections,
   textToSections,
   vietnamDate,
   type ActionItemView,
@@ -151,6 +152,7 @@ export interface MeetingCompilationPack {
   readonly includedCount: number;
   readonly truncatedCount: number;
   readonly truncated: boolean;
+  readonly highlightsTruncated: boolean;
   readonly includePrivateMarkers: boolean;
   readonly includeMinutesLinks: boolean;
   readonly kpis: CompilationPackKpis;
@@ -172,6 +174,7 @@ export interface BuildMeetingCompilationPackInput {
   readonly members?: readonly CompilationMember[] | undefined;
   readonly meetings: readonly CompilationMeetingInput[];
   readonly highlights?: readonly HighlightReelItem[] | undefined;
+  readonly highlightsTruncated?: boolean | undefined;
   readonly includePrivateMarkers?: boolean | undefined;
   readonly includeMinutesLinks?: boolean | undefined;
   readonly cap?: number | undefined;
@@ -205,6 +208,7 @@ export interface CompilationExportCopy {
   readonly fatalErrorNotice: string;
   readonly retryLabel: string;
   readonly truncationNotice: (included: number, total: number) => string;
+  readonly highlightsTruncationNotice: (shown: number) => string;
   readonly excludedDraftsNotice: (draftMeetings: number, draftItems: number) => string;
   readonly kpiMeetings: string;
   readonly kpiDecisions: string;
@@ -307,6 +311,8 @@ export const COMPILATION_EXPORT_COPY: Readonly<Record<CompilationLocale, Compila
     retryLabel: 'Thử lại',
     truncationNotice: (included, total) =>
       `Đang tổng hợp ${included}/${total} cuộc họp gần nhất (giới hạn tối đa 20 cuộc họp mỗi lần xuất). Thu hẹp khoảng thời gian để xem giai đoạn khác.`,
+    highlightsTruncationNotice: (shown) =>
+      `Đang hiển thị ${shown} đoạn nổi bật đầu tiên (giới hạn tối đa mỗi lần tổng hợp). Thu hẹp khoảng thời gian để xem thêm đoạn nổi bật khác.`,
     excludedDraftsNotice: (draftMeetings, draftItems) =>
       `Đã tự động loại bỏ nội dung nháp chưa chia sẻ (${draftMeetings} tóm tắt nháp, ${draftItems} đầu việc nháp) để bảo mật.`,
     kpiMeetings: 'Cuộc họp',
@@ -420,6 +426,8 @@ export const COMPILATION_EXPORT_COPY: Readonly<Record<CompilationLocale, Compila
     retryLabel: 'Retry',
     truncationNotice: (included, total) =>
       `Showing the ${included} most recent of ${total} matching meetings (capped at 20 per pack). Narrow the date range to export another slice.`,
+    highlightsTruncationNotice: (shown) =>
+      `Showing the first ${shown} published highlights (capped per compilation). Narrow the date range to inspect additional highlights.`,
     excludedDraftsNotice: (draftMeetings, draftItems) =>
       `Excluded unpublished drafts for privacy (${draftMeetings} draft summaries, ${draftItems} draft action items).`,
     kpiMeetings: 'Meetings',
@@ -1158,12 +1166,18 @@ export function buildMeetingCompilationPack(input: BuildMeetingCompilationPackIn
 
     const sections: CompilationSummarySection[] = [];
     if (published !== null && typeof published.summary === 'string' && published.summary.trim() !== '') {
-      const parsedSections = textToSections(meeting.summaryTemplate ?? 'general', published.summary);
+      const tpl = meeting.summaryTemplate ?? 'general';
+      const parsedSections = textToSections(tpl, published.summary);
       if (parsedSections !== null) {
+        const titleByKey = new Map<string, string>();
+        for (const def of templateSections(tpl)) {
+          titleByKey.set(def.key, def.title);
+        }
         for (const sec of parsedSections) {
           const cleanText = stripSensitiveTokens(sec.text, true);
           if (cleanText === '') continue;
-          sections.push({ title: null, text: cleanText });
+          const heading = titleByKey.get(sec.key) ?? null;
+          sections.push({ title: heading ? sanitizeCompilationInline(heading) : null, text: cleanText });
         }
       }
       if (sections.length === 0) {
@@ -1310,6 +1324,7 @@ export function buildMeetingCompilationPack(input: BuildMeetingCompilationPackIn
     includedCount: meetingEntries.length,
     truncatedCount: selection.truncatedCount,
     truncated: selection.truncatedCount > 0,
+    highlightsTruncated: Boolean(input.highlightsTruncated),
     includePrivateMarkers,
     includeMinutesLinks,
     kpis: {
@@ -1436,6 +1451,11 @@ export function buildCompilationPrintHtml(
   const notices: string[] = [];
   if (pack.truncated) {
     notices.push(`<div class="mc-pdf-notice" role="status">${escapeHtml(copy.truncationNotice(pack.includedCount, pack.totalMatchingCount))}</div>`);
+  }
+  if (pack.highlightsTruncated) {
+    notices.push(
+      `<div class="mc-pdf-notice" role="status">${escapeHtml(copy.highlightsTruncationNotice(pack.kpis.highlightsCount))}</div>`,
+    );
   }
   if (pack.kpis.excludedDraftMeetingsCount > 0 || pack.kpis.excludedDraftItemsCount > 0) {
     notices.push(
@@ -1617,6 +1637,10 @@ export function buildCompilationMarkdown(pack: MeetingCompilationPack): string {
   if (pack.truncated) {
     lines.push('');
     lines.push(`> ${escapeMarkdownInline(copy.truncationNotice(pack.includedCount, pack.totalMatchingCount))}`);
+  }
+  if (pack.highlightsTruncated) {
+    lines.push('');
+    lines.push(`> ${escapeMarkdownInline(copy.highlightsTruncationNotice(pack.kpis.highlightsCount))}`);
   }
   if (pack.kpis.excludedDraftMeetingsCount > 0 || pack.kpis.excludedDraftItemsCount > 0) {
     lines.push('');

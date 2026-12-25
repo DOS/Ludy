@@ -72,9 +72,7 @@ function makeResults(meetingId: string, over: Partial<MeetingResults> & { items?
       id: `pub-${meetingId}`,
       feature: 'manual' as const,
       stage: 'published' as const,
-      summary: sectionsToText('general', [
-        { key: 'summary', text: 'Đã thống nhất lộ trình triển khai hệ thống kế toán cho khách hàng.' },
-      ]),
+      summary: 'Đã thống nhất lộ trình triển khai hệ thống kế toán cho khách hàng.',
       decisions: ['Chốt giá gói tiêu chuẩn 45 triệu đồng'],
       tainted: false,
     },
@@ -306,7 +304,7 @@ describe('meeting-compilation-export (#12819)', () => {
     ]);
     expect(parsed[1]?.note).toBe('Giảm 10% cho gói năm');
     expect(parsed[2]?.note).toBe('Gửi phụ lục cho kế toán trước thứ Sáu');
-    expect(parsed[5]?.timeLabel).toBe('1:02:05');
+    expect(parsed[5]?.timeLabel).toBe('01:02:05');
 
     // Non-recorder meeting MUST NEVER leak private markers even if includePrivateMarkers is true.
     const pack = buildMeetingCompilationPack({
@@ -581,6 +579,70 @@ describe('meeting-compilation-export (#12819)', () => {
       (globalThis as unknown as { document: unknown }).document = origDocument;
       vi.useRealTimers();
     }
+  });
+
+  it('preserves structured template section headings and highlightsTruncated notice in PDF HTML and Markdown', () => {
+    const structuredSummary = sectionsToText('customer', [
+      { key: 'needs', text: 'Cần triển khai quản lý công nợ đa chi nhánh.' },
+      { key: 'next_steps', text: 'Gửi hợp đồng mẫu vào thứ Hai.' },
+    ]);
+    const pack = buildMeetingCompilationPack({
+      locale: 'vi',
+      orgName: 'Công ty Minh Khang',
+      scopeKind: 'party',
+      scopeTitle: 'Khách hàng Đại Phát',
+      now: NOW,
+      highlightsTruncated: true,
+      meetings: [
+        {
+          id: MEETING_1,
+          title: 'Họp khảo sát nhu cầu',
+          startedAt: '2026-12-24T03:00:00.000Z',
+          summaryTemplate: 'customer',
+          results: makeResults(MEETING_1, {
+            published: {
+              id: `pub-${MEETING_1}`,
+              feature: 'manual',
+              stage: 'published',
+              summary: structuredSummary,
+              decisions: [],
+              tainted: false,
+            },
+          }),
+        },
+      ],
+      highlights: [
+        {
+          highlightId: 'hl-trunc-1',
+          meetingId: MEETING_1,
+          meetingTitle: 'Họp khảo sát nhu cầu',
+          meetingStartedAt: '2026-12-24T03:00:00.000Z',
+          startSeconds: 30,
+          endSeconds: 45,
+          clipEndSeconds: 50,
+          quote: 'Cần đồng bộ dữ liệu tồn kho theo thời gian thực.',
+          speakerLabel: 'Nguyễn Minh An',
+          captionSegments: [],
+          mine: false,
+          markedBy: 'Nguyễn Minh An',
+          hasAudio: true,
+          hasVideo: false,
+          durationSeconds: 15,
+        },
+      ],
+    });
+
+    expect(pack.highlightsTruncated).toBe(true);
+    expect(pack.meetings[0]?.sections.map((s) => s.title)).toEqual([
+      'Nhu cầu của khách hàng',
+      'Bước tiếp theo đã thống nhất',
+    ]);
+    const html = buildCompilationPrintHtml(pack);
+    const md = buildCompilationMarkdown(pack);
+    expect(html).toContain('Nhu cầu của khách hàng');
+    expect(html).toContain('đoạn nổi bật đầu tiên');
+    expect(md).toContain('**Nhu cầu của khách hàng**');
+    expect(md).toContain('đoạn nổi bật đầu tiên');
   });
 
   it('contains zero raw hex color literals in meeting-compilation-print.css (even inside comments)', () => {
