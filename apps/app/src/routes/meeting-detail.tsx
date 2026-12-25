@@ -19,6 +19,7 @@ import { AgendaAttach } from '../components/meeting-agenda.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
 import { MeetingContextBridge } from '../components/meeting-context-bridge.tsx';
+import { MeetingPostCockpit } from '../components/meeting-post-cockpit.tsx';
 import { MeetingEcosystemHub } from '../components/meeting-ecosystem-hub.tsx';
 import { MeetingSmartShareCard } from '../components/meeting-smart-share-card.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
@@ -1124,6 +1125,7 @@ export function MeetingDetailPage() {
   const [externalSeek, setExternalSeek] = useState<{ second: number; token: number } | undefined>(undefined);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const [contextSuggestDismissed, setContextSuggestDismissed] = useState(false);
+  const [linksSectionOpen, setLinksSectionOpen] = useState(true);
   const [followupGroup, setFollowupGroup] = useState<'all' | 'analysis' | 'history'>('all');
   const hubJumpTokenRef = useRef(0);
   const [hubJumpRequest, setHubJumpRequest] = useState<MeetingResultsJumpRequest | undefined>(undefined);
@@ -1132,6 +1134,9 @@ export function MeetingDetailPage() {
   const handleOpenQuickShare = useCallback((tab: QuickShareTab) => {
     setQuickShareOpenSeq((seq) => seq + 1);
     setQuickShareOpenTab(tab);
+  }, []);
+  const handleOpenLinksSection = useCallback(() => {
+    setLinksSectionOpen(true);
   }, []);
   const [hasActiveItemEdit, setHasActiveItemEdit] = useState(false);
   const [hasUnsavedDraftForNote, setHasUnsavedDraftForNote] = useState(false);
@@ -1153,6 +1158,7 @@ export function MeetingDetailPage() {
     setExternalSeek(undefined);
     setRoadmapSignalOpen(false);
     setContextSuggestDismissed(false);
+    setLinksSectionOpen(true);
     setFollowupGroup('all');
     setHubJumpRequest(undefined);
     setQuickShareOpenTab(null);
@@ -1882,18 +1888,37 @@ export function MeetingDetailPage() {
           </div>
 
           {activeTab === 'summary' && (
-            <MeetingContextBridge
-              key={`context-bridge-${slug}-${id}`}
-              slug={slug}
-              meetingId={meeting.id}
-              meetingTitle={meeting.title}
-              isRecorder={meeting.isRecorder}
-              orgRole={orgQuery.data?.role}
-              orgId={orgQuery.data?.orgId ?? ''}
-              results={resultsData}
-              suggestDismissed={contextSuggestDismissed}
-              onDismissSuggest={() => setContextSuggestDismissed(true)}
-            />
+            <>
+              <MeetingContextBridge
+                key={`context-bridge-${slug}-${id}`}
+                slug={slug}
+                meetingId={meeting.id}
+                meetingTitle={meeting.title}
+                isRecorder={meeting.isRecorder}
+                orgRole={orgQuery.data?.role}
+                orgId={orgQuery.data?.orgId ?? ''}
+                results={resultsData}
+                suggestDismissed={contextSuggestDismissed}
+                onDismissSuggest={() => setContextSuggestDismissed(true)}
+              />
+              <MeetingPostCockpit
+                key={`post-cockpit-${slug}-${id}`}
+                slug={slug}
+                meetingId={meeting.id}
+                isRecorder={meeting.isRecorder}
+                orgRole={orgQuery.data?.role}
+                orgId={orgQuery.data?.orgId ?? ''}
+                results={resultsData}
+                postHubInput={postHubInput}
+                minutesEsignOn={minutesEsignOn}
+                canCreateMinutesEnvelope={canCreateMeetingMinutesEnvelope(orgQuery.data?.role, meeting.isRecorder)}
+                canQuickShare={canQuickShare}
+                onJumpToAnchor={handleHubJumpToAnchor}
+                onSelectTab={selectTab}
+                onOpenLinksSection={handleOpenLinksSection}
+                {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
+              />
+            </>
           )}
 
           {/* Next to the header, so the owner sees it right after the confirm dialog closes; its code field takes the focus. */}
@@ -2336,9 +2361,10 @@ export function MeetingDetailPage() {
           </TabsContent>
 
           {/* Linked projects/records: mounted once and visible on Summary and Settings tabs */}
-          <div hidden={!showLinks}>
+          <div id="meeting-links-section" hidden={!showLinks}>
             <SmoothDisclosure
-              defaultOpen
+              open={linksSectionOpen}
+              onOpenChange={setLinksSectionOpen}
               openLabel={t('detail.linksToggleHide')}
               closedLabel={t('detail.linksToggleShow')}
               toggleTestId="meeting-links-disclosure-toggle"
