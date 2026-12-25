@@ -418,12 +418,10 @@ export function ChartOfAccountsCard({
         <div className="accounting-shimmer" data-testid="coa-skeleton">
           <RowsSkeleton />
         </div>
-      ) : cardError ? (
-        <LoadError
-          error={cardError}
-          refetch={orgLoadError ? org.refetch : accounts.refetch}
-          isFetching={orgLoadError ? org.isFetching : accounts.isFetching}
-        />
+      ) : orgLoadError ? (
+        <LoadError error={orgLoadError} refetch={org.refetch} isFetching={org.isFetching} />
+      ) : accounts.error && !accounts.data ? (
+        <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : (
         <>
           {browserReady && browserAccountsQuery.data && !browserAccountsQuery.error && (
