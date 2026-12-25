@@ -1767,7 +1767,6 @@ export function createTeamworkPunchHandoverQueue(kv: KeyValue): TeamworkPunchHan
       }
       const photos: QueuedPunchPhotoUpload[] = [];
       for (const entry of rawPhotos) {
-        if (photos.length >= MAX_OFFLINE_PUNCH_PHOTOS) break;
         const item = parseQueuedPunchPhoto(entry, inFlightIds);
         if (item) photos.push(item);
       }
@@ -1980,8 +1979,14 @@ export function createTeamworkPunchHandoverQueue(kv: KeyValue): TeamworkPunchHan
 
         const attachedPhotos: QueuedDraftPhotoAttachment[] = [];
         const stagedMemoryEntries: Array<{ id: string; bytes: Uint8Array }> = [];
-        const rawPhotos = input.queuedPhotos ?? [];
-        for (const p of rawPhotos.slice(0, MAX_OFFLINE_PHOTOS_PER_DRAFT)) {
+        const rawPhotos = (input.queuedPhotos ?? []).slice(0, MAX_OFFLINE_PHOTOS_PER_DRAFT);
+        const existingPhotoBudgetUsed =
+          current.photos.length +
+          current.drafts.reduce((sum, d) => sum + d.queuedPhotos.length, 0);
+        if (existingPhotoBudgetUsed + rawPhotos.length > MAX_OFFLINE_PUNCH_PHOTOS) {
+          return { ok: false, reason: 'queue_full' };
+        }
+        for (const p of rawPhotos) {
           if (!ALLOWED_PHOTO_KIND_SET.has(p.kind)) {
             return { ok: false, reason: 'invalid_input' };
           }
@@ -2291,7 +2296,10 @@ export function createTeamworkPunchHandoverQueue(kv: KeyValue): TeamworkPunchHan
         if (serverCount + activeQueuedForItem >= PUNCH_PHOTOS_MAX_PER_ITEM) {
           return { ok: false, reason: 'photo_limit' };
         }
-        if (current.photos.length >= MAX_OFFLINE_PUNCH_PHOTOS) {
+        const existingPhotoBudgetUsed =
+          current.photos.length +
+          current.drafts.reduce((sum, d) => sum + d.queuedPhotos.length, 0);
+        if (existingPhotoBudgetUsed >= MAX_OFFLINE_PUNCH_PHOTOS) {
           return { ok: false, reason: 'queue_full' };
         }
 
@@ -3014,7 +3022,7 @@ export async function uploadSinglePunchPhoto(
     return {
       ok: false,
       kind: 'transient',
-      code: classified.code ?? 'NETWORK_ERROR',
+      code: classified.kind === 'offline' ? 'NETWORK_ERROR' : (classified.code ?? 'NETWORK_ERROR'),
       message: classified.message,
       retryAfterSeconds: null,
       ambiguous: true,
@@ -3476,7 +3484,10 @@ export async function flushPunchHandoverQueue(
           const isAuthOrMfa = uploadOutcome.kind === 'auth' || uploadOutcome.kind === 'mfa';
           const nextAttempts = isAuthOrMfa ? photoItem.attempts : photoItem.attempts + 1;
           const isConnectivityLoss =
-            uploadOutcome.kind === 'transient' && uploadOutcome.code === 'NETWORK_ERROR';
+            uploadOutcome.kind === 'transient' &&
+            (uploadOutcome.code === 'NETWORK_ERROR' ||
+              uploadOutcome.code === 'NETWORK' ||
+              uploadOutcome.code === 'NO_TOKEN');
           const nextServerAttempts =
             isConnectivityLoss || isAuthOrMfa
               ? photoItem.serverAttempts

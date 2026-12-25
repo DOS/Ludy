@@ -1268,6 +1268,129 @@ describe('persistent encrypted offline field snag & photo queue + authenticated 
     expect(mfaRes.state.drafts[0]?.retryable).toBe(true);
     expect(mfaRes.state.drafts[0]?.serverAttempts).toBe(0);
   });
+
+  it('enforces a single combined photo budget across drafts and direct photos and handles network loss during photo flush without burning serverAttempts', async () => {
+    const kv = makeMemoryKv();
+    const crypto = fakeCrypto(53);
+    const scope = makeScope();
+    const queue = createTeamworkPunchHandoverQueue(kv);
+    const jpegSha = await computeBytesSha256Hex(crypto, JPEG_BYTES);
+
+    // Enqueue 5 drafts with 6 photos each = 30 photos (exact combined budget)
+    for (let i = 0; i < 5; i += 1) {
+      const photos = Array.from({ length: 6 }, (_, j) => ({
+        kind: 'before' as const,
+        caption: `Draft ${i} photo ${j}`,
+        asset: {
+          uri: `file:///var/mobile/d${i}-p${j}.jpg`,
+          bytes: JPEG_BYTES,
+          filename: `d${i}-p${j}.jpg`,
+          mimeType: 'image/jpeg',
+          sizeBytes: JPEG_BYTES.byteLength,
+        },
+        sha256: jpegSha,
+      }));
+      const res = await queue.enqueueDraft(
+        scope,
+        {
+          projectId: TEST_PROJECT_ID,
+          projectName: 'Tower A',
+          title: `Offline snag ${i}`,
+          severity: 'minor',
+          queuedPhotos: photos,
+        },
+        { crypto },
+      );
+      expect(res.ok).toBe(true);
+    }
+
+    // 31st photo via either enqueueDraft or enqueuePhoto must return queue_full
+    const overflowDraft = await queue.enqueueDraft(
+      scope,
+      {
+        projectId: TEST_PROJECT_ID,
+        projectName: 'Tower A',
+        title: 'Overflow snag',
+        severity: 'minor',
+        queuedPhotos: [
+          {
+            kind: 'before',
+            asset: {
+              uri: 'file:///var/mobile/overflow.jpg',
+              bytes: JPEG_BYTES,
+              filename: 'overflow.jpg',
+              mimeType: 'image/jpeg',
+              sizeBytes: JPEG_BYTES.byteLength,
+            },
+            sha256: jpegSha,
+          },
+        ],
+      },
+      { crypto },
+    );
+    expect(overflowDraft).toEqual({ ok: false, reason: 'queue_full' });
+
+    const overflowPhoto = await queue.enqueuePhoto(
+      scope,
+      {
+        projectId: TEST_PROJECT_ID,
+        punchItemId: TEST_PUNCH_ID,
+        kind: 'after',
+        asset: {
+          uri: 'file:///var/mobile/overflow-direct.jpg',
+          bytes: JPEG_BYTES,
+          filename: 'overflow-direct.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: JPEG_BYTES.byteLength,
+        },
+        sha256: jpegSha,
+      },
+      { crypto },
+    );
+    expect(overflowPhoto).toEqual({ ok: false, reason: 'queue_full' });
+
+    // Network drop during Phase 2 photo upload must stop with 'offline' and keep serverAttempts === 0
+    const kv2 = makeMemoryKv();
+    const queue2 = createTeamworkPunchHandoverQueue(kv2);
+    const enq = await queue2.enqueuePhoto(
+      scope,
+      {
+        projectId: TEST_PROJECT_ID,
+        punchItemId: TEST_PUNCH_ID,
+        kind: 'verification',
+        asset: {
+          uri: 'file:///var/mobile/net-drop.jpg',
+          bytes: JPEG_BYTES,
+          filename: 'net-drop.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: JPEG_BYTES.byteLength,
+        },
+        sha256: jpegSha,
+      },
+      { crypto },
+    );
+    expect(enq.ok).toBe(true);
+
+    const client = makeMockClient();
+    const droppingFetch = vi.fn().mockRejectedValue(new TypeError('Network request failed'));
+    const netDropRes = await flushPunchHandoverQueue({
+      queue: queue2,
+      scope,
+      projectId: TEST_PROJECT_ID,
+      client,
+      getAccessToken: async () => 'token-123',
+      blobPort: makeBlobPort({ 'file:///var/mobile/net-drop.jpg': JPEG_BYTES }),
+      crypto,
+      fetchFn: droppingFetch as unknown as typeof fetch,
+      now: () => 1_700_000_000_000,
+    });
+    expect(netDropRes.stoppedReason).toBe('offline');
+    expect(netDropRes.state.photos).toHaveLength(1);
+    expect(netDropRes.state.photos[0]?.syncStatus).toBe('pending');
+    expect(netDropRes.state.photos[0]?.retryable).toBe(true);
+    expect(netDropRes.state.photos[0]?.serverAttempts).toBe(0);
+    expect(netDropRes.state.photos[0]?.ambiguousUpload).toBe(true);
+  });
 });
 
 describe('punch-handover-model RPC wrappers, fencing, locks, and label mappings', () => {

@@ -149,6 +149,8 @@ const vi = {
   'teamwork.punchHandover.photos.deleteConfirm': 'Xóa ảnh',
   'teamwork.punchHandover.photos.uploaded': 'Đã tải ảnh kiểm chứng lên máy chủ.',
   'teamwork.punchHandover.photos.queued': 'Đã đưa ảnh vào hàng đợi ngoại tuyến để tải khi có mạng.',
+  'teamwork.punchHandover.photos.partialQueueFailed':
+    'Đã tạo lỗi [{code}], nhưng không thể xếp hàng {failed} ảnh đính kèm. Mở chi tiết để tải lại ảnh.',
   'teamwork.punchHandover.photos.deleted': 'Đã xóa ảnh kiểm chứng.',
   'teamwork.punchHandover.photos.permissionDenied':
     'Chưa có quyền truy cập máy ảnh hoặc thư viện ảnh. Hãy bật quyền trong Cài đặt điện thoại.',
@@ -537,6 +539,8 @@ const en: Record<keyof typeof vi, string> = {
   'teamwork.punchHandover.photos.deleteConfirm': 'Delete photo',
   'teamwork.punchHandover.photos.uploaded': 'Uploaded site verification photo.',
   'teamwork.punchHandover.photos.queued': 'Queued photo offline to upload when back online.',
+  'teamwork.punchHandover.photos.partialQueueFailed':
+    'Created [{code}], but {failed} attached photo(s) could not be queued. Open the item to re-upload them.',
   'teamwork.punchHandover.photos.deleted': 'Deleted site verification photo.',
   'teamwork.punchHandover.photos.permissionDenied':
     'Camera or photo library permission was denied. Enable it in device Settings.',

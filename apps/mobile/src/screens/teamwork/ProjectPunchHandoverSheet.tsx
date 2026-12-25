@@ -916,7 +916,19 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
 
     return () => {
       controller.abort();
-      // Clear any still-loading entries from this aborted batch so a subsequent run can restart cleanly
+      // Synchronously clear aborted loading entries from both the ref and React state so a
+      // re-triggered effect before the next render immediately restarts downloads cleanly.
+      const nextRef: Record<string, PunchPhotoPreviewCacheEntry> = { ...photoPreviewsRef.current };
+      let refChanged = false;
+      for (const id of fetchedIds) {
+        if (nextRef[id]?.status === 'loading') {
+          delete nextRef[id];
+          refChanged = true;
+        }
+      }
+      if (refChanged) {
+        photoPreviewsRef.current = nextRef;
+      }
       setPhotoPreviews((prev) => {
         let changed = false;
         const next: Record<string, PunchPhotoPreviewCacheEntry> = { ...prev };
@@ -1442,29 +1454,53 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
 
       // If the user attached site photos while creating online, enqueue and flush them right away
       const photosToUpload = [...draftPhotos];
-      closePunchForm();
-      setFeedback({
-        tone: 'info',
-        text: t('teamwork.punchHandover.feedback.punchCreated', { code: created.code }),
-      });
-
-      if (photosToUpload.length > 0 && queueScope) {
-        for (const p of photosToUpload) {
-          await punchQueue.enqueuePhoto(
-            queueScope,
-            {
-              projectId,
-              punchItemId: created.id,
-              kind: p.kind,
-              caption: p.caption,
-              asset: p.asset,
-              sha256: p.sha256,
-              existingServerPhotoCount: 0,
-            },
-            { crypto },
-            { isScopeStillActive: () => canStillApply() },
-          );
+      let failedPhotos = 0;
+      let queuedOkCount = 0;
+      if (photosToUpload.length > 0) {
+        if (!queueScope) {
+          failedPhotos = photosToUpload.length;
+        } else {
+          for (const p of photosToUpload) {
+            const enq = await punchQueue.enqueuePhoto(
+              queueScope,
+              {
+                projectId,
+                punchItemId: created.id,
+                kind: p.kind,
+                caption: p.caption,
+                asset: p.asset,
+                sha256: p.sha256,
+                existingServerPhotoCount: 0,
+              },
+              { crypto },
+              { isScopeStillActive: () => canStillApply() },
+            );
+            if (enq.ok) {
+              queuedOkCount += 1;
+            } else {
+              failedPhotos += 1;
+            }
+          }
         }
+      }
+      if (!canStillApply()) return;
+      closePunchForm();
+      if (failedPhotos > 0) {
+        setSelectedPunchId(created.id);
+        setFeedback({
+          tone: 'warn',
+          text: t('teamwork.punchHandover.photos.partialQueueFailed', {
+            code: created.code,
+            failed: String(failedPhotos),
+          }),
+        });
+      } else {
+        setFeedback({
+          tone: 'info',
+          text: t('teamwork.punchHandover.feedback.punchCreated', { code: created.code }),
+        });
+      }
+      if (queuedOkCount > 0) {
         void runFlushQueue({ forceRetry: false, showFeedback: false });
       }
     } finally {
@@ -2056,7 +2092,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
     syncBusyKeys();
     setHandoverFormError(null);
     const slotKey = 'handover:create';
-    const sig = `${handoverNumber}|${handoverTitle}|${handoverDate}|${handoverClientName}|${handoverScopeSummary}`;
+    const sig = `${handoverNumber}|${handoverTitle}|${handoverDate}|${handoverClientName}|${handoverClientContact}|${handoverScopeSummary}|${handoverPortalVisible}`;
     const idempotencyKey = idempotencyStore.getOrCreate(idemScopeKey, slotKey, sig, crypto);
 
     try {
