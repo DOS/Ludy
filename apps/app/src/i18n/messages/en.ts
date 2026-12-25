@@ -62084,6 +62084,27 @@ export const en = {
         settle_expense: 'Settle a project cash advance receipt into actual project cost',
         update: 'Update a project cash advance',
       },
+      equipment_asset: {
+        create: 'Create an equipment or shared tool asset in the org catalog',
+        delete: 'Delete an unused equipment or shared tool asset from the org catalog',
+        get: 'View an equipment asset and its recent check-out history',
+        list: 'List organization equipment and shared tool assets',
+        update: 'Update an equipment or shared tool asset in the org catalog',
+      },
+      equipment_checkout: {
+        cancel: 'Cancel an active project equipment check-out',
+        create: 'Check out an equipment or shared tool asset to a project',
+        get: 'View a project equipment check-out and its condition photos',
+        list: 'List project equipment check-outs and return logs',
+        return: 'Return a checked-out project equipment asset and optionally post rental cost',
+        summary: 'View project equipment custody and rental cost summary',
+        update: 'Update an active project equipment check-out',
+      },
+      equipment_photo: {
+        attach: 'Attach a condition photo to a project equipment check-out',
+        delete: 'Delete a condition photo from a project equipment check-out',
+        download_meta: 'Read download metadata for a project equipment condition photo',
+      },
       material: {
         finance_catalog: 'Read Finance warehouse catalog and unlinked outbound stock moves',
         get: 'Read a project material issue and its return history',

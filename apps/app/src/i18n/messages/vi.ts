@@ -62117,6 +62117,27 @@ export const vi = {
         settle_expense: 'Quyết toán chứng từ tạm ứng vào chi phí thực tế dự án',
         update: 'Cập nhật thông tin khoản tạm ứng dự án',
       },
+      equipment_asset: {
+        create: 'Thêm thiết bị hoặc dụng cụ dùng chung vào danh mục công ty',
+        delete: 'Xóa thiết bị chưa từng xuất mượn khỏi danh mục công ty',
+        get: 'Xem chi tiết thiết bị và lịch sử xuất trả gần đây',
+        list: 'Xem danh sách thiết bị và dụng cụ dùng chung của công ty',
+        update: 'Cập nhật thông tin thiết bị trong danh mục công ty',
+      },
+      equipment_checkout: {
+        cancel: 'Hủy phiếu xuất mượn thiết bị đang mở của dự án',
+        create: 'Tạo phiếu xuất mượn thiết bị cho dự án',
+        get: 'Xem chi tiết phiếu xuất mượn thiết bị và ảnh tình trạng',
+        list: 'Xem danh sách phiếu xuất mượn và trả thiết bị của dự án',
+        return: 'Ghi nhận trả thiết bị cho dự án và tùy chọn hạch toán chi phí thuê',
+        summary: 'Xem tổng hợp tình trạng mượn thiết bị và chi phí thuê dự án',
+        update: 'Cập nhật thông tin phiếu xuất mượn thiết bị đang mở',
+      },
+      equipment_photo: {
+        attach: 'Đính kèm ảnh tình trạng thiết bị cho phiếu xuất mượn',
+        delete: 'Xóa ảnh tình trạng thiết bị khỏi phiếu xuất mượn',
+        download_meta: 'Đọc thông tin tải xuống ảnh tình trạng thiết bị của phiếu xuất mượn',
+      },
       material: {
         finance_catalog: 'Xem danh mục vật tư, kho hàng và phiếu xuất kho Tài chính chưa gắn dự án',
         get: 'Xem chi tiết phiếu xuất vật tư dự án và lịch sử hoàn nhập',

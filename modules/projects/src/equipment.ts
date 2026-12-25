@@ -6,6 +6,7 @@
 // strict RBAC, decimal.js rental math, optimistic concurrency, single-active-checkout
 // enforcement, and optional human-approved project_expense handoff.
 import { sql } from 'kysely';
+import type { MemberRole } from '@ludy/db';
 import { Decimal, money } from '@ludy/l10n-vn';
 import {
   PROJECT_EQUIPMENT_ASSET_AMOUNT_MAX,
@@ -104,7 +105,21 @@ const checkoutNotFound = () =>
 const photoNotFound = () =>
   new DomainError('PROJECT_EQUIPMENT_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh tình trạng thiết bị này');
 
-function canManageCatalogRole(role: string): boolean {
+const assetStale = () =>
+  new DomainError(
+    'PROJECT_EQUIPMENT_ASSET_STALE',
+    409,
+    'Dữ liệu thiết bị vừa được cập nhật bởi thao tác khác, vui lòng tải lại trước khi lưu',
+  );
+
+const checkoutStale = () =>
+  new DomainError(
+    'PROJECT_EQUIPMENT_CHECKOUT_STALE',
+    409,
+    'Phiếu mượn thiết bị vừa được cập nhật bởi thao tác khác, vui lòng tải lại trước khi lưu',
+  );
+
+function canManageCatalogRole(role: MemberRole | null): boolean {
   return role === 'owner' || role === 'admin';
 }
 
@@ -145,15 +160,11 @@ function nextMonotonicTimestamp(now: Date, previous: Date | string): Date {
 function assertExpectedUpdatedAt(
   actual: Date | string,
   expected: string | undefined,
-  code: 'PROJECT_EQUIPMENT_ASSET_STALE' | 'PROJECT_EQUIPMENT_CHECKOUT_STALE',
+  makeError: () => DomainError,
 ): void {
   if (expected === undefined) return;
   if (toIso(actual) !== expected) {
-    throw new DomainError(
-      code,
-      409,
-      'Dữ liệu vừa được cập nhật bởi thao tác khác, vui lòng tải lại trước khi lưu',
-    );
+    throw makeError();
   }
 }
 
@@ -338,6 +349,9 @@ async function nextAssetCode(trx: Trx, orgId: string): Promise<string> {
   return `EQ-${String(next).padStart(3, '0')}`;
 }
 
+// Callers must hold a FOR UPDATE lock on the parent ludy_projects.project row
+// (acquired via loadEquipmentProject(trx, orgId, projectId, true)) to serialize
+// concurrent EQC-NNN allocation per project without deadlocking.
 async function nextCheckoutNumber(trx: Trx, orgId: string, projectId: string): Promise<string> {
   const { rows } = await sql<{ max_no: string | null }>`
     SELECT MAX(substring(checkout_number FROM '^EQC-([0-9]{1,9})$')::integer)::text AS max_no
@@ -483,7 +497,7 @@ interface ProjectBriefMeta {
 }
 
 interface ViewerCostScope {
-  role: string;
+  role: MemberRole | null;
   userId: string;
 }
 
@@ -990,7 +1004,6 @@ export const projectEquipmentAssetCreate = defineCommand({
       'updated_at',
     ]),
   ],
-  target: () => ({ type: 'projects.project_equipment_assets', id: 'catalog' }),
   handler: async (ctx, input): Promise<ProjectEquipmentAssetMutateResult> => {
     const userId = userOf(ctx.actor);
     assertCanManageCatalog(ctx);
@@ -1092,7 +1105,7 @@ export const projectEquipmentAssetUpdate = defineCommand({
       .executeTakeFirst()) as RawAssetRow | undefined;
     if (!existing) throw assetNotFound();
 
-    assertExpectedUpdatedAt(existing.updated_at, input.expectedUpdatedAt, 'PROJECT_EQUIPMENT_ASSET_STALE');
+    assertExpectedUpdatedAt(existing.updated_at, input.expectedUpdatedAt, assetStale);
 
     if (input.status !== undefined && existing.status === 'checked_out') {
       throw new DomainError(
@@ -1695,11 +1708,7 @@ export const projectEquipmentCheckoutUpdate = defineCommand({
       .executeTakeFirst()) as RawCheckoutRow | undefined;
     if (!existing) throw checkoutNotFound();
 
-    assertExpectedUpdatedAt(
-      existing.updated_at,
-      input.expectedUpdatedAt,
-      'PROJECT_EQUIPMENT_CHECKOUT_STALE',
-    );
+    assertExpectedUpdatedAt(existing.updated_at, input.expectedUpdatedAt, checkoutStale);
 
     if (existing.status !== 'checked_out') {
       throw new DomainError(
@@ -1900,11 +1909,7 @@ export const projectEquipmentCheckoutReturn = defineCommand({
       .executeTakeFirst()) as RawCheckoutRow | undefined;
     if (!existing) throw checkoutNotFound();
 
-    assertExpectedUpdatedAt(
-      existing.updated_at,
-      input.expectedUpdatedAt,
-      'PROJECT_EQUIPMENT_CHECKOUT_STALE',
-    );
+    assertExpectedUpdatedAt(existing.updated_at, input.expectedUpdatedAt, checkoutStale);
 
     if (existing.status !== 'checked_out') {
       throw new DomainError(
@@ -2150,11 +2155,7 @@ export const projectEquipmentCheckoutCancel = defineCommand({
       .executeTakeFirst()) as RawCheckoutRow | undefined;
     if (!existing) throw checkoutNotFound();
 
-    assertExpectedUpdatedAt(
-      existing.updated_at,
-      input.expectedUpdatedAt,
-      'PROJECT_EQUIPMENT_CHECKOUT_STALE',
-    );
+    assertExpectedUpdatedAt(existing.updated_at, input.expectedUpdatedAt, checkoutStale);
 
     if (existing.status !== 'checked_out') {
       throw new DomainError(
