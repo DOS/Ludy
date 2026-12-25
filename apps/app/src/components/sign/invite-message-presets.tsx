@@ -176,12 +176,29 @@ export function buildInvitePresetCopy(
   };
 }
 
+export function formatInviteDeadlineDateTime(deadline: string | null | undefined, language: SignInviteLanguage): string | null {
+  const trimmed = deadline?.trim();
+  if (!trimmed) return null;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return trimmed;
+  return new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  }).format(parsed);
+}
+
 export interface InviteMobilePreviewCardProps {
   subject: string;
   message: string;
   docTitle?: string | null | undefined;
   senderCompany?: string | null | undefined;
   recipientName?: string | null | undefined;
+  signerRole?: 'signer' | 'approver' | 'cc' | undefined;
+  requireEmailOtp?: boolean | undefined;
   deadline?: string | null | undefined;
   language?: SignInviteLanguage | undefined;
   channel?: SignInvitePreviewChannel | undefined;
@@ -195,6 +212,8 @@ export function InviteMobilePreviewCard({
   docTitle,
   senderCompany,
   recipientName,
+  signerRole,
+  requireEmailOtp = false,
   deadline,
   language,
   channel: controlledChannel,
@@ -218,18 +237,22 @@ export function InviteMobilePreviewCard({
   const cleanCompany = senderCompany?.trim() || FALLBACK_SENDER_COMPANY[effectiveLang];
   const cleanRecipient = recipientName?.trim() || null;
   const cleanDocTitle = docTitle?.trim() || FALLBACK_DOC_TITLE[effectiveLang];
-  const cleanSubject = subject.trim().slice(0, INVITE_SUBJECT_MAX_CHARS) || `Mời ký: ${cleanDocTitle}`;
+  const defaultPrefix = signerRole === 'approver' ? 'Mời duyệt' : 'Mời ký';
+  const cleanSubject = subject.trim().slice(0, INVITE_SUBJECT_MAX_CHARS) || `${defaultPrefix}: ${cleanDocTitle}`;
   const cleanMessage = message.trim();
   const formattedDeadline = formatInviteDeadline(deadline, effectiveLang);
-  const ctaLabel = effectiveLang === 'en' ? 'Review and sign document' : 'Xem và ký tài liệu';
+  const formattedZaloDeadline = formatInviteDeadlineDateTime(deadline, uiLocale);
+  // Matches renderSignInviteMail's actual CTA button label by signer role.
+  const ctaLabel = signerRole === 'approver' ? 'Xem và phê duyệt tài liệu' : 'Xem và ký tài liệu';
 
-  // Build the exact Zalo OA draft produced by SignZaloHandoffPanel (including envelope message as customNote).
+  // Build the Zalo OA draft using the same helper and inputs as SignZaloHandoffPanel.
   const zaloPreview = buildSignZaloPreviewDraft({
     envelopeTitle: cleanDocTitle,
     signerName: cleanRecipient ?? '',
     placeholderUrl: ZALO_PREVIEW_PLACEHOLDER_URL,
     worstCaseUrl: ZALO_PREVIEW_WORST_CASE_URL,
-    expiresAtText: formattedDeadline,
+    requireEmailOtp,
+    expiresAtText: formattedZaloDeadline,
     customNote: cleanMessage || null,
   });
 
@@ -333,6 +356,8 @@ export interface InviteMessagePresetsProps {
   senderCompany?: string | null | undefined;
   deadline?: string | null | undefined;
   recipientName?: string | null | undefined;
+  signerRole?: 'signer' | 'approver' | 'cc' | undefined;
+  requireEmailOtp?: boolean | undefined;
   subject: string;
   message: string;
   disabled?: boolean | undefined;
@@ -345,6 +370,8 @@ export function InviteMessagePresets({
   senderCompany,
   deadline,
   recipientName,
+  signerRole,
+  requireEmailOtp = false,
   subject,
   message,
   disabled = false,
@@ -470,6 +497,8 @@ export function InviteMessagePresets({
         docTitle={docTitle}
         senderCompany={senderCompany}
         recipientName={recipientName}
+        signerRole={signerRole}
+        requireEmailOtp={requireEmailOtp}
         deadline={deadline}
         language={language}
         channel={channel}

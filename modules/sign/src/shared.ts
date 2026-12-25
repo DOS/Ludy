@@ -1195,7 +1195,7 @@ export async function sendDraftEnvelope(
     envelope: {
       id: string;
       title: string;
-      subject?: string | null | undefined;
+      subject: string | null;
       source_kind?: string | undefined;
       created_by?: string | null | undefined;
       routing_mode: string;

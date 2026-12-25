@@ -4322,6 +4322,7 @@ export function SignEnvelopeDetailPage() {
             envelope={{
               id: envelope.id,
               title: envelope.title,
+              message: envelope.message,
               status: envelope.status,
               sealStatus: envelope.sealStatus,
               certificateCode: envelope.certificateCode,
@@ -4398,6 +4399,14 @@ export function SignEnvelopeDetailPage() {
                   recipientName={
                     (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
                       signers.find((s) => s.signerRole !== 'cc'))?.name
+                  }
+                  signerRole={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.signerRole
+                  }
+                  requireEmailOtp={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.requireEmailOtp
                   }
                   subject={subjectInput}
                   message={messageInput}
@@ -5590,6 +5599,14 @@ export function SignEnvelopeDetailPage() {
             recipientName={
               (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
                 signers.find((s) => s.signerRole !== 'cc'))?.name
+            }
+            signerRole={
+              (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                signers.find((s) => s.signerRole !== 'cc'))?.signerRole
+            }
+            requireEmailOtp={
+              (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                signers.find((s) => s.signerRole !== 'cc'))?.requireEmailOtp
             }
             deadline={effectivePreflightExpiresAt}
             testIdPrefix="sign-send-confirm-preview"

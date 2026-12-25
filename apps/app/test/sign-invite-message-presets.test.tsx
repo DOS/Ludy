@@ -146,24 +146,40 @@ describe('InviteMessagePresets SSR & mobile preview (#12612)', () => {
     }
   });
 
-  it('renders standalone InviteMobilePreviewCard in Zalo mode using the exact Zalo OA draft format', () => {
-    const html = renderWithIntl(
+  it('renders standalone InviteMobilePreviewCard in Zalo mode with OTP instruction and approver CTA in Email mode', () => {
+    const zaloHtml = renderWithIntl(
       <InviteMobilePreviewCard
         subject="Xác nhận báo giá: BG-01"
         message="Chào Anh/Chị, mời ký duyệt báo giá BG-01."
         docTitle="BG-01"
         senderCompany="Công ty Minh Anh"
         recipientName="Nguyễn Văn An"
+        requireEmailOtp
         deadline="2026-12-30T10:00:00.000Z"
         channel="zalo"
       />,
       'vi',
     );
 
-    expect(html).toContain('data-testid="sign-invite-presets-preview-zalo"');
-    expect(html).toContain('Kính gửi Nguyễn Văn An,');
-    expect(html).toContain('Chào Anh/Chị, mời ký duyệt báo giá BG-01.');
-    expect(html).toContain('Công ty Minh Anh');
+    expect(zaloHtml).toContain('data-testid="sign-invite-presets-preview-zalo"');
+    expect(zaloHtml).toContain('Kính gửi Nguyễn Văn An,');
+    expect(zaloHtml).toContain('Chào Anh/Chị, mời ký duyệt báo giá BG-01.');
+    expect(zaloHtml).toContain('OTP 6 chữ số');
+    expect(zaloHtml).toContain('Công ty Minh Anh');
+
+    const approverEmailHtml = renderWithIntl(
+      <InviteMobilePreviewCard
+        subject=""
+        message=""
+        docTitle="BG-01"
+        senderCompany="Công ty Minh Anh"
+        signerRole="approver"
+        channel="email"
+      />,
+      'vi',
+    );
+    expect(approverEmailHtml).toContain('Mời duyệt: BG-01');
+    expect(approverEmailHtml).toContain('Xem và phê duyệt tài liệu');
   });
 });
 
