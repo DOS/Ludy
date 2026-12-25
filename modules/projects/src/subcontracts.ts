@@ -1297,6 +1297,8 @@ export const projectSubcontractDelete = defineCommand({
       'subcontract_id',
       'id',
     ]),
+    // Deleting a subcontract clears subcontract_id via ON DELETE SET NULL (subcontract_id) on project_punch_items.
+    tableWrite(TABLES, 'ludy_projects', 'project_punch_items', ['subcontract_id']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSubcontractDeleteResult> => {

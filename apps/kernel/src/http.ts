@@ -831,6 +831,8 @@ import {
   handleProjectCommsAttachmentUpload,
   handleProjectProofRevisionDownload,
   handleProjectProofRevisionUpload,
+  handleProjectPunchItemPhotoDownload,
+  handleProjectPunchItemPhotoUpload,
   handleProjectSiteLogPhotoDownload,
   handleProjectSiteLogPhotoUpload,
   handleProjectTaskAttachmentDownload,
@@ -11432,6 +11434,60 @@ export function createHttpApp(deps: HttpDeps) {
         throw new DomainError('PROJECT_SITE_LOG_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nhật ký công trường này');
       }
       return await handleProjectSiteLogPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Project punch-list site verification photo uploads & downloads (#12670, Wave 42B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap, EXIF stripping,
+  // server-generated photoId/storageKey (no client-chosen keys), Origin check on POST, and attachment CSP on GET.
+  app.post('/api/projects/:projectId/punch-items/:itemId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectPunchItemPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        punchItemId: c.req.param('itemId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/punch-items/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
+      }
+      return await handleProjectPunchItemPhotoDownload({
         runtime,
         store,
         user,
