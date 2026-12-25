@@ -11,7 +11,8 @@ import { Badge, Body, SectionHeading } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
-import { loadMeetingLinks, type MeetingActionFailureReason } from './actions.ts';
+import * as meetingActions from './actions.ts';
+import type { MeetingActionFailureReason } from './actions.ts';
 import {
   buildContextBridgeSummary,
   buildDetailBridgeTriageScope,
@@ -95,18 +96,44 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
 
   const [sessionRevision, setSessionRevision] = useState(0);
 
-  function isBoundOnlineSessionActive(): boolean {
+  function isBoundSessionScopeActive(): boolean {
     if (typeof session?.state !== 'function' || typeof session?.boundUserId !== 'function') {
       return false;
     }
     const cur = session.state();
     return (
       cur.status === 'active' &&
-      !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
       isStrictBridgeTriageUserMatch(session.boundUserId(), userId)
     );
+  }
+
+  function isBoundOnlineSessionActive(): boolean {
+    if (!isBoundSessionScopeActive()) return false;
+    const cur = session.state();
+    return cur.status === 'active' && !cur.readOnly;
+  }
+
+  function purgeLinksQueries(): void {
+    const filter = {
+      queryKey: ['meetings', 'links', serverUrl, orgSlug, userId ?? ''] as const,
+      exact: false,
+    };
+    if (typeof qc.cancelQueries === 'function') {
+      try {
+        void Promise.resolve(qc.cancelQueries(filter)).catch(() => undefined);
+      } catch {
+        // A failed cancel must never block cache removal or session teardown.
+      }
+    }
+    if (typeof qc.removeQueries === 'function') {
+      try {
+        qc.removeQueries(filter);
+      } catch {
+        // Never block teardown on cache purge failure.
+      }
+    }
   }
 
   function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
@@ -150,16 +177,7 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
       if (epochChanged || scopeMismatch) {
         revokedErrRef.current = null;
         notFoundErrRef.current = null;
-        if (typeof qc.removeQueries === 'function') {
-          try {
-            qc.removeQueries({
-              queryKey: ['meetings', 'links', serverUrl, orgSlug, userId ?? ''],
-              exact: false,
-            });
-          } catch {
-            // Never block teardown on cache purge failure.
-          }
-        }
+        purgeLinksQueries();
       }
       if (mountedRef.current && (epochChanged || scopeMismatch || isBound !== wasBound)) {
         setSessionRevision((n) => n + 1);
@@ -168,6 +186,10 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
     });
     return () => {
       unsubscribe();
+      // Org/user switch or lock/sign-out that unmounts the strip before its listener runs.
+      if (!isBoundSessionScopeActive()) {
+        purgeLinksQueries();
+      }
     };
   }, [qc, serverUrl, orgSlug, userId]);
 
@@ -217,7 +239,7 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
       if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
-      const outcome = await loadMeetingLinks(
+      const outcome = await meetingActions.loadMeetingLinks(
         {
           client,
           isOffline: isReadOnly,
@@ -259,7 +281,8 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
       return;
     }
     const isLiveScope =
-      err.scope === currentScope &&
+      typeof err.scope === 'string' &&
+      err.scope.toLowerCase() === currentScope &&
       typeof err.epoch === 'number' &&
       isSameTenantEpoch(currentScope, err.epoch);
     if (!isLiveScope) return;
@@ -276,7 +299,7 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
   const summary = useMemo(
     () =>
       buildContextBridgeSummary({
-        liveLinks: linksQuery.data?.links,
+        liveLinks: role === 'viewer' ? undefined : linksQuery.data?.links,
         cachedLinks,
         openActionCount,
         role,

@@ -6,6 +6,7 @@ import { normalizeServerUrl, serverAllowed, type ServerPolicy } from '../../conf
 import type { Locale } from '../approvals/format.ts';
 import { isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
+  hasLoneSurrogate,
   hasStrippedDisplayChar,
   isUnicodeControlOrFormat,
   sanitizeHermesDisplayLine,
@@ -333,7 +334,7 @@ function isBridgeEntityKind(raw: unknown): raw is ContextBridgeEntityKind {
 export function isHermesSafeOrgSlug(orgSlug: string | null | undefined): orgSlug is string {
   if (typeof orgSlug !== 'string' || orgSlug.length === 0 || orgSlug.length > 120) return false;
   if (orgSlug === '.' || orgSlug === '..') return false;
-  if (hasStrippedDisplayChar(orgSlug)) return false;
+  if (hasLoneSurrogate(orgSlug) || hasStrippedDisplayChar(orgSlug)) return false;
   if (/[/\\\s]/.test(orgSlug)) return false;
   if (/%2e/i.test(orgSlug) || /%2f/i.test(orgSlug) || /%5c/i.test(orgSlug)) return false;
   try {
@@ -626,23 +627,48 @@ export function summarizeActionTriage(items: readonly MeetingActionItem[]): Acti
   };
 }
 
+/** Returns true when an action item matches the active `ActionTriageFilter`. */
+export function matchesActionTriageFilter(
+  item: MeetingActionItem,
+  filter: ActionTriageFilter,
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'open':
+      return isActionItemOpen(item);
+    case 'clean':
+      return isActionItemClean(item);
+    case 'attention':
+      return isActionItemAttention(item);
+    case 'done':
+      return isActionItemDone(item);
+  }
+}
+
 /** Filters `allActionItems` cleanly by the selected `ActionTriageFilter`. */
 export function filterActionItemsByTriage(
   items: readonly MeetingActionItem[],
   filter: ActionTriageFilter,
 ): MeetingActionItem[] {
-  switch (filter) {
-    case 'all':
-      return [...items];
-    case 'open':
-      return items.filter(isActionItemOpen);
-    case 'clean':
-      return items.filter(isActionItemClean);
-    case 'attention':
-      return items.filter(isActionItemAttention);
-    case 'done':
-      return items.filter(isActionItemDone);
-  }
+  if (filter === 'all') return [...items];
+  return items.filter((item) => matchesActionTriageFilter(item, filter));
+}
+
+/**
+ * Selects action items to keep mounted under the active triage filter:
+ * preserves any item currently being edited (`activeEditItemIds`) so tapping a filter chip
+ * or a conflict refetch never discards unsaved edit drafts or releases the mutation lock early.
+ */
+export function selectVisibleActionItemsForTriage(
+  items: readonly MeetingActionItem[],
+  filter: ActionTriageFilter,
+  activeEditItemIds: ReadonlySet<string>,
+): MeetingActionItem[] {
+  if (filter === 'all') return [...items];
+  return items.filter(
+    (item) => matchesActionTriageFilter(item, filter) || activeEditItemIds.has(item.id),
+  );
 }
 
 // --- Published-Only Quick Share Redaction & Formatter (2 Phone-First Presets) ---

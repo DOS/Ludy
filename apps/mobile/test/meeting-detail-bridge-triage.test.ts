@@ -17,12 +17,14 @@ import {
   QUICK_SHARE_PRESETS,
   redactQuickShareLine,
   redactQuickShareText,
+  selectVisibleActionItemsForTriage,
   summarizeActionTriage,
   type CachedMeetingLink,
 } from '../src/screens/meetings/detail-bridge-triage-model.ts';
 import type {
   MeetingActionItem,
   MeetingResults,
+  MeetingResultView,
   ResolvedMeetingLink,
 } from '../src/screens/meetings/model.ts';
 
@@ -74,19 +76,41 @@ function makeLiveLink(over: Partial<ResolvedMeetingLink> = {}): ResolvedMeetingL
   };
 }
 
+function makeResultView(
+  stage: 'published' | 'draft',
+  over: Partial<MeetingResultView> = {},
+): MeetingResultView {
+  return {
+    id:
+      stage === 'published'
+        ? '00000000-0000-4000-8000-000000000901'
+        : '00000000-0000-4000-8000-000000000902',
+    feature: 'meetings.summary',
+    stage,
+    summary: '',
+    decisions: [],
+    tainted: false,
+    ...over,
+  };
+}
+
 function makePublishedResults(over: Partial<MeetingResults> = {}): MeetingResults {
   return {
+    meetingId: MEETING_1,
     isRecorder: true,
-    published: {
+    transcriptDraft: 0,
+    transcriptUnread: 0,
+    transcriptUnreadKey: '',
+    published: makeResultView('published', {
       summary: 'Chốt tiến độ giao hàng đợt 1 với chiết khấu 10% giá trị 50.000.000 đ.',
       decisions: ['Giữ mức chiết khấu 10% trước 26/12/2026', 'Giao hàng vào thứ Sáu'],
       tainted: false,
-    },
-    draft: {
+    }),
+    draft: makeResultView('draft', {
       summary: 'SECRET DRAFT NOTE',
       decisions: ['SECRET DRAFT DECISION'],
       tainted: false,
-    },
+    }),
     items: [
       makeActionItem({ id: ITEM_1, title: 'Gửi hợp đồng bản mềm', status: 'suggested', clean: true }),
       makeActionItem({ id: ITEM_2, title: 'Xác nhận kho vận', status: 'accepted', clean: false }),
@@ -99,7 +123,7 @@ function makePublishedResults(over: Partial<MeetingResults> = {}): MeetingResult
       }),
     ],
     ...over,
-  } as MeetingResults;
+  };
 }
 
 describe('Context Bridge web deep-link validation (#12687)', () => {
@@ -155,7 +179,17 @@ describe('Context Bridge web deep-link validation (#12687)', () => {
     expect(isHermesSafeOrgSlug('acme/evil')).toBe(false);
     expect(isHermesSafeOrgSlug('acme%2fevil')).toBe(false);
     expect(isHermesSafeOrgSlug('acme\u0007')).toBe(false);
+    expect(isHermesSafeOrgSlug('acme\ud800')).toBe(false);
     expect(isHermesSafeOrgSlug('acme-vn')).toBe(true);
+
+    expect(
+      buildContextBridgeEntityWebUrl({
+        serverUrl: SERVER,
+        orgSlug: 'acme\ud800',
+        kind: 'party',
+        targetId: PARTY_1,
+      }),
+    ).toBeNull();
 
     expect(
       buildContextBridgeEntityWebUrl({
@@ -409,6 +443,32 @@ describe('Action triage summary & filter engine (#12687)', () => {
     expect(empty.progressPercent).toBe(0);
     expect(empty.counts).toEqual({ all: 0, open: 0, clean: 0, attention: 0, done: 0 });
   });
+
+  it('keeps actively edited action items mounted across filter changes and refetch reclassification', () => {
+    const cleanItem = makeActionItem({ id: ITEM_1, status: 'suggested', clean: true });
+    const attentionItem = makeActionItem({
+      id: ITEM_2,
+      status: 'suggested',
+      clean: false,
+      flags: ['contact_in_title'],
+    });
+    const activeEdits = new Set([ITEM_1]);
+
+    // Filter switched mid-edit to 'attention': edited ITEM_1 stays mounted.
+    expect(
+      selectVisibleActionItemsForTriage([cleanItem, attentionItem], 'attention', activeEdits).map(
+        (i) => i.id,
+      ),
+    ).toEqual([ITEM_1, ITEM_2]);
+
+    // Conflict refetch reclassifies edited ITEM_1 to 'accepted' while filter is 'clean': ITEM_1 still stays mounted.
+    const reclassified = makeActionItem({ id: ITEM_1, status: 'accepted', clean: false });
+    expect(
+      selectVisibleActionItemsForTriage([reclassified, attentionItem], 'clean', activeEdits).map(
+        (i) => i.id,
+      ),
+    ).toEqual([ITEM_1]);
+  });
 });
 
 describe('Published-only Quick Share formatter & Hermes redactor (#12687)', () => {
@@ -523,7 +583,11 @@ describe('Published-only Quick Share formatter & Hermes redactor (#12687)', () =
       meetingTitle: 'Tainted Meeting',
       heldAtLabel: null,
       results: makePublishedResults({
-        published: { summary: 'Suspicious', decisions: [], tainted: true },
+        published: makeResultView('published', {
+          summary: 'Suspicious',
+          decisions: [],
+          tainted: true,
+        }),
       }),
       resultsRestricted: false,
       accessRevoked: false,
@@ -569,11 +633,11 @@ describe('Published-only Quick Share formatter & Hermes redactor (#12687)', () =
 
   it('redacts PII/UUIDs/API paths/control chars while preserving Vietnamese diacritics, money, and dates', () => {
     const cleaned = redactQuickShareText(
-      'Liên hệ minh.tran@ludy.vn hoặc (028) 3822 1122 / +1 415 555 0199 xem /api/v1/media/123456\n' +
+      'Liên hệ minh.tran@example.com hoặc (028) 3822 1122 / +1 415 555 0199 xem /api/v1/media/123456\n' +
         'Giá 120.000.000 đ trước 25.12.2026 \u2014 mã 11111111-2222-4333-8444-555555555555\u200b',
     );
     expect(cleaned).toContain('Giá 120.000.000 đ trước 25.12.2026 - mã');
-    expect(cleaned).not.toContain('minh.tran@ludy.vn');
+    expect(cleaned).not.toContain('minh.tran@example.com');
     expect(cleaned).not.toContain('3822 1122');
     expect(cleaned).not.toContain('415 555 0199');
     expect(cleaned).not.toContain('/api/v1/media');

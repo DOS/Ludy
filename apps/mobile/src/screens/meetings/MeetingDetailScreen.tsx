@@ -103,8 +103,9 @@ import { MeetingDetailActionTriageStrip } from './MeetingDetailActionTriageStrip
 import { MeetingDetailContextBridgeStrip } from './MeetingDetailContextBridgeStrip.tsx';
 import {
   buildContextBridgeEntityWebPath,
-  filterActionItemsByTriage,
   getDetailBridgeTriageCopy,
+  matchesActionTriageFilter,
+  selectVisibleActionItemsForTriage,
   type ActionTriageFilter,
   type CachedMeetingLink,
   type ContextBridgeEntityKind,
@@ -953,6 +954,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const linksCardYRef = useRef<number | null>(null);
   const summaryPanelYRef = useRef<number | null>(null);
   const publishedCardYRef = useRef<number | null>(null);
+  const publishedBodyYRef = useRef<number | null>(null);
   const decisionsSectionYRef = useRef<number | null>(null);
   const pendingFollowupJumpRef = useRef<'next-meeting' | 'minutes-link' | 'links' | null>(null);
   const lastAutoScrolledIdRef = useRef<string | null>(null);
@@ -1052,6 +1054,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     linksCardYRef.current = null;
     summaryPanelYRef.current = null;
     publishedCardYRef.current = null;
+    publishedBodyYRef.current = null;
     decisionsSectionYRef.current = null;
     pendingFollowupJumpRef.current = null;
     lastAutoScrolledIdRef.current = null;
@@ -1383,6 +1386,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         ...prev,
         [item.id]: { tone: 'info', text: t('meetings.detail.acceptedSuccess') },
       }));
+      if (
+        !matchesActionTriageFilter({ ...item, status: 'accepted' }, actionTriageFilter) &&
+        !activeEditItemIds.has(item.id)
+      ) {
+        setActionSectionNotice({ tone: 'info', text: t('meetings.detail.acceptedSuccess') });
+      }
 
       if (hasUserId && userId) {
         void meetingsCache
@@ -2123,8 +2132,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     const panelY = summaryPanelYRef.current;
     const cardY = publishedCardYRef.current;
     if (panelY === null || cardY === null) return;
+    const bodyY = publishedBodyYRef.current ?? 0;
     const offsetY = decisionsSectionYRef.current ?? 0;
-    const targetY = Math.max(0, panelY + cardY + offsetY - 16);
+    const targetY = Math.max(0, panelY + cardY + bodyY + offsetY - 16);
     scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
   }
 
@@ -3314,6 +3324,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setPendingCitation(null);
       setCitationNotice(null);
       setCachedDetail(null);
+      setCachedListLinks(null);
+      setActionTriageFilter('all');
       onMeetingNotFound?.(meetingId);
     }
   }
@@ -3343,6 +3355,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setPendingCitation(null);
       setCitationNotice(null);
       setCachedDetail(null);
+      setCachedListLinks(null);
+      setActionTriageFilter('all');
     }
   }
 
@@ -3371,6 +3385,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setPendingCitation(null);
       setCitationNotice(null);
       setCachedDetail(null);
+      setCachedListLinks(null);
+      setActionTriageFilter('all');
     }
     if (!isReadOnly && hasUserId) {
       void detailQuery.refetch();
@@ -3671,9 +3687,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     () => [...minutesView.publishedItems, ...minutesView.draftItems],
     [minutesView.publishedItems, minutesView.draftItems],
   );
-  const filteredActionItems = useMemo(
-    () => filterActionItemsByTriage(allActionItems, actionTriageFilter),
-    [allActionItems, actionTriageFilter],
+  const visibleActionItems = useMemo(
+    () => selectVisibleActionItemsForTriage(allActionItems, actionTriageFilter, activeEditItemIds),
+    [allActionItems, actionTriageFilter, activeEditItemIds],
   );
   const triageCopy = getDetailBridgeTriageCopy(locale);
   const cleanItems = useMemo(() => selectCleanActionItems(allActionItems), [allActionItems]);
@@ -5368,7 +5384,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 </View>
 
                 {minutesView.hasPublished ? (
-                  <View style={{ gap: 10 }}>
+                  <View
+                    onLayout={(event) => {
+                      if (activeTab !== 'summary' || event.nativeEvent.layout.height <= 0) return;
+                      publishedBodyYRef.current = event.nativeEvent.layout.y;
+                    }}
+                    style={{ gap: 10 }}
+                  >
                     {minutesView.publishedTainted ? (
                       <Banner tone="warn">
                         <Body tone="warning">{t('meetings.detail.taintedNotice')}</Body>
@@ -5768,7 +5790,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
                 {allActionItems.length === 0 ? (
                   <Body tone="muted">{t('meetings.detail.actionItemsEmpty')}</Body>
-                ) : filteredActionItems.length === 0 ? (
+                ) : visibleActionItems.length === 0 ? (
                   <View style={{ gap: 8 }}>
                     <Body tone="muted">{triageCopy.triageFilteredEmpty}</Body>
                     <View style={styles.actionsRow}>
@@ -5780,7 +5802,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                     </View>
                   </View>
                 ) : (
-                  filteredActionItems.map((item) => (
+                  visibleActionItems.map((item) => (
                     <ActionItemCard
                       key={item.id}
                       item={item}

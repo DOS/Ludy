@@ -12,6 +12,7 @@ import type {
   MeetingActionItem,
   MeetingLinksSnapshot,
   MeetingResults,
+  MeetingResultView,
 } from '../src/screens/meetings/model.ts';
 
 type Cleanup = (() => void) | void;
@@ -67,6 +68,7 @@ const queryHarness = vi.hoisted(() => ({
   registered: [] as RegisteredQuery[],
   linksSnapshot: undefined as MeetingLinksSnapshot | undefined,
   queryError: null as (Error & { reason?: string; scope?: string; epoch?: number }) | null,
+  cancelledKeys: [] as Array<readonly unknown[]>,
   removedKeys: [] as Array<readonly unknown[]>,
   loadMeetingLinksCalls: 0,
 }));
@@ -77,7 +79,6 @@ const runtimeHarness = vi.hoisted(() => ({
     status: 'active',
     serverUrl: 'https://api.example.test',
     orgSlug: 'org-alpha',
-    readOnly: false,
   } as SessionState,
   boundUserId: '00000000-0000-4000-8000-000000000101' as string | null,
   listeners: new Set<() => void>(),
@@ -151,6 +152,9 @@ vi.mock('react', async (importOriginal) => {
 
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({
+    cancelQueries: async (opts: { queryKey: readonly unknown[] }) => {
+      queryHarness.cancelledKeys.push(opts.queryKey);
+    },
     removeQueries: (opts: { queryKey: readonly unknown[] }) => {
       queryHarness.removedKeys.push(opts.queryKey);
     },
@@ -340,21 +344,43 @@ function makeActionItem(over: Partial<MeetingActionItem> = {}): MeetingActionIte
   };
 }
 
+function makeResultView(
+  stage: 'published' | 'draft',
+  over: Partial<MeetingResultView> = {},
+): MeetingResultView {
+  return {
+    id:
+      stage === 'published'
+        ? '00000000-0000-4000-8000-000000000901'
+        : '00000000-0000-4000-8000-000000000902',
+    feature: 'meetings.summary',
+    stage,
+    summary: '',
+    decisions: [],
+    tainted: false,
+    ...over,
+  };
+}
+
 function makeResults(over: Partial<MeetingResults> = {}): MeetingResults {
   return {
+    meetingId: MEETING_1,
     isRecorder: true,
-    published: {
+    transcriptDraft: 0,
+    transcriptUnread: 0,
+    transcriptUnreadKey: '',
+    published: makeResultView('published', {
       summary: 'Chốt tiến độ dự án với ngân sách 25.000.000 đ.',
       decisions: ['Bàn giao đợt 1 ngày 26/12/2026'],
       tainted: false,
-    },
+    }),
     draft: null,
     items: [
       makeActionItem({ id: ITEM_1, status: 'suggested', clean: true }),
       makeActionItem({ id: ITEM_2, title: 'Đặt lịch nghiệm thu', status: 'accepted', clean: false }),
     ],
     ...over,
-  } as MeetingResults;
+  };
 }
 
 beforeEach(() => {
@@ -362,6 +388,7 @@ beforeEach(() => {
   queryHarness.registered = [];
   queryHarness.linksSnapshot = undefined;
   queryHarness.queryError = null;
+  queryHarness.cancelledKeys = [];
   queryHarness.removedKeys = [];
   queryHarness.loadMeetingLinksCalls = 0;
   runtimeHarness.epoch = 1;
@@ -369,7 +396,6 @@ beforeEach(() => {
     status: 'active',
     serverUrl: SERVER,
     orgSlug: ORG,
-    readOnly: false,
   };
   runtimeHarness.boundUserId = USER_1;
   runtimeHarness.listeners.clear();
@@ -509,7 +535,40 @@ describe('<MeetingDetailContextBridgeStrip /> hardening (#12687)', () => {
     expect(queryHarness.registered.at(-1)?.enabled).toBe(false);
   });
 
-  it('purges links query cache on session lock/sign-out or epoch change via session.subscribe', () => {
+  it('cancels and purges links queries on session lock/sign-out, epoch change, and unmount after org switch, and blocks viewer downgrade cache reuse', () => {
+    queryHarness.linksSnapshot = {
+      links: [
+        {
+          id: '00000000-0000-4000-8000-000000000801',
+          meetingId: MEETING_1,
+          kind: 'party',
+          targetId: PARTY_1,
+          displayName: 'Minh Anh Co',
+          createdBy: USER_1,
+          createdAt: '2026-12-25T01:00:00.000Z',
+        },
+      ],
+      crmUnavailable: false,
+      projectsUnavailable: false,
+    };
+
+    const viewerAfterMemberCache = renderComponent(MeetingDetailContextBridgeStrip, {
+      meetingId: MEETING_1,
+      cachedLinks: [],
+      openActionCount: 0,
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'viewer',
+      locale: 'vi',
+      isReadOnly: false,
+      hasLiveDetail: true,
+      resultsRestricted: false,
+      accessRevoked: false,
+    });
+    expect(viewerAfterMemberCache).toBeNull();
+
+    resetHooks();
     renderComponent(MeetingDetailContextBridgeStrip, {
       meetingId: MEETING_1,
       cachedLinks: [],
@@ -525,8 +584,21 @@ describe('<MeetingDetailContextBridgeStrip /> hardening (#12687)', () => {
       accessRevoked: false,
     });
 
-    runtimeHarness.sessionState = { status: 'locked' } as SessionState;
+    runtimeHarness.sessionState = { status: 'locked', serverUrl: SERVER };
     for (const listener of runtimeHarness.listeners) listener();
+    expect(queryHarness.cancelledKeys).toContainEqual(['meetings', 'links', SERVER, ORG, USER_1]);
+    expect(queryHarness.removedKeys).toContainEqual(['meetings', 'links', SERVER, ORG, USER_1]);
+
+    // Unmount after org switch before listener runs still purges tenant links queries.
+    queryHarness.cancelledKeys = [];
+    queryHarness.removedKeys = [];
+    runtimeHarness.sessionState = {
+      status: 'active',
+      serverUrl: SERVER,
+      orgSlug: 'org-beta',
+    };
+    resetHooks();
+    expect(queryHarness.cancelledKeys).toContainEqual(['meetings', 'links', SERVER, ORG, USER_1]);
     expect(queryHarness.removedKeys).toContainEqual(['meetings', 'links', SERVER, ORG, USER_1]);
   });
 });
@@ -639,7 +711,7 @@ describe('<MeetingDetailActionTriageStrip /> hardening (#12687)', () => {
     expect(sharePort.shareText).toHaveBeenCalledTimes(1);
 
     runtimeHarness.epoch += 1;
-    runtimeHarness.sessionState = { status: 'locked' } as SessionState;
+    runtimeHarness.sessionState = { status: 'locked', serverUrl: SERVER };
     for (const listener of runtimeHarness.listeners) listener();
 
     resolveShare('shared');
@@ -660,7 +732,10 @@ describe('<MeetingDetailActionTriageStrip /> hardening (#12687)', () => {
       meetingId: MEETING_1,
       meetingTitle: 'Draft Only',
       heldAtLabel: null,
-      results: makeResults({ published: null, draft: { summary: 'Draft', decisions: [], tainted: false } }),
+      results: makeResults({
+        published: null,
+        draft: makeResultView('draft', { summary: 'Draft', decisions: [], tainted: false }),
+      }),
       actionItems: [],
       activeFilter: 'all',
       onSelectFilter: vi.fn(),
@@ -748,7 +823,9 @@ describe('Static Hermes regex, hygiene, Vy-only & MeetingDetailScreen wiring gua
     );
     expect(detailSrc).toContain('<MeetingDetailContextBridgeStrip');
     expect(detailSrc).toContain('<MeetingDetailActionTriageStrip');
-    expect(detailSrc).toContain('filterActionItemsByTriage(allActionItems, actionTriageFilter)');
+    expect(detailSrc).toContain(
+      'selectVisibleActionItemsForTriage(allActionItems, actionTriageFilter, activeEditItemIds)',
+    );
     expect(detailSrc).toContain("setActionTriageFilter('all')");
     expect(detailSrc).toContain('handleOpenWebEntity');
     expect(detailSrc).toContain('handleOpenLinksTab');
