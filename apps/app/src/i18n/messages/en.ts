@@ -65587,6 +65587,8 @@ export const en = {
       sentTodayBadge: 'Sent today',
       expiredBadge: 'Expired',
       expiringSoonBadge: 'Expiring soon',
+      confidentialBadge: 'Confidential',
+      confidentialNoZaloNote: 'Confidential HR or meeting document: Zalo/SMS copy is disabled. Use email reminder if authorized.',
       statusSending: 'Sending...',
       statusSent: 'Email sent',
       statusSkippedNoEmail: 'Link only',

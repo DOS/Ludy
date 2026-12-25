@@ -65620,6 +65620,8 @@ export const vi = {
       sentTodayBadge: 'Gửi hôm nay',
       expiredBadge: 'Đã hết hạn',
       expiringSoonBadge: 'Sắp hết hạn',
+      confidentialBadge: 'Bảo mật',
+      confidentialNoZaloNote: 'Tài liệu nhân sự hoặc biên bản bảo mật: không chép tin Zalo/SMS. Hãy dùng email nhắc ký nếu có quyền.',
       statusSending: 'Đang gửi...',
       statusSent: 'Đã gửi email',
       statusSkippedNoEmail: 'Chỉ có liên kết',

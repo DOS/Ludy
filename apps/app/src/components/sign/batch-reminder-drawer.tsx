@@ -212,7 +212,7 @@ export function BatchReminderDrawer({
   }, [items, tone, locale, orgName]);
 
   const copyableItems = useMemo(
-    () => items.filter((item) => !item.isExpired),
+    () => items.filter((item) => !item.isExpired && !item.isConfidential),
     [items],
   );
 
@@ -239,7 +239,7 @@ export function BatchReminderDrawer({
   useEffect(() => {
     setCopiedId(null);
     setCopiedAll(false);
-  }, [messageById]);
+  }, [tone, locale, orgName]);
 
   const copyFn = onCopyTextOverride ?? copyTextToClipboard;
 
@@ -532,6 +532,9 @@ export function BatchReminderDrawer({
                                 ? t('daysWaitingBadge', { days: String(item.daysWaiting) })
                                 : t('sentTodayBadge')}
                             </Badge>
+                            {item.isConfidential ? (
+                              <Badge variant="outline">{t('confidentialBadge')}</Badge>
+                            ) : null}
                             {item.isExpired ? (
                               <Badge variant="destructive">{t('expiredBadge')}</Badge>
                             ) : item.isExpiringSoon ? (
@@ -573,12 +576,21 @@ export function BatchReminderDrawer({
                         </div>
                       </div>
 
-                      <div
-                        data-testid={`sign-batch-reminder-preview-${item.envelopeId}`}
-                        className="whitespace-pre-wrap rounded-md border border-border bg-muted/40 p-3 text-xs leading-relaxed text-foreground [overflow-wrap:anywhere]"
-                      >
-                        {message}
-                      </div>
+                      {item.isConfidential ? (
+                        <p
+                          data-testid={`sign-batch-reminder-confidential-${item.envelopeId}`}
+                          className="rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                        >
+                          {t('confidentialNoZaloNote')}
+                        </p>
+                      ) : (
+                        <div
+                          data-testid={`sign-batch-reminder-preview-${item.envelopeId}`}
+                          className="whitespace-pre-wrap rounded-md border border-border bg-muted/40 p-3 text-xs leading-relaxed text-foreground [overflow-wrap:anywhere]"
+                        >
+                          {message}
+                        </div>
+                      )}
 
                       {dispatch?.status === 'error' && dispatch.errorMessage ? (
                         <p className="text-xs text-destructive [overflow-wrap:anywhere]">
@@ -588,16 +600,18 @@ export function BatchReminderDrawer({
 
                       {!item.isExpired ? (
                         <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="min-h-11"
-                            data-testid={`sign-batch-reminder-copy-${item.envelopeId}`}
-                            onClick={() => void handleCopyOne(item.envelopeId)}
-                          >
-                            {isCopied ? t('copiedOneButton') : t('copyZaloButton')}
-                          </Button>
+                          {!item.isConfidential ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="min-h-11"
+                              data-testid={`sign-batch-reminder-copy-${item.envelopeId}`}
+                              onClick={() => void handleCopyOne(item.envelopeId)}
+                            >
+                              {isCopied ? t('copiedOneButton') : t('copyZaloButton')}
+                            </Button>
+                          ) : null}
                           {canWriteSign &&
                           dispatch?.status !== 'sent' &&
                           (!canSendEmail || canSendEmail(item.envelopeId)) ? (

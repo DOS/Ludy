@@ -250,6 +250,17 @@ describe('Wave 48B BatchReminderComposer (#12780)', () => {
     expect(enChecklist).toContain('Signature reminder checklist (2 documents):');
     expect(enChecklist).toContain('1. "HĐ A" | Pending: Nguyễn Văn An | 5 days waiting');
     expect(enChecklist).toContain('2. "HĐ B" | Pending: Nguyễn Văn An | sent today');
+
+    // Confidential (hr_contract, meeting_minutes) and expired envelopes are strictly excluded from checklists.
+    const confidentialItems = buildBatchReminderItems(
+      [
+        makeEnvelope({ id: 'env-hr', title: 'HĐ Lao động mật', sourceKind: 'hr_contract' }),
+        makeEnvelope({ id: 'env-mm', title: 'Biên bản họp HĐQT', sourceKind: 'meeting_minutes' }),
+        makeEnvelope({ id: 'env-exp', title: 'HĐ quá hạn', expiresAt: '2026-12-20T00:00:00.000Z' }),
+      ],
+      NOW_MS,
+    );
+    expect(buildBatchReminderChecklist(confidentialItems, { tone: 'polite', locale: 'vi' })).toBe('');
   });
 
   it('pins orgSlug and expectedSessionId on every scoped email reminder call and handles link-only envelopes', async () => {
@@ -517,6 +528,29 @@ describe('Wave 48B BatchReminderComposer (#12780)', () => {
     expect(withExpiredHtml).toContain('Gửi email nhắc ký (1)');
     expect(withExpiredHtml).not.toContain('sign-batch-reminder-copy-env-expired');
     expect(withExpiredHtml).not.toContain('sign-batch-reminder-send-email-env-expired');
+
+    // Confidential envelopes (hr_contract, meeting_minutes) hide Zalo preview/copy but allow authorized email reminders.
+    const withConfidentialHtml = renderDrawer(
+      <BatchReminderDrawer
+        open
+        onOpenChange={() => {}}
+        envelopes={[
+          makeEnvelope({ id: 'env-hr', title: 'HĐ Lao động', sourceKind: 'hr_contract' }),
+          makeEnvelope({ id: 'env-mm', title: 'Biên bản họp', sourceKind: 'meeting_minutes' }),
+        ]}
+        slug="demo-org"
+        canWriteSign
+        nowMs={NOW_MS}
+      />,
+      'vi',
+    );
+    expect(withConfidentialHtml).toContain('data-testid="sign-batch-reminder-confidential-env-hr"');
+    expect(withConfidentialHtml).toContain('data-testid="sign-batch-reminder-confidential-env-mm"');
+    expect(withConfidentialHtml).not.toContain('sign-batch-reminder-preview-env-hr');
+    expect(withConfidentialHtml).not.toContain('sign-batch-reminder-copy-env-hr');
+    expect(withConfidentialHtml).not.toContain('sign-batch-reminder-copy-all-btn');
+    expect(withConfidentialHtml).toContain('sign-batch-reminder-send-email-env-hr');
+    expect(withConfidentialHtml).toContain('Gửi email nhắc ký (2)');
 
     const emptyHtml = renderDrawer(
       <BatchReminderDrawer

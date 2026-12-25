@@ -285,15 +285,16 @@ export function buildBatchReminderChecklist(
   items: readonly BatchReminderItem[],
   options: BatchReminderMessageOptions,
 ): string {
-  if (items.length === 0) return '';
+  const eligible = items.filter((item) => !item.isExpired && !item.isConfidential);
+  if (eligible.length === 0) return '';
   const { locale } = options;
 
   const header =
     locale === 'en'
-      ? `Signature reminder checklist (${items.length} ${items.length === 1 ? 'document' : 'documents'}):`
-      : `Danh sách nhắc ký (${items.length} tài liệu):`;
+      ? `Signature reminder checklist (${eligible.length} ${eligible.length === 1 ? 'document' : 'documents'}):`
+      : `Danh sách nhắc ký (${eligible.length} tài liệu):`;
 
-  const sections = items.map((item, idx) => {
+  const sections = eligible.map((item, idx) => {
     const cleanTitle = sanitizeBatchReminderText(item.title) || (locale === 'en' ? 'Document' : 'Tài liệu ký kết');
     const signers = formatPendingSignersLabel(item.pendingSigners, locale);
     const waitingText =
@@ -321,6 +322,14 @@ function isSessionFenceError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const name = (error as { name?: unknown }).name;
   return name === 'SignSessionMismatchError' || name === 'SignSessionUnverifiedError';
+}
+
+function isRemindRateLimitedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'SIGN_REMIND_RATE_LIMITED') return true;
+  if (error instanceof Error && error.message.includes('SIGN_REMIND_RATE_LIMITED')) return true;
+  return false;
 }
 
 function defaultFormatError(error: unknown): string {
@@ -457,6 +466,10 @@ export async function dispatchScopedBatchEmailReminders(
               abortRemainingFrom(i, errMsg);
             }
             break;
+          }
+          if (isRemindRateLimitedError(signerErr)) {
+            remindedThisEnvelope += 1;
+            continue;
           }
           if (firstSignerError === null) firstSignerError = signerErr;
         }
