@@ -359,6 +359,36 @@ export const selfHostBilling: Billing = {
   invalidate: () => {},
 };
 
+// Wraps a Billing port for direct HTTP route callers (public sign links, v1 APIs, HR careers, bot exchange)
+// that do not run through Runtime.entitlementsOf(): on outage, falls back to snapshot()'s stale last-known-good
+// modules or ['full'] on cold start (ADR-0053), while Runtime itself keeps the raw throwing port.
+export function failOpenHttpBilling(billing: Billing): Billing {
+  if (!billing.snapshot) {
+    return {
+      async entitlements(orgId: string): Promise<readonly string[]> {
+        try {
+          return await billing.entitlements(orgId);
+        } catch {
+          return ['full'];
+        }
+      },
+      ...(billing.invalidate ? { invalidate: (orgId: string) => billing.invalidate?.(orgId) } : {}),
+    };
+  }
+  const snapshotPort = billing.snapshot.bind(billing);
+  return {
+    async entitlements(orgId: string): Promise<readonly string[]> {
+      const result = await snapshotPort(orgId);
+      if (result.kind === 'fresh' || result.kind === 'stale') {
+        return result.snapshot.modules;
+      }
+      return ['full'];
+    },
+    snapshot: snapshotPort,
+    ...(billing.invalidate ? { invalidate: (orgId: string) => billing.invalidate?.(orgId) } : {}),
+  };
+}
+
 const REQUIRED = ['identity', 'ai', 'storage'] as const;
 
 export interface ModuleDefinitions {
@@ -1650,7 +1680,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           authenticate,
           pool,
           db,
-          billing: resolved.billing,
+          billing: failOpenHttpBilling(resolved.billing),
           // The meetings media route seals and opens with the same broker as the worker's reseal pass. The 'none' broker
           // is left out so the route keeps its own fallback (createCredentialBroker(config)).
           ...(resolved.broker.id !== 'none' ? { broker: resolved.broker } : {}),

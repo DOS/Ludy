@@ -22,7 +22,7 @@ import {
 } from '../src/billing-http.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
-import { defaultAdapters, selfHostBilling } from '../src/kernel.ts';
+import { defaultAdapters, failOpenHttpBilling, selfHostBilling } from '../src/kernel.ts';
 
 const ORG_A = '00000000-0000-4000-8000-000000000001';
 const ORG_B = '00000000-0000-4000-8000-000000000002';
@@ -487,6 +487,95 @@ describe('createHttpBillingAdapter', () => {
     if (jan.kind !== 'fresh') throw new Error('expected fresh');
     expect(jan.snapshot.aiBudget.topUpDeductedThisPeriod).toBe('0');
     expect(warnings.some((w) => w.includes('month rollover'))).toBe(true);
+
+    // Subsequent call within ENTITLEMENT_RETRY_MS uses the short-cached rollover snapshot instead of hammering upstream.
+    nowMs += 2_000;
+    const janCached = await adapter.snapshot(ORG_A);
+    expect(janCached.kind === 'fresh' && janCached.snapshot.aiBudget.topUpDeductedThisPeriod).toBe('0');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // After ENTITLEMENT_RETRY_MS, refetches again to check if billing rolled over.
+    nowMs += ENTITLEMENT_RETRY_MS;
+    await adapter.snapshot(ORG_A);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('refetches without If-None-Match when 304 returns a mismatched ETag', async () => {
+    let nowMs = Date.parse('2026-12-25T10:00:00Z');
+    let calls = 0;
+    const seenIfNoneMatch: Array<string | null> = [];
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      calls += 1;
+      seenIfNoneMatch.push(new Headers(init?.headers).get('if-none-match'));
+      if (calls === 1) {
+        return signed200(makePayload(nowMs, { planKey: 'free_opc' }), { nowMs, etag: '"v1-old"' });
+      }
+      if (calls === 2) {
+        return signed304({ nowMs, etag: '"v1-different"' });
+      }
+      return signed200(makePayload(nowMs, { planKey: 'scale_sme' }), { nowMs, etag: '"v1-different"' });
+    });
+
+    const adapter = createHttpBillingAdapter(makeConfig(), {
+      fetch: fetchMock as unknown as typeof fetch,
+      now: () => nowMs,
+    });
+
+    expect((await adapter.snapshot(ORG_A)).kind).toBe('fresh');
+    nowMs += ENTITLEMENT_TTL_MS + 1_000;
+    const refreshed = await adapter.snapshot(ORG_A);
+    expect(refreshed.kind === 'fresh' && refreshed.snapshot.planKey).toBe('scale_sme');
+    expect(seenIfNoneMatch).toEqual([null, '"v1-old"', null]);
+  });
+
+  it('enforces single deadline timeout across stalled response body stream', async () => {
+    const nowMs = Date.parse('2026-12-25T10:00:00Z');
+    const fetchMock = vi.fn(async () => {
+      const stalledBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"partial":'));
+          // Never closes or sends remaining bytes.
+        },
+      });
+      return new Response(stalledBody, { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+
+    const adapter = createHttpBillingAdapter(makeConfig(), {
+      fetch: fetchMock as unknown as typeof fetch,
+      now: () => nowMs,
+      timeoutMs: 30,
+    });
+
+    const result = await adapter.snapshot(ORG_A);
+    expect(result).toEqual({ kind: 'unavailable', reason: 'timeout' });
+  });
+
+  it('failOpenHttpBilling serves cached LKG on outage and falls back to full on cold outage', async () => {
+    let nowMs = Date.parse('2026-12-25T10:00:00Z');
+    let fail = true;
+    const adapter = createHttpBillingAdapter(makeConfig(), {
+      fetch: (async () => {
+        if (fail) return new Response(null, { status: 503 });
+        return signed200(makePayload(nowMs, { modules: ['sign', 'finance'] }), { nowMs });
+      }) as unknown as typeof fetch,
+      now: () => nowMs,
+    });
+
+    const httpBilling = failOpenHttpBilling(adapter);
+    // Cold outage fails open to ['full'] while raw adapter.entitlements() still throws.
+    expect(await httpBilling.entitlements(ORG_A)).toEqual(['full']);
+    await expect(adapter.entitlements(ORG_A)).rejects.toThrow();
+
+    // After recovery, caches ['sign', 'finance'].
+    fail = false;
+    nowMs += ENTITLEMENT_RETRY_MS + 1_000;
+    expect(await httpBilling.entitlements(ORG_A)).toEqual(['sign', 'finance']);
+
+    // Subsequent outage serves last-known-good ['sign', 'finance'] instead of 500 or ['full'].
+    fail = true;
+    nowMs += ENTITLEMENT_TTL_MS + 1_000;
+    expect(await httpBilling.entitlements(ORG_A)).toEqual(['sign', 'finance']);
+    await expect(adapter.entitlements(ORG_A)).rejects.toThrow();
   });
 
   it('zeroes prior-month topUpDeductedThisPeriod on stale fallback across Vietnam month rollover', async () => {

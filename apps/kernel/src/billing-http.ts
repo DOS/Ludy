@@ -239,7 +239,11 @@ function verifyHmacSignature(secret: string, canonical: string, signatureHeader:
   return timingSafeEqual(expected, provided);
 }
 
-async function readBoundedBody(response: Response, maxBytes: number): Promise<Buffer> {
+async function readBoundedBody(response: Response, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
+  if (signal.aborted) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new BillingHttpError('timeout', 'billing entitlement response timed out');
+  }
   const declared = response.headers.get('content-length');
   if (declared !== null) {
     const parsed = Number(declared);
@@ -249,18 +253,40 @@ async function readBoundedBody(response: Response, maxBytes: number): Promise<Bu
     }
   }
   if (!response.body) {
-    const buf = Buffer.from(await response.arrayBuffer());
-    if (buf.byteLength > maxBytes) {
-      throw new BillingHttpError('too_large', `billing response exceeds ${maxBytes} bytes`);
+    let abortReject: ((err: Error) => void) | null = null;
+    const onAbort = () => abortReject?.(new BillingHttpError('timeout', 'billing entitlement response timed out'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      const buf = Buffer.from(
+        await Promise.race([
+          response.arrayBuffer(),
+          new Promise<never>((_, reject) => {
+            abortReject = reject;
+          }),
+        ]),
+      );
+      if (buf.byteLength > maxBytes) {
+        throw new BillingHttpError('too_large', `billing response exceeds ${maxBytes} bytes`);
+      }
+      return buf;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
     }
-    return buf;
   }
   const reader = response.body.getReader();
   const chunks: Buffer[] = [];
   let total = 0;
+  let onAbortCancel: (() => void) | null = null;
+  const abortPromise = new Promise<never>((_, reject) => {
+    onAbortCancel = () => {
+      void reader.cancel().catch(() => undefined);
+      reject(new BillingHttpError('timeout', 'billing entitlement response timed out'));
+    };
+    signal.addEventListener('abort', onAbortCancel, { once: true });
+  });
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await Promise.race([reader.read(), abortPromise]);
       if (done) break;
       if (!value) continue;
       total += value.byteLength;
@@ -270,7 +296,14 @@ async function readBoundedBody(response: Response, maxBytes: number): Promise<Bu
       }
       chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
     }
+  } catch (error) {
+    if (error instanceof BillingHttpError) throw error;
+    if (signal.aborted) {
+      throw new BillingHttpError('timeout', 'billing entitlement response timed out');
+    }
+    throw new BillingHttpError('network_error', 'billing entitlement response stream failed');
   } finally {
+    if (onAbortCancel) signal.removeEventListener('abort', onAbortCancel);
     reader.releaseLock();
   }
   return Buffer.concat(chunks, total);
@@ -285,6 +318,7 @@ interface CacheEntry {
   staleSinceMs: number | null;
   retryAfterMs: number;
   lastErrorReason: string | null;
+  rolloverNormalizedForMonth: string | null;
 }
 
 interface ColdFailureEntry {
@@ -353,7 +387,12 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
     }
   }
 
-  async function fetchOnce(orgId: string, cached: CacheEntry | undefined, allowConditional: boolean): Promise<CacheEntry> {
+  async function fetchOnce(
+    orgId: string,
+    cached: CacheEntry | undefined,
+    allowConditional: boolean,
+    deadlineMs: number,
+  ): Promise<CacheEntry> {
     const requestUrl = `${normalizedBaseUrl}/${orgId}`;
     const parsedUrl = new URL(requestUrl);
     if (parsedUrl.origin !== pinnedOrigin) {
@@ -361,6 +400,11 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
     }
 
     const requestNowMs = now();
+    const remainingMs = deadlineMs - requestNowMs;
+    if (remainingMs <= 0) {
+      throw new BillingHttpError('timeout', 'billing entitlement request timed out');
+    }
+
     const requestTs = String(Math.floor(requestNowMs / 1000));
     const requestCanonical = buildBillingRequestCanonical(parsedUrl.pathname, orgId, requestTs);
     const requestHeaders: Record<string, string> = {
@@ -382,19 +426,28 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
 
     let response: Response;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), remainingMs);
+    let rawBody: Buffer | null = null;
     try {
-      response = await doFetch(requestUrl, {
-        method: 'GET',
-        headers: requestHeaders,
-        redirect: 'error',
-        signal: controller.signal,
-      });
-    } catch (error) {
-      if (controller.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) {
-        throw new BillingHttpError('timeout', 'billing entitlement request timed out');
+      try {
+        response = await doFetch(requestUrl, {
+          method: 'GET',
+          headers: requestHeaders,
+          redirect: 'error',
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (controller.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) {
+          throw new BillingHttpError('timeout', 'billing entitlement request timed out');
+        }
+        throw new BillingHttpError('network_error', 'billing entitlement request failed');
       }
-      throw new BillingHttpError('network_error', 'billing entitlement request failed');
+
+      if (response.status === 200) {
+        rawBody = await readBoundedBody(response, maxBodyBytes, controller.signal);
+      } else {
+        await response.body?.cancel().catch(() => undefined);
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -402,30 +455,33 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
     const responseNowMs = now();
 
     if (response.status >= 300 && response.status < 400 && response.status !== 304) {
-      await response.body?.cancel().catch(() => undefined);
       throw new BillingHttpError('redirect_refused', `billing service returned redirect status ${response.status}`);
     }
 
     if (response.status === 401 || response.status === 403) {
-      await response.body?.cancel().catch(() => undefined);
       logError(`[billing] ALERT billing_auth_error status=${response.status} orgId=${orgId}`);
       throw new BillingHttpError('auth_error', `billing service rejected credentials with HTTP ${response.status}`);
     }
 
     if (response.status === 404) {
-      await response.body?.cancel().catch(() => undefined);
       throw new BillingHttpError('not_found', 'org not found in billing service');
     }
 
     if (response.status === 304) {
-      await response.body?.cancel().catch(() => undefined);
       if (!cached || !canSendEtag) {
         if (allowConditional) {
-          return fetchOnce(orgId, undefined, false);
+          return fetchOnce(orgId, undefined, false, deadlineMs);
         }
         throw new BillingHttpError('unexpected_304', 'billing service returned 304 without cached snapshot');
       }
-      const etag = response.headers.get('etag')?.trim() || cached.etag || '';
+      const responseEtag = response.headers.get('etag')?.trim() || '';
+      if (responseEtag !== '' && cached.etag !== null && responseEtag !== cached.etag) {
+        if (allowConditional) {
+          return fetchOnce(orgId, undefined, false, deadlineMs);
+        }
+        throw new BillingHttpError('etag_mismatch', '304 response ETag does not match cached snapshot');
+      }
+      const etag = responseEtag || cached.etag || '';
       const expiresAtHeader = response.headers.get(BILLING_HEADER_EXPIRES_AT)?.trim() || null;
       verifyResponseAuth(304, orgId, response.headers, etag, responseNowMs, expiresAtHeader);
 
@@ -440,9 +496,10 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
         updatedSnapshot = { ...cached.snapshot, expiresAt: expiresAtHeader };
       }
 
-      if (effectiveExpiresAtMs <= responseNowMs || updatedSnapshot.aiBudget.billingPeriod < currentVietnamMonth(responseNowMs)) {
+      const responseMonth = currentVietnamMonth(responseNowMs);
+      if (effectiveExpiresAtMs <= responseNowMs || updatedSnapshot.aiBudget.billingPeriod < responseMonth) {
         if (allowConditional) {
-          return fetchOnce(orgId, undefined, false);
+          return fetchOnce(orgId, undefined, false, deadlineMs);
         }
         if (effectiveExpiresAtMs <= responseNowMs) {
           throw new BillingHttpError('expired_snapshot', 'cached billing snapshot expired');
@@ -460,15 +517,14 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
         staleSinceMs: null,
         retryAfterMs: 0,
         lastErrorReason: null,
+        rolloverNormalizedForMonth: null,
       };
     }
 
-    if (response.status !== 200) {
-      await response.body?.cancel().catch(() => undefined);
+    if (response.status !== 200 || rawBody === null) {
       throw new BillingHttpError(`http_${response.status}`, `billing service returned HTTP ${response.status}`);
     }
 
-    const rawBody = await readBoundedBody(response, maxBodyBytes);
     const bodyHash = sha256Hex(rawBody);
     verifyResponseAuth(200, orgId, response.headers, bodyHash, responseNowMs);
 
@@ -516,6 +572,7 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
 
     let aiBudget: BillingAiBudget = payload.aiBudget;
     const responseMonth = currentVietnamMonth(responseNowMs);
+    let rolloverNormalizedForMonth: string | null = null;
     if (payload.aiBudget.billingPeriod < responseMonth) {
       warn(
         `[billing] month rollover mismatch for org ${orgId}: response billingPeriod ${payload.aiBudget.billingPeriod} precedes ${responseMonth}; resetting topUpDeductedThisPeriod to 0`,
@@ -524,6 +581,7 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
         ...payload.aiBudget,
         topUpDeductedThisPeriod: '0',
       };
+      rolloverNormalizedForMonth = responseMonth;
     }
 
     const snapshot: BillingSnapshot = {
@@ -541,7 +599,8 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
     };
 
     const etag = response.headers.get('etag')?.trim() || null;
-    const freshUntilMs = Math.max(responseNowMs, Math.min(responseNowMs + ENTITLEMENT_TTL_MS, expiresAtMs));
+    const ttlMs = rolloverNormalizedForMonth !== null ? ENTITLEMENT_RETRY_MS : ENTITLEMENT_TTL_MS;
+    const freshUntilMs = Math.max(responseNowMs, Math.min(responseNowMs + ttlMs, expiresAtMs));
     return {
       snapshot,
       etag,
@@ -551,6 +610,7 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
       staleSinceMs: null,
       retryAfterMs: 0,
       lastErrorReason: null,
+      rolloverNormalizedForMonth,
     };
   }
 
@@ -560,7 +620,8 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
 
     const gen = currentGeneration(orgId);
     const cached = cache.get(orgId);
-    const promise = fetchOnce(orgId, cached, true)
+    const deadlineMs = now() + timeoutMs;
+    const promise = fetchOnce(orgId, cached, true, deadlineMs)
       .then((entry) => {
         if (currentGeneration(orgId) === gen) {
           setBounded(cache, orgId, entry, ENTITLEMENT_CACHE_MAX);
@@ -596,7 +657,8 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
 
   function isFresh(entry: CacheEntry, nowMs: number): boolean {
     if (nowMs >= entry.freshUntilMs) return false;
-    return entry.snapshot.aiBudget.billingPeriod >= currentVietnamMonth(nowMs);
+    const currentMonth = currentVietnamMonth(nowMs);
+    return entry.snapshot.aiBudget.billingPeriod >= currentMonth || entry.rolloverNormalizedForMonth === currentMonth;
   }
 
   function normalizeSnapshotForMonth(snapshot: BillingSnapshot, nowMs: number): BillingSnapshot {
