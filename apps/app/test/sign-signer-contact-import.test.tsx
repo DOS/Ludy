@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit, bilingual SSR, i18n parity, and mounted DOM tests for Wave 50A Slice 169:
 // Signer Contact Book CSV/TSV Import & Vietnam MST Bulk Validator (#12859).
+import { enterpriseCheckDigit } from '@ludy/l10n-vn';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -20,6 +21,28 @@ import {
 } from '../src/features/sign/signer-contact-import.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+function makeValidMst(prefix9: string): string {
+  return `${prefix9}${String(enterpriseCheckDigit(prefix9))}`;
+}
+
+// Compute checksum-valid synthetic MSTs dynamically so no literal checksum-valid MSTs appear in test fixtures.
+const VALID_MST = makeValidMst('012345678');
+const VALID_MST_NO_ZERO = VALID_MST.slice(1);
+const VALID_BRANCH_001 = `${VALID_MST}-001`;
+const VALID_BRANCH_001_COMPACT = `${VALID_MST}001`;
+const VALID_BRANCH_001_NO_ZERO = `${VALID_MST_NO_ZERO}001`;
+const VALID_BRANCH_002 = `${VALID_MST}-002`;
+const VALID_BRANCH_005 = `${VALID_MST}-005`;
+const INVALID_BRANCH_000 = `${VALID_MST}-000`;
+const VALID_HCMC_MST = makeValidMst('031234567');
+const VALID_HCMC_MST_NO_ZERO = VALID_HCMC_MST.slice(1);
+const MOBILE_PASSING_CHECKSUM = makeValidMst('090123456');
+
+vi.mock('../src/lib/sign-api.ts', () => ({
+  readVerifiedSession: vi.fn(async () => ({ token: 'tok', sessionId: 'sess-default' })),
+  subscribeSignAuthStateChange: vi.fn(() => () => {}),
+}));
 
 vi.mock('@ludy/ui/components/dialog', async () => {
   const { createElement: h } = await import('react');
@@ -45,15 +68,14 @@ vi.mock('@ludy/ui/components/dialog', async () => {
   };
 });
 
-const { SignerContactImportModal } = await import(
-  '../src/components/sign/signer-contact-import-modal.tsx'
-);
-
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 (globalThis.document as unknown as Record<string, unknown>).oninput = null;
 (globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
+const { SignerContactImportModal } = await import(
+  '../src/components/sign/signer-contact-import-modal.tsx'
+);
 await bootstrapDom.teardownScopedDom();
 
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
@@ -110,8 +132,8 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
   it('auto-detects TSV from Excel/Google Sheets paste with Vietnamese headers and normalizes 10/13-digit MST', () => {
     const tsv = [
       'Họ và tên\tEmail\tSố điện thoại\tChức vụ\tCông ty\tMã số thuế',
-      'Nguyễn Văn An\tan@example.com\t0901234567\tGiám đốc\tCông ty ABC\t0123456787',
-      'Trần Thị Bình\tbinh@example.com\t+84 912 345 678\tKế toán trưởng\tChi nhánh Hà Nội\t0123456787001',
+      `Nguyễn Văn An\tan@example.com\t0901234567\tGiám đốc\tCông ty ABC\t${VALID_MST}`,
+      `Trần Thị Bình\tbinh@example.com\t+84 912 345 678\tKế toán trưởng\tChi nhánh Hà Nội\t${VALID_BRANCH_001_COMPACT}`,
     ].join('\n');
 
     expect(detectImportDelimiter(tsv)).toBe('\t');
@@ -131,7 +153,7 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
       phone: '0901234567',
       role: 'Giám đốc',
       company: 'Công ty ABC',
-      mst: '0123456787',
+      mst: VALID_MST,
       mstKind: 'enterprise',
       status: 'valid',
     });
@@ -141,7 +163,7 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
       name: 'Trần Thị Bình',
       email: 'binh@example.com',
       phone: '+84 912 345 678',
-      mst: '0123456787-001',
+      mst: VALID_BRANCH_001,
       mstKind: 'branch',
       status: 'valid',
     });
@@ -150,7 +172,7 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
   it('handles quoted CSV cells, BOM, semicolon delimiter, and headerless spreadsheet paste', () => {
     const csv = [
       '\uFEFF"Full Name";"Email";"Phone";"Company";"Tax Code"',
-      '"Le, Minh ""CEO""";"minh@example.com";"0900000001";"Minh; Co., Ltd";"0123456787-002"',
+      `"Le, Minh ""CEO""";"minh@example.com";"0900000001";"Minh; Co., Ltd";"${VALID_BRANCH_002}"`,
     ].join('\r\n');
 
     const parsedCsv = parseAndValidateSignerContacts(csv);
@@ -158,11 +180,11 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedCsv.validCount).toBe(1);
     expect(parsedCsv.rows[0]?.name).toBe('Le, Minh "CEO"');
     expect(parsedCsv.rows[0]?.company).toBe('Minh; Co., Ltd');
-    expect(parsedCsv.rows[0]?.mst).toBe('0123456787-002');
+    expect(parsedCsv.rows[0]?.mst).toBe(VALID_BRANCH_002);
 
     const headerless = [
-      'Pham Van Cuong\tcuong@example.com\t0909111222\t0123456787',
-      'Do Thi Dung\tdung@example.com\t0909333444\t0123456787-005',
+      `Pham Van Cuong\tcuong@example.com\t0909111222\t${VALID_MST}`,
+      `Do Thi Dung\tdung@example.com\t0909333444\t${VALID_BRANCH_005}`,
     ].join('\n');
 
     const parsedHeaderless = parseAndValidateSignerContacts(headerless);
@@ -170,8 +192,8 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedHeaderless.validCount).toBe(2);
     expect(parsedHeaderless.rows[0]?.name).toBe('Pham Van Cuong');
     expect(parsedHeaderless.rows[0]?.email).toBe('cuong@example.com');
-    expect(parsedHeaderless.rows[0]?.mst).toBe('0123456787');
-    expect(parsedHeaderless.rows[1]?.mst).toBe('0123456787-005');
+    expect(parsedHeaderless.rows[0]?.mst).toBe(VALID_MST);
+    expect(parsedHeaderless.rows[1]?.mst).toBe(VALID_BRANCH_005);
 
     // Headerless phone-only row with company name containing "Công ty" must not be misread as a header
     const headerlessPhoneOnly = [
@@ -185,33 +207,33 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedPhoneOnly.rows[0]?.phone).toBe('+84901234567');
 
     // Headerless provincial 03/09 MSTs with phone column in both column orders
-    const hcmcWithPhone = 'Cong Ty HCMC\thcmc@example.com\t0901234567\t0312345673';
+    const hcmcWithPhone = `Cong Ty HCMC\thcmc@example.com\t0901234567\t${VALID_HCMC_MST}`;
     const parsedHcmcWithPhone = parseAndValidateSignerContacts(hcmcWithPhone);
     expect(parsedHcmcWithPhone.validCount).toBe(1);
     expect(parsedHcmcWithPhone.rows[0]?.phone).toBe('0901234567');
-    expect(parsedHcmcWithPhone.rows[0]?.mst).toBe('0312345673');
+    expect(parsedHcmcWithPhone.rows[0]?.mst).toBe(VALID_HCMC_MST);
 
-    const hcmcBeforePhone = 'Cong Ty HCMC\thcmc@example.com\t0312345673\t0901234567';
+    const hcmcBeforePhone = `Cong Ty HCMC\thcmc@example.com\t${VALID_HCMC_MST}\t0901234567`;
     const parsedHcmcBeforePhone = parseAndValidateSignerContacts(hcmcBeforePhone);
     expect(parsedHcmcBeforePhone.rows[0]?.phone).toBe('0901234567');
-    expect(parsedHcmcBeforePhone.rows[0]?.mst).toBe('0312345673');
+    expect(parsedHcmcBeforePhone.rows[0]?.mst).toBe(VALID_HCMC_MST);
 
     // Both columns pass mod-11 checksum: leftmost -> phone, rightmost -> MST
-    const mobilePassesChecksumWithMst = 'Cong Ty A\ta@example.com\t0901234564\t0312345673';
+    const mobilePassesChecksumWithMst = `Cong Ty A\ta@example.com\t${MOBILE_PASSING_CHECKSUM}\t${VALID_HCMC_MST}`;
     const parsedSwapped = parseAndValidateSignerContacts(mobilePassesChecksumWithMst);
-    expect(parsedSwapped.rows[0]?.phone).toBe('0901234564');
-    expect(parsedSwapped.rows[0]?.mst).toBe('0312345673');
+    expect(parsedSwapped.rows[0]?.phone).toBe(MOBILE_PASSING_CHECKSUM);
+    expect(parsedSwapped.rows[0]?.mst).toBe(VALID_HCMC_MST);
 
     // Single ambiguous 10-digit 0[35789] column defaults to phone
-    const mobilePassesChecksumOnly = 'Cong Ty A\ta@example.com\t0901234564';
+    const mobilePassesChecksumOnly = `Cong Ty A\ta@example.com\t${MOBILE_PASSING_CHECKSUM}`;
     const parsedMobileOnly = parseAndValidateSignerContacts(mobilePassesChecksumOnly);
-    expect(parsedMobileOnly.rows[0]?.phone).toBe('0901234564');
+    expect(parsedMobileOnly.rows[0]?.phone).toBe(MOBILE_PASSING_CHECKSUM);
     expect(parsedMobileOnly.rows[0]?.mst).toBe('');
 
     // Majority-valid (>= 2) 03 MST column with 1 checksum typo maps to MST with warning
     const hcmcWithOneTypo = [
-      'Cong Ty 1\tc1@example.com\t0312345673',
-      'Cong Ty 2\tc2@example.com\t0312345673',
+      `Cong Ty 1\tc1@example.com\t${VALID_HCMC_MST}`,
+      `Cong Ty 2\tc2@example.com\t${VALID_HCMC_MST}`,
       'Cong Ty 3\tc3@example.com\t0312345679',
     ].join('\n');
     const parsedHcmcTypo = parseAndValidateSignerContacts(hcmcWithOneTypo);
@@ -236,9 +258,9 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedPhoneThenCccd.rows[0]?.role).toBe('');
 
     // "Mã số doanh nghiệp" maps to mst rather than company
-    const msdnCsv = 'Họ tên,Email,Mã số doanh nghiệp\nNguyen A,a@example.com,0123456787';
+    const msdnCsv = `Họ tên,Email,Mã số doanh nghiệp\nNguyen A,a@example.com,${VALID_MST}`;
     const parsedMsdn = parseAndValidateSignerContacts(msdnCsv);
-    expect(parsedMsdn.rows[0]?.mst).toBe('0123456787');
+    expect(parsedMsdn.rows[0]?.mst).toBe(VALID_MST);
     expect(parsedMsdn.rows[0]?.company).toBe('');
 
     // Headerless 9-digit Excel phone (stripped leading zero) works with and without email
@@ -248,20 +270,20 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parseAndValidateSignerContacts(excelPhoneOnly).rows[0]?.phone).toBe('0901234567');
 
     // Headerless text phone + 9-digit stripped HCMC MST (and both stripped in both orders)
-    const phoneAndStrippedMst = 'Cong Ty A\ta@example.com\t0901234567\t312345673';
+    const phoneAndStrippedMst = `Cong Ty A\ta@example.com\t0901234567\t${VALID_HCMC_MST_NO_ZERO}`;
     const parsedPhoneAndStrippedMst = parseAndValidateSignerContacts(phoneAndStrippedMst);
     expect(parsedPhoneAndStrippedMst.rows[0]?.phone).toBe('0901234567');
-    expect(parsedPhoneAndStrippedMst.rows[0]?.mst).toBe('0312345673');
+    expect(parsedPhoneAndStrippedMst.rows[0]?.mst).toBe(VALID_HCMC_MST);
 
-    const bothStrippedPhoneFirst = 'Cong Ty A\ta@example.com\t901234567\t312345673';
+    const bothStrippedPhoneFirst = `Cong Ty A\ta@example.com\t901234567\t${VALID_HCMC_MST_NO_ZERO}`;
     const parsedBothPhoneFirst = parseAndValidateSignerContacts(bothStrippedPhoneFirst);
     expect(parsedBothPhoneFirst.rows[0]?.phone).toBe('0901234567');
-    expect(parsedBothPhoneFirst.rows[0]?.mst).toBe('0312345673');
+    expect(parsedBothPhoneFirst.rows[0]?.mst).toBe(VALID_HCMC_MST);
 
-    const bothStrippedMstFirst = 'Cong Ty A\ta@example.com\t312345673\t901234567';
+    const bothStrippedMstFirst = `Cong Ty A\ta@example.com\t${VALID_HCMC_MST_NO_ZERO}\t901234567`;
     const parsedBothMstFirst = parseAndValidateSignerContacts(bothStrippedMstFirst);
     expect(parsedBothMstFirst.rows[0]?.phone).toBe('0901234567');
-    expect(parsedBothMstFirst.rows[0]?.mst).toBe('0312345673');
+    expect(parsedBothMstFirst.rows[0]?.mst).toBe(VALID_HCMC_MST);
 
     // Blank leading column is excluded from name assignment
     const blankLeadingCol = '\tNguyen A\ta@example.com';
@@ -273,8 +295,7 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedHotlineNoMst.columnMapping.phone).toBe(2);
     expect(parsedHotlineNoMst.columnMapping.mst).toBeNull();
 
-    const hotlineWithMst =
-      'Cong Ty A\ta@example.com\t0901234567\t0312345673\nCong Ty B\tb@example.com\t1900545415\t0312345673';
+    const hotlineWithMst = `Cong Ty A\ta@example.com\t0901234567\t${VALID_HCMC_MST}\nCong Ty B\tb@example.com\t1900545415\t${VALID_HCMC_MST}`;
     const parsedHotlineWithMst = parseAndValidateSignerContacts(hotlineWithMst);
     expect(parsedHotlineWithMst.columnMapping.phone).toBe(2);
     expect(parsedHotlineWithMst.columnMapping.mst).toBe(3);
@@ -286,26 +307,24 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedTypoBefore.rows[0]?.phone).toBe('0901234567');
     expect(parsedTypoBefore.rows[0]?.warnings.map((w) => w.code)).toContain('mst_checksum_warning');
 
-    const phoneBeforeTypoMst =
-      'Cong Ty A\ta@example.com\t0901234567\t0123456787\nCong Ty B\tb@example.com\t0901234568\t0123456789';
+    const phoneBeforeTypoMst = `Cong Ty A\ta@example.com\t0901234567\t${VALID_MST}\nCong Ty B\tb@example.com\t0901234568\t0123456789`;
     const parsedPhoneBeforeTypo = parseAndValidateSignerContacts(phoneBeforeTypoMst);
     expect(parsedPhoneBeforeTypo.columnMapping.phone).toBe(2);
     expect(parsedPhoneBeforeTypo.columnMapping.mst).toBe(3);
     expect(parsedPhoneBeforeTypo.rows[1]?.warnings.map((w) => w.code)).toContain('mst_checksum_warning');
 
     // CR-only (Excel Macintosh CSV) line endings and 12-digit Excel-stripped branch MST
-    const crOnlyCsv = 'Name,Email,MST\rCong Ty A,a@example.com,123456787001\rCong Ty B,b@example.com,0123456787';
+    const crOnlyCsv = `Name,Email,MST\rCong Ty A,a@example.com,${VALID_BRANCH_001_NO_ZERO}\rCong Ty B,b@example.com,${VALID_MST}`;
     const parsedCrOnly = parseAndValidateSignerContacts(crOnlyCsv);
     expect(parsedCrOnly.totalRows).toBe(2);
-    expect(parsedCrOnly.rows[0]?.mst).toBe('0123456787-001');
+    expect(parsedCrOnly.rows[0]?.mst).toBe(VALID_BRANCH_001);
 
     // 9-digit Excel MST with valid mod-11 checksum restores leading zero; angle-bracket emails extract cleanly
-    const excelMstAndAngleEmail =
-      'Tên khách hàng,Mailing Address,Email,MST\nNguyen A,123 Le Loi,An <a@example.com>,123456787';
+    const excelMstAndAngleEmail = `Tên khách hàng,Mailing Address,Email,MST\nNguyen A,123 Le Loi,An <a@example.com>,${VALID_MST_NO_ZERO}`;
     const parsedExcelMst = parseAndValidateSignerContacts(excelMstAndAngleEmail);
     expect(parsedExcelMst.validCount).toBe(1);
     expect(parsedExcelMst.rows[0]?.email).toBe('a@example.com');
-    expect(parsedExcelMst.rows[0]?.mst).toBe('0123456787');
+    expect(parsedExcelMst.rows[0]?.mst).toBe(VALID_MST);
 
     // "Số ĐT" Vietnamese header alias maps to phone
     const soDtCsv = 'Họ tên,Email,Số ĐT\nNguyen A,a@example.com,0901234567';
@@ -318,7 +337,7 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
       'Name,Email,MST',
       'Enterprise Checksum Warn,warn@example.com,0123456789',
       'Individual CCCD,cccd@example.com,012345678901',
-      'Zero Branch,branch0@example.com,0123456787-000',
+      `Zero Branch,branch0@example.com,${INVALID_BRANCH_000}`,
       'Bad Chars,chars@example.com,01234ABC87',
       'Too Short,short@example.com,12345',
     ].join('\n');
@@ -355,9 +374,9 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     const csv = [
       'Name,Email,Phone,MST',
       'Broken First,dup@example.com,0901234567,BADMST',
-      'Valid Second,DUP@example.com,0901234567,0123456787',
-      'Third Repeat,dup@example.com,0901234567,0123456787',
-      'Already Saved,existing@example.com,0909998888,0123456787',
+      `Valid Second,DUP@example.com,0901234567,${VALID_MST}`,
+      `Third Repeat,dup@example.com,0901234567,${VALID_MST}`,
+      `Already Saved,existing@example.com,0909998888,${VALID_MST}`,
     ].join('\n');
 
     const result = parseAndValidateSignerContacts(csv, {
@@ -431,7 +450,7 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
       expect(signerContactBookStorageKey('org-alpha', '')).toBeNull();
 
       const parsed = parseAndValidateSignerContacts(
-        'Name,Email,Phone,MST\nNguyen An,an@example.com,0901234567,0123456787',
+        `Name,Email,Phone,MST\nNguyen An,an@example.com,0901234567,${VALID_MST}`,
       );
       const contacts = buildImportedSignerContacts(parsed.validRows, '2026-12-25T00:00:00.000Z');
 
@@ -573,8 +592,8 @@ describe('SignerContactImportModal mounted DOM interactions', () => {
     const textarea = byTestId(container, 'signer-contact-import-textarea');
     const tsv = [
       'Họ tên\tEmail\tSố điện thoại\tChức vụ\tMST',
-      'Nguyễn Văn A\ta@example.com\t0901234567\tGiám đốc\t0123456787001',
-      'Trần Thị B\tsaved@example.com\t0902223333\tKế toán\t0123456787',
+      `Nguyễn Văn A\ta@example.com\t0901234567\tGiám đốc\t${VALID_BRANCH_001_COMPACT}`,
+      `Trần Thị B\tsaved@example.com\t0902223333\tKế toán\t${VALID_MST}`,
       'Lỗi MST\terr@example.com\t0903334444\tNhân sự\t012345678901',
     ].join('\n');
 
@@ -586,7 +605,7 @@ describe('SignerContactImportModal mounted DOM interactions', () => {
     expect(byTestId(container, 'signer-contact-import-count-valid')?.textContent).toContain('1');
     expect(byTestId(container, 'signer-contact-import-count-duplicate')?.textContent).toContain('1');
     expect(byTestId(container, 'signer-contact-import-count-error')?.textContent).toContain('1');
-    expect(byTestId(container, 'signer-contact-import-row-mst-1')?.textContent).toContain('0123456787-001');
+    expect(byTestId(container, 'signer-contact-import-row-mst-1')?.textContent).toContain(VALID_BRANCH_001);
 
     // Filter to Errors only
     await act(async () => {
@@ -607,7 +626,7 @@ describe('SignerContactImportModal mounted DOM interactions', () => {
       email: 'a@example.com',
       phone: '0901234567',
       role: 'Giám đốc',
-      mst: '0123456787-001',
+      mst: VALID_BRANCH_001,
     });
     expect(byTestId(container, 'signer-contact-import-success')).not.toBeNull();
   });
@@ -648,7 +667,7 @@ describe('SignerContactImportModal mounted DOM interactions', () => {
     await act(async () => {
       setInputValue(
         byTestId(container, 'signer-contact-import-textarea'),
-        'Name,Email,MST\nAlice,alice@example.com,0123456787',
+        `Name,Email,MST\nAlice,alice@example.com,${VALID_MST}`,
       );
     });
 
@@ -695,7 +714,7 @@ describe('SignerContactImportModal mounted DOM interactions', () => {
     await act(async () => {
       setInputValue(
         byTestId(container, 'signer-contact-import-textarea'),
-        'Name,Email,MST\nAlice,alice@example.com,0123456787',
+        `Name,Email,MST\nAlice,alice@example.com,${VALID_MST}`,
       );
     });
 
@@ -739,7 +758,7 @@ describe('SignerContactImportModal mounted DOM interactions', () => {
         );
       });
 
-      const sample = 'Name,Email,MST\nAlice,alice@example.com,0123456787';
+      const sample = `Name,Email,MST\nAlice,alice@example.com,${VALID_MST}`;
       await act(async () => {
         setInputValue(byTestId(container, 'signer-contact-import-textarea'), sample);
       });

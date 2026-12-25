@@ -138,7 +138,7 @@ const MULTI_SPACE_RE = /\s+/g;
 const PHONE_ALLOWED_CHARS_RE = /^[+\d\s().-]+$/;
 const PHONE_DIGITS_RE = /\d/g;
 const VN_PHONE_COMPACT_RE = /^(?:0[235789]\d{8,9}|(?:84|0084)[235789]\d{8,9}|1[89]00\d{4,6})$/;
-const NON_TEXT_COLUMN_CELL_RE = /^[\d\s.+()\-/]+$/;
+const NON_TEXT_COLUMN_CELL_RE = new RegExp('^[\\d\\s.+()/-]+$');
 const MAX_CELL_SANITIZE_INPUT = 4096;
 const STORAGE_KEY_PREFIX = 'ludy:sign:signer-contact-book:v1:';
 
@@ -357,39 +357,72 @@ export function parseDelimitedRows(
   raw: string,
   delimiter: SignerContactImportDelimiter,
   maxParsedRows?: number | undefined,
-): { rows: string[][]; unterminatedQuote: boolean; truncatedByCap: boolean } {
+): { rows: string[][]; unterminatedQuote: boolean; truncatedByCap: boolean; skippedRowCount: number } {
   const text = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const rows: string[][] = [];
   let currentRow: string[] = [];
   let currentValue = '';
   let inQuotes = false;
   let truncatedByCap = false;
+  let skippedRowCount = 0;
   const rowCap =
     typeof maxParsedRows === 'number' && Number.isFinite(maxParsedRows) && maxParsedRows > 0
       ? Math.floor(maxParsedRows)
       : Number.POSITIVE_INFINITY;
 
   const pushCell = () => {
-    currentRow.push(currentValue);
+    if (!truncatedByCap) {
+      currentRow.push(currentValue);
+    }
     currentValue = '';
   };
 
-  const pushRow = (): boolean => {
+  const pushRow = () => {
     pushCell();
+    if (truncatedByCap) {
+      if (currentRow.some((cell) => cell.trim() !== '') || currentValue.trim() !== '') {
+        skippedRowCount += 1;
+      }
+      currentRow = [];
+      return;
+    }
     if (currentRow.some((cell) => cell.trim() !== '')) {
       if (rows.length >= rowCap) {
         truncatedByCap = true;
+        skippedRowCount += 1;
         currentRow = [];
-        return false;
+        return;
       }
       rows.push(currentRow);
     }
     currentRow = [];
-    return true;
   };
 
+  let skippedRowHasContent = false;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]!;
+    if (truncatedByCap) {
+      if (inQuotes) {
+        if (ch === '"' && text[i + 1] === '"') {
+          i += 1;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else if (ch.trim() !== '') {
+          skippedRowHasContent = true;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+        skippedRowHasContent = true;
+      } else if (ch === '\n') {
+        if (skippedRowHasContent) {
+          skippedRowCount += 1;
+          skippedRowHasContent = false;
+        }
+      } else if (ch !== '\r' && ch !== delimiter && ch.trim() !== '') {
+        skippedRowHasContent = true;
+      }
+      continue;
+    }
     if (inQuotes) {
       if (ch === '"' && text[i + 1] === '"') {
         currentValue += '"';
@@ -404,19 +437,21 @@ export function parseDelimitedRows(
     } else if (ch === delimiter) {
       pushCell();
     } else if (ch === '\n') {
-      if (!pushRow()) {
-        break;
-      }
+      pushRow();
     } else if (ch !== '\r') {
       currentValue += ch;
     }
   }
 
-  if (!truncatedByCap && (currentValue !== '' || currentRow.length > 0)) {
+  if (truncatedByCap) {
+    if (skippedRowHasContent) {
+      skippedRowCount += 1;
+    }
+  } else if (currentValue !== '' || currentRow.length > 0) {
     pushRow();
   }
 
-  return { rows, unterminatedQuote: inQuotes, truncatedByCap };
+  return { rows, unterminatedQuote: inQuotes, truncatedByCap, skippedRowCount };
 }
 
 function emptyColumnMapping(): Record<SignerContactImportField, number | null> {
@@ -831,7 +866,7 @@ export function parseAndValidateSignerContacts(
   }
 
   const delimiter = detectImportDelimiter(rawText);
-  const parsed = parseDelimitedRows(rawText, delimiter);
+  const parsed = parseDelimitedRows(rawText, delimiter, maxRows + 1);
   if (parsed.rows.length === 0) {
     return emptyImportResult();
   }
@@ -843,7 +878,7 @@ export function parseAndValidateSignerContacts(
   const allDataRows = hasHeaderRow ? parsed.rows.slice(1) : parsed.rows;
   const columnMapping = hasHeaderRow ? headerDetection.mapping : inferHeaderlessMapping(allDataRows);
 
-  const truncatedRowCount = Math.max(0, allDataRows.length - maxRows);
+  const truncatedRowCount = Math.max(0, allDataRows.length - maxRows) + parsed.skippedRowCount;
   const dataRows = allDataRows.slice(0, maxRows);
 
   const cellOf = (row: readonly string[], field: SignerContactImportField): string => {

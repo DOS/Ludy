@@ -44,6 +44,7 @@ import {
 import { appendMstToRoleLabel, validateVietnamMst } from '../../features/sign/vietnam-mst.ts';
 import {
   loadSavedSignerContacts,
+  normalizePhoneForIdentity,
   type ImportedSignerContact,
 } from '../../features/sign/signer-contact-import.ts';
 import { SignerContactImportModal } from './signer-contact-import-modal.tsx';
@@ -332,31 +333,46 @@ export function SignerPanel({
     const base = directoryOptions ?? [];
     if (importedContacts.length === 0) return base;
     const indexByEmail = new Map<string, number>();
+    const indexByPhoneAndName = new Map<string, number>();
     const seenKeys = new Set<string>();
     const merged: SignerDirectoryOption[] = base.map((opt, idx) => {
       seenKeys.add(opt.key);
-      if (opt.email) indexByEmail.set(opt.email.trim().toLowerCase(), idx);
+      if (opt.email) {
+        indexByEmail.set(opt.email.trim().toLowerCase(), idx);
+      } else if (opt.phone && opt.name) {
+        const phoneDigits = normalizePhoneForIdentity(opt.phone);
+        indexByPhoneAndName.set(`${phoneDigits}|${opt.name.trim().toLowerCase()}`, idx);
+      }
       return opt;
     });
     for (const contact of importedContacts) {
       const emailLower = contact.email?.trim().toLowerCase() ?? '';
+      let existingIdx: number | undefined;
       if (emailLower) {
-        const existingIdx = indexByEmail.get(emailLower);
-        if (existingIdx !== undefined) {
-          const existing = merged[existingIdx]!;
-          merged[existingIdx] = {
-            ...existing,
-            phone: existing.phone ?? contact.phone,
-            roleLabel: existing.roleLabel ?? contact.role,
-            company: existing.company ?? contact.company,
-            mst: existing.mst ?? contact.mst,
-          };
-          continue;
-        }
+        existingIdx = indexByEmail.get(emailLower);
+      } else if (contact.phone && contact.name) {
+        const phoneDigits = normalizePhoneForIdentity(contact.phone);
+        existingIdx = indexByPhoneAndName.get(`${phoneDigits}|${contact.name.trim().toLowerCase()}`);
+      }
+      if (existingIdx !== undefined) {
+        const existing = merged[existingIdx]!;
+        merged[existingIdx] = {
+          ...existing,
+          phone: existing.phone ?? contact.phone,
+          roleLabel: existing.roleLabel ?? contact.role,
+          company: existing.company ?? contact.company,
+          mst: existing.mst ?? contact.mst,
+        };
+        continue;
       }
       if (seenKeys.has(contact.id)) continue;
       seenKeys.add(contact.id);
-      if (emailLower) indexByEmail.set(emailLower, merged.length);
+      if (emailLower) {
+        indexByEmail.set(emailLower, merged.length);
+      } else if (contact.phone && contact.name) {
+        const phoneDigits = normalizePhoneForIdentity(contact.phone);
+        indexByPhoneAndName.set(`${phoneDigits}|${contact.name.trim().toLowerCase()}`, merged.length);
+      }
       merged.push({
         key: contact.id,
         name: contact.name,
@@ -1439,7 +1455,13 @@ export function SignerPanel({
             existingContactIds={existingDirectoryContactIds}
             triggerRef={importTriggerRef}
             onContactsSaved={(contacts) => {
-              setImportedContacts(contacts);
+              setImportedContacts((prev) => {
+                const reloaded = loadSavedSignerContacts(orgSlug, currentUserId);
+                if (reloaded.length > 0) return reloaded;
+                const byId = new Map(prev.map((c) => [c.id, c]));
+                for (const c of contacts) byId.set(c.id, c);
+                return Array.from(byId.values());
+              });
             }}
           />
         ) : null}
