@@ -345,14 +345,14 @@ export function StudioFieldChecklist({
               data-testid="studio-field-checklist-guard"
               className="flex flex-col gap-2 rounded-md border border-warning/60 bg-warning/10 px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between"
             >
-              <p className="font-medium text-foreground">
+              <p className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
                 {t('guardNotice', { count: summary.missingSignatureCount })}
               </p>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                className="min-h-11 shrink-0 text-xs"
+                className="min-h-11 max-w-full shrink-0 whitespace-normal [overflow-wrap:anywhere] text-xs"
                 data-testid="studio-field-checklist-guard-jump"
                 onClick={() => onSelectSigner(firstUnassigned)}
               >
