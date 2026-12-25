@@ -443,6 +443,7 @@ describe('DocumentRequestListPanel & Books Health badges (Wave 6A-2 / Wave 19-4,
       receivedPendingReview: 2,
       overdueCount: 4,
     };
+    cache.current.setQueryData(['org', 'get'], { slug: 'demo', localizationPack: 'vn', baseCurrency: 'VND' });
     cache.current.setQueryData(['financeBooksHealth', 'summary'], health);
     setActiveLocale('vi');
     const html = renderToStaticMarkup(
