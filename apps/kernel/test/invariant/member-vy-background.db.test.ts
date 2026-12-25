@@ -301,6 +301,10 @@ const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPoli
   // #12415 (Projects Wave 40B Slice 1, graduated from Step 0 #12380): ludy_projects.project_subcontract and project_subcontract_cert graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #12551 (Projects Wave 41B Slice 1, graduated from Step 0 #12510): ludy_projects.project_material_receipt graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #12670 (Projects Wave 42B Slice 1, graduated from Step 0 #12626): ludy_projects.project_handovers, project_punch_item_photos, and project_punch_items graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #12883 (Projects Wave 43B Step 0): equipment catalog assets, project equipment check-outs, and condition verification photos graduate to BRIEFING_SEALED_CLOSED_POLICIES in Slice 1.
+  { t: "ludy_projects.project_equipment_assets", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_equipment_checkouts", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_equipment_photos", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,

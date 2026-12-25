@@ -2231,13 +2231,14 @@
         "body",
         "expectedBalanceAmount",
         "expectedExpiresAt",
+        "expectedRecipientEmail",
         "giftCardId",
         "subject"
       ],
       "required": [
         "giftCardId"
       ],
-      "inputSchemaSha256": "e00b0074f1d0024d53179f99a02a8abe27fd064d2f0c1a89b8a74d992b7771c1",
+      "inputSchemaSha256": "afa008101891d961762efd45cc19f9e2485df3938a27e55e8f466c568687b57f",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {

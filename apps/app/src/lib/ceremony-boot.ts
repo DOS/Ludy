@@ -11,6 +11,7 @@ import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
 import { stopAndSave } from './recording-controller.ts';
 import { clearAllCreatedDocxWarnings } from './sign-docx-notices.ts';
+import { clearAllSignerContactBooks } from '../features/sign/signer-contact-import.ts';
 import { isInPersonCeremonyIsolated, isSignCeremonyPathname } from './sign-hash.ts';
 import { forgetShare } from './social-share.ts';
 
@@ -46,6 +47,7 @@ function defaultSignedOutCleanup(): void {
   clearAllMeetingPlaybooks();
   clearShellChromeCache();
   clearAllCreatedDocxWarnings();
+  clearAllSignerContactBooks();
   // Nor are this browser's push notices (#1238); the session is gone, so only the browser's subscription ends.
   void forgetPushDevice();
   // The session is gone: a recording still running here ends and keeps its copy on the device (the upload cannot go out), so the microphone stops (#3197).

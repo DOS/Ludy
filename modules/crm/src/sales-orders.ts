@@ -2079,6 +2079,27 @@ export const salesOrderCancel = defineCommand({
   handler: async (ctx, input): Promise<SalesOrderSummary> => {
     const userId = userOf(ctx.actor);
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${orderEinvoiceLockKey(ctx.orgId, input.orderId)}, 0))`.execute(ctx.trx);
+    const orderRef = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['id', 'quote_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.orderId)
+      .executeTakeFirst();
+    if (!orderRef) throw orderNotFound();
+
+    // Lock linked quote before sales_order to match quoteConfirmPayment / salesOrderSetMilestones lock order
+    // (#12798) and prevent AB-BA deadlocks while serializing cancellation against quote payment transitions.
+    let linkedQuote: { id: string; payment_status: string } | undefined;
+    if (orderRef.quote_id !== null) {
+      linkedQuote = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['id', 'payment_status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', orderRef.quote_id)
+        .forUpdate()
+        .executeTakeFirst();
+    }
+
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
       .select(['id', 'quote_id', 'deal_id', 'party_id', 'status', 'payment_status', 'total', 'version', 'gift_card_id', 'gift_card_applied_amount'])
@@ -2095,12 +2116,45 @@ export const salesOrderCancel = defineCommand({
     if (order.payment_status === 'proposed') {
       throw new DomainError('ORDER_PAYMENT_PROPOSAL_PENDING', 409, 'Đơn hàng đang có đề xuất khớp thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi hủy');
     }
+    if (order.quote_id !== null) {
+      if (!linkedQuote || linkedQuote.id !== order.quote_id) {
+        throw new DomainError('ORDER_ALREADY_PAID', 409, 'Trạng thái báo giá liên kết vừa thay đổi; hãy tải lại đơn hàng trước khi hủy');
+      }
+      if (linkedQuote.payment_status === 'paid') {
+        throw new DomainError('ORDER_ALREADY_PAID', 409, 'Báo giá liên kết đã được xác nhận thanh toán nên không thể hủy đơn hàng');
+      }
+      if (linkedQuote.payment_status !== 'unpaid') {
+        throw new DomainError(
+          'ORDER_PAYMENT_PROPOSAL_PENDING',
+          409,
+          'Báo giá liên kết đang có đề xuất khớp thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi hủy đơn hàng',
+        );
+      }
+    }
     const orderMilestones = await loadOrderMilestones(ctx, order.id);
     if (orderMilestones.some((m) => m.status === 'paid')) {
       throw new DomainError('ORDER_MILESTONE_ALREADY_PAID', 409, 'Đơn hàng đã có đợt thanh toán được xác nhận nên không thể hủy');
     }
     if (orderMilestones.some((m) => m.proposedRefId !== null)) {
       throw new DomainError('ORDER_PAYMENT_PROPOSAL_PENDING', 409, 'Đơn hàng đang có đợt thanh toán chờ xác nhận khớp sao kê; hãy xác nhận hoặc bỏ qua trước khi hủy');
+    }
+    const { rows: collRows } = await sql<{ collected: boolean | null }>`
+      SELECT ludy_crm.sales_order_has_collection(${ctx.orgId}::uuid, ${order.id}::uuid) AS collected
+    `.execute(ctx.trx);
+    const collected = collRows[0]?.collected ?? null;
+    if (collected === null) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Bạn không có quyền xem khoản thu của pháp nhân bán đơn hàng này nên không thể hủy đơn hàng',
+      );
+    }
+    if (collected !== false) {
+      throw new DomainError(
+        'ORDER_ALREADY_PAID',
+        409,
+        'Đơn hàng đã ghi nhận khoản thu từ cổng thanh toán nên không thể hủy',
+      );
     }
     // A delivery nobody took back means goods left: the order is kept (the database guard says the same).
     if ((await loadDeliveries(ctx, order.id)).some((d) => !d.reversed)) throw new DomainError('ORDER_DELIVERED', 409, 'Đơn hàng đã giao hàng nên không hủy được');
