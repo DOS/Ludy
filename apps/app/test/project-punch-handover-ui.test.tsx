@@ -24,6 +24,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { activeLocale, catalog } from '../src/i18n/runtime.ts';
+import type { ProjectPunchHandoverPanelProps } from '../src/components/projects/project-punch-handover-panel.tsx';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const rpcState = vi.hoisted(() => ({
@@ -33,6 +34,9 @@ const rpcState = vi.hoisted(() => ({
   transitionCalls: [] as Array<Record<string, unknown>>,
   createPunchCalls: [] as Array<Record<string, unknown>>,
   toastCalls: [] as Array<{ message: unknown; kind: string | undefined }>,
+  punchListData: null as ProjectPunchItemListResult | null,
+  punchDetailData: null as ProjectPunchItemDetail | null,
+  handoverListData: null as ProjectHandoverListResult | null,
 }));
 
 vi.mock('../src/lib/toast.ts', () => ({
@@ -99,7 +103,10 @@ vi.mock('@ludy/ui/components/checkbox', () => ({
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   rpcState.queryClient = new QC({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    defaultOptions: {
+      queries: { retry: false, staleTime: Infinity, refetchOnMount: false },
+      mutations: { retry: false },
+    },
   });
 
   const makeProxy = (path: string[]): unknown =>
@@ -109,10 +116,53 @@ vi.mock('../src/lib/api.ts', async () => {
           return () => ['orpc', ...path];
         }
         if (prop === 'queryOptions') {
-          return (args?: { input?: unknown }) => ({
-            queryKey: ['orpc', ...path, args?.input ?? {}],
-            queryFn: async () => ({}),
-          });
+          return (args?: { input?: Record<string, unknown> }) => {
+            const fullPath = path.join('.');
+            return {
+              queryKey: ['orpc', ...path, args?.input ?? {}],
+              queryFn: async () => {
+                if (fullPath === 'projects.punchItems.list') {
+                  return rpcState.punchListData ?? samplePunchList([]);
+                }
+                if (fullPath === 'projects.punchItems.get') {
+                  const requestedId = String(args?.input?.punchItemId ?? '');
+                  const fromList = rpcState.punchListData?.items.find((i) => i.id === requestedId);
+                  if (fromList) {
+                    return {
+                      item: fromList,
+                      photos:
+                        rpcState.punchDetailData?.item.id === fromList.id
+                          ? rpcState.punchDetailData.photos
+                          : [],
+                      canEdit: rpcState.punchDetailData?.canEdit ?? true,
+                      canManage: rpcState.punchDetailData?.canManage ?? true,
+                    };
+                  }
+                  return (
+                    rpcState.punchDetailData ?? {
+                      item: samplePunchItem(),
+                      photos: [],
+                      canEdit: true,
+                      canManage: true,
+                    }
+                  );
+                }
+                if (fullPath === 'projects.handovers.list') {
+                  return rpcState.handoverListData ?? sampleHandoverList([]);
+                }
+                if (fullPath === 'projects.subcontracts.list') {
+                  return { items: [] };
+                }
+                if (fullPath === 'sign.envelope.by_source') {
+                  return { envelope: null };
+                }
+                if (fullPath === 'projects.members.list') {
+                  return { members: [] };
+                }
+                return {};
+              },
+            };
+          };
         }
         if (prop === 'mutationOptions') {
           return (opts: Record<string, unknown> = {}) => {
@@ -122,42 +172,78 @@ vi.mock('../src/lib/api.ts', async () => {
               mutationFn: async (input: Record<string, unknown>) => {
                 if (fullPath === 'projects.handovers.markReady') {
                   rpcState.markReadyCalls.push(input);
+                  const targetId = String(input.handoverId ?? HANDOVER_1_ID);
+                  const existing = rpcState.handoverListData?.items.find((h) => h.id === targetId);
+                  const updated = sampleHandover({
+                    ...existing,
+                    id: targetId,
+                    status: 'ready',
+                    openCriticalAcknowledged: Boolean(input.acknowledgeOpenCritical),
+                  });
+                  if (rpcState.handoverListData) {
+                    rpcState.handoverListData = {
+                      ...rpcState.handoverListData,
+                      items: rpcState.handoverListData.items.map((h) =>
+                        h.id === targetId ? updated : h,
+                      ),
+                    };
+                  }
                   return {
-                    handover: sampleHandover({
-                      id: String(input.handoverId ?? HANDOVER_1_ID),
-                      status: 'ready',
-                      openCriticalAcknowledged: Boolean(input.acknowledgeOpenCritical),
-                    }),
-                    punchSummary: sampleSummary(),
+                    handover: updated,
+                    punchSummary: rpcState.handoverListData?.punchSummary ?? sampleSummary(),
                   };
                 }
                 if (fullPath === 'projects.handovers.sign') {
                   rpcState.signCalls.push(input);
+                  const targetId = String(input.handoverId ?? HANDOVER_1_ID);
+                  const existing = rpcState.handoverListData?.items.find((h) => h.id === targetId);
+                  const updated = sampleHandover({
+                    ...existing,
+                    id: targetId,
+                    status: 'signed',
+                    signedByClientName: String(input.signedByClientName ?? 'Khách hàng'),
+                    signedAt: '2026-12-25T05:00:00.000Z',
+                  });
+                  if (rpcState.handoverListData) {
+                    rpcState.handoverListData = {
+                      ...rpcState.handoverListData,
+                      items: rpcState.handoverListData.items.map((h) =>
+                        h.id === targetId ? updated : h,
+                      ),
+                    };
+                  }
                   return {
-                    handover: sampleHandover({
-                      id: String(input.handoverId ?? HANDOVER_1_ID),
-                      status: 'signed',
-                      signedByClientName: String(input.signedByClientName ?? 'Khách hàng'),
-                      signedAt: '2026-12-25T05:00:00.000Z',
-                    }),
-                    punchSummary: sampleSummary(),
+                    handover: updated,
+                    punchSummary: rpcState.handoverListData?.punchSummary ?? sampleSummary(),
                   };
                 }
                 if (fullPath === 'projects.punchItems.transition') {
                   rpcState.transitionCalls.push(input);
+                  const targetId = String(input.punchItemId ?? PUNCH_1_ID);
+                  const existing = rpcState.punchListData?.items.find((i) => i.id === targetId);
+                  const updated = samplePunchItem({
+                    ...existing,
+                    id: targetId,
+                    status: input.status as ProjectPunchItemView['status'],
+                  });
+                  if (rpcState.punchListData) {
+                    rpcState.punchListData = {
+                      ...rpcState.punchListData,
+                      items: rpcState.punchListData.items.map((i) =>
+                        i.id === targetId ? updated : i,
+                      ),
+                    };
+                  }
                   return {
-                    item: samplePunchItem({
-                      id: String(input.punchItemId ?? PUNCH_1_ID),
-                      status: input.status as ProjectPunchItemView['status'],
-                    }),
-                    summary: sampleSummary(),
+                    item: updated,
+                    summary: rpcState.punchListData?.summary ?? sampleSummary(),
                   };
                 }
                 if (fullPath === 'projects.punchItems.create') {
                   rpcState.createPunchCalls.push(input);
                   return {
                     item: samplePunchItem({ title: String(input.title ?? 'New') }),
-                    summary: sampleSummary(),
+                    summary: rpcState.punchListData?.summary ?? sampleSummary(),
                   };
                 }
                 return {};
@@ -177,11 +263,19 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-import { PortalPunchHandoverSection } from '../src/components/projects/portal-punch-handover-section.tsx';
-import {
-  ProjectPunchHandoverPanel,
-  type ProjectPunchHandoverPanelProps,
-} from '../src/components/projects/project-punch-handover-panel.tsx';
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { PortalPunchHandoverSection } = await import(
+  '../src/components/projects/portal-punch-handover-section.tsx'
+);
+const { ProjectPunchHandoverPanel } = await import(
+  '../src/components/projects/project-punch-handover-panel.tsx'
+);
 
 const PROJECT_ID = '01900000-0000-7000-8000-000000042b01';
 const PUNCH_1_ID = '01900000-0000-7000-8000-000000042b11';
@@ -311,7 +405,7 @@ function defaultPanelProps(
 function renderPanelSsr(props: ProjectPunchHandoverPanelProps): string {
   const locale = activeLocale();
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={catalog(locale)}>
+    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
       <QueryClientProvider client={rpcState.queryClient}>
         <ProjectPunchHandoverPanel {...props} />
       </QueryClientProvider>
@@ -326,8 +420,30 @@ function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
 
-function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
-  return root.findFirst((n) => n.getAttribute('data-testid') === testId);
+function findByTestId(rootNode: FakeDomNode, testId: string): FakeDomNode | null {
+  return rootNode.querySelector(`[data-testid="${testId}"]`);
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+}
+
+function submitDialogForm(rootNode: FakeDomNode, dialogTestId: string): void {
+  const dialog = findByTestId(rootNode, dialogTestId);
+  if (!dialog) throw new Error(`Expected dialog ${dialogTestId}`);
+  const form = dialog.querySelector('form');
+  if (!form) throw new Error(`Expected <form> inside ${dialogTestId}`);
+  form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+}
+
+async function waitForAct(check: () => boolean, maxTicks = 25): Promise<void> {
+  for (let i = 0; i < maxTicks; i += 1) {
+    if (check()) return;
+    await act(async () => {
+      await new Promise<void>((r) => setTimeout(r, 0));
+      await Promise.resolve();
+    });
+  }
 }
 
 describe('ProjectPunchHandoverPanel SSR & role gating', () => {
@@ -416,35 +532,53 @@ function sampleHandoverList(
 }
 
 describe('ProjectPunchHandoverPanel interactive handover gates & immutability', () => {
-  const harness = createScopedDomHarness();
+  let dom: ReturnType<typeof createScopedDomHarness>;
+  let container: FakeDomNode;
+  let root: ReturnType<typeof createRoot>;
 
   async function mountPanel(overrides: Partial<ProjectPunchHandoverPanelProps> = {}) {
     const locale = activeLocale();
     const props = defaultPanelProps(overrides);
-    return harness.render(
-      <IntlProvider locale={locale} messages={catalog(locale)}>
-        <QueryClientProvider client={rpcState.queryClient}>
-          <ProjectPunchHandoverPanel {...props} />
-        </QueryClientProvider>
-      </IntlProvider>,
-    );
+    rpcState.punchListData = props.initialPunchListData ?? null;
+    rpcState.punchDetailData = props.initialPunchDetailData ?? null;
+    rpcState.handoverListData = props.initialHandoverListData ?? null;
+    await act(async () => {
+      root.render(
+        <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+          <QueryClientProvider client={rpcState.queryClient}>
+            <ProjectPunchHandoverPanel {...props} />
+          </QueryClientProvider>
+        </IntlProvider>,
+      );
+    });
+    return { container };
   }
 
   beforeEach(() => {
-    harness.install();
     rpcState.markReadyCalls.length = 0;
     rpcState.signCalls.length = 0;
     rpcState.transitionCalls.length = 0;
     rpcState.createPunchCalls.length = 0;
+    rpcState.toastCalls.length = 0;
+    rpcState.punchListData = null;
+    rpcState.punchDetailData = null;
+    rpcState.handoverListData = null;
     rpcState.queryClient.clear();
+    dom = createScopedDomHarness();
+    dom.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    container = new FakeDomNode(1, 'div');
+    (globalThis.document.body as unknown as FakeDomNode).appendChild(container);
+    root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
   });
 
-  afterEach(() => {
-    harness.cleanup();
+  afterEach(async () => {
+    await dom.teardownScopedDom();
   });
 
   it('requires unchecked-by-default open-critical confirmation on Mark Ready and Sign-Off, and locks signed handovers', async () => {
-    const locale = activeLocale();
     const draftHandover = sampleHandover({ status: 'draft' });
     const readyHandover = sampleHandover({
       id: '01900000-0000-7000-8000-000000042b32',
@@ -459,7 +593,7 @@ describe('ProjectPunchHandoverPanel interactive handover gates & immutability', 
       signedAt: '2026-12-25T05:00:00.000Z',
     });
 
-    const props = defaultPanelProps({
+    await mountPanel({
       initialHandoverListData: {
         projectId: PROJECT_ID,
         items: [draftHandover, readyHandover, signedHandover],
@@ -468,54 +602,51 @@ describe('ProjectPunchHandoverPanel interactive handover gates & immutability', 
       },
     });
 
-    const { container } = await harness.render(
-      <IntlProvider locale={locale} messages={catalog(locale)}>
-        <QueryClientProvider client={rpcState.queryClient}>
-          <ProjectPunchHandoverPanel {...props} />
-        </QueryClientProvider>
-      </IntlProvider>,
-    );
-
     // Switch to Handovers sub-workspace
     const handoversTab = findByTestId(container, 'punch-handover-tab-handovers')!;
     await act(async () => {
-      handoversTab.click();
+      clickNode(handoversTab);
     });
+    await waitForAct(() => findByTestId(container, 'handover-mark-ready-btn') !== null);
 
     // 1) Draft handover -> Mark Ready with openCriticalCount=2
     const markReadyBtn = findByTestId(container, 'handover-mark-ready-btn')!;
     await act(async () => {
-      markReadyBtn.click();
+      clickNode(markReadyBtn);
     });
+    await waitForAct(() => findByTestId(container, 'handover-mark-ready-dialog') !== null);
+
     const markReadyAck = findByTestId(container, 'handover-mark-ready-ack-checkbox')!;
     const markReadySubmit = findByTestId(container, 'handover-mark-ready-submit')!;
     expect(markReadyAck.getAttribute('aria-checked')).toBe('false');
     expect(markReadySubmit.disabled).toBe(true);
 
     await act(async () => {
-      markReadyAck.click();
+      clickNode(markReadyAck);
     });
     expect(markReadyAck.getAttribute('aria-checked')).toBe('true');
     expect(markReadySubmit.disabled).toBe(false);
 
-    const markReadyForm = findByTestId(container, 'handover-mark-ready-dialog')!.findFirst(
-      (n) => n.tagName === 'FORM',
-    )!;
     await act(async () => {
-      markReadyForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      submitDialogForm(container, 'handover-mark-ready-dialog');
     });
+    await waitForAct(() => rpcState.markReadyCalls.length === 1);
     expect(rpcState.markReadyCalls).toHaveLength(1);
     expect(rpcState.markReadyCalls[0]?.acknowledgeOpenCritical).toBe(true);
 
     // 2) Ready handover -> Sign-Off requires fresh unchecked confirmation + client name
     const readyListItem = findByTestId(container, `handover-list-item-${readyHandover.id}`)!;
     await act(async () => {
-      readyListItem.click();
+      clickNode(readyListItem);
     });
+    await waitForAct(() => findByTestId(container, 'handover-sign-btn') !== null);
+
     const signBtn = findByTestId(container, 'handover-sign-btn')!;
     await act(async () => {
-      signBtn.click();
+      clickNode(signBtn);
     });
+    await waitForAct(() => findByTestId(container, 'handover-sign-dialog') !== null);
+
     const signAck = findByTestId(container, 'handover-sign-ack-checkbox')!;
     const signSubmit = findByTestId(container, 'handover-sign-submit')!;
     expect(signAck.getAttribute('aria-checked')).toBe('false');
@@ -524,16 +655,14 @@ describe('ProjectPunchHandoverPanel interactive handover gates & immutability', 
     const signerInput = findByTestId(container, 'handover-sign-client-name')!;
     await act(async () => {
       setFakeInputValue(signerInput, 'Trần Văn Hùng');
-      signAck.click();
+      clickNode(signAck);
     });
     expect(signSubmit.disabled).toBe(false);
 
-    const signForm = findByTestId(container, 'handover-sign-dialog')!.findFirst(
-      (n) => n.tagName === 'FORM',
-    )!;
     await act(async () => {
-      signForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      submitDialogForm(container, 'handover-sign-dialog');
     });
+    await waitForAct(() => rpcState.signCalls.length === 1);
     expect(rpcState.signCalls).toHaveLength(1);
     expect(rpcState.signCalls[0]).toMatchObject({
       signedByClientName: 'Trần Văn Hùng',
@@ -543,8 +672,9 @@ describe('ProjectPunchHandoverPanel interactive handover gates & immutability', 
     // 3) Signed handover renders immutable banner & zero mutation controls
     const signedListItem = findByTestId(container, `handover-list-item-${signedHandover.id}`)!;
     await act(async () => {
-      signedListItem.click();
+      clickNode(signedListItem);
     });
+    await waitForAct(() => findByTestId(container, 'handover-signed-immutable-banner') !== null);
     expect(findByTestId(container, 'handover-signed-immutable-banner')).not.toBeNull();
     expect(findByTestId(container, 'handover-edit-btn')).toBeNull();
     expect(findByTestId(container, 'handover-void-btn')).toBeNull();
@@ -568,7 +698,7 @@ describe('ProjectPunchHandoverPanel interactive handover gates & immutability', 
       updatedAt: '2026-12-25T02:00:00.000Z',
     });
 
-    const { container } = await mountPanel({
+    await mountPanel({
       initialPunchListData: samplePunchList([itemA, itemB]),
       initialPunchDetailData: { item: itemA, photos: [], canEdit: true, canManage: true },
     });
@@ -576,23 +706,22 @@ describe('ProjectPunchHandoverPanel interactive handover gates & immutability', 
     // Open transition dialog for itemA
     const verifyBtn = findByTestId(container, 'punch-transition-btn-verified')!;
     await act(async () => {
-      verifyBtn.click();
+      clickNode(verifyBtn);
     });
+    await waitForAct(() => findByTestId(container, 'punch-transition-dialog') !== null);
     expect(findByTestId(container, 'punch-transition-dialog')).not.toBeNull();
 
     // Switch active selection in the list to itemB while the dialog stays open
     const itemBBtn = findByTestId(container, `punch-list-item-${itemB.id}`)!;
     await act(async () => {
-      itemBBtn.click();
+      clickNode(itemBBtn);
     });
 
     // Submit the open transition dialog: MUST still target itemA with itemA's snapshot updatedAt
-    const transForm = findByTestId(container, 'punch-transition-dialog')!.findFirst(
-      (n) => n.tagName === 'FORM',
-    )!;
     await act(async () => {
-      transForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      submitDialogForm(container, 'punch-transition-dialog');
     });
+    await waitForAct(() => rpcState.transitionCalls.length === 1);
     expect(rpcState.transitionCalls).toHaveLength(1);
     expect(rpcState.transitionCalls[0]).toMatchObject({
       punchItemId: itemA.id,
@@ -615,10 +744,13 @@ describe('ProjectPunchHandoverPanel interactive handover gates & immutability', 
       status: 'voided',
     });
 
-    const { container } = await mountPanel({
+    await mountPanel({
       projectVisibility: 'private',
       signAppEnabled: true,
-      initialPunchListData: samplePunchList([], sampleSummary({ openCriticalCount: 0, readyForHandover: true })),
+      initialPunchListData: samplePunchList(
+        [],
+        sampleSummary({ openCriticalCount: 0, readyForHandover: true }),
+      ),
       initialHandoverListData: sampleHandoverList(
         [readyHandover, voidedHandover],
         sampleSummary({ openCriticalCount: 0, readyForHandover: true }),
@@ -627,36 +759,39 @@ describe('ProjectPunchHandoverPanel interactive handover gates & immutability', 
 
     // Switch to Handovers tab
     await act(async () => {
-      findByTestId(container, 'punch-handover-tab-handovers')!.click();
+      clickNode(findByTestId(container, 'punch-handover-tab-handovers')!);
     });
+    await waitForAct(
+      () => findByTestId(container, `handover-list-item-${voidedHandover.id}`) !== null,
+    );
 
     // Voided handover must not render empty action bar
     await act(async () => {
-      findByTestId(container, `handover-list-item-${voidedHandover.id}`)!.click();
+      clickNode(findByTestId(container, `handover-list-item-${voidedHandover.id}`)!);
     });
     expect(findByTestId(container, 'handover-action-bar')).toBeNull();
 
     // Switch back to readyHandover and open Sign-Off dialog
     await act(async () => {
-      findByTestId(container, `handover-list-item-${readyHandover.id}`)!.click();
+      clickNode(findByTestId(container, `handover-list-item-${readyHandover.id}`)!);
     });
+    await waitForAct(() => findByTestId(container, 'handover-sign-btn') !== null);
     await act(async () => {
-      findByTestId(container, 'handover-sign-btn')!.click();
+      clickNode(findByTestId(container, 'handover-sign-btn')!);
     });
+    await waitForAct(() => findByTestId(container, 'handover-sign-dialog') !== null);
 
     // Unavailable envelope notice & explicit unlink button must appear
     expect(findByTestId(container, 'handover-sign-unavailable-envelope')).not.toBeNull();
     const unlinkBtn = findByTestId(container, 'handover-sign-unlink-envelope-btn')!;
     await act(async () => {
-      unlinkBtn.click();
+      clickNode(unlinkBtn);
     });
 
-    const signForm = findByTestId(container, 'handover-sign-dialog')!.findFirst(
-      (n) => n.tagName === 'FORM',
-    )!;
     await act(async () => {
-      signForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      submitDialogForm(container, 'handover-sign-dialog');
     });
+    await waitForAct(() => rpcState.signCalls.length === 1);
     expect(rpcState.signCalls).toHaveLength(1);
     expect(rpcState.signCalls[0]).toMatchObject({
       handoverId: readyHandover.id,

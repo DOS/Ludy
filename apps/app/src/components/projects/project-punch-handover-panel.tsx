@@ -1496,7 +1496,7 @@ function HandoverMarkReadyDialog({
 
           {needsAck && (
             <div
-              className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3"
+              className="space-y-3 rounded-lg border border-destructive/50 bg-card p-3"
               data-testid="handover-mark-ready-critical-warning"
             >
               <div className="flex items-start gap-2">
@@ -1850,7 +1850,7 @@ function HandoverSignDialog({
 
           {needsAck && (
             <div
-              className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3"
+              className="space-y-3 rounded-lg border border-destructive/50 bg-card p-3"
               data-testid="handover-sign-critical-warning"
             >
               <div className="flex items-start gap-2">
@@ -2871,7 +2871,7 @@ export function ProjectPunchHandoverPanel({
 
         <Card
           className={
-            punchSummary.openCriticalCount > 0 ? 'border-destructive/50 bg-destructive/5' : undefined
+            punchSummary.openCriticalCount > 0 ? 'border-destructive/50' : undefined
           }
         >
           <CardContent className="space-y-1 p-3.5">
@@ -3203,7 +3203,7 @@ export function ProjectPunchHandoverPanel({
                       className={cn(
                         'w-full min-h-11 rounded-lg border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                         selected
-                          ? 'border-primary bg-primary/5'
+                          ? 'border-primary bg-card ring-1 ring-primary/40'
                           : 'border-border bg-card hover:bg-muted/40',
                       )}
                       data-testid={`punch-list-item-${item.id}`}
@@ -3798,7 +3798,7 @@ export function ProjectPunchHandoverPanel({
                       className={cn(
                         'w-full min-h-11 rounded-lg border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                         selected
-                          ? 'border-primary bg-primary/5'
+                          ? 'border-primary bg-card ring-1 ring-primary/40'
                           : 'border-border bg-card hover:bg-muted/40',
                       )}
                       data-testid={`handover-list-item-${ho.id}`}
