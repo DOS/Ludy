@@ -1184,6 +1184,24 @@ async function loadCampaignDetail(
       detail: 'Kích hoạt lại hoặc thay mã QR đang hoạt động để khách quét mở đúng trang chiến dịch.',
     });
   }
+  const unavailableAssets = linkedItems.filter(
+    (it) =>
+      it.missing ||
+      it.status === 'archived' ||
+      it.status === 'cancelled' ||
+      it.status === 'discarded' ||
+      it.status.startsWith('discarded ') ||
+      it.status.startsWith('cancelled '),
+  ).length;
+  if (unavailableAssets > 0) {
+    checklist.push({
+      key: 'unavailable_assets',
+      severity: 'warning',
+      count: unavailableAssets,
+      label: `${unavailableAssets} tài sản đã hủy, lưu trữ hoặc không còn tồn tại`,
+      detail: 'Gỡ hoặc thay thế các tài sản đã hủy, lưu trữ hoặc bị xóa trước khi mở chiến dịch.',
+    });
+  }
   if (scheduleMismatchCount > 0) {
     checklist.push({
       key: 'schedule_mismatch',

@@ -4715,8 +4715,8 @@ export const emailCampaignWorkspaceSummary = defineQuery({
               'c.name',
               'c.status',
               'c.scheduled_at',
+              'c.started_at',
               'c.sent_at',
-              'c.updated_at',
               'c.utm_enabled',
               'c.utm_campaign',
               'c.total_recipients',
@@ -4741,10 +4741,10 @@ export const emailCampaignWorkspaceSummary = defineQuery({
       rows: ReadonlyArray<{
         id: string;
         status: string;
-        scheduled_at: Date | null;
+        started_at: Date | null;
         sent_at: Date | null;
-        updated_at: Date;
         total_recipients: number;
+        queued_count: number;
         open_count: number;
       }>,
     ): { recipients: number; opens: number } => {
@@ -4754,17 +4754,20 @@ export const emailCampaignWorkspaceSummary = defineQuery({
       for (const r of rows) {
         if (seen.has(r.id)) continue;
         seen.add(r.id);
-        // Only count sent/sending campaigns in ROI totals (never unsent drafts/scheduled/cancelled).
-        if (r.status !== 'sent' && r.status !== 'sending') continue;
+        // Include completed sends, in-flight sends, and sends paused partway through (daily/monthly
+        // cap, guard, or failing domain). Exclude unsent drafts, scheduled, cancelled, or unstarted pauses.
+        const isSent = r.status === 'sent';
+        const isInFlightOrPausedMidSend =
+          r.status === 'sending' || (r.status === 'paused' && r.started_at !== null);
+        if (!isSent && !isInFlightOrPausedMidSend) continue;
         if (windowStartMs !== null && windowEndMs !== null) {
-          // For in-flight `sending` campaigns where `sent_at` is not stamped yet, fall back to
-          // `scheduled_at` or `updated_at` so active sends are included in the ROI window.
-          const effectiveDate = r.sent_at ?? (r.status === 'sending' ? (r.scheduled_at ?? r.updated_at) : null);
+          const effectiveDate = r.sent_at ?? r.started_at;
           if (!effectiveDate) continue;
           const ts = effectiveDate.getTime();
           if (ts < windowStartMs || ts > windowEndMs) continue;
         }
-        recipients += r.total_recipients;
+        // For unfinished sends, count queued_count (actually dispatched so far) rather than full planned total_recipients.
+        recipients += isSent ? r.total_recipients : r.queued_count;
         opens += r.open_count;
       }
       return { recipients, opens };

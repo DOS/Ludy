@@ -6,7 +6,7 @@
 // - Optional Uy starter campaign kit (strictly draft-only, never auto-publishes/sends/spends) and
 //   zero-PII post-campaign ROI brief render via ProposalSurface + CoworkerAttribution with 100% AI-off
 //   deterministic parity and zero coworker chat buttons (#1210 / DESIGN.md 1.1).
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -213,19 +213,30 @@ export function SocialCampaignsPage() {
   const canEdit = org.data !== undefined && org.data.role !== 'viewer';
   const canCreateLandingPage = org.data?.role === 'owner' || org.data?.role === 'admin';
 
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    const timer = window.setTimeout(() => setDebouncedSearch(trimmed), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
   const listInput = {
     ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
-    ...(searchQuery.trim() ? { search: searchQuery.trim() } : {}),
+    ...(debouncedSearch ? { search: debouncedSearch } : {}),
     limit: 100,
     offset: 0,
   };
-  const listQuery = useQuery(orpc.social.campaigns.list.queryOptions({ input: listInput }));
+  const listQuery = useQuery({
+    ...orpc.social.campaigns.list.queryOptions({ input: listInput }),
+    placeholderData: keepPreviousData,
+  });
   const items = listQuery.data?.items ?? [];
   const activeCount = listQuery.data?.activeCount ?? 0;
 
+  // Preserve explicit user selection across search/filter edits and newly created campaigns so
+  // typing in the filter never drops the open detail pane or wipes unsaved AI kit/ROI brief state.
   const activeSelectedId = useMemo<string | null>(() => {
-    if (items.length === 0) return null;
-    if (selectedId && items.some((c) => c.id === selectedId)) return selectedId;
+    if (selectedId) return selectedId;
     return items[0]?.id ?? null;
   }, [items, selectedId]);
 

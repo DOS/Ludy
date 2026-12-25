@@ -274,6 +274,7 @@ export const zMarketingCampaignChecklistItem = z.strictObject({
     'missing_promo_code',
     'inactive_promo_code',
     'inactive_campaign_qr',
+    'unavailable_assets',
     'schedule_mismatch',
     'utm_mismatch',
     'no_assets_linked',

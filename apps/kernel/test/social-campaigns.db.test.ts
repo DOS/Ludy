@@ -234,9 +234,11 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
         [orgId, emailAudienceId, owner],
       );
       await c.query(
-        `INSERT INTO ludy_email.campaign (org_id, id, name, topic_id, audience_id, subject, preheader, blocks, content_hash, status, sent_at, utm_enabled, utm_campaign, total_recipients, open_count, created_by)
-         VALUES ($1, $2, 'Email mở bán 10.10', $3, $4, 'Ưu đãi 10.10', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h1', 'sent', '2026-03-05T09:00:00+07:00', true, 'sale_10_10_2026', 200, 75, $5)`,
-        [orgId, emailCampaignId, emailTopicId, emailAudienceId, owner],
+        `INSERT INTO ludy_email.campaign (org_id, id, name, topic_id, audience_id, subject, preheader, blocks, content_hash, status, started_at, sent_at, utm_enabled, utm_campaign, total_recipients, queued_count, open_count, created_by)
+         VALUES ($1, $2, 'Email mở bán 10.10', $3, $4, 'Ưu đãi 10.10', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h1', 'sent', '2026-03-05T08:30:00+07:00', '2026-03-05T09:00:00+07:00', true, 'sale_10_10_2026', 200, 200, 75, $5),
+                ($1, $6, 'Email warm-up tạm dừng 10.10', $3, $4, 'Ưu đãi 10.10 đợt 2', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h2', 'paused', '2026-03-06T09:00:00+07:00', NULL, true, 'sale_10_10_2026', 500, 80, 20, $5),
+                ($1, $7, 'Email tạm dừng chưa chạy 10.10', $3, $4, 'Chưa gửi', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h3', 'paused', NULL, NULL, true, 'sale_10_10_2026', 300, 0, 0, $5)`,
+        [orgId, emailCampaignId, emailTopicId, emailAudienceId, owner, randomUUID(), randomUUID()],
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, currency, backfill_from, created_by)
@@ -244,12 +246,13 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
         [orgId, adAccountId, legalEntityId, channelId, owner],
       );
       // Seed ad spend in VND and USD (two currencies to assert strict per-currency grouping)
-      // plus a longer-slug prefix-collision row that MUST NOT be claimed by 'sale_10_10_2026'.
+      // plus prefix-collision and loose-word rows that MUST NOT be claimed by 'sale_10_10_2026'.
       await c.query(
         `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, legal_entity_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks)
-         VALUES ($1, $2, $3, 'campaign', 'camp_vnd_1', 'Meta sale_10_10_2026', '2026-03-05', 'VND', '1000000', '5000', '120'),
-                ($1, $2, $3, 'campaign', 'camp_usd_1', 'Meta sale_10_10_2026 USD', '2026-03-06', 'USD', '50.00', '1000', '30'),
-                ($1, $2, $3, 'campaign', 'camp_prefix_collision', 'Meta sale_10_10_2026_extended', '2026-03-06', 'VND', '9999999', '9000', '200')`,
+         VALUES ($1, $2, $3, 'campaign', 'camp_vnd_1', 'sale_10_10_2026', '2026-03-05', 'VND', '1000000', '5000', '120'),
+                ($1, $2, $3, 'campaign', 'camp_usd_1', 'Meta [utm_campaign=sale_10_10_2026] USD', '2026-03-06', 'USD', '50.00', '1000', '30'),
+                ($1, $2, $3, 'campaign', 'camp_prefix_collision', 'Meta utm_campaign=sale_10_10_2026_extended', '2026-03-06', 'VND', '9999999', '9000', '200'),
+                ($1, $2, $3, 'campaign', 'camp_loose_word', 'Summer sale_10_10_2026 promo', '2026-03-06', 'VND', '8888888', '8000', '150')`,
         [orgId, adAccountId, legalEntityId],
       );
     });
@@ -392,8 +395,8 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
     expect(detail.roi.qrScans).toBe(33);
     expect(detail.roi.leads).toBe(1);
     expect(detail.roi.confirmedOrders).toBe(2); // 1 VND + 1 USD (VND order NOT double-counted across landing_page + promo_code + deal!)
-    expect(detail.roi.emailRecipients).toBe(200);
-    expect(detail.roi.emailOpens).toBe(75);
+    expect(detail.roi.emailRecipients).toBe(280); // 200 sent + 80 queued on paused mid-send (excludes unstarted pause & planned 500)
+    expect(detail.roi.emailOpens).toBe(95); // 75 sent + 20 paused mid-send
     expect(detail.roi.promoRedemptions).toBe(1);
 
     // Strictly grouped per currency (never summed across VND and USD!)
@@ -571,7 +574,7 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, legal_entity_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks)
-         VALUES ($1, $2, $3, 'campaign', 'camp_win_1', 'Meta evergreen_2y', $4, 'VND', '500000', '2000', '60')`,
+         VALUES ($1, $2, $3, 'campaign', 'camp_win_1', 'Meta [utm_campaign=evergreen_2y]', $4, 'VND', '500000', '2000', '60')`,
         [orgId, adAccountId, legalEntityId, today],
       );
     });

@@ -609,18 +609,24 @@ export const adsCampaignWorkspaceSummary = defineQuery({
         GROUP BY d.ad_account_id, d.external_object_id, d.currency
       `.execute(ctx.trx);
 
-      const utmTokenRe =
-        utm !== null && utm.length > 0
-          ? new RegExp(`(?<![a-z0-9_-])${utm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_-])`)
-          : null;
+      // Match unlinked platform campaigns strictly by exact name/external ID or an explicit
+      // `utm_campaign=<utm>` tag so generic UTMs (e.g. "sale") never claim unrelated campaigns.
+      const escapedUtm = utm !== null && utm.length > 0 ? utm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : null;
+      const explicitUtmTagRe = escapedUtm
+        ? new RegExp(`(?:^|[^a-z0-9_-])utm_campaign=${escapedUtm}(?![a-z0-9_-])`)
+        : null;
 
       for (const r of spendRows) {
         const key = `${r.ad_account_id}:${r.external_object_id}`;
-        const nameLower = r.object_name.toLowerCase();
-        const extLower = r.external_object_id.toLowerCase();
+        const nameLower = r.object_name.trim().toLowerCase();
+        const extLower = r.external_object_id.trim().toLowerCase();
         const matched =
           linkedExternalKeys.has(key) ||
-          (utmTokenRe !== null && (utmTokenRe.test(nameLower) || extLower === utm));
+          (utm !== null &&
+            utm.length > 0 &&
+            (extLower === utm ||
+              nameLower === utm ||
+              (explicitUtmTagRe !== null && explicitUtmTagRe.test(nameLower))));
         if (!matched) continue;
         const curr = r.currency || 'VND';
         let entry = spendByCurrencyMap.get(curr);
