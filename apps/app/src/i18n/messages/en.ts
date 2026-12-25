@@ -1574,7 +1574,8 @@ export const en = {
       chartLowLabel: 'Scenario low: {amount}',
       chartCaption: 'Scenario lowest expected balance: {amount} on {date}',
       zeroMutationNote: 'Simulation only: calculated locally in your browser with zero changes to ledger entries, invoices, or saved items.',
-      aiBaselineNote: 'Works 100% with AI off. Any {finance} commentary above reads actual baseline book figures only.',
+      inflowTimingNote: 'Timing approximation: AR shift and inflows stress allocate 30/60/90-day expected receipts across the daily forecast series.',
+      aiBaselineNote: 'Works 100% with AI off. Any {finance} commentary on this card reads actual baseline book figures only.',
       csv: {
         headers: {
           section: 'Section',

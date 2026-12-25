@@ -1604,7 +1604,8 @@ export const vi = {
       chartLowLabel: 'Đáy kịch bản: {amount}',
       chartCaption: 'Số dư thấp nhất theo kịch bản: {amount} vào ngày {date}',
       zeroMutationNote: 'Chỉ mô phỏng cục bộ trên trình duyệt: không thay đổi bút toán sổ cái, hóa đơn hay khoản dự kiến đã lưu.',
-      aiBaselineNote: 'Hoạt động 100% khi tắt AI. Nhận xét của {finance} ở trên (nếu có) chỉ đọc dữ liệu gốc trong sổ.',
+      inflowTimingNote: 'Ước lượng thời điểm: dịch chuyển kỳ thu và biến động dòng thu phân bổ các khoản thu dự kiến 30/60/90 ngày trên chuỗi số dư hằng ngày.',
+      aiBaselineNote: 'Hoạt động 100% khi tắt AI. Nhận xét của {finance} trên thẻ này (nếu có) chỉ đọc dữ liệu gốc trong sổ.',
       csv: {
         headers: {
           section: 'Phần',

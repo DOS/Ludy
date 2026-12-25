@@ -567,6 +567,9 @@ export function CashForecastView({
     scopeKey: scenarioScopeKey,
     inputs: { ...DEFAULT_SCENARIO_INPUTS },
   }));
+  if (scenarioState.scopeKey !== scenarioScopeKey) {
+    setScenarioState({ scopeKey: scenarioScopeKey, inputs: { ...DEFAULT_SCENARIO_INPUTS } });
+  }
   const scenarioInputs =
     scenarioState.scopeKey === scenarioScopeKey ? scenarioState.inputs : DEFAULT_SCENARIO_INPUTS;
   const scenarioProjection = useMemo(

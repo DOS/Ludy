@@ -10,13 +10,14 @@ import { fileURLToPath } from 'node:url';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CashForecast } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
-import { catalog } from '../src/i18n/runtime.ts';
+import { I18nProvider, OrgCurrencyProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { formatMoney } from '../src/lib/format.ts';
 import {
   DEFAULT_SCENARIO_INPUTS,
   SCENARIO_CSV_UTF8_BOM,
@@ -131,8 +132,13 @@ const CSV_LABELS: ScenarioCsvLabels = {
   overdueRecoveryNote: (d, a) => `Day ${d}: ${a}`,
   recurringStartNote: (d) => `Starts day ${d}`,
   oneOffDayNote: (d) => `Day ${d}`,
+  inflowTimingNote: 'Timing approximation across daily series.',
   truncatedWarning: 'Truncated',
 };
+
+afterEach(() => {
+  setActiveLocale('vi');
+});
 
 function flattenKeys(value: unknown, prefix = ''): string[] {
   return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) =>
@@ -207,6 +213,36 @@ describe('cash-forecast-scenario pure decimal.js engine (#12642)', () => {
     expect(faster.checkpoints[1]!.delta).toBe('2000000');
     // All 90 days still arrive within 90 days
     expect(faster.checkpoints[2]!.delta).toBe('0');
+
+    // Small bucket totals (15 VND and 0.15 USD over 30 days) must never create negative daily inflows under ROUND_DOWN allocation.
+    const tinyVnd = makeForecast({
+      checkpoints: [
+        { days: 30, date: day(30), balance: '10000000', receipts: '15', payments: '15' },
+        { days: 60, date: day(60), balance: '10000000', receipts: '15', payments: '15' },
+        { days: 90, date: day(90), balance: '10000000', receipts: '15', payments: '15' },
+      ],
+    });
+    const tinyDelayed = projectCashForecastScenario(tinyVnd, { ...DEFAULT_SCENARIO_INPUTS, arShiftDays: 15 }, 'VND');
+    expect(money(tinyDelayed.checkpoints[0]!.delta).lessThanOrEqualTo(0)).toBe(true);
+
+    // Non-flat series with a net-negative day (day 5) and positive jump day (day 20) allocates proportionally to positive jumps.
+    const nonFlatSeries = Array.from({ length: 91 }, (_, i) => ({
+      date: day(i),
+      balance: i < 5 ? '10000000' : i < 20 ? '5000000' : '55000000',
+    }));
+    const nonFlat = makeForecast({
+      series: nonFlatSeries,
+      checkpoints: [
+        { days: 30, date: day(30), balance: '55000000', receipts: '50000000', payments: '5000000' },
+        { days: 60, date: day(60), balance: '55000000', receipts: '50000000', payments: '5000000' },
+        { days: 90, date: day(90), balance: '55000000', receipts: '50000000', payments: '5000000' },
+      ],
+      low: { date: day(5), balance: '5000000' },
+    });
+    const nonFlatDelayed = projectCashForecastScenario(nonFlat, { ...DEFAULT_SCENARIO_INPUTS, arShiftDays: 15 }, 'VND');
+    // Day 20 inflow (50M) shifts to day 35, so day 30 drops by 50M and recovers by day 60.
+    expect(nonFlatDelayed.checkpoints[0]!.delta).toBe('-50000000');
+    expect(nonFlatDelayed.checkpoints[1]!.delta).toBe('0');
   });
 
   it('models overdue AR recovery %, new recurring monthly cost, one-off CapEx, and inflows stress % in VND, USD (2dp), and KWD (3dp)', () => {
@@ -349,6 +385,15 @@ describe('cash-forecast-scenario pure decimal.js engine (#12642)', () => {
     expect(persists.cashDip.status).toBe('persists');
     expect(persists.cashDip.scenarioShortfall).toBe('1000000');
     expect(persists.cashDip.shortfallDelta).toBe('-1000000');
+
+    // 4. Empty series with existing cashDipAlert must not falsely report 'avoided'.
+    const emptySeriesDip = projectCashForecastScenario(
+      { ...dipBase, series: [] },
+      { ...DEFAULT_SCENARIO_INPUTS },
+      'VND',
+    );
+    expect(emptySeriesDip.cashDip.status).toBe('persists');
+    expect(emptySeriesDip.cashDip.scenarioShortfall).toBe('2000000');
   });
 
   it('validates money inputs strictly by currency minor units and rejects invalid formats cleanly', () => {
@@ -359,6 +404,9 @@ describe('cash-forecast-scenario pure decimal.js engine (#12642)', () => {
     expect(parseScenarioAmountInput('12.345', 2)).toEqual({ valid: false, reason: 'too_many_decimals' });
     expect(parseScenarioAmountInput('12,34', 2)).toMatchObject({ valid: true, canonical: '12.34' });
     expect(parseScenarioAmountInput('12.345', 3)).toMatchObject({ valid: true, canonical: '12.345' });
+    // Reject ambiguous 3-digit comma grouping in 3dp currencies (e.g. KWD "1,500" must not silently become 1.500).
+    expect(parseScenarioAmountInput('1,500', 3)).toEqual({ valid: false, reason: 'invalid_format' });
+    expect(parseScenarioAmountInput('1,50', 3)).toMatchObject({ valid: true, canonical: '1.500' });
     expect(parseScenarioAmountInput('12.3456', 3)).toEqual({ valid: false, reason: 'too_many_decimals' });
     expect(parseScenarioAmountInput('1e5', 2)).toEqual({ valid: false, reason: 'invalid_format' });
     expect(parseScenarioAmountInput('9'.repeat(16), 0)).toEqual({ valid: false, reason: 'too_large' });
@@ -414,6 +462,9 @@ describe('formula-safe RFC 4180 UTF-8 BOM CSV export (#12642)', () => {
     expect(lines).toHaveLength(102);
     expect(lines[0]).toBe('Section,Day,Date,Metric,Baseline,Scenario,Delta,Currency,Notes');
     expect(lines[1]).toContain('30-day ending balance,10000000,7500000,-2500000,VND');
+    // Assumption rows pair future day offsets with their actual calendar dates, not asOf.
+    expect(csv).toContain(`Assumptions,14,${day(14)},Overdue AR recovery`);
+    expect(csv).toContain(`Assumptions,10,${day(10)},One-off purchase / CapEx`);
 
     expect(scenarioCsvFilename('2026-12-01', 'Công ty ../../Acme!')).toBe(
       'cong-ty-acme-cash-forecast-scenario-2026-12-01.csv',
@@ -447,8 +498,9 @@ describe('dual-curve CashForecastLine & CashForecastScenarioPanel UI/a11y (#1264
     expect(dual!.scenario!.low.y).toBe(94);
     expect(dual!.baseline.low.y).toBeLessThan(94);
 
+    setActiveLocale('en');
     const html = renderToStaticMarkup(
-      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+      <I18nProvider>
         <OrgCurrencyProvider currency="VND">
           <CashForecastLine
             data={usdForecast}
@@ -457,27 +509,28 @@ describe('dual-curve CashForecastLine & CashForecastScenarioPanel UI/a11y (#1264
             scenarioLow={projection.low}
           />
         </OrgCurrencyProvider>
-      </IntlProvider>,
+      </I18nProvider>,
     );
     expect(html.match(/<polyline/g)).toHaveLength(2);
     expect(html).toContain('data-testid="cash-forecast-scenario-line"');
     expect(html).toContain('stroke-dasharray="5 3"');
     expect(html).toContain('data-testid="cash-forecast-chart-legend"');
     expect(html).toContain('data-testid="cash-forecast-scenario-low-marker"');
-    // Explicit USD currency overrides OrgCurrencyProvider default VND
-    expect(html).toContain('$500.00');
-    expect(html).toContain('-$200.00');
+    // Explicit USD currency overrides OrgCurrencyProvider default VND (en-GB formats USD as US$500.00 / -US$200.00)
+    expect(html).toContain(formatMoney('500.00', 'en', 'USD'));
+    expect(html).toContain(formatMoney('-200.00', 'en', 'USD'));
     expect(html).not.toContain('₫');
   });
 
-  it('renders open CashForecastScenarioPanel in EN and VI with >=44px touch targets, WCAG 2.5.3 Label-in-Name, and zero coworker chat controls', () => {
+  it('renders open CashForecastScenarioPanel in EN and VI with >=44px touch targets, WCAG 2.5.3 Label-in-Name, disabled CSV on invalid amount, and zero coworker chat controls', () => {
     const forecast = makeForecast();
     const activeInputs: ScenarioInputs = { ...DEFAULT_SCENARIO_INPUTS, arShiftDays: 15 };
     const projection = projectCashForecastScenario(forecast, activeInputs, 'VND');
 
     for (const locale of ['en', 'vi'] as const) {
+      setActiveLocale(locale);
       const html = renderToStaticMarkup(
-        <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        <I18nProvider>
           <CashForecastScenarioPanel
             data={forecast}
             currency="VND"
@@ -489,13 +542,14 @@ describe('dual-curve CashForecastLine & CashForecastScenarioPanel UI/a11y (#1264
             onChangeInputs={() => undefined}
             onReset={() => undefined}
           />
-        </IntlProvider>,
+        </I18nProvider>,
       );
       expect(html).toContain('data-testid="cash-forecast-scenario-panel"');
       expect(html).toContain('data-testid="cash-forecast-scenario-presets"');
       expect(html).toContain('data-testid="cash-forecast-scenario-kpis"');
       expect(html).toContain('data-testid="cash-forecast-scenario-table"');
       expect(html).toContain('data-testid="cash-forecast-scenario-zero-mutation-note"');
+      expect(html).toContain('data-testid="cash-forecast-scenario-timing-note"');
       expect(html).toContain('data-testid="cash-forecast-scenario-ai-baseline-note"');
       expect(html).toContain('min-h-11');
       expect(html).not.toMatch(/Hỏi Ly|Ask Ly/i);
@@ -511,6 +565,26 @@ describe('dual-curve CashForecastLine & CashForecastScenarioPanel UI/a11y (#1264
         }
       }
     }
+
+    // Invalid amount disables CSV export so broken inputs are never silently exported as 0.
+    setActiveLocale('en');
+    const invalidInputs: ScenarioInputs = { ...DEFAULT_SCENARIO_INPUTS, oneOffExpenseAmount: '12.5' };
+    const invalidHtml = renderToStaticMarkup(
+      <I18nProvider>
+        <CashForecastScenarioPanel
+          data={forecast}
+          currency="VND"
+          orgSlug="acme"
+          inputs={invalidInputs}
+          projection={projectCashForecastScenario(forecast, invalidInputs, 'VND')}
+          active={false}
+          defaultOpen={true}
+          onChangeInputs={() => undefined}
+          onReset={() => undefined}
+        />
+      </I18nProvider>,
+    );
+    expect(invalidHtml).toMatch(/disabled=""[^>]*data-testid="cash-forecast-scenario-export-csv"|data-testid="cash-forecast-scenario-export-csv"[^>]*disabled/);
   });
 
   it('maintains 1:1 EN/VI i18n key & ICU placeholder parity, zero em dashes, zero DB mutations, and [slug, legalEntityId] reset guard', () => {
@@ -553,19 +627,21 @@ describe('dual-curve CashForecastLine & CashForecastScenarioPanel UI/a11y (#1264
     expect(cardSrc).toContain('orgSlug={orgMatchesSlug ? slug : undefined}');
 
     // Render CashForecastView with AI off and mismatched slug to verify fail-closed behavior
+    setActiveLocale('en');
     const qc = new QueryClient();
     qc.setQueryData(['org', 'get'], { slug: 'other-org', baseCurrency: 'USD', role: 'owner' });
     const html = renderToStaticMarkup(
       <QueryClientProvider client={qc}>
-        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+        <I18nProvider>
           <OrgCurrencyProvider currency="VND">
             <CashForecastView data={makeForecast()} slug="acme" />
           </OrgCurrencyProvider>
-        </IntlProvider>
+        </I18nProvider>
       </QueryClientProvider>,
     );
     expect(html).toContain('data-testid="cash-forecast-scenario-panel"');
     // Stale other-org USD baseCurrency must not leak when orgMatchesSlug is false
-    expect(html).not.toContain('$10,000,000');
+    expect(html).not.toContain('US$');
+    expect(html).toContain('₫');
   });
 });

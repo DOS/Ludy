@@ -173,10 +173,13 @@ export function CashForecastLine({
         ? 'right-0'
         : '-translate-x-1/2'
     : '-translate-x-1/2';
-  const labelsCollide =
+  const baseLabelY = line.low.y + (above ? -12 : 12);
+  const scenarioLabelY = scenarioLine ? scenarioLine.low.y + (scenarioAbove ? -12 : 12) : 0;
+  const horizontallyClose =
     scenarioLine !== null &&
-    Math.abs(scenarioLine.low.x - line.low.x) < 22 &&
-    Math.abs(scenarioLine.low.y - line.low.y) < 18;
+    ((side !== '-translate-x-1/2' && side === scenarioSide) || Math.abs(scenarioLine.low.x - line.low.x) < 22);
+  const labelsCollide =
+    scenarioLine !== null && horizontallyClose && Math.abs(scenarioLabelY - baseLabelY) < 18;
   const zeroCollidesWithLow =
     lines.zeroY !== null &&
     (Math.abs(lines.zeroY - line.low.y) < 20 ||
@@ -257,7 +260,7 @@ export function CashForecastLine({
                   'absolute whitespace-nowrap rounded bg-card px-1 text-xs font-medium tabular-nums',
                   scenarioSide,
                   scenarioAbove ? '-translate-y-[145%]' : 'translate-y-[45%]',
-                  scenarioNegative ? 'text-destructive' : 'text-brand-spark',
+                  scenarioNegative ? 'text-destructive' : 'text-success',
                 )}
                 style={{
                   left: scenarioSide === '-translate-x-1/2' ? `${scenarioLine.low.x}%` : undefined,

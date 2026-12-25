@@ -194,6 +194,7 @@ export function CashForecastScenarioPanel({
         t('csv.overdueRecoveryNote', { day: String(day), amount: recoveredAmount }),
       recurringStartNote: (startDay) => t('csv.recurringStartNote', { day: String(startDay) }),
       oneOffDayNote: (day) => t('csv.oneOffDayNote', { day: String(day) }),
+      inflowTimingNote: t('inflowTimingNote'),
       truncatedWarning: t('csv.truncatedWarning'),
     };
     const csv = buildCashForecastScenarioCsv(data, inputs, projection, csvLabels);
@@ -268,6 +269,7 @@ export function CashForecastScenarioPanel({
               type="button"
               variant="outline"
               size="sm"
+              disabled={!monthlyParsed.valid || !oneOffParsed.valid}
               onClick={handleExportCsv}
               aria-label={t('exportCsvAria')}
               className="h-auto min-h-11 px-3 py-2"
@@ -313,7 +315,7 @@ export function CashForecastScenarioPanel({
                 id={arShiftId}
                 name="arShiftDays"
                 type="text"
-                inputMode="numeric"
+                inputMode="text"
                 value={intDrafts.arShiftDays ?? String(inputs.arShiftDays)}
                 aria-describedby={arShiftHintId}
                 onChange={(e) =>
@@ -367,7 +369,7 @@ export function CashForecastScenarioPanel({
                 id={stressId}
                 name="inflowsStressPct"
                 type="text"
-                inputMode="numeric"
+                inputMode="text"
                 value={intDrafts.inflowsStressPct ?? String(inputs.inflowsStressPct)}
                 aria-describedby={stressHintId}
                 onChange={(e) =>
@@ -422,6 +424,7 @@ export function CashForecastScenarioPanel({
                     name="newMonthlyExpenseStartDay"
                     type="text"
                     inputMode="numeric"
+                    aria-describedby={monthlyAmtHintId}
                     value={intDrafts.newMonthlyExpenseStartDay ?? String(inputs.newMonthlyExpenseStartDay)}
                     onChange={(e) =>
                       handleIntChange(
@@ -482,6 +485,7 @@ export function CashForecastScenarioPanel({
                     name="oneOffExpenseDay"
                     type="text"
                     inputMode="numeric"
+                    aria-describedby={oneOffAmtHintId}
                     value={intDrafts.oneOffExpenseDay ?? String(inputs.oneOffExpenseDay)}
                     onChange={(e) =>
                       handleIntChange('oneOffExpenseDay', e.target.value, SCENARIO_DAY_MIN, SCENARIO_DAY_MAX)
@@ -608,6 +612,7 @@ export function CashForecastScenarioPanel({
 
         <div className="space-y-1 text-xs text-subtle-foreground">
           <p data-testid="cash-forecast-scenario-zero-mutation-note">{t('zeroMutationNote')}</p>
+          <p data-testid="cash-forecast-scenario-timing-note">{t('inflowTimingNote')}</p>
           <p data-testid="cash-forecast-scenario-ai-baseline-note">{t('aiBaselineNote')}</p>
         </div>
       </div>

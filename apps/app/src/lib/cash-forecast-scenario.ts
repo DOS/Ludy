@@ -143,6 +143,7 @@ export interface ScenarioCsvLabels {
   overdueRecoveryNote: (day: number, recoveredAmount: string) => string;
   recurringStartNote: (startDay: number) => string;
   oneOffDayNote: (day: number) => string;
+  inflowTimingNote: string;
   truncatedWarning: string;
 }
 
@@ -151,9 +152,10 @@ const HUNDRED = new Decimal(100);
 const PLAIN_UNSIGNED_DECIMAL_RE = /^(\d+)(?:\.(\d+))?$/;
 const SAFE_SIGNED_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
 const NEGATIVE_ZERO_RE = /^-0+(?:\.0+)?$/;
-const LEADING_CONTROL_OR_INVISIBLE_RE = /^[\p{Cc}\p{Cf}\s]+/u;
-const RAW_CONTROL_OR_INVISIBLE_PREFIX_RE = /^[\t\r\n\p{Cc}\p{Cf}]/u;
+const LEADING_CONTROL_OR_INVISIBLE_RE = /^[\s\p{Cc}\p{Cf}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0]+/u;
+const RAW_CONTROL_OR_INVISIBLE_PREFIX_RE = /^[\t\r\n\p{Cc}\p{Cf}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0]/u;
 const FORMULA_START_RE = /^[=+\-@]/;
+const AMBIGUOUS_THOUSANDS_COMMA_RE = /^\d{1,3},\d{3}$/;
 
 export function normalizeScenarioCurrency(currency?: string | null): string {
   const code = currency?.trim().toUpperCase();
@@ -194,9 +196,13 @@ export function parseScenarioAmountInput(raw: string, minorUnits: number): Scena
   if (trimmed.startsWith('-')) {
     return { valid: false, reason: 'negative' };
   }
-  // Allow single comma as decimal mark for locales such as Vietnamese when currency supports decimals.
+  // Allow single comma as decimal mark for locales such as Vietnamese when currency supports decimals,
+  // but reject ambiguous 3-digit grouping patterns like "1,500" in 3/4-decimal currencies (KWD/BHD/CLF).
   let normalized = trimmed.replace(/\s+/g, '');
   if (minorUnits > 0 && !normalized.includes('.') && normalized.split(',').length === 2) {
+    if (minorUnits >= 3 && AMBIGUOUS_THOUSANDS_COMMA_RE.test(normalized)) {
+      return { valid: false, reason: 'invalid_format' };
+    }
     normalized = normalized.replace(',', '.');
   }
   const match = PLAIN_UNSIGNED_DECIMAL_RE.exec(normalized);
@@ -382,25 +388,26 @@ function extractDailyInflows(data: CashForecast, minorUnits: number): DecimalVal
       for (let d = bucket.start; d <= bucket.end; d += 1) {
         const flow = netFlows[d]!;
         if (!flow.greaterThan(ZERO)) continue;
-        const share = quantizeScenarioDecimal(bucket.total.times(flow).div(positiveSum), minorUnits);
+        // Floor each daily share so allocated <= bucket.total and remainder >= 0 (never negative daily inflows).
+        const share = bucket.total.times(flow).div(positiveSum).toDecimalPlaces(minorUnits, Decimal.ROUND_DOWN);
         inflows[d] = inflows[d]!.plus(share);
         allocated = allocated.plus(share);
       }
       const remainder = quantizeScenarioDecimal(bucket.total.minus(allocated), minorUnits);
-      if (!remainder.isZero()) {
+      if (remainder.greaterThan(ZERO)) {
         inflows[largestIdx] = inflows[largestIdx]!.plus(remainder);
       }
     } else {
       const evenStart = bucket.start === 0 && bucket.end >= 1 ? 1 : bucket.start;
       const count = bucket.end - evenStart + 1;
-      const perDay = quantizeScenarioDecimal(bucket.total.div(count), minorUnits);
+      const perDay = bucket.total.div(count).toDecimalPlaces(minorUnits, Decimal.ROUND_DOWN);
       let allocated = ZERO;
       for (let d = evenStart; d <= bucket.end; d += 1) {
         inflows[d] = inflows[d]!.plus(perDay);
         allocated = allocated.plus(perDay);
       }
       const remainder = quantizeScenarioDecimal(bucket.total.minus(allocated), minorUnits);
-      if (!remainder.isZero()) {
+      if (remainder.greaterThan(ZERO)) {
         inflows[bucket.end] = inflows[bucket.end]!.plus(remainder);
       }
     }
@@ -566,9 +573,14 @@ export function projectCashForecastScenario(
       ? quantizeScenarioDecimal(baselineDipMin.abs(), minorUnits)
       : ZERO;
 
-  const scenarioHasDip = scenarioDipMin !== null && scenarioDipMin.lessThan(ZERO);
+  const scenarioHasDip = n === 0 ? baselineHasDip : scenarioDipMin !== null && scenarioDipMin.lessThan(ZERO);
   const scenarioShortfallDec =
-    scenarioHasDip && scenarioDipMin !== null ? quantizeScenarioDecimal(scenarioDipMin.abs(), minorUnits) : ZERO;
+    n === 0
+      ? baselineShortfallDec
+      : scenarioHasDip && scenarioDipMin !== null
+        ? quantizeScenarioDecimal(scenarioDipMin.abs(), minorUnits)
+        : ZERO;
+  const resolvedScenarioDipDate = n === 0 ? (data.cashDipAlert?.date ?? null) : scenarioHasDip ? scenarioDipDate : null;
 
   let dipStatus: ScenarioCashDipStatus;
   if (baselineHasDip && !scenarioHasDip) dipStatus = 'avoided';
@@ -583,7 +595,7 @@ export function projectCashForecastScenario(
     baselineShortfall: formatScenarioDecimal(baselineShortfallDec, minorUnits),
     scenarioShortfall: formatScenarioDecimal(scenarioShortfallDec, minorUnits),
     shortfallDelta: formatScenarioDecimal(scenarioShortfallDec.minus(baselineShortfallDec), minorUnits),
-    scenarioDipDate: scenarioHasDip ? scenarioDipDate : null,
+    scenarioDipDate: resolvedScenarioDipDate,
   };
 
   const totalDelta90 = checkpoints[checkpoints.length - 1]?.delta ?? formatScenarioDecimal(ZERO, minorUnits);
@@ -745,6 +757,7 @@ export function buildCashForecastScenarioCsv(
   const parsedMonthly = parseScenarioAmountInput(inputs.newMonthlyExpenseAmount, projection.minorUnits);
   const parsedOneOff = parseScenarioAmountInput(inputs.oneOffExpenseAmount, projection.minorUnits);
 
+  const recoveryDay = Math.min(SCENARIO_OVERDUE_RECOVERY_DAY, maxDay);
   pushRow({
     section: labels.sections.assumptions,
     day: '',
@@ -754,27 +767,25 @@ export function buildCashForecastScenarioCsv(
     scenario: labels.daysUnit(arShift),
     delta: labels.daysUnit(arShift),
     numeric: false,
+    notes: labels.inflowTimingNote,
   });
 
   pushRow({
     section: labels.sections.assumptions,
-    day: String(Math.min(SCENARIO_OVERDUE_RECOVERY_DAY, maxDay)),
-    date: data.asOf,
+    day: String(recoveryDay),
+    date: data.series[recoveryDay]?.date ?? data.asOf,
     metric: labels.metrics.overdueRecoveryPct,
     baseline: labels.percentUnit(0),
     scenario: labels.percentUnit(overduePct),
     delta: projection.overdueRecoveredAmount,
     numeric: false,
-    notes: labels.overdueRecoveryNote(
-      Math.min(SCENARIO_OVERDUE_RECOVERY_DAY, maxDay),
-      projection.overdueRecoveredAmount,
-    ),
+    notes: labels.overdueRecoveryNote(recoveryDay, projection.overdueRecoveredAmount),
   });
 
   pushRow({
     section: labels.sections.assumptions,
     day: String(monthlyStart),
-    date: data.asOf,
+    date: data.series[monthlyStart]?.date ?? data.asOf,
     metric: labels.metrics.newMonthlyExpense,
     baseline: formatScenarioDecimal(ZERO, projection.minorUnits),
     scenario: parsedMonthly.valid ? parsedMonthly.canonical : formatScenarioDecimal(ZERO, projection.minorUnits),
@@ -786,7 +797,7 @@ export function buildCashForecastScenarioCsv(
   pushRow({
     section: labels.sections.assumptions,
     day: String(oneOffDay),
-    date: data.asOf,
+    date: data.series[oneOffDay]?.date ?? data.asOf,
     metric: labels.metrics.oneOffExpense,
     baseline: formatScenarioDecimal(ZERO, projection.minorUnits),
     scenario: parsedOneOff.valid ? parsedOneOff.canonical : formatScenarioDecimal(ZERO, projection.minorUnits),
@@ -804,6 +815,7 @@ export function buildCashForecastScenarioCsv(
     scenario: labels.percentUnit(stressPct),
     delta: labels.percentUnit(stressPct),
     numeric: false,
+    notes: labels.inflowTimingNote,
   });
 
   // Daily 90-day comparison section
