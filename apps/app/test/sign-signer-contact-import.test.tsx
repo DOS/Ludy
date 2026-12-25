@@ -241,6 +241,20 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedMsdn.rows[0]?.mst).toBe('0123456787');
     expect(parsedMsdn.rows[0]?.company).toBe('');
 
+    // Headerless 9-digit Excel phone (stripped leading zero) works with and without email
+    const excelPhoneWithEmail = 'Nguyen A\ta@example.com\t901234567';
+    expect(parseAndValidateSignerContacts(excelPhoneWithEmail).rows[0]?.phone).toBe('0901234567');
+    const excelPhoneOnly = 'Nguyen A\t901234567';
+    expect(parseAndValidateSignerContacts(excelPhoneOnly).rows[0]?.phone).toBe('0901234567');
+
+    // 9-digit Excel MST with valid mod-11 checksum restores leading zero; angle-bracket emails extract cleanly
+    const excelMstAndAngleEmail =
+      'Tên khách hàng,Mailing Address,Email,MST\nNguyen A,123 Le Loi,An <a@example.com>,123456787';
+    const parsedExcelMst = parseAndValidateSignerContacts(excelMstAndAngleEmail);
+    expect(parsedExcelMst.validCount).toBe(1);
+    expect(parsedExcelMst.rows[0]?.email).toBe('a@example.com');
+    expect(parsedExcelMst.rows[0]?.mst).toBe('0123456787');
+
     // "Số ĐT" Vietnamese header alias maps to phone
     const soDtCsv = 'Họ tên,Email,Số ĐT\nNguyen A,a@example.com,0901234567';
     const parsedSoDt = parseAndValidateSignerContacts(soDtCsv);

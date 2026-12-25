@@ -157,6 +157,9 @@ const HEADER_ALIASES: Readonly<Record<SignerContactImportField, readonly string[
     'ho va ten',
     'ten',
     'ten nguoi ky',
+    'ten khach hang',
+    'ten lien he',
+    'ten doi tac',
     'nguoi ky',
     'nguoi nhan',
     'lien he',
@@ -273,7 +276,9 @@ export function neutralizeContactText(
 export function sanitizeContactEmail(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
   const bounded = raw.length > MAX_CELL_SANITIZE_INPUT ? raw.slice(0, MAX_CELL_SANITIZE_INPUT) : raw;
-  return bounded
+  const angleMatch = /<\s*([^<>\s@]+@[^<>\s@]+)\s*>/.exec(bounded);
+  const candidate = angleMatch ? angleMatch[1]! : bounded;
+  return candidate
     .replace(CONTROL_CHARS_RE, '')
     .replace(HTML_TAG_RE, '')
     .replace(ANGLE_BRACKETS_RE, '')
@@ -425,7 +430,7 @@ function emptyColumnMapping(): Record<SignerContactImportField, number | null> {
   };
 }
 
-function matchHeaderField(cell: string): SignerContactImportField | null {
+function matchHeaderFieldExact(cell: string): SignerContactImportField | null {
   const normalized = normalizeHeaderToken(cell);
   if (!normalized) return null;
 
@@ -434,8 +439,14 @@ function matchHeaderField(cell: string): SignerContactImportField | null {
       return field;
     }
   }
+  return null;
+}
 
-  if (normalized.includes('email') || normalized.includes('mail')) return 'email';
+function matchHeaderFieldFuzzy(cell: string): SignerContactImportField | null {
+  const normalized = normalizeHeaderToken(cell);
+  if (!normalized) return null;
+
+  if (normalized.includes('email') || /\bmail\b/.test(normalized)) return 'email';
   if (normalized.includes('mst') || normalized.includes('ma so thue') || normalized.includes('tax')) return 'mst';
   if (normalized.includes('phone') || normalized.includes('dien thoai') || normalized.includes('sdt') || normalized.includes('zalo')) {
     return 'phone';
@@ -469,9 +480,30 @@ function detectHeaderRow(
     ) {
       return { isHeaderRow: false, mapping: emptyColumnMapping() };
     }
-    const matched = matchHeaderField(cell);
+  }
+
+  // Pass 1: exact alias matches across all header cells so "Email" beats fuzzy columns like "Mailing Address".
+  const usedCols = new Set<number>();
+  for (let colIdx = 0; colIdx < firstRow.length; colIdx += 1) {
+    const cell = firstRow[colIdx]?.trim() ?? '';
+    if (!cell) continue;
+    const matched = matchHeaderFieldExact(cell);
     if (matched && mapping[matched] === null) {
       mapping[matched] = colIdx;
+      usedCols.add(colIdx);
+      matchedCount += 1;
+    }
+  }
+
+  // Pass 2: fuzzy substring matches for any remaining unmapped columns/fields.
+  for (let colIdx = 0; colIdx < firstRow.length; colIdx += 1) {
+    if (usedCols.has(colIdx)) continue;
+    const cell = firstRow[colIdx]?.trim() ?? '';
+    if (!cell) continue;
+    const matched = matchHeaderFieldFuzzy(cell);
+    if (matched && mapping[matched] === null) {
+      mapping[matched] = colIdx;
+      usedCols.add(colIdx);
       matchedCount += 1;
     }
   }
@@ -553,7 +585,7 @@ function inferHeaderlessMapping(
         continue;
       }
 
-      const matchesVnPhoneShape = VN_PHONE_COMPACT_RE.test(compactDigits);
+      const matchesVnPhoneShape = VN_PHONE_COMPACT_RE.test(phoneClean.replace(/[\s().-]/g, ''));
       if (hasPlusPrefix && validPhone) {
         anyPhoneHits += 1;
         clearPhoneHits += 1;
@@ -848,7 +880,14 @@ export function parseAndValidateSignerContacts(
     let mstChecksumValid: boolean | null = null;
 
     if (rawMst) {
-      const mstCheck = validateVietnamMst(rawMst);
+      let mstCheck = validateVietnamMst(rawMst);
+      // Restore leading zero for 9-digit Excel numeric MST cells only when the 10-digit mod-11 checksum passes.
+      if (!mstCheck.valid && /^\d{9}$/.test(rawMst)) {
+        const paddedCheck = validateVietnamMst(`0${rawMst}`);
+        if (paddedCheck.valid && paddedCheck.checksumValid === true) {
+          mstCheck = paddedCheck;
+        }
+      }
       if (mstCheck.valid) {
         normalizedMst = mstCheck.normalized;
         mstKind = mstCheck.kind;
