@@ -2,7 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tans
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { Fragment, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   VOUCHER_MAX_LINES,
   VOUCHER_TYPES,
@@ -20,6 +20,7 @@ import {
   type VoucherFxSettlement,
   type VoucherType,
 } from '@ludy/kernel-contract';
+import { highValueThresholdForCurrency } from '@ludy/l10n-vn';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -40,6 +41,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldErrorId, fieldHintId, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import type { Locale } from '../i18n/locale.ts';
 import { normalizeOrgCurrency, useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
+import { formatMoney } from '../lib/format.ts';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { LY_VOUCHER_PREFILL_EVENT, consumeLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
@@ -191,7 +193,14 @@ export function VoucherFormPanel({
   const root = useTranslations();
   const t = useTranslations('vouchers');
   const { locale } = useLocaleSetting();
-  const bookCurrency = useOrgCurrency();
+  const uiLocale = useLocale() === 'en' ? 'en' : 'vi';
+  const orgCurrency = useOrgCurrency();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgSlug = org.data?.slug;
+  const orgMatchesSlug = orgSlug === undefined || orgSlug === slug;
+  const bookCurrency = normalizeOrgCurrency(
+    orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency,
+  );
   const f = useFormat();
   const formatCanonicalForInput = (canonical: string) =>
     minorUnitsOf(bookCurrency) > 0 ? showDecimal(canonical, locale) : canonical;
@@ -699,12 +708,21 @@ export function VoucherFormPanel({
                 })}
               </p>
               {fromLine.confidenceTier && (
-                <div className="flex flex-wrap items-center gap-1.5" data-testid="voucher-line-confidence">
-                  <ConfidenceTierBadge
-                    tier={fromLine.confidenceTier}
-                    score={fromLine.confidenceScore}
-                  />
-                  <ConfidenceReasonChips reasons={fromLine.confidenceReasons} />
+                <div className="space-y-1" data-testid="voucher-line-confidence">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <ConfidenceTierBadge
+                      tier={fromLine.confidenceTier}
+                      score={fromLine.confidenceScore}
+                    />
+                    <ConfidenceReasonChips reasons={fromLine.confidenceReasons} bookCurrency={bookCurrency} />
+                  </div>
+                  <p className="text-xs text-subtle-foreground" data-testid="voucher-line-confidence-note">
+                    {fromLine.confidenceReasons?.includes('high_value_amount')
+                      ? t('form.accountSuggestWhy.matchHighValueNote', {
+                          threshold: formatMoney(highValueThresholdForCurrency(bookCurrency), uiLocale, bookCurrency),
+                        })
+                      : t('form.accountSuggestWhy.matchDeterministicNote')}
+                  </p>
                 </div>
               )}
             </div>
@@ -712,12 +730,21 @@ export function VoucherFormPanel({
             <div className="mt-1 space-y-1.5">
               <p className="text-foreground">{t('form.candidates', { names: fromLine.candidates.map((c) => c.party.name).join(', ') })}</p>
               {fromLine.confidenceTier && (
-                <div className="flex flex-wrap items-center gap-1.5" data-testid="voucher-line-confidence">
-                  <ConfidenceTierBadge
-                    tier={fromLine.confidenceTier}
-                    score={fromLine.confidenceScore}
-                  />
-                  <ConfidenceReasonChips reasons={fromLine.confidenceReasons} />
+                <div className="space-y-1" data-testid="voucher-line-confidence">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <ConfidenceTierBadge
+                      tier={fromLine.confidenceTier}
+                      score={fromLine.confidenceScore}
+                    />
+                    <ConfidenceReasonChips reasons={fromLine.confidenceReasons} bookCurrency={bookCurrency} />
+                  </div>
+                  <p className="text-xs text-subtle-foreground" data-testid="voucher-line-confidence-note">
+                    {fromLine.confidenceReasons?.includes('high_value_amount')
+                      ? t('form.accountSuggestWhy.matchHighValueNote', {
+                          threshold: formatMoney(highValueThresholdForCurrency(bookCurrency), uiLocale, bookCurrency),
+                        })
+                      : t('form.accountSuggestWhy.matchDeterministicNote')}
+                  </p>
                 </div>
               )}
             </div>
@@ -812,6 +839,7 @@ export function VoucherFormPanel({
           <BankAccountSuggestion
             bankLineId={fromLine.line.id}
             currentAccount={onlyLine.account}
+            bookCurrency={bookCurrency}
             onUse={(account) => {
               setLine(onlyLine.key, { account });
               fields.edit(`line:${onlyLine.key}`);
