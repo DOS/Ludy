@@ -953,6 +953,8 @@ export const en = {
         jobPayChangeScheduledDue: '{count, plural, one {# approved job or pay change has reached its effective date and is not applied yet} other {# approved job or pay changes have reached their effective date and are not applied yet}}',
         leaveOverlapRisk: '{count, plural, one {# department has a leave coverage drop risk in the next 14 days} other {# departments have leave coverage drop risks in the next 14 days}}',
         leavePendingOverdue: '{count, plural, one {# pending leave request has waited 48h+ or starts within 3 days} other {# pending leave requests have waited 48h+ or start within 3 days}}',
+        attendanceExceptionsPending: '{count, plural, one {# attendance or overtime exception is waiting for review} other {# attendance and overtime exceptions are waiting for review}}',
+        attendancePrePayrollUnfrozen: '{count, plural, one {Timesheet for {month} has # open blocker or unfrozen period before payroll} other {Timesheet for {month} has # open blockers or unfrozen periods before payroll}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, one {# set of draft minutes is waiting for you to publish} other {# sets of draft minutes are waiting for you to publish}}',
@@ -38761,6 +38763,7 @@ export const en = {
       hr_guided_payroll_brief: 'Summarize 3-step guided payroll pre-approval checks, variance outliers, and compliance blockers (aliases E1..En, D1..Dn only)',
       hr_job_pay_change_brief: 'Summarize the risk checks of one job or pay change (aliases E1..En, D1..Dn, L1..Ln only)',
       hr_leave_calendar_brief: 'Summarize the 4 leave calendar coverage, SLA, balance, and pack guard checks (aliases E1..En, D1..Dn only)',
+      hr_attendance_workbench_brief: 'Summarize the 4 attendance exception, overtime cap, and pre-payroll freeze checks (aliases E1..En, D1..Dn only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -59665,8 +59668,11 @@ export const en = {
           decide: "Approve or reject an employee's out-of-zone attendance check-in exception",
         },
         exception_workbench: {
-          read: 'Read the attendance exception, overtime, and pre-payroll freeze readiness workbench',
+          ai_status: 'Check AI kill-switch and budget availability for attendance exception workbench checks',
           batch_approve_clean: 'Batch-approve clean attendance corrections and overtime requests through canonical commands',
+          brief_audit: 'Record that an attendance workbench pre-freeze brief was generated (counts and AI mode only, zero PII)',
+          brief_read: 'Read pseudonymized facts (E1..En, D1..Dn) for the 4 attendance, overtime, and pre-payroll freeze checks',
+          read: 'Read the attendance exception, overtime, and pre-payroll freeze readiness workbench',
         },
         geofence: {
           create: 'Create an opt-in GPS/WiFi workplace geofence for a legal entity',

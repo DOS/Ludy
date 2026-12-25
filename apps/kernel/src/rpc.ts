@@ -305,6 +305,11 @@ import {
   hrLeaveCalendarAi,
   type HrLeaveCalendarBriefPorts,
 } from './hr-leave-calendar-ai.ts';
+import {
+  generateHrAttendanceWorkbenchBrief,
+  hrAttendanceWorkbenchAi,
+  type HrAttendanceWorkbenchBriefPorts,
+} from './hr-attendance-workbench-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -508,6 +513,7 @@ import type {
   HrGuidedPayrollBriefSourceData,
   HrJobPayChangeBriefSourceData,
   HrTeamLeaveCalendarBriefSourceData,
+  HrAttendanceWorkbenchBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -1974,6 +1980,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const attendanceWorkbenchAi = hrAttendanceWorkbenchAi(
+    conversationReader?.hrAttendanceWorkbenchBrief
+      ? {
+          hrAttendanceWorkbenchBrief:
+            conversationReader.hrAttendanceWorkbenchBrief.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -3285,6 +3300,27 @@ export function createRpcHandler(
       ).aiStopped,
     record: (input) =>
       runtime.execute('hr.team.leave_calendar.brief_audit', input, { actor, orgId }),
+  });
+  const hrAttendanceWorkbenchPorts = (
+    orgId: string,
+    actor: UserActor,
+  ): HrAttendanceWorkbenchBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrAttendanceWorkbenchBriefSourceData>(
+        'hr.attendance.exception_workbench.brief_read',
+        input,
+        { actor, orgId },
+      ),
+    isAiStopped: async (statusInput) =>
+      (
+        await runtime.query<{ aiStopped: boolean }>(
+          'hr.attendance.exception_workbench.ai_status',
+          statusInput,
+          { actor, orgId },
+        )
+      ).aiStopped,
+    record: (input) =>
+      runtime.execute('hr.attendance.exception_workbench.brief_audit', input, { actor, orgId }),
   });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
@@ -4603,6 +4639,23 @@ export function createRpcHandler(
           ),
           batchApproveClean: os.hr.attendance.exceptionWorkbench.batchApproveClean.handler(
             hrCommand('hr.attendance.exception_workbench.batch_approve_clean'),
+          ),
+          aiStatus: os.hr.attendance.exceptionWorkbench.aiStatus.handler(
+            hrQuery('hr.attendance.exception_workbench.ai_status'),
+          ),
+          brief: os.hr.attendance.exceptionWorkbench.brief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrAttendanceWorkbenchBrief(
+                attendanceWorkbenchAi,
+                hrAttendanceWorkbenchPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
           ),
         },
         corrections: {
