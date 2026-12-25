@@ -1751,17 +1751,21 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
               rawScore && /^\d+(\.\d+)?$/.test(rawScore)
                 ? new Decimal(rawScore).times(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)
                 : null;
-            const rawThreshold = highValueThresholdForCurrency(bookCurrency);
+            // When an unconverted foreign invoice awaits its exchange rate (needsRate), label the server-flagged high_value_amount
+            // cap in the invoice's own currency rather than the org book currency so we neither drop the server reason nor misstate the currency.
+            const confidenceCurrency = needsRate ? normalizeOrgCurrency(currency) : bookCurrency;
+            const rawThreshold = highValueThresholdForCurrency(confidenceCurrency);
             const thresholdFormatted = formatMoney(
               rawThreshold,
               locale === 'en' ? 'en' : 'vi',
-              bookCurrency,
+              confidenceCurrency,
             );
-            // Render the high-value cap explanation strictly when the server flagged high_value_amount (matching bank-match-groups.tsx),
-            // never asserting "below threshold" client-side or showing a book-currency cap chip for unconverted foreign invoices.
-            const chipReasons = needsRate ? reasons.filter((r) => r !== 'high_value_amount') : reasons;
-            const hasHighValueCap = !needsRate && reasons.includes('high_value_amount');
-            const hasDuplicate = Boolean(item.duplicateOf) || reasons.includes('possible_duplicate');
+            const hasHighValueCap = reasons.includes('high_value_amount');
+            const hasDuplicateCheckFlag = (payload?.checks ?? []).some(
+              (c) => c.id === 'duplicate' && c.status !== 'pass',
+            );
+            const hasDuplicate =
+              Boolean(item.duplicateOf) || reasons.includes('possible_duplicate') || hasDuplicateCheckFlag;
             const hasOverrideHistory = reasons.includes('rule_history_overridden');
             const showDuplicateCheck = (payload !== null && item.extracted) || hasDuplicate;
             const showOverrideCheck = (payload !== null && item.extracted) || hasOverrideHistory;
@@ -1796,7 +1800,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                 : payload && source
                   ? t('whyProposed.basisWithRule', { basis: baseBasis, rule: t(`proposedBySource.${source}`) })
                   : baseBasis;
-            const activeChecks = payload?.checks ?? voucher?.checks ?? [];
+            const activeChecks = [...(payload?.checks ?? []), ...(voucher?.checks ?? [])];
             const passCount = activeChecks.filter((c) => c.status === 'pass').length;
             const warnCount = activeChecks.length > 0 ? activeChecks.filter((c) => c.status === 'warn').length : item.warnChecks;
             const failCount = activeChecks.length > 0 ? activeChecks.filter((c) => c.status === 'fail').length : item.failedChecks;
@@ -1828,11 +1832,9 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                     )}
                   </div>
                 </div>
-                {chipReasons.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    <ConfidenceReasonChips reasons={chipReasons} bookCurrency={bookCurrency} />
-                  </div>
-                )}
+                <div className="flex flex-wrap gap-1.5">
+                  <ConfidenceReasonChips reasons={reasons} bookCurrency={confidenceCurrency} />
+                </div>
                 {isFinanceProposal && (
                   <div className="border-t border-border pt-2">
                     <Button

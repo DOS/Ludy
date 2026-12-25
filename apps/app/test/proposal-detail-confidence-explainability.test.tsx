@@ -117,6 +117,27 @@ vi.mock('../src/components/two-factor.tsx', () => ({
   StepUpDialog: () => null,
 }));
 
+// FormPanel portals via Sheet to document.body, which renderToStaticMarkup omits; render inline for SSR assertions.
+vi.mock('../src/components/form-panel.tsx', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    FormPanel: (p: {
+      title: string;
+      description?: ReactNode;
+      footer: ReactNode | ((close: () => void) => ReactNode);
+      children: ReactNode;
+    }) =>
+      createElement(
+        'form',
+        { 'aria-label': p.title },
+        p.description ? createElement('p', null, p.description) : null,
+        p.children,
+        typeof p.footer === 'function' ? p.footer(() => undefined) : p.footer,
+      ),
+  };
+});
+
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
@@ -394,20 +415,44 @@ describe('ProposalDetail currency-aware confidence & Why Ly proposed this (#1268
   });
 
   it('SSR: omits high-value cap row when unflagged or awaiting FX rate, hides inapplicable invoice checks on reversals/vouchers, distinguishes voucher provenance, and omits Ly disclosure on non-finance proposals', () => {
-    // 1. Foreign-currency invoice awaiting exchange rate (EUR invoice on USD org) -> omits BOTH book-currency high-value cap chip and row.
+    // 1. Foreign-currency invoice awaiting exchange rate (EUR invoice on USD org) -> keeps server-flagged high_value_amount chip & row labeled in invoice currency (EUR), never USD.
     testState.qc.setQueryData(
       ['inbox', 'get', { id: 'prop-fx-pending' }],
       makeProposalDetail({
         id: 'prop-fx-pending',
         currency: 'EUR',
-        total: '500.00',
+        total: '1200.00',
         confidenceReasons: ['xml_signature_verified', 'high_value_amount'],
         duplicateOf: null,
       }),
     );
     const fxPendingHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-fx-pending" mode="embedded" />, 'en', 'USD');
-    expect(fxPendingHtml).not.toContain('data-testid="why-proposed-high-value"');
-    expect(fxPendingHtml).not.toContain('data-testid="confidence-reason-high_value_amount"');
+    expect(fxPendingHtml).toContain('data-testid="confidence-reason-high_value_amount"');
+    expect(fxPendingHtml).toContain('data-testid="why-proposed-high-value"');
+    expect(fxPendingHtml).toMatch(/(?:€|EUR\s*)1,000\.00/);
+    expect(fxPendingHtml).not.toMatch(/(?:US)?\$1,000\.00/);
+
+    // 1b. Duplicate detected in payload.checks (posted document duplicate with duplicateOf: null) -> flags duplicate warning, never "No duplicate invoice detected".
+    testState.qc.setQueryData(
+      ['inbox', 'get', { id: 'prop-dup-check-only' }],
+      makeProposalDetail({
+        id: 'prop-dup-check-only',
+        total: '450.00',
+        duplicateOf: null,
+        failedChecks: 1,
+        warnChecks: 0,
+        confidenceTier: 'low',
+        confidenceScore: '0.45',
+        confidenceReasons: ['xml_signature_verified', 'failed_checks'],
+        checks: [
+          { id: 'totals_match', status: 'pass' },
+          { id: 'duplicate', status: 'fail' },
+        ],
+      }),
+    );
+    const dupCheckHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-dup-check-only" mode="embedded" />, 'en', 'USD');
+    expect(dupCheckHtml).toContain('Possible duplicate of an existing invoice');
+    expect(dupCheckHtml).not.toContain('No duplicate invoice detected');
 
     // 2. Reversal proposal with null total -> uses neutral confidence title (not Ly) and omits high-value cap and inapplicable duplicate/override rows.
     testState.qc.setQueryData(
