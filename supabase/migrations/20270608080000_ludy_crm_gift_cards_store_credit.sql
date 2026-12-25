@@ -2465,7 +2465,9 @@ BEGIN
       'promoDiscountAmount', pg_catalog.trim_scale(v_quote.promo_discount_amount)::text,
       'promoTerms', v_promo_terms,
       'total', v_quote.total::text,
-      'giftCardCode', v_effective_gc_code,
+      'giftCardCode', CASE
+        WHEN v_effective_gc_code IS NOT NULL THEN '••••-' || pg_catalog.right(v_effective_gc_code, 4)
+        ELSE NULL END,
       'giftCardAppliedAmount', pg_catalog.trim_scale(v_effective_gc_applied)::text,
       'canSelfAccept', v_can_self_accept,
       'canRespond', v_can_respond,
@@ -2929,7 +2931,9 @@ BEGIN
       'promoCode', v_order.promo_code,
       'promoDiscountAmount', pg_catalog.trim_scale(v_order.promo_discount_amount)::text,
       'total', pg_catalog.trim_scale(v_order.total)::text,
-      'giftCardCode', v_order.gift_card_code,
+      'giftCardCode', CASE
+        WHEN v_order.gift_card_code IS NOT NULL THEN '••••-' || pg_catalog.right(v_order.gift_card_code, 4)
+        ELSE NULL END,
       'giftCardAppliedAmount', pg_catalog.trim_scale(COALESCE(v_order.gift_card_applied_amount, 0))::text,
       'paymentCode', CASE WHEN v_order.currency = 'VND' THEN v_order.payment_code ELSE NULL END,
       'paymentStatus', v_effective_payment_status,

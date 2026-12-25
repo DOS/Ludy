@@ -8,7 +8,7 @@
 //   - Uy drafts Vietnamese seasonal gift-card promo copy (Tet, 8/3, 20/10, birthday, general; deterministic fallback when AI off).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   GIFT_CARD_CODE_PREFIX_PATTERN,
@@ -287,33 +287,58 @@ export function GiftCardsPage() {
     onError: (err) => setActionError(errorMessage(err)),
   });
 
+  const remindRequestSeqRef = useRef(0);
+  const activeRemindCardIdRef = useRef<string | null>(null);
+
+  const closeReminderDialog = () => {
+    remindRequestSeqRef.current += 1;
+    activeRemindCardIdRef.current = null;
+    setRemindCard(null);
+    setRemindDraft(null);
+    setRemindSubject('');
+    setRemindBody('');
+    setRemindError(null);
+  };
+
   const draftReminderMutation = useMutation({
-    mutationFn: (cardId: string) =>
+    mutationFn: ({ cardId }: { cardId: string; seq: number }) =>
       client.crm.giftCards.draftExpiryReminder({ giftCardId: cardId, locale }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
+      if (
+        vars.seq !== remindRequestSeqRef.current ||
+        activeRemindCardIdRef.current !== vars.cardId ||
+        res.giftCardId !== vars.cardId
+      ) {
+        return;
+      }
       setRemindError(null);
       setRemindDraft(res);
       setRemindSubject(res.subject);
       setRemindBody(res.body);
     },
-    onError: (err) => setRemindError(errorMessage(err)),
+    onError: (err, vars) => {
+      if (vars.seq !== remindRequestSeqRef.current || activeRemindCardIdRef.current !== vars.cardId) {
+        return;
+      }
+      setRemindError(errorMessage(err));
+    },
   });
 
   const sendReminderMutation = useMutation({
     mutationFn: () => {
-      if (!remindCard) throw new Error('missing card');
+      if (!remindCard || !remindDraft || remindDraft.giftCardId !== remindCard.id) {
+        throw new Error('missing matching card draft');
+      }
       return client.crm.giftCards.sendExpiryReminder({
         giftCardId: remindCard.id,
-        expectedBalanceAmount: remindDraft?.balanceAmount ?? remindCard.balanceAmount,
-        expectedExpiresAt: remindDraft ? remindDraft.expiresAt : remindCard.expiresAt,
+        expectedBalanceAmount: remindDraft.balanceAmount,
+        expectedExpiresAt: remindDraft.expiresAt,
         ...(remindSubject.trim() !== '' ? { subject: remindSubject.trim() } : {}),
         ...(remindBody.trim() !== '' ? { body: remindBody.trim() } : {}),
       });
     },
     onSuccess: () => {
-      setRemindError(null);
-      setRemindCard(null);
-      setRemindDraft(null);
+      closeReminderDialog();
       invalidateGiftCards();
       toast(t('toast.reminderSent'), 'success');
     },
@@ -350,12 +375,15 @@ export function GiftCardsPage() {
   };
 
   const openReminderDialog = (card: GiftCardView) => {
+    const seq = remindRequestSeqRef.current + 1;
+    remindRequestSeqRef.current = seq;
+    activeRemindCardIdRef.current = card.id;
     setRemindCard(card);
     setRemindDraft(null);
     setRemindSubject('');
     setRemindBody('');
     setRemindError(null);
-    draftReminderMutation.mutate(card.id);
+    draftReminderMutation.mutate({ cardId: card.id, seq });
   };
 
   const handleCopySessionLink = async (card: GiftCardView) => {
@@ -1001,7 +1029,7 @@ export function GiftCardsPage() {
       </Dialog>
 
       {/* Dy Expiry Reminder Dialog */}
-      <Dialog open={remindCard !== null} onOpenChange={(open) => { if (!open) setRemindCard(null); }}>
+      <Dialog open={remindCard !== null} onOpenChange={(open) => { if (!open) closeReminderDialog(); }}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg" closeLabel={tCommon('close')} data-testid="gift-card-remind-dialog">
           <DialogHeader>
             <DialogTitle className="flex flex-wrap items-center gap-2">
@@ -1017,13 +1045,14 @@ export function GiftCardsPage() {
                 : ''}
             </DialogDescription>
           </DialogHeader>
-          {draftReminderMutation.isPending ? (
+          {draftReminderMutation.isPending || (remindCard !== null && !remindError && (!remindDraft || remindDraft.giftCardId !== remindCard.id)) ? (
             <TableSkeleton columns={1} rows={3} />
           ) : (
             <form
               className="space-y-3"
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
+                if (!remindCard || !remindDraft || remindDraft.giftCardId !== remindCard.id) return;
                 setRemindError(null);
                 sendReminderMutation.mutate();
               }}
@@ -1056,7 +1085,7 @@ export function GiftCardsPage() {
               </Field>
               {remindError && <ErrorText>{remindError}</ErrorText>}
               <DialogFooter>
-                <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={() => setRemindCard(null)}>
+                <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={closeReminderDialog}>
                   {tCommon('cancel')}
                 </Button>
                 <Button
@@ -1064,7 +1093,14 @@ export function GiftCardsPage() {
                   size="sm"
                   className={PHONE_TARGET}
                   loading={sendReminderMutation.isPending}
-                  disabled={sendReminderMutation.isPending || remindSubject.trim() === '' || remindBody.trim() === ''}
+                  disabled={
+                    sendReminderMutation.isPending ||
+                    !remindCard ||
+                    !remindDraft ||
+                    remindDraft.giftCardId !== remindCard.id ||
+                    remindSubject.trim() === '' ||
+                    remindBody.trim() === ''
+                  }
                   data-testid="gift-card-remind-send"
                 >
                   {t('remindDialog.submit')}

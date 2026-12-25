@@ -54,7 +54,7 @@ import {
   giftCardAi,
 } from '../src/gift-card-ai.ts';
 import { giftCardView } from '../src/gift-card-link.ts';
-import { finalizeQuoteSelfAcceptAndWake } from '../src/mcp-wake-engage.ts';
+import { finalizeQuoteSelfAcceptAndWake } from '../src/mcp-wake-quote.ts';
 import { quoteAcceptPublic, quoteView } from '../src/quote-link.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -128,6 +128,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
         partyId,
         amount: unitPrice,
         currency: 'VND',
+        expectedClose: '2027-07-01',
       },
       { actor, orgId },
     );
@@ -612,7 +613,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
     const openStage = stages.find((s) => s.kind === 'open')!;
     const dealOpt = await rt.execute<Deal>(
       'crm.deal.create',
-      { title: 'Deal Optional Lines', stageId: openStage.id, partyId, amount: '700000', currency: 'VND' },
+      { title: 'Deal Optional Lines', stageId: openStage.id, partyId, amount: '700000', currency: 'VND', expectedClose: '2027-07-01' },
       { actor, orgId },
     );
     const qOpt = await rt.execute<Quote>(
@@ -756,12 +757,15 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
 
     const qNetView = await quoteView(rt, { token: qNetLink.token });
     expect(qNetView).not.toBeNull();
-    expect(qNetView?.giftCardCode).toBe(card.card.code);
+    const expectedMaskedNetCode = `••••-${card.card.code.slice(-4)}`;
+    expect(qNetView?.giftCardCode).toBe(expectedMaskedNetCode);
+    expect(qNetView?.giftCardCode).not.toBe(card.card.code);
     expect(qNetView?.giftCardAppliedAmount).toBe('500000');
 
+    const qNetAfter = await rt.query<Quote>('crm.quote.get', { quoteId: qNet.id }, { actor, orgId });
     const qNetConfirmed = await rt.execute<Quote>(
       'crm.quote.confirm_payment',
-      { quoteId: qNet.id, version: accNet.quote.version, mode: 'manual' },
+      { quoteId: qNet.id, version: qNetAfter.version, mode: 'manual' },
       { actor, orgId },
     );
     expect(qNetConfirmed.paymentStatus).toBe('paid');
@@ -886,6 +890,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
       { kind: 'gift_card', amount: '300000', currency: 'VND', partyId },
       { actor, orgId },
     );
+    const qRaceAfter = await rt.query<Quote>('crm.quote.get', { quoteId: qRace.id }, { actor, orgId });
     const [redeemOutcome, confirmOutcome] = await Promise.allSettled([
       rt.execute<GiftCardRedeemResult>(
         'crm.gift_card.redeem',
@@ -894,7 +899,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
       ),
       rt.execute<Quote>(
         'crm.quote.confirm_payment',
-        { quoteId: qRace.id, version: accRace.quote.version, mode: 'manual' },
+        { quoteId: qRace.id, version: qRaceAfter.version, mode: 'manual' },
         { actor, orgId },
       ),
     ]);
@@ -925,7 +930,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
       { giftCardId: wakeFullCard.card.id },
       { actor, orgId },
     );
-    expect(wakeFullLedger.items.find((e) => e.entryKind === 'issue')?.note).toBeNull();
+    expect(wakeFullLedger.entries.find((e) => e.entryKind === 'issue')?.note).toBeNull();
 
     const wakePartCard = await rt.execute<GiftCardIssueResult>(
       'crm.gift_card.issue',
@@ -1175,7 +1180,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
         giftCardExpiryWords: async (req) => {
           capturedExpiryReq = req;
           return {
-            kind: 'ok' as const,
+            kind: 'words' as const,
             words: {
               lead: 'Chao anh/chi, ben em gui loi nhac nhe ve the qua tang sap het han.',
               closing: 'Rat han hanh duoc don tiep anh/chi som nhat.',
@@ -1185,7 +1190,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
         giftCardPromoWords: async (req) => {
           capturedPromoReq = req;
           return {
-            kind: 'ok' as const,
+            kind: 'words' as const,
             words: {
               headline: 'Qua Tet tinh te cung The qua tang dien tu',
               bodyLead: 'Trao gui loi chuc nam moi thiet thuc va de dang su dung cho nguoi than.',
@@ -1304,6 +1309,86 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
         { actor, orgId },
       ),
     ).rejects.toMatchObject({ code: 'GIFT_CARD_ACTIVE_REFERENCE', status: 409 });
+
+    // Public sales_order_link_view masks giftCardCode as ••••-XXXX so public order link bearers never get a reusable code.
+    const orderLink = await rt.execute<{ token: string }>(
+      'crm.sales_order.create_link',
+      { orderId: q2Acc.orderId! },
+      { actor, orgId },
+    );
+    const publicOrderDoc = await rt.orgless(async (db) => {
+      const { rows } = await sql<{ out: { giftCardCode: string | null; giftCardAppliedAmount: string } | null }>`
+        SELECT ludy_crm.sales_order_link_view(${orderLink.token}) AS out
+      `.execute(db);
+      return rows[0]?.out ?? null;
+    });
+    expect(publicOrderDoc?.giftCardCode).toBe(`••••-${issued2.card.code.slice(-4)}`);
+    expect(publicOrderDoc?.giftCardCode).not.toBe(issued2.card.code);
+    expect(publicOrderDoc?.giftCardAppliedAmount).toBe('100000');
+
+    // Milestone schedule and gift card redemption are mutually exclusive on both quotes and sales orders.
+    const qAfterGc = await rt.query<Quote>('crm.quote.get', { quoteId: q.id }, { actor, orgId });
+    await expect(
+      rt.execute(
+        'crm.quote.set_milestones',
+        {
+          quoteId: q.id,
+          version: qAfterGc.version,
+          milestones: [
+            { label: 'Dot 1', percent: '50', amount: '200000', dueKind: 'days_after_order', dueDays: 0 },
+            { label: 'Dot 2', percent: '50', amount: '200000', dueKind: 'days_after_order', dueDays: 14 },
+          ],
+        },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MILESTONE_GIFT_CARD_CONFLICT', status: 409 });
+
+    const oAfterGc = await rt.query<SalesOrder>('crm.sales_order.get', { orderId: q2Acc.orderId! }, { actor, orgId });
+    await expect(
+      rt.execute(
+        'crm.sales_order.set_milestones',
+        {
+          orderId: q2Acc.orderId!,
+          version: oAfterGc.version,
+          milestones: [
+            { label: 'Dot 1', percent: '50', amount: '250000' },
+            { label: 'Dot 2', percent: '50', amount: '250000' },
+          ],
+        },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MILESTONE_GIFT_CARD_CONFLICT', status: 409 });
+
+    const { quote: qMs } = await createDraftQuote(orgId, owner, partyId, '600000');
+    await rt.execute(
+      'crm.quote.set_milestones',
+      {
+        quoteId: qMs.id,
+        version: qMs.version,
+        milestones: [
+          { label: 'Coc 50%', percent: '50', amount: '300000', dueKind: 'days_after_order', dueDays: 0 },
+          { label: 'Thanh toan 50%', percent: '50', amount: '300000', dueKind: 'days_after_order', dueDays: 7 },
+        ],
+      },
+      { actor, orgId },
+    );
+    await expect(
+      rt.execute(
+        'crm.gift_card.redeem',
+        { giftCardId: issued2.card.id, quoteId: qMs.id, amount: '50000' },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'GIFT_CARD_MILESTONE_CONFLICT', status: 409 });
+
+    const qMsSent = await rt.execute<QuoteSent>('crm.quote.send', { quoteId: qMs.id, version: qMs.version + 1, via: 'link' }, { actor, orgId });
+    const qMsAcc = await rt.execute<QuoteDecided>('crm.quote.accept', { quoteId: qMs.id, version: qMsSent.quote.version }, { actor, orgId });
+    await expect(
+      rt.execute(
+        'crm.gift_card.redeem',
+        { giftCardId: issued2.card.id, salesOrderId: qMsAcc.orderId!, amount: '50000' },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'GIFT_CARD_MILESTONE_CONFLICT', status: 409 });
 
     // Restore rejects specifying both quoteId and salesOrderId simultaneously.
     await expect(

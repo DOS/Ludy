@@ -259,7 +259,7 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
     const openStage = stages.find((s) => s.kind === 'open')!;
     const dealOther = await rt.execute<{ id: string }>(
       'crm.deal.create',
-      { title: 'Other party deal', stageId: openStage.id, partyId: orgA.otherPartyId, amount: '900000', currency: 'VND' },
+      { title: 'Other party deal', stageId: openStage.id, partyId: orgA.otherPartyId, amount: '900000', currency: 'VND', expectedClose: '2027-07-01' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     const quoteOther = await rt.execute<Quote>(
@@ -523,6 +523,11 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
       expect(purged.rows[0]?.outcome).toBe('ok');
       expect(Number(purged.rows[0]?.counts?.deleted?.['ludy_crm.gift_card_ledger'] ?? 0)).toBeGreaterThanOrEqual(1);
       expect(Number(purged.rows[0]?.counts?.deleted?.['ludy_crm.gift_card'] ?? 0)).toBe(1);
+      await workerClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1::uuid, pg_catalog.now(), 'system', NULL, 'kernel.org.purge', $2::uuid, 'ok', $3, '{}'::jsonb)`,
+        [orgA.orgId, randomUUID(), '0'.repeat(64)],
+      );
       await workerClient.query('COMMIT');
     } finally {
       await workerClient.end();
@@ -586,7 +591,7 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
     const orderOpenStage = orderStages.find((s) => s.kind === 'open')!;
     const dealB = await rt.execute<{ id: string }>(
       'crm.deal.create',
-      { title: 'Viewer Mask Order Deal', stageId: orderOpenStage.id, partyId: orgB.partyId, amount: '900000', currency: 'VND' },
+      { title: 'Viewer Mask Order Deal', stageId: orderOpenStage.id, partyId: orgB.partyId, amount: '900000', currency: 'VND', expectedClose: '2027-07-01' },
       { actor: asUser(orgB.owner), orgId: orgB.orgId },
     );
     const directOrder = await rt.execute<{ id: string }>(

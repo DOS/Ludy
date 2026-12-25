@@ -654,7 +654,7 @@ export const quoteSetMilestones = defineCommand({
     const userId = userEditorOf(ctx.actor);
     const quote = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'total', 'version'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'total', 'version', 'gift_card_id', 'gift_card_applied_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .forUpdate()
@@ -665,6 +665,13 @@ export const quoteSetMilestones = defineCommand({
     }
     if (quote.version !== input.version) {
       throw new DomainError('STALE_VERSION', 409, 'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới');
+    }
+    if (input.milestones.length > 0 && (quote.gift_card_id !== null || money(quote.gift_card_applied_amount).gt(0))) {
+      throw new DomainError(
+        'MILESTONE_GIFT_CARD_CONFLICT',
+        409,
+        'Báo giá đã áp dụng thẻ quà tặng nên chưa hỗ trợ tạo lịch thanh toán theo đợt',
+      );
     }
 
     if (input.milestones.length === 0) {
@@ -734,7 +741,7 @@ export const salesOrderSetMilestones = defineCommand({
     const userId = userEditorOf(ctx.actor);
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
-      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'total', 'payment_status', 'version'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'total', 'payment_status', 'version', 'gift_card_id', 'gift_card_applied_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.orderId)
       .forUpdate()
@@ -751,6 +758,13 @@ export const salesOrderSetMilestones = defineCommand({
         'MILESTONE_SCHEDULE_LOCKED',
         409,
         'Đơn hàng đã có thanh toán hoặc đề xuất thanh toán nên không thể thay đổi lịch chia đợt',
+      );
+    }
+    if (input.milestones.length > 0 && (order.gift_card_id !== null || money(order.gift_card_applied_amount).gt(0))) {
+      throw new DomainError(
+        'MILESTONE_GIFT_CARD_CONFLICT',
+        409,
+        'Đơn hàng đã áp dụng thẻ quà tặng nên chưa hỗ trợ tạo lịch thanh toán theo đợt',
       );
     }
 

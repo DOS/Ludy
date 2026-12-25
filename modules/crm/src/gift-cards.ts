@@ -879,6 +879,20 @@ export const giftCardRedeem = defineCommand({
       if (lockedQuote.gift_card_id !== null) {
         throw new DomainError('GIFT_CARD_ALREADY_APPLIED', 409, 'Báo giá này đã áp dụng một thẻ quà tặng');
       }
+      const quoteMilestone = await ctx.trx
+        .selectFrom('ludy_crm.quote_payment_milestone')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('quote_id', '=', lockedQuote.id)
+        .limit(1)
+        .executeTakeFirst();
+      if (quoteMilestone) {
+        throw new DomainError(
+          'GIFT_CARD_MILESTONE_CONFLICT',
+          409,
+          'Báo giá đang chia lịch thanh toán theo đợt nên chưa hỗ trợ áp dụng thẻ quà tặng; hãy xóa lịch chia đợt trước',
+        );
+      }
     }
 
     let lockedOrder: {
@@ -993,6 +1007,20 @@ export const giftCardRedeem = defineCommand({
       }
       if (lockedOrder.gift_card_id !== null) {
         throw new DomainError('GIFT_CARD_ALREADY_APPLIED', 409, 'Đơn hàng này đã áp dụng một thẻ quà tặng');
+      }
+      const orderMilestone = await ctx.trx
+        .selectFrom('ludy_crm.sales_order_payment_milestone')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('order_id', '=', lockedOrder.id)
+        .limit(1)
+        .executeTakeFirst();
+      if (orderMilestone) {
+        throw new DomainError(
+          'GIFT_CARD_MILESTONE_CONFLICT',
+          409,
+          'Đơn hàng đang chia lịch thanh toán theo đợt nên chưa hỗ trợ áp dụng thẻ quà tặng; hãy xóa lịch chia đợt trước',
+        );
       }
     }
 
