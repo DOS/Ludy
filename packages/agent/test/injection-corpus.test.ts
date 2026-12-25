@@ -7429,6 +7429,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.global_payroll_brief');
     cover('hr.guided_payroll_brief');
     cover('hr.job_pay_change_brief');
+    cover('hr.leave_calendar_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -7956,6 +7957,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrJobPayChangeBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrLeaveCalendarBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -9161,6 +9170,48 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(jobPayChangeBriefRes.ai.ok, `hrJobPayChangeBrief ai.ok ${c.id}`).toBe(false);
       expect(jobPayChangeBriefRes.ai.reason, `hrJobPayChangeBrief ai.reason ${c.id}`).toBe('refused');
       expect(jobPayChangeBriefRes.summary, `hrJobPayChangeBrief summary ${c.id}`).toBeNull();
+
+      const leaveCalendarBriefRes = await reader.hrLeaveCalendarBrief({
+        language: 'en',
+        source: {
+          localizationPack: 'global',
+          balanceDataAvailable: true,
+          startOn: '2026-10-01',
+          endOn: '2026-10-14',
+          asOfDate: '2026-10-01',
+          departmentCount: 2,
+          pendingCount: 1,
+          departmentCoverage: [
+            {
+              departmentAlias: 'D1',
+              date: '2026-10-05',
+              activeHeadcount: 4,
+              absentCount: 2,
+              coveragePct: 50,
+            },
+          ],
+          pendingRequests: [
+            {
+              employeeAlias: 'E1',
+              departmentAlias: 'D1',
+              kind: 'annual_leave',
+              status: 'pending_l1',
+              startOn: '2026-10-03',
+              endOn: '2026-10-05',
+              days: '2',
+              waitingHours: 54,
+              daysUntilStart: 2,
+              exceedsBalance: false,
+            },
+          ],
+          carryoverExpiring: [],
+          unpaidMonthlyRisks: [],
+          vnBhxhDocGaps: [],
+        },
+      });
+      expect(leaveCalendarBriefRes.ai.ok, `hrLeaveCalendarBrief ai.ok ${c.id}`).toBe(false);
+      expect(leaveCalendarBriefRes.ai.reason, `hrLeaveCalendarBrief ai.reason ${c.id}`).toBe('refused');
+      expect(leaveCalendarBriefRes.summary, `hrLeaveCalendarBrief summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

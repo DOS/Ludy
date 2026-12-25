@@ -293,6 +293,11 @@ import {
   hrJobPayChangeAi,
   type HrJobPayChangeBriefPorts,
 } from './hr-job-pay-change-ai.ts';
+import {
+  generateHrLeaveCalendarBrief,
+  hrLeaveCalendarAi,
+  type HrLeaveCalendarBriefPorts,
+} from './hr-leave-calendar-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -495,6 +500,7 @@ import type {
   HrGlobalPayrollBriefSourceData,
   HrGuidedPayrollBriefSourceData,
   HrJobPayChangeBriefSourceData,
+  HrTeamLeaveCalendarBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -1947,6 +1953,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const leaveCalendarAi = hrLeaveCalendarAi(
+    conversationReader?.hrLeaveCalendarBrief
+      ? { hrLeaveCalendarBrief: conversationReader.hrLeaveCalendarBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -3233,6 +3245,23 @@ export function createRpcHandler(
         .aiStopped,
     record: (input) => runtime.execute('hr.job_pay_change.brief_audit', input, { actor, orgId }),
   });
+  const hrLeaveCalendarPorts = (orgId: string, actor: UserActor): HrLeaveCalendarBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrTeamLeaveCalendarBriefSourceData>('hr.team.leave_calendar.brief_read', input, {
+        actor,
+        orgId,
+      }),
+    isAiStopped: async (statusInput) =>
+      (
+        await runtime.query<{ aiStopped: boolean }>(
+          'hr.team.leave_calendar.ai_status',
+          statusInput,
+          { actor, orgId },
+        )
+      ).aiStopped,
+    record: (input) =>
+      runtime.execute('hr.team.leave_calendar.brief_audit', input, { actor, orgId }),
+  });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
     searchPolicyNotes: (input) => runtime.query<HrSelfPolicySearchContext>('hr.self.policy_qa.search', input, { actor, orgId }),
@@ -4501,6 +4530,23 @@ export function createRpcHandler(
         ),
         leaveCalendar: {
           read: os.hr.team.leaveCalendar.read.handler(hrQuery('hr.team.leave_calendar.read')),
+          aiStatus: os.hr.team.leaveCalendar.aiStatus.handler(
+            hrQuery('hr.team.leave_calendar.ai_status'),
+          ),
+          brief: os.hr.team.leaveCalendar.brief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrLeaveCalendarBrief(
+                leaveCalendarAi,
+                hrLeaveCalendarPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
         managerConsole: {
           read: os.hr.team.managerConsole.read.handler(hrQuery('hr.team.manager_console.read')),
