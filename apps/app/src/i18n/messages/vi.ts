@@ -63061,9 +63061,13 @@ export const vi = {
         dispatch: 'Gửi thông báo duyệt nội bộ trước khi gửi hồ sơ ký trong ứng dụng (hệ thống)',
       },
       obligation: {
+        batch_confirm: 'Xác nhận và lưu hàng loạt điều khoản hợp đồng sau ký',
         complete_item: 'Đánh dấu hoàn thành hoặc mở lại nghĩa vụ hợp đồng sau ký',
         dismiss_proposal: 'Bỏ qua đề xuất điều khoản và nghĩa vụ của Vy trên hồ sơ hoàn tất',
         get: 'Xem điều khoản gia hạn và nghĩa vụ sau ký của hồ sơ hoàn tất',
+        pending_proposals: {
+          list: 'Xem danh sách hồ sơ hoàn tất đang chờ xác nhận đề xuất nghĩa vụ',
+        },
         propose: 'Lưu đề xuất điều khoản và nghĩa vụ sau ký của Vy cho hồ sơ hoàn tất',
         renewals_list: 'Xem danh sách hồ sơ hoàn tất có lịch gia hạn hoặc nghĩa vụ đã xác nhận',
         source: 'Đọc thông tin hồ sơ hoàn tất để trích xuất nghĩa vụ sau ký',

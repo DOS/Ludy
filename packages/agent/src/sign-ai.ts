@@ -4417,8 +4417,8 @@ function isObligationMstGroundedInQuote(taxCode: string, quote: string): boolean
   const cleanedQuote = stripFormatControl(quote);
   const patterns = [
     /(?<!\d)\d+(?:[.\-\u2013\u2014]+\d+)*(?!\d)/g,
-    /(?<!\d)\d{10}(?:[\s.\-\u2013\u2014]+\d{3})?(?!\d)/g,
-    /(?<!\d)\d{4}\s\d{3}\s\d{3}(?:[\s.\-\u2013\u2014]+\d{3})?(?!\d)/g,
+    /(?<!\d)\d{10}(?:[\s.\-\u2013\u2014]+\d{3})?(?!(?:[.\-\u2013\u2014]+\d)|\d)/g,
+    /(?<!\d)\d{4}\s\d{3}\s\d{3}(?:[\s.\-\u2013\u2014]+\d{3})?(?!(?:[.\-\u2013\u2014]+\d)|\d)/g,
   ];
   for (const re of patterns) {
     for (const m of cleanedQuote.matchAll(re)) {

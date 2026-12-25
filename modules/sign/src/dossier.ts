@@ -1065,8 +1065,11 @@ async function queryFilteredEnvelopes(
     );
   }
   if (input.search !== undefined && input.search.trim() !== '') {
-    const escaped = input.search.trim().replace(/[\\%_]/g, (m) => `\\${m}`);
+    const trimmed = input.search.trim();
+    const escaped = trimmed.replace(/[\\%_]/g, (m) => `\\${m}`);
     const pattern = `%${escaped}%`;
+    const compactMst = trimmed.replace(/[\s.\-\u2013\u2014]+/g, '');
+    const normalizedMstPattern = /^\d{4,13}$/.test(compactMst) ? `%${compactMst}%` : null;
     q = q.where((eb) =>
       eb.or([
         sql<boolean>`e.title ILIKE ${pattern} ESCAPE '\\'`,
@@ -1082,7 +1085,12 @@ async function queryFilteredEnvelopes(
                 sql<boolean>`o.counterparty_name ILIKE ${pattern} ESCAPE '\\'`,
                 oeb.and([
                   oeb('o.status', '=', 'confirmed'),
-                  sql<boolean>`o.counterparty_tax_code ILIKE ${pattern} ESCAPE '\\'`,
+                  normalizedMstPattern !== null
+                    ? oeb.or([
+                        sql<boolean>`o.counterparty_tax_code ILIKE ${pattern} ESCAPE '\\'`,
+                        sql<boolean>`o.counterparty_tax_code ILIKE ${normalizedMstPattern} ESCAPE '\\'`,
+                      ])
+                    : sql<boolean>`o.counterparty_tax_code ILIKE ${pattern} ESCAPE '\\'`,
                 ]),
               ]),
             ),

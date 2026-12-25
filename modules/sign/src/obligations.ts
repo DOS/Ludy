@@ -231,8 +231,8 @@ function isTaxCodeGroundedInQuote(taxCode: string, quote: string): boolean {
   const cleanedQuote = stripFormatControl(quote);
   const patterns = [
     /(?<!\d)\d+(?:[.\-\u2013\u2014]+\d+)*(?!\d)/g,
-    /(?<!\d)\d{10}(?:[\s.\-\u2013\u2014]+\d{3})?(?!\d)/g,
-    /(?<!\d)\d{4}\s\d{3}\s\d{3}(?:[\s.\-\u2013\u2014]+\d{3})?(?!\d)/g,
+    /(?<!\d)\d{10}(?:[\s.\-\u2013\u2014]+\d{3})?(?!(?:[.\-\u2013\u2014]+\d)|\d)/g,
+    /(?<!\d)\d{4}\s\d{3}\s\d{3}(?:[\s.\-\u2013\u2014]+\d{3})?(?!(?:[.\-\u2013\u2014]+\d)|\d)/g,
   ];
   for (const re of patterns) {
     for (const m of cleanedQuote.matchAll(re)) {
@@ -918,7 +918,10 @@ const obligationUpsert = defineCommand({
       input.counterpartyName && input.counterpartyName.trim().length > 0
         ? cleanLine(input.counterpartyName, 300)
         : null;
-    const counterpartyTaxCode = parseObligationTaxCode(input.counterpartyTaxCode);
+    const hasCounterpartyTaxCode = input.counterpartyTaxCode !== undefined;
+    const parsedCounterpartyTaxCode = hasCounterpartyTaxCode
+      ? parseObligationTaxCode(input.counterpartyTaxCode)
+      : undefined;
     const renewalNoticeDays = input.renewalNoticeDays ?? null;
     const currency = input.currency.toUpperCase();
 
@@ -929,6 +932,10 @@ const obligationUpsert = defineCommand({
       .where('envelope_id', '=', env.id)
       .forUpdate()
       .executeTakeFirst();
+
+    const counterpartyTaxCode = hasCounterpartyTaxCode
+      ? (parsedCounterpartyTaxCode ?? null)
+      : (existing?.counterparty_tax_code ?? null);
 
     const priorCompletedAtById = new Map<string, string | null>();
     if (existing) {
@@ -1119,10 +1126,24 @@ const obligationBatchConfirm = defineCommand({
 
     const now = new Date();
     const nowIso = now.toISOString();
-    const savedRows: ObligationDbRow[] = [];
+    const savedByEnvId = new Map<string, ObligationDbRow>();
 
-    for (const item of input.items) {
+    // Write in deterministic sorted envelopeId order to avoid concurrent INSERT deadlocks (40P01).
+    const sortedItems = [...input.items].sort((a, b) =>
+      a.envelopeId < b.envelopeId ? -1 : a.envelopeId > b.envelopeId ? 1 : 0,
+    );
+
+    for (const item of sortedItems) {
       const env = envById.get(item.envelopeId)!;
+      const existing = existingByEnvId.get(env.id);
+      if (existing?.status === 'confirmed') {
+        throw new DomainError(
+          'SIGN_OBLIGATION_ALREADY_CONFIRMED',
+          409,
+          'Envelope obligations are already confirmed; use sign.obligation.upsert to edit confirmed terms',
+        );
+      }
+
       const effectiveDate = validateIsoCalendarDate(item.effectiveDate, 'effectiveDate');
       const expiryDate = validateIsoCalendarDate(item.expiryDate, 'expiryDate');
       if (effectiveDate !== null && expiryDate !== null && expiryDate < effectiveDate) {
@@ -1142,7 +1163,6 @@ const obligationBatchConfirm = defineCommand({
       const renewalNoticeDays = item.renewalNoticeDays ?? null;
       const currency = item.currency.toUpperCase();
 
-      const existing = existingByEnvId.get(env.id);
       const priorCompletedAtById = new Map<string, string | null>();
       if (existing) {
         for (const prev of parseStoredObligationItems(existing.obligations_json)) {
@@ -1239,11 +1259,12 @@ const obligationBatchConfirm = defineCommand({
       if (!saved) {
         throw new DomainError('INTERNAL', 500, 'Failed to confirm envelope obligations in batch');
       }
-      savedRows.push(saved);
+      savedByEnvId.set(env.id, saved);
     }
 
     const obligations: SignEnvelopeObligationRecordContract[] = [];
-    for (const saved of savedRows) {
+    for (const envId of envelopeIds) {
+      const saved = savedByEnvId.get(envId)!;
       const supersededByTitle = await loadVisibleSupersedingTitle(ctx, saved.superseded_by_envelope_id);
       obligations.push(toObligationRecord(saved, supersededByTitle));
     }

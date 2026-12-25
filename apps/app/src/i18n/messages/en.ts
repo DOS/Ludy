@@ -63028,9 +63028,13 @@ export const en = {
         dispatch: 'Dispatch in-app pre-send approval notifications (system)',
       },
       obligation: {
+        batch_confirm: 'Confirm and save post-signature contract terms in a batch',
         complete_item: 'Mark a post-signature contract obligation complete or pending',
         dismiss_proposal: 'Dismiss Vy proposed terms and obligations on a completed envelope',
         get: 'Read post-signature terms and obligations of a completed envelope',
+        pending_proposals: {
+          list: 'List completed envelopes with unconfirmed obligation proposals',
+        },
         propose: 'Save Vy proposed post-signature terms and obligations on a completed envelope',
         renewals_list: 'List completed envelopes with confirmed renewal dates or obligations',
         source: 'Read completed envelope metadata for post-signature obligation extraction',

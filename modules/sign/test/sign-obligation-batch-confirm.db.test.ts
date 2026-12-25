@@ -285,6 +285,60 @@ suite('eSign Wave 52A (#12960) counterparty_tax_code, batch_confirm & pending_pr
     expect(confirmed.status).toBe('confirmed');
     expect(confirmed.counterpartyTaxCode).toBe('0101234567001');
 
+    // Omitting counterpartyTaxCode on upsert preserves existing MST; explicit null clears it
+    const preserved = await runtime.execute<SignEnvelopeObligationRecordContract>(
+      'sign.obligation.upsert',
+      {
+        envelopeId: envId,
+        counterpartyName: 'Cong ty TNHH Minh Anh',
+        effectiveDate: '2026-01-01',
+        expiryDate: '2026-12-31',
+        renewalNoticeDays: 45,
+        autoRenew: false,
+        contractValue: '12000000',
+        currency: 'VND',
+        obligations: [],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(preserved.counterpartyTaxCode).toBe('0101234567001');
+
+    const cleared = await runtime.execute<SignEnvelopeObligationRecordContract>(
+      'sign.obligation.upsert',
+      {
+        envelopeId: envId,
+        counterpartyName: 'Cong ty TNHH Minh Anh',
+        counterpartyTaxCode: null,
+        effectiveDate: '2026-01-01',
+        expiryDate: '2026-12-31',
+        renewalNoticeDays: 45,
+        autoRenew: false,
+        contractValue: '12000000',
+        currency: 'VND',
+        obligations: [],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(cleared.counterpartyTaxCode).toBeNull();
+
+    // Re-set MST and verify direct DB CHECK constraint rejects malformed MST
+    await runtime.execute<SignEnvelopeObligationRecordContract>(
+      'sign.obligation.upsert',
+      {
+        envelopeId: envId,
+        counterpartyName: 'Cong ty TNHH Minh Anh',
+        counterpartyTaxCode: '0101234567-001',
+        effectiveDate: '2026-01-01',
+        expiryDate: '2026-12-31',
+        renewalNoticeDays: 45,
+        autoRenew: false,
+        contractValue: '12000000',
+        currency: 'VND',
+        obligations: [],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
     // Direct DB CHECK constraint rejects malformed MST
     await expect(
       adminPool!.query(
@@ -448,7 +502,7 @@ suite('eSign Wave 52A (#12960) counterparty_tax_code, batch_confirm & pending_pr
             },
           ],
         },
-        { actor: { type: 'system', name: 'worker' }, orgId: orgA },
+        { actor: { type: 'system', component: 'sign-ai-worker' }, orgId: orgA },
       ),
     ).rejects.toMatchObject({ status: 403 });
 
@@ -496,6 +550,26 @@ suite('eSign Wave 52A (#12960) counterparty_tax_code, batch_confirm & pending_pr
     expect(batchResult.obligations[0]?.counterpartyTaxCode).toBe('0314159265002');
     expect(batchResult.obligations[0]?.contractValue).toBe('1000000.5000');
 
+    // Re-confirming an already-confirmed row via batch_confirm is rejected with 409
+    await expect(
+      runtime.execute(
+        'sign.obligation.batch_confirm',
+        {
+          items: [
+            {
+              envelopeId: batchEnvIds[0]!,
+              counterpartyName: 'Stale Overwrite',
+              counterpartyTaxCode: '0108889999',
+              autoRenew: false,
+              currency: 'VND',
+              obligations: [],
+            },
+          ],
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_OBLIGATION_ALREADY_CONFIRMED', status: 409 });
+
     // Immediately visible in renewals_list with populated counterpartyTaxCode
     const renewals = await runtime.query<SignObligationRenewalsListResult>(
       'sign.obligation.renewals_list',
@@ -526,7 +600,7 @@ suite('eSign Wave 52A (#12960) counterparty_tax_code, batch_confirm & pending_pr
     // Dossier readiness + AuditDossierCsv fall back to obligation.counterparty_tax_code when no KYC row exists
     const readiness = await runtime.query<SignDossierReadinessResult>(
       'sign.dossier.readiness',
-      { search: '0314159265002' },
+      { search: '0314159265-002' },
       { actor: asUser(ownerA), orgId: orgA },
     );
     const dossierItem = readiness.items.find((it) => it.envelopeId === batchEnvIds[0]);
