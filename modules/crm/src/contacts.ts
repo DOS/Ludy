@@ -380,14 +380,51 @@ export const contactGet = defineQuery({
     ]);
     const row = result.rows[0];
     if (!row) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
+    // Surface an effective birthday from merged duplicate profiles if the canonical keeper has none yet (#12846).
+    let effectiveRow: ContactRow = row;
+    if (row.profile_birth_month === null && row.profile_archived_at === null) {
+      const bdayRes = await sql<{
+        id: string;
+        lifecycle_stage: PartyLifecycleStage;
+        birth_month: number;
+        birth_day: number;
+        birth_year: number | null;
+        updated_at: Date;
+      }>`
+        SELECT pp.id, pp.lifecycle_stage, pp.birth_month, pp.birth_day, pp.birth_year, pp.updated_at
+        FROM ludy_crm.party_profile pp
+        JOIN ludy_kernel.party p0
+          ON p0.org_id = pp.org_id
+         AND p0.id = pp.party_id
+        WHERE pp.org_id = ${ctx.orgId}::uuid
+          AND p0.duplicate_of = ${row.id}::uuid
+          AND pp.birth_month IS NOT NULL
+          AND pp.birth_day IS NOT NULL
+          AND pp.archived_at IS NULL
+        ORDER BY pp.updated_at DESC
+        LIMIT 1
+      `.execute(ctx.trx);
+      const dupBday = bdayRes.rows[0];
+      if (dupBday) {
+        effectiveRow = {
+          ...row,
+          profile_id: row.profile_id ?? dupBday.id,
+          profile_lifecycle_stage: row.profile_lifecycle_stage ?? dupBday.lifecycle_stage,
+          profile_birth_month: dupBday.birth_month,
+          profile_birth_day: dupBday.birth_day,
+          profile_birth_year: dupBday.birth_year,
+          profile_updated_at: row.profile_updated_at ?? dupBday.updated_at,
+        };
+      }
+    }
     const [referralCounts, loyaltyMap] = await Promise.all([
-      resolvePartyReferralCounts(ctx, [row.id]),
-      loadCompactLoyaltyByPartyIds(ctx, loyaltyConfig, [row.id], now),
+      resolvePartyReferralCounts(ctx, [effectiveRow.id]),
+      loadCompactLoyaltyByPartyIds(ctx, loyaltyConfig, [effectiveRow.id], now),
     ]);
     return toContact(
-      row,
-      referralCounts.get(row.id) ?? ZERO_REFERRAL_COUNTS,
-      loyaltyMap.get(row.id) ?? buildPartyLoyaltyCompact(loyaltyConfig, null),
+      effectiveRow,
+      referralCounts.get(effectiveRow.id) ?? ZERO_REFERRAL_COUNTS,
+      loyaltyMap.get(effectiveRow.id) ?? buildPartyLoyaltyCompact(loyaltyConfig, null),
     );
   },
 });

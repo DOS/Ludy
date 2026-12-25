@@ -365,14 +365,45 @@ export const partyProfileGet = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<PartyProfile | null> => {
     const partyId = await resolveCanonicalPartyId(ctx, input.partyId);
-    const res = await sql<PartyProfileRow>`
-      SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.price_list_id, pp.birth_month, pp.birth_day, pp.birth_year, pp.archived_at, pp.updated_at
-      FROM ludy_crm.party_profile pp
-      WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ${partyId}::uuid
-      LIMIT 1
-    `.execute(ctx.trx);
+    const [res, bdayRes] = await Promise.all([
+      sql<PartyProfileRow>`
+        SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.price_list_id, pp.birth_month, pp.birth_day, pp.birth_year, pp.archived_at, pp.updated_at
+        FROM ludy_crm.party_profile pp
+        WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ${partyId}::uuid
+        LIMIT 1
+      `.execute(ctx.trx),
+      sql<PartyProfileRow>`
+        SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.price_list_id, pp.birth_month, pp.birth_day, pp.birth_year, pp.archived_at, pp.updated_at
+        FROM ludy_crm.party_profile pp
+        JOIN ludy_kernel.party p0
+          ON p0.org_id = pp.org_id
+         AND p0.id = pp.party_id
+        WHERE pp.org_id = ${ctx.orgId}::uuid
+          AND COALESCE(p0.duplicate_of, p0.id) = ${partyId}::uuid
+          AND pp.birth_month IS NOT NULL
+          AND pp.birth_day IS NOT NULL
+          AND pp.archived_at IS NULL
+        ORDER BY (p0.duplicate_of IS NULL) DESC, pp.updated_at DESC
+        LIMIT 1
+      `.execute(ctx.trx),
+    ]);
     const row = res.rows[0];
-    return row ? partyProfileView(row) : null;
+    const effBday = bdayRes.rows[0];
+    if (row) {
+      if (row.birth_month === null && effBday) {
+        return partyProfileView({
+          ...row,
+          birth_month: effBday.birth_month,
+          birth_day: effBday.birth_day,
+          birth_year: effBday.birth_year,
+        });
+      }
+      return partyProfileView(row);
+    }
+    if (effBday) {
+      return partyProfileView({ ...effBday, party_id: partyId });
+    }
+    return null;
   },
 });
 
@@ -449,6 +480,24 @@ export const partyProfileSet = defineCommand({
     `.execute(ctx.trx);
 
     const saved = res.rows[0]!;
+    if (hasBirthday) {
+      // Clear stale birthday values on merged duplicate profiles so clearing or changing the keeper's
+      // birthday never resurrects an older duplicate's birthday in lifecycle queries or profile reads.
+      await sql`
+        UPDATE ludy_crm.party_profile pp
+        SET birth_month = NULL,
+            birth_day = NULL,
+            birth_year = NULL,
+            updated_by = ${actorUserId}::uuid,
+            updated_at = ${ctx.now}
+        FROM ludy_kernel.party p0
+        WHERE pp.org_id = ${ctx.orgId}::uuid
+          AND p0.org_id = pp.org_id
+          AND p0.id = pp.party_id
+          AND p0.duplicate_of = ${partyId}::uuid
+          AND (pp.birth_month IS NOT NULL OR pp.birth_day IS NOT NULL OR pp.birth_year IS NOT NULL)
+      `.execute(ctx.trx);
+    }
     if (hasTags) {
       const addedTags = normalizedTags.filter((t) => !existingTagKeys.has(t.toLowerCase()));
       if (addedTags.length > 0) {

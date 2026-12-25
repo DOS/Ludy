@@ -211,6 +211,89 @@ async function isEmailUnsubscribed(
   return res.rows.length > 0;
 }
 
+function subscribedEmailMarketingSql(
+  ctx: Pick<QueryContext, 'orgId' | 'installed'>,
+  canonicalPartyCol: ReturnType<typeof sql.raw>,
+): ReturnType<typeof sql> {
+  if (!ctx.installed('email')) return sql`AND false`;
+  return sql`
+    AND EXISTS (
+      SELECT 1
+      FROM ludy_kernel.party pm_opt
+      JOIN ludy_kernel.contact_point cp_opt
+        ON cp_opt.org_id = ${ctx.orgId}::uuid
+       AND cp_opt.party_id = pm_opt.id
+       AND cp_opt.kind = 'email'
+       AND cp_opt.erased_at IS NULL
+       AND cp_opt.value_norm IS NOT NULL
+       AND pg_catalog.btrim(cp_opt.value_norm) <> ''
+      JOIN ludy_email.subscription sub_opt
+        ON sub_opt.org_id = cp_opt.org_id
+       AND sub_opt.contact_point_id = cp_opt.id
+       AND sub_opt.status = 'subscribed'
+      JOIN ludy_email.topic tp_opt
+        ON tp_opt.org_id = sub_opt.org_id
+       AND tp_opt.id = sub_opt.topic_id
+       AND tp_opt.archived_at IS NULL
+      WHERE pm_opt.org_id = ${ctx.orgId}::uuid
+        AND pm_opt.erased_at IS NULL
+        AND COALESCE(pm_opt.duplicate_of, pm_opt.id) = ${canonicalPartyCol}
+    )
+  `;
+}
+
+async function resolveSubscribedMarketingTarget(
+  ctx: CommandContext,
+  canonicalPartyId: string,
+  preferredEmail: string | null,
+): Promise<{ contactPointId: string; topicId: string; email: string } | null> {
+  if (!ctx.installed('email')) return null;
+  if (ctx.appEnabled && !(await ctx.appEnabled('email'))) return null;
+  const preferredNorm = preferredEmail?.trim().toLowerCase() || null;
+  const res = await sql<{
+    contact_point_id: string;
+    topic_id: string;
+    email: string;
+  }>`
+    SELECT
+      cp.id AS contact_point_id,
+      s.topic_id,
+      cp.value_norm AS email
+    FROM ludy_kernel.party p
+    JOIN ludy_kernel.contact_point cp
+      ON cp.org_id = p.org_id
+     AND cp.party_id = p.id
+     AND cp.kind = 'email'
+     AND cp.erased_at IS NULL
+     AND cp.value_norm IS NOT NULL
+     AND pg_catalog.btrim(cp.value_norm) <> ''
+    JOIN ludy_email.subscription s
+      ON s.org_id = cp.org_id
+     AND s.contact_point_id = cp.id
+     AND s.status = 'subscribed'
+    JOIN ludy_email.topic tp
+      ON tp.org_id = s.org_id
+     AND tp.id = s.topic_id
+     AND tp.archived_at IS NULL
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.erased_at IS NULL
+      AND COALESCE(p.duplicate_of, p.id) = ${canonicalPartyId}::uuid
+    ORDER BY
+      (${preferredNorm !== null}::boolean AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${preferredNorm}) DESC,
+      (p.duplicate_of IS NULL) DESC,
+      tp.is_default DESC,
+      s.updated_at DESC
+    LIMIT 1
+  `.execute(ctx.trx);
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    contactPointId: row.contact_point_id,
+    topicId: row.topic_id,
+    email: row.email.trim(),
+  };
+}
+
 interface SocialLandingPageListRow {
   slug: string;
   title: string;
@@ -436,12 +519,12 @@ export async function queryDueBirthdays(
       iw.due_on::text AS due_on,
       (iw.due_on - ${todayVn}::date)::int AS days_delta,
       lr.action_kind AS existing_action,
-      pc.id AS existing_promo_code_id,
-      pc.code AS existing_promo_code,
+      pc_lat.id AS existing_promo_code_id,
+      pc_lat.code AS existing_promo_code,
       lr.snoozed_until AS existing_snoozed_until
     FROM in_window iw
     LEFT JOIN LATERAL (
-      SELECT lr.id, lr.action_kind, lr.promo_code_id, lr.snoozed_until
+      SELECT lr.id, lr.action_kind, lr.snoozed_until
       FROM ludy_crm.lifecycle_reminder lr
       JOIN ludy_kernel.party lrp
         ON lrp.org_id = lr.org_id
@@ -456,13 +539,27 @@ export async function queryDueBirthdays(
         lr.updated_at DESC
       LIMIT 1
     ) lr ON true
-    LEFT JOIN ludy_crm.promo_code pc
-      ON pc.org_id = ${ctx.orgId}::uuid
-     AND pc.id = lr.promo_code_id
-     AND pc.status = 'active'
-     AND (pc.expires_at IS NULL OR pc.expires_at > ${now}::timestamptz)
-     AND (pc.max_total_uses IS NULL OR pc.redemption_count < pc.max_total_uses)
+    LEFT JOIN LATERAL (
+      SELECT pc.id, pc.code
+      FROM ludy_crm.lifecycle_reminder lrv
+      JOIN ludy_kernel.party lrpv
+        ON lrpv.org_id = lrv.org_id
+       AND lrpv.id = lrv.party_id
+      JOIN ludy_crm.promo_code pc
+        ON pc.org_id = lrv.org_id
+       AND pc.id = lrv.promo_code_id
+      WHERE lrv.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(lrpv.duplicate_of, lrpv.id) = iw.party_id
+        AND lrv.kind = 'birthday'
+        AND lrv.cycle_key = iw.cycle_key
+        AND pc.status = 'active'
+        AND (pc.expires_at IS NULL OR pc.expires_at > ${now}::timestamptz)
+        AND (pc.max_total_uses IS NULL OR pc.redemption_count < pc.max_total_uses)
+      ORDER BY lrv.updated_at DESC
+      LIMIT 1
+    ) pc_lat ON true
     WHERE true
+      ${subscribedEmailMarketingSql(ctx, sql.raw('iw.party_id'))}
       ${notUnsubscribedEmailSql(ctx, sql.raw('iw.party_id'))}
       ${mailSuppressionSql(ctx.orgId, includeMailSuppression, 'iw.party_id')}
       AND (
@@ -573,6 +670,8 @@ export async function queryDueReorders(
        AND so.status = 'confirmed'
        AND so.payment_status = 'paid'
        AND so.party_id IS NOT NULL
+       AND COALESCE(so.payment_paid_at, so.confirmed_at, so.created_at)
+           >= ((${todayVn}::date - (qp.reorder_cycle_days + ${REORDER_LOOKBACK_DAYS} + 2))::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
       JOIN ludy_kernel.party p0
         ON p0.org_id = so.org_id
        AND p0.id = so.party_id
@@ -677,12 +776,12 @@ export async function queryDueReorders(
       iw.due_on::text AS due_on,
       (${todayVn}::date - iw.due_on)::int AS days_overdue,
       lr.action_kind AS existing_action,
-      pc.id AS existing_promo_code_id,
-      pc.code AS existing_promo_code,
+      pc_lat.id AS existing_promo_code_id,
+      pc_lat.code AS existing_promo_code,
       lr.snoozed_until AS existing_snoozed_until
     FROM in_window iw
     LEFT JOIN LATERAL (
-      SELECT lr.id, lr.action_kind, lr.promo_code_id, lr.snoozed_until
+      SELECT lr.id, lr.action_kind, lr.snoozed_until
       FROM ludy_crm.lifecycle_reminder lr
       JOIN ludy_kernel.party lrp
         ON lrp.org_id = lr.org_id
@@ -697,13 +796,27 @@ export async function queryDueReorders(
         lr.updated_at DESC
       LIMIT 1
     ) lr ON true
-    LEFT JOIN ludy_crm.promo_code pc
-      ON pc.org_id = ${ctx.orgId}::uuid
-     AND pc.id = lr.promo_code_id
-     AND pc.status = 'active'
-     AND (pc.expires_at IS NULL OR pc.expires_at > ${now}::timestamptz)
-     AND (pc.max_total_uses IS NULL OR pc.redemption_count < pc.max_total_uses)
+    LEFT JOIN LATERAL (
+      SELECT pc.id, pc.code
+      FROM ludy_crm.lifecycle_reminder lrv
+      JOIN ludy_kernel.party lrpv
+        ON lrpv.org_id = lrv.org_id
+       AND lrpv.id = lrv.party_id
+      JOIN ludy_crm.promo_code pc
+        ON pc.org_id = lrv.org_id
+       AND pc.id = lrv.promo_code_id
+      WHERE lrv.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(lrpv.duplicate_of, lrpv.id) = iw.party_id
+        AND lrv.kind = 'reorder'
+        AND lrv.cycle_key = (iw.quote_preset_id::text || ':' || iw.source_order_id::text)
+        AND pc.status = 'active'
+        AND (pc.expires_at IS NULL OR pc.expires_at > ${now}::timestamptz)
+        AND (pc.max_total_uses IS NULL OR pc.redemption_count < pc.max_total_uses)
+      ORDER BY lrv.updated_at DESC
+      LIMIT 1
+    ) pc_lat ON true
     WHERE true
+      ${subscribedEmailMarketingSql(ctx, sql.raw('iw.party_id'))}
       ${notUnsubscribedEmailSql(ctx, sql.raw('iw.party_id'))}
       ${mailSuppressionSql(ctx.orgId, includeMailSuppression, 'iw.party_id')}
       AND (
@@ -780,6 +893,8 @@ async function queryReorderDuePartyIds(ctx: DbReader, now: Date, limit = 5000): 
        AND so.status = 'confirmed'
        AND so.payment_status = 'paid'
        AND so.party_id IS NOT NULL
+       AND COALESCE(so.payment_paid_at, so.confirmed_at, so.created_at)
+           >= ((${todayVn}::date - (qp.reorder_cycle_days + ${REORDER_LOOKBACK_DAYS} + 2))::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
       JOIN ludy_kernel.party p0
         ON p0.org_id = so.org_id
        AND p0.id = so.party_id
@@ -878,6 +993,7 @@ async function queryReorderDuePartyIds(ctx: DbReader, now: Date, limit = 5000): 
     SELECT iw.party_id
     FROM in_window iw
     WHERE true
+      ${subscribedEmailMarketingSql(ctx, sql.raw('iw.party_id'))}
       ${notUnsubscribedEmailSql(ctx, sql.raw('iw.party_id'))}
       ${mailSuppressionSql(ctx.orgId, true, 'iw.party_id')}
     ORDER BY iw.party_id ASC
@@ -1184,31 +1300,44 @@ export const lifecycleIssueVoucher = defineCommand({
         lr.updated_at DESC
       FOR UPDATE OF lr
     `.execute(ctx.trx);
-    const existing = existingRes.rows[0];
     const clusterPriorAction =
       existingRes.rows.find((r) => r.action_kind === 'message_sent' || r.action_kind === 'sequence_enrolled')?.action_kind ?? null;
 
-    if (existing && existing.promo_code_id && existing.code && existing.discount_kind && existing.discount_value) {
+    // Inspect EVERY row in the merge cluster that carries a promo_code_id (not just rows[0], which may be a
+    // keeper's message_sent row without a voucher while a merged duplicate already holds an active or redeemed one).
+    const voucherRows = existingRes.rows.filter(
+      (
+        r,
+      ): r is (typeof existingRes.rows)[number] & {
+        promo_code_id: string;
+        code: string;
+        discount_kind: string;
+        discount_value: string;
+      } => Boolean(r.promo_code_id && r.code && r.discount_kind && r.discount_value),
+    );
+    for (const row of voucherRows) {
       const exhausted =
-        existing.max_total_uses !== null &&
-        existing.redemption_count !== null &&
-        Number(existing.redemption_count) >= Number(existing.max_total_uses);
+        row.max_total_uses !== null &&
+        row.redemption_count !== null &&
+        Number(row.redemption_count) >= Number(row.max_total_uses);
       if (exhausted) {
         throw new DomainError('LIFECYCLE_VOUCHER_REDEEMED', 409, 'Mã ưu đãi của kỳ này đã được khách hàng sử dụng');
       }
-      const unexpired = !existing.expires_at || new Date(existing.expires_at).getTime() > ctx.now.getTime();
-      if (existing.status === 'active' && unexpired) {
-        return zLifecycleIssueVoucherResult.parse({
-          reminderId: existing.reminder_id,
-          promoCodeId: existing.promo_code_id,
-          code: existing.code,
-          discountKind: existing.discount_kind as 'percent' | 'fixed',
-          discountValue: money(existing.discount_value).toFixed(),
-          currency: existing.currency,
-          expiresAt: existing.expires_at ? iso(existing.expires_at) : iso(ctx.now),
-          alreadyIssued: true,
-        });
-      }
+    }
+    const activeVoucher = voucherRows.find(
+      (r) => r.status === 'active' && (!r.expires_at || new Date(r.expires_at).getTime() > ctx.now.getTime()),
+    );
+    if (activeVoucher) {
+      return zLifecycleIssueVoucherResult.parse({
+        reminderId: activeVoucher.reminder_id,
+        promoCodeId: activeVoucher.promo_code_id,
+        code: activeVoucher.code,
+        discountKind: activeVoucher.discount_kind as 'percent' | 'fixed',
+        discountValue: money(activeVoucher.discount_value).toFixed(),
+        currency: activeVoucher.currency,
+        expiresAt: activeVoucher.expires_at ? iso(activeVoucher.expires_at) : iso(ctx.now),
+        alreadyIssued: true,
+      });
     }
 
     const prefix = input.kind === 'birthday' ? 'BD-' : 'RO-';
@@ -1497,7 +1626,9 @@ function formatDefaultLifecycleReminderEmail(opts: {
     const lines = [
       `Hi ${partyName},`,
       kind === 'birthday'
-        ? `Wishing you a wonderful birthday from everyone at ${orgName}.`
+        ? promoCode
+          ? `Wishing you a wonderful birthday from everyone at ${orgName}. We have prepared a small birthday perk just for you.`
+          : `Wishing you a wonderful birthday filled with joy and good health from everyone at ${orgName}.`
         : itemName
           ? `It looks like it may be time to restock ${itemName}.`
           : `It may be time to reorder your favorite items from ${orgName}.`,
@@ -1510,14 +1641,18 @@ function formatDefaultLifecycleReminderEmail(opts: {
 
   const subject =
     kind === 'birthday'
-      ? `[${orgName}] Chúc mừng sinh nhật kèm ưu đãi dành riêng cho bạn`
+      ? promoCode
+        ? `[${orgName}] Chúc mừng sinh nhật kèm ưu đãi dành riêng cho bạn`
+        : `[${orgName}] Chúc mừng sinh nhật bạn`
       : itemName
         ? `[${orgName}] Nhắc mua lại ${itemName}`
         : `[${orgName}] Đã đến kỳ mua lại sản phẩm của bạn`;
   const lines = [
     `Xin chào ${partyName},`,
     kind === 'birthday'
-      ? `Chúc bạn một sinh nhật thật nhiều niềm vui! ${orgName} gửi tặng bạn món quà nhỏ nhân dịp đặc biệt này.`
+      ? promoCode
+        ? `Chúc bạn một sinh nhật thật nhiều niềm vui! ${orgName} gửi tặng bạn món quà nhỏ nhân dịp đặc biệt này.`
+        : `Chúc bạn một sinh nhật thật nhiều niềm vui, sức khỏe và thành công! Cảm ơn bạn đã luôn đồng hành cùng ${orgName}.`
       : itemName
         ? `Đã đến kỳ mua lại ${itemName} để bạn không bị gián đoạn khi sử dụng.`
         : `Đã đến kỳ đặt lại sản phẩm bạn thường dùng tại ${orgName}.`,
@@ -1539,15 +1674,31 @@ export const lifecycleSendReminder = defineCommand({
     const userId = requireUserActor(ctx.actor);
     const party = await resolveCanonicalPartyForWrite(ctx, input.partyId);
 
-    const email = party.email?.trim() ?? '';
-    if (!email || !email.includes('@')) {
-      throw new DomainError('LIFECYCLE_NO_EMAIL', 422, 'Khách hàng chưa có địa chỉ email để gửi lời nhắc');
+    // Require an active subscribed marketing email contact point & topic (opt-in consent + RFC 8058 unsubscribe).
+    const subscribedTarget = await resolveSubscribedMarketingTarget(ctx, party.canonicalId, party.email);
+    if (!subscribedTarget) {
+      const hasAnyEmail = Boolean(party.email?.trim() && party.email.includes('@'));
+      if (!hasAnyEmail) {
+        throw new DomainError('LIFECYCLE_NO_EMAIL', 422, 'Khách hàng chưa có địa chỉ email để gửi lời nhắc');
+      }
+      throw new DomainError(
+        'LIFECYCLE_NOT_SUBSCRIBED',
+        422,
+        'Khách hàng chưa đăng ký đồng ý nhận email ưu đãi nên không thể gửi lời nhắc',
+      );
     }
+    const email = subscribedTarget.email;
 
-    // Fail-closed suppression & unsubscribe checks before any external egress.
+    // Fail-closed suppression & unsubscribe checks before any external egress (covers target + primary email).
     const addrHash = await mailAddressHash(ctx, email);
+    const primaryEmail = party.email?.trim() ?? '';
+    const primarySuppressed =
+      primaryEmail !== '' &&
+      primaryEmail.toLowerCase() !== email.toLowerCase() &&
+      ((await isSuppressed(ctx, await mailAddressHash(ctx, primaryEmail), 'marketing', ctx.now)) ||
+        (await isEmailUnsubscribed(ctx, primaryEmail, party.canonicalId)));
     if (
-      (await isSuppressed(ctx, addrHash, 'transactional', ctx.now)) ||
+      primarySuppressed ||
       (await isSuppressed(ctx, addrHash, 'marketing', ctx.now)) ||
       (await isEmailUnsubscribed(ctx, email, party.canonicalId))
     ) {
@@ -1708,7 +1859,7 @@ export const lifecycleSendReminder = defineCommand({
     const reminderId = upserted.rows[0]!.id;
 
     const mail = await createMailMessage(ctx, {
-      stream: 'transactional',
+      stream: 'marketing',
       status: 'queued',
       source: LIFECYCLE_REMINDER_MAIL_SOURCE,
       sourceId: reminderId,
@@ -1722,6 +1873,8 @@ export const lifecycleSendReminder = defineCommand({
         promoCode,
         checkoutPath,
         checkoutUrl,
+        contactPointId: subscribedTarget.contactPointId,
+        topicId: subscribedTarget.topicId,
         locale,
       },
     });
@@ -1858,9 +2011,32 @@ export const crmSegmentLifecycleParties = defineQuery({
             AND p.kind = 'person'
           ORDER BY COALESCE(p0.duplicate_of, p0.id), (p0.duplicate_of IS NULL) DESC, pp.updated_at DESC
         )
-        SELECT party_id
-        FROM preferred_profiles
-        WHERE birth_month = ${month}::smallint
+        candidates AS (
+          SELECT party_id
+          FROM preferred_profiles
+          WHERE birth_month = ${month}::smallint
+        ),
+        party_members AS (
+          SELECT DISTINCT
+            c.party_id AS canonical_party_id,
+            pm.id AS member_party_id,
+            pm.email AS member_email
+          FROM candidates c
+          JOIN ludy_kernel.party pm
+            ON pm.org_id = ${ctx.orgId}::uuid
+           AND pm.erased_at IS NULL
+           AND (
+             COALESCE(pm.duplicate_of, pm.id) = c.party_id
+             OR pm.company_id = c.party_id
+           )
+        )
+        SELECT c.party_id
+        FROM candidates c
+        WHERE true
+          ${subscribedEmailMarketingSql(ctx, sql.raw('c.party_id'))}
+          ${notUnsubscribedEmailSql(ctx, sql.raw('c.party_id'))}
+          ${mailSuppressionSql(ctx.orgId, true, 'c.party_id')}
+        ORDER BY c.party_id ASC
         LIMIT 5000
       `.execute(ctx.trx);
       sets.push(new Set(rows.map((r) => r.party_id)));
@@ -1951,7 +2127,7 @@ export const lifecycleSuggestMessageSource = defineQuery({
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirstOrThrow(),
       isCrmAiBlocked(ctx),
-      input.checkoutSlug ? Promise.resolve<LifecycleCheckoutOption[]>([]) : loadPublishedCheckoutSlugs(ctx),
+      input.checkoutSlug !== undefined ? Promise.resolve<LifecycleCheckoutOption[]>([]) : loadPublishedCheckoutSlugs(ctx),
     ]);
     if (!party || party.erased_at !== null) {
       throw new DomainError('PARTY_NOT_FOUND', 404, 'Khách hàng này không còn tồn tại');
@@ -2003,7 +2179,7 @@ export const lifecycleSuggestMessageSource = defineQuery({
         const verifiedSlug = await verifyPublishedCheckoutSlug(ctx, input.checkoutSlug);
         const built = buildPublicCheckoutUrl(verifiedSlug);
         checkoutPath = built.url ?? built.path;
-      } else if (slugs[0]) {
+      } else if (input.checkoutSlug === undefined && slugs[0]) {
         const built = buildPublicCheckoutUrl(slugs[0].slug);
         checkoutPath = built.url ?? built.path;
       }
@@ -2097,6 +2273,7 @@ export const lifecycleSuggestBirthdayCampaignSource = defineQuery({
         SELECT pg_catalog.count(*)::text AS n
         FROM candidates c
         WHERE true
+          ${subscribedEmailMarketingSql(ctx, sql.raw('c.party_id'))}
           ${notUnsubscribedEmailSql(ctx, sql.raw('c.party_id'))}
           ${mailSuppressionSql(ctx.orgId, true, 'c.party_id')}
       `.execute(ctx.trx),

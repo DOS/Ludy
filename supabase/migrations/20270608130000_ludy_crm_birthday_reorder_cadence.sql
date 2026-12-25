@@ -128,8 +128,16 @@ CREATE INDEX IF NOT EXISTS idx_crm_sales_order_line_org_preset
   ON ludy_crm.sales_order_line (org_id, quote_preset_id, order_id)
   WHERE quote_preset_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS idx_crm_sales_order_line_org_desc_unlinked
+  ON ludy_crm.sales_order_line (org_id, pg_catalog.lower(pg_catalog.btrim(description)), order_id)
+  WHERE kind = 'item' AND quote_preset_id IS NULL;
+
 CREATE INDEX IF NOT EXISTS idx_crm_sales_order_org_paid_party
   ON ludy_crm.sales_order (org_id, party_id, payment_paid_at DESC)
+  WHERE status = 'confirmed' AND payment_status = 'paid' AND party_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_crm_sales_order_org_paid_at
+  ON ludy_crm.sales_order (org_id, COALESCE(payment_paid_at, confirmed_at, created_at) DESC)
   WHERE status = 'confirmed' AND payment_status = 'paid' AND party_id IS NOT NULL;
 
 -- ============================================================================

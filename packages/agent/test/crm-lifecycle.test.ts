@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AI_FEATURES,
+  LIFECYCLE_BIRTHDAY_GREETING_TEMPLATES,
   LIFECYCLE_CAMPAIGN_TEMPLATES,
   LIFECYCLE_MESSAGE_TEMPLATES,
   buildFallbackLifecycleBirthdayCampaign,
@@ -70,6 +71,15 @@ describe('crm-lifecycle wording guards and deterministic parity (#12846, Wave I2
     expect(msgPrompt).toContain('Language: Vietnamese.');
     expect(msgPrompt).toContain('customer_birthday_perk');
     expect(msgPrompt).not.toMatch(/\d/);
+    const greetingOnlyPrompt = lifecycleMessagePrompt({
+      locale: 'vi',
+      kind: 'birthday',
+      hasVoucher: false,
+      hasCheckoutLink: false,
+    });
+    expect(greetingOnlyPrompt).toContain('customer_birthday_greeting_only');
+    expect(greetingOnlyPrompt).toContain('without promising any gift or perk');
+    expect(greetingOnlyPrompt).not.toMatch(/\d/);
     expect(lifecycleMessageInstructions('vi')).toContain('anh/chị');
     expect(lifecycleMessageInstructions('en')).toContain('English');
 
@@ -190,10 +200,34 @@ describe('crm-lifecycle wording guards and deterministic parity (#12846, Wave I2
   it('composes deterministic VI/EN fallback templates with exact promo code and internal /p/<slug> link', () => {
     const viMsg = buildFallbackLifecycleMessage(SAMPLE_BIRTHDAY_VI);
     expect(viMsg.subject).toContain('Tiệm Mỹ Phẩm An Nhiên');
+    expect(viMsg.subject).toContain('kèm ưu đãi');
     expect(viMsg.body).toContain('Chị Minh Anh');
     expect(viMsg.body).toContain('BDAY-202706');
     expect(viMsg.body).toContain('/p/cham-soc-da');
     expect(viMsg.body).toContain(LIFECYCLE_MESSAGE_TEMPLATES.vi.birthday.lead);
+
+    // Greeting-only birthday drafts when promoCode is null never promise a gift or perk.
+    const viGreetingOnly = buildFallbackLifecycleMessage({
+      ...SAMPLE_BIRTHDAY_VI,
+      promoCode: null,
+      checkoutPath: null,
+    });
+    expect(viGreetingOnly.subject).not.toContain('ưu đãi');
+    expect(viGreetingOnly.body).toContain(LIFECYCLE_BIRTHDAY_GREETING_TEMPLATES.vi.lead);
+    expect(viGreetingOnly.body).not.toContain('món quà');
+
+    const enGreetingOnly = buildFallbackLifecycleMessage({
+      locale: 'en',
+      kind: 'birthday',
+      orgName: 'Green Roast Coffee',
+      partyName: 'Alex Nguyen',
+      itemName: null,
+      promoCode: null,
+      checkoutPath: null,
+    });
+    expect(enGreetingOnly.body).toContain(LIFECYCLE_BIRTHDAY_GREETING_TEMPLATES.en.lead);
+    expect(enGreetingOnly.body.toLowerCase()).not.toContain('perk');
+    expect(enGreetingOnly.body.toLowerCase()).not.toContain('gift');
 
     const enMsg = buildFallbackLifecycleMessage(SAMPLE_REORDER_EN);
     expect(enMsg.subject).toContain('Arabica Whole Bean 500g');

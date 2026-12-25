@@ -12,8 +12,9 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type QueuedMailBegin } from '@ludy/kernel';
 import type {
+  Contact,
   CrmSegmentLifecyclePartiesResult,
   EmailAudiencePreviewCountResult,
   EmailSequenceDetail,
@@ -30,6 +31,8 @@ import type {
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { configureEmail, emailCommands, emailQueries } from '@ludy/mod-email';
+import { socialCommands, socialQueries } from '@ludy/mod-social';
+import { lifecycleReminderMailTemplate } from '../src/lifecycle-reminder-mail.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -94,8 +97,8 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
     db = createDb(pool);
 
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...crmCommands, ...emailCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries],
+      commands: [...kernelCommands, ...crmCommands, ...emailCommands, ...socialCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries, ...socialQueries],
     });
   }, 240_000);
 
@@ -124,9 +127,11 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
     });
     const { orgId } = await createOrg(rt, asUser(owner), 'Beauty & Coffee Co');
 
-    // Create two person contacts: birthdayParty (upcoming in 2 days) and reorderParty (consumable buyer).
+    // Create three person contacts: birthdayParty & reorderParty (subscribed to marketing topic),
+    // plus neverSubParty (upcoming birthday + email, never opted in -> must be excluded & blocked from send).
     const bdayEmail = `bday-${randomUUID().slice(0, 8)}@lifecycle-flow.test`;
     const reorderEmail = `reorder-${randomUUID().slice(0, 8)}@lifecycle-flow.test`;
+    const neverSubEmail = `neversub-${randomUUID().slice(0, 8)}@lifecycle-flow.test`;
     const { partyId: bdayParty } = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
       { kind: 'person', name: 'Nguyen Minh Anh', email: bdayEmail },
@@ -137,6 +142,52 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
       { kind: 'person', name: 'Tran Bao Long', email: reorderEmail },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
+    const { partyId: neverSubParty } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Le Khong Dang Ky', email: neverSubEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const topic = await rt.execute<{ id: string }>(
+      'email.topic.create',
+      { name: 'Cham soc khach hang', preferenceText: 'Uu dai sinh nhat & mua lai', isDefault: true },
+      { actor: asUser(owner), orgId },
+    );
+    const subscribeParties = async (entries: ReadonlyArray<readonly [string, string]>) => {
+      await admin(async (c) => {
+        for (const [pId, em] of entries) {
+          const cp = await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.contact_point WHERE org_id = $1::uuid AND party_id = $2::uuid AND kind = 'email' LIMIT 1`,
+            [orgId, pId],
+          );
+          const cpId =
+            cp.rows[0]?.id ??
+            (
+              await c.query<{ id: string }>(
+                `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, source_trust)
+                 VALUES ($1::uuid, $2::uuid, 'email', $3, 'user') RETURNING id`,
+                [orgId, pId, em.toLowerCase()],
+              )
+            ).rows[0]!.id;
+          const ce = await c.query<{ id: string }>(
+            `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, 'opt_in', 'in_person', 'manual', '{"channel":"manual"}'::jsonb)
+             RETURNING id`,
+            [orgId, cpId, topic.id],
+          );
+          await c.query(
+            `INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, 'subscribed', $4::uuid)
+             ON CONFLICT DO NOTHING`,
+            [orgId, cpId, topic.id, ce.rows[0]!.id],
+          );
+        }
+      });
+    };
+    await subscribeParties([
+      [bdayParty, bdayEmail],
+      [reorderParty, reorderEmail],
+    ]);
 
     // 1. Birthday calendar validation (reject Feb 30 & Feb 29 in non-leap year 2025; accept Feb 29 leap year & yearless).
     await expect(
@@ -179,11 +230,16 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
     expect(cleared.birthMonth).toBeNull();
     expect(cleared.birthDay).toBeNull();
 
-    // Set actual upcoming birthday (2 days from today in Vietnam time).
+    // Set actual upcoming birthday (2 days from today in Vietnam time) on both bdayParty and neverSubParty.
     const upcoming = vietnamDateParts(2);
     await rt.execute<PartyProfile>(
       'crm.party_profile.set',
       { partyId: bdayParty, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1994 },
+      { actor: asUser(owner), orgId },
+    );
+    await rt.execute<PartyProfile>(
+      'crm.party_profile.set',
+      { partyId: neverSubParty, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1995 },
       { actor: asUser(owner), orgId },
     );
 
@@ -250,7 +306,7 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
       ),
     );
 
-    // Check due list contains BOTH the upcoming birthday and the overdue consumable reorder.
+    // Check due list contains ONLY opted-in birthday & reorder contacts (neverSubParty excluded & blocked on send).
     const due = await rt.query<LifecycleDueListResult>(
       'crm.lifecycle.due_list',
       { kind: 'all', birthdayWindow: 'upcoming_7d' },
@@ -258,6 +314,20 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
     );
     expect(due.birthdayCount).toBe(1);
     expect(due.reorderCount).toBe(1);
+    expect(due.items.some((i) => i.partyId === neverSubParty)).toBe(false);
+
+    await expect(
+      rt.execute(
+        'crm.lifecycle.send_reminder',
+        {
+          partyId: neverSubParty,
+          kind: 'birthday',
+          cycleKey: String(upcoming.year),
+          dueOn: upcoming.iso,
+        },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LIFECYCLE_NOT_SUBSCRIBED', status: 422 });
     const bdayItem = due.items.find((i) => i.kind === 'birthday')!;
     const reorderItem = due.items.find((i) => i.kind === 'reorder')!;
     expect(bdayItem.partyId).toBe(bdayParty);
@@ -284,6 +354,7 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
     );
     expect(segBday.partyIds).toContain(bdayParty);
     expect(segBday.partyIds).not.toContain(reorderParty);
+    expect(segBday.partyIds).not.toContain(neverSubParty);
 
     const segReorder = await rt.query<CrmSegmentLifecyclePartiesResult>(
       'crm.segment.lifecycle_parties',
@@ -292,45 +363,6 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
     );
     expect(segReorder.partyIds).toContain(reorderParty);
     expect(segReorder.partyIds).not.toContain(bdayParty);
-
-    // Create an Email topic + confirmed subscriptions so email.audience.preview_count and sequence enroll work end-to-end.
-    const topic = await rt.execute<{ id: string }>(
-      'email.topic.create',
-      { name: 'Cham soc khach hang', preferenceText: 'Uu dai sinh nhat & mua lai', isDefault: true },
-      { actor: asUser(owner), orgId },
-    );
-    await admin(async (c) => {
-      for (const [pId, em] of [
-        [bdayParty, bdayEmail],
-        [reorderParty, reorderEmail],
-      ] as const) {
-        const cp = await c.query<{ id: string }>(
-          `SELECT id FROM ludy_kernel.contact_point WHERE org_id = $1::uuid AND party_id = $2::uuid AND kind = 'email' LIMIT 1`,
-          [orgId, pId],
-        );
-        const cpId =
-          cp.rows[0]?.id ??
-          (
-            await c.query<{ id: string }>(
-              `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, source_trust)
-               VALUES ($1::uuid, $2::uuid, 'email', $3, 'user') RETURNING id`,
-              [orgId, pId, em.toLowerCase()],
-            )
-          ).rows[0]!.id;
-        const ce = await c.query<{ id: string }>(
-          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
-           VALUES ($1::uuid, $2::uuid, $3::uuid, 'opt_in', 'in_person', 'manual', '{"channel":"manual"}'::jsonb)
-           RETURNING id`,
-          [orgId, cpId, topic.id],
-        );
-        await c.query(
-          `INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id)
-           VALUES ($1::uuid, $2::uuid, $3::uuid, 'subscribed', $4::uuid)
-           ON CONFLICT DO NOTHING`,
-          [orgId, cpId, topic.id, ce.rows[0]!.id],
-        );
-      }
-    });
 
     const previewBday = await rt.query<EmailAudiencePreviewCountResult>(
       'email.audience.preview_count',
@@ -424,6 +456,94 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
       { actor: asUser(owner), orgId },
     );
     expect(sent.promoCode).toBe(replacementVoucher.code);
+
+    // Queued lifecycle mail must use stream='marketing' with contactPointId & topicId so RFC 8058 unsubscribe
+    // and pre-send marketing opt-out re-checks are enforced by the mail worker.
+    const queuedMailRow = await admin((c) =>
+      c.query<{ stream: string; payload: Record<string, unknown> }>(
+        `SELECT stream, payload FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, sent.mailMessageId],
+      ),
+    );
+    expect(queuedMailRow.rows[0]?.stream).toBe('marketing');
+    expect(queuedMailRow.rows[0]?.payload?.contactPointId).toBeTruthy();
+    expect(queuedMailRow.rows[0]?.payload?.topicId).toBe(topic.id);
+
+    // Mail template requires unsubscribeUrl and renders it in both plain text and HTML alongside promoCode.
+    const noUnsubRender = await lifecycleReminderMailTemplate.render({
+      messageId: sent.mailMessageId,
+      subject: 'Chuc mung sinh nhat',
+      payload: queuedMailRow.rows[0]!.payload,
+      publicUrl: 'https://ludy.test',
+      inboundAddress: null,
+      brand: 'Ludy',
+      unsubscribeUrl: null,
+      execute: async () => {
+        throw new Error('unused');
+      },
+    });
+    expect(noUnsubRender).toBeNull();
+    const withUnsubRender = await lifecycleReminderMailTemplate.render({
+      messageId: sent.mailMessageId,
+      subject: 'Chuc mung sinh nhat',
+      payload: queuedMailRow.rows[0]!.payload,
+      publicUrl: 'https://ludy.test',
+      inboundAddress: null,
+      brand: 'Ludy',
+      unsubscribeUrl: 'https://ludy.test/-/u/signed-token-12846',
+      execute: async () => {
+        throw new Error('unused');
+      },
+    });
+    expect(withUnsubRender?.text).toContain('https://ludy.test/-/u/signed-token-12846');
+    expect(withUnsubRender?.html).toContain('https://ludy.test/-/u/signed-token-12846');
+    expect(withUnsubRender?.text).toContain(replacementVoucher.code);
+    expect(withUnsubRender?.html).toContain(replacementVoucher.code);
+
+    // Opt-out between queue and send: worker kernel.mail.queue.begin suppresses the queued marketing mail.
+    const optOutEmail = `optout-mid-${randomUUID().slice(0, 8)}@lifecycle-flow.test`;
+    const { partyId: optOutParty } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Pham Huy Tin', email: optOutEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await subscribeParties([[optOutParty, optOutEmail]]);
+    await rt.execute<PartyProfile>(
+      'crm.party_profile.set',
+      { partyId: optOutParty, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day },
+      { actor: asUser(owner), orgId },
+    );
+    const queuedForOptOut = await rt.execute<LifecycleSendReminderResult>(
+      'crm.lifecycle.send_reminder',
+      { partyId: optOutParty, kind: 'birthday', cycleKey: String(upcoming.year), dueOn: upcoming.iso },
+      { actor: asUser(owner), orgId },
+    );
+    // Unsubscribe the contact after queueing, before the worker begins delivery.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.subscription s
+            SET status = 'unsubscribed', updated_at = now()
+           FROM ludy_kernel.contact_point cp
+          WHERE s.org_id = $1::uuid
+            AND cp.org_id = s.org_id
+            AND cp.id = s.contact_point_id
+            AND cp.party_id = $2::uuid`,
+        [orgId, optOutParty],
+      ),
+    );
+    const begunAfterOptOut = await rt.execute<QueuedMailBegin>(
+      'kernel.mail.queue.begin',
+      { messageId: queuedForOptOut.mailMessageId, provider: 'log', safety: 'never' },
+      { actor: { type: 'system', component: 'kernel.mail' }, orgId },
+    );
+    expect(begunAfterOptOut.action).toBe('suppressed');
+    const suppressedRow = await admin((c) =>
+      c.query<{ status: string; error_code: string | null }>(
+        `SELECT status, error_code FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, queuedForOptOut.mailMessageId],
+      ),
+    );
+    expect(suppressedRow.rows[0]).toEqual({ status: 'suppressed', error_code: 'UNSUBSCRIBED_TOPIC' });
 
     // End-to-end personal voucher redemption: bdayParty can redeem replacementVoucher on a direct order,
     // while reorderParty cannot reuse bdayParty's personal voucher.
@@ -597,5 +717,162 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
         { actor: asUser(owner), orgId },
       ),
     ).rejects.toMatchObject({ code: 'LIFECYCLE_ALREADY_REORDERED', status: 409 });
+
+    // 7. Merged customer voucher dedupe: duplicate A holds a voucher while keeper B has message_sent with no voucher;
+    //    after merging A into B, issue_voucher returns A's active voucher (no duplicate code) and refuses once redeemed.
+    const dupAEmail = `dupa-${randomUUID().slice(0, 8)}@lifecycle-flow.test`;
+    const keeperBEmail = `keeperb-${randomUUID().slice(0, 8)}@lifecycle-flow.test`;
+    const { partyId: dupA } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Merge Dup A', email: dupAEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const { partyId: keeperB } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Merge Keeper B', email: keeperBEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await subscribeParties([
+      [dupA, dupAEmail],
+      [keeperB, keeperBEmail],
+    ]);
+    await rt.execute<PartyProfile>(
+      'crm.party_profile.set',
+      { partyId: dupA, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day },
+      { actor: asUser(owner), orgId },
+    );
+    await rt.execute<PartyProfile>(
+      'crm.party_profile.set',
+      { partyId: keeperB, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day },
+      { actor: asUser(owner), orgId },
+    );
+    const dupVoucher = await rt.execute<LifecycleIssueVoucherResult>(
+      'crm.lifecycle.issue_voucher',
+      { partyId: dupA, kind: 'birthday', cycleKey: String(upcoming.year), dueOn: upcoming.iso, discountKind: 'percent', discountValue: '10' },
+      { actor: asUser(owner), orgId },
+    );
+    // Keeper B sends a greeting-only reminder (no voucher) BEFORE merge.
+    await rt.execute<LifecycleSendReminderResult>(
+      'crm.lifecycle.send_reminder',
+      { partyId: keeperB, kind: 'birthday', cycleKey: String(upcoming.year), dueOn: upcoming.iso },
+      { actor: asUser(owner), orgId },
+    );
+    // Merge dupA into keeperB.
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.party SET duplicate_of = $3::uuid WHERE org_id = $1::uuid AND id = $2::uuid`, [
+        orgId,
+        dupA,
+        keeperB,
+      ]),
+    );
+    const mergedVoucherCheck = await rt.execute<LifecycleIssueVoucherResult>(
+      'crm.lifecycle.issue_voucher',
+      { partyId: keeperB, kind: 'birthday', cycleKey: String(upcoming.year), dueOn: upcoming.iso, discountKind: 'percent', discountValue: '10' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(mergedVoucherCheck.alreadyIssued).toBe(true);
+    expect(mergedVoucherCheck.promoCodeId).toBe(dupVoucher.promoCodeId);
+
+    // Once dupA's voucher is redeemed, keeperB cannot mint a second voucher for the same cycle.
+    await admin((c) =>
+      c.query(`UPDATE ludy_crm.promo_code SET redemption_count = 1 WHERE org_id = $1::uuid AND id = $2::uuid`, [
+        orgId,
+        dupVoucher.promoCodeId,
+      ]),
+    );
+    await expect(
+      rt.execute(
+        'crm.lifecycle.issue_voucher',
+        { partyId: keeperB, kind: 'birthday', cycleKey: String(upcoming.year), dueOn: upcoming.iso, discountKind: 'percent', discountValue: '10' },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LIFECYCLE_VOUCHER_REDEEMED', status: 409 });
+
+    // 8. Merged duplicate birthday visibility & clearing: birthday on duplicate surfaces on keeper's profile/contact
+    //    reads and clearing on keeper also clears the duplicate so the birthday does not resurrect.
+    const bdayDupEmail = `bdup-${randomUUID().slice(0, 8)}@lifecycle-flow.test`;
+    const bdayKeeperEmail = `bkeep-${randomUUID().slice(0, 8)}@lifecycle-flow.test`;
+    const { partyId: bdayDup } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Bday Dup', email: bdayDupEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const { partyId: bdayKeeper } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Bday Keeper', email: bdayKeeperEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await subscribeParties([[bdayKeeper, bdayKeeperEmail]]);
+    await rt.execute<PartyProfile>(
+      'crm.party_profile.set',
+      { partyId: bdayDup, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1991 },
+      { actor: asUser(owner), orgId },
+    );
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.party SET duplicate_of = $3::uuid WHERE org_id = $1::uuid AND id = $2::uuid`, [
+        orgId,
+        bdayDup,
+        bdayKeeper,
+      ]),
+    );
+    const keeperProfileBeforeClear = await rt.query<PartyProfile | null>(
+      'crm.party_profile.get',
+      { partyId: bdayKeeper },
+      { actor: asUser(owner), orgId },
+    );
+    expect(keeperProfileBeforeClear?.birthMonth).toBe(upcoming.month);
+    expect(keeperProfileBeforeClear?.birthDay).toBe(upcoming.day);
+
+    const keeperContactBeforeClear = await rt.query<Contact>(
+      'crm.contact.get',
+      { partyId: bdayKeeper },
+      { actor: asUser(owner), orgId },
+    );
+    expect(keeperContactBeforeClear.profile?.birthMonth).toBe(upcoming.month);
+    expect(keeperContactBeforeClear.profile?.birthDay).toBe(upcoming.day);
+
+    await rt.execute<PartyProfile>(
+      'crm.party_profile.set',
+      { partyId: bdayKeeper, lifecycleStage: 'customer', birthMonth: null, birthDay: null, birthYear: null },
+      { actor: asUser(owner), orgId },
+    );
+    const keeperProfileAfterClear = await rt.query<PartyProfile | null>(
+      'crm.party_profile.get',
+      { partyId: bdayKeeper },
+      { actor: asUser(owner), orgId },
+    );
+    expect(keeperProfileAfterClear?.birthMonth).toBeNull();
+    const dueAfterKeeperClear = await rt.query<LifecycleDueListResult>(
+      'crm.lifecycle.due_list',
+      { kind: 'birthday', birthdayWindow: 'upcoming_7d', includeActed: true },
+      { actor: asUser(owner), orgId },
+    );
+    expect(dueAfterKeeperClear.items.some((i) => i.partyId === bdayKeeper)).toBe(false);
+
+    // 9. Explicit checkoutSlug: null in suggest_message_source suppresses the default published landing-page slug.
+    const lp = await rt.execute<{ id: string; slug: string }>(
+      'social.landing_page.create',
+      {
+        title: 'Shop Refill',
+        headline: 'Order your favorite coffee beans online',
+        slug: `shop-refill-${randomUUID().slice(0, 6)}`,
+      },
+      { actor: asUser(owner), orgId },
+    );
+    await rt.execute('social.landing_page.publish', { id: lp.id, publish: true }, { actor: asMfa(owner), orgId });
+
+    const srcDefault = await rt.query<{ checkoutPath: string | null }>(
+      'crm.lifecycle.suggest_message_source',
+      { partyId: bdayParty, kind: 'birthday', locale: 'vi' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(srcDefault.checkoutPath).toContain(`/p/${lp.slug}`);
+
+    const srcExplicitNull = await rt.query<{ checkoutPath: string | null }>(
+      'crm.lifecycle.suggest_message_source',
+      { partyId: bdayParty, kind: 'birthday', checkoutSlug: null, locale: 'vi' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(srcExplicitNull.checkoutPath).toBeNull();
   });
 });

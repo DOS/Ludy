@@ -103,7 +103,9 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     });
     const { orgId } = await createOrg(rt, asUser(owner), `Shop ${label}`);
     const partyEmail = `${label}-${EMAIL_CANARY}`.toLowerCase();
-    const { partyId, otherPartyId } = await admin(async (c) => {
+    const otherEmail = `other-${label}@example.test`;
+    const neverSubEmail = `neversub-${label}@example.test`;
+    const { partyId, otherPartyId, neverSubPartyId } = await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
          VALUES ($1::uuid, $2::uuid, 'member'), ($1::uuid, $3::uuid, 'viewer')`,
@@ -119,11 +121,45 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
         `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
          VALUES ($1::uuid, $2, 'person', $3, '0901112233')
          RETURNING id`,
-        [orgId, `Other-${label}`, `other-${label}@example.test`],
+        [orgId, `Other-${label}`, otherEmail],
       );
-      return { partyId: p1.rows[0]!.id, otherPartyId: p2.rows[0]!.id };
+      const p3 = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
+         VALUES ($1::uuid, $2, 'person', $3, '0902223344')
+         RETURNING id`,
+        [orgId, `NeverSub-${label}`, neverSubEmail],
+      );
+      const topic = await c.query<{ id: string }>(
+        `INSERT INTO ludy_email.topic (org_id, name, preference_text, is_default, created_by)
+         VALUES ($1::uuid, 'Birthday & Care', 'Lifecycle perks', true, $2::uuid)
+         RETURNING id`,
+        [orgId, owner],
+      );
+      for (const [pId, em] of [
+        [p1.rows[0]!.id, partyEmail],
+        [p2.rows[0]!.id, otherEmail],
+      ] as const) {
+        const cp = await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, source_trust)
+           VALUES ($1::uuid, $2::uuid, 'email', $3, 'user')
+           RETURNING id`,
+          [orgId, pId, em],
+        );
+        const ce = await c.query<{ id: string }>(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, 'opt_in', 'in_person', 'manual', '{"channel":"manual"}'::jsonb)
+           RETURNING id`,
+          [orgId, cp.rows[0]!.id, topic.rows[0]!.id],
+        );
+        await c.query(
+          `INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, 'subscribed', $4::uuid)`,
+          [orgId, cp.rows[0]!.id, topic.rows[0]!.id, ce.rows[0]!.id],
+        );
+      }
+      return { partyId: p1.rows[0]!.id, otherPartyId: p2.rows[0]!.id, neverSubPartyId: p3.rows[0]!.id };
     });
-    return { orgId, owner, member, viewer, partyId, otherPartyId, partyEmail };
+    return { orgId, owner, member, viewer, partyId, otherPartyId, neverSubPartyId, partyEmail };
   }
 
   beforeAll(async () => {
@@ -181,10 +217,15 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
       ),
     ).rejects.toMatchObject({ status: 403 });
 
-    // Owner sets upcoming birthday in Org A.
+    // Owner sets upcoming birthday on opted-in partyId AND on never-subscribed neverSubPartyId.
     await rt.execute(
       'crm.party_profile.set',
       { partyId: orgA.partyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1995 },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    await rt.execute(
+      'crm.party_profile.set',
+      { partyId: orgA.neverSubPartyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1995 },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
 
@@ -196,6 +237,15 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     expect(dueA.items.length).toBe(1);
     const itemA = dueA.items[0]!;
     expect(itemA.partyId).toBe(orgA.partyId);
+
+    // Never-subscribed contact is refused on direct send_reminder (opt-in consent required).
+    await expect(
+      rt.execute(
+        'crm.lifecycle.send_reminder',
+        { partyId: orgA.neverSubPartyId, kind: 'birthday', cycleKey: itemA.cycleKey, dueOn: itemA.dueOn },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LIFECYCLE_NOT_SUBSCRIBED', status: 422 });
 
     // Viewer cannot issue voucher, snooze, or send reminder.
     await expect(

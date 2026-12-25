@@ -104,6 +104,19 @@ export const LIFECYCLE_MESSAGE_TEMPLATES: Readonly<
   },
 };
 
+export const LIFECYCLE_BIRTHDAY_GREETING_TEMPLATES: Readonly<
+  Record<LifecycleWordingLocale, LifecycleMessageWords>
+> = {
+  vi: {
+    lead: 'Chúc anh/chị một sinh nhật thật nhiều niềm vui, sức khỏe và thành công. Cảm ơn anh/chị đã luôn đồng hành cùng cửa hàng trong thời gian qua.',
+    closing: 'Chúc anh/chị có một ngày thật đáng nhớ. Nếu cần hỗ trợ hoặc tư vấn thêm, anh/chị cứ nhắn trực tiếp cho bên em nhé.',
+  },
+  en: {
+    lead: 'Wishing you a wonderful birthday filled with joy and good health. Thank you for being with us.',
+    closing: 'Have a memorable celebration. Reply anytime if there is anything we can help you with.',
+  },
+};
+
 export const LIFECYCLE_CAMPAIGN_TEMPLATES: Readonly<
   Record<LifecycleWordingLocale, Readonly<Record<LifecycleCampaignChannel, LifecycleBirthdayCampaignWords>>>
 > = {
@@ -161,8 +174,11 @@ export function lifecycleMessageInstructions(locale: LifecycleWordingLocale): st
 export function lifecycleMessagePrompt(request: LifecycleMessageWordsRequest): string {
   return [
     `Language: ${request.locale === 'en' ? 'English' : 'Vietnamese'}.`,
-    `Care occasion: ${request.kind === 'birthday' ? 'customer_birthday_perk' : 'consumable_reorder_reminder'}.`,
+    `Care occasion: ${request.kind === 'birthday' ? (request.hasVoucher ? 'customer_birthday_perk' : 'customer_birthday_greeting_only') : 'consumable_reorder_reminder'}.`,
     `Personal single-use voucher included below: ${request.hasVoucher ? 'yes' : 'no'}.`,
+    ...(request.kind === 'birthday' && !request.hasVoucher
+      ? ['No gift, discount, or voucher is attached: write a warm birthday greeting only without promising any gift or perk.']
+      : []),
     `Direct checkout link included below: ${request.hasCheckoutLink ? 'yes' : 'no'}.`,
     'Write only the lead-in and closing.',
   ].join('\n');
@@ -280,7 +296,9 @@ export function composeLifecycleMessage(
 
   const subject =
     kind === 'birthday'
-      ? `[${orgName}] Chúc mừng sinh nhật kèm ưu đãi dành riêng cho bạn`
+      ? promoCode
+        ? `[${orgName}] Chúc mừng sinh nhật kèm ưu đãi dành riêng cho bạn`
+        : `[${orgName}] Chúc mừng sinh nhật bạn`
       : itemName
         ? `[${orgName}] Nhắc mua lại ${itemName}`
         : `[${orgName}] Nhắc đến kỳ mua lại sản phẩm`;
@@ -299,7 +317,10 @@ export function composeLifecycleMessage(
 }
 
 export function buildFallbackLifecycleMessage(facts: LifecycleMessageFacts): { subject: string; body: string } {
-  const words = LIFECYCLE_MESSAGE_TEMPLATES[facts.locale][facts.kind];
+  const words =
+    facts.kind === 'birthday' && !facts.promoCode
+      ? LIFECYCLE_BIRTHDAY_GREETING_TEMPLATES[facts.locale]
+      : LIFECYCLE_MESSAGE_TEMPLATES[facts.locale][facts.kind];
   return composeLifecycleMessage(facts, words);
 }
 

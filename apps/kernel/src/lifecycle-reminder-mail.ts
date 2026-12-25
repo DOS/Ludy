@@ -14,6 +14,8 @@ const zLifecycleReminderMailPayload = z.object({
   promoCode: z.string().nullable().optional(),
   checkoutPath: z.string().nullable().optional(),
   checkoutUrl: z.string().url().nullable().optional(),
+  contactPointId: z.string().uuid().optional(),
+  topicId: z.string().uuid().optional(),
   locale: z.enum(['vi', 'en']).default('vi'),
 });
 
@@ -41,6 +43,9 @@ export const lifecycleReminderMailTemplate: MailTemplate = {
   async render(input) {
     if (!input.subject) return null;
     const data = zLifecycleReminderMailPayload.parse(input.payload);
+    // Marketing lifecycle mail must carry a signed RFC 8058 one-click unsubscribe URL.
+    const unsubscribeUrl = safeHttpUrl(input.unsubscribeUrl);
+    if (!unsubscribeUrl) return null;
     const brand = input.brand ?? 'Ludy';
     const checkoutUrl = safeHttpUrl(data.checkoutUrl);
     const ctaLabel =
@@ -57,6 +62,8 @@ export const lifecycleReminderMailTemplate: MailTemplate = {
         ? 'Your personal single-use voucher code (share with our team when ordering)'
         : 'Mã ưu đãi dùng 1 lần dành riêng cho bạn (gửi mã cho nhân viên khi đặt hàng)';
     const includePromoBlock = promoCode !== null && !data.body.includes(promoCode);
+    const unsubLabel =
+      data.locale === 'en' ? 'Unsubscribe from promotional emails' : 'Hủy đăng ký nhận email ưu đãi';
     const footer =
       data.locale === 'en'
         ? `Sent via ${brand}. Reply directly to this email if you need any help.`
@@ -67,6 +74,7 @@ export const lifecycleReminderMailTemplate: MailTemplate = {
       ...(checkoutUrl && !data.body.includes(checkoutUrl) ? ['', `${ctaLabel}: ${checkoutUrl}`] : []),
       '',
       footer,
+      `${unsubLabel}: ${unsubscribeUrl}`,
     ].join('\n');
     const promoHtml = includePromoBlock
       ? `<p style="margin:14px 0;padding:10px 14px;background:#f3f4f6;border-radius:6px"><strong>${escapeHtml(promoLabel)}:</strong> <code style="font-size:15px">${escapeHtml(promoCode)}</code></p>`
@@ -74,12 +82,14 @@ export const lifecycleReminderMailTemplate: MailTemplate = {
     const ctaHtml = checkoutUrl
       ? `<p style="margin:16px 0"><a href="${escapeHtml(checkoutUrl)}" style="display:inline-block;padding:10px 18px;background:#111827;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600">${escapeHtml(ctaLabel)}</a></p>`
       : '';
+    const unsubHtml = `<p style="font-size:12px;color:#57606a;margin-top:8px"><a href="${escapeHtml(unsubscribeUrl)}" style="color:#57606a">${escapeHtml(unsubLabel)}</a></p>`;
     const html = `<!doctype html>
 <html lang="${data.locale}"><body style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2328">
 ${paragraphs(data.body)}
 ${promoHtml}
 ${ctaHtml}
 <p style="font-size:13px;color:#57606a">${escapeHtml(footer)}</p>
+${unsubHtml}
 </body></html>`;
     const replyTo = input.conversationAddress ?? null;
     return {
