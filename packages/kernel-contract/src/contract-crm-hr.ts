@@ -578,6 +578,19 @@ import {
   zTestimonialSocialDraftOutput,
 } from './crm-feedback.ts';
 import {
+  zOrderReturnClaimCloseInput,
+  zOrderReturnClaimCreateInput,
+  zOrderReturnClaimCreateReplacementInput,
+  zOrderReturnClaimDecideInput,
+  zOrderReturnClaimGetInput,
+  zOrderReturnClaimItem,
+  zOrderReturnClaimListInput,
+  zOrderReturnClaimListResult,
+  zOrderReturnClaimReplacementCreated,
+  zOrderReturnClaimTriageDraftInput,
+  zOrderReturnClaimTriageDraftOutput,
+} from './crm-order-returns.ts';
+import {
   zCustomerPortalInboxSuggestInput,
   zCustomerPortalInboxSuggestion,
   zCustomerPortalLinkCreate,
@@ -2004,6 +2017,16 @@ export const crmContract = {
     testimonialsList: oc.input(zApprovedTestimonialsListInput).output(zApprovedTestimonialsListResult),
     draftRecovery: oc.input(zFeedbackRecoveryDraftInput).output(zFeedbackRecoveryDraftOutput),
     draftSocialQuote: oc.input(zTestimonialSocialDraftInput).output(zTestimonialSocialDraftOutput),
+  },
+  // Sales Order Returns, Exchanges, and Warranty Claims (#12631, Wave H5).
+  orderReturns: {
+    list: oc.input(zOrderReturnClaimListInput).output(zOrderReturnClaimListResult),
+    get: oc.input(zOrderReturnClaimGetInput).output(zOrderReturnClaimItem),
+    create: oc.input(zOrderReturnClaimCreateInput).output(zOrderReturnClaimItem),
+    decide: oc.input(zOrderReturnClaimDecideInput).output(zOrderReturnClaimItem),
+    close: oc.input(zOrderReturnClaimCloseInput).output(zOrderReturnClaimItem),
+    createReplacementDraft: oc.input(zOrderReturnClaimCreateReplacementInput).output(zOrderReturnClaimReplacementCreated),
+    draftTriage: oc.input(zOrderReturnClaimTriageDraftInput).output(zOrderReturnClaimTriageDraftOutput),
   },
   // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
   promoCodes: {

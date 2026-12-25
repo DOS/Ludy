@@ -198,9 +198,10 @@ const CRM_SCREENS = {
     { path: 'bookings' },
     { path: 'deals' },
     { path: 'deals/$dealId', app: 'crm' },
-    // Org-wide Quotes, Sales Orders, and CSAT Feedback workspaces (#10657, #12508): found in Ctrl K.
+    // Org-wide Quotes, Sales Orders, Returns & Warranty, and CSAT Feedback workspaces (#10657, #12508, #12631): found in Ctrl K.
     { path: 'quotes', app: 'crm', find: 'quotes' },
     { path: 'orders', app: 'crm', find: 'salesOrders' },
+    { path: 'orders/returns', app: 'crm', find: 'orderReturns' },
     { path: 'feedback', app: 'crm', find: 'feedback' },
     { path: 'contacts' },
     { path: 'contacts/$contactId', app: 'crm' },
