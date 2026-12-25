@@ -65529,6 +65529,7 @@ export const vi = {
       deskNoteLabel: 'Ghi chú quầy (tùy chọn)',
       deskNotePlaceholder: 'Ví dụ: Quầy lễ tân tầng 1 hoặc gọi nhân viên hỗ trợ.',
       safeLinkNotice: 'Mã QR mở đúng trang ký; dòng link ngắn in ra luôn ẩn mã bí mật.',
+      staffHelpFallback: 'Không quét được mã? Nhờ nhân viên quầy gửi liên kết ký.',
       previewHeading: 'Xem trước trang in',
       qrImageAria: 'Mã QR standee cho {title}',
       qrUnavailableError: 'Không thể tạo mã QR ngoại tuyến cho liên kết này.',

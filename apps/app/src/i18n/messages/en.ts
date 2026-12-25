@@ -65496,6 +65496,7 @@ export const en = {
       deskNoteLabel: 'Counter note (optional)',
       deskNotePlaceholder: 'Example: Front desk floor 1 or ask staff for help.',
       safeLinkNotice: 'The QR opens the signing page; printed fallback text hides secret tokens.',
+      staffHelpFallback: 'Cannot scan? Ask counter staff to share the signing link.',
       previewHeading: 'Print preview',
       qrImageAria: 'Standee QR code for {title}',
       qrUnavailableError: 'Unable to generate an offline QR code for this link.',

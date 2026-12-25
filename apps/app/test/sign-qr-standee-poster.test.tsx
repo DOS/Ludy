@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit and SSR component tests for eSign Wave 46A (Slice 149 / #12697):
+// Unit, SSR, and DOM interaction tests for eSign Wave 46A (Slice 149 / #12697):
 //   - Printable A4/A5 desk standee QR poster HTML builder (1-page print CSS, zero overflow, zero script, XSS safe)
-//   - Token-free fallback short link formatting (never leaks #<token> or query secrets)
-//   - QrStandeePosterModal and DirectLinkCard SSR rendering in VI/EN with paired labels and 44px (min-h-11) targets
+//   - Token-free fallback short link formatting (never prints dead /-/sign/d links or #<token> secrets)
+//   - QrStandeePosterModal and DirectLinkCard SSR + interactive switching & print/download fallback tests
 //   - VI/EN i18n parity, copy length <= 140 chars, zero em/en dashes
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { safeQrSvgPath } from '../src/lib/qr-svg.ts';
 import type { SignTemplateDetail } from '../src/lib/sign-api.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
@@ -53,6 +54,10 @@ vi.mock('../src/lib/api-base.ts', () => ({
   apiBase: () => 'https://api.ludy.test',
 }));
 
+vi.mock('../src/lib/toast.ts', () => ({
+  toast: vi.fn(),
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   return {
@@ -74,6 +79,7 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+const { createRoot } = await import('react-dom/client');
 const {
   QrStandeePosterModal,
   buildQrStandeePosterHtml,
@@ -99,6 +105,10 @@ function assertPairedLabels(html: string): void {
     expect(idMatch, `control missing id: ${tag}`).not.toBeNull();
     expect(labelForMatches.has(idMatch![1]!), `control missing paired <label for="${idMatch![1]}">`).toBe(true);
   }
+}
+
+function byTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
+  return root.querySelector(`[data-testid="${testId}"]`);
 }
 
 function makeTemplateDetail(overrides: Partial<SignTemplateDetail> = {}): SignTemplateDetail {
@@ -137,18 +147,13 @@ function makeTemplateDetail(overrides: Partial<SignTemplateDetail> = {}): SignTe
 }
 
 describe('formatStandeeFallbackLink & getStandeePosterInstructions', () => {
-  it('strips protocol, query string, and secret #<token> fragment from fallback link', () => {
+  it('returns empty string for direct links with #<token> or /-/sign/d so a dead link is never printed', () => {
     const secretToken = 'SECRET_TOKEN_43_CHARS_DO_NOT_LEAK_123456789';
-    const directUrl = `https://app.ludy.vn/-/sign/d?utm_source=counter#${secretToken}`;
-    const formatted = formatStandeeFallbackLink(directUrl);
-
-    expect(formatted).toBe('app.ludy.vn/-/sign/d');
-    expect(formatted).not.toContain(secretToken);
-    expect(formatted).not.toContain('#');
-    expect(formatted).not.toContain('?');
+    expect(formatStandeeFallbackLink(`https://app.ludy.vn/-/sign/d?utm_source=counter#${secretToken}`)).toBe('');
+    expect(formatStandeeFallbackLink('https://app.ludy.vn/-/sign/d')).toBe('');
   });
 
-  it('formats public hub URL cleanly without scheme', () => {
+  it('formats openable public hub URL cleanly without scheme', () => {
     expect(formatStandeeFallbackLink('https://app.ludy.vn/-/sign/p/phong-kham-an-tam')).toBe(
       'app.ludy.vn/-/sign/p/phong-kham-an-tam',
     );
@@ -173,8 +178,9 @@ describe('formatStandeeFallbackLink & getStandeePosterInstructions', () => {
 describe('buildQrStandeePosterHtml', () => {
   const secretToken = 'TOP_SECRET_FRAGMENT_TOKEN_NEVER_PRINT_12345';
   const signingUrl = `https://app.ludy.vn/-/sign/d#${secretToken}`;
+  const hubUrl = 'https://app.ludy.vn/-/sign/p/nha-khoa-an-tam';
 
-  it('generates a clean 1-page A4 print poster with company name, title, QR, instructions, and token-free fallback link', () => {
+  it('generates a clean 1-page A4 print poster using public hub fallback link and never leaking #<token>', () => {
     const qr = safeQrSvgPath(signingUrl, 4);
     expect(qr.ok).toBe(true);
     if (!qr.ok) return;
@@ -183,6 +189,7 @@ describe('buildQrStandeePosterHtml', () => {
       companyName: 'Phòng khám Nha khoa An Tâm',
       documentTitle: 'Phiếu đồng ý điều trị',
       signingUrl,
+      fallbackUrl: hubUrl,
       qrSvgPath: qr.d,
       qrViewBoxSize: qr.size,
       paperSize: 'a4',
@@ -196,24 +203,60 @@ describe('buildQrStandeePosterHtml', () => {
     expect(html).toContain('Phòng khám Nha khoa An Tâm');
     expect(html).toContain('Phiếu đồng ý điều trị');
     expect(html).toContain('1. Mở camera điện thoại hoặc Zalo');
-    expect(html).toContain('app.ludy.vn/-/sign/d');
+    expect(html).toContain('app.ludy.vn/-/sign/p/nha-khoa-an-tam');
     expect(html).toContain('Quầy lễ tân tầng 1');
     expect(html).toContain('shape-rendering="crispEdges"');
     expect(html).toContain('overflow: hidden');
     expect(html).not.toContain(secretToken);
+    expect(html).not.toContain('/-/sign/d');
     expect(html).not.toContain('<script');
   });
 
-  it('generates a clean 1-page A5 print poster in English', () => {
-    const hubUrl = 'https://app.ludy.vn/-/sign/p/lotus-spa';
-    const qr = safeQrSvgPath(hubUrl, 4);
+  it('omits Or open / Hoặc mở nhanh line when only a direct link exists and shows staff help text', () => {
+    const qr = safeQrSvgPath(signingUrl, 4);
+    expect(qr.ok).toBe(true);
+    if (!qr.ok) return;
+
+    const viHtml = buildQrStandeePosterHtml({
+      companyName: 'Phòng khám An Tâm',
+      documentTitle: 'Phiếu khám',
+      signingUrl,
+      qrSvgPath: qr.d,
+      qrViewBoxSize: qr.size,
+      paperSize: 'a5',
+      locale: 'vi',
+    });
+
+    expect(viHtml).not.toContain('Hoặc mở nhanh:');
+    expect(viHtml).not.toContain('/-/sign/d');
+    expect(viHtml).not.toContain(secretToken);
+    expect(viHtml).toContain('Không quét được mã? Nhờ nhân viên quầy gửi liên kết ký.');
+
+    const enHtml = buildQrStandeePosterHtml({
+      companyName: 'An Tam Clinic',
+      documentTitle: 'Intake Form',
+      signingUrl,
+      qrSvgPath: qr.d,
+      qrViewBoxSize: qr.size,
+      paperSize: 'a5',
+      locale: 'en',
+    });
+
+    expect(enHtml).not.toContain('Or open:');
+    expect(enHtml).not.toContain('/-/sign/d');
+    expect(enHtml).toContain('Cannot scan? Ask counter staff to share the signing link.');
+  });
+
+  it('generates a clean 1-page A5 print poster in English for a public hub link', () => {
+    const spaHubUrl = 'https://app.ludy.vn/-/sign/p/lotus-spa';
+    const qr = safeQrSvgPath(spaHubUrl, 4);
     expect(qr.ok).toBe(true);
     if (!qr.ok) return;
 
     const html = buildQrStandeePosterHtml({
       companyName: 'Lotus Spa Saigon',
       documentTitle: 'Guest Waiver Form',
-      signingUrl: hubUrl,
+      signingUrl: spaHubUrl,
       qrSvgPath: qr.d,
       qrViewBoxSize: qr.size,
       paperSize: 'a5',
@@ -255,7 +298,7 @@ describe('buildQrStandeePosterHtml', () => {
 });
 
 describe('QrStandeePosterModal & DirectLinkCard SSR', () => {
-  it('renders QrStandeePosterModal in VI with A4/A5 switcher, QR SVG, paired labels, and min-h-11 targets', () => {
+  it('renders QrStandeePosterModal in VI with A4/A5 switcher, hub fallback link, paired labels, and min-h-11 targets', () => {
     const secretToken = 'SECRET_MODAL_TOKEN_43_CHARS_NEVER_SHOWN_999';
     const html = renderLocale(
       <QrStandeePosterModal
@@ -277,31 +320,31 @@ describe('QrStandeePosterModal & DirectLinkCard SSR', () => {
     expect(html).toContain('data-testid="qr-standee-preview-svg"');
     expect(html).toContain('An Nhiên Spa');
     expect(html).toContain('Phiếu cam kết dịch vụ spa');
-    expect(html).toContain('app.ludy.vn/-/sign/d');
+    expect(html).toContain('app.ludy.vn/-/sign/p/an-nhien-spa');
     expect(html).toContain('min-h-11');
     expect(html).not.toContain(secretToken);
+    expect(html).not.toContain('/-/sign/d');
     assertPairedLabels(html);
   });
 
-  it('renders QrStandeePosterModal in EN with A5 default layout', () => {
+  it('renders staff help fallback instead of dead /-/sign/d link in direct-only modal mode', () => {
+    const secretToken = 'DIRECT_ONLY_TOKEN_43_CHARS_NEVER_SHOWN_1234';
     const html = renderLocale(
       <QrStandeePosterModal
         open
         onOpenChange={() => undefined}
-        documentTitle="Gym Membership Waiver"
-        companyName="Saigon Fit Club"
-        publicHubUrl="https://app.ludy.vn/-/sign/p/saigon-fit"
+        documentTitle="Phiếu đăng ký phòng tập"
+        companyName="Saigon Fit"
+        directUrl={`https://app.ludy.vn/-/sign/d#${secretToken}`}
         defaultSize="a5"
       />,
-      'en',
+      'vi',
     );
 
-    expect(html).toContain('Print desk QR standee (A4 / A5)');
-    expect(html).toContain('data-paper-size="a5"');
-    expect(html).toContain('Saigon Fit Club');
-    expect(html).toContain('Gym Membership Waiver');
-    expect(html).toContain('app.ludy.vn/-/sign/p/saigon-fit');
-    assertPairedLabels(html);
+    expect(html).toContain('data-testid="qr-standee-preview-staff-help"');
+    expect(html).not.toContain('data-testid="qr-standee-preview-fallback-link"');
+    expect(html).not.toContain('/-/sign/d');
+    expect(html).not.toContain(secretToken);
   });
 
   it('renders the In standee QR action alongside public signing link controls in DirectLinkCard', () => {
@@ -342,6 +385,119 @@ describe('QrStandeePosterModal & DirectLinkCard SSR', () => {
 
     expect(enHtml).toContain('data-testid="sign-open-qr-standee-poster-btn"');
     expect(enHtml).toContain('Print QR Standee');
+  });
+});
+
+describe('QrStandeePosterModal interactive switching & print fallback', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    vi.restoreAllMocks();
+  });
+
+  it('switches to A4, EN, and public hub, then passes clean A4 HTML to onPrintHtml', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const onPrintHtml = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <QrStandeePosterModal
+            open
+            onOpenChange={() => undefined}
+            documentTitle="Guest Intake Form"
+            companyName="Lotus Clinic"
+            publicHubUrl="https://app.ludy.vn/-/sign/p/lotus-clinic"
+            directUrl="https://app.ludy.vn/-/sign/d#SECRET_TOKEN_43_CHARS_ABCDEFGHIJKLMNOPQRSTU"
+            defaultSize="a5"
+            onPrintHtml={onPrintHtml}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    await act(async () => {
+      byTestId(container, 'qr-standee-size-a4-btn')?.dispatchEvent({ type: 'click', bubbles: true });
+      byTestId(container, 'qr-standee-locale-en-btn')?.dispatchEvent({ type: 'click', bubbles: true });
+      byTestId(container, 'qr-standee-source-hub-btn')?.dispatchEvent({ type: 'click', bubbles: true });
+    });
+
+    await act(async () => {
+      byTestId(container, 'qr-standee-print-btn')?.dispatchEvent({ type: 'click', bubbles: true });
+    });
+
+    expect(onPrintHtml).toHaveBeenCalledTimes(1);
+    const [html, size] = onPrintHtml.mock.calls[0] as [string, string];
+    expect(size).toBe('a4');
+    expect(html).toContain('@page { size: A4 portrait; margin: 12mm; }');
+    expect(html).toContain('1. Open your phone camera');
+    expect(html).toContain('app.ludy.vn/-/sign/p/lotus-clinic');
+  });
+
+  it('falls back to downloading standalone HTML when window.open is blocked', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const origOpen = (window as unknown as { open?: unknown }).open;
+    const openSpy = vi.fn(() => null);
+    (window as unknown as { open?: unknown }).open = openSpy;
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:standee-test');
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    const origCreateElement = document.createElement.bind(document);
+    let createdAnchor: (FakeDomNode & { href?: string; download?: string; click?: () => void }) | null = null;
+    const clickSpy = vi.fn();
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      const node = origCreateElement(tag) as unknown as FakeDomNode & {
+        href?: string;
+        download?: string;
+        click?: () => void;
+      };
+      if (tag.toLowerCase() === 'a') {
+        node.click = clickSpy;
+        createdAnchor = node;
+      }
+      return node as unknown as HTMLElement;
+    });
+
+    try {
+      await act(async () => {
+        root.render(
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <QrStandeePosterModal
+              open
+              onOpenChange={() => undefined}
+              documentTitle="Phiếu lễ tân"
+              companyName="Spa An Nhiên"
+              publicHubUrl="https://app.ludy.vn/-/sign/p/spa-an-nhien"
+              defaultSize="a5"
+            />
+          </IntlProvider>,
+        );
+      });
+
+      await act(async () => {
+        byTestId(container, 'qr-standee-print-btn')?.dispatchEvent({ type: 'click', bubbles: true });
+      });
+
+      expect(openSpy).toHaveBeenCalledWith('', '_blank');
+      expect(createUrlSpy).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(createdAnchor?.href).toBe('blob:standee-test');
+      expect(createdAnchor?.download).toBe('ludy-standee-a5-phieu-le-tan.html');
+      expect(revokeSpy).not.toThrow();
+    } finally {
+      (window as unknown as { open?: unknown }).open = origOpen;
+    }
   });
 });
 

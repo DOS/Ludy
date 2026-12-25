@@ -59,10 +59,30 @@ export function getStandeePosterInstructions(
   ];
 }
 
-/** Formats a safe, token-free short fallback link for printing on a counter standee. */
-export function formatStandeeFallbackLink(rawUrl: string): string {
-  const safeUrl = sanitizeDisplayUrl(rawUrl);
+/**
+ * Formats a safe, openable, token-free short fallback link for printing on a counter standee.
+ * Returns empty string for fragment-token direct links (/-/sign/d#<token>) because stripping
+ * the token produces a dead URL that customers cannot open by typing.
+ */
+export function formatStandeeFallbackLink(rawUrl: string | null | undefined): string {
+  if (typeof rawUrl !== 'string') return '';
+  const cleaned = rawUrl.replace(CONTROL_CHARS_RE, '').trim();
+  if (!cleaned || cleaned.includes('#')) return '';
+
+  const safeUrl = sanitizeDisplayUrl(cleaned);
   if (!safeUrl) return '';
+
+  try {
+    const parsed = new URL(safeUrl);
+    if (parsed.pathname === '/-/sign/d' || parsed.pathname === '/-/sign/d/') {
+      return '';
+    }
+  } catch {
+    if (safeUrl === '/-/sign/d' || safeUrl === '/-/sign/d/') {
+      return '';
+    }
+  }
+
   return safeUrl.replace(/^https?:\/\//i, '');
 }
 
@@ -70,6 +90,7 @@ export interface QrStandeePosterHtmlInput {
   companyName?: string | null | undefined;
   documentTitle: string;
   signingUrl: string;
+  fallbackUrl?: string | null | undefined;
   qrSvgPath: string;
   qrViewBoxSize: number;
   paperSize: StandeePosterSize;
@@ -91,7 +112,7 @@ export function buildQrStandeePosterHtml(input: QrStandeePosterHtmlInput): strin
     sanitizeLine(input.documentTitle) ||
     (locale === 'en' ? 'Public signing form' : 'Biểu mẫu ký trực tiếp');
   const deskNote = sanitizeLine(input.deskNote);
-  const fallbackLink = formatStandeeFallbackLink(input.signingUrl);
+  const fallbackLink = formatStandeeFallbackLink(input.fallbackUrl ?? input.signingUrl);
   const instructions = getStandeePosterInstructions(locale);
 
   const safePath = SAFE_QR_PATH_RE.test(input.qrSvgPath) ? input.qrSvgPath : '';
@@ -111,6 +132,10 @@ export function buildQrStandeePosterHtml(input: QrStandeePosterHtmlInput): strin
       ? 'Scan with your phone to review and sign on the spot'
       : 'Quét mã bằng điện thoại để xem và ký ngay tại quầy';
   const fallbackLabel = locale === 'en' ? 'Or open:' : 'Hoặc mở nhanh:';
+  const staffHelpText =
+    locale === 'en'
+      ? 'Cannot scan? Ask counter staff to share the signing link.'
+      : 'Không quét được mã? Nhờ nhân viên quầy gửi liên kết ký.';
   const printTip =
     locale === 'en'
       ? 'Press Ctrl+P (or Cmd+P on Mac) to print 1 clean page. Enable background graphics for brand accent.'
@@ -311,7 +336,7 @@ export function buildQrStandeePosterHtml(input: QrStandeePosterHtmlInput): strin
       ${
         fallbackLink
           ? `<div class="fallback-link"><span class="fallback-label">${escapeHtml(fallbackLabel)}</span>${escapeHtml(fallbackLink)}</div>`
-          : ''
+          : `<div class="desk-note">${escapeHtml(staffHelpText)}</div>`
       }
       ${deskNote ? `<div class="desk-note">${escapeHtml(deskNote)}</div>` : ''}
     </footer>
@@ -384,7 +409,10 @@ export function QrStandeePosterModal({
 
   const activeUrl = effectiveSource === 'direct' ? (directUrl ?? '') : (publicHubUrl ?? '');
   const safeAccent = sanitizeAccentColor(accentColor);
-  const fallbackLink = useMemo(() => formatStandeeFallbackLink(activeUrl), [activeUrl]);
+  const fallbackLink = useMemo(
+    () => formatStandeeFallbackLink(publicHubUrl ?? activeUrl),
+    [publicHubUrl, activeUrl],
+  );
   const instructions = useMemo(() => getStandeePosterInstructions(posterLocale), [posterLocale]);
   const qr = useMemo(
     () => (open && activeUrl ? safeQrSvgPath(activeUrl, SIGN_QR_QUIET_ZONE) : null),
@@ -414,6 +442,7 @@ export function QrStandeePosterModal({
       companyName: displayCompany,
       documentTitle,
       signingUrl: activeUrl,
+      fallbackUrl: publicHubUrl ?? null,
       qrSvgPath: qr.d,
       qrViewBoxSize: qr.size,
       paperSize,
@@ -450,9 +479,9 @@ export function QrStandeePosterModal({
     anchor.href = blobUrl;
     anchor.download = `ludy-standee-${paperSize}-${fileSlug}.html`;
     anchor.style.display = 'none';
-    document.body.append(anchor);
+    document.body.appendChild(anchor);
     anchor.click();
-    anchor.remove();
+    anchor.parentNode?.removeChild(anchor);
     setTimeout(() => {
       URL.revokeObjectURL(blobUrl);
     }, 1000);
@@ -585,6 +614,7 @@ export function QrStandeePosterModal({
               <Input
                 id={noteInputId}
                 value={deskNote}
+                maxLength={120}
                 onChange={(e) => setDeskNote(e.target.value)}
                 placeholder={t('deskNotePlaceholder')}
                 className="min-h-11"
@@ -671,7 +701,14 @@ export function QrStandeePosterModal({
                   >
                     {fallbackLink}
                   </p>
-                ) : null}
+                ) : (
+                  <p
+                    className="text-xs text-muted-foreground"
+                    data-testid="qr-standee-preview-staff-help"
+                  >
+                    {t('staffHelpFallback')}
+                  </p>
+                )}
                 {deskNote.trim() ? (
                   <p className="text-xs text-muted-foreground" data-testid="qr-standee-preview-note">
                     {deskNote.trim()}
