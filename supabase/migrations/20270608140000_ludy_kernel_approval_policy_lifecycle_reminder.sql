@@ -99,12 +99,39 @@ BEGIN
   END IF;
   WITH orphan AS (
     SELECT p.id, p.status AS was, p.command,
-           (CASE WHEN p.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'kernel.party.fill_contact_approved', 'crm.sales_order.create_direct_approved', 'crm.lifecycle.send_reminder_approved')
+           (CASE WHEN p.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'kernel.party.fill_contact_approved', 'crm.sales_order.create_direct_approved')
                       AND pg_catalog.lower(p.payload ->> 'partyId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                       AND NOT EXISTS (
                         SELECT 1 FROM ludy_kernel.party pt0
                         INNER JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
                         WHERE pt0.org_id = v_org AND pt0.id = (pg_catalog.lower(p.payload ->> 'partyId'))::uuid AND pt.erased_at IS NULL
+                      )
+                 THEN true
+                 WHEN p.command = 'crm.lifecycle.send_reminder_approved'
+                      AND pg_catalog.lower(p.payload ->> 'partyId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                      AND NOT EXISTS (
+                        SELECT 1 FROM ludy_kernel.party pt0
+                        INNER JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+                        WHERE pt0.org_id = v_org
+                          AND pt0.id = (pg_catalog.lower(p.payload ->> 'partyId'))::uuid
+                          AND pt.erased_at IS NULL
+                          AND NOT (
+                            pt.kind = 'person'
+                            AND pt.email IS NULL
+                            AND pt.phone IS NULL
+                            AND pt.address IS NULL
+                            AND pt.tax_code IS NULL
+                            AND pt.job_title IS NULL
+                            AND pt.website IS NULL
+                            AND EXISTS (
+                              SELECT 1 FROM ludy_kernel.contact_point cp
+                              WHERE cp.org_id = pt.org_id AND cp.party_id = pt.id AND cp.erased_at IS NOT NULL
+                            )
+                            AND NOT EXISTS (
+                              SELECT 1 FROM ludy_kernel.contact_point cp
+                              WHERE cp.org_id = pt.org_id AND cp.party_id = pt.id AND cp.erased_at IS NULL
+                            )
+                          )
                       )
                  THEN true
                  WHEN p.command = 'crm.retainer.renewal_approve'
@@ -281,12 +308,39 @@ BEGIN
         OR CASE WHEN pg_catalog.lower(p.payload ->> 'messageId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                 THEN NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = v_org AND m.id = (pg_catalog.lower(p.payload ->> 'messageId'))::uuid)
                 ELSE false END
-        OR CASE WHEN p.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'kernel.party.fill_contact_approved', 'crm.sales_order.create_direct_approved', 'crm.lifecycle.send_reminder_approved')
+        OR CASE WHEN p.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'kernel.party.fill_contact_approved', 'crm.sales_order.create_direct_approved')
                      AND pg_catalog.lower(p.payload ->> 'partyId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                 THEN NOT EXISTS (
                   SELECT 1 FROM ludy_kernel.party pt0
                   INNER JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
                   WHERE pt0.org_id = v_org AND pt0.id = (pg_catalog.lower(p.payload ->> 'partyId'))::uuid AND pt.erased_at IS NULL
+                )
+                ELSE false END
+        OR CASE WHEN p.command = 'crm.lifecycle.send_reminder_approved'
+                     AND pg_catalog.lower(p.payload ->> 'partyId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                THEN NOT EXISTS (
+                  SELECT 1 FROM ludy_kernel.party pt0
+                  INNER JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+                  WHERE pt0.org_id = v_org
+                    AND pt0.id = (pg_catalog.lower(p.payload ->> 'partyId'))::uuid
+                    AND pt.erased_at IS NULL
+                    AND NOT (
+                      pt.kind = 'person'
+                      AND pt.email IS NULL
+                      AND pt.phone IS NULL
+                      AND pt.address IS NULL
+                      AND pt.tax_code IS NULL
+                      AND pt.job_title IS NULL
+                      AND pt.website IS NULL
+                      AND EXISTS (
+                        SELECT 1 FROM ludy_kernel.contact_point cp
+                        WHERE cp.org_id = pt.org_id AND cp.party_id = pt.id AND cp.erased_at IS NOT NULL
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM ludy_kernel.contact_point cp
+                        WHERE cp.org_id = pt.org_id AND cp.party_id = pt.id AND cp.erased_at IS NULL
+                      )
+                    )
                 )
                 ELSE false END
         OR CASE WHEN p.command = 'crm.retainer.renewal_approve'

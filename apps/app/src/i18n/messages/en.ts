@@ -27795,6 +27795,7 @@ export const en = {
       promoCodeBadge: 'Voucher: {code}',
       birthdayToday: 'Birthday today ({date})',
       birthdayUpcoming: 'Birthday on {date} (in {days} days)',
+      birthdayPassed: 'Birthday on {date} ({days} days ago)',
       unknownProduct: 'Consumable item',
       reorderCycleMeta: '{days}-day cycle',
       lastOrderMeta: 'Last paid order: {date}',

@@ -233,9 +233,10 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
   const openMessageModal = (item: LifecycleDueItem) => {
     const rowKey = `${item.kind}:${item.partyId}:${item.cycleKey}`;
     const issued = issuedPromoByKey[rowKey] ?? null;
+    const promoId = issued?.promoCodeId ?? item.existingPromoCodeId ?? null;
     const defaultSlug = item.suggestedCheckoutSlug ?? '';
     setMessageItem(item);
-    setMessagePromoId(issued?.promoCodeId ?? null);
+    setMessagePromoId(promoId);
     setMessageCheckoutSlug(defaultSlug);
     setMessageSubject('');
     setMessageBody('');
@@ -244,7 +245,7 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
     suggestMessage.reset();
     suggestMessage.mutate({
       item,
-      promoCodeId: issued?.promoCodeId ?? null,
+      promoCodeId: promoId,
       checkoutSlug: defaultSlug || null,
     });
   };
@@ -394,10 +395,15 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
                     <p className="text-xs text-foreground">
                       {item.daysDelta === 0
                         ? t('birthdayToday', { date: formatDate(item.dueOn, locale) })
-                        : t('birthdayUpcoming', {
-                            date: formatDate(item.dueOn, locale),
-                            days: String(Math.abs(item.daysDelta)),
-                          })}
+                        : item.daysDelta < 0
+                          ? t('birthdayPassed', {
+                              date: formatDate(item.dueOn, locale),
+                              days: String(Math.abs(item.daysDelta)),
+                            })
+                          : t('birthdayUpcoming', {
+                              date: formatDate(item.dueOn, locale),
+                              days: String(item.daysDelta),
+                            })}
                     </p>
                   ) : (
                     <>

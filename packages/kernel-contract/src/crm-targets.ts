@@ -97,7 +97,7 @@ export const zPartyProfileSetInput = z
       ctx.addIssue({
         code: 'custom',
         path: ['birthDay'],
-        message: 'Ngày/tháng/năm sinh không hợp lệ',
+        message: 'Invalid birth date',
       });
     }
   });

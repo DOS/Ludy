@@ -2928,7 +2928,51 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
         required: ['tainted', 'birthdayCount', 'reorderCount', 'checkoutSlugs', 'items'],
       },
       annotations: READ_ONLY,
-      read: run('crm.mcp.lifecycle_due'),
+      read: async (args) => {
+        const res = await runtime.query<McpLifecycleDueResult>('crm.mcp.lifecycle_due', args, { actor, orgId });
+        let items = res.items;
+        if (items.length > 0) {
+          const partyIds = [...new Set(items.map((i) => i.partyId))];
+          const sup = await runtime.query<{ partyIds: string[] }>(
+            'kernel.mail.suppressed_parties',
+            { partyIds },
+            { actor: { type: 'system', component: 'mcp-lifecycle-due' }, orgId },
+          );
+          if (sup.partyIds.length > 0) {
+            const suppressed = new Set(sup.partyIds);
+            items = items.filter((i) => !suppressed.has(i.partyId));
+          }
+        }
+        let checkoutSlugs = res.checkoutSlugs;
+        if (checkoutSlugs.length === 0 && actor.type === 'user') {
+          try {
+            const pagesRes = await runtime.query<{
+              pages: Array<{ slug: string; status: string; catalogEnabled?: boolean; publishedAt?: string | null }>;
+            }>('social.landing_page.list', {}, { actor: { type: 'user', userId: actor.userId, aal: actor.aal }, orgId });
+            checkoutSlugs = pagesRes.pages
+              .filter((p) => p.status === 'published' && /^[a-z0-9][a-z0-9-]{0,119}$/.test(p.slug))
+              .sort((a, b) => {
+                const aCat = a.catalogEnabled ? 1 : 0;
+                const bCat = b.catalogEnabled ? 1 : 0;
+                if (bCat !== aCat) return bCat - aCat;
+                const aPub = a.publishedAt ? Date.parse(a.publishedAt) : 0;
+                const bPub = b.publishedAt ? Date.parse(b.publishedAt) : 0;
+                return bPub - aPub;
+              })
+              .map((p) => p.slug)
+              .slice(0, 20);
+          } catch {
+            checkoutSlugs = [];
+          }
+        }
+        return {
+          tainted: true as const,
+          birthdayCount: items.filter((i) => i.kind === 'birthday').length,
+          reorderCount: items.filter((i) => i.kind === 'reorder').length,
+          checkoutSlugs,
+          items,
+        };
+      },
       rows: (value) => rowCount(value.items),
     },
     {

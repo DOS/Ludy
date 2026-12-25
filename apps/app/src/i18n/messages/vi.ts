@@ -27824,6 +27824,7 @@ export const vi = {
       promoCodeBadge: 'Mã ưu đãi: {code}',
       birthdayToday: 'Sinh nhật hôm nay ({date})',
       birthdayUpcoming: 'Sinh nhật vào {date} (còn {days} ngày)',
+      birthdayPassed: 'Sinh nhật vào {date} (cách đây {days} ngày)',
       unknownProduct: 'Sản phẩm tiêu hao',
       reorderCycleMeta: 'Chu kỳ {days} ngày',
       lastOrderMeta: 'Đơn gần nhất: {date}',

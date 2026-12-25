@@ -5651,7 +5651,7 @@ async function findPersonalData(
       row: r.row,
     });
   }
-  // Customer Birthday Perks (#12846, Wave I2): find person-linked birthday fields on ludy_crm.party_profile and birthday reminder due_on on ludy_crm.lifecycle_reminder.
+  // Customer Birthday Perks (#12846, Wave I2): find person-linked birthday fields on ludy_crm.party_profile and birthday reminder due_on on ludy_crm.lifecycle_reminder across canonical merge clusters.
   const partyProfileBirthdays = await sql<{ id: string; birth_month: number | null; birth_day: number | null; birth_year: number | null; row: Record<string, unknown> }>`
     SELECT pp.id,
            pp.birth_month,
@@ -5665,11 +5665,18 @@ async function findPersonalData(
              'birth_year', pp.birth_year
            ) AS row
       FROM ludy_crm.party_profile pp
-      JOIN ludy_kernel.party p ON p.org_id = pp.org_id AND p.id = pp.party_id
+      JOIN ludy_kernel.party lp ON lp.org_id = pp.org_id AND lp.id = pp.party_id
      WHERE pp.org_id = ${orgId}::uuid
        AND (pp.birth_month IS NOT NULL OR pp.birth_day IS NOT NULL OR pp.birth_year IS NOT NULL)
-       AND p.kind = 'person'
-       AND ${partySignalFilter}
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = pp.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
      ORDER BY pp.updated_at DESC, pp.id
      LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
   if (partyProfileBirthdays.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
@@ -5696,12 +5703,19 @@ async function findPersonalData(
              'due_on', lr.due_on
            ) AS row
       FROM ludy_crm.lifecycle_reminder lr
-      JOIN ludy_kernel.party p ON p.org_id = lr.org_id AND p.id = lr.party_id
+      JOIN ludy_kernel.party lp ON lp.org_id = lr.org_id AND lp.id = lr.party_id
      WHERE lr.org_id = ${orgId}::uuid
        AND lr.kind = 'birthday'
        AND lr.due_on IS NOT NULL
-       AND p.kind = 'person'
-       AND ${partySignalFilter}
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = lr.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
      ORDER BY lr.updated_at DESC, lr.id
      LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
   if (birthdayReminderRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
@@ -7300,14 +7314,17 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.party_profile.birth_day', clearedPersonProfiles.filter((r) => r.had_birth_day).length);
       add('ludy_crm.party_profile.birth_year', clearedPersonProfiles.filter((r) => r.had_birth_year).length);
       // Customer birthday lifecycle reminders (#12846, Wave I2): scrub birthday due_on and cycle_key across the erased person's canonical merge cluster.
-      const { rows: clearedBirthdayReminders } = await sql<{ id: string }>`
+      const { rows: clearedBirthdayReminders } = await sql<{ id: string; had_due_on: boolean }>`
         UPDATE ludy_crm.lifecycle_reminder lr
            SET due_on = NULL,
                cycle_key = 'erased:' || lr.id::text,
                updated_at = ${ctx.now}
-         WHERE lr.org_id = ${ctx.orgId}::uuid
+          FROM ludy_crm.lifecycle_reminder o
+         WHERE o.org_id = lr.org_id
+           AND o.id = lr.id
+           AND lr.org_id = ${ctx.orgId}::uuid
            AND lr.kind = 'birthday'
-           AND lr.due_on IS NOT NULL
+           AND (lr.due_on IS NOT NULL OR lr.cycle_key NOT LIKE 'erased:%')
            AND lr.party_id IN (
              SELECT lp.id
                FROM ludy_kernel.party lp
@@ -7321,8 +7338,50 @@ export const personalDataErase = defineCommand({
                      AND m.kind = 'person'
                 )
            )
-         RETURNING lr.id`.execute(ctx.trx);
-      add('ludy_crm.lifecycle_reminder.due_on', clearedBirthdayReminders.length);
+         RETURNING lr.id, (o.due_on IS NOT NULL) AS had_due_on`.execute(ctx.trx);
+      add('ludy_crm.lifecycle_reminder.due_on', clearedBirthdayReminders.filter((r) => r.had_due_on).length);
+      // Scrub queued/sent 1-to-1 lifecycle reminder mail payload, subject, and recipient address across both birthday and reorder rows (#12846).
+      const { rows: allPartyLifecycleReminders } = await sql<{ id: string }>`
+        SELECT lr.id
+          FROM ludy_crm.lifecycle_reminder lr
+         WHERE lr.org_id = ${ctx.orgId}::uuid
+           AND lr.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = lr.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = lr.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )`.execute(ctx.trx);
+      if (allPartyLifecycleReminders.length > 0) {
+        const { rows: clearedLifecycleMails } = await sql<{
+          had_payload: boolean;
+          had_subject: boolean;
+          had_to_address: boolean;
+        }>`
+          UPDATE ludy_kernel.mail_message m
+             SET payload = NULL,
+                 subject = NULL,
+                 to_address = NULL
+            FROM ludy_kernel.mail_message o
+           WHERE o.org_id = m.org_id
+             AND o.id = m.id
+             AND m.org_id = ${ctx.orgId}::uuid
+             AND m.source = 'crm.lifecycle.send_reminder'
+             AND m.source_id = ANY(${allPartyLifecycleReminders.map((r) => r.id)}::uuid[])
+             AND (m.payload IS NOT NULL OR m.subject IS NOT NULL OR m.to_address IS NOT NULL)
+          RETURNING o.payload IS NOT NULL AS had_payload,
+                    o.subject IS NOT NULL AS had_subject,
+                    o.to_address IS NOT NULL AS had_to_address`.execute(ctx.trx);
+        add('ludy_kernel.mail_message.payload', clearedLifecycleMails.filter((m) => m.had_payload).length);
+        add('ludy_kernel.mail_message.subject', clearedLifecycleMails.filter((m) => m.had_subject).length);
+        add('ludy_kernel.mail_message.to_address', clearedLifecycleMails.filter((m) => m.had_to_address).length);
+      }
       // Customer loyalty manual override reason (#12391, Wave F5): clear free-text override reason across the erased person party's canonical merge cluster (keeper and merged duplicates).
       const { rows: clearedPartyLoyaltyReasons } = await sql<{ id: string }>`
         UPDATE ludy_crm.party_loyalty pl

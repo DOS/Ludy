@@ -246,7 +246,8 @@ export function checkLifecycleBirthdayCampaignWords(
     checkPlainPiece(previewText, LIFECYCLE_CAMPAIGN_PREVIEW_MAX, names, locale) ??
     checkPlainPiece(lead, LIFECYCLE_CAMPAIGN_LEAD_MAX, names, locale) ??
     checkPlainPiece(closing, LIFECYCLE_CAMPAIGN_CLOSING_MAX, names, locale) ??
-    checkPlainPiece(ctaLabel, LIFECYCLE_CAMPAIGN_CTA_MAX, names, locale);
+    checkPlainPiece(ctaLabel, LIFECYCLE_CAMPAIGN_CTA_MAX, names, locale) ??
+    (/[[\]]/.test(ctaLabel) ? 'TAINTED' : null);
   if (problem) return { kind: 'none', code: problem };
   return { kind: 'words', words: { subject, previewText, lead, closing, ctaLabel } };
 }

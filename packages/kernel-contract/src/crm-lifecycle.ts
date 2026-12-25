@@ -97,6 +97,7 @@ export const zLifecycleDueItem = z.strictObject({
   lastOrderPaidOn: zLocalDate.nullable(),
   suggestedCheckoutSlug: z.string().nullable(),
   existingAction: zLifecycleActionKind.nullable(),
+  existingPromoCodeId: zId.nullable(),
   existingPromoCode: z.string().nullable(),
   existingSnoozedUntil: z.string().nullable(),
 });

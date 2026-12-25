@@ -267,7 +267,14 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
 
     // crm.today surfaces the crm.lifecycleDue flag.
     const todayItems = await rt.query<TodayItem[]>('crm.today', {}, { actor: asUser(owner), orgId });
-    expect(todayItems.some((item) => item.key === 'crm.lifecycleDue' && item.count >= 2)).toBe(true);
+    expect(
+      todayItems.some(
+        (item) =>
+          item.id === 'lifecycle-due' &&
+          item.title.key === 'crm.lifecycleDue' &&
+          Number(item.title.params?.count ?? 0) >= 2,
+      ),
+    ).toBe(true);
 
     // 4. Email dynamic segments: crm.segment.lifecycle_parties + email.audience.preview_count.
     const segBday = await rt.query<CrmSegmentLifecyclePartiesResult>(

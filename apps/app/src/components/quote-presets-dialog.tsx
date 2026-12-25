@@ -495,6 +495,7 @@ export function QuotePresetsDialog({
                       </div>
                       <Input
                         {...c}
+                        className="min-h-11 md:min-h-8"
                         inputMode="numeric"
                         maxLength={3}
                         placeholder={t('reorderCyclePlaceholder', {

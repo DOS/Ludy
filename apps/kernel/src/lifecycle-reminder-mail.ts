@@ -13,6 +13,7 @@ const zLifecycleReminderMailPayload = z.object({
   body: z.string(),
   promoCode: z.string().nullable().optional(),
   checkoutPath: z.string().nullable().optional(),
+  checkoutUrl: z.string().url().nullable().optional(),
   locale: z.enum(['vi', 'en']).default('vi'),
 });
 
@@ -25,19 +26,48 @@ const paragraphs = (value: string): string =>
     .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`)
     .join('\n');
 
+const safeHttpUrl = (value: string | null | undefined): string | null => {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+  } catch {
+    return null;
+  }
+  return null;
+};
+
 export const lifecycleReminderMailTemplate: MailTemplate = {
   async render(input) {
     if (!input.subject) return null;
     const data = zLifecycleReminderMailPayload.parse(input.payload);
     const brand = input.brand ?? 'Ludy';
+    const checkoutUrl = safeHttpUrl(data.checkoutUrl);
+    const ctaLabel =
+      data.locale === 'en'
+        ? data.kind === 'birthday'
+          ? 'Claim your birthday perk'
+          : 'Reorder now'
+        : data.kind === 'birthday'
+          ? 'Đặt hàng với ưu đãi sinh nhật'
+          : 'Đặt mua lại ngay';
     const footer =
       data.locale === 'en'
         ? `Sent via ${brand}. Reply directly to this email if you need any help.`
         : `Thư này được gửi qua ${brand}. Bạn có thể trả lời trực tiếp email này nếu cần hỗ trợ.`;
-    const text = [data.body, '', footer].join('\n');
+    const text = [
+      data.body,
+      ...(checkoutUrl && !data.body.includes(checkoutUrl) ? ['', `${ctaLabel}: ${checkoutUrl}`] : []),
+      '',
+      footer,
+    ].join('\n');
+    const ctaHtml = checkoutUrl
+      ? `<p style="margin:16px 0"><a href="${escapeHtml(checkoutUrl)}" style="display:inline-block;padding:10px 18px;background:#111827;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600">${escapeHtml(ctaLabel)}</a></p>`
+      : '';
     const html = `<!doctype html>
 <html lang="${data.locale}"><body style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2328">
 ${paragraphs(data.body)}
+${ctaHtml}
 <p style="font-size:13px;color:#57606a">${escapeHtml(footer)}</p>
 </body></html>`;
     const replyTo = input.conversationAddress ?? null;
