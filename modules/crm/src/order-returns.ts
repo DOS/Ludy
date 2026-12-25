@@ -35,7 +35,7 @@ import {
 import { money } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { clawbackAffiliateCommissionForReturnInTrx } from './affiliates.ts';
+import { clawbackAffiliateCommissionForReturnInTrx, reverseAffiliateClawbackForReturnInTrx } from './affiliates.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -728,12 +728,20 @@ export const orderReturnClaimDecide = defineCommand({
       throw error;
     }
 
-    if (input.status === 'approved_refund_pending' || input.status === 'approved_credit') {
+    const wasRefundApproved = claim.status === 'approved_refund_pending' || claim.status === 'approved_credit';
+    const isRefundApproved = input.status === 'approved_refund_pending' || input.status === 'approved_credit';
+    if (isRefundApproved) {
       await clawbackAffiliateCommissionForReturnInTrx(ctx, {
         claimId: claim.id,
         salesOrderId: claim.sales_order_id,
         lineNo: claim.line_no,
         returnedQuantity: String(claim.quantity),
+        userId,
+      });
+    } else if (wasRefundApproved) {
+      await reverseAffiliateClawbackForReturnInTrx(ctx, {
+        claimId: claim.id,
+        salesOrderId: claim.sales_order_id,
         userId,
       });
     }

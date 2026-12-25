@@ -468,6 +468,7 @@ export function AffiliatesPage() {
                 className={PHONE_TARGET}
                 onClick={() => {
                   setPromoPartnerId('');
+                  setPromoDraft(null);
                   setPromoError(null);
                   setPromoOpen(true);
                 }}
@@ -476,14 +477,14 @@ export function AffiliatesPage() {
                 {t('actions.draftPromoKit')}
               </Button>
             )}
-            {canManage && partners.length > 0 && (
+            {canManage && partners.some((p) => p.status === 'active') && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 className={PHONE_TARGET}
                 onClick={() => {
-                  setAttrPartnerId(partners[0]?.id ?? '');
+                  setAttrPartnerId(partners.find((p) => p.status === 'active')?.id ?? '');
                   setAttrOrderId('');
                   setAttrError(null);
                   setAttrOpen(true);
@@ -701,6 +702,7 @@ export function AffiliatesPage() {
                           className={PHONE_TARGET}
                           onClick={() => {
                             setPromoPartnerId(partner.id);
+                            setPromoDraft(null);
                             setPromoError(null);
                             setPromoOpen(true);
                           }}
@@ -766,17 +768,19 @@ export function AffiliatesPage() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-xs text-muted-foreground">{t('statement.crmOnlyNote')}</p>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className={PHONE_TARGET}
-                loading={exportCsvMutation.isPending}
-                onClick={() => exportCsvMutation.mutate()}
-                data-testid="affiliates-export-csv-btn"
-              >
-                {t('actions.exportCsv')}
-              </Button>
+              {canManage && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  loading={exportCsvMutation.isPending}
+                  onClick={() => exportCsvMutation.mutate()}
+                  data-testid="affiliates-export-csv-btn"
+                >
+                  {t('actions.exportCsv')}
+                </Button>
+              )}
             </div>
           </div>
 
@@ -880,7 +884,7 @@ export function AffiliatesPage() {
                           {t('actions.markSettled')}
                         </Button>
                       )}
-                      {canEdit && row.partnerEmail && (
+                      {canManage && row.partnerEmail && (
                         <Button
                           type="button"
                           size="sm"
@@ -919,9 +923,9 @@ export function AffiliatesPage() {
                     <TableCell data-label={t('ledger.kindCol')} className="text-sm">
                       <Badge
                         variant={
-                          entry.entryKind === 'accrual'
+                          entry.entryKind === 'accrual' || entry.entryKind === 'clawback_reversal'
                             ? 'success'
-                            : entry.entryKind === 'clawback'
+                            : entry.entryKind === 'clawback' || entry.entryKind === 'carry_forward_in'
                               ? 'destructive'
                               : 'secondary'
                         }
@@ -990,8 +994,10 @@ export function AffiliatesPage() {
                 />
               )}
             </Field>
-            <div className="space-y-1.5">
-              <Label>{t('registerDialog.rateKindLabel')}</Label>
+            <div className="space-y-1.5" role="group" aria-labelledby="affiliate-register-rate-kind-label">
+              <span id="affiliate-register-rate-kind-label" className="text-sm font-medium leading-none">
+                {t('registerDialog.rateKindLabel')}
+              </span>
               <div className="grid grid-cols-2 gap-2">
                 {(['percent', 'fixed_vnd'] as const).map((rk) => (
                   <Button
@@ -1093,8 +1099,10 @@ export function AffiliatesPage() {
               updateMutation.mutate();
             }}
           >
-            <div className="space-y-1.5">
-              <Label>{t('registerDialog.rateKindLabel')}</Label>
+            <div className="space-y-1.5" role="group" aria-labelledby="affiliate-edit-rate-kind-label">
+              <span id="affiliate-edit-rate-kind-label" className="text-sm font-medium leading-none">
+                {t('registerDialog.rateKindLabel')}
+              </span>
               <div className="grid grid-cols-2 gap-2">
                 {(['percent', 'fixed_vnd'] as const).map((rk) => (
                   <Button
@@ -1197,9 +1205,9 @@ export function AffiliatesPage() {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge
                         variant={
-                          entry.entryKind === 'accrual'
+                          entry.entryKind === 'accrual' || entry.entryKind === 'clawback_reversal'
                             ? 'success'
-                            : entry.entryKind === 'clawback'
+                            : entry.entryKind === 'clawback' || entry.entryKind === 'carry_forward_in'
                               ? 'destructive'
                               : 'secondary'
                         }

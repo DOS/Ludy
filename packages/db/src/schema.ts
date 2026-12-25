@@ -2109,7 +2109,14 @@ export type CrmGiftCardLedgerTable = Refine<
 // External Collaborator (CTV / KOC) Affiliate Tracking & Monthly Commissions (#12847, Wave I3).
 export const CRM_AFFILIATE_RATE_KINDS = ['percent', 'fixed_vnd'] as const;
 export const CRM_AFFILIATE_PARTNER_STATUSES = ['active', 'paused'] as const;
-export const CRM_AFFILIATE_LEDGER_ENTRY_KINDS = ['accrual', 'clawback', 'settlement'] as const;
+export const CRM_AFFILIATE_LEDGER_ENTRY_KINDS = [
+  'accrual',
+  'clawback',
+  'clawback_reversal',
+  'carry_forward_out',
+  'carry_forward_in',
+  'settlement',
+] as const;
 export const CRM_AFFILIATE_CURRENCIES = ['VND'] as const;
 export type CrmAffiliatePartnerTable = Refine<
   G.CrmAffiliatePartnerTable,

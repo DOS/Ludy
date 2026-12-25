@@ -25490,6 +25490,9 @@ export const vi = {
     entryKind: {
       accrual: 'Ghi nhận hoa hồng',
       clawback: 'Thu hồi hoàn/hủy đơn',
+      clawback_reversal: 'Hoàn lại hoa hồng',
+      carry_forward_out: 'Kết chuyển âm sang kỳ sau',
+      carry_forward_in: 'Khấu trừ âm kỳ trước',
       settlement: 'Đã chốt chi trả',
     },
     actions: {

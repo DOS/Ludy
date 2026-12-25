@@ -871,9 +871,9 @@ describe('Engage wake feed helpers', () => {
   it('turns unsettled affiliate commission statements into zero-PII engage.affiliate_settlement_due events and fail-closed filters suppressed parties (#12847)', async () => {
     const [partnerA, partyA, partnerB, partyB] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const items = crmAffiliateSettlementItems({
-      statements: [
-        { affiliatePartnerId: partnerA, partyId: partyA, statementMonth: '2026-12', periodStart: '2026-12-01', netPayableVnd: '350000.0000', currency: 'VND', hasClawbacks: false },
-        { affiliatePartnerId: partnerB, partyId: partyB, statementMonth: '2026-12', periodStart: '2026-12-01', netPayableVnd: '180000.0000', currency: 'VND', hasClawbacks: true },
+      due: [
+        { affiliatePartnerId: partnerA, partyId: partyA, periodStart: '2026-12-01', netPayable: '350000', currency: 'VND', clawbackFlag: 'none' },
+        { affiliatePartnerId: partnerB, partyId: partyB, periodStart: '2026-12-01', netPayable: '180000', currency: 'VND', clawbackFlag: 'present' },
       ],
     });
     expect(items).toEqual([
@@ -893,16 +893,16 @@ describe('Engage wake feed helpers', () => {
       expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
-    expect(crmAffiliateSettlementItems({ statements: [] })).toEqual([]);
+    expect(crmAffiliateSettlementItems({ due: [] })).toEqual([]);
 
     const fakeRuntime = (suppressed: readonly string[] | 'throw') =>
       ({
         query: async (name: string) => {
           if (name === 'crm.wake.affiliates') {
             return {
-              statements: [
-                { affiliatePartnerId: partnerA, partyId: partyA, statementMonth: '2026-12', periodStart: '2026-12-01', netPayableVnd: '350000.0000', currency: 'VND', hasClawbacks: false },
-                { affiliatePartnerId: partnerB, partyId: partyB, statementMonth: '2026-12', periodStart: '2026-12-01', netPayableVnd: '180000.0000', currency: 'VND', hasClawbacks: true },
+              due: [
+                { affiliatePartnerId: partnerA, partyId: partyA, periodStart: '2026-12-01', netPayable: '350000', currency: 'VND', clawbackFlag: 'none' },
+                { affiliatePartnerId: partnerB, partyId: partyB, periodStart: '2026-12-01', netPayable: '180000', currency: 'VND', clawbackFlag: 'present' },
               ],
             };
           }

@@ -17,14 +17,13 @@ import {
   type AffiliateSettleMonthResult,
   type CustomerPortalLinkCreated,
   type EngageWakeAffiliateSettlements,
-  type McpAffiliatesResult,
   type PersonalDataErasure,
   type PersonalDataResult,
   type PipelineStage,
   type SalesOrder,
 } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { crmCommands, crmQueries, type McpAffiliatesResult } from '@ludy/mod-crm';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { customerPortalView } from '../../src/customer-portal-link.ts';
 import { toolsFor } from '../../src/mcp-endpoint.ts';
@@ -148,7 +147,7 @@ suite('External Collaborator (CTV / KOC) Affiliate Commissions Security Invarian
         dealId: deal.id,
         partyId: buyerPartyId,
         currency: 'VND',
-        lines: [{ kind: 'goods', description: 'Combo San Pham', unit: 'bo', quantity: '1', unitPrice, vatRate: '0%' }],
+        lines: [{ kind: 'item', description: 'Combo San Pham', unit: 'bo', quantity: '1', unitPrice, vatRate: '0%' }],
       },
       { actor, orgId },
     );
@@ -436,9 +435,9 @@ suite('External Collaborator (CTV / KOC) Affiliate Commissions Security Invarian
     expect(mcpSerialized).not.toContain(NOTE_CANARY);
     expect(mcpSerialized).not.toContain(HANDOFF_CANARY);
 
-    const wakeRead = await rt.query<EngageWakeAffiliateSettlements>('crm.wake.affiliates', { statementMonth: month }, { actor: mcpActor, orgId: orgA.orgId });
-    expect(wakeRead.statements).toHaveLength(1);
-    expect(wakeRead.statements[0]?.affiliatePartnerId).toBe(partnerA.id);
+    const wakeRead = await rt.query<EngageWakeAffiliateSettlements>('crm.wake.affiliates', {}, { actor: mcpActor, orgId: orgA.orgId });
+    expect(wakeRead.due).toHaveLength(1);
+    expect(wakeRead.due[0]?.affiliatePartnerId).toBe(partnerA.id);
     expect(JSON.stringify(wakeRead)).not.toContain(orgA.ctvEmail);
     expect(JSON.stringify(wakeRead)).not.toContain('CTV_HUB_A');
 
@@ -477,11 +476,20 @@ suite('External Collaborator (CTV / KOC) Affiliate Commissions Security Invarian
     expect(afterErase.rows[0]?.finance_handoff_note).toBeNull();
     expect(afterErase.rows[0]?.erased_at).not.toBeNull();
 
-    // 4. org_purge(30) under ludy_worker deletes Org A's affiliate ledger and partner while keeping Org B intact.
+    // 4. org_purge(30) under ludy_worker deletes Org A's affiliate ledger (including self-referencing clawbacks) and partner while keeping Org B intact.
     const dayMs = 86_400_000;
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `INSERT INTO ludy_crm.affiliate_commission_ledger
+           (org_id, affiliate_partner_id, statement_month, entry_kind, amount, currency, source_ledger_id, note)
+         SELECT org_id, affiliate_partner_id, statement_month, 'clawback', -10000.0000, 'VND', id, 'Self-ref clawback for org_purge test'
+         FROM ludy_crm.affiliate_commission_ledger
+         WHERE org_id = $1::uuid AND affiliate_partner_id = $2::uuid AND entry_kind = 'accrual'
+         LIMIT 1`,
+        [orgA.orgId, partnerA.id],
+      );
       await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1::uuid`, [orgA.orgId]);
       await c.query(
         `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)

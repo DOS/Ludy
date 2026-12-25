@@ -132,24 +132,163 @@ async function resolveCanonicalParty(
   return { id: row.id, name: row.name, email: row.email, phone: row.phone, erasedAt: row.erased_at };
 }
 
-async function isSelfPurchase(ctx: DbReader, partnerPartyId: string, buyerPartyId: string): Promise<boolean> {
-  const [partnerParty, buyerParty] = await Promise.all([
-    resolveCanonicalParty(ctx, partnerPartyId),
-    resolveCanonicalParty(ctx, buyerPartyId),
-  ]);
-  if (!partnerParty || !buyerParty) return false;
-  if (partnerParty.id === buyerParty.id) return true;
-  if (
-    partnerParty.email &&
-    buyerParty.email &&
-    partnerParty.email.trim().toLowerCase() === buyerParty.email.trim().toLowerCase()
-  ) {
-    return true;
+async function resolvePartyContactCluster(
+  ctx: DbReader,
+  partyId: string,
+): Promise<{ canonicalId: string; emails: Set<string>; phones: Set<string> } | null> {
+  const { rows: partyRows } = await sql<{
+    canonical_id: string;
+    p0_id: string;
+    p0_email: string | null;
+    p0_phone: string | null;
+    pk_email: string | null;
+    pk_phone: string | null;
+  }>`
+    SELECT
+      pk.id AS canonical_id,
+      p0.id AS p0_id,
+      p0.email AS p0_email,
+      p0.phone AS p0_phone,
+      pk.email AS pk_email,
+      pk.phone AS pk_phone
+    FROM ludy_kernel.party p0
+    JOIN ludy_kernel.party pk
+      ON pk.org_id = p0.org_id
+     AND pk.id = COALESCE(p0.duplicate_of, p0.id)
+    WHERE p0.org_id = ${ctx.orgId}::uuid
+      AND p0.id = ${partyId}::uuid
+    LIMIT 1
+  `.execute(ctx.trx);
+  const row = partyRows[0];
+  if (!row) return null;
+
+  const emails = new Set<string>();
+  const phones = new Set<string>();
+  const addEmail = (e: string | null) => {
+    if (e && e.trim()) emails.add(e.trim().toLowerCase());
+  };
+  const addPhone = (p: string | null) => {
+    const norm = normalizePhoneDigits(p);
+    if (norm) phones.add(norm);
+  };
+  addEmail(row.p0_email);
+  addEmail(row.pk_email);
+  addPhone(row.p0_phone);
+  addPhone(row.pk_phone);
+
+  // Include all active contact_points on the party cluster (canonical keeper + direct party + duplicates of keeper).
+  const { rows: cpRows } = await sql<{ kind: string; value_norm: string | null }>`
+    SELECT cp.kind, cp.value_norm
+    FROM ludy_kernel.contact_point cp
+    JOIN ludy_kernel.party p
+      ON p.org_id = cp.org_id AND p.id = cp.party_id
+    WHERE cp.org_id = ${ctx.orgId}::uuid
+      AND cp.erased_at IS NULL
+      AND cp.value_norm IS NOT NULL
+      AND (
+        p.id = ${row.canonical_id}::uuid
+        OR p.id = ${row.p0_id}::uuid
+        OR p.duplicate_of = ${row.canonical_id}::uuid
+      )
+  `.execute(ctx.trx);
+  for (const cp of cpRows) {
+    if (cp.kind === 'email') addEmail(cp.value_norm);
+    else if (cp.kind === 'phone') addPhone(cp.value_norm);
   }
-  const pPhone = normalizePhoneDigits(partnerParty.phone);
-  const bPhone = normalizePhoneDigits(buyerParty.phone);
-  if (pPhone && bPhone && pPhone === bPhone) return true;
+  return { canonicalId: row.canonical_id, emails, phones };
+}
+
+async function isSelfPurchase(ctx: DbReader, partnerPartyId: string, buyerPartyId: string): Promise<boolean> {
+  const [partnerCluster, buyerCluster] = await Promise.all([
+    resolvePartyContactCluster(ctx, partnerPartyId),
+    resolvePartyContactCluster(ctx, buyerPartyId),
+  ]);
+  if (!partnerCluster || !buyerCluster) return false;
+  if (partnerCluster.canonicalId === buyerCluster.canonicalId) return true;
+  for (const email of partnerCluster.emails) {
+    if (buyerCluster.emails.has(email)) return true;
+  }
+  for (const phone of partnerCluster.phones) {
+    if (buyerCluster.phones.has(phone)) return true;
+  }
   return false;
+}
+
+interface CarryForwardMonthItem {
+  statementMonth: string;
+  net: ReturnType<typeof money>;
+}
+
+interface CarryForwardResult {
+  carryForwardDeficit: ReturnType<typeof money>;
+  chain: CarryForwardMonthItem[];
+}
+
+function computeCarryForwardFromHistory(
+  priorMonths: Array<{ statement_month: string; m_net: string; m_settled: boolean }>,
+  targetMonth: string,
+): CarryForwardResult {
+  let deficit = money('0');
+  let chain: CarryForwardMonthItem[] = [];
+  for (const m of priorMonths) {
+    if (m.statement_month >= targetMonth) break;
+    if (m.m_settled) continue;
+    const net = money(m.m_net);
+    if (deficit.lessThan(0)) {
+      const combined = deficit.plus(net);
+      if (combined.greaterThanOrEqualTo(0)) {
+        deficit = money('0');
+        chain = [];
+      } else {
+        deficit = combined;
+        if (!net.isZero()) {
+          chain.push({ statementMonth: m.statement_month, net });
+        }
+      }
+    } else if (net.lessThan(0)) {
+      deficit = net;
+      chain = [{ statementMonth: m.statement_month, net }];
+    }
+  }
+  return { carryForwardDeficit: deficit, chain };
+}
+
+async function loadPriorCarryForwardByPartner(
+  ctx: DbReader,
+  partnerIds: readonly string[],
+  targetMonth: string,
+): Promise<Map<string, CarryForwardResult>> {
+  const result = new Map<string, CarryForwardResult>();
+  if (partnerIds.length === 0) return result;
+  const { rows } = await sql<{
+    affiliate_partner_id: string;
+    statement_month: string;
+    m_net: string;
+    m_settled: boolean;
+  }>`
+    SELECT
+      l.affiliate_partner_id,
+      l.statement_month,
+      COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind <> 'settlement'), 0)::text AS m_net,
+      COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false) AS m_settled
+    FROM ludy_crm.affiliate_commission_ledger l
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.affiliate_partner_id = ANY(${partnerIds}::uuid[])
+      AND l.statement_month < ${targetMonth}
+    GROUP BY l.affiliate_partner_id, l.statement_month
+    ORDER BY l.affiliate_partner_id ASC, l.statement_month ASC
+  `.execute(ctx.trx);
+
+  const grouped = new Map<string, Array<{ statement_month: string; m_net: string; m_settled: boolean }>>();
+  for (const r of rows) {
+    const list = grouped.get(r.affiliate_partner_id) ?? [];
+    list.push(r);
+    grouped.set(r.affiliate_partner_id, list);
+  }
+  for (const id of partnerIds) {
+    result.set(id, computeCarryForwardFromHistory(grouped.get(id) ?? [], targetMonth));
+  }
+  return result;
 }
 
 async function resolveDefaultPublishedLandingSlug(ctx: DbReader): Promise<string | null> {
@@ -273,7 +412,7 @@ async function loadPartnerView(ctx: DbReader, partnerId: string): Promise<Affili
         SELECT
           pg_catalog.count(*) FILTER (WHERE l.entry_kind = 'accrual')::int AS order_count,
           COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'accrual'), 0)::numeric(20,4) AS accrued,
-          COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'clawback'), 0)::numeric(20,4) AS clawback,
+          COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('clawback', 'clawback_reversal')), 0)::numeric(20,4) AS clawback,
           COALESCE(pg_catalog.sum(-l.amount) FILTER (WHERE l.entry_kind = 'settlement'), 0)::numeric(20,4) AS settled
         FROM ludy_crm.affiliate_commission_ledger l
         WHERE l.org_id = ap.org_id AND l.affiliate_partner_id = ap.id
@@ -403,6 +542,7 @@ export async function accrueAffiliateCommissionInTrx(
   if (order.status !== 'confirmed' || order.currency !== 'VND') return null;
 
   // Lock affiliate_partner AFTER sales_order to maintain consistent lock ordering across all commands.
+  // Note: status='paused' only blocks NEW order attribution, never accrual on already-attributed orders.
   const partner = await ctx.trx
     .selectFrom('ludy_crm.affiliate_partner')
     .select(['id', 'party_id', 'code_norm', 'rate_kind', 'rate_value', 'status', 'erased_at'])
@@ -410,7 +550,7 @@ export async function accrueAffiliateCommissionInTrx(
     .where('id', '=', order.affiliate_partner_id)
     .forUpdate()
     .executeTakeFirst();
-  if (!partner || partner.erased_at !== null || partner.status !== 'active') return null;
+  if (!partner || partner.erased_at !== null) return null;
 
   // Enforce anti-self-purchase against canonical buyer cluster.
   if (await isSelfPurchase(ctx, partner.party_id, order.party_id)) return null;
@@ -468,17 +608,47 @@ export async function accrueAffiliateCommissionInTrx(
     .returning(['id'])
     .executeTakeFirst();
 
-  if (!inserted) {
-    const again = await ctx.trx
-      .selectFrom('ludy_crm.affiliate_commission_ledger')
-      .select(['id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('sales_order_id', '=', order.id)
-      .where('entry_kind', '=', 'accrual')
-      .executeTakeFirst();
-    return again ? loadLedgerEntryById(ctx, again.id) : null;
+  const accrualEntry = inserted
+    ? await loadLedgerEntryById(ctx, inserted.id)
+    : await (async () => {
+        const again = await ctx.trx
+          .selectFrom('ludy_crm.affiliate_commission_ledger')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('sales_order_id', '=', order.id)
+          .where('entry_kind', '=', 'accrual')
+          .executeTakeFirst();
+        return again ? loadLedgerEntryById(ctx, again.id) : null;
+      })();
+
+  // Apply clawbacks for any refund/credit return claims already approved on this order before payment/attribution.
+  if (accrualEntry) {
+    const { rows: preApprovedClaims } = await sql<{
+      id: string;
+      line_no: number;
+      quantity: string;
+    }>`
+      SELECT id, line_no, quantity::text AS quantity
+      FROM ludy_crm.order_return_claim
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND sales_order_id = ${order.id}::uuid
+        AND (
+          status IN ('approved_refund_pending', 'approved_credit')
+          OR final_decision IN ('approved_refund_pending', 'approved_credit')
+        )
+      ORDER BY created_at ASC, id ASC
+    `.execute(ctx.trx);
+    for (const claim of preApprovedClaims) {
+      await clawbackAffiliateCommissionForReturnInTrx(ctx, {
+        claimId: claim.id,
+        salesOrderId: order.id,
+        lineNo: claim.line_no,
+        returnedQuantity: claim.quantity,
+        userId: params.userId,
+      });
+    }
   }
-  return loadLedgerEntryById(ctx, inserted.id);
+  return accrualEntry;
 }
 
 export async function clawbackAffiliateCommissionForReturnInTrx(
@@ -509,28 +679,36 @@ export async function clawbackAffiliateCommissionForReturnInTrx(
     .forUpdate()
     .executeTakeFirst();
 
-  // Idempotency check for this return claim.
-  const existingForClaim = await ctx.trx
-    .selectFrom('ludy_crm.affiliate_commission_ledger')
-    .select(['id'])
-    .where('org_id', '=', ctx.orgId)
-    .where('order_return_claim_id', '=', params.claimId)
-    .where('entry_kind', '=', 'clawback')
-    .executeTakeFirst();
-  if (existingForClaim) {
-    return loadLedgerEntryById(ctx, existingForClaim.id);
+  // Idempotency check based on net clawback for this return claim (supports refund reversal & re-approval).
+  const { rows: claimNetRows } = await sql<{ net_claim_clawback: string; latest_id: string | null }>`
+    SELECT
+      COALESCE(pg_catalog.sum(amount) FILTER (WHERE entry_kind IN ('clawback', 'clawback_reversal')), 0)::text AS net_claim_clawback,
+      (
+        SELECT l2.id FROM ludy_crm.affiliate_commission_ledger l2
+        WHERE l2.org_id = ${ctx.orgId}::uuid
+          AND l2.order_return_claim_id = ${params.claimId}::uuid
+          AND l2.entry_kind = 'clawback'
+        ORDER BY l2.created_at DESC, l2.id DESC
+        LIMIT 1
+      ) AS latest_id
+    FROM ludy_crm.affiliate_commission_ledger
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND order_return_claim_id = ${params.claimId}::uuid
+  `.execute(ctx.trx);
+  if (money(claimNetRows[0]?.net_claim_clawback ?? '0').lessThan(0)) {
+    return claimNetRows[0]?.latest_id ? loadLedgerEntryById(ctx, claimNetRows[0].latest_id) : null;
   }
 
-  // Compute remaining un-clawed-back commission on this order.
+  // Compute remaining un-clawed-back commission on this order (net of prior clawbacks & reversals).
   const { rows: clawRows } = await sql<{ total_clawback: string }>`
     SELECT COALESCE(pg_catalog.sum(amount), 0)::text AS total_clawback
     FROM ludy_crm.affiliate_commission_ledger
     WHERE org_id = ${ctx.orgId}::uuid
       AND sales_order_id = ${params.salesOrderId}::uuid
-      AND entry_kind = 'clawback'
+      AND entry_kind IN ('clawback', 'clawback_reversal')
   `.execute(ctx.trx);
   const accruedAmt = money(accrual.amount);
-  const priorClawback = money(clawRows[0]?.total_clawback ?? '0'); // negative or 0
+  const priorClawback = money(clawRows[0]?.total_clawback ?? '0'); // <= 0
   const remaining = accruedAmt.plus(priorClawback);
   if (remaining.lessThanOrEqualTo(0)) return null;
 
@@ -567,6 +745,7 @@ export async function clawbackAffiliateCommissionForReturnInTrx(
   const clawbackPos = proportional.greaterThan(remaining) ? remaining : proportional;
   if (clawbackPos.lessThanOrEqualTo(0)) return null;
 
+  const proportionalNetBase = money(accrual.order_net_base ?? '0').times(orderRatio).toDecimalPlaces(0);
   const baseMonth = currentVietnamMonth(ctx.now.getTime());
   const statementMonth = await findNextUnsettledMonth(ctx, accrual.affiliate_partner_id, baseMonth);
 
@@ -579,7 +758,7 @@ export async function clawbackAffiliateCommissionForReturnInTrx(
       entry_kind: 'clawback',
       amount: clawbackPos.neg().toFixed(4),
       currency: 'VND',
-      order_net_base: returnedValue.toDecimalPlaces(0).toFixed(4),
+      order_net_base: proportionalNetBase.toFixed(4),
       rate_kind: accrual.rate_kind,
       rate_value: accrual.rate_value,
       sales_order_id: params.salesOrderId,
@@ -590,7 +769,90 @@ export async function clawbackAffiliateCommissionForReturnInTrx(
       note: 'Automatic commission clawback on approved return/refund claim',
       actor_user_id: params.userId,
     })
-    .onConflict((oc) => oc.doNothing())
+    .returning(['id'])
+    .executeTakeFirst();
+
+  return inserted ? loadLedgerEntryById(ctx, inserted.id) : null;
+}
+
+export async function reverseAffiliateClawbackForReturnInTrx(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  params: {
+    claimId: string;
+    salesOrderId: string;
+    userId: string | null;
+  },
+): Promise<AffiliateLedgerEntryView | null> {
+  const accrual = await ctx.trx
+    .selectFrom('ludy_crm.affiliate_commission_ledger')
+    .select(['id', 'affiliate_partner_id', 'order_net_base', 'rate_kind', 'rate_value'])
+    .where('org_id', '=', ctx.orgId)
+    .where('sales_order_id', '=', params.salesOrderId)
+    .where('entry_kind', '=', 'accrual')
+    .executeTakeFirst();
+  if (!accrual) return null;
+
+  await ctx.trx
+    .selectFrom('ludy_crm.affiliate_partner')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', accrual.affiliate_partner_id)
+    .forUpdate()
+    .executeTakeFirst();
+
+  const { rows: claimNetRows } = await sql<{ net_claim_clawback: string; last_clawback_id: string | null; last_net_base: string | null }>`
+    SELECT
+      COALESCE(pg_catalog.sum(amount) FILTER (WHERE entry_kind IN ('clawback', 'clawback_reversal')), 0)::text AS net_claim_clawback,
+      (
+        SELECT l2.id FROM ludy_crm.affiliate_commission_ledger l2
+        WHERE l2.org_id = ${ctx.orgId}::uuid
+          AND l2.order_return_claim_id = ${params.claimId}::uuid
+          AND l2.entry_kind = 'clawback'
+        ORDER BY l2.created_at DESC, l2.id DESC
+        LIMIT 1
+      ) AS last_clawback_id,
+      (
+        SELECT l2.order_net_base::text FROM ludy_crm.affiliate_commission_ledger l2
+        WHERE l2.org_id = ${ctx.orgId}::uuid
+          AND l2.order_return_claim_id = ${params.claimId}::uuid
+          AND l2.entry_kind = 'clawback'
+        ORDER BY l2.created_at DESC, l2.id DESC
+        LIMIT 1
+      ) AS last_net_base
+    FROM ludy_crm.affiliate_commission_ledger
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND order_return_claim_id = ${params.claimId}::uuid
+  `.execute(ctx.trx);
+
+  const netClaim = money(claimNetRows[0]?.net_claim_clawback ?? '0');
+  if (netClaim.greaterThanOrEqualTo(0)) return null;
+
+  const restoreAmt = netClaim.neg().toDecimalPlaces(0);
+  if (restoreAmt.lessThanOrEqualTo(0)) return null;
+
+  const baseMonth = currentVietnamMonth(ctx.now.getTime());
+  const statementMonth = await findNextUnsettledMonth(ctx, accrual.affiliate_partner_id, baseMonth);
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_crm.affiliate_commission_ledger')
+    .values({
+      org_id: ctx.orgId,
+      affiliate_partner_id: accrual.affiliate_partner_id,
+      statement_month: statementMonth,
+      entry_kind: 'clawback_reversal',
+      amount: restoreAmt.toFixed(4),
+      currency: 'VND',
+      order_net_base: claimNetRows[0]?.last_net_base ?? accrual.order_net_base,
+      rate_kind: accrual.rate_kind,
+      rate_value: accrual.rate_value,
+      sales_order_id: params.salesOrderId,
+      order_return_claim_id: params.claimId,
+      source_ledger_id: claimNetRows[0]?.last_clawback_id ?? accrual.id,
+      payout_ref: null,
+      finance_handoff_note: null,
+      note: 'Automatic commission restoration after return refund decision reversal',
+      actor_user_id: params.userId,
+    })
     .returning(['id'])
     .executeTakeFirst();
 
@@ -623,7 +885,7 @@ export async function clawbackAffiliateCommissionForOrderCancelInTrx(
     FROM ludy_crm.affiliate_commission_ledger
     WHERE org_id = ${ctx.orgId}::uuid
       AND sales_order_id = ${params.salesOrderId}::uuid
-      AND entry_kind = 'clawback'
+      AND entry_kind IN ('clawback', 'clawback_reversal')
   `.execute(ctx.trx);
   const remaining = money(accrual.amount).plus(money(clawRows[0]?.total_clawback ?? '0'));
   if (remaining.lessThanOrEqualTo(0)) return null;
@@ -876,7 +1138,7 @@ export const affiliateAttributeOrder = defineCommand({
     const userId = requireUserActor(ctx.actor);
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
-      .select(['id', 'party_id', 'status', 'payment_status', 'affiliate_partner_id', 'version'])
+      .select(['id', 'quote_id', 'party_id', 'status', 'payment_status', 'affiliate_partner_id', 'version'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.salesOrderId)
       .forUpdate()
@@ -922,8 +1184,22 @@ export const affiliateAttributeOrder = defineCommand({
       .execute();
 
     let accruedEntry: AffiliateLedgerEntryView | null = null;
-    if (order.status === 'confirmed' && order.payment_status === 'paid') {
-      accruedEntry = await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: order.id, userId });
+    if (order.status === 'confirmed') {
+      let isPaid = order.payment_status === 'paid';
+      if (!isPaid && order.quote_id !== null) {
+        const linkedQuote = await ctx.trx
+          .selectFrom('ludy_crm.quote')
+          .select(['payment_status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', order.quote_id)
+          .executeTakeFirst();
+        if (linkedQuote?.payment_status === 'paid') {
+          isPaid = true;
+        }
+      }
+      if (isPaid) {
+        accruedEntry = await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: order.id, userId });
+      }
     }
 
     ctx.audit({
@@ -981,19 +1257,94 @@ export const affiliateSettleMonth = defineCommand({
     }
 
     const { rows: sumRows } = await sql<{ net_payable: string }>`
-      SELECT COALESCE(pg_catalog.sum(amount) FILTER (WHERE entry_kind IN ('accrual', 'clawback')), 0)::text AS net_payable
+      SELECT COALESCE(pg_catalog.sum(amount) FILTER (WHERE entry_kind <> 'settlement'), 0)::text AS net_payable
       FROM ludy_crm.affiliate_commission_ledger
       WHERE org_id = ${ctx.orgId}::uuid
         AND affiliate_partner_id = ${partner.id}::uuid
         AND statement_month = ${input.statementMonth}
     `.execute(ctx.trx);
-    const netPayable = money(sumRows[0]?.net_payable ?? '0').toDecimalPlaces(0);
+    const carryMap = await loadPriorCarryForwardByPartner(ctx, [partner.id], input.statementMonth);
+    const carry = carryMap.get(partner.id) ?? { carryForwardDeficit: money('0'), chain: [] };
+    const monthRawNet = money(sumRows[0]?.net_payable ?? '0');
+    const netPayable = monthRawNet.plus(carry.carryForwardDeficit).toDecimalPlaces(0);
     if (netPayable.lessThanOrEqualTo(0)) {
       throw new DomainError(
         'AFFILIATE_NOTHING_TO_SETTLE',
         422,
         `Không có số dư hoa hồng dương để chốt thanh toán cho kỳ ${input.statementMonth}`,
       );
+    }
+
+    // Consume prior unsettled negative balance chain via zero-sum paired carry-forward ledger entries.
+    if (carry.carryForwardDeficit.lessThan(0)) {
+      for (const item of carry.chain) {
+        if (item.net.lessThan(0)) {
+          await ctx.trx
+            .insertInto('ludy_crm.affiliate_commission_ledger')
+            .values({
+              org_id: ctx.orgId,
+              affiliate_partner_id: partner.id,
+              statement_month: item.statementMonth,
+              entry_kind: 'carry_forward_out',
+              amount: item.net.neg().toFixed(4),
+              currency: 'VND',
+              order_net_base: null,
+              rate_kind: null,
+              rate_value: null,
+              sales_order_id: null,
+              order_return_claim_id: null,
+              source_ledger_id: null,
+              payout_ref: null,
+              finance_handoff_note: null,
+              note: `Carry forward negative balance to ${input.statementMonth}`,
+              actor_user_id: userId,
+            })
+            .execute();
+        } else if (item.net.greaterThan(0)) {
+          await ctx.trx
+            .insertInto('ludy_crm.affiliate_commission_ledger')
+            .values({
+              org_id: ctx.orgId,
+              affiliate_partner_id: partner.id,
+              statement_month: item.statementMonth,
+              entry_kind: 'carry_forward_in',
+              amount: item.net.neg().toFixed(4),
+              currency: 'VND',
+              order_net_base: null,
+              rate_kind: null,
+              rate_value: null,
+              sales_order_id: null,
+              order_return_claim_id: null,
+              source_ledger_id: null,
+              payout_ref: null,
+              finance_handoff_note: null,
+              note: `Offset prior negative balance carried into ${input.statementMonth}`,
+              actor_user_id: userId,
+            })
+            .execute();
+        }
+      }
+      await ctx.trx
+        .insertInto('ludy_crm.affiliate_commission_ledger')
+        .values({
+          org_id: ctx.orgId,
+          affiliate_partner_id: partner.id,
+          statement_month: input.statementMonth,
+          entry_kind: 'carry_forward_in',
+          amount: carry.carryForwardDeficit.toFixed(4),
+          currency: 'VND',
+          order_net_base: null,
+          rate_kind: null,
+          rate_value: null,
+          sales_order_id: null,
+          order_return_claim_id: null,
+          source_ledger_id: null,
+          payout_ref: null,
+          finance_handoff_note: null,
+          note: `Prior negative balance carried forward into ${input.statementMonth}`,
+          actor_user_id: userId,
+        })
+        .execute();
     }
 
     let insertedId: string;
@@ -1241,7 +1592,7 @@ async function buildMonthlyStatement(
         pg_catalog.count(*) FILTER (WHERE l.entry_kind = 'clawback')::int AS clawback_count,
         COALESCE(pg_catalog.sum(l.order_net_base) FILTER (WHERE l.entry_kind = 'accrual'), 0)::text AS order_net_base,
         COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'accrual'), 0)::text AS accrued,
-        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'clawback'), 0)::text AS clawback,
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('clawback', 'clawback_reversal', 'carry_forward_in', 'carry_forward_out')), 0)::text AS clawback,
         COALESCE(pg_catalog.sum(-l.amount) FILTER (WHERE l.entry_kind = 'settlement'), 0)::text AS settled_amount,
         COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false) AS settled,
         pg_catalog.max(l.created_at) FILTER (WHERE l.entry_kind = 'settlement') AS settled_at,
@@ -1263,7 +1614,7 @@ async function buildMonthlyStatement(
         ${partnerClause}
       GROUP BY ap.id, ap.party_id, pk.name, p.name, pk.email, p.email, ap.code_norm, ap.status, ap.rate_kind, ap.rate_value, ap.finance_handoff_note
       ORDER BY
-        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('accrual', 'clawback')), 0) DESC,
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind <> 'settlement'), 0) DESC,
         ap.code_norm ASC
     `.execute(ctx.trx),
     sql<LedgerRowRaw>`
@@ -1306,6 +1657,9 @@ async function buildMonthlyStatement(
     `.execute(ctx.trx),
   ]);
 
+  const unsettledPartnerIds = partnerAggRes.rows.filter((r) => !r.settled).map((r) => r.affiliate_partner_id);
+  const carryByPartner = await loadPriorCarryForwardByPartner(ctx, unsettledPartnerIds, statementMonth);
+
   let totalOrders = 0;
   let totalAccrued = money('0');
   let totalClawback = money('0');
@@ -1316,7 +1670,8 @@ async function buildMonthlyStatement(
 
   const rows: AffiliateMonthlyPartnerRow[] = partnerAggRes.rows.map((r) => {
     const accrued = money(r.accrued);
-    const clawback = money(r.clawback);
+    const carryDeficit = r.settled ? money('0') : (carryByPartner.get(r.affiliate_partner_id)?.carryForwardDeficit ?? money('0'));
+    const clawback = money(r.clawback).plus(carryDeficit);
     const netPayable = accrued.plus(clawback);
     const settledAmt = money(r.settled_amount);
     const hasClawback = clawback.lessThan(0);
@@ -1392,7 +1747,7 @@ export const affiliatePartnerList = defineQuery({
       ? sql`AND (ap.code_norm ILIKE ${`%${searchTerm.toUpperCase()}%`} OR COALESCE(pk.name, p.name) ILIKE ${`%${searchTerm}%`})`
       : sql``;
 
-    const [res, fallbackSlug] = await Promise.all([
+    const [res, totalsRes, fallbackSlug] = await Promise.all([
       sql<PartnerRowRaw>`
         SELECT
           ap.id,
@@ -1424,7 +1779,7 @@ export const affiliatePartnerList = defineQuery({
           SELECT
             pg_catalog.count(*) FILTER (WHERE l.entry_kind = 'accrual')::int AS order_count,
             COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'accrual'), 0)::numeric(20,4) AS accrued,
-            COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'clawback'), 0)::numeric(20,4) AS clawback,
+            COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('clawback', 'clawback_reversal')), 0)::numeric(20,4) AS clawback,
             COALESCE(pg_catalog.sum(-l.amount) FILTER (WHERE l.entry_kind = 'settlement'), 0)::numeric(20,4) AS settled
           FROM ludy_crm.affiliate_commission_ledger l
           WHERE l.org_id = ap.org_id AND l.affiliate_partner_id = ap.id
@@ -1436,25 +1791,31 @@ export const affiliatePartnerList = defineQuery({
         ORDER BY (ap.status = 'active') DESC, ap.created_at DESC, ap.id DESC
         LIMIT ${limit}
       `.execute(ctx.trx),
+      sql<{ active_count: number; paused_count: number; total_outstanding: string }>`
+        SELECT
+          pg_catalog.count(*) FILTER (WHERE ap.status = 'active')::int AS active_count,
+          pg_catalog.count(*) FILTER (WHERE ap.status = 'paused')::int AS paused_count,
+          COALESCE(pg_catalog.sum(GREATEST(COALESCE(bal.net_bal, 0), 0)), 0)::text AS total_outstanding
+        FROM ludy_crm.affiliate_partner ap
+        LEFT JOIN LATERAL (
+          SELECT COALESCE(pg_catalog.sum(l.amount), 0)::numeric(20,4) AS net_bal
+          FROM ludy_crm.affiliate_commission_ledger l
+          WHERE l.org_id = ap.org_id AND l.affiliate_partner_id = ap.id
+        ) bal ON true
+        WHERE ap.org_id = ${ctx.orgId}::uuid
+          AND ap.erased_at IS NULL
+      `.execute(ctx.trx),
       resolveDefaultPublishedLandingSlug(ctx),
     ]);
 
     const partners = res.rows.map((r) => mapPartnerView(r, fallbackSlug));
-    let activeCount = 0;
-    let pausedCount = 0;
-    let totalOutstanding = money('0');
-    for (const p of partners) {
-      if (p.status === 'active') activeCount += 1;
-      else pausedCount += 1;
-      const out = money(p.outstandingVnd);
-      if (out.greaterThan(0)) totalOutstanding = totalOutstanding.plus(out);
-    }
+    const totalsRow = totalsRes.rows[0];
 
     return zAffiliatePartnerListResult.parse({
       partners,
-      activeCount,
-      pausedCount,
-      totalOutstandingVnd: trimDecimal(totalOutstanding.toFixed(4)),
+      activeCount: Number(totalsRow?.active_count ?? 0),
+      pausedCount: Number(totalsRow?.paused_count ?? 0),
+      totalOutstandingVnd: trimDecimal(money(totalsRow?.total_outstanding ?? '0').toFixed(4)),
     });
   },
 });
@@ -1820,37 +2181,52 @@ export const crmWakeAffiliates = defineQuery({
     }>`
       SELECT
         ap.id AS affiliate_partner_id,
-        COALESCE(pk.id, p.id) AS party_id,
+        pk.id AS party_id,
         l.statement_month,
-        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('accrual', 'clawback')), 0)::text AS net_payable,
-        COALESCE(pg_catalog.bool_or(l.entry_kind = 'clawback'), false) AS has_clawback
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind <> 'settlement'), 0)::text AS net_payable,
+        COALESCE(pg_catalog.bool_or(l.entry_kind IN ('clawback', 'carry_forward_in')), false) AS has_clawback
       FROM ludy_crm.affiliate_commission_ledger l
       JOIN ludy_crm.affiliate_partner ap
         ON ap.org_id = l.org_id AND ap.id = l.affiliate_partner_id
       JOIN ludy_kernel.party p
         ON p.org_id = ap.org_id AND p.id = ap.party_id AND p.erased_at IS NULL
-      LEFT JOIN ludy_kernel.party pk
+      INNER JOIN ludy_kernel.party pk
         ON pk.org_id = p.org_id AND pk.id = COALESCE(p.duplicate_of, p.id) AND pk.erased_at IS NULL
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND ap.erased_at IS NULL
         AND l.statement_month IN (${prevMonth}, ${curMonth})
-      GROUP BY ap.id, COALESCE(pk.id, p.id), l.statement_month
+      GROUP BY ap.id, pk.id, l.statement_month
       HAVING NOT COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false)
-         AND COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('accrual', 'clawback')), 0) > 0
+         AND COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind <> 'settlement'), 0) > 0
       ORDER BY l.statement_month ASC, ap.id ASC
       LIMIT ${WAKE_AFFILIATES_MAX}
     `.execute(ctx.trx);
 
-    return zEngageWakeAffiliateSettlements.parse({
-      due: rows.map((r) => ({
+    const uniquePartnerIds = [...new Set(rows.map((r) => r.affiliate_partner_id))];
+    const [carryPrev, carryCur] = await Promise.all([
+      loadPriorCarryForwardByPartner(ctx, uniquePartnerIds, prevMonth),
+      loadPriorCarryForwardByPartner(ctx, uniquePartnerIds, curMonth),
+    ]);
+
+    const due: EngageWakeAffiliateSettlements['due'] = [];
+    for (const r of rows) {
+      const carry =
+        r.statement_month === prevMonth
+          ? (carryPrev.get(r.affiliate_partner_id)?.carryForwardDeficit ?? money('0'))
+          : (carryCur.get(r.affiliate_partner_id)?.carryForwardDeficit ?? money('0'));
+      const adjustedNet = money(r.net_payable).plus(carry);
+      if (adjustedNet.lessThanOrEqualTo(0)) continue;
+      due.push({
         affiliatePartnerId: r.affiliate_partner_id,
         partyId: r.party_id,
         periodStart: statementMonthStartDate(r.statement_month),
-        netPayable: trimDecimal(r.net_payable),
+        netPayable: trimDecimal(adjustedNet.toFixed(4)),
         currency: 'VND',
-        clawbackFlag: r.has_clawback ? 'present' : 'none',
-      })),
-    });
+        clawbackFlag: r.has_clawback || carry.lessThan(0) ? 'present' : 'none',
+      });
+    }
+
+    return zEngageWakeAffiliateSettlements.parse({ due });
   },
 });
 

@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.affiliate_commission_ledger (
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
   affiliate_partner_id uuid NOT NULL,
   statement_month text NOT NULL CHECK (statement_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
-  entry_kind text NOT NULL CHECK (entry_kind IN ('accrual', 'clawback', 'settlement')),
+  entry_kind text NOT NULL CHECK (entry_kind IN ('accrual', 'clawback', 'clawback_reversal', 'carry_forward_out', 'carry_forward_in', 'settlement')),
   amount numeric(20,4) NOT NULL CHECK (amount <> 0),
   currency text NOT NULL DEFAULT 'VND' REFERENCES ludy_kernel.currency (code) CHECK (currency = 'VND'),
   order_net_base numeric(20,4) CHECK (order_net_base IS NULL OR order_net_base >= 0),
@@ -117,12 +117,11 @@ CREATE TABLE IF NOT EXISTS ludy_crm.affiliate_commission_ledger (
   CONSTRAINT affiliate_ledger_return_fk
     FOREIGN KEY (org_id, order_return_claim_id) REFERENCES ludy_crm.order_return_claim (org_id, id) ON DELETE RESTRICT,
   CONSTRAINT affiliate_ledger_source_fk
-    FOREIGN KEY (org_id, source_ledger_id) REFERENCES ludy_crm.affiliate_commission_ledger (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, source_ledger_id) REFERENCES ludy_crm.affiliate_commission_ledger (org_id, id) ON DELETE CASCADE,
   CONSTRAINT affiliate_ledger_sign_ck
     CHECK (
-      (entry_kind = 'accrual' AND amount > 0)
-      OR (entry_kind = 'clawback' AND amount < 0)
-      OR (entry_kind = 'settlement' AND amount < 0)
+      (entry_kind IN ('accrual', 'clawback_reversal', 'carry_forward_out') AND amount > 0)
+      OR (entry_kind IN ('clawback', 'carry_forward_in', 'settlement') AND amount < 0)
     )
 );
 
@@ -130,9 +129,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_crm_affiliate_ledger_order_accrual
   ON ludy_crm.affiliate_commission_ledger (org_id, sales_order_id)
   WHERE entry_kind = 'accrual' AND sales_order_id IS NOT NULL;
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_crm_affiliate_ledger_return_clawback
+CREATE INDEX IF NOT EXISTS idx_crm_affiliate_ledger_return_claim
   ON ludy_crm.affiliate_commission_ledger (org_id, order_return_claim_id)
-  WHERE entry_kind = 'clawback' AND order_return_claim_id IS NOT NULL;
+  WHERE order_return_claim_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_crm_affiliate_ledger_source
+  ON ludy_crm.affiliate_commission_ledger (org_id, source_ledger_id)
+  WHERE source_ledger_id IS NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_crm_affiliate_ledger_cancel_clawback
   ON ludy_crm.affiliate_commission_ledger (org_id, sales_order_id)
@@ -158,6 +161,30 @@ SELECT ludy_kernel.apply_tenant_rls('ludy_crm.affiliate_commission_ledger');
 REVOKE ALL ON ludy_crm.affiliate_commission_ledger FROM PUBLIC;
 REVOKE UPDATE, DELETE ON ludy_crm.affiliate_commission_ledger FROM ludy_tenant;
 GRANT SELECT, INSERT ON ludy_crm.affiliate_commission_ledger TO ludy_tenant;
+
+-- Append-only immutability guard: ledger rows are never updated; only org_purge (system/no actor) may delete.
+CREATE OR REPLACE FUNCTION ludy_crm.affiliate_commission_ledger_guard()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_actor text := NULLIF(pg_catalog.current_setting('ludy.actor_type', true), '');
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    RAISE EXCEPTION 'AFFILIATE_LEDGER_IMMUTABLE' USING ERRCODE = '42501', DETAIL = 'affiliate_commission_ledger is append-only';
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    IF v_actor IS NULL OR v_actor = 'system' THEN
+      RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'AFFILIATE_LEDGER_IMMUTABLE' USING ERRCODE = '42501', DETAIL = 'affiliate_commission_ledger rows cannot be deleted';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ludy_crm.affiliate_commission_ledger_guard() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS affiliate_commission_ledger_guard ON ludy_crm.affiliate_commission_ledger;
+CREATE TRIGGER affiliate_commission_ledger_guard
+  BEFORE UPDATE OR DELETE ON ludy_crm.affiliate_commission_ledger
+  FOR EACH ROW EXECUTE FUNCTION ludy_crm.affiliate_commission_ledger_guard();
 
 -- ============================================================================
 -- 3. Add affiliate attribution columns to ludy_crm.sales_order & restate guard
@@ -1018,15 +1045,37 @@ BEGIN
       AND ap.erased_at IS NULL
       AND ap_p.erased_at IS NULL
       AND ap_p.id <> v_party_id
+      AND ap_p0.id <> v_party_id
       AND NOT (
         v_email <> ''
-        AND ap_p.email IS NOT NULL
-        AND pg_catalog.lower(pg_catalog.btrim(ap_p.email)) = v_email
+        AND (
+          (ap_p.email IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(ap_p.email)) = v_email)
+          OR (ap_p0.email IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(ap_p0.email)) = v_email)
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.contact_point cp
+            WHERE cp.org_id = ap.org_id
+              AND cp.party_id IN (ap_p0.id, ap_p.id)
+              AND cp.kind = 'email'
+              AND cp.erased_at IS NULL
+              AND cp.value_norm = v_email
+          )
+        )
       )
       AND NOT (
         v_phone_k IS NOT NULL
-        AND ap_p.phone IS NOT NULL
-        AND ludy_kernel.phone_key(ap_p.phone) = v_phone_k
+        AND (
+          (ap_p.phone IS NOT NULL AND ludy_kernel.phone_key(ap_p.phone) = v_phone_k)
+          OR (ap_p0.phone IS NOT NULL AND ludy_kernel.phone_key(ap_p0.phone) = v_phone_k)
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.contact_point cp
+            WHERE cp.org_id = ap.org_id
+              AND cp.party_id IN (ap_p0.id, ap_p.id)
+              AND cp.kind = 'phone'
+              AND cp.erased_at IS NULL
+              AND cp.value_norm IS NOT NULL
+              AND ludy_kernel.phone_key(cp.value_norm) = v_phone_k
+          )
+        )
       )
     LIMIT 1;
   END IF;
@@ -1255,6 +1304,8 @@ DECLARE
   v_aff_cur_settled boolean := false;
   v_aff_life_net numeric(20,4) := 0;
   v_aff_life_settled numeric(20,4) := 0;
+  v_aff_carry_deficit numeric(20,4) := 0;
+  v_aff_m_rec record;
   v_aff_months jsonb := '[]'::jsonb;
 BEGIN
   IF p_token IS NULL OR pg_catalog.length(p_token) <> 43 OR p_token !~ '^[A-Za-z0-9_-]{43}$' THEN
@@ -2287,9 +2338,9 @@ BEGIN
     SELECT
       COALESCE(pg_catalog.count(*) FILTER (WHERE l.statement_month = v_aff_month AND l.entry_kind = 'accrual'), 0)::int,
       COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.statement_month = v_aff_month AND l.entry_kind = 'accrual'), 0)::numeric(20,4),
-      COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.statement_month = v_aff_month AND l.entry_kind = 'clawback'), 0)::numeric(20,4),
+      COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.statement_month = v_aff_month AND l.entry_kind IN ('clawback', 'clawback_reversal', 'carry_forward_in', 'carry_forward_out')), 0)::numeric(20,4),
       COALESCE(pg_catalog.bool_or(l.statement_month = v_aff_month AND l.entry_kind = 'settlement'), false),
-      COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('accrual', 'clawback')), 0)::numeric(20,4),
+      COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind <> 'settlement'), 0)::numeric(20,4),
       COALESCE(pg_catalog.sum(-l.amount) FILTER (WHERE l.entry_kind = 'settlement'), 0)::numeric(20,4)
     INTO
       v_aff_cur_orders,
@@ -2302,6 +2353,37 @@ BEGIN
     WHERE l.org_id = v_link.org_id
       AND l.affiliate_partner_id = v_aff.id;
 
+    -- Carry forward prior unsettled negative balances (< current month) when current month is not yet settled.
+    v_aff_carry_deficit := 0;
+    IF NOT v_aff_cur_settled THEN
+      FOR v_aff_m_rec IN
+        SELECT
+          l.statement_month,
+          COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind <> 'settlement'), 0)::numeric(20,4) AS m_net,
+          COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false) AS m_settled
+        FROM ludy_crm.affiliate_commission_ledger l
+        WHERE l.org_id = v_link.org_id
+          AND l.affiliate_partner_id = v_aff.id
+          AND l.statement_month < v_aff_month
+        GROUP BY l.statement_month
+        ORDER BY l.statement_month ASC
+      LOOP
+        IF v_aff_m_rec.m_settled THEN
+          CONTINUE;
+        END IF;
+        IF v_aff_carry_deficit < 0 THEN
+          IF v_aff_carry_deficit + v_aff_m_rec.m_net >= 0 THEN
+            v_aff_carry_deficit := 0;
+          ELSE
+            v_aff_carry_deficit := v_aff_carry_deficit + v_aff_m_rec.m_net;
+          END IF;
+        ELSIF v_aff_m_rec.m_net < 0 THEN
+          v_aff_carry_deficit := v_aff_m_rec.m_net;
+        END IF;
+      END LOOP;
+    END IF;
+
+    v_aff_cur_clawback := v_aff_cur_clawback + v_aff_carry_deficit;
     v_aff_cur_net := v_aff_cur_accrued + v_aff_cur_clawback;
 
     SELECT COALESCE(
@@ -2324,7 +2406,7 @@ BEGIN
         l.statement_month,
         pg_catalog.count(*) FILTER (WHERE l.entry_kind = 'accrual')::int AS order_count,
         COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'accrual'), 0)::numeric(20,4) AS accrued,
-        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'clawback'), 0)::numeric(20,4) AS clawback,
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('clawback', 'clawback_reversal', 'carry_forward_in', 'carry_forward_out')), 0)::numeric(20,4) AS clawback,
         COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false) AS settled,
         pg_catalog.max(l.created_at) FILTER (WHERE l.entry_kind = 'settlement') AS settled_at
       FROM ludy_crm.affiliate_commission_ledger l
@@ -3005,9 +3087,9 @@ BEGIN
   RETURN NEXT;
 END $$;
 
--- migration-lint: cross-module #12629 restated org_purge EXECUTE matrix: revoke from PUBLIC
+-- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: revoke from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
--- migration-lint: cross-module #12629 restated org_purge EXECUTE matrix: revoke from non-owner roles
+-- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: revoke from non-owner roles
 DO $$
 DECLARE
   v_role name;
@@ -3016,9 +3098,9 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    -- migration-lint: cross-module #12629 restated org_purge EXECUTE matrix: revoke from non-owner roles
+    -- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
--- migration-lint: cross-module #12629 restated org_purge EXECUTE matrix: grant to ludy_worker only
+-- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;

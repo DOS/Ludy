@@ -17,7 +17,14 @@ export const AFFILIATE_PARTNER_STATUSES = ['active', 'paused'] as const;
 export type AffiliatePartnerStatus = (typeof AFFILIATE_PARTNER_STATUSES)[number];
 export const zAffiliatePartnerStatus = z.enum(AFFILIATE_PARTNER_STATUSES);
 
-export const AFFILIATE_LEDGER_ENTRY_KINDS = ['accrual', 'clawback', 'settlement'] as const;
+export const AFFILIATE_LEDGER_ENTRY_KINDS = [
+  'accrual',
+  'clawback',
+  'clawback_reversal',
+  'carry_forward_out',
+  'carry_forward_in',
+  'settlement',
+] as const;
 export type AffiliateLedgerEntryKind = (typeof AFFILIATE_LEDGER_ENTRY_KINDS)[number];
 export const zAffiliateLedgerEntryKind = z.enum(AFFILIATE_LEDGER_ENTRY_KINDS);
 
@@ -86,7 +93,8 @@ export function statementMonthStartDate(month: string): string {
 export function escapeAffiliateCsvCell(raw: string | number | null | undefined): string {
   if (raw === null || raw === undefined) return '';
   let text = String(raw).replace(/\r\n/g, ' ').replace(/[\r\n]/g, ' ');
-  if (/^[=+\-@\t]/.test(text)) {
+  // Keep legitimate signed decimal numbers numeric for spreadsheets while guarding formula prefixes (including leading whitespace).
+  if (!/^-?\d+(?:\.\d+)?$/.test(text) && /^[\t\r ]*[=+\-@\t\r]/.test(text)) {
     text = `'${text}`;
   }
   if (/[",]/.test(text)) {
@@ -211,7 +219,7 @@ export const zAffiliatePartnerRegisterInput = z
     if (input.rateKind === 'percent' && (!(val > 0) || val > 100)) {
       ctx.addIssue({ code: 'custom', path: ['rateValue'], message: 'percent rate must be between 0 and 100' });
     }
-    if (input.rateKind === 'fixed_vnd' && (!(val > 0) || val > 1_000_000_000)) {
+    if (input.rateKind === 'fixed_vnd' && (!(val >= 1) || val > 1_000_000_000)) {
       ctx.addIssue({ code: 'custom', path: ['rateValue'], message: 'fixed_vnd rate must be between 1 and 1,000,000,000' });
     }
   });
@@ -247,7 +255,7 @@ export const zAffiliatePartnerUpdateInput = z
       if (input.rateKind === 'percent' && (!(val > 0) || val > 100)) {
         ctx.addIssue({ code: 'custom', path: ['rateValue'], message: 'percent rate must be between 0 and 100' });
       }
-      if (input.rateKind === 'fixed_vnd' && (!(val > 0) || val > 1_000_000_000)) {
+      if (input.rateKind === 'fixed_vnd' && (!(val >= 1) || val > 1_000_000_000)) {
         ctx.addIssue({ code: 'custom', path: ['rateValue'], message: 'fixed_vnd rate must be between 1 and 1,000,000,000' });
       }
     }

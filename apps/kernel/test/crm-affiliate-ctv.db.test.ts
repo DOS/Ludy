@@ -32,6 +32,9 @@ import {
   type CustomerPortalLinkCreated,
   type OrderReturnClaimItem,
   type PipelineStage,
+  type Quote,
+  type QuoteDecided,
+  type QuoteSent,
   type SalesOrder,
 } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -135,7 +138,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
         currency: 'VND',
         lines: [
           {
-            kind: 'goods',
+            kind: 'item',
             description: 'Set Tra Oolong Cao Cap',
             unit: 'hop',
             quantity: opts.quantity ?? '2',
@@ -200,6 +203,16 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     const actor = asUser(owner);
     const month = currentVietnamMonth();
     const nextMonth = nextStatementMonth(month);
+    const monthAfterNext = nextStatementMonth(nextMonth);
+
+    // Seed published landing page matching ctv1.defaultLandingSlug.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_social.landing_page (org_id, slug, status, title, headline, catalog_enabled, created_by, updated_by, published_at)
+         VALUES ($1::uuid, 'tra-tet-2027', 'published', 'Tra Tet 2027', 'Uu dai Tet', true, $2::uuid, $2::uuid, now())`,
+        [orgId, owner],
+      ),
+    );
 
     // 1. Register CTV 1 (10% of net subtotal) and CTV 2 (fixed 50,000 VND per paid order).
     const ctv1 = await rt.execute<AffiliatePartnerView>(
@@ -261,9 +274,10 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     );
     expect(attr1.accruedEntry).toBeNull(); // unpaid order -> no accrual yet
 
+    const order1AfterAttr = await rt.query<SalesOrder>('crm.sales_order.get', { orderId: order1.id }, { actor, orgId });
     await rt.execute(
       'crm.sales_order.confirm_payment',
-      { orderId: order1.id, version: order1.version, mode: 'manual' },
+      { orderId: order1.id, version: order1AfterAttr.version, mode: 'manual' },
       { actor, orgId },
     );
 
@@ -288,7 +302,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       {
         salesOrderId: order1.id,
         lineNo: 1,
-        claimType: 'return_refund',
+        claimType: 'return',
         quantity: '1',
         reason: 'Hop bi mop khi van chuyen',
         evidenceNote: null,
@@ -305,6 +319,35 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       { actor, orgId },
     );
 
+    // Verify refund decision reversal restores commission (+45,000 clawback_reversal), and re-approving claws back again!
+    await rt.execute(
+      'crm.order_return_claim.decide',
+      {
+        claimId: claim.id,
+        status: 'rejected',
+        resolutionNote: 'Kiem tra lai khong du dieu kien hoan',
+      },
+      { actor, orgId },
+    );
+    const stmtAfterReverse = await rt.query<AffiliateMonthlyStatementResult>(
+      'crm.affiliate.monthly_statement',
+      { statementMonth: month, affiliatePartnerId: ctv1.id },
+      { actor, orgId },
+    );
+    expect(stmtAfterReverse.rows[0]?.clawbackVnd).toBe('0');
+    expect(stmtAfterReverse.rows[0]?.netPayableVnd).toBe('90000');
+    expect(stmtAfterReverse.entries.some((e) => e.entryKind === 'clawback_reversal' && e.amount === '45000')).toBe(true);
+
+    await rt.execute(
+      'crm.order_return_claim.decide',
+      {
+        claimId: claim.id,
+        status: 'approved_refund_pending',
+        resolutionNote: 'Xac nhan lai hoan 1 hop',
+      },
+      { actor, orgId },
+    );
+
     const stmtBeforeSettle = await rt.query<AffiliateMonthlyStatementResult>(
       'crm.affiliate.monthly_statement',
       { statementMonth: month },
@@ -312,13 +355,13 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     );
     const row1 = stmtBeforeSettle.rows.find((r) => r.affiliatePartnerId === ctv1.id);
     expect(row1?.orderCount).toBe(1);
-    expect(row1?.clawbackCount).toBe(1);
+    expect(row1?.clawbackCount).toBe(2);
     expect(row1?.accruedVnd).toBe('90000');
     expect(row1?.clawbackVnd).toBe('-45000');
     expect(row1?.netPayableVnd).toBe('45000');
-    expect(row1?.hasAnomalyFlag).toBe(true); // clawback is 50% >= 20% threshold
+    expect(row1?.hasAnomalyFlag).toBe(true); // clawback is 50% >= 30% threshold
 
-    // 4. Formula-safe UTF-8 BOM CSV export escapes leading `=` and `+` cells!
+    // 4. Formula-safe UTF-8 BOM CSV export escapes leading `=` text cells while keeping negative numbers numeric!
     const csvRes = await rt.query<AffiliateStatementCsvResult>(
       'crm.affiliate.statement_csv',
       { statementMonth: month },
@@ -327,6 +370,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     expect(csvRes.csv.startsWith('\uFEFF')).toBe(true);
     expect(csvRes.csv).toContain(`'=CTV Lan full-flow`);
     expect(csvRes.csv).toContain(`'=SUM(A1:A2)`);
+    expect(csvRes.csv).toContain(',-45000,');
 
     // 5. Settle current month (45,000 VND) -> strictly CRM-side, ZERO Finance journal entries!
     const settled = await rt.execute<AffiliateSettleMonthResult>(
@@ -348,7 +392,9 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     );
     expect(Number(journalCount.rows[0]!.n)).toBe(0);
 
-    // 6. Settled-month clawback rollover: Order 2 attributed to CTV 2, paid, settled, then cancelled -> clawback rolls into nextMonth!
+    // 6. Settled-month clawback rollover + multi-month negative carry-forward deduction (zero overpayment!):
+    //    Order 2 attributed to CTV 2 (+50,000 fixed), paid, delivered, settled in `month`, then returned -> -50,000 rolls into `nextMonth`.
+    //    When CTV 2 earns +120,000 in `monthAfterNext`, settling `monthAfterNext` deducts the -50,000 deficit and settles ONLY 70,000!
     const order2 = await createDirectOrder(orgId, owner, buyerPartyId, {
       unitPrice: '400000',
       quantity: '1',
@@ -359,9 +405,15 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       { salesOrderId: order2.id, affiliatePartnerId: ctv2.id },
       { actor, orgId },
     );
+    const order2AfterAttr = await rt.query<SalesOrder>('crm.sales_order.get', { orderId: order2.id }, { actor, orgId });
     await rt.execute(
       'crm.sales_order.confirm_payment',
-      { orderId: order2.id, version: order2.version, mode: 'manual' },
+      { orderId: order2.id, version: order2AfterAttr.version, mode: 'manual' },
+      { actor, orgId },
+    );
+    await rt.execute(
+      'crm.sales_order.deliver',
+      { orderId: order2.id, lineNo: 1, quantity: '1' },
       { actor, orgId },
     );
     await rt.execute(
@@ -369,10 +421,25 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       { affiliatePartnerId: ctv2.id, statementMonth: month, payoutRef: 'VCB-CTV2-001' },
       { actor, orgId },
     );
-    const freshOrder2 = await rt.query<SalesOrder>('crm.sales_order.get', { orderId: order2.id }, { actor, orgId });
+    const claim2 = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      {
+        salesOrderId: order2.id,
+        lineNo: 1,
+        claimType: 'return',
+        quantity: '1',
+        reason: 'Khach hoan toan bo sau khi chot ky',
+        evidenceNote: null,
+      },
+      { actor, orgId },
+    );
     await rt.execute(
-      'crm.sales_order.cancel',
-      { orderId: order2.id, version: freshOrder2.version, reason: 'Khach huy don sau khi thanh toan' },
+      'crm.order_return_claim.decide',
+      {
+        claimId: claim2.id,
+        status: 'approved_refund_pending',
+        resolutionNote: 'Dong y hoan don 2',
+      },
       { actor, orgId },
     );
 
@@ -385,7 +452,119 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     expect(nextStmt.rows[0]?.clawbackVnd).toBe('-50000');
     expect(nextStmt.rows[0]?.netPayableVnd).toBe('-50000');
 
-    // 7. Customer Hub read-only CTV card reflects settled & current totals without exposing buyer PII.
+    // Negative month cannot be settled.
+    await expect(
+      rt.execute(
+        'crm.affiliate.settle_month',
+        { affiliatePartnerId: ctv2.id, statementMonth: nextMonth, payoutRef: 'VCB-NEG-FAIL' },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'AFFILIATE_NOTHING_TO_SETTLE', status: 422 });
+
+    // Seed a +120,000 accrual in `monthAfterNext` for CTV 2 and verify carry-forward deducts -50,000 -> net payable 70,000!
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.affiliate_commission_ledger
+           (org_id, affiliate_partner_id, statement_month, entry_kind, amount, currency, order_net_base, rate_kind, rate_value, note, actor_user_id)
+         VALUES ($1::uuid, $2::uuid, $3, 'accrual', 120000.0000, 'VND', 1200000.0000, 'fixed_vnd', 50000.0000, 'Future period accrual', $4::uuid)`,
+        [orgId, ctv2.id, monthAfterNext, owner],
+      ),
+    );
+    const futureStmtBefore = await rt.query<AffiliateMonthlyStatementResult>(
+      'crm.affiliate.monthly_statement',
+      { statementMonth: monthAfterNext, affiliatePartnerId: ctv2.id },
+      { actor, orgId },
+    );
+    expect(futureStmtBefore.rows[0]?.accruedVnd).toBe('120000');
+    expect(futureStmtBefore.rows[0]?.clawbackVnd).toBe('-50000');
+    expect(futureStmtBefore.rows[0]?.netPayableVnd).toBe('70000');
+
+    const settledFuture = await rt.execute<AffiliateSettleMonthResult>(
+      'crm.affiliate.settle_month',
+      { affiliatePartnerId: ctv2.id, statementMonth: monthAfterNext, payoutRef: 'VCB-CTV2-002' },
+      { actor, orgId },
+    );
+    expect(settledFuture.settledAmountVnd).toBe('70000');
+
+    // After settlement, prior negative month is consumed (net 0) and lifetime settled equals lifetime net earned (120,000).
+    const nextStmtAfter = await rt.query<AffiliateMonthlyStatementResult>(
+      'crm.affiliate.monthly_statement',
+      { statementMonth: nextMonth, affiliatePartnerId: ctv2.id },
+      { actor, orgId },
+    );
+    expect(nextStmtAfter.rows[0]?.netPayableVnd).toBe('0');
+    const ctv2Detail = await rt.query<AffiliatePartnerDetail>(
+      'crm.affiliate.partner_get',
+      { affiliatePartnerId: ctv2.id },
+      { actor, orgId },
+    );
+    expect(ctv2Detail.partner.lifetimeNetEarnedVnd).toBe('120000');
+    expect(ctv2Detail.partner.lifetimeSettledVnd).toBe('120000');
+    expect(ctv2Detail.partner.outstandingVnd).toBe('0');
+
+    // 7. Quote-paid order manual attribution accrues immediately, and cancelling that order claws back the accrual.
+    const stages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor, orgId });
+    const openStage = stages.find((s) => s.kind === 'open')!;
+    const qDeal = await rt.execute<{ id: string }>(
+      'crm.deal.create',
+      { title: 'Quote Paid Deal', stageId: openStage.id, partyId: buyerPartyId, amount: '600000', currency: 'VND', expectedClose: '2027-07-01' },
+      { actor, orgId },
+    );
+    const quote = await rt.execute<Quote>(
+      'crm.quote.save',
+      { dealId: qDeal.id, currency: 'VND', lines: [{ kind: 'item', description: 'Goi Qua', unit: 'goi', quantity: '1', unitPrice: '600000', vatRate: '0%' }] },
+      { actor, orgId },
+    );
+    const sent = await rt.execute<QuoteSent>('crm.quote.send', { quoteId: quote.id, version: quote.version, via: 'link' }, { actor, orgId });
+    const accepted = await rt.execute<QuoteDecided>('crm.quote.accept', { quoteId: quote.id, version: sent.quote.version }, { actor, orgId });
+    const qAfterAccept = await rt.query<Quote>('crm.quote.get', { quoteId: quote.id }, { actor, orgId });
+    await rt.execute<Quote>('crm.quote.confirm_payment', { quoteId: quote.id, version: qAfterAccept.version, mode: 'manual' }, { actor, orgId });
+
+    const attrQuoteOrder = await rt.execute<AffiliateAttributeOrderResult>(
+      'crm.affiliate.attribute_order',
+      { salesOrderId: accepted.orderId!, affiliatePartnerId: ctv2.id },
+      { actor, orgId },
+    );
+    expect(attrQuoteOrder.accruedEntry?.amount).toBe('50000');
+    const qOrderFresh = await rt.query<SalesOrder>('crm.sales_order.get', { orderId: accepted.orderId! }, { actor, orgId });
+    await rt.execute('crm.sales_order.cancel', { orderId: accepted.orderId!, version: qOrderFresh.version, reason: 'Huy don sau khi thanh toan bao gia' }, { actor, orgId });
+    const ctv2AfterQuoteCancel = await rt.query<AffiliatePartnerDetail>(
+      'crm.affiliate.partner_get',
+      { affiliatePartnerId: ctv2.id },
+      { actor, orgId },
+    );
+    expect(ctv2AfterQuoteCancel.partner.outstandingVnd).toBe('0');
+
+    // 8. Pre-accrual return (delivered unpaid order -> approved return -> then paid) applies accrual AND clawback atomically!
+    const preReturnOrder = await createDirectOrder(orgId, owner, buyerPartyId, {
+      unitPrice: '500000',
+      quantity: '2',
+      vatRate: '0%',
+    });
+    await rt.execute('crm.affiliate.attribute_order', { salesOrderId: preReturnOrder.id, affiliatePartnerId: ctv1.id }, { actor, orgId });
+    await rt.execute('crm.sales_order.deliver', { orderId: preReturnOrder.id, lineNo: 1, quantity: '2' }, { actor, orgId });
+    const preClaim = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      { salesOrderId: preReturnOrder.id, lineNo: 1, claimType: 'return', quantity: '1', reason: 'Hoan 1 hop truoc khi thanh toan', evidenceNote: null },
+      { actor, orgId },
+    );
+    await rt.execute('crm.order_return_claim.decide', { claimId: preClaim.id, status: 'approved_refund_pending', resolutionNote: 'Duyet hoan 1 hop' }, { actor, orgId });
+
+    // Pause ctv1 BEFORE paying preReturnOrder: already-attributed order MUST still accrue (and apply pre-approved return clawback)!
+    await rt.execute('crm.affiliate.partner_set_status', { affiliatePartnerId: ctv1.id, status: 'paused' }, { actor, orgId });
+    const preOrderFresh = await rt.query<SalesOrder>('crm.sales_order.get', { orderId: preReturnOrder.id }, { actor, orgId });
+    await rt.execute('crm.sales_order.confirm_payment', { orderId: preReturnOrder.id, version: preOrderFresh.version, mode: 'manual' }, { actor, orgId });
+
+    const ctv1AfterPausedPay = await rt.query<AffiliatePartnerDetail>(
+      'crm.affiliate.partner_get',
+      { affiliatePartnerId: ctv1.id },
+      { actor, orgId },
+    );
+    // Original settled net = 45,000; preReturnOrder accrued 100,000 - 50,000 pre-approved return clawback = +50,000 -> total 95,000!
+    expect(ctv1AfterPausedPay.partner.lifetimeNetEarnedVnd).toBe('95000');
+    expect(ctv1AfterPausedPay.partner.outstandingVnd).toBe('50000');
+
+    // 9. Customer Hub read-only CTV card reflects settled & current totals without exposing buyer PII.
     const hubLink = await rt.execute<CustomerPortalLinkCreated>(
       'crm.customer_portal.link_create',
       { partyId: ctvPartyId },
@@ -394,18 +573,14 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     const hub = await customerPortalView(rt, { token: hubLink.token });
     expect(hub?.affiliate?.code).toBe('CTV_LAN');
     expect(hub?.affiliate?.currentMonthSettled).toBe(true);
-    expect(hub?.affiliate?.lifetimeNetEarned).toBe('45000');
+    expect(hub?.affiliate?.lifetimeNetEarned).toBe('95000');
     expect(hub?.affiliate?.lifetimeSettled).toBe('45000');
 
-    // 8. Pause & resume partner + partner list totals.
-    await rt.execute(
-      'crm.affiliate.partner_set_status',
-      { affiliatePartnerId: ctv1.id, status: 'paused' },
-      { actor, orgId },
-    );
-    const listed = await rt.query<AffiliatePartnerListResult>('crm.affiliate.partner_list', {}, { actor, orgId });
-    expect(listed.activeCount).toBe(1);
-    expect(listed.pausedCount).toBe(1);
+    // 10. Filtered partner_list still returns unfiltered activeCount & pausedCount.
+    const listedPausedOnly = await rt.query<AffiliatePartnerListResult>('crm.affiliate.partner_list', { status: 'paused' }, { actor, orgId });
+    expect(listedPausedOnly.partners).toHaveLength(1);
+    expect(listedPausedOnly.activeCount).toBe(1);
+    expect(listedPausedOnly.pausedCount).toBe(1);
   });
 
   it('redirects /q/<code> with ?ctv=<code>, attributes landing-page checkout orders, ignores paused/self-purchase silently, and runs Uy/Dy AI-on + AI-off + stale settlement guard', async () => {

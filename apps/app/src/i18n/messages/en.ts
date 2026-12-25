@@ -25461,6 +25461,9 @@ export const en = {
     entryKind: {
       accrual: 'Commission accrued',
       clawback: 'Return/cancel clawback',
+      clawback_reversal: 'Clawback restored',
+      carry_forward_out: 'Deficit carried out',
+      carry_forward_in: 'Prior deficit offset',
       settlement: 'Marked settled',
     },
     actions: {
