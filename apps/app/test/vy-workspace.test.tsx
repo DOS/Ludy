@@ -300,4 +300,24 @@ describe('VyWorkspacePage', () => {
     expect(container.querySelector('[data-testid="coworker-chat-status"]')).toBeNull();
     expect(container.querySelector('[data-testid="coworker-chat-input"]')).not.toBeNull();
   });
+
+  it('renders Tasks & Activity filter tabs without ellipsis truncation and with mobile 44px touch targets (#12954)', async () => {
+    const container = await mountPage('en');
+    const tablist = container.querySelector('[data-testid="vy-rail-filter-tabs"]');
+    expect(tablist).not.toBeNull();
+    const tablistClass = tablist?.getAttribute('class') ?? '';
+    expect(tablistClass).toContain('flex-wrap');
+    expect(tablistClass).not.toContain('grid-cols-4');
+
+    const tabs = tablist?.querySelectorAll('[role="tab"]') ?? [];
+    expect(tabs.length).toBe(4);
+    for (const tab of tabs) {
+      const tabClass = tab.getAttribute('class') ?? '';
+      expect(tabClass).toContain('whitespace-nowrap');
+      expect(tabClass).toContain('max-md:min-h-11');
+      expect(tabClass).not.toContain('truncate');
+    }
+    const labels = Array.from(tabs).map((tab) => tab.textContent?.trim());
+    expect(labels).toEqual(['All', 'Important', 'Suggested', 'In progress']);
+  });
 });
