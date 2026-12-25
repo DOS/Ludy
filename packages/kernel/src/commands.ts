@@ -65,7 +65,15 @@ import { extractionCommands, legalEntityMoveRefused, readAgainIn, refuseWhileRee
 import { ingestFileRow, zIngestFile } from './files.ts';
 import { createOrgCommand, myOrgs, orgCreateCommand, type OrgCreateLimits, type OrgSummary } from './identity.ts';
 import { syncExternalOrgCommand, syncExternalOrgSystemCommand } from './external-org-sync.ts';
-import { acceptInvite, createInvite, inviteCreateCommand, revokeInvite, type InviteLimits } from './invites.ts';
+import {
+  acceptInvite,
+  createInvite,
+  inviteAcceptCommand,
+  inviteCreateCommand,
+  revokeInvite,
+  type InviteLimits,
+  type SeatCeilingSnapshotReader,
+} from './invites.ts';
 import { mailCommands, queueContactMail, queueMemberMail } from './mail.ts';
 import { mailReplyStopCommands } from './mail-reply-stop.ts';
 import { auditLogCommands } from './audit-log.ts';
@@ -1420,7 +1428,6 @@ export async function revokeOwnSessionsWithoutOrg(runtime: Runtime, actor: UserA
 
 const otherKernelCommands = [
   revokeInvite,
-  acceptInvite,
   changeMemberRole,
   removeMember,
   ingestFile,
@@ -1510,6 +1517,8 @@ export function buildKernelCommands(
     appBusy?: Readonly<Record<string, AppBusyProbe>>;
     // Deployment modules and org entitlements for effective module checks (kernel.member.home_layout.save).
     apps?: HomeLayoutAppsOptions;
+    // Server-side billing snapshot reader for commercial quota hooks (seat ceiling in invites, #12738).
+    billingSnapshot?: SeatCeilingSnapshotReader | undefined;
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
   } = {},
@@ -1518,9 +1527,13 @@ export function buildKernelCommands(
     options.orgCreateLimits || options.shippedModules
       ? orgCreateCommand(options.orgCreateLimits, options.shippedModules ? { shipped: options.shippedModules } : {})
       : createOrgCommand,
-    options.inviteLimits || options.messageIdDomain
-      ? inviteCreateCommand(options.inviteLimits, { messageIdDomain: options.messageIdDomain })
+    options.inviteLimits || options.messageIdDomain || options.billingSnapshot
+      ? inviteCreateCommand(options.inviteLimits, {
+          messageIdDomain: options.messageIdDomain,
+          billingSnapshot: options.billingSnapshot,
+        })
       : createInvite,
+    options.billingSnapshot ? inviteAcceptCommand({ billingSnapshot: options.billingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
   ...zaloShareInfoCommands,
     ...(options.youtubeOrgDailyBudget !== undefined ? buildConversationCommands({ youtubeOrgDailyBudget: options.youtubeOrgDailyBudget }) : conversationCommands),

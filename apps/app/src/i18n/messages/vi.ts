@@ -54512,6 +54512,7 @@ export const vi = {
       INVITE_USED: 'Lời mời này đã được sử dụng',
       INVITE_RATE_LIMITED: 'Đã gửi quá nhiều lời mời; hãy thử lại sau',
       TOO_MANY_INVITES: 'Tổ chức đang có quá nhiều lời mời chờ; hãy thu hồi bớt',
+      QUOTA_EXCEEDED: 'Tổ chức đã đạt giới hạn của gói hiện tại; hãy nâng cấp gói hoặc giảm bớt mức sử dụng',
       NOT_SUPPRESSED: 'Địa chỉ này không bị chặn',
       SUPPRESSION_NOT_FOUND: 'Không tìm thấy mục chặn email đang hoạt động',
       MAIL_COMPLAINT_LIFT: 'Người nhận đã báo thư là spam; chỉ chính họ đăng ký lại mới bỏ chặn được',
