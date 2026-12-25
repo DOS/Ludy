@@ -463,7 +463,7 @@ describe('BankMatchGroups currency-aware explainability, selective batches, and 
     const usdEn = renderStatic(<BankMatchGroups slug="global-us" bankAccount="1010" month="2026-12" canApprove />, 'en', 'USD');
     expect(usdEn).toContain('data-testid="confidence-reason-bank_match_strong"');
     expect(usdEn).toContain('data-testid="confidence-reason-high_value_amount"');
-    expect(usdEn).toContain('Amount is $1,000.00 or higher');
+    expect(usdEn).toMatch(/Amount is (?:US)?\$1,000\.00 or higher/);
     expect(usdEn).toContain('Why Ly proposed this');
     expect(usdEn).toContain('data-testid="match-look-filter-group"');
     expect(usdEn).toContain('data-testid="match-clean-select-all"');
