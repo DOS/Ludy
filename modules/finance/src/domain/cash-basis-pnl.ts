@@ -43,7 +43,7 @@ export interface AccrualToCashBridgeInput {
 }
 
 const VN_LONG_TERM_ASSET_PREFIXES = ['211', '213', '217', '241'] as const;
-const VN_INVESTING_PREFIXES = ['128', '228'] as const;
+const VN_INVESTING_PREFIXES = ['128', '221', '222', '228'] as const;
 const VN_COGS_SUPPLIER_PREFIXES = [
   '331', '151', '152', '153', '154', '155', '156', '157', '611', '631', '632', '133',
 ] as const;
@@ -89,7 +89,7 @@ function createClassifier(regime: AccountingRegime) {
       }
 
       // Operating classifications
-      if (accountCode.startsWith('131') || accountCode.startsWith('511') || accountCode.startsWith('3387')) {
+      if (accountCode.startsWith('131') || accountCode.startsWith('511') || accountCode.startsWith('521') || accountCode.startsWith('3387')) {
         return 'cash_revenue';
       }
       if (accountCode.startsWith('3331') && hasSales) return 'cash_revenue';

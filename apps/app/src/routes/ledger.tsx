@@ -1007,14 +1007,14 @@ function Statements({
           </h3>
           <p className="text-xs text-subtle-foreground">{t('cashBasis.subtitle')}</p>
         </div>
-        <DataTable columns={[{ label: t('cashBasis.lineHead') }, { label: t('cashBasis.amountHead'), align: 'right' }]}>
+        <DataTable head={[t('cashBasis.lineHead'), t('cashBasis.amountHead')]} numeric={[1]}>
           {cashPnlQuery.data.lines.map((line) => (
             <TableRow key={line.code} className={line.total ? TOTAL_RULE : undefined} data-testid={`cash-pnl-line-${line.code}`}>
               <TableCell className={line.total ? 'font-semibold text-foreground' : 'text-foreground'}>
                 {locale === 'en' ? line.labelEn : line.labelVi}
               </TableCell>
               <TableCell className={cn('text-right tabular-nums whitespace-nowrap', line.total && 'font-semibold')}>
-                <MoneyText value={line.amount} />
+                <MoneyText>{f.money(line.amount)}</MoneyText>
               </TableCell>
             </TableRow>
           ))}

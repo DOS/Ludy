@@ -57,11 +57,12 @@ function sumNetBalance(rows: ReadonlyArray<BalanceRow>, side: 'debit' | 'credit'
 }
 
 function buildCashExpenseMix(now: CashBasisPnlSummary, before: CashBasisPnlSummary): OverviewExpense[] {
-  const candidates: Array<{ group: OverviewExpense['group']; amount: string; previous: string }> = [
+  const raw: Array<{ group: OverviewExpense['group']; amount: string; previous: string }> = [
     { group: '632', amount: now.cashCogsSuppliers, previous: before.cashCogsSuppliers },
     { group: '642', amount: now.cashOpex, previous: before.cashOpex },
     { group: '635', amount: now.cashTaxInterest, previous: before.cashTaxInterest },
-  ].filter((r) => !money(r.amount).isZero() || !money(r.previous).isZero());
+  ];
+  const candidates = raw.filter((r) => !money(r.amount).isZero() || !money(r.previous).isZero());
   const total = candidates.reduce((sum, r) => {
     const v = money(r.amount);
     return v.greaterThan(0) ? sum.plus(v) : sum;
@@ -120,13 +121,16 @@ async function overviewRows(
     const depPrefixes: readonly string[] = isIntl
       ? [accountFor(regime, 'accumulated_depreciation'), accountFor(regime, 'accumulated_amortization')]
       : ['214'];
+    const depExcludeDisposalPrefixes: readonly string[] = isIntl
+      ? [accountFor(regime, 'fixed_assets'), accountFor(regime, 'intangible_assets')]
+      : ['211', '213', '217'];
     const openDate = dayBeforeIso(periods.from);
     parts.push(
       balances(ctx, entity, null, openDate, false, [arPrefix], undefined, regime).select(sql.lit('ar_open').as('part')),
       balances(ctx, entity, null, periods.to, false, [arPrefix], undefined, regime).select(sql.lit('ar_close').as('part')),
       balances(ctx, entity, null, openDate, false, [apPrefix], undefined, regime).select(sql.lit('ap_open').as('part')),
       balances(ctx, entity, null, periods.to, false, [apPrefix], undefined, regime).select(sql.lit('ap_close').as('part')),
-      balances(ctx, entity, periods.from, periods.to, true, depPrefixes, undefined, regime).select(sql.lit('dep_now').as('part')),
+      balances(ctx, entity, periods.from, periods.to, true, depPrefixes, depExcludeDisposalPrefixes, regime).select(sql.lit('dep_now').as('part')),
     );
   }
 

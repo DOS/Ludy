@@ -59369,6 +59369,7 @@ export const vi = {
         line_drilldown: 'Xem chi tiết sổ cái theo chỉ tiêu báo cáo tài chính',
       },
       statements: {
+        cash_basis_pnl: 'Xem báo cáo lãi lỗ thực thu - thực chi và cầu nối dồn tích theo kỳ',
         export: 'Xuất báo cáo tài chính',
         htkk: 'Lập tệp báo cáo tài chính cho HTKK',
         htkk_check: 'Kiểm tra báo cáo tài chính trước khi nộp HTKK',

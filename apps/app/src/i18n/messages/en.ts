@@ -59336,6 +59336,7 @@ export const en = {
         line_drilldown: 'Drill down into general ledger accounts for a financial statement line',
       },
       statements: {
+        cash_basis_pnl: 'Read the cash-basis profit and loss statement and accrual-to-cash bridge for a period',
         export: 'Export the financial statements',
         htkk: 'Build the financial statements file for HTKK',
         htkk_check: 'Check the financial statements for HTKK',

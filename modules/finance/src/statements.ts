@@ -2307,6 +2307,9 @@ export const cashBasisPnlQuery = defineQuery({
     const depPrefixes: readonly string[] = isInternationalRegime(regime)
       ? [accountFor(regime, 'accumulated_depreciation'), accountFor(regime, 'accumulated_amortization')]
       : ['214'];
+    const depExcludeDisposalPrefixes: readonly string[] = isInternationalRegime(regime)
+      ? [accountFor(regime, 'fixed_assets'), accountFor(regime, 'intangible_assets')]
+      : ['211', '213', '217'];
     const openDate = dayBeforeIso(period.from);
 
     const balQuery = b02SnapshotBalances(ctx, legalEntityId, period.from, period.to, tagTouches521, regime)
@@ -2328,7 +2331,7 @@ export const cashBasisPnlQuery = defineQuery({
           .select(sql.lit('ap_close').as('part')),
       )
       .unionAll(
-        withFalseTouches521(balances(ctx, legalEntityId, period.from, period.to, true, depPrefixes, undefined, regime))
+        withFalseTouches521(balances(ctx, legalEntityId, period.from, period.to, true, depPrefixes, depExcludeDisposalPrefixes, regime))
           .select(sql.lit('dep').as('part')),
       );
 

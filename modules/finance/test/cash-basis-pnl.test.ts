@@ -148,6 +148,48 @@ describe('buildCashBasisPnl (VN TT133/TT99)', () => {
     expect(res.cashCogsSuppliers).toBe('0');
     expect(res.cashNetOperatingProfit).toBe('10000000');
   });
+
+  it('excludes TT99 subsidiary/associate investments (221/222) and deducts 521 cash refunds from cashRevenue', () => {
+    const entries: IntlCashFlowEntry[] = [
+      {
+        entryId: 'sale',
+        reversal: false,
+        lines: [
+          { accountCode: '1121', debit: '100000000', credit: '0' },
+          { accountCode: '5111', debit: '0', credit: '100000000' },
+        ],
+      },
+      {
+        entryId: 'refund-521',
+        reversal: false,
+        lines: [
+          { accountCode: '5212', debit: '20000000', credit: '0' },
+          { accountCode: '1121', debit: '0', credit: '20000000' },
+        ],
+      },
+      {
+        entryId: 'invest-221',
+        reversal: false,
+        lines: [
+          { accountCode: '221', debit: '300000000', credit: '0' },
+          { accountCode: '1121', debit: '0', credit: '300000000' },
+        ],
+      },
+      {
+        entryId: 'divest-222',
+        reversal: false,
+        lines: [
+          { accountCode: '1121', debit: '150000000', credit: '0' },
+          { accountCode: '222', debit: '0', credit: '150000000' },
+        ],
+      },
+    ];
+
+    const res = buildCashBasisPnl(entries, 'tt99', 'VND');
+    expect(res.cashRevenue).toBe('80000000');
+    expect(res.cashOpex).toBe('0');
+    expect(res.cashNetOperatingProfit).toBe('80000000');
+  });
 });
 
 describe('buildCashBasisPnl (International US/UK GAAP & IFRS SME)', () => {
