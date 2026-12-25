@@ -141,7 +141,41 @@ function trustedTokensOf(items: readonly LandingFlashCopyItemContext[]): string[
   return [...tokens].sort((a, b) => b.length - a.length);
 }
 
-function isUnsafeFlashCopyText(text: string, trustedTokens: readonly string[]): boolean {
+function allowedQuantityCountsOf(items: readonly LandingFlashCopyItemContext[]): ReadonlySet<string> {
+  const counts = new Set<string>();
+  for (const item of items.slice(0, 12)) {
+    if (item.quantityCap != null && Number.isInteger(item.quantityCap)) {
+      counts.add(String(item.quantityCap));
+    }
+    if (item.remainingQuantity != null && Number.isInteger(item.remainingQuantity)) {
+      counts.add(String(item.remainingQuantity));
+    }
+    for (const m of item.displayTitle.matchAll(/\d{1,7}/g)) {
+      counts.add(m[0]);
+    }
+  }
+  return counts;
+}
+
+function hasUngroundedQuantityClaim(text: string, allowedCounts: ReadonlySet<string>): boolean {
+  const unitPattern =
+    /(?<!\d)(\d{1,7})\s*(?:suất|sản phẩm|cái|hộp|chiếc|món|phần|lượt|slots?|items?|units?|pieces?)(?!\p{L})/giu;
+  for (const m of text.matchAll(unitPattern)) {
+    if (m[1] && !allowedCounts.has(m[1])) return true;
+  }
+  const cuePattern =
+    /(?:còn|giới hạn|tối đa|only|remaining|limited to|capped at)\s+(\d{1,7})(?!\s*(?:%|₫|đ|vnd|usd|đồng|k\b|tr\b|triệu|nghìn|ngàn|\d|[.,]\d))/giu;
+  for (const m of text.matchAll(cuePattern)) {
+    if (m[1] && !allowedCounts.has(m[1])) return true;
+  }
+  return false;
+}
+
+function isUnsafeFlashCopyText(
+  text: string,
+  trustedTokens: readonly string[],
+  allowedCounts: ReadonlySet<string>,
+): boolean {
   if (hasStealthControls(text) || hasInvisibleFormat(text)) return true;
   if (hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text)) return true;
   if (draftLinksOutside(text, []).length > 0) return true;
@@ -150,6 +184,7 @@ function isUnsafeFlashCopyText(text: string, trustedTokens: readonly string[]): 
   if (/<\/?[a-z][^>]*>/i.test(text)) return true;
   if (hasUngroundedMoneyOrIdToken(text, trustedTokens)) return true;
   if (hasUngroundedMoneyOrScaleWords(text)) return true;
+  if (hasUngroundedQuantityClaim(text, allowedCounts)) return true;
   return false;
 }
 
@@ -157,6 +192,7 @@ function normalizeClean(
   value: string,
   max: number,
   trustedTokens: readonly string[],
+  allowedCounts: ReadonlySet<string>,
   preserveLines = false,
 ): { ok: true; text: string } | { ok: false; code: LandingFlashCopyAiDraftFailureCode } {
   const cleaned = preserveLines
@@ -168,7 +204,7 @@ function normalizeClean(
     : value.replace(/\s+/g, ' ').trim();
   if (!cleaned) return { ok: false, code: 'EMPTY' };
   if ([...cleaned].length > max) return { ok: false, code: 'TOO_LONG' };
-  if (isUnsafeFlashCopyText(cleaned, trustedTokens)) return { ok: false, code: 'AI_OUTPUT_UNSAFE' };
+  if (isUnsafeFlashCopyText(cleaned, trustedTokens, allowedCounts)) return { ok: false, code: 'AI_OUTPUT_UNSAFE' };
   return { ok: true, text: cleaned };
 }
 
@@ -237,13 +273,14 @@ export function validateLandingFlashCopyDraft(
   if (!parsed.success) return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
 
   const trustedTokens = trustedTokensOf(items);
-  const socialCaption = normalizeClean(parsed.data.socialCaption, 800, trustedTokens, true);
+  const allowedCounts = allowedQuantityCountsOf(items);
+  const socialCaption = normalizeClean(parsed.data.socialCaption, 800, trustedTokens, allowedCounts, true);
   if (!socialCaption.ok) return { kind: 'refused', code: socialCaption.code };
 
-  const emailSubject = normalizeClean(parsed.data.emailSubject, 160, trustedTokens, false);
+  const emailSubject = normalizeClean(parsed.data.emailSubject, 160, trustedTokens, allowedCounts, false);
   if (!emailSubject.ok) return { kind: 'refused', code: emailSubject.code };
 
-  const emailBody = normalizeClean(parsed.data.emailBody, 1000, trustedTokens, true);
+  const emailBody = normalizeClean(parsed.data.emailBody, 1000, trustedTokens, allowedCounts, true);
   if (!emailBody.ok) return { kind: 'refused', code: emailBody.code };
 
   return {

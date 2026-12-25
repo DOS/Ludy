@@ -55,6 +55,15 @@ describe('crm.restock_waitlist_notice_draft (Dy back-in-stock drafter, #12849)',
     );
     expect(inventedDiscount).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
 
+    const hallucinatedQuantity = validateRestockWaitlistNoticeDraft(
+      {
+        subject: 'Hàng đã về: Combo Cà Phê Phin',
+        bodyText: 'Combo Cà Phê Phin giá 199000 VND, còn 999 suất.',
+      },
+      SAMPLE_INPUT,
+    );
+    expect(hallucinatedQuantity).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
     const externalUrl = validateRestockWaitlistNoticeDraft(
       {
         subject: 'Hàng đã về: Combo Cà Phê Phin',

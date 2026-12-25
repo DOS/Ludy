@@ -112,7 +112,36 @@ function trustedTokensOf(input: RestockNoticeAiDraftInput): string[] {
   return [...tokens].sort((a, b) => b.length - a.length);
 }
 
-function isUnsafeNoticeText(text: string, trustedTokens: readonly string[]): boolean {
+function allowedQuantityCountsOf(input: RestockNoticeAiDraftInput): ReadonlySet<string> {
+  const counts = new Set<string>();
+  if (input.remainingQuantity != null && Number.isInteger(input.remainingQuantity)) {
+    counts.add(String(input.remainingQuantity));
+  }
+  for (const m of input.itemTitle.matchAll(/\d{1,7}/g)) {
+    counts.add(m[0]);
+  }
+  return counts;
+}
+
+function hasUngroundedQuantityClaim(text: string, allowedCounts: ReadonlySet<string>): boolean {
+  const unitPattern =
+    /(?<!\d)(\d{1,7})\s*(?:suất|sản phẩm|cái|hộp|chiếc|món|phần|lượt|slots?|items?|units?|pieces?)(?!\p{L})/giu;
+  for (const m of text.matchAll(unitPattern)) {
+    if (m[1] && !allowedCounts.has(m[1])) return true;
+  }
+  const cuePattern =
+    /(?:còn|giới hạn|tối đa|only|remaining|limited to|capped at)\s+(\d{1,7})(?!\s*(?:%|₫|đ|vnd|usd|đồng|k\b|tr\b|triệu|nghìn|ngàn|\d|[.,]\d))/giu;
+  for (const m of text.matchAll(cuePattern)) {
+    if (m[1] && !allowedCounts.has(m[1])) return true;
+  }
+  return false;
+}
+
+function isUnsafeNoticeText(
+  text: string,
+  trustedTokens: readonly string[],
+  allowedCounts: ReadonlySet<string>,
+): boolean {
   if (hasStealthControls(text) || hasInvisibleFormat(text)) return true;
   if (hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text)) return true;
   if (draftLinksOutside(text, []).length > 0) return true;
@@ -121,6 +150,7 @@ function isUnsafeNoticeText(text: string, trustedTokens: readonly string[]): boo
   if (/<\/?[a-z][^>]*>/i.test(text)) return true;
   if (hasUngroundedMoneyOrIdToken(text, trustedTokens)) return true;
   if (hasUngroundedMoneyOrScaleWords(text)) return true;
+  if (hasUngroundedQuantityClaim(text, allowedCounts)) return true;
   return false;
 }
 
@@ -128,6 +158,7 @@ function normalizeClean(
   value: string,
   max: number,
   trustedTokens: readonly string[],
+  allowedCounts: ReadonlySet<string>,
   preserveLines = false,
 ): { ok: true; text: string } | { ok: false; code: RestockNoticeAiDraftFailureCode } {
   const cleaned = preserveLines
@@ -139,7 +170,7 @@ function normalizeClean(
     : value.replace(/\s+/g, ' ').trim();
   if (!cleaned) return { ok: false, code: 'EMPTY' };
   if ([...cleaned].length > max) return { ok: false, code: 'TOO_LONG' };
-  if (isUnsafeNoticeText(cleaned, trustedTokens)) return { ok: false, code: 'AI_OUTPUT_UNSAFE' };
+  if (isUnsafeNoticeText(cleaned, trustedTokens, allowedCounts)) return { ok: false, code: 'AI_OUTPUT_UNSAFE' };
   return { ok: true, text: cleaned };
 }
 
@@ -177,10 +208,11 @@ export function validateRestockWaitlistNoticeDraft(
   if (!parsed.success) return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
 
   const trustedTokens = trustedTokensOf(input);
-  const subject = normalizeClean(parsed.data.subject, 160, trustedTokens, false);
+  const allowedCounts = allowedQuantityCountsOf(input);
+  const subject = normalizeClean(parsed.data.subject, 160, trustedTokens, allowedCounts, false);
   if (!subject.ok) return { kind: 'refused', code: subject.code };
 
-  const bodyText = normalizeClean(parsed.data.bodyText, 1200, trustedTokens, true);
+  const bodyText = normalizeClean(parsed.data.bodyText, 1200, trustedTokens, allowedCounts, true);
   if (!bodyText.ok) return { kind: 'refused', code: bodyText.code };
 
   return {

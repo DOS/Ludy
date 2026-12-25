@@ -693,6 +693,33 @@ export const landingPageDelete = defineCommand({
         'Trang đã có lượt đăng ký cần được lưu trữ thay vì xóa để giữ bằng chứng đồng ý PDPL và nguồn UTM',
       );
     }
+    if (ctx.installed('crm')) {
+      try {
+        const activeWaitlist = await ctx.query<RestockWaitlistListResult>('crm.restock_waitlist.list', {
+          pageId: input.id,
+          limit: 1,
+        });
+        const hasWaitlist =
+          (activeWaitlist.status === 'ok' && activeWaitlist.value.items.length > 0) ||
+          (await (async () => {
+            const erasedWaitlist = await ctx.query<RestockWaitlistListResult>('crm.restock_waitlist.list', {
+              pageId: input.id,
+              status: 'erased',
+              limit: 1,
+            });
+            return erasedWaitlist.status === 'ok' && erasedWaitlist.value.items.length > 0;
+          })());
+        if (hasWaitlist) {
+          throw new DomainError(
+            'LANDING_PAGE_HAS_SUBMISSIONS',
+            409,
+            'Trang đã có khách đăng ký chờ báo có hàng cần được lưu trữ thay vì xóa để giữ bằng chứng đồng ý PDPL',
+          );
+        }
+      } catch (error) {
+        if (!isModuleOffError(error)) throw error;
+      }
+    }
 
     let deleted: { id: string; slug: string } | undefined;
     try {

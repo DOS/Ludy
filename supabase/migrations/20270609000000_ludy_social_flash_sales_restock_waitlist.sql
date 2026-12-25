@@ -1443,6 +1443,8 @@ BEGIN
     WHERE p.org_id = v_page.org_id
       AND p.email IS NOT NULL
       AND pg_catalog.lower(pg_catalog.btrim(p.email)) = v_email
+      AND canonical.email IS NOT NULL
+      AND pg_catalog.lower(pg_catalog.btrim(canonical.email)) = v_email
       AND p.erased_at IS NULL
       AND canonical.erased_at IS NULL
     ORDER BY p.created_at ASC, p.id ASC

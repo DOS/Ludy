@@ -639,7 +639,9 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     expect(list.items).toHaveLength(1);
     const entry = list.items[0]!;
 
-    // Seed an active company MCP grant owned by org.owner and an active member MCP grant in ludy_kernel.agent_grant.
+    // Seed an active company MCP grant and an active member-bound MCP grant owned by org.owner in ludy_kernel.agent_grant.
+    // Binding the member grant to org.owner ensures enter_mcp_member_context succeeds (even when tenant.mcp_member_grants is off)
+    // and proves requireCompanyMcp refuses even an owner's member-bound grant with 403.
     const grantId = randomUUID();
     const memberGrantId = randomUUID();
     await withAdmin((c) =>
@@ -647,7 +649,7 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
         `INSERT INTO ludy_kernel.agent_grant
            (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
          VALUES ($1, $2, $3, $4, 'Dy Flash Invariant', 'client.example.com', $5::text[], $6, now(), now() + interval '30 days', $3, 'company', NULL),
-                ($1, $7, $8, $9, 'Member Flash Invariant', 'client.example.com', $10::text[], $11, now(), now() + interval '30 days', $8, 'member', $8)`,
+                ($1, $7, $3, $8, 'Member MCP', 'client.example.com', $9::text[], $10, now(), now() + interval '30 days', $3, 'member', $3)`,
         [
           org.orgId,
           grantId,
@@ -656,7 +658,6 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
           ['ludy.read', 'ludy.engage.write'],
           `oauth-${grantId}`,
           memberGrantId,
-          org.member,
           `client-${memberGrantId}`,
           ['ludy.read', 'ludy.member.read'],
           `oauth-${memberGrantId}`,
@@ -664,7 +665,7 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
       ),
     );
     const companyMcp = asMcpCompany(org.owner, grantId, ['ludy.read', 'ludy.engage.write']);
-    const memberMcp = asMcpMember(org.member, memberGrantId, ['ludy.read', 'ludy.member.read']);
+    const memberMcp = asMcpMember(org.owner, memberGrantId, ['ludy.read', 'ludy.member.read']);
 
     // Zero-PII MCP & wake reads succeed for owner company grant, leak zero PII, and refuse member grants.
     const mcpRead = await rt.query<RestockWaitlistMcpResult>(
@@ -714,7 +715,7 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     const erased = await rt.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
       { value: CANARY_EMAIL },
-      { actor: asUser(org.owner, 'aal2'), orgId: org.orgId },
+      { actor: asUser(org.owner, 'aal2'), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     expect(erased.erased.length).toBeGreaterThan(0);
 
