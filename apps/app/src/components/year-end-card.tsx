@@ -264,7 +264,7 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
   const t = useTranslations('financeOverview.yearEnd');
   const entity = useChosenEntity();
   const [pickedYear, setPickedYear] = useState<number | null>(null);
-  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportStatus, setExportStatus] = useState<{ ok: boolean; text: string } | null>(null);
   // Reset local picker and export announcement immediately when switching tenant or legal entity.
   const [seenScope, setSeenScope] = useState(() => ({ slug, legalEntityId: entity.legalEntityId }));
   if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
@@ -303,16 +303,20 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
   const applicable = items.filter((item) => item.state !== 'na');
   const openCount = applicable.filter((item) => item.state === 'open').length;
   const carryReady = items.some((item) => item.key === 'result_carried' && isReady(item));
-  const entityName =
-    entity.entities?.find((entry) => entry.id === entity.legalEntityId)?.name ??
-    entity.entities?.find((entry) => entry.isDefault)?.name ??
-    slug;
+  const chosenEntity =
+    entity.entities?.find((entry) => entry.id === entity.legalEntityId) ??
+    entity.entities?.find((entry) => entry.isDefault) ??
+    entity.entities?.[0];
+  const isHouseholdEntity = chosenEntity?.kind === 'household';
+  const fyEndMonthReady =
+    isHouseholdEntity || (orgMatchesSlug && taxProfile.data !== undefined && !taxProfile.isError);
+  const entityName = chosenEntity?.name ?? slug;
   const exportButtonLabel = t('signoffCsv.button');
   // WCAG 2.5.3: aria-label begins verbatim with the visible button label in both EN and VI.
   const exportButtonAriaLabel = `${exportButtonLabel} (${year})`;
-  const canExportSignoff = orgMatchesSlug && Boolean(data) && items.length > 0;
+  const canExportSignoff = orgMatchesSlug && fyEndMonthReady && Boolean(data) && items.length > 0;
   const handleExportSignoffCsv = () => {
-    if (!orgMatchesSlug || !data || items.length === 0) return;
+    if (!orgMatchesSlug || !fyEndMonthReady || !data || items.length === 0) return;
     const csv = buildYearEndSignoffCsv({
       year,
       fiscalYearEndMonth: fyEndMonth,
@@ -357,7 +361,10 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
       isGlobal: isGlobalOrg,
     });
     const downloaded = downloadCloseReadinessCsv(filename, csv);
-    setExportStatus(downloaded ? t('signoffCsv.done', { filename }) : t('signoffCsv.failed'));
+    setExportStatus({
+      ok: downloaded,
+      text: downloaded ? t('signoffCsv.done', { filename }) : t('signoffCsv.failed'),
+    });
   };
   return (
     <section className="mt-6" aria-labelledby="year-end-title" data-testid="year-end">
@@ -381,7 +388,7 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
               size="sm"
               disabled={!canExportSignoff}
               aria-label={exportButtonAriaLabel}
-              className="min-h-11 gap-1.5 whitespace-normal"
+              className="h-auto min-h-11 gap-1.5 whitespace-normal py-2"
               onClick={handleExportSignoffCsv}
               data-testid="year-end-signoff-csv-btn"
             >
@@ -412,10 +419,19 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
           role="status"
           aria-live="polite"
           data-testid="year-end-signoff-csv-status"
-          className={exportStatus ? 'mt-2 text-xs text-success' : 'sr-only'}
+          className={
+            exportStatus
+              ? exportStatus.ok
+                ? 'mt-2 text-xs text-success'
+                : 'mt-2 text-xs text-destructive'
+              : 'sr-only'
+          }
         >
-          {exportStatus ?? ''}
+          {exportStatus?.text ?? ''}
         </p>
+        {orgMatchesSlug && !isHouseholdEntity && taxProfile.isError && (
+          <LoadError error={taxProfile.error} refetch={taxProfile.refetch} isFetching={taxProfile.isFetching} />
+        )}
         {orgMatchesSlug && checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
         {!data && (!orgMatchesSlug || !checklist.isError) && (
           <div aria-busy="true" className="mt-3">

@@ -19,10 +19,10 @@ export const CLOSE_READINESS_CSV_UTF8_BOM = '\uFEFF';
 export const CLOSE_READINESS_CSV_REVOKE_DELAY_MS = 1000;
 
 const FORMULA_INJECTION_PREFIX_RE = /^[=+\-@\t\r\n]/;
-// Strip standard whitespace plus C0/C1 controls and invisible Unicode format/filler characters
-// before testing for spreadsheet formula triggers (=, +, -, @, \t, \r, \n).
+// Strip standard whitespace plus C0/C1 controls, lone surrogates, and invisible Unicode format/filler
+// characters before testing for spreadsheet formula triggers (=, +, -, @, \t, \r, \n).
 const LEADING_WHITESPACE_AND_INVISIBLE_RE =
-  /^[\s\p{Cf}\p{Cc}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0]+/u;
+  /^[\s\p{Cf}\p{Cc}\p{Cs}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0]+/u;
 const INVISIBLE_FILENAME_CHARS_RE =
   /[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]+/gu;
 const SAFE_SIGNED_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;

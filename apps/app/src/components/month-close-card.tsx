@@ -138,7 +138,7 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
   const entity = useChosenEntity();
   const orgCurrency = useOrgCurrency();
   const [month, setMonth] = useState(() => defaultCloseMonth(today));
-  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportStatus, setExportStatus] = useState<{ ok: boolean; text: string } | null>(null);
   // Reset local picker and export announcement immediately when switching tenant or legal entity.
   const [seenScope, setSeenScope] = useState(() => ({ slug, legalEntityId: entity.legalEntityId }));
   if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
@@ -227,7 +227,10 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
     });
     const filename = monthCloseSignoffCsvFilename({ orgSlug: slug, month, isGlobal: isGlobalOrg });
     const downloaded = downloadCloseReadinessCsv(filename, csv);
-    setExportStatus(downloaded ? t('signoffCsv.done', { filename }) : t('signoffCsv.failed'));
+    setExportStatus({
+      ok: downloaded,
+      text: downloaded ? t('signoffCsv.done', { filename }) : t('signoffCsv.failed'),
+    });
   };
   return (
     <section className="mt-6" aria-labelledby="month-close-title" data-testid="month-close">
@@ -252,7 +255,7 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
               size="sm"
               disabled={!canExportSignoff}
               aria-label={exportButtonAriaLabel}
-              className="min-h-11 gap-1.5 whitespace-normal"
+              className="h-auto min-h-11 gap-1.5 whitespace-normal py-2"
               onClick={handleExportSignoffCsv}
               data-testid="month-close-signoff-csv-btn"
             >
@@ -283,9 +286,15 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
           role="status"
           aria-live="polite"
           data-testid="month-close-signoff-csv-status"
-          className={exportStatus ? 'mt-2 text-xs text-success' : 'sr-only'}
+          className={
+            exportStatus
+              ? exportStatus.ok
+                ? 'mt-2 text-xs text-success'
+                : 'mt-2 text-xs text-destructive'
+              : 'sr-only'
+          }
         >
-          {exportStatus ?? ''}
+          {exportStatus?.text ?? ''}
         </p>
         {orgMatchesSlug && checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
         {!data && (!orgMatchesSlug || !checklist.isError) && (

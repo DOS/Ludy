@@ -75,6 +75,9 @@ const state = vi.hoisted(() => ({
   monthClose: null as MonthClose | null,
   yearEnd: null as YearEnd | null,
   taxProfile: null as { fiscalYearEndMonth?: number } | null,
+  taxProfilePending: false,
+  taxProfileError: null as Error | null,
+  lockMutationError: null as Error | null,
   calledEndpoints: [] as string[],
   mutations: [] as Array<{ path: string; variables: unknown }>,
   confirmDialogs: [] as RecordedConfirmProps[],
@@ -170,7 +173,11 @@ vi.mock('../src/lib/api.ts', async () => {
               const joined = path.join('.');
               state.calledEndpoints.push(joined);
               if (joined === 'org.get') return state.org;
-              if (joined === 'org.taxProfile') return state.taxProfile;
+              if (joined === 'org.taxProfile') {
+                if (state.taxProfileError) throw state.taxProfileError;
+                if (state.taxProfilePending) return new Promise(() => undefined);
+                return state.taxProfile;
+              }
               if (joined === 'periodLock.state') return state.periodLockState;
               if (joined === 'financeMonthClose.get') return state.monthClose;
               if (joined === 'financeYearEnd.get') return state.yearEnd;
@@ -184,6 +191,9 @@ vi.mock('../src/lib/api.ts', async () => {
             ...opts,
             mutationFn: async (variables: unknown) => {
               state.mutations.push({ path: path.join('.'), variables });
+              if (path.join('.') === 'periodLock.lock' && state.lockMutationError) {
+                throw state.lockMutationError;
+              }
               return { ok: true };
             },
           });
@@ -215,6 +225,9 @@ const { MonthCloseCard } = await import('../src/components/month-close-card.tsx'
 const { YearEndCard } = await import('../src/components/year-end-card.tsx');
 
 const TODAY_MONTH = new Date(2026, 10, 22);
+// May 15, 2026: with FYE month 3, fiscalYearOfDate('2026-05-15', 3) is 2027 and fyMonth is 2 (< 10),
+// so defaultCloseYear(TODAY_YEAR_FYE03, 3) resolves to 2026 (matching FULL_YEAR_END.year).
+const TODAY_YEAR_FYE03 = new Date(2026, 4, 15);
 const TODAY_YEAR = new Date(2027, 0, 10);
 
 const mcItem = (key: MonthCloseKey, count: number, over: Partial<MonthCloseItem> = {}): MonthCloseItem => ({
@@ -277,9 +290,23 @@ function clickNode(node: FakeDomNode | null | undefined): void {
 
 function setInputValue(node: FakeDomNode | null | undefined, value: string): void {
   if (!node) throw new Error('Expected input DOM node');
+  // React 19 ChangeEventPlugin skips input events when FakeDomNode.type is empty string.
+  if (node.tagName === 'INPUT' && node.type === '') {
+    node.type = 'text';
+  }
   const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
   setter?.call(node, value);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+async function flushQueries(rounds = 6): Promise<void> {
+  for (let round = 0; round < rounds; round += 1) {
+    await act(async () => {
+      for (let tick = 0; tick < 6; tick += 1) {
+        await Promise.resolve();
+      }
+    });
+  }
 }
 
 function assertWcagLabelInName(html: string): void {
@@ -490,6 +517,9 @@ describe('PeriodLockPanel fail-closed hardening, month boundary, and interactive
     state.monthClose = null;
     state.yearEnd = null;
     state.taxProfile = null;
+    state.taxProfilePending = false;
+    state.taxProfileError = null;
+    state.lockMutationError = null;
     state.calledEndpoints.length = 0;
     state.mutations.length = 0;
     state.confirmDialogs.length = 0;
@@ -501,13 +531,22 @@ describe('PeriodLockPanel fail-closed hardening, month boundary, and interactive
     await harness.teardownScopedDom();
   });
 
-  it('resolves local calendar month for Global orgs and Vietnam month for VN orgs', () => {
+  it('resolves Global month boundary as min(local, Vietnam) and preserves Vietnam month for VN orgs', () => {
     const localSample = new Date(2026, 3, 30, 23, 30);
     expect(localCalendarMonth(localSample)).toBe('2026-04');
-    expect(resolvePeriodLockCurrentMonth({ isGlobal: true, now: localSample })).toBe('2026-04');
     // 2026-04-30T20:00:00Z is 2026-05-01 03:00 in Asia/Ho_Chi_Minh (Vietnam UTC+7)
     const boundaryUtc = new Date('2026-04-30T20:00:00Z');
+    // VN org always uses Vietnam month (2026-05)
     expect(resolvePeriodLockCurrentMonth({ isGlobal: false, now: boundaryUtc })).toBe('2026-05');
+    // Global west of UTC+7 (local 2026-04 < VN 2026-05) holds at 2026-04 so April cannot be locked early
+    expect(
+      resolvePeriodLockCurrentMonth({ isGlobal: true, now: boundaryUtc, localMonthOverride: '2026-04' }),
+    ).toBe('2026-04');
+    // Global east of UTC+7 (local 2026-05 > VN 2026-04) holds at server VN month 2026-04 to avoid PERIOD_NOT_ENDED
+    const eastBoundaryUtc = new Date('2026-04-30T15:30:00Z');
+    expect(
+      resolvePeriodLockCurrentMonth({ isGlobal: true, now: eastBoundaryUtc, localMonthOverride: '2026-05' }),
+    ).toBe('2026-04');
   });
 
   it('fails closed when org is pending or mismatched so periodLock.state never fires and prior owner role never leaks', async () => {
@@ -538,9 +577,8 @@ describe('PeriodLockPanel fail-closed hardening, month boundary, and interactive
           </I18nProvider>
         </QueryClientProvider>,
       );
-      await Promise.resolve();
-      await Promise.resolve();
     });
+    await flushQueries();
 
     expect(state.calledEndpoints).toContain('org.get');
     expect(state.calledEndpoints).not.toContain('periodLock.state');
@@ -560,6 +598,8 @@ describe('PeriodLockPanel fail-closed hardening, month boundary, and interactive
       updatedAt: '2026-09-02T10:00:00Z',
       updatedBy: 'Controller',
     };
+    // Reject the first lock attempt so onSuccess does NOT rotate lockKey; the entity switch must rotate it.
+    state.lockMutationError = new Error('transient lock error');
 
     const container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
@@ -577,9 +617,8 @@ describe('PeriodLockPanel fail-closed hardening, month boundary, and interactive
             </I18nProvider>
           </QueryClientProvider>,
         );
-        await Promise.resolve();
-        await Promise.resolve();
       });
+      await flushQueries();
     };
 
     await renderPanel();
@@ -589,7 +628,7 @@ describe('PeriodLockPanel fail-closed hardening, month boundary, and interactive
     expect(unlockBtn).not.toBeNull();
     expect(unlockBtn?.getAttribute('class') ?? '').toContain('min-h-11');
 
-    // Open unlock form and type a reason
+    // Open unlock form and type a reason (verifies React 19 onChange updates state)
     await act(async () => {
       clickNode(unlockBtn);
       await Promise.resolve();
@@ -602,21 +641,24 @@ describe('PeriodLockPanel fail-closed hardening, month boundary, and interactive
     const cancelUnlockBtn = container.querySelector('[data-testid="period-unlock-cancel-btn"]');
     expect(confirmUnlockBtn?.getAttribute('class') ?? '').toContain('min-h-11');
     expect(cancelUnlockBtn?.getAttribute('class') ?? '').toContain('min-h-11');
+    expect(confirmUnlockBtn?.getAttribute('disabled')).not.toBeNull();
 
     await act(async () => {
       setInputValue(reasonInput, 'Fix August accrual');
       await Promise.resolve();
     });
+    expect(confirmUnlockBtn?.getAttribute('disabled')).toBeNull();
 
-    // Trigger lock once on entity A to capture its idempotencyKey
+    // Trigger a failing lock attempt on entity A so lockKey is NOT rotated by onSuccess
     await act(async () => {
       clickNode(container.querySelector('[data-testid="period-lock-btn"]'));
-      await Promise.resolve();
     });
+    await flushQueries(3);
     const firstLockKey = (state.mutations[0]?.variables as { idempotencyKey?: string })?.idempotencyKey;
     expect(typeof firstLockKey).toBe('string');
 
-    // Switch to legal entity B -> unlock form must close, reason cleared, and fresh lockKey generated
+    // Switch to legal entity B -> unlock form must close, reason cleared, and fresh lockKey generated by scope reset
+    state.lockMutationError = null;
     state.legalEntityId = ENTITY_B;
     state.periodLockState = {
       ...state.periodLockState,
@@ -625,12 +667,22 @@ describe('PeriodLockPanel fail-closed hardening, month boundary, and interactive
     await renderPanel();
 
     expect(container.querySelector('[data-testid="period-unlock-confirm-btn"]')).toBeNull();
-    expect(container.querySelector('[data-testid="period-unlock-btn"]')).not.toBeNull();
+    const entityBUnlockBtn = container.querySelector('[data-testid="period-unlock-btn"]');
+    expect(entityBUnlockBtn).not.toBeNull();
+
+    // Re-open unlock form on entity B and verify reason was cleared to empty string
+    await act(async () => {
+      clickNode(entityBUnlockBtn);
+      await Promise.resolve();
+    });
+    const entityBReasonInput = container.querySelector('input[aria-label="Reason for unlocking"]');
+    expect(entityBReasonInput?.value ?? '').toBe('');
+    expect(container.querySelector('[data-testid="period-unlock-confirm-btn"]')?.getAttribute('disabled')).not.toBeNull();
 
     await act(async () => {
       clickNode(container.querySelector('[data-testid="period-lock-btn"]'));
-      await Promise.resolve();
     });
+    await flushQueries(3);
     const secondLockKey = (state.mutations[1]?.variables as { idempotencyKey?: string })?.idempotencyKey;
     expect(typeof secondLockKey).toBe('string');
     expect(secondLockKey).not.toBe(firstLockKey);
@@ -688,18 +740,14 @@ describe('PeriodLockPanel fail-closed hardening, month boundary, and interactive
               <OrgCurrencyProvider currency="USD">
                 <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
                   <MonthCloseCard slug="acme-us" today={TODAY_MONTH} />
-                  <YearEndCard slug="acme-us" today={TODAY_YEAR} />
+                  <YearEndCard slug="acme-us" today={TODAY_YEAR_FYE03} />
                 </IntlProvider>
               </OrgCurrencyProvider>
             </I18nProvider>
           </QueryClientProvider>,
         );
       });
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await flushQueries();
 
       const mcBtn = container.querySelector('[data-testid="month-close-signoff-csv-btn"]');
       const yeBtn = container.querySelector('[data-testid="year-end-signoff-csv-btn"]');
@@ -751,6 +799,55 @@ describe('PeriodLockPanel fail-closed hardening, month boundary, and interactive
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
+  });
+
+  it('holds YearEndCard Sign-Off CSV export disabled while taxProfile is pending or failed (except household entities)', async () => {
+    state.routeSlug = 'acme-us';
+    state.org = { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' };
+    state.yearEnd = FULL_YEAR_END;
+    state.taxProfilePending = true;
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    const renderYearEnd = async () => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.qc}>
+            <I18nProvider>
+              <OrgCurrencyProvider currency="USD">
+                <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+                  <YearEndCard slug="acme-us" today={TODAY_YEAR} />
+                </IntlProvider>
+              </OrgCurrencyProvider>
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flushQueries();
+    };
+
+    // Pending taxProfile -> export stays disabled so FYE cannot misreport as 12
+    await renderYearEnd();
+    expect(container.querySelector('[data-testid="year-end-signoff-csv-btn"]')?.getAttribute('disabled')).not.toBeNull();
+
+    // Errored taxProfile -> export stays disabled and retry control is shown
+    state.qc.clear();
+    state.taxProfilePending = false;
+    state.taxProfileError = new Error('profile unavailable');
+    await renderYearEnd();
+    expect(container.querySelector('[data-testid="year-end-signoff-csv-btn"]')?.getAttribute('disabled')).not.toBeNull();
+    expect(container.textContent).toContain('Try again');
+
+    // Household entity always uses calendar FYE 12 even while taxProfile is unavailable
+    state.qc.clear();
+    state.taxProfileError = null;
+    state.taxProfilePending = true;
+    state.entities = [{ id: ENTITY_A, name: 'Household Co', isDefault: true, kind: 'household' }];
+    await renderYearEnd();
+    expect(container.querySelector('[data-testid="year-end-signoff-csv-btn"]')?.getAttribute('disabled')).toBeNull();
   });
 
   it('keeps export buttons disabled when orgMatchesSlug fails and passes WCAG 2.5.3 in EN & VI with zero coworker chat or DOS branding', () => {

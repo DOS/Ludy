@@ -27,10 +27,21 @@ export function localCalendarMonth(now: Date = new Date()): string {
   return `${now.getFullYear()}-${month}`;
 }
 
-/** Resolves the current accounting month: Vietnam time for VN books, local calendar month for Global books. */
-export function resolvePeriodLockCurrentMonth(options: { isGlobal: boolean; now?: Date | undefined }): string {
+/**
+ * Resolves the current accounting month: Vietnam time for VN books, and the earlier of local
+ * calendar month and Vietnam month for Global books so neither west-of-UTC+7 local calendars nor
+ * the server's Asia/Ho_Chi_Minh period-end check allow locking an unfinished month.
+ */
+export function resolvePeriodLockCurrentMonth(options: {
+  isGlobal: boolean;
+  now?: Date | undefined;
+  localMonthOverride?: string | undefined;
+}): string {
   const now = options.now ?? new Date();
-  return options.isGlobal ? localCalendarMonth(now) : vietnamMonth(now);
+  const vn = vietnamMonth(now);
+  if (!options.isGlobal) return vn;
+  const local = options.localMonthOverride ?? localCalendarMonth(now);
+  return local < vn ? local : vn;
 }
 
 export function PeriodLockPanel({ today }: { today?: Date | undefined } = {}) {
@@ -85,14 +96,28 @@ export function PeriodLockPanel({ today }: { today?: Date | undefined } = {}) {
 
   // Every screen that posts or shows postings may read the lock, so all queries are refreshed.
   // A second tap while the first is on its way sends nothing: the ref answers before the mutation has had time to say it is pending (#8169).
+  // Capture the active scope per mutation so a late response from a previous tenant or legal entity never mutates the new scope's form state.
+  const activeScopeRef = useRef({ slug: scopeSlug, legalEntityId: scopeEntityId });
+  activeScopeRef.current = { slug: scopeSlug, legalEntityId: scopeEntityId };
+  const lockScopeRef = useRef<{ slug: string; legalEntityId: string } | null>(null);
+  const unlockScopeRef = useRef<{ slug: string; legalEntityId: string } | null>(null);
+  const isSameScope = (captured: { slug: string; legalEntityId: string } | null): boolean =>
+    captured !== null &&
+    captured.slug === activeScopeRef.current.slug &&
+    captured.legalEntityId === activeScopeRef.current.legalEntityId;
+
   const lockTap = useRef(false);
   const lock = useMutation(
     orpc.periodLock.lock.mutationOptions({
       onSettled: () => {
-        lockTap.current = false;
+        if (isSameScope(lockScopeRef.current)) {
+          lockTap.current = false;
+        }
       },
       onSuccess: () => {
-        setLockKey(crypto.randomUUID());
+        if (isSameScope(lockScopeRef.current)) {
+          setLockKey(crypto.randomUUID());
+        }
         void queryClient.invalidateQueries();
       },
     }),
@@ -100,9 +125,11 @@ export function PeriodLockPanel({ today }: { today?: Date | undefined } = {}) {
   const unlock = useMutation(
     orpc.periodLock.unlock.mutationOptions({
       onSuccess: () => {
-        setUnlockKey(crypto.randomUUID());
-        setUnlocking(false);
-        setReason('');
+        if (isSameScope(unlockScopeRef.current)) {
+          setUnlockKey(crypto.randomUUID());
+          setUnlocking(false);
+          setReason('');
+        }
         void queryClient.invalidateQueries();
       },
     }),
@@ -175,6 +202,7 @@ export function PeriodLockPanel({ today }: { today?: Date | undefined } = {}) {
           )}
           {canLock && (
             <ConfirmDialog
+              key={`${scopeSlug}:${scopeEntityId}`}
               disabled={lock.isPending || !ended}
               title={t('lockConfirm.title', { month: monthLabel(next) })}
               description={t('lockConfirm.description', { month: monthLabel(next) })}
@@ -182,8 +210,9 @@ export function PeriodLockPanel({ today }: { today?: Date | undefined } = {}) {
               cancel={t('lockConfirm.keep')}
               render={<Button variant="outline" className="min-h-11" data-testid="period-lock-btn" />}
               onConfirm={() => {
-                if (!orgMatchesSlug || lockTap.current || lock.isPending) return;
+                if (!orgMatchesSlug || !canLock || !ended || lockTap.current || lock.isPending) return;
                 lockTap.current = true;
+                lockScopeRef.current = { slug: scopeSlug, legalEntityId: scopeEntityId };
                 lock.mutate({ month: next, legalEntityId: data.legalEntityId, idempotencyKey: lockKey });
               }}
             >
@@ -213,6 +242,7 @@ export function PeriodLockPanel({ today }: { today?: Date | undefined } = {}) {
           onSubmit={(e) => {
             e.preventDefault();
             if (!orgMatchesSlug || !canUnlock || unlock.isPending || reason.trim() === '') return;
+            unlockScopeRef.current = { slug: scopeSlug, legalEntityId: scopeEntityId };
             unlock.mutate({ month: last, reason, legalEntityId: data.legalEntityId, idempotencyKey: unlockKey });
           }}
         >
@@ -255,7 +285,11 @@ export function PeriodLockPanel({ today }: { today?: Date | undefined } = {}) {
       {canUnlock && stepUp && last && (
         <StepUpPrompt
           action={t('stepUp', { month: monthLabel(last) })}
-          onVerified={() => unlock.variables && unlock.mutate(unlock.variables)}
+          onVerified={() => {
+            if (!orgMatchesSlug || !canUnlock || !unlock.variables) return;
+            unlockScopeRef.current = { slug: scopeSlug, legalEntityId: scopeEntityId };
+            unlock.mutate(unlock.variables);
+          }}
           onCancel={() => unlock.reset()}
         />
       )}
