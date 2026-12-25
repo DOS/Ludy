@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ActivityIndicator, AppState, ScrollView, Text, View } from 'react-native';
 import type { TeamworkDeepLinkRoute } from '../../push/deep-link.ts';
 import { deviceCrypto } from '../../platform/crypto.ts';
-import type { CapturedReceiptAsset } from '../../platform/media.ts';
+import { deviceReceiptBlobPort, type CapturedReceiptAsset } from '../../platform/media.ts';
 import {
   clientFor,
   session,
@@ -17,6 +17,7 @@ import {
   teamworkCache,
   teamworkCaptureQueue,
   teamworkMaterialsQueue,
+  teamworkPunchHandoverQueue,
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
   teamworkProjectsCache,
@@ -154,6 +155,16 @@ import {
   isQueuedMaterialReceiptAutoRetryEligible,
   type QueuedMaterialReceiptItem,
 } from './materials-model.ts';
+import {
+  ProjectPunchHandoverSheet,
+  type ProjectPunchHandoverTarget,
+} from './ProjectPunchHandoverSheet.tsx';
+import {
+  flushPunchHandoverQueue,
+  isQueuedPunchDraftAutoRetryEligible,
+  isQueuedPunchPhotoAutoRetryEligible,
+  type PunchHandoverQueueState,
+} from './punch-handover-model.ts';
 import {
   ProjectFieldOpsSheet,
   type ProjectFieldOpsTarget,
@@ -394,6 +405,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     QueuedMaterialReceiptItem[]
   >([]);
   const [syncingMaterialReceipts, setSyncingMaterialReceipts] = useState(false);
+  const [queuedPunchHandover, setQueuedPunchHandover] = useState<PunchHandoverQueueState>({
+    drafts: [],
+    photos: [],
+  });
+  const [syncingPunchHandover, setSyncingPunchHandover] = useState(false);
   const [selectedTaskTarget, setSelectedTaskTarget] = useState<{
     projectId: string;
     projectName: string;
@@ -413,6 +429,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [materialReceiptsTarget, setMaterialReceiptsTarget] =
     useState<ProjectMaterialReceiptsTarget | null>(null);
   const [materialReceiptsRefreshToken, setMaterialReceiptsRefreshToken] = useState(0);
+  const [punchHandoverTarget, setPunchHandoverTarget] =
+    useState<ProjectPunchHandoverTarget | null>(null);
+  const [punchHandoverRefreshToken, setPunchHandoverRefreshToken] = useState(0);
   const [proofsTarget, setProofsTarget] = useState<ProjectProofsTarget | null>(null);
   const [proofsRefreshToken, setProofsRefreshToken] = useState(0);
   const [siteLogsTarget, setSiteLogsTarget] = useState<ProjectSiteLogsTarget | null>(null);
@@ -459,6 +478,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const queuedMaterialReceiptsRef = useRef<QueuedMaterialReceiptItem[]>(queuedMaterialReceipts);
   queuedMaterialReceiptsRef.current = queuedMaterialReceipts;
   const materialReceiptsCooldownUntilRef = useRef<number>(0);
+  const queuedPunchHandoverRef = useRef<PunchHandoverQueueState>(queuedPunchHandover);
+  queuedPunchHandoverRef.current = queuedPunchHandover;
+  const punchHandoverCooldownUntilRef = useRef<number>(0);
   const selectedTaskTargetRef = useRef(selectedTaskTarget);
   selectedTaskTargetRef.current = selectedTaskTarget;
   const taskDetailDataRef = useRef<TaskDetailData | null>(taskDetailData);
@@ -564,6 +586,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setBoqTarget(null);
       setSubcontractsTarget(null);
       setMaterialReceiptsTarget(null);
+      setPunchHandoverTarget(null);
       setProofsTarget(null);
       setSiteLogsTarget(null);
       setTaskDetailData(null);
@@ -604,6 +627,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     setQueuedTimeOps([]);
     setQueuedTaskPhotos([]);
     setQueuedSiteLogPhotos([]);
+    setQueuedPunchHandover({ drafts: [], photos: [] });
     onPendingCountChangeRef.current?.(0);
 
     if (!allowed || !userId) {
@@ -715,6 +739,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               userId,
             })
           : [];
+        const loadedPunchHandover = resolvedOrg
+          ? await teamworkPunchHandoverQueue.load({
+              serverUrl,
+              orgId: resolvedOrg,
+              orgSlug,
+              userId,
+            })
+          : { drafts: [], photos: [] };
 
         if (cancelled) return;
         setVerifiedOrgId(resolvedOrg);
@@ -746,12 +778,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setQueuedTaskPhotos(loadedTaskPhotos);
         setQueuedSiteLogPhotos(loadedSiteLogPhotos);
         setQueuedMaterialReceipts(loadedMaterialReceipts);
+        setQueuedPunchHandover(loadedPunchHandover);
         onPendingCountChangeRef.current?.(
           loadedQueue.length +
             loadedTimeState.items.length +
             loadedTaskPhotos.length +
             loadedSiteLogPhotos.length +
-            loadedMaterialReceipts.length,
+            loadedMaterialReceipts.length +
+            loadedPunchHandover.drafts.length +
+            loadedPunchHandover.photos.length,
         );
       } finally {
         if (!cancelled) setHydratingLocal(false);
@@ -1442,7 +1477,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     queuedTimeOps.length +
     queuedTaskPhotos.length +
     queuedSiteLogPhotos.length +
-    queuedMaterialReceipts.length;
+    queuedMaterialReceipts.length +
+    queuedPunchHandover.drafts.length +
+    queuedPunchHandover.photos.length;
   useEffect(() => {
     onPendingCountChangeRef.current?.(totalPendingSyncCount);
   }, [totalPendingSyncCount]);
@@ -1861,6 +1898,57 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     ],
   );
 
+  const runPunchHandoverQueueFlush = useCallback(
+    async (options: { forceRetry: boolean }) => {
+      if (!allowed || isReadOnly || !effectiveOrgId || !userId || !queueScope) return;
+      setSyncingPunchHandover(true);
+      try {
+        const res = await flushPunchHandoverQueue({
+          queue: teamworkPunchHandoverQueue,
+          scope: queueScope,
+          client,
+          getAccessToken: () => session.accessToken(),
+          blobPort: deviceReceiptBlobPort,
+          crypto: deviceCrypto,
+          forceRetry: options.forceRetry,
+          isScopeStillActive,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        setQueuedPunchHandover(res.state);
+        if (res.syncedCount > 0) {
+          punchHandoverCooldownUntilRef.current = 0;
+          void qc.invalidateQueries({ queryKey: projectsListQueryKey });
+          if (selectedProjectId) {
+            void qc.invalidateQueries({ queryKey: projectBoardQueryKey });
+          }
+        } else if (
+          res.stoppedReason === 'busy' ||
+          (res.stoppedReason === 'done' && res.remainingCount > 0)
+        ) {
+          punchHandoverCooldownUntilRef.current = Date.now() + 2_000;
+        }
+      } finally {
+        if (isScopeStillActive()) {
+          setSyncingPunchHandover(false);
+        }
+      }
+    },
+    [
+      allowed,
+      isReadOnly,
+      effectiveOrgId,
+      userId,
+      queueScope,
+      client,
+      isScopeStillActive,
+      qc,
+      projectsListQueryKey,
+      projectBoardQueryKey,
+      selectedProjectId,
+    ],
+  );
+
   // Keep a ref to latest queued items so AppState listeners and one-shot reconnect flushes never loop.
   const queuedItemsRef = useRef<QueuedTeamworkCaptureItem[]>(queuedItems);
   queuedItemsRef.current = queuedItems;
@@ -1883,12 +1971,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     const pendingPhotos = queuedTaskPhotosRef.current;
     const pendingSiteLogPhotos = queuedSiteLogPhotosRef.current;
     const pendingMaterialReceipts = queuedMaterialReceiptsRef.current;
+    const pendingPunchHandover = queuedPunchHandoverRef.current;
+    const pendingPunchCount =
+      pendingPunchHandover.drafts.length + pendingPunchHandover.photos.length;
     if (
       pendingItems.length === 0 &&
       pendingTimeOps.length === 0 &&
       pendingPhotos.length === 0 &&
       pendingSiteLogPhotos.length === 0 &&
-      pendingMaterialReceipts.length === 0
+      pendingMaterialReceipts.length === 0 &&
+      pendingPunchCount === 0
     ) {
       autoFlushedScopeRef.current = scopeToken;
       return;
@@ -1947,6 +2039,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     ) {
       void runMaterialReceiptsQueueFlush({ forceRetry: transitionedOnline });
     }
+    const hasPendingPunchHandover =
+      pendingPunchHandover.drafts.some((d) => isQueuedPunchDraftAutoRetryEligible(d)) ||
+      pendingPunchHandover.photos.some((p) => isQueuedPunchPhotoAutoRetryEligible(p));
+    if (
+      queueScope &&
+      pendingPunchCount > 0 &&
+      (transitionedOnline || hasPendingPunchHandover)
+    ) {
+      void runPunchHandoverQueueFlush({ forceRetry: transitionedOnline });
+    }
   }, [
     allowed,
     isReadOnly,
@@ -1961,6 +2063,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     runTimeQueueFlush,
     runTaskPhotoDrain,
     runMaterialReceiptsQueueFlush,
+    runPunchHandoverQueueFlush,
   ]);
 
   // Keep workspace-level material receipts queue synchronized so tab badge & closed-sheet backoff stay live.
@@ -1977,6 +2080,93 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     const unsub = teamworkMaterialsQueue.subscribe(refreshMaterialsQueue);
     return () => unsub();
   }, [isScopeStillActive, queueScope]);
+
+  // Keep workspace-level punch handover queue synchronized so tab badge & closed-sheet backoff stay live.
+  useEffect(() => {
+    if (!queueScope) {
+      setQueuedPunchHandover({ drafts: [], photos: [] });
+      return;
+    }
+    const refreshPunchQueue = () => {
+      void teamworkPunchHandoverQueue.load(queueScope).then((state) => {
+        if (isScopeStillActive()) setQueuedPunchHandover(state);
+      });
+    };
+    const unsub = teamworkPunchHandoverQueue.subscribe(refreshPunchQueue);
+    return () => unsub();
+  }, [isScopeStillActive, queueScope]);
+
+  // Schedule automatic backoff retry for queued punch snags/photos across all projects when sheet is closed.
+  useEffect(() => {
+    const totalPunch = queuedPunchHandover.drafts.length + queuedPunchHandover.photos.length;
+    if (
+      !allowed ||
+      isReadOnly ||
+      !queueScope ||
+      hydratingLocal ||
+      syncingPunchHandover ||
+      punchHandoverTarget !== null ||
+      totalPunch === 0
+    ) {
+      return;
+    }
+    const nowMs = Date.now();
+    let earliestRetryAt: number | null = null;
+    let eligibleNow = false;
+    for (const d of queuedPunchHandover.drafts) {
+      if (!isQueuedPunchDraftAutoRetryEligible(d, nowMs)) continue;
+      if (d.nextRetryAt === null || d.nextRetryAt <= nowMs) {
+        eligibleNow = true;
+        break;
+      }
+      if (earliestRetryAt === null || d.nextRetryAt < earliestRetryAt) {
+        earliestRetryAt = d.nextRetryAt;
+      }
+    }
+    if (!eligibleNow) {
+      for (const p of queuedPunchHandover.photos) {
+        if (!isQueuedPunchPhotoAutoRetryEligible(p)) continue;
+        if (p.nextRetryAt === null || p.nextRetryAt <= nowMs) {
+          eligibleNow = true;
+          break;
+        }
+        if (earliestRetryAt === null || p.nextRetryAt < earliestRetryAt) {
+          earliestRetryAt = p.nextRetryAt;
+        }
+      }
+    }
+    if (eligibleNow) {
+      const cooldownRemaining = punchHandoverCooldownUntilRef.current - nowMs;
+      if (cooldownRemaining > 0) {
+        const timer = setTimeout(() => {
+          if (isScopeStillActive()) {
+            void runPunchHandoverQueueFlush({ forceRetry: false });
+          }
+        }, Math.min(cooldownRemaining + 50, 10_000));
+        return () => clearTimeout(timer);
+      }
+      void runPunchHandoverQueueFlush({ forceRetry: false });
+      return;
+    }
+    if (earliestRetryAt === null) return;
+    const delayMs = Math.max(1_000, Math.min(earliestRetryAt - nowMs + 50, 300_000));
+    const timer = setTimeout(() => {
+      if (isScopeStillActive()) {
+        void runPunchHandoverQueueFlush({ forceRetry: false });
+      }
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [
+    allowed,
+    isReadOnly,
+    queueScope,
+    hydratingLocal,
+    syncingPunchHandover,
+    punchHandoverTarget,
+    queuedPunchHandover,
+    isScopeStillActive,
+    runPunchHandoverQueueFlush,
+  ]);
 
   // Schedule automatic backoff retry for queued material receipts across all projects when sheet is closed.
   useEffect(() => {
@@ -2227,6 +2417,17 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       ) {
         void runMaterialReceiptsQueueFlush({ forceRetry: false });
       }
+      if (
+        queueScope &&
+        (queuedPunchHandoverRef.current.drafts.some((d) =>
+          isQueuedPunchDraftAutoRetryEligible(d),
+        ) ||
+          queuedPunchHandoverRef.current.photos.some((p) =>
+            isQueuedPunchPhotoAutoRetryEligible(p),
+          ))
+      ) {
+        void runPunchHandoverQueueFlush({ forceRetry: false });
+      }
     });
     return () => subscription.remove();
   }, [
@@ -2238,6 +2439,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     runTimeQueueFlush,
     runTaskPhotoDrain,
     runMaterialReceiptsQueueFlush,
+    runPunchHandoverQueueFlush,
     queueScope,
     isScopeStillActive,
     timeZone,
@@ -2302,6 +2504,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       if (materialReceiptsTarget) {
         setMaterialReceiptsRefreshToken((v) => v + 1);
       }
+      if (punchHandoverTarget) {
+        setPunchHandoverRefreshToken((v) => v + 1);
+      }
       if (proofsTarget) {
         setProofsRefreshToken((v) => v + 1);
       }
@@ -2316,6 +2521,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         if (queuedMaterialReceiptsRef.current.length > 0 && !isReadOnlyRef.current) {
           void runMaterialReceiptsQueueFlush({ forceRetry: true });
+        }
+        if (
+          queuedPunchHandoverRef.current.drafts.length +
+            queuedPunchHandoverRef.current.photos.length >
+            0 &&
+          !isReadOnlyRef.current
+        ) {
+          void runPunchHandoverQueueFlush({ forceRetry: true });
         }
       }
       await Promise.all([
@@ -7191,6 +7404,39 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             onKernelError={(err) => void session.reportKernelError(err)}
             onBack={() => setMaterialReceiptsTarget(null)}
           />
+        ) : punchHandoverTarget ? (
+          <ProjectPunchHandoverSheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${punchHandoverTarget.projectId}`}
+            client={client}
+            getAccessToken={() => session.accessToken()}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={punchHandoverTarget.projectId}
+            projectName={punchHandoverTarget.projectName}
+            projectStatus={punchHandoverTarget.projectStatus}
+            canManage={punchHandoverTarget.canManage}
+            canWrite={punchHandoverTarget.canWrite}
+            locale={locale}
+            todayIso={todayIso}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={punchHandoverRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onRetryConnection={() => {
+              if (!isReadOnly) {
+                void projectsListQuery.refetch();
+                if (selectedProjectId) {
+                  void projectBoardQuery.refetch();
+                }
+              }
+            }}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onBack={() => setPunchHandoverTarget(null)}
+          />
         ) : proofsTarget ? (
           <ProjectProofsSheet
             key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${proofsTarget.projectId}`}
@@ -7421,6 +7667,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setMaterialReceiptsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
+              setPunchHandoverTarget(null);
               setSelectedProjectId(projectId);
             }}
             onBackToProjectsList={() => {
@@ -7433,6 +7680,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setMaterialReceiptsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
+              setPunchHandoverTarget(null);
               setSelectedProjectId(null);
             }}
             onOpenApprovals={onOpenApprovals}
@@ -7443,6 +7691,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setBoqTarget(null);
               setSubcontractsTarget(null);
               setMaterialReceiptsTarget(null);
+              setPunchHandoverTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setFieldOpsTarget(target);
@@ -7453,6 +7702,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setBoqTarget(null);
               setSubcontractsTarget(null);
               setMaterialReceiptsTarget(null);
+              setPunchHandoverTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setSnagsWarrantyTarget(target);
@@ -7463,6 +7713,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setSubcontractsTarget(null);
               setMaterialReceiptsTarget(null);
+              setPunchHandoverTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setBoqTarget(target);
@@ -7474,6 +7725,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
               setMaterialReceiptsTarget(null);
+              setPunchHandoverTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setSubcontractsTarget(target);
@@ -7484,9 +7736,21 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
               setSubcontractsTarget(null);
+              setPunchHandoverTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setMaterialReceiptsTarget(target);
+            }}
+            onOpenPunchHandover={(target) => {
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
+              setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(null);
+              setPunchHandoverTarget(target);
             }}
             onOpenProofs={(target) => {
               setSelectedTaskTarget(null);
@@ -7495,6 +7759,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setBoqTarget(null);
               setSubcontractsTarget(null);
               setMaterialReceiptsTarget(null);
+              setPunchHandoverTarget(null);
               setSiteLogsTarget(null);
               setProofsTarget(target);
             }}
@@ -7505,6 +7770,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setBoqTarget(null);
               setSubcontractsTarget(null);
               setMaterialReceiptsTarget(null);
+              setPunchHandoverTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(target);
             }}
