@@ -1189,7 +1189,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
       'switcher mounted after start',
     );
     expect(container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value).toBe('template:briefing');
-    expect(container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain('Giao ban');
+    expect(container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain('Họp giao ban');
 
     // 2. Server-side org custom template ('custom') surfaces explicitly with its org name & inserts its sections.
     testState.meetingsGetHandler = async () => ({
