@@ -72,6 +72,10 @@ import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
 import { QuarterlyPackPreviewCard } from './quarterly-pack-preview.tsx';
+import {
+  fetchQuarterEnvelopeMsts,
+  type QuarterlyPackSignerLike,
+} from '../../features/sign/quarterly-pack-index.ts';
 
 export {
   buildMonthlyRegisterCsv,
@@ -111,11 +115,16 @@ export interface MonthlyContractRegisterDrawerProps {
   readonly envelopes?: readonly SignEnvelopeSummary[] | undefined;
   readonly slug?: string | undefined;
   readonly orgName?: string | null | undefined;
+  readonly orgTaxCode?: string | null | undefined;
   readonly hasMore?: boolean | undefined;
   readonly canAskVy?: boolean | undefined;
   readonly initialHashes?: Readonly<Record<string, MonthlyRegisterHashInfo>> | undefined;
+  readonly initialMsts?: Readonly<Record<string, string | null | undefined>> | undefined;
   readonly renewals?: readonly SignObligationRenewalListItem[] | undefined;
   readonly initialVyResult?: SignAuditReadinessAiResult | null | undefined;
+  readonly onGetEnvelopeOverride?:
+    | ((envelopeId: string) => Promise<{ signers?: readonly QuarterlyPackSignerLike[] | undefined }>)
+    | undefined;
   readonly onVerifyEnvelopeOverride?: ((envelopeId: string, sourceKind: string) => Promise<MonthlyRegisterHashInfo>) | undefined;
   readonly onVySummaryOverride?: ((input: SignAuditReadinessAiInput) => Promise<SignAuditReadinessAiResult>) | undefined;
 }
@@ -165,11 +174,14 @@ export function MonthlyContractRegisterDrawer({
   envelopes: envelopesOverride,
   slug,
   orgName,
+  orgTaxCode,
   hasMore: hasMoreOverride,
   canAskVy = true,
   initialHashes,
+  initialMsts,
   renewals: renewalsOverride,
   initialVyResult = null,
+  onGetEnvelopeOverride,
   onVerifyEnvelopeOverride,
   onVySummaryOverride,
 }: MonthlyContractRegisterDrawerProps) {
@@ -268,7 +280,7 @@ export function MonthlyContractRegisterDrawer({
     [envelopes, period, locale, hashMap, searchText, periodRows],
   );
 
-  // Full quarter rows drive SHA-256 verification when exporting the Quarterly Accountant Pack.
+  // Full quarter rows drive SHA-256 verification and signer roleLabel MST lookup for the Quarterly Pack.
   const quarterRows = useMemo(
     () =>
       period.mode === 'quarter'
@@ -282,6 +294,56 @@ export function MonthlyContractRegisterDrawer({
           ),
     [envelopes, period, locale, hashMap, periodRows],
   );
+
+  const quarterCommercialIds = useMemo(
+    () =>
+      quarterRows
+        .filter((r) => r.envelope.sourceKind !== 'hr_contract')
+        .map((r) => r.envelopeId),
+    [quarterRows],
+  );
+  const quarterMstLookupKey = quarterCommercialIds.join(',');
+  const canLoadEnvelopeMsts =
+    typeof onGetEnvelopeOverride === 'function' || typeof signApi.getEnvelope === 'function';
+
+  const quarterMstsQuery = useQuery({
+    queryKey: [
+      'sign',
+      'monthly-register',
+      'quarter-msts',
+      normalizedSlug,
+      period.year,
+      period.quarter,
+      quarterMstLookupKey,
+      orgTaxCode ?? '',
+    ],
+    queryFn: () =>
+      fetchQuarterEnvelopeMsts(
+        quarterCommercialIds,
+        (id) =>
+          onGetEnvelopeOverride
+            ? onGetEnvelopeOverride(id)
+            : signApi.getEnvelope(id, normalizedSlug || undefined),
+        { orgTaxCode },
+      ),
+    enabled:
+      open &&
+      initialMsts === undefined &&
+      (envelopesOverride === undefined || onGetEnvelopeOverride !== undefined) &&
+      canLoadEnvelopeMsts &&
+      quarterCommercialIds.length > 0,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const resolvedMstByEnvelopeId =
+    initialMsts !== undefined ? initialMsts : quarterMstsQuery.data?.mstByEnvelopeId;
+  const mstLoading =
+    initialMsts === undefined &&
+    (envelopesOverride === undefined || onGetEnvelopeOverride !== undefined) &&
+    canLoadEnvelopeMsts &&
+    quarterCommercialIds.length > 0 &&
+    quarterMstsQuery.isLoading;
 
   const verifiedCount = useMemo(
     () => periodRows.filter((r) => r.hashStatus === 'verified' && Boolean(r.sha256)).length,
@@ -744,10 +806,13 @@ export function MonthlyContractRegisterDrawer({
               period={period}
               locale={locale}
               orgName={orgName}
+              orgTaxCode={orgTaxCode}
               hashMap={hashMap}
               renewals={renewals}
+              mstByEnvelopeId={resolvedMstByEnvelopeId}
               truncated={truncated}
               valuesStatus={valuesStatus}
+              mstLoading={mstLoading}
               disabled={verifyingHashes}
               onEnsureHashesVerified={() => ensureHashesVerified(quarterRows)}
             />

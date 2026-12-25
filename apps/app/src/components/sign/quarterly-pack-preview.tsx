@@ -32,12 +32,14 @@ export interface QuarterlyPackPreviewCardProps {
   readonly period: MonthlyRegisterPeriod;
   readonly locale: QuarterlyPackLocale;
   readonly orgName?: string | null | undefined;
+  readonly orgTaxCode?: string | null | undefined;
   readonly hashMap?: Readonly<Record<string, MonthlyRegisterHashInfo>> | undefined;
   readonly renewals?: readonly SignObligationRenewalListItem[] | undefined;
   readonly valueByEnvelopeId?: Readonly<Record<string, QuarterlyPackValueMeta>> | undefined;
   readonly mstByEnvelopeId?: Readonly<Record<string, string | null | undefined>> | undefined;
   readonly truncated?: boolean | undefined;
   readonly valuesStatus?: QuarterlyPackValuesStatus | undefined;
+  readonly mstLoading?: boolean | undefined;
   readonly disabled?: boolean | undefined;
   readonly onEnsureHashesVerified?:
     | (() => Promise<Readonly<Record<string, MonthlyRegisterHashInfo>> | null>)
@@ -66,12 +68,14 @@ export function QuarterlyPackPreviewCard({
   period,
   locale,
   orgName,
+  orgTaxCode,
   hashMap,
   renewals,
   valueByEnvelopeId,
   mstByEnvelopeId,
   truncated = false,
   valuesStatus = 'ready',
+  mstLoading = false,
   disabled = false,
   onEnsureHashesVerified,
 }: QuarterlyPackPreviewCardProps) {
@@ -92,12 +96,27 @@ export function QuarterlyPackPreviewCard({
         renewals,
         valueByEnvelopeId,
         mstByEnvelopeId,
+        orgTaxCode,
       }),
-    [envelopes, quarterRef.year, quarterRef.quarter, locale, hashMap, renewals, valueByEnvelopeId, mstByEnvelopeId],
+    [
+      envelopes,
+      quarterRef.year,
+      quarterRef.quarter,
+      locale,
+      hashMap,
+      renewals,
+      valueByEnvelopeId,
+      mstByEnvelopeId,
+      orgTaxCode,
+    ],
   );
 
   const actionsDisabled =
-    disabled || busyAction !== null || valuesStatus === 'loading' || summary.totalDocuments === 0;
+    disabled ||
+    busyAction !== null ||
+    valuesStatus === 'loading' ||
+    mstLoading ||
+    summary.totalDocuments === 0;
   const missingPreviewRows = summary.missingMstRows.slice(0, MISSING_MST_PREVIEW_LIMIT);
   const missingOverflow = Math.max(0, summary.missingMstCount - missingPreviewRows.length);
 
@@ -125,6 +144,7 @@ export function QuarterlyPackPreviewCard({
             renewals,
             valueByEnvelopeId,
             mstByEnvelopeId,
+            orgTaxCode,
           });
     const html = buildQuarterlyPackIndexHtml({
       summary: resolvedSummary,
@@ -165,6 +185,13 @@ export function QuarterlyPackPreviewCard({
         kind === 'print'
           ? t('printMissingMstToast', { count: String(payload.missingMstCount) })
           : t('downloadMissingMstToast', { count: String(payload.missingMstCount) }),
+        'error',
+      );
+      return;
+    }
+    if (truncated || valuesStatus === 'partial' || valuesStatus === 'error') {
+      toast(
+        kind === 'print' ? t('printPartialToast') : t('downloadPartialToast'),
         'error',
       );
       return;

@@ -17,6 +17,8 @@ import {
   buildQuarterlyPackIndexHtml,
   buildQuarterlyPackSummary,
   escapeQuarterlyPackHtml,
+  extractCounterpartyMstFromSigners,
+  fetchQuarterEnvelopeMsts,
   formatQuarterlyPackMoney,
   getCurrentVietnamQuarter,
   getQuarterlyPackDateRange,
@@ -276,7 +278,7 @@ describe('quarterly-pack-index pure helper', () => {
     expect(formatQuarterlyPackMoney('150000000.25', 'VND', 'en')).toBe('150,000,000.25 VND');
   });
 
-  it('detects 10-digit enterprise and 13-digit branch MSTs, rejects phone numbers in free text, and excludes hr_contract', () => {
+  it('detects MST from signer roleLabel & labeled text, rejects checksum-passing phones, skips own org MST, and excludes hr_contract', async () => {
     const withEnterpriseMst = makeEnvelope({
       id: 'mst-10',
       title: 'HD 10-digit',
@@ -286,16 +288,31 @@ describe('quarterly-pack-index pure helper', () => {
     });
     const withBranchMst = makeEnvelope({
       id: 'mst-13',
-      title: 'HD Branch 0123.456.787-001',
+      title: 'HD Branch MST 0123.456.787-001',
       recipients: [
         { displayName: 'Chi nhanh B', initials: 'CB', status: 'signed', signerRole: 'signer' },
       ],
     });
     const phoneOnlyEnv = makeEnvelope({
       id: 'mst-phone',
-      title: 'HD Lien He 0912345678',
+      // 0901234564 passes mod-11 by coincidence, but has no MST label so it must be rejected.
+      title: 'HD Lien He 0901234564 va 0912345678',
       recipients: [
         { displayName: 'Nguyen Van C', initials: 'NC', status: 'signed', signerRole: 'signer' },
+      ],
+    });
+    const roleLabelOnlyEnv = makeEnvelope({
+      id: 'mst-role-label',
+      title: 'HD Khong Ghi MST Tren Tieu De',
+      recipients: [
+        { displayName: 'Cong ty Doi Tac D', initials: 'CD', status: 'signed', signerRole: 'signer' },
+      ],
+    });
+    const ownOrgOnlyEnv = makeEnvelope({
+      id: 'mst-own-org',
+      title: 'HD Chi Co MST Cong Ty Minh - MST 0123456787',
+      recipients: [
+        { displayName: 'Giam doc noi bo', initials: 'GD', status: 'signed', signerRole: 'signer' },
       ],
     });
     const hrEnv = makeEnvelope({
@@ -307,21 +324,56 @@ describe('quarterly-pack-index pure helper', () => {
       ],
     });
 
+    const fetched = await fetchQuarterEnvelopeMsts(
+      ['mst-role-label'],
+      async () => ({
+        signers: [
+          { signerRole: 'signer', name: 'Giam doc noi bo', roleLabel: 'Giam doc (MST 0123456787)' },
+          { signerRole: 'signer', name: 'Dai dien Doi Tac D', roleLabel: 'Dai dien khach hang (MST 0123456787-001)' },
+        ],
+      }),
+      { orgTaxCode: '0123456787' },
+    );
+    expect(fetched.mstByEnvelopeId['mst-role-label']).toBe('0123456787-001');
+    expect(
+      extractCounterpartyMstFromSigners(
+        [{ signerRole: 'signer', name: 'Noi bo', roleLabel: 'Giam doc (MST 0123456787)' }],
+        '0123456787',
+      ),
+    ).toBeNull();
+
     const summary = buildQuarterlyPackSummary({
-      envelopes: [withEnterpriseMst, withBranchMst, phoneOnlyEnv, hrEnv],
+      envelopes: [withEnterpriseMst, withBranchMst, phoneOnlyEnv, roleLabelOnlyEnv, ownOrgOnlyEnv, hrEnv],
       year: 2026,
       quarter: 4,
       locale: 'vi',
+      mstByEnvelopeId: fetched.mstByEnvelopeId,
+      orgTaxCode: '0123456787',
     });
 
     const byId = new Map(summary.rows.map((r) => [r.envelopeId, r]));
-    expect(byId.get('mst-10')).toMatchObject({ mst: '0123456787', missingMst: false });
+    // 0123456787 matches orgTaxCode so it is skipped on ownOrgOnlyEnv and withEnterpriseMst
     expect(byId.get('mst-13')).toMatchObject({ mst: '0123456787-001', missingMst: false });
+    expect(byId.get('mst-role-label')).toMatchObject({ mst: '0123456787-001', missingMst: false });
     expect(byId.get('mst-phone')).toMatchObject({ mst: null, missingMst: true });
+    expect(byId.get('mst-own-org')).toMatchObject({ mst: null, missingMst: true });
     expect(byId.has('hr-1')).toBe(false);
     expect(summary.excludedHrCount).toBe(1);
-    expect(summary.missingMstCount).toBe(1);
-    expect(summary.missingMstRows.map((r) => r.envelopeId)).toEqual(['mst-phone']);
+    expect(summary.missingMstCount).toBe(3);
+
+    const errorHtml = buildQuarterlyPackIndexHtml({
+      summary: buildQuarterlyPackSummary({
+        envelopes: [phoneOnlyEnv],
+        year: 2026,
+        quarter: 4,
+        locale: 'en',
+      }),
+      locale: 'en',
+      generatedAtLabel: '25/12/2026 10:00',
+      valuesStatus: 'error',
+    });
+    expect(errorHtml).toContain('Contract value totals are unavailable');
+    expect(errorHtml).not.toContain('No contract values recorded for this quarter.');
   });
 
   it('generates strictly XSS-escaped printable A4 index sheet HTML', () => {

@@ -87,6 +87,12 @@ export interface QuarterlyPackSummary {
   readonly rows: readonly QuarterlyPackRow[];
 }
 
+export interface QuarterlyPackSignerLike {
+  readonly roleLabel?: string | null | undefined;
+  readonly name?: string | null | undefined;
+  readonly signerRole?: string | null | undefined;
+}
+
 export interface BuildQuarterlyPackInput {
   readonly envelopes: readonly SignEnvelopeSummary[];
   readonly year: number;
@@ -96,6 +102,7 @@ export interface BuildQuarterlyPackInput {
   readonly valueByEnvelopeId?: Readonly<Record<string, QuarterlyPackValueMeta>> | undefined;
   readonly renewals?: readonly SignObligationRenewalListItem[] | undefined;
   readonly mstByEnvelopeId?: Readonly<Record<string, string | null | undefined>> | undefined;
+  readonly orgTaxCode?: string | null | undefined;
   readonly includeHrContracts?: boolean | undefined;
 }
 
@@ -110,6 +117,9 @@ export interface BuildQuarterlyPackHtmlInput {
 
 const STRICT_DECIMAL_RE = /^[+-]?\d+(?:\.\d+)?$/;
 const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
+const LABELED_MST_RE = /(?:mst|ma\s+so\s+thue|tax\s*code)\s*[:#-]?\s*(\d(?:[\s.-]{0,3}\d){9,12})(?!\d)/gi;
+export const QUARTERLY_PACK_MST_LOOKUP_CAP = 50;
+export const QUARTERLY_PACK_MST_CONCURRENCY = 4;
 
 const CURRENCY_PRIORITY: Readonly<Record<string, number>> = {
   VND: 0,
@@ -247,45 +257,157 @@ export function formatQuarterlyPackMoney(
   return `${formattedNumber} ${normalizedCurrency}`;
 }
 
-function extractFirstValidMst(
-  explicitCandidates: readonly (string | null | undefined)[],
-  freeTextCandidates: readonly (string | null | undefined)[],
-): string | null {
-  for (const candidate of explicitCandidates) {
-    if (typeof candidate !== 'string' || !candidate.trim()) continue;
-    const direct = validateVietnamMst(candidate);
-    if (direct.valid) {
-      return direct.normalized;
-    }
-    const extracted = extractMstDigitsFromText(candidate);
-    for (const digits of extracted) {
+function normalizeOwnOrgMst(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const check = validateVietnamMst(raw);
+  return check.valid ? check.normalized : null;
+}
+
+function stripDiacriticsForMstLabel(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\u0111/g, 'd')
+    .replace(/\u0110/g, 'd');
+}
+
+function extractLabeledMstFromText(raw: string, ownOrgMst: string | null): string | null {
+  const normalized = stripDiacriticsForMstLabel(raw);
+  LABELED_MST_RE.lastIndex = 0;
+  let match: RegExpExecArray | null = LABELED_MST_RE.exec(normalized);
+  while (match !== null) {
+    const token = match[1];
+    if (token) {
+      const digits = token.replace(/\D/g, '');
       const formatted = formatNormalizedMstDigits(digits);
-      if (!formatted) continue;
-      const check = validateVietnamMst(formatted);
-      if (check.valid) {
-        return check.normalized;
+      if (formatted) {
+        const check = validateVietnamMst(formatted);
+        if (check.valid && check.checksumValid === true && check.normalized !== ownOrgMst) {
+          return check.normalized;
+        }
       }
     }
+    match = LABELED_MST_RE.exec(normalized);
   }
-  // Free-text fields (title, folder, recipient name) require a passing mod-11 check digit
-  // so 10-digit Vietnam mobile phone numbers (e.g. 0912345678) are not misclassified as MSTs.
-  for (const candidate of freeTextCandidates) {
-    if (typeof candidate !== 'string' || !candidate.trim()) continue;
-    const direct = validateVietnamMst(candidate);
-    if (direct.valid && direct.checksumValid === true) {
-      return direct.normalized;
-    }
-    const extracted = extractMstDigitsFromText(candidate);
-    for (const digits of extracted) {
-      const formatted = formatNormalizedMstDigits(digits);
-      if (!formatted) continue;
-      const check = validateVietnamMst(formatted);
-      if (check.valid && check.checksumValid === true) {
-        return check.normalized;
-      }
+  return null;
+}
+
+function extractExplicitMst(raw: string, ownOrgMst: string | null): string | null {
+  const direct = validateVietnamMst(raw);
+  if (direct.valid && direct.normalized !== ownOrgMst) {
+    return direct.normalized;
+  }
+  const extracted = extractMstDigitsFromText(raw);
+  for (const digits of extracted) {
+    const formatted = formatNormalizedMstDigits(digits);
+    if (!formatted) continue;
+    const check = validateVietnamMst(formatted);
+    if (check.valid && check.normalized !== ownOrgMst) {
+      return check.normalized;
     }
   }
   return null;
+}
+
+function extractFirstValidMst(
+  explicitCandidates: readonly (string | null | undefined)[],
+  freeTextCandidates: readonly (string | null | undefined)[],
+  ownOrgMst: string | null,
+): string | null {
+  for (const candidate of explicitCandidates) {
+    if (typeof candidate !== 'string' || !candidate.trim()) continue;
+    const found = extractExplicitMst(candidate, ownOrgMst);
+    if (found) return found;
+  }
+  // Free-text fields (title, folder, recipient displayName) require an explicit MST / Ma so thue
+  // label AND a passing mod-11 check digit so 10-digit phone numbers (e.g. 0901234564) never
+  // pass as tax codes.
+  for (const candidate of freeTextCandidates) {
+    if (typeof candidate !== 'string' || !candidate.trim()) continue;
+    const found = extractLabeledMstFromText(candidate, ownOrgMst);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Extracts a counterparty Vietnam tax code (MST) from an envelope's signer records
+ * (specifically `roleLabel`, where Ludy stores `(MST ...)` via `appendMstToRoleLabel`),
+ * skipping the organization's own tax code when provided.
+ */
+export function extractCounterpartyMstFromSigners(
+  signers: readonly QuarterlyPackSignerLike[] | null | undefined,
+  orgTaxCode?: string | null | undefined,
+): string | null {
+  if (!signers || signers.length === 0) return null;
+  const ownOrgMst = normalizeOwnOrgMst(orgTaxCode);
+  const ordered = [
+    ...signers.filter((s) => s.signerRole === 'signer' || !s.signerRole),
+    ...signers.filter((s) => s.signerRole && s.signerRole !== 'signer'),
+  ];
+  for (const signer of ordered) {
+    if (signer.roleLabel) {
+      const fromLabel = extractExplicitMst(signer.roleLabel, ownOrgMst);
+      if (fromLabel) return fromLabel;
+    }
+    if (signer.name) {
+      const fromName = extractLabeledMstFromText(signer.name, ownOrgMst);
+      if (fromName) return fromName;
+    }
+  }
+  return null;
+}
+
+/**
+ * Loads signer `roleLabel` MSTs for a quarter's completed envelopes with bounded concurrency
+ * (`concurrency = 4`, capped at `maxEnvelopes = 50`).
+ */
+export async function fetchQuarterEnvelopeMsts(
+  envelopeIds: readonly string[],
+  loadEnvelope: (envelopeId: string) => Promise<{ signers?: readonly QuarterlyPackSignerLike[] | undefined }>,
+  options?: {
+    readonly orgTaxCode?: string | null | undefined;
+    readonly concurrency?: number | undefined;
+    readonly maxEnvelopes?: number | undefined;
+  },
+): Promise<{
+  readonly mstByEnvelopeId: Record<string, string | null>;
+  readonly truncated: boolean;
+  readonly failedCount: number;
+}> {
+  const maxEnvelopes = Math.max(1, options?.maxEnvelopes ?? QUARTERLY_PACK_MST_LOOKUP_CAP);
+  const concurrency = Math.max(1, options?.concurrency ?? QUARTERLY_PACK_MST_CONCURRENCY);
+  const targetIds = envelopeIds.slice(0, maxEnvelopes);
+  const truncated = envelopeIds.length > maxEnvelopes;
+  const mstByEnvelopeId: Record<string, string | null> = {};
+  let failedCount = 0;
+
+  for (let i = 0; i < targetIds.length; i += concurrency) {
+    const chunk = targetIds.slice(i, i + concurrency);
+    const results = await Promise.all(
+      chunk.map(async (id) => {
+        try {
+          const detail = await loadEnvelope(id);
+          return {
+            id,
+            ok: true as const,
+            mst: extractCounterpartyMstFromSigners(detail.signers, options?.orgTaxCode),
+          };
+        } catch {
+          return { id, ok: false as const, mst: null };
+        }
+      }),
+    );
+    for (const entry of results) {
+      if (entry.ok) {
+        mstByEnvelopeId[entry.id] = entry.mst;
+      } else {
+        failedCount += 1;
+      }
+    }
+  }
+
+  return { mstByEnvelopeId, truncated, failedCount };
 }
 
 function buildValueLookup(
@@ -336,6 +458,7 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
   const currencyBuckets = new Map<string, { sum: DecimalValue; count: number }>();
 
   const includeHr = input.includeHrContracts === true;
+  const ownOrgMst = normalizeOwnOrgMst(input.orgTaxCode);
 
   let valuedDocuments = 0;
   let verifiedHashCount = 0;
@@ -371,6 +494,7 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
         env.folderName,
         ...(env.recipients ?? []).map((r) => r.displayName),
       ],
+      ownOrgMst,
     );
     const missingMst = mst === null;
 
@@ -519,6 +643,7 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
         missingMst: 'Missing tax code (MST)',
         currencyHeading: 'Contract value totals by currency',
         currencyNone: 'No contract values recorded for this quarter.',
+        currencyUnavailable: 'Contract value totals are unavailable because obligation data failed to load.',
         currencyCol: 'Currency',
         docsCol: 'Documents',
         totalCol: 'Total value',
@@ -554,6 +679,7 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
         missingMst: 'Thiếu mã số thuế (MST)',
         currencyHeading: 'Tổng giá trị hợp đồng theo loại tiền tệ',
         currencyNone: 'Chưa có hợp đồng ghi nhận giá trị trong quý này.',
+        currencyUnavailable: 'Chưa có tổng giá trị theo loại tiền do không tải được dữ liệu nghĩa vụ hợp đồng.',
         currencyCol: 'Loại tiền',
         docsCol: 'Số chứng từ',
         totalCol: 'Tổng giá trị',
@@ -581,9 +707,11 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
       };
 
   const currencyRowsHtml =
-    summary.currencyTotals.length === 0
-      ? `<p class="muted">${escapeQuarterlyPackHtml(labels.currencyNone)}</p>`
-      : `<table class="currency-table">
+    input.valuesStatus === 'error' && summary.currencyTotals.length === 0
+      ? `<p class="muted">${escapeQuarterlyPackHtml(labels.currencyUnavailable)}</p>`
+      : summary.currencyTotals.length === 0
+        ? `<p class="muted">${escapeQuarterlyPackHtml(labels.currencyNone)}</p>`
+        : `<table class="currency-table">
 <thead>
 <tr>
   <th>${escapeQuarterlyPackHtml(labels.currencyCol)}</th>
