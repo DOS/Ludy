@@ -4,7 +4,7 @@
 // A deterministic review aid (works 100% with AI off; zero coworker chat UI): nothing is posted or provided for, Vietnam orgs keep Circular 48/2019/TT-BTC Art. 6 reference wording while Global orgs see
 // international allowance-review framing (ASC 326 / FRS 102 / IFRS for SMEs), and a person (the accountant) decides which debts to provide for. Every role reads. A household has no such list.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useParams } from '@tanstack/react-router';
+import { Link, useParams } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -13,7 +13,8 @@ import {
   type ReceivableReview,
   type ReceivableReviewBand,
 } from '@ludy/kernel-contract';
-import { Button } from '@ludy/ui/components/button';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -22,6 +23,14 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, ErrorText, LoadError, TableSkeleton } from '../components/ui.tsx';
 import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, orpc } from '../lib/api.ts';
+import {
+  arCollectionPriorityCsvFilename,
+  buildArCollectionPriorityCsv,
+  buildCustomerFollowUpQueue,
+  downloadArCollectionPriorityCsv,
+  summarizeCustomerFollowUpQueue,
+  type CollectionPriorityTier,
+} from '../lib/ar-collection-intelligence.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { sanitizeDownloadFilename } from '../lib/save-file.ts';
@@ -40,8 +49,18 @@ import {
 const overdueInvoices = (data: ReceivableReview): number =>
   data.bands.filter((b) => b.band !== 'not_due').reduce((sum, b) => sum + b.count, 0);
 
+export type ReceivableReviewViewMode = 'invoices' | 'priority_queue';
+
+const PRIORITY_TIER_BADGE_VARIANT: Record<CollectionPriorityTier, 'destructive' | 'warning' | 'brand' | 'outline'> = {
+  critical: 'destructive',
+  high: 'warning',
+  standard: 'brand',
+  watch: 'outline',
+};
+
 interface ReceivableReviewTableProps {
   data: ReceivableReview;
+  slug?: string | undefined;
   isGlobalOrg?: boolean | undefined;
   bookCurrency?: string | undefined;
   searchQuery?: string | undefined;
@@ -50,11 +69,14 @@ interface ReceivableReviewTableProps {
   bandFilter?: ReceivableReviewBandFilter | undefined;
   onBandFilterChange?: ((band: ReceivableReviewBandFilter) => void) | undefined;
   onClearFilters?: (() => void) | undefined;
+  viewMode?: ReceivableReviewViewMode | undefined;
+  onViewModeChange?: ((mode: ReceivableReviewViewMode) => void) | undefined;
 }
 
-// The bands, interactive search/filter/KPI strip, and the overdue invoices of one read.
+// The bands, interactive search/filter/KPI strip, priority queue toggle, and overdue receivables of one read.
 export function ReceivableReviewTable({
   data,
+  slug,
   isGlobalOrg,
   bookCurrency,
   searchQuery = '',
@@ -63,6 +85,8 @@ export function ReceivableReviewTable({
   bandFilter = 'all',
   onBandFilterChange,
   onClearFilters,
+  viewMode = 'invoices',
+  onViewModeChange,
 }: ReceivableReviewTableProps) {
   const t = useTranslations('financeOverview.receivableReview');
   const f = useFormat();
@@ -89,6 +113,11 @@ export function ReceivableReviewTable({
     () => summarizeReceivableReviewInvoices(filteredInvoices, data.bands),
     [filteredInvoices, data.bands],
   );
+  const priorityRows = useMemo(
+    () => buildCustomerFollowUpQueue(filteredInvoices, { isGlobal }),
+    [filteredInvoices, isGlobal],
+  );
+  const prioritySummary = useMemo(() => summarizeCustomerFollowUpQueue(priorityRows), [priorityRows]);
   const bandCounts = useMemo(() => {
     const counts = new Map<ReceivableReviewBandFilter, number>();
     counts.set('all', data.invoices.length);
@@ -146,7 +175,40 @@ export function ReceivableReviewTable({
       ) : (
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap items-end justify-between gap-3">
-            <h3 className="text-xs font-semibold text-muted-foreground">{t('listTitle')}</h3>
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 className="text-xs font-semibold text-muted-foreground">{t('listTitle')}</h3>
+              {data.invoices.length > 0 && onViewModeChange && (
+                <div
+                  role="group"
+                  aria-label={t('collectionIntelligence.viewToggleLabel')}
+                  className="flex flex-wrap items-center gap-2"
+                  data-testid="receivable-review-view-toggle"
+                >
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={viewMode === 'invoices' ? 'default' : 'outline'}
+                    aria-pressed={viewMode === 'invoices'}
+                    className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => onViewModeChange('invoices')}
+                    data-testid="receivable-review-view-invoices"
+                  >
+                    {t('collectionIntelligence.viewInvoices')} ({filteredInvoices.length})
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={viewMode === 'priority_queue' ? 'default' : 'outline'}
+                    aria-pressed={viewMode === 'priority_queue'}
+                    className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => onViewModeChange('priority_queue')}
+                    data-testid="receivable-review-view-priority"
+                  >
+                    {t('collectionIntelligence.viewPriorityQueue')} ({priorityRows.length})
+                  </Button>
+                </div>
+              )}
+            </div>
             {data.invoices.length > 0 && (
               <p className="text-xs text-subtle-foreground tabular-nums" data-testid="receivable-review-showing-count">
                 {t('kpi.showing', {
@@ -262,6 +324,127 @@ export function ReceivableReviewTable({
                 </Button>
               )}
             </div>
+          ) : viewMode === 'priority_queue' ? (
+            <div className="space-y-3" data-testid="ar-collection-priority-queue">
+              <section
+                aria-label={t('collectionIntelligence.summaryLabel')}
+                className="rounded-lg border border-border bg-muted/25 px-4 py-3"
+                data-testid="ar-collection-priority-summary"
+              >
+                <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('collectionIntelligence.summaryCustomers')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="ar-priority-summary-customers">
+                      {f.number(prioritySummary.customerCount)}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('collectionIntelligence.summaryCriticalHigh')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="ar-priority-summary-urgent">
+                      {f.number(prioritySummary.criticalCount + prioritySummary.highCount)}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('collectionIntelligence.summaryChronic')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="ar-priority-summary-chronic">
+                      {f.number(prioritySummary.chronicLatePayerCount)}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('collectionIntelligence.summaryWeightedDays')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="ar-priority-summary-weighted-days">
+                      {t('collectionIntelligence.daysUnit', { days: prioritySummary.portfolioWeightedAvgDaysOverdue })}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('collectionIntelligence.summaryExposure')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="ar-priority-summary-exposure">
+                      {formatMoney(prioritySummary.totalOverdueExposure)}
+                    </dd>
+                  </div>
+                </dl>
+                <p className="mt-2 text-xs text-subtle-foreground" data-testid="ar-collection-cadence-scope">
+                  {isGlobal ? t('collectionIntelligence.cadenceScopeGlobal') : t('collectionIntelligence.cadenceScopeVn')}
+                </p>
+              </section>
+              <div className="accounting-table-region accounting-stacked-cv">
+                <DataTable
+                  head={[
+                    t('collectionIntelligence.colCustomer'),
+                    t('collectionIntelligence.colPriority'),
+                    t('collectionIntelligence.colWeightedDays'),
+                    t('collectionIntelligence.colExposure'),
+                    t('collectionIntelligence.colCadence'),
+                    t('collectionIntelligence.colAction'),
+                  ]}
+                  stacked
+                >
+                  {priorityRows.map((row) => (
+                    <TableRow key={row.partyId} data-testid="ar-collection-priority-row">
+                      <TableCell className="font-medium" data-label={t('collectionIntelligence.colCustomer')}>
+                        <div>{row.partyName}</div>
+                        <div className="text-xs font-normal text-subtle-foreground">
+                          {row.overdueInvoiceCount === 1
+                            ? t('collectionIntelligence.invoiceCountSingle')
+                            : t('collectionIntelligence.invoiceCount', { count: String(row.overdueInvoiceCount) })}
+                        </div>
+                      </TableCell>
+                      <TableCell data-label={t('collectionIntelligence.colPriority')}>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={PRIORITY_TIER_BADGE_VARIANT[row.priorityTier]}
+                            data-testid={`ar-collection-tier-${row.priorityTier}`}
+                          >
+                            {t(`collectionIntelligence.tier.${row.priorityTier}`)}
+                          </Badge>
+                          {row.chronicLatePayer && (
+                            <Badge variant="destructive" data-testid="ar-collection-chronic-badge">
+                              {t('collectionIntelligence.chronicLatePayer')}
+                            </Badge>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="tabular-nums" data-label={t('collectionIntelligence.colWeightedDays')}>
+                        <div>
+                          {t('collectionIntelligence.weightedDaysValue', { days: row.weightedAvgDaysOverdue })}
+                        </div>
+                        <div className="text-xs text-subtle-foreground">
+                          {t('collectionIntelligence.oldestDaysValue', { days: String(row.oldestDaysOverdue) })}
+                        </div>
+                      </TableCell>
+                      <TableCell className="tabular-nums font-medium" data-label={t('collectionIntelligence.colExposure')}>
+                        {formatMoney(row.totalOverdueExposure)}
+                      </TableCell>
+                      <TableCell data-label={t('collectionIntelligence.colCadence')}>
+                        <div className="text-xs font-medium text-foreground">
+                          {t(`collectionIntelligence.cadence.${row.cadenceStep}`)}
+                        </div>
+                        <div className="text-xs text-subtle-foreground">
+                          {t(isGlobal ? 'collectionIntelligence.channelGlobal' : 'collectionIntelligence.channelVn')}
+                        </div>
+                      </TableCell>
+                      <TableCell data-label={t('collectionIntelligence.colAction')}>
+                        {slug ? (
+                          <Link
+                            to="/$slug/payment-reminders"
+                            params={{ slug }}
+                            aria-label={t('collectionIntelligence.openRemindersAria', { customer: row.partyName })}
+                            className={buttonVariants({
+                              variant: 'outline',
+                              size: 'sm',
+                              className: 'min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring',
+                            })}
+                            data-testid="ar-collection-open-reminders"
+                          >
+                            {t('collectionIntelligence.openReminders')}
+                          </Link>
+                        ) : null}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </DataTable>
+              </div>
+            </div>
           ) : (
             <div className="accounting-table-region accounting-stacked-cv">
               <DataTable head={[t('colCustomer'), t('colInvoice'), t('colDue'), t('colOverdue'), t('colAmount'), t('colBand')]} stacked>
@@ -317,13 +500,17 @@ export function ReceivableReviewCard({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [bandFilter, setBandFilter] = useState<ReceivableReviewBandFilter>('all');
+  const [viewMode, setViewMode] = useState<ReceivableReviewViewMode>('invoices');
   const [exportedCount, setExportedCount] = useState<number | null>(null);
+  const [exportedPriorityCount, setExportedPriorityCount] = useState<number | null>(null);
   const [seenScope, setSeenScope] = useState(() => ({ slug: activeSlug, legalEntityId }));
   if (seenScope.slug !== activeSlug || seenScope.legalEntityId !== legalEntityId) {
     setSeenScope({ slug: activeSlug, legalEntityId });
     setSearchQuery('');
     setBandFilter('all');
+    setViewMode('invoices');
     setExportedCount(null);
+    setExportedPriorityCount(null);
   }
 
   const org = useQuery(orpc.org.get.queryOptions());
@@ -355,6 +542,14 @@ export function ReceivableReviewCard({
           })
         : [],
     [scopedData, searchQuery, bandFilter, formatInvoiceLabel],
+  );
+  const allPriorityCustomers = useMemo(
+    () => (scopedData ? buildCustomerFollowUpQueue(scopedData.invoices, { isGlobal: isGlobalOrg }) : []),
+    [scopedData, isGlobalOrg],
+  );
+  const filteredPriorityCustomers = useMemo(
+    () => buildCustomerFollowUpQueue(filteredInvoices, { isGlobal: isGlobalOrg }),
+    [filteredInvoices, isGlobalOrg],
   );
 
   // The whole list as an Excel file for the year-end working papers (#6894, #12571); it carries the same reference-only caution.
@@ -414,17 +609,75 @@ export function ReceivableReviewCard({
   function handleSearchChange(next: string) {
     setSearchQuery(next);
     setExportedCount(null);
+    setExportedPriorityCount(null);
   }
 
   function handleBandChange(next: ReceivableReviewBandFilter) {
     setBandFilter(next);
     setExportedCount(null);
+    setExportedPriorityCount(null);
+  }
+
+  function handleViewModeChange(next: ReceivableReviewViewMode) {
+    setViewMode(next);
+    setExportedCount(null);
+    setExportedPriorityCount(null);
   }
 
   function handleClearFilters() {
     setSearchQuery('');
     setBandFilter('all');
     setExportedCount(null);
+    setExportedPriorityCount(null);
+  }
+
+  function handleExportPriorityCsv() {
+    if (!orgMatchesSlug || !scopedData) return;
+    // Evaluate synchronously against the live input value so there is zero deferred-query lag.
+    const liveQuery = searchInputRef.current ? searchInputRef.current.value : searchQuery;
+    const liveInvoices = filterReceivableReviewInvoices(scopedData.invoices, {
+      query: liveQuery,
+      band: bandFilter,
+      formatInvoiceLabel,
+    });
+    const livePriorityRows = buildCustomerFollowUpQueue(liveInvoices, { isGlobal: isGlobalOrg });
+    if (livePriorityRows.length === 0) return;
+    const csv = buildArCollectionPriorityCsv(livePriorityRows, {
+      asOf: scopedData.asOf,
+      currency: bookCurrency,
+      labels: {
+        headers: {
+          asOf: t('collectionIntelligence.csvHeaders.asOf'),
+          customer: t('collectionIntelligence.csvHeaders.customer'),
+          priorityTier: t('collectionIntelligence.csvHeaders.priorityTier'),
+          chronicLatePayer: t('collectionIntelligence.csvHeaders.chronicLatePayer'),
+          overdueInvoices: t('collectionIntelligence.csvHeaders.overdueInvoices'),
+          oldestDaysOverdue: t('collectionIntelligence.csvHeaders.oldestDaysOverdue'),
+          weightedAvgDaysOverdue: t('collectionIntelligence.csvHeaders.weightedAvgDaysOverdue'),
+          earliestDueDate: t('collectionIntelligence.csvHeaders.earliestDueDate'),
+          currency: t('collectionIntelligence.csvHeaders.currency'),
+          totalOverdueExposure: t('collectionIntelligence.csvHeaders.totalOverdueExposure'),
+          recommendedCadence: t('collectionIntelligence.csvHeaders.recommendedCadence'),
+          recommendedChannel: t('collectionIntelligence.csvHeaders.recommendedChannel'),
+        },
+        tierLabel: (tier) => t(`collectionIntelligence.tier.${tier}`),
+        cadenceLabel: (step) => t(`collectionIntelligence.cadence.${step}`),
+        channelLabel: (mode) =>
+          t(mode === 'email_wire' ? 'collectionIntelligence.channelGlobal' : 'collectionIntelligence.channelVn'),
+        booleanLabel: (flag) =>
+          t(flag ? 'collectionIntelligence.booleanYes' : 'collectionIntelligence.booleanNo'),
+      },
+    });
+    const filename = arCollectionPriorityCsvFilename({
+      orgSlug: activeSlug,
+      asOf: scopedData.asOf,
+      band: bandFilter,
+      partial: scopedData.truncated,
+    });
+    if (downloadArCollectionPriorityCsv(filename, csv)) {
+      setExportedPriorityCount(livePriorityRows.length);
+      setExportedCount(null);
+    }
   }
 
   function handleExportCsv() {
@@ -472,6 +725,7 @@ export function ReceivableReviewCard({
   }
 
   const csvDisabled = !orgMatchesSlug || !scopedData || filteredInvoices.length === 0;
+  const priorityCsvDisabled = !orgMatchesSlug || !scopedData || filteredPriorityCustomers.length === 0;
   const excelDisabled = !orgMatchesSlug || download.isPending || !scopedData || scopedData.invoices.length === 0;
   const isTruncated = Boolean(scopedData?.truncated);
   const csvButtonLabel = isTruncated ? t('exportCsvPartial') : t('exportCsv');
@@ -481,16 +735,29 @@ export function ReceivableReviewCard({
         total: String(scopedData?.invoices.length ?? 0),
       })
     : t('exportCsvAria', { count: String(filteredInvoices.length) });
+  const priorityCsvButtonLabel = isTruncated
+    ? t('collectionIntelligence.exportPriorityCsvPartial')
+    : t('collectionIntelligence.exportPriorityCsv');
+  const priorityCsvButtonAria = isTruncated
+    ? t('collectionIntelligence.exportPriorityCsvPartialAria', {
+        count: String(filteredPriorityCustomers.length),
+        total: String(allPriorityCustomers.length),
+      })
+    : t('collectionIntelligence.exportPriorityCsvAria', {
+        count: String(filteredPriorityCustomers.length),
+      });
 
   const liveStatusText = !orgMatchesSlug
     ? t('loading')
     : read.isError
       ? ''
-      : exportedCount !== null
-        ? t('exportedCsvStatus', { count: String(exportedCount) })
-        : scopedData
-          ? `${t('title')}: ${f.number(overdueInvoices(scopedData))}`
-          : t('loading');
+      : exportedPriorityCount !== null
+        ? t('collectionIntelligence.exportedPriorityCsvStatus', { count: String(exportedPriorityCount) })
+        : exportedCount !== null
+          ? t('exportedCsvStatus', { count: String(exportedCount) })
+          : scopedData
+            ? `${t('title')}: ${f.number(overdueInvoices(scopedData))}`
+            : t('loading');
 
   return (
     <section aria-labelledby="overview-receivable-review" className="mt-8" data-testid="receivable-review">
@@ -515,6 +782,7 @@ export function ReceivableReviewCard({
           <div className="accounting-entry-reveal">
             <ReceivableReviewTable
               data={scopedData}
+              slug={activeSlug}
               isGlobalOrg={isGlobalOrg}
               bookCurrency={bookCurrency}
               searchQuery={searchQuery}
@@ -523,19 +791,35 @@ export function ReceivableReviewCard({
               bandFilter={bandFilter}
               onBandFilterChange={handleBandChange}
               onClearFilters={handleClearFilters}
+              viewMode={viewMode}
+              onViewModeChange={handleViewModeChange}
             />
             <div className="mt-3 flex flex-wrap items-center gap-3">
-              <Button
-                type="button"
-                variant="outline"
-                className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
-                disabled={csvDisabled}
-                aria-label={csvButtonAria}
-                onClick={handleExportCsv}
-                data-testid="receivable-review-export-csv"
-              >
-                {csvButtonLabel}
-              </Button>
+              {viewMode === 'priority_queue' ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                  disabled={priorityCsvDisabled}
+                  aria-label={priorityCsvButtonAria}
+                  onClick={handleExportPriorityCsv}
+                  data-testid="receivable-review-export-priority-csv"
+                >
+                  {priorityCsvButtonLabel}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                  disabled={csvDisabled}
+                  aria-label={csvButtonAria}
+                  onClick={handleExportCsv}
+                  data-testid="receivable-review-export-csv"
+                >
+                  {csvButtonLabel}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"

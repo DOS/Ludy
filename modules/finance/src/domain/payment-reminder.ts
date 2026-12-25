@@ -221,6 +221,98 @@ export function reminderLang(invoices: readonly { currency: string }[], localiza
   return invoices.length > 0 && invoices.every((i) => i.currency.trim().toUpperCase() !== 'VND') ? 'en' : 'vi';
 }
 
+export type ReminderPackInput =
+  | string
+  | {
+      readonly localizationPack?: string | null | undefined;
+      readonly localization_pack?: string | null | undefined;
+    }
+  | null
+  | undefined;
+
+// True when the org uses the Vietnam localization pack (or legacy unset default); false for Global packs (global, us_gaap, uk_gaap, ifrs_sme).
+export function isVietnamReminderPack(localizationPack?: ReminderPackInput): boolean {
+  if (localizationPack === null || localizationPack === undefined) return true;
+  const raw =
+    typeof localizationPack === 'string'
+      ? localizationPack
+      : (localizationPack.localizationPack ?? localizationPack.localization_pack ?? '');
+  const normalized = raw.trim().toLowerCase();
+  return normalized === '' || normalized === 'vn';
+}
+
+// Channels allowed for payment reminders by localization pack: Vietnam retains Email + Zalo OA; Global packs expose Email only (never Zalo OA).
+export function availableReminderChannels(localizationPack?: ReminderPackInput): readonly ReminderChannel[] {
+  return isVietnamReminderPack(localizationPack) ? ['email', 'zalo_oa'] : ['email'];
+}
+
+// True only when VN-only VietQR payment links/QR codes may be attached (Vietnam pack + VND book currency).
+export function supportsVietQrReminder(localizationPack?: ReminderPackInput, bookCurrency?: string): boolean {
+  if (!isVietnamReminderPack(localizationPack)) return false;
+  if (!bookCurrency || bookCurrency.trim() === '') return true;
+  return bookCurrency.trim().toUpperCase() === 'VND';
+}
+
+// Clamps a requested reminder channel to what the localization pack supports (Zalo OA falls back to email on Global packs).
+export function normalizeReminderChannel(channel: ReminderChannel, localizationPack?: ReminderPackInput): ReminderChannel {
+  const allowed = availableReminderChannels(localizationPack);
+  return allowed.includes(channel) ? channel : 'email';
+}
+
+export const REMINDER_TONES = ['heads_up', 'gentle', 'firm', 'final', 'escalate'] as const;
+export type ReminderTone = (typeof REMINDER_TONES)[number];
+
+export interface BehaviorToneInput {
+  daysOverdue?: number | undefined;
+  oldestDaysOverdue?: number | undefined;
+  invoicesOver30DaysCount?: number | undefined;
+  weightedAvgDaysOverdue?: string | undefined;
+  chronicLatePayer?: boolean | undefined;
+  stage?: ReminderStage | undefined;
+}
+
+export interface BehaviorToneGuidance {
+  tone: ReminderTone;
+  noticeLevel: NoticeLevel | null;
+  escalateToHuman: boolean;
+}
+
+// Deterministic behavior-aware tone helper: escalates chronic late payers and severely overdue accounts without altering VN notice levels.
+export function behaviorAwareReminderTone(input: BehaviorToneInput): BehaviorToneGuidance {
+  const rawDays = input.oldestDaysOverdue ?? input.daysOverdue ?? 0;
+  const oldestDays = Number.isFinite(rawDays) ? Math.trunc(rawDays) : 0;
+  const over30Count =
+    input.invoicesOver30DaysCount !== undefined && Number.isFinite(input.invoicesOver30DaysCount)
+      ? Math.max(0, Math.trunc(input.invoicesOver30DaysCount))
+      : 0;
+  let weightedDays = new Decimal(0);
+  if (input.weightedAvgDaysOverdue !== undefined && /^-?\d+(?:\.\d+)?$/.test(input.weightedAvgDaysOverdue.trim())) {
+    const parsed = new Decimal(input.weightedAvgDaysOverdue.trim());
+    if (parsed.isFinite() && parsed.greaterThan(0)) {
+      weightedDays = parsed;
+    }
+  }
+  const isChronic = input.chronicLatePayer === true || over30Count >= 2 || oldestDays >= 60;
+
+  if (oldestDays <= 0) {
+    if (input.stage === 'due') {
+      return { tone: 'gentle', noticeLevel: 1, escalateToHuman: false };
+    }
+    return { tone: 'heads_up', noticeLevel: null, escalateToHuman: false };
+  }
+
+  if (oldestDays >= 90 || (isChronic && weightedDays.greaterThanOrEqualTo(45))) {
+    return { tone: 'escalate', noticeLevel: 3, escalateToHuman: true };
+  }
+  if (isChronic || oldestDays >= NOTICE_LEVEL_FROM_DAYS[3]) {
+    return { tone: 'final', noticeLevel: 3, escalateToHuman: isChronic };
+  }
+  if (oldestDays >= NOTICE_LEVEL_FROM_DAYS[2]) {
+    return { tone: 'firm', noticeLevel: 2, escalateToHuman: false };
+  }
+  return { tone: 'gentle', noticeLevel: 1, escalateToHuman: false };
+}
+
 // The words around the facts. Fixed text with no digit in it: the amounts, dates and numbers of a reminder come from the facts block
 // the code builds, and the same rule (no digit, no link) is what a drafted text must meet to replace this one.
 export interface ReminderWords {
