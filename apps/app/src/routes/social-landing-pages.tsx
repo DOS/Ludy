@@ -716,7 +716,13 @@ function LandingPageEditor({
             : row,
         ),
       }));
-      setRestockNotice(t('restockDone'));
+      setRestockNotice(
+        res.nowSoldOut
+          ? t('restockStillSoldOut')
+          : res.restockedEventEmitted
+            ? t('restockDone')
+            : t('restockDoneNoNotice'),
+      );
       invalidateAll();
     },
   });

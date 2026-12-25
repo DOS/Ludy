@@ -316,7 +316,7 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
       ),
     ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
 
-    // Cancel one unpaid pending order -> reserved quantity releases back to 1.
+    // Cancel one unpaid pending order -> reserved quantity releases back to 1 and emits 1 restocked outbox event.
     await rt.execute(
       'crm.sales_order.cancel',
       { orderId: orders.rows[0]!.id, version: orders.rows[0]!.version, reason: 'Khách đổi ý trước khi thanh toán' },
@@ -326,6 +326,15 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
       c.query<{ quantity_sold: number }>('SELECT quantity_sold FROM ludy_social.landing_page_catalog_item WHERE id = $1::uuid', [item.id]),
     );
     expect(afterCancel.rows[0]!.quantity_sold).toBe(1);
+    const cancelRestockEvents = await withAdmin((c) =>
+      c.query<{ payload: { pageId?: string; catalogItemId?: string } }>(
+        `SELECT payload FROM ludy_kernel.outbox_event
+         WHERE org_id = $1::uuid AND type = 'social.catalog_item.restocked'`,
+        [org.orgId],
+      ),
+    );
+    expect(cancelRestockEvents.rows).toHaveLength(1);
+    expect(cancelRestockEvents.rows[0]!.payload.catalogItemId).toBe(item.id);
 
     // Next checkout succeeds cleanly on the released slot.
     const nextRes = await app.request(`/p/${slug}/checkout`, {

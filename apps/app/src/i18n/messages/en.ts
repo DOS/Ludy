@@ -50701,6 +50701,8 @@ export const en = {
       restockAddLabel: 'Add quantity slots',
       restockButton: 'Restock item',
       restockDone: 'Item restocked and back-in-stock waitlist notified.',
+      restockDoneNoNotice: 'Item restocked (already available; no new waitlist alert queued).',
+      restockStillSoldOut: 'Item is still sold out. Add more quantity slots to reopen sales.',
       flashAiTitle: '{coworker} flash sale & drop copy draft',
       flashAiHint: 'Grounded strictly on configured flash prices, windows, and caps. Review before publishing.',
       flashAnglePreDrop: 'Pre-drop announcement',

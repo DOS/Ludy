@@ -50734,6 +50734,8 @@ export const vi = {
       restockAddLabel: 'Thêm suất mở bán',
       restockButton: 'Mở bán lại',
       restockDone: 'Đã mở bán lại sản phẩm và báo cho danh sách chờ.',
+      restockDoneNoNotice: 'Đã cập nhật sản phẩm (đang còn hàng nên không gửi thêm báo có hàng).',
+      restockStillSoldOut: 'Sản phẩm vẫn đang hết suất. Hãy cộng thêm số suất mở bán để mở lại.',
       flashAiTitle: '{coworker} soạn thông báo Flash Sale & giới hạn suất',
       flashAiHint: 'Chỉ bám sát đúng giá, thời gian và số suất đang cấu hình. Cần người xem lại trước khi đăng.',
       flashAnglePreDrop: 'Thông báo trước giờ mở bán',

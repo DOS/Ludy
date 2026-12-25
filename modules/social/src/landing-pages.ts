@@ -1554,7 +1554,7 @@ export const landingPageCatalogReleaseReservation = defineCommand({
 
     const restockedOn = vietnamDate(ctx.now.toISOString());
     for (const catalogItemId of restockedIds) {
-      await ctx.emit(CATALOG_ITEM_RESTOCKED_EVENT, {
+      await ctx.emit(SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, {
         pageId: input.pageId,
         catalogItemId,
         restockedOn,
