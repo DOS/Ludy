@@ -20,9 +20,14 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   createMailMessage,
+  isEmailUnsubscribed,
   isSuppressed,
   mailAddressHash,
   notUnsubscribedEmailSql,
+  resolveEmailSequenceContactPoint,
+  resolveSubscribedMarketingTarget,
+  subscribedEmailMarketingLateralSql,
+  subscribedEmailMarketingSql,
 } from '@ludy/kernel';
 import {
   BIRTHDAY_LOOKAHEAD_DAYS,
@@ -183,121 +188,6 @@ async function resolveCanonicalPartyForWrite(
   };
 }
 
-async function isEmailUnsubscribed(
-  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed'>,
-  email: string,
-  canonicalPartyId: string,
-): Promise<boolean> {
-  if (!ctx.installed('email')) return false;
-  const normalized = email.trim().toLowerCase();
-  const res = await sql<{ hit: number }>`
-    SELECT 1 AS hit
-    FROM ludy_email.subscription s
-    JOIN ludy_kernel.contact_point cp
-      ON cp.org_id = s.org_id
-     AND cp.id = s.contact_point_id
-     AND cp.kind = 'email'
-     AND cp.erased_at IS NULL
-    JOIN ludy_kernel.party p
-      ON p.org_id = cp.org_id
-     AND p.id = cp.party_id
-    WHERE s.org_id = ${ctx.orgId}::uuid
-      AND s.status = 'unsubscribed'
-      AND (
-        pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${normalized}
-        OR COALESCE(p.duplicate_of, p.id) = ${canonicalPartyId}::uuid
-      )
-    LIMIT 1
-  `.execute(ctx.trx);
-  return res.rows.length > 0;
-}
-
-function subscribedEmailMarketingSql(
-  ctx: Pick<QueryContext, 'orgId' | 'installed'>,
-  canonicalPartyCol: ReturnType<typeof sql.raw>,
-): ReturnType<typeof sql> {
-  if (!ctx.installed('email')) return sql`AND false`;
-  return sql`
-    AND EXISTS (
-      SELECT 1
-      FROM ludy_kernel.party pm_opt
-      JOIN ludy_kernel.contact_point cp_opt
-        ON cp_opt.org_id = ${ctx.orgId}::uuid
-       AND cp_opt.party_id = pm_opt.id
-       AND cp_opt.kind = 'email'
-       AND cp_opt.erased_at IS NULL
-       AND cp_opt.value_norm IS NOT NULL
-       AND pg_catalog.btrim(cp_opt.value_norm) <> ''
-      JOIN ludy_email.subscription sub_opt
-        ON sub_opt.org_id = cp_opt.org_id
-       AND sub_opt.contact_point_id = cp_opt.id
-       AND sub_opt.status = 'subscribed'
-      JOIN ludy_email.topic tp_opt
-        ON tp_opt.org_id = sub_opt.org_id
-       AND tp_opt.id = sub_opt.topic_id
-       AND tp_opt.archived_at IS NULL
-      WHERE pm_opt.org_id = ${ctx.orgId}::uuid
-        AND pm_opt.erased_at IS NULL
-        AND COALESCE(pm_opt.duplicate_of, pm_opt.id) = ${canonicalPartyCol}
-    )
-  `;
-}
-
-async function resolveSubscribedMarketingTarget(
-  ctx: CommandContext,
-  canonicalPartyId: string,
-  preferredEmail: string | null,
-  pinnedContactPointId: string | null = null,
-): Promise<{ contactPointId: string; topicId: string; email: string } | null> {
-  if (!ctx.installed('email')) return null;
-  if (ctx.appEnabled && !(await ctx.appEnabled('email'))) return null;
-  const preferredNorm = preferredEmail?.trim().toLowerCase() || null;
-  const res = await sql<{
-    contact_point_id: string;
-    topic_id: string;
-    email: string;
-  }>`
-    SELECT
-      cp.id AS contact_point_id,
-      s.topic_id,
-      cp.value_norm AS email
-    FROM ludy_kernel.party p
-    JOIN ludy_kernel.contact_point cp
-      ON cp.org_id = p.org_id
-     AND cp.party_id = p.id
-     AND cp.kind = 'email'
-     AND cp.erased_at IS NULL
-     AND cp.value_norm IS NOT NULL
-     AND pg_catalog.btrim(cp.value_norm) <> ''
-    JOIN ludy_email.subscription s
-      ON s.org_id = cp.org_id
-     AND s.contact_point_id = cp.id
-     AND s.status = 'subscribed'
-    JOIN ludy_email.topic tp
-      ON tp.org_id = s.org_id
-     AND tp.id = s.topic_id
-     AND tp.archived_at IS NULL
-    WHERE p.org_id = ${ctx.orgId}::uuid
-      AND p.erased_at IS NULL
-      AND COALESCE(p.duplicate_of, p.id) = ${canonicalPartyId}::uuid
-      AND (${pinnedContactPointId}::uuid IS NULL OR cp.id = ${pinnedContactPointId}::uuid)
-    ORDER BY
-      (${preferredNorm !== null}::boolean AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${preferredNorm}) DESC,
-      (p.duplicate_of IS NULL) DESC,
-      tp.is_default DESC,
-      s.updated_at DESC,
-      cp.id ASC
-    LIMIT 1
-  `.execute(ctx.trx);
-  const row = res.rows[0];
-  if (!row) return null;
-  return {
-    contactPointId: row.contact_point_id,
-    topicId: row.topic_id,
-    email: row.email.trim(),
-  };
-}
-
 interface SocialLandingPageListRow {
   slug: string;
   title: string;
@@ -411,12 +301,12 @@ const LIFECYCLE_QUERY_MAX_LIMIT = 5100;
 async function queryDueBirthdaysPage(
   ctx: DbReader,
   opts: {
-    now?: Date;
-    window?: LifecycleBirthdayWindow;
-    includeMailSuppression?: boolean;
-    includeActed?: boolean;
-    limit?: number;
-    offset?: number;
+    now?: Date | undefined;
+    window?: LifecycleBirthdayWindow | undefined;
+    includeMailSuppression?: boolean | undefined;
+    includeActed?: boolean | undefined;
+    limit?: number | undefined;
+    offset?: number | undefined;
   } = {},
 ): Promise<{ items: LifecycleDueItem[]; total: number }> {
   if (!ctx.installed('email')) return { items: [], total: 0 };
@@ -536,37 +426,7 @@ async function queryDueBirthdaysPage(
       lr.snoozed_until AS existing_snoozed_until,
       COUNT(*) OVER ()::int AS total_count
     FROM in_window iw
-    JOIN LATERAL (
-      SELECT
-        cp_opt.id AS contact_point_id,
-        pg_catalog.btrim(cp_opt.value_norm) AS email
-      FROM ludy_kernel.party pm_opt
-      JOIN ludy_kernel.contact_point cp_opt
-        ON cp_opt.org_id = ${ctx.orgId}::uuid
-       AND cp_opt.party_id = pm_opt.id
-       AND cp_opt.kind = 'email'
-       AND cp_opt.erased_at IS NULL
-       AND cp_opt.value_norm IS NOT NULL
-       AND pg_catalog.btrim(cp_opt.value_norm) <> ''
-      JOIN ludy_email.subscription sub_opt
-        ON sub_opt.org_id = cp_opt.org_id
-       AND sub_opt.contact_point_id = cp_opt.id
-       AND sub_opt.status = 'subscribed'
-      JOIN ludy_email.topic tp_opt
-        ON tp_opt.org_id = sub_opt.org_id
-       AND tp_opt.id = sub_opt.topic_id
-       AND tp_opt.archived_at IS NULL
-      WHERE pm_opt.org_id = ${ctx.orgId}::uuid
-        AND pm_opt.erased_at IS NULL
-        AND COALESCE(pm_opt.duplicate_of, pm_opt.id) = iw.party_id
-      ORDER BY
-        (iw.email IS NOT NULL AND pg_catalog.btrim(iw.email) <> '' AND pg_catalog.lower(pg_catalog.btrim(cp_opt.value_norm)) = pg_catalog.lower(pg_catalog.btrim(iw.email))) DESC,
-        (pm_opt.duplicate_of IS NULL) DESC,
-        tp_opt.is_default DESC,
-        sub_opt.updated_at DESC,
-        cp_opt.id ASC
-      LIMIT 1
-    ) sub_cp ON true
+    ${subscribedEmailMarketingLateralSql(ctx, sql.raw('iw.party_id'), sql.raw('iw.email'))}
     LEFT JOIN LATERAL (
       SELECT lr.id, lr.action_kind, lr.snoozed_until
       FROM ludy_crm.lifecycle_reminder lr
@@ -669,12 +529,12 @@ async function queryDueBirthdaysPage(
 export async function queryDueBirthdays(
   ctx: DbReader,
   opts: {
-    now?: Date;
-    window?: LifecycleBirthdayWindow;
-    includeMailSuppression?: boolean;
-    includeActed?: boolean;
-    limit?: number;
-    offset?: number;
+    now?: Date | undefined;
+    window?: LifecycleBirthdayWindow | undefined;
+    includeMailSuppression?: boolean | undefined;
+    includeActed?: boolean | undefined;
+    limit?: number | undefined;
+    offset?: number | undefined;
   } = {},
 ): Promise<LifecycleDueItem[]> {
   return (await queryDueBirthdaysPage(ctx, opts)).items;
@@ -704,11 +564,11 @@ interface RawReorderRow {
 async function queryDueReordersPage(
   ctx: DbReader,
   opts: {
-    now?: Date;
-    includeMailSuppression?: boolean;
-    includeActed?: boolean;
-    limit?: number;
-    offset?: number;
+    now?: Date | undefined;
+    includeMailSuppression?: boolean | undefined;
+    includeActed?: boolean | undefined;
+    limit?: number | undefined;
+    offset?: number | undefined;
   } = {},
 ): Promise<{ items: LifecycleDueItem[]; total: number }> {
   if (!ctx.installed('email')) return { items: [], total: 0 };
@@ -862,37 +722,7 @@ async function queryDueReordersPage(
       lr.snoozed_until AS existing_snoozed_until,
       COUNT(*) OVER ()::int AS total_count
     FROM in_window iw
-    JOIN LATERAL (
-      SELECT
-        cp_opt.id AS contact_point_id,
-        pg_catalog.btrim(cp_opt.value_norm) AS email
-      FROM ludy_kernel.party pm_opt
-      JOIN ludy_kernel.contact_point cp_opt
-        ON cp_opt.org_id = ${ctx.orgId}::uuid
-       AND cp_opt.party_id = pm_opt.id
-       AND cp_opt.kind = 'email'
-       AND cp_opt.erased_at IS NULL
-       AND cp_opt.value_norm IS NOT NULL
-       AND pg_catalog.btrim(cp_opt.value_norm) <> ''
-      JOIN ludy_email.subscription sub_opt
-        ON sub_opt.org_id = cp_opt.org_id
-       AND sub_opt.contact_point_id = cp_opt.id
-       AND sub_opt.status = 'subscribed'
-      JOIN ludy_email.topic tp_opt
-        ON tp_opt.org_id = sub_opt.org_id
-       AND tp_opt.id = sub_opt.topic_id
-       AND tp_opt.archived_at IS NULL
-      WHERE pm_opt.org_id = ${ctx.orgId}::uuid
-        AND pm_opt.erased_at IS NULL
-        AND COALESCE(pm_opt.duplicate_of, pm_opt.id) = iw.party_id
-      ORDER BY
-        (iw.email IS NOT NULL AND pg_catalog.btrim(iw.email) <> '' AND pg_catalog.lower(pg_catalog.btrim(cp_opt.value_norm)) = pg_catalog.lower(pg_catalog.btrim(iw.email))) DESC,
-        (pm_opt.duplicate_of IS NULL) DESC,
-        tp_opt.is_default DESC,
-        sub_opt.updated_at DESC,
-        cp_opt.id ASC
-      LIMIT 1
-    ) sub_cp ON true
+    ${subscribedEmailMarketingLateralSql(ctx, sql.raw('iw.party_id'), sql.raw('iw.email'))}
     LEFT JOIN LATERAL (
       SELECT lr.id, lr.action_kind, lr.snoozed_until
       FROM ludy_crm.lifecycle_reminder lr
@@ -991,11 +821,11 @@ async function queryDueReordersPage(
 export async function queryDueReorders(
   ctx: DbReader,
   opts: {
-    now?: Date;
-    includeMailSuppression?: boolean;
-    includeActed?: boolean;
-    limit?: number;
-    offset?: number;
+    now?: Date | undefined;
+    includeMailSuppression?: boolean | undefined;
+    includeActed?: boolean | undefined;
+    limit?: number | undefined;
+    offset?: number | undefined;
   } = {},
 ): Promise<LifecycleDueItem[]> {
   return (await queryDueReordersPage(ctx, opts)).items;
@@ -1003,7 +833,7 @@ export async function queryDueReorders(
 
 export async function queryLifecycleDueSummary(
   ctx: DbReader,
-  opts: { now?: Date; includeMailSuppression?: boolean } = {},
+  opts: { now?: Date | undefined; includeMailSuppression?: boolean | undefined } = {},
 ): Promise<{ birthdayCount: number; reorderCount: number; total: number }> {
   const [birthdays, reorders] = await Promise.all([
     queryDueBirthdaysPage(ctx, { now: opts.now, window: 'upcoming_7d', includeMailSuppression: opts.includeMailSuppression, limit: 1 }),
@@ -1095,8 +925,8 @@ async function resolveVerifiedLifecycleCycle(
   input: {
     kind: LifecycleReminderKind;
     cycleKey: string;
-    quotePresetId?: string | null;
-    sourceOrderId?: string | null;
+    quotePresetId?: string | null | undefined;
+    sourceOrderId?: string | null | undefined;
   },
 ): Promise<{
   cycleKey: string;
@@ -1502,85 +1332,26 @@ export const lifecycleEnrollSequence = defineCommand({
 
     const verified = await resolveVerifiedLifecycleCycle(ctx, party.canonicalId, input);
 
-    const seq = await ctx.trx
-      .selectFrom('ludy_email.sequence')
-      .select(['id', 'topic_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.sequenceId)
-      .executeTakeFirst();
-    if (!seq) {
-      throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email này');
-    }
-
-    const preferredEmailNorm = party.email?.trim().toLowerCase() || null;
-    // Prefer a canonical email contact_point subscribed to this sequence's exact topic (email.sequence.enroll
-    // requires canonical party ownership + status = 'subscribed' for seq.topic_id).
-    const subscribedCpRes = await sql<{ id: string }>`
-      SELECT cp.id
-      FROM ludy_kernel.contact_point cp
-      JOIN ludy_email.subscription s
-        ON s.org_id = cp.org_id
-       AND s.contact_point_id = cp.id
-       AND s.topic_id = ${seq.topic_id}::uuid
-       AND s.status = 'subscribed'
-      WHERE cp.org_id = ${ctx.orgId}::uuid
-        AND cp.party_id = ${party.canonicalId}::uuid
-        AND cp.kind = 'email'
-        AND cp.erased_at IS NULL
-        AND cp.value_norm IS NOT NULL
-        AND pg_catalog.btrim(cp.value_norm) <> ''
-      ORDER BY
-        (${preferredEmailNorm !== null}::boolean AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${preferredEmailNorm}) DESC,
-        s.updated_at DESC
-      LIMIT 1
-    `.execute(ctx.trx);
-
-    let contactPointId = subscribedCpRes.rows[0]?.id ?? null;
-    if (!contactPointId) {
-      // Check if a merged duplicate holds the subscribed email for this sequence's topic so callers get an
-      // explicit error rather than a misleading "no email" error.
-      const dupSubscribedRes = await sql<{ id: string }>`
-        SELECT cp.id
-        FROM ludy_kernel.party p
-        JOIN ludy_kernel.contact_point cp
-          ON cp.org_id = p.org_id
-         AND cp.party_id = p.id
-         AND cp.kind = 'email'
-         AND cp.erased_at IS NULL
-         AND cp.value_norm IS NOT NULL
-        JOIN ludy_email.subscription s
-          ON s.org_id = cp.org_id
-         AND s.contact_point_id = cp.id
-         AND s.topic_id = ${seq.topic_id}::uuid
-         AND s.status = 'subscribed'
-        WHERE p.org_id = ${ctx.orgId}::uuid
-          AND p.duplicate_of = ${party.canonicalId}::uuid
-          AND p.erased_at IS NULL
-        LIMIT 1
-      `.execute(ctx.trx);
-      if (dupSubscribedRes.rows[0]) {
+    const cpResolved = await resolveEmailSequenceContactPoint(
+      ctx,
+      input.sequenceId,
+      party.canonicalId,
+      party.email,
+    );
+    if (!cpResolved.ok) {
+      if (cpResolved.reason === 'sequence_not_found') {
+        throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email này');
+      }
+      if (cpResolved.reason === 'merged_subscription') {
         throw new DomainError(
           'CONTACT_MERGED_SUBSCRIPTION',
           409,
           'Địa chỉ email đã đăng ký nằm trên hồ sơ trùng đã gộp; vui lòng cập nhật email trên liên hệ chính trước khi đưa vào chuỗi',
         );
       }
-
-      const fallbackCp = await ctx.trx
-        .selectFrom('ludy_kernel.contact_point')
-        .select(['id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('party_id', '=', party.canonicalId)
-        .where('kind', '=', 'email')
-        .where('erased_at', 'is', null)
-        .where('value_norm', 'is not', null)
-        .orderBy('created_at', 'desc')
-        .executeTakeFirst();
-      if (!fallbackCp) {
-        throw new DomainError('LIFECYCLE_NO_EMAIL', 422, 'Khách hàng chưa có email hợp lệ để đưa vào chuỗi Email');
-      }
-      contactPointId = fallbackCp.id;
+      throw new DomainError('LIFECYCLE_NO_EMAIL', 422, 'Khách hàng chưa có email hợp lệ để đưa vào chuỗi Email');
     }
+    const contactPointId = cpResolved.contactPointId;
 
     const enrollRes = await ctx.run<{ enrolled?: boolean; alreadyEnrolled?: boolean }>('email.sequence.enroll', {
       sequenceId: input.sequenceId,

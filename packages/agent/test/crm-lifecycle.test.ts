@@ -100,7 +100,7 @@ describe('crm-lifecycle wording guards and deterministic parity (#12846, Wave I2
       checkLifecycleMessageWords(
         ['An Nhiên', 'Minh Anh'],
         {
-          lead: 'Chúc anh/chị có một ngày sinh nhật thật ấm áp và nhiều niềm vui bên gia đình ạ.',
+          lead: 'Chúc anh/chị ngày sinh nhật thật ấm áp và nhiều niềm vui bên gia đình ạ.',
           closing: 'Khi nào cần tư vấn chọn sản phẩm phù hợp, anh/chị cứ nhắn trực tiếp cho bên em nhé.',
         },
         'vi',

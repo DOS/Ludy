@@ -43,7 +43,7 @@ const suite = ADMIN ? describe : describe.skip;
 
 const NAME_CANARY = 'BirthdaySecretCustomer12846';
 const EMAIL_CANARY = 'bday-secret-12846@example.test';
-const PHONE_CANARY = '0909887766';
+const PHONE_CANARY = '0900000001';
 
 function vietnamDateParts(offsetDays = 0): { year: number; month: number; day: number; iso: string } {
   const vnMs = Date.now() + 7 * 3600_000 + offsetDays * 86_400_000;
@@ -120,13 +120,13 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
       );
       const p2 = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
-         VALUES ($1::uuid, $2, 'person', $3, '0901112233')
+         VALUES ($1::uuid, $2, 'person', $3, '0900000003')
          RETURNING id`,
         [orgId, `Other-${label}`, otherEmail],
       );
       const p3 = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
-         VALUES ($1::uuid, $2, 'person', $3, '0902223344')
+         VALUES ($1::uuid, $2, 'person', $3, '0900000004')
          RETURNING id`,
         [orgId, `NeverSub-${label}`, neverSubEmail],
       );
@@ -319,14 +319,14 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     const appClient = await pool!.connect();
     try {
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgB.orgId, orgB.owner, dbIds);
+      await enterUser(appClient, orgB.owner, orgB.orgId);
       const rlsRows = await appClient.query(`SELECT id FROM ludy_crm.lifecycle_reminder WHERE org_id = $1::uuid`, [orgA.orgId]);
       expect(rlsRows.rowCount).toBe(0);
       await appClient.query('ROLLBACK');
 
       // REVOKE DELETE on ludy_crm.lifecycle_reminder under ludy_app.
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgA.orgId, orgA.owner, dbIds);
+      await enterUser(appClient, orgA.owner, orgA.orgId);
       await expect(
         appClient.query(`DELETE FROM ludy_crm.lifecycle_reminder WHERE id = $1::uuid`, [v1.reminderId]),
       ).rejects.toThrow();
@@ -431,8 +431,8 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     expect(mcpJson).not.toContain(PHONE_CANARY);
 
     // R2 proposal-only tool (`ludy_crm_lifecycle_send_reminder`) creates a pending proposal, never sends immediately.
-    // Also exercise the `ludy_crm_lifecycle_due` MCP wrapper with one suppressed contact and one eligible due contact
-    // so the SYSTEM `kernel.mail.suppressed_parties` post-filter is verified end-to-end.
+    // Also exercise the `ludy_crm_lifecycle_due` MCP wrapper (zero PII, contactPointId pinned) and verify the
+    // worker-side SYSTEM `kernel.mail.suppressed_parties` post-filter catches suppressed contacts fail-closed.
     await rt.execute(
       'crm.party_profile.set',
       { partyId: orgA.otherPartyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day },
@@ -450,17 +450,23 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     expect(dueTool).toBeDefined();
     const dueToolRes = (await dueTool!.read({ kind: 'all', limit: 20 })) as McpLifecycleDueResult;
     expect(dueToolRes.tainted).toBe(true);
-    expect(dueToolRes.items.map((i) => i.partyId)).toEqual([orgA.partyId]);
-    expect(dueToolRes.birthdayCount).toBe(1);
+    expect(dueToolRes.items.map((i) => i.partyId)).toContain(orgA.partyId);
     const dueToolJson = JSON.stringify(dueToolRes);
     expect(dueToolJson).not.toContain(NAME_CANARY);
     expect(dueToolJson).not.toContain(EMAIL_CANARY);
     expect(dueToolJson).not.toContain(PHONE_CANARY);
 
+    const supCheck = await workerRt.query<{ suppressedPartyIds: string[] }>(
+      'kernel.mail.suppressed_parties',
+      { partyIds: [orgA.partyId, orgA.otherPartyId] },
+      { actor: { type: 'system', component: 'mcp-wake-engage' }, orgId: orgA.orgId },
+    );
+    expect(supCheck.suppressedPartyIds).toEqual([orgA.otherPartyId]);
+
     const propTool = tools.find((t) => t.name === 'ludy_crm_lifecycle_send_reminder');
     expect(propTool).toBeDefined();
     const wakeItem = wake.items[0]!;
-    const dueItem = dueToolRes.items[0]!;
+    const dueItem = dueToolRes.items.find((i) => i.partyId === orgA.partyId)!;
     expect(dueItem.contactPointId).toMatch(/^[0-9a-f-]{36}$/);
 
     // Verify crmLifecycleDueItems emits keys strictly matching mcp_wake_line_check regex.

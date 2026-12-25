@@ -399,7 +399,10 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
     // If an unredeemed voucher expires, due_list omits the dead code and issue_voucher mints a fresh replacement.
     await admin((c) =>
       c.query(
-        `UPDATE ludy_crm.promo_code SET expires_at = now() - interval '1 hour' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        `UPDATE ludy_crm.promo_code
+            SET starts_at = now() - interval '2 hours',
+                expires_at = now() - interval '1 hour'
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
         [orgId, voucher.promoCodeId],
       ),
     );

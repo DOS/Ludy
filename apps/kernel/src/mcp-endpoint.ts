@@ -2931,48 +2931,12 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       },
       annotations: READ_ONLY,
       read: async (args) => {
-        const requestedLimit = typeof args.limit === 'number' ? args.limit : 30;
-        const pageLimit = 50;
-        const maxPages = 10;
-        const collected: McpLifecycleDueResult['items'] = [];
-        let checkoutSlugs: string[] = [];
-        let offset = 0;
-
-        for (let page = 0; page < maxPages && collected.length < requestedLimit; page += 1) {
-          const res = await runtime.query<McpLifecycleDueResult>(
-            'crm.mcp.lifecycle_due',
-            { ...args, limit: pageLimit, offset },
-            { actor, orgId },
-          );
-          if (page === 0) checkoutSlugs = res.checkoutSlugs;
-          if (res.items.length === 0) break;
-
-          let pageItems = res.items;
-          const partyIds = [...new Set(pageItems.map((i) => i.partyId))];
-          try {
-            const sup = await runtime.query<{ suppressedPartyIds: string[] }>(
-              'kernel.mail.suppressed_parties',
-              { partyIds },
-              { actor: { type: 'system', component: 'mcp-lifecycle-due' }, orgId },
-            );
-            if (sup.suppressedPartyIds.length > 0) {
-              const suppressed = new Set(sup.suppressedPartyIds);
-              pageItems = pageItems.filter((i) => !suppressed.has(i.partyId));
-            }
-          } catch {
-            // Fail closed: never return due contacts if suppression status cannot be verified.
-            collected.length = 0;
-            break;
-          }
-
-          for (const item of pageItems) {
-            if (collected.length >= requestedLimit) break;
-            collected.push(item);
-          }
-          if (res.items.length < pageLimit) break;
-          offset += res.items.length;
-        }
-        const items = collected;
+        const res = await runtime.query<McpLifecycleDueResult>(
+          'crm.mcp.lifecycle_due',
+          args,
+          { actor, orgId },
+        );
+        let checkoutSlugs = res.checkoutSlugs;
         if (checkoutSlugs.length === 0 && actor.type === 'user') {
           try {
             const pagesRes = await runtime.query<{
@@ -2995,11 +2959,8 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
           }
         }
         return {
-          tainted: true as const,
-          birthdayCount: items.filter((i) => i.kind === 'birthday').length,
-          reorderCount: items.filter((i) => i.kind === 'reorder').length,
+          ...res,
           checkoutSlugs,
-          items,
         };
       },
       rows: (value) => rowCount(value.items),

@@ -2106,6 +2106,22 @@ export type CrmGiftCardLedgerTable = Refine<
     >;
   }
 >;
+// Customer Birthday Perks and Product Consumable Reorder Cadence (#12846, Wave I2).
+export const LIFECYCLE_REMINDER_KINDS = ['birthday', 'reorder'] as const;
+export const LIFECYCLE_ACTION_KINDS = [
+  'voucher_issued',
+  'sequence_enrolled',
+  'message_sent',
+  'snoozed',
+  'dismissed',
+] as const;
+export type CrmLifecycleReminderTable = Refine<
+  G.CrmLifecycleReminderTable,
+  {
+    kind: (typeof LIFECYCLE_REMINDER_KINDS)[number];
+    action_kind: (typeof LIFECYCLE_ACTION_KINDS)[number];
+  }
+>;
 // Customer-group & loyalty-tier price lists and multi-line combo bundles (#12509, Wave G5).
 export const CRM_PRICE_LIST_STATUSES = ['active', 'archived'] as const;
 export const CRM_PRICE_LIST_ITEM_TARGET_KINDS = ['stock_item', 'quote_preset', 'description'] as const;
@@ -5576,6 +5592,7 @@ type Refined = Tables<{
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;
   'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
+  'ludy_crm.lifecycle_reminder': CrmLifecycleReminderTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_return_claim': CrmOrderReturnClaimTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;

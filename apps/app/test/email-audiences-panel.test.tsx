@@ -111,8 +111,8 @@ describe('EmailAudiencesPanel dynamic segments UI (#8944)', () => {
     },
   ];
 
-  it('validates all 5 built-in SME presets against zEmailSegmentFilter', () => {
-    expect(EMAIL_SEGMENT_PRESETS).toHaveLength(5);
+  it('validates all 7 built-in SME presets against zEmailSegmentFilter', () => {
+    expect(EMAIL_SEGMENT_PRESETS).toHaveLength(7);
     for (const preset of EMAIL_SEGMENT_PRESETS) {
       expect(zEmailSegmentFilter.safeParse(preset.filter).success).toBe(true);
     }
@@ -137,6 +137,14 @@ describe('EmailAudiencesPanel dynamic segments UI (#8944)', () => {
     expect(EMAIL_SEGMENT_PRESETS.find((p) => p.key === 'clickedLinks60d')?.filter).toEqual({
       matchMode: 'all',
       clickedWithinDays: 60,
+    });
+    expect(EMAIL_SEGMENT_PRESETS.find((p) => p.key === 'birthdayThisMonth')?.filter).toEqual({
+      matchMode: 'all',
+      birthdayMonth: 'current',
+    });
+    expect(EMAIL_SEGMENT_PRESETS.find((p) => p.key === 'consumableReorderDue')?.filter).toEqual({
+      matchMode: 'all',
+      reorderDue: true,
     });
   });
 

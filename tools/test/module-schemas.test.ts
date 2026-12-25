@@ -125,7 +125,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   },
   'packages/kernel/src/mail.ts': {
     modules: ['email'],
-    why: 'kernel.mail.queue.begin checks ludy_email.subscription when ctx.installed(\'email\') is true and the queued marketing mail carries contactPointId and topicId, suppressing pre-queued Batch 2 messages immediately after one-click or preference topic opt-out (#543)',
+    why: 'kernel.mail.queue.begin checks ludy_email.subscription when ctx.installed(\'email\') is true and the queued marketing mail carries contactPointId and topicId, suppressing pre-queued Batch 2 messages immediately after one-click or preference topic opt-out (#543), and provides kernel-owned subscribed-marketing-email and sequence contact_point helpers so CRM lifecycle reminders (#12846) never name ludy_email.* directly',
   },
   'packages/kernel/src/mcp-conversations.ts': {
     modules: ['crm'],

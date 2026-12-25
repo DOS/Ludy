@@ -428,6 +428,17 @@ export const partyProfileSet = defineCommand({
     const birthMonth: number | null = hasBirthday ? (input.birthMonth ?? null) : null;
     const birthDay: number | null = hasBirthday ? (input.birthDay ?? null) : null;
     const birthYear: number | null = hasBirthday ? (input.birthYear ?? null) : null;
+    if (birthMonth !== null || birthDay !== null || birthYear !== null) {
+      const partyRow = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('kind')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', partyId)
+        .executeTakeFirst();
+      if (partyRow && partyRow.kind !== 'person') {
+        throw new DomainError('VALIDATION', 422, 'Chỉ lưu ngày sinh cho liên hệ cá nhân');
+      }
+    }
     let normalizedTags: string[] = [];
     let existingTagKeys = new Set<string>();
     if (hasTags) {

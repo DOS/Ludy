@@ -544,7 +544,7 @@ function buildAudienceBaseQuery(
           if (!ids || ids.length === 0) {
             predicates.push(sql<SqlBool>`false`);
           } else {
-            predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
+            predicates.push(sql<SqlBool>`COALESCE(p.duplicate_of, p.id) = ANY(${[...ids]}::uuid[])`);
           }
         }
         if (filter.reorderDue === true) {
@@ -552,7 +552,7 @@ function buildAudienceBaseQuery(
           if (!ids || ids.length === 0) {
             predicates.push(sql<SqlBool>`false`);
           } else {
-            predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
+            predicates.push(sql<SqlBool>`COALESCE(p.duplicate_of, p.id) = ANY(${[...ids]}::uuid[])`);
           }
         }
         if (filter.companyIds && filter.companyIds.length > 0) {
