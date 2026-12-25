@@ -5306,6 +5306,30 @@ export function SignTemplatesPage() {
             });
             setSelectedFieldId(newLocalId);
           }}
+          onCopyFieldToNextPage={(sourceLocalId, targetPage, nextBox) => {
+            if (!Number.isInteger(targetPage) || targetPage < 1) return;
+            if (!fieldsDraft.some((f) => f.localId === sourceLocalId)) return;
+            const newLocalId = `dup-${globalThis.crypto.randomUUID()}`;
+            updateFieldsDraft((prev) => {
+              const source = prev.find((f) => f.localId === sourceLocalId);
+              if (!source) return [...prev];
+              const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+              const fieldKey = autoFieldKeyFromLabel(source.label, source.fieldType, existingKeys);
+              const clone = cloneFieldPlacement(source);
+              return [
+                ...prev,
+                {
+                  ...clone,
+                  ...clampFieldBox(nextBox),
+                  pageNumber: targetPage,
+                  localId: newLocalId,
+                  fieldKey,
+                  proposedByAi: false,
+                },
+              ];
+            });
+            setSelectedFieldId(newLocalId);
+          }}
           onBatchUpdateFieldBoxes={(updates) => {
             if (updates.length === 0) return;
             const byId = new Map<string, NormalizedBox>(updates.map((u) => [u.fieldId, clampFieldBox(u.box)]));
