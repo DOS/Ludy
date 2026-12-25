@@ -13172,6 +13172,7 @@ export const en = {
     toastQrRotated: 'Rotated office attendance QR code.',
     toastQrCopied: 'Copied check-in link.',
     toastAdjustSaved: 'Saved attendance adjustment.',
+    toastInvalidTime: 'Check-in or check-out time does not exist in this timezone (for example, during a DST spring-forward gap). Please choose another time.',
     toastExceptionApproved: 'Approved out-of-zone exception.',
     toastExceptionRejected: 'Rejected out-of-zone exception.',
     toastActionFailed: 'Could not update attendance: {message}',

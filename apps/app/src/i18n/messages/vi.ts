@@ -13201,6 +13201,7 @@ export const vi = {
     toastQrRotated: 'Đã tạo mã QR chấm công mới.',
     toastQrCopied: 'Đã sao chép liên kết chấm công.',
     toastAdjustSaved: 'Đã lưu điều chỉnh chấm công.',
+    toastInvalidTime: 'Giờ vào hoặc giờ ra không tồn tại ở múi giờ này (ví dụ trong khoảng nhảy giờ mùa hè DST). Vui lòng chọn giờ khác.',
     toastExceptionApproved: 'Đã duyệt ngoại lệ ngoài vùng.',
     toastExceptionRejected: 'Đã từ chối ngoại lệ ngoài vùng.',
     toastActionFailed: 'Không thể cập nhật chấm công: {message}',

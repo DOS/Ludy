@@ -251,6 +251,19 @@ export function buildAttendanceAdjustInput(args: {
   };
 }
 
+/** True when a non-empty check-in or check-out input could not convert to a valid instant (for example, a DST spring-forward gap). */
+export function hasInvalidAdjustmentTime(args: {
+  checkedInTime: string;
+  checkedOutTime: string;
+  checkedInAt: string | null;
+  checkedOutAt: string | null;
+}): boolean {
+  return (
+    (args.checkedInTime.trim() !== '' && args.checkedInAt === null) ||
+    (args.checkedOutTime.trim() !== '' && args.checkedOutAt === null)
+  );
+}
+
 /** Optimistically applies an out-of-zone exception decision to a cached monthly attendance result. */
 export function applyOptimisticExceptionDecision(
   current: HrAttendanceListResult | undefined,
@@ -1880,19 +1893,29 @@ export function HrAttendancePage() {
             onSubmit={(e) => {
               e.preventDefault();
               if (!adjEmpId || !adjDate) return;
-              saveAdjust.mutate(
-                buildAttendanceAdjustInput({
-                  editingRow,
-                  employeeId: adjEmpId,
-                  workDate: adjDate,
+              const payload = buildAttendanceAdjustInput({
+                editingRow,
+                employeeId: adjEmpId,
+                workDate: adjDate,
+                checkedInTime: adjIn,
+                checkedOutTime: adjOut,
+                checkInMethod: adjMethod,
+                status: adjStatus,
+                note: adjNote,
+                timeZone: resolvedOrgTimezone,
+              });
+              if (
+                hasInvalidAdjustmentTime({
                   checkedInTime: adjIn,
                   checkedOutTime: adjOut,
-                  checkInMethod: adjMethod,
-                  status: adjStatus,
-                  note: adjNote,
-                  timeZone: resolvedOrgTimezone,
-                }),
-              );
+                  checkedInAt: payload.checkedInAt,
+                  checkedOutAt: payload.checkedOutAt,
+                })
+              ) {
+                toast(t('toastInvalidTime'), 'error');
+                return;
+              }
+              saveAdjust.mutate(payload);
             }}
             data-testid="hr-attendance-adjust-form"
           >

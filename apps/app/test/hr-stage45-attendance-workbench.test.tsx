@@ -172,7 +172,7 @@ const { HrAnnualOvertimeCapPanel } = await import(
 const { resolvePayrollGuidedScopeSearch } = await import(
   '../src/components/hr/HrGuidedPayrollWizard.tsx'
 );
-const { HrAttendancePage, buildAttendanceAdjustInput } = await import(
+const { HrAttendancePage, buildAttendanceAdjustInput, hasInvalidAdjustmentTime } = await import(
   '../src/routes/hr-attendance.tsx'
 );
 const {
@@ -906,7 +906,7 @@ describe('HR Stage 45 S45-3 Attendance Exception Workbench & Global Parity (#128
         workDate: '2026-04-16',
         checkedInTime: '13:00',
         checkedOutTime: '17:30',
-        checkInMethod: 'gps',
+        checkInMethod: 'web',
         status: 'adjusted',
         note: 'US afternoon shift',
         timeZone: 'America/New_York',
@@ -931,7 +931,7 @@ describe('HR Stage 45 S45-3 Attendance Exception Workbench & Global Parity (#128
         workDate: '2026-04-16',
         checkedInTime: '13:15',
         checkedOutTime: '17:30',
-        checkInMethod: 'gps',
+        checkInMethod: 'web',
         status: 'adjusted',
         note: 'US shift check-in tweak',
         timeZone: 'America/New_York',
@@ -940,6 +940,42 @@ describe('HR Stage 45 S45-3 Attendance Exception Workbench & Global Parity (#128
       checkedInAt: '2026-04-15T17:15:00.000Z',
       checkedOutAt: '2026-04-15T21:30:00.000Z',
     });
+
+    // Spring-forward DST gap time must be flagged invalid instead of silently sending checkedOutAt: null
+    const gapPayload = buildAttendanceAdjustInput({
+      editingRow: {
+        employeeId: EMP_1,
+        workDate: '2026-03-08',
+        checkedInAt: '2026-03-08T06:00:00.000Z',
+        checkedOutAt: '2026-03-08T14:00:00.000Z',
+        updatedAt: '2026-03-08T14:05:00.000Z',
+      },
+      employeeId: EMP_1,
+      workDate: '2026-03-08',
+      checkedInTime: '01:00',
+      checkedOutTime: '02:30',
+      checkInMethod: 'web',
+      status: 'adjusted',
+      note: 'DST gap test',
+      timeZone: 'America/New_York',
+    });
+    expect(gapPayload.checkedOutAt).toBeNull();
+    expect(
+      hasInvalidAdjustmentTime({
+        checkedInTime: '01:00',
+        checkedOutTime: '02:30',
+        checkedInAt: gapPayload.checkedInAt,
+        checkedOutAt: gapPayload.checkedOutAt,
+      }),
+    ).toBe(true);
+    expect(
+      hasInvalidAdjustmentTime({
+        checkedInTime: '01:00',
+        checkedOutTime: '',
+        checkedInAt: gapPayload.checkedInAt,
+        checkedOutAt: null,
+      }),
+    ).toBe(false);
 
     expect(
       buildAttendanceAdjustInput({
@@ -1750,7 +1786,7 @@ describe('HR Stage 45 S45-3 Attendance Exception Workbench & Global Parity (#128
                   employeeId: EMP_1,
                   workDate: '2026-04-15',
                   checkedInAt: '2026-04-15T01:30:00.000Z',
-                  checkInMethod: 'kiosk',
+                  checkInMethod: 'kiosk_pin',
                   updatedAt: '2026-04-15T01:40:00.000Z',
                 },
               ]}
