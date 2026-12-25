@@ -5,19 +5,21 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
-import { ORG_COWORKER_KEYS, type MemberRole } from '@ludy/db';
+import { ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './notifications.ts';
 
 const COWORKER_TABLES = {
   ludy_kernel: {
-    org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by']),
+    org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by']),
     member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at'], { title: 'pii' }),
   },
 } as const;
 
 export const COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
 export type CoworkerEntitlementStatus = (typeof COWORKER_ENTITLEMENT_STATUSES)[number];
+export const COWORKER_EXTERNAL_GRANT_MODES = ORG_COWORKER_ENTITLEMENT_GRANT_MODES;
+export type CoworkerExternalGrantMode = (typeof COWORKER_EXTERNAL_GRANT_MODES)[number];
 
 export const COWORKER_EXTERNAL_ID_MAX_LEN = 128;
 export const COWORKER_THREAD_TITLE_MAX_LEN = 200;
@@ -35,6 +37,7 @@ function hasAsciiControlChars(value: string): boolean {
 
 export const zCoworkerKey = z.enum(ORG_COWORKER_KEYS);
 export const zCoworkerEntitlementStatus = z.enum(COWORKER_ENTITLEMENT_STATUSES);
+export const zCoworkerExternalGrantMode = z.enum(COWORKER_EXTERNAL_GRANT_MODES);
 export const zBoundedExternalId = z
   .string()
   .trim()
@@ -50,6 +53,7 @@ export interface CoworkerEntitlementView {
   status: CoworkerEntitlementStatus;
   externalAgentId: string | null;
   externalGrantId: string | null;
+  externalGrantMode: CoworkerExternalGrantMode;
   updatedAt: string;
   updatedBy: string | null;
 }
@@ -97,6 +101,7 @@ function toEntitlementView(row: {
   status: string;
   external_agent_id: string | null;
   external_grant_id: string | null;
+  external_grant_mode: string;
   updated_at: Date;
   updated_by: string | null;
 }): CoworkerEntitlementView {
@@ -106,6 +111,7 @@ function toEntitlementView(row: {
     status: row.status as CoworkerEntitlementStatus,
     externalAgentId: row.external_agent_id,
     externalGrantId: row.external_grant_id,
+    externalGrantMode: row.external_grant_mode as CoworkerExternalGrantMode,
     updatedAt: row.updated_at.toISOString(),
     updatedBy: row.updated_by,
   };
@@ -212,7 +218,7 @@ export const coworkerEntitlementList = defineQuery({
   handler: async (ctx, input): Promise<{ entitlements: CoworkerEntitlementView[] }> => {
     let query = ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
-      .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by'])
+      .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
       .where('org_id', '=', ctx.orgId);
     if (input.coworkerKey !== undefined) {
       query = query.where('coworker_key', '=', input.coworkerKey);
@@ -230,6 +236,7 @@ export const coworkerEntitlementSet = defineCommand({
       status: zCoworkerEntitlementStatus,
       externalAgentId: zBoundedExternalId.nullable().optional(),
       externalGrantId: zBoundedExternalId.nullable().optional(),
+      externalGrantMode: zCoworkerExternalGrantMode.optional(),
     })
     .superRefine((val, issueCtx) => {
       if (val.status === 'active') {
@@ -259,6 +266,7 @@ export const coworkerEntitlementSet = defineCommand({
       'status',
       'external_agent_id',
       'external_grant_id',
+      'external_grant_mode',
       'updated_at',
       'updated_by',
     ]),
@@ -275,6 +283,7 @@ export const coworkerEntitlementSet = defineCommand({
         status: input.status,
         external_agent_id: externalAgentId,
         external_grant_id: externalGrantId,
+        external_grant_mode: input.externalGrantMode ?? 'member',
         updated_at: sql<Date>`pg_catalog.now()`,
         updated_by: userId,
       })
@@ -283,16 +292,18 @@ export const coworkerEntitlementSet = defineCommand({
           status: input.status,
           external_agent_id: externalAgentId,
           external_grant_id: externalGrantId,
+          ...(input.externalGrantMode !== undefined ? { external_grant_mode: input.externalGrantMode } : {}),
           updated_at: sql<Date>`pg_catalog.now()`,
           updated_by: userId,
         }),
       )
-      .returning(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by'])
+      .returning(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
       .executeTakeFirstOrThrow();
     ctx.audit({
       entitlement_id: row.id,
       coworker_key: row.coworker_key,
       status: row.status,
+      external_grant_mode: row.external_grant_mode,
       ...(row.external_agent_id ? { external_agent_id: row.external_agent_id } : {}),
       ...(row.external_grant_id ? { external_grant_id: row.external_grant_id } : {}),
     });
@@ -324,6 +335,7 @@ export const coworkerProvisionRecord = defineCommand({
       'status',
       'external_agent_id',
       'external_grant_id',
+      'external_grant_mode',
       'updated_at',
     ]),
   ],
@@ -338,6 +350,7 @@ export const coworkerProvisionRecord = defineCommand({
           status: 'active',
           external_agent_id: input.externalAgentId ?? null,
           external_grant_id: grantId,
+          external_grant_mode: 'company',
           updated_at: sql<Date>`pg_catalog.now()`,
         })
         .onConflict((oc) =>
@@ -349,6 +362,7 @@ export const coworkerProvisionRecord = defineCommand({
                 grantId !== null
                   ? sql<string | null>`COALESCE(ludy_kernel.org_coworker_entitlement.external_grant_id, ${grantId})`
                   : sql<string | null>`ludy_kernel.org_coworker_entitlement.external_grant_id`,
+              external_grant_mode: 'company',
               updated_at: sql<Date>`pg_catalog.now()`,
             })
             .where((eb) =>
@@ -657,7 +671,7 @@ export const coworkerChatPreflight = defineQuery({
 
     const entitlementRow = await ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
-      .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by'])
+      .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', input.coworkerKey)
       .executeTakeFirst();
