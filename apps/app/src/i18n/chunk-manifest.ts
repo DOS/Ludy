@@ -308,6 +308,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'marketplaceBalance',
       'journal',
       'accountingWorkbench',
+      'financeDebtOffset',
       'tt58Statements',
       'reversal',
       'bankAccountNumbers',
