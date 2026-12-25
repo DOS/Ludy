@@ -252,9 +252,15 @@ function isReelDateRange(raw: unknown): raw is Exclude<MeetingReelDateRange, 'al
 }
 
 function sanitizeReelQueryParam(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
+  const asString =
+    typeof raw === 'string'
+      ? raw
+      : typeof raw === 'number' && Number.isFinite(raw)
+        ? String(raw)
+        : null;
+  if (asString === null) return null;
   const cleaned = boundTextToMaxUtf16AstralSafe(
-    sanitizeClipText(raw),
+    sanitizeClipText(asString),
     REEL_SEARCH_QUERY_MAX_CHARS,
   ).trim();
   return cleaned !== '' ? cleaned : null;

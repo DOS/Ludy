@@ -118,6 +118,7 @@ export function MeetingHighlightLibrary({
   const copySeqRef = useRef<number>(0);
   const queryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isComposingRef = useRef<boolean>(false);
+  const lastCommittedQueryRef = useRef<string | null>(null);
   const mountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -136,9 +137,15 @@ export function MeetingHighlightLibrary({
     };
   }, []);
 
-  // Keep local draft synced when URL search.q changes externally (e.g. reset filters or browser navigation).
+  // Keep local draft synced when URL search.q changes externally (e.g. reset filters or browser navigation),
+  // skipping echoes of our own debounced commit so continued typing is never overwritten.
   useEffect(() => {
     const incoming = search.q ?? '';
+    if (lastCommittedQueryRef.current !== null && incoming === lastCommittedQueryRef.current) {
+      lastCommittedQueryRef.current = null;
+      return;
+    }
+    lastCommittedQueryRef.current = null;
     setQueryDraft((prev) => (prev.trim() === incoming ? prev : incoming));
   }, [search.q]);
 
@@ -151,6 +158,7 @@ export function MeetingHighlightLibrary({
       const trimmed = raw.trim();
       const current = search.q ?? '';
       if (trimmed === current) return;
+      lastCommittedQueryRef.current = trimmed;
       onUpdateSearch({ q: trimmed === '' ? undefined : trimmed });
     },
     [search.q, onUpdateSearch],

@@ -85,6 +85,7 @@ const state = vi.hoisted(() => ({
   meetingsError: null as Error | null,
   notesGetError: null as Error | null,
   reelError: null as Error | null,
+  deferQuoteSave: null as null | ((payload: { quoteId: string; version: number; notes?: string | null }) => Promise<Quote>),
   copiedTexts: [] as string[],
 }));
 
@@ -189,6 +190,9 @@ vi.mock('../src/lib/api.ts', async () => {
           save: vi.fn(async (payload: unknown) => {
             state.crmQuotesSavePayloads.push(payload);
             const input = payload as { quoteId: string; version: number; notes?: string | null };
+            if (state.deferQuoteSave) {
+              return await state.deferQuoteSave(input);
+            }
             const base = state.quotesGetData[input.quoteId]!;
             return { ...base, version: base.version + 1, notes: input.notes ?? null };
           }),
@@ -478,6 +482,10 @@ describe('Highlight Clips Library pure helpers (Initiative 4K-2, #12969)', () =>
 
     // Default values `'all'` are omitted to keep clean URLs.
     expect(parseMeetingReelSearch({ kind: 'all', range: 'all', q: '   ' })).toEqual({});
+
+    // TanStack Router parses bare numeric query params (e.g. ?q=2026) as numbers.
+    expect(parseMeetingReelSearch({ q: 2026 })).toEqual({ q: '2026' });
+    expect(parseMeetingReelSearch({ q: Number.NaN })).toEqual({});
 
     const built = buildInternalReelUrl({
       origin: 'https://app.ludy.vn',
@@ -845,6 +853,7 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     state.meetingsError = null;
     state.notesGetError = null;
     state.reelError = null;
+    state.deferQuoteSave = null;
     state.copiedTexts = [];
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
@@ -1331,6 +1340,122 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     await flushMicrotasks();
     expect(state.copiedTexts).toHaveLength(1);
     expect(state.copiedTexts[0]).toContain('Chốt gói doanh nghiệp 15 triệu đồng.');
+
+    mounted.unmount();
+  });
+
+  it('InsertClipToQuoteDialog locks deal/quote selects and textarea while saving and prevents mid-save quote A notes from overwriting quote B', async () => {
+    const quoteA = makeDraftQuote({
+      id: QUOTE_DRAFT_1,
+      notes: 'Ghi chú riêng của báo giá A.',
+      version: 2,
+    });
+    const quoteB = makeDraftQuote({
+      id: 'ffffffff-ffff-4fff-8fff-fffffffffff9',
+      notes: 'Ghi chú riêng của báo giá B.',
+      version: 7,
+    });
+    state.quotesByDealData = {
+      [DEAL_1]: [quoteA, quoteB],
+    };
+    state.quotesGetData = {
+      [quoteA.id]: quoteA,
+      [quoteB.id]: quoteB,
+    };
+
+    let resolveSave!: (saved: Quote) => void;
+    state.deferQuoteSave = () =>
+      new Promise<Quote>((resolve) => {
+        resolveSave = resolve;
+      });
+
+    const clip: HighlightLibraryClip = {
+      id: HL_1,
+      source: 'highlight',
+      kind: 'highlight',
+      isPrivate: false,
+      highlightId: HL_1,
+      meetingId: MEETING_1,
+      meetingTitle: 'Họp chốt giá',
+      meetingStartedAt: '2026-12-20T03:00:00.000Z',
+      startSeconds: 65,
+      endSeconds: 80,
+      clipEndSeconds: 85,
+      speakerLabel: 'Chị Lan',
+      quote: 'Chốt gói doanh nghiệp 15 triệu đồng.',
+      captionPreview: null,
+      mine: true,
+      markedBy: null,
+      hasAudio: true,
+      hasVideo: false,
+      links: [{ kind: 'deal', id: DEAL_1, name: 'Hợp đồng Minh Phát' }],
+    };
+
+    const mounted = mount(
+      <InsertClipToQuoteDialog
+        open
+        onOpenChange={() => undefined}
+        clip={clip}
+        slug="acme"
+        locale="vi"
+        crmEnabled
+        canWrite
+      />,
+    );
+    await flushMicrotasks();
+
+    const dealSelect = findByTestId(mounted.container, 'quote-insert-deal-select')!;
+    const quoteSelect = findByTestId(mounted.container, 'quote-insert-quote-select')!;
+    const textarea = findByTestId(mounted.container, 'quote-insert-notes-textarea')!;
+    const saveBtn = findByTestId(mounted.container, 'quote-insert-save-btn')!;
+
+    expect(dealSelect.disabled).toBe(false);
+    expect(quoteSelect.disabled).toBe(false);
+    expect(textarea.disabled).toBe(false);
+
+    // Start deferred save on Quote A.
+    act(() => {
+      clickNode(saveBtn);
+    });
+    await flushMicrotasks();
+
+    // Selects and textarea are locked while saving so user cannot switch to Quote B mid-flight.
+    expect(dealSelect.disabled).toBe(true);
+    expect(quoteSelect.disabled).toBe(true);
+    expect(textarea.disabled).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
+
+    // Even if a synthetic change event fires on the quote select mid-save, the handler ignores it.
+    act(() => {
+      quoteSelect.value = quoteB.id;
+      quoteSelect.dispatchEvent({
+        type: 'change',
+        bubbles: true,
+        cancelable: true,
+        target: quoteSelect,
+        currentTarget: quoteSelect,
+      });
+    });
+    await flushMicrotasks();
+    expect(quoteSelect.value).toBe(quoteA.id);
+
+    // Resolve Quote A's save cleanly.
+    const savedQuoteA: Quote = {
+      ...quoteA,
+      version: quoteA.version + 1,
+      notes: `${quoteA.notes}\n\n[01:05] Chị Lan: "Chốt gói doanh nghiệp 15 triệu đồng."`,
+    };
+    act(() => {
+      resolveSave(savedQuoteA);
+    });
+    await flushMicrotasks();
+
+    expect(dealSelect.disabled).toBe(false);
+    expect(quoteSelect.disabled).toBe(false);
+    expect(textarea.disabled).toBe(false);
+    expect(state.crmQuotesSavePayloads).toHaveLength(1);
+    expect((state.crmQuotesSavePayloads[0] as { quoteId: string }).quoteId).toBe(quoteA.id);
+    expect(findByTestId(mounted.container, 'quote-insert-saved-status')).not.toBeNull();
 
     mounted.unmount();
   });

@@ -91,6 +91,10 @@ export function InsertClipToQuoteDialog({
   const [savedQuote, setSavedQuote] = useState<Quote | null>(null);
   const [fallbackCopyState, setFallbackCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const initializedQuoteKeyRef = useRef<string>('');
+  const selectedQuoteIdRef = useRef<string>('');
+  selectedQuoteIdRef.current = selectedQuoteId;
+  const openRef = useRef<boolean>(open);
+  openRef.current = open;
 
   // Reset dialog selection whenever the target clip or open state changes.
   useEffect(() => {
@@ -181,18 +185,22 @@ export function InsertClipToQuoteDialog({
       return await client.crm.quotes.save(payload);
     },
     onSuccess: (updated) => {
-      if (clip) {
-        initializedQuoteKeyRef.current = `${clip.id}:${updated.id}:v${updated.version}`;
-      }
-      // Update the cached quote detail immediately so consecutive saves use the incremented optimistic version.
+      // Always update the cached quote detail and invalidate unconditionally so optimistic versions stay fresh.
       queryClient.setQueryData(
         orpc.crm.quotes.get.queryOptions({ input: { quoteId: updated.id } }).queryKey,
         updated,
       );
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
+      // Guard dialog state updates against stale resolutions if the user switched quote or closed the dialog.
+      if (!openRef.current || selectedQuoteIdRef.current !== updated.id) {
+        return;
+      }
+      if (clip) {
+        initializedQuoteKeyRef.current = `${clip.id}:${updated.id}:v${updated.version}`;
+      }
       setNotesDraft(updated.notes ?? '');
       setNotesDoesNotFit(false);
       setSavedQuote(updated);
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
     },
   });
 
@@ -283,8 +291,10 @@ export function InsertClipToQuoteDialog({
                 <NativeSelect
                   id={dealSelectId}
                   className="w-full"
+                  disabled={saveMutation.isPending}
                   value={selectedDealId}
                   onChange={(e) => {
+                    if (saveMutation.isPending) return;
                     setSelectedDealId(e.target.value);
                     setSelectedQuoteId('');
                     setSavedQuote(null);
@@ -375,8 +385,10 @@ export function InsertClipToQuoteDialog({
                     <NativeSelect
                       id={quoteSelectId}
                       className="w-full"
+                      disabled={saveMutation.isPending}
                       value={selectedQuoteId}
                       onChange={(e) => {
+                        if (saveMutation.isPending) return;
                         setSelectedQuoteId(e.target.value);
                         setSavedQuote(null);
                         saveMutation.reset();
@@ -430,6 +442,7 @@ export function InsertClipToQuoteDialog({
                           id={notesTextareaId}
                           rows={6}
                           maxLength={QUOTE_TEXT_MAX}
+                          disabled={saveMutation.isPending}
                           value={notesDraft}
                           onChange={(e) => {
                             const nextVal = e.target.value;
