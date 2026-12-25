@@ -1966,12 +1966,20 @@ export const CRM_ORDER_RETURN_CLAIM_STATUSES = [
   'rejected',
   'closed',
 ] as const;
+export const CRM_ORDER_RETURN_CLAIM_FINAL_DECISIONS = [
+  'approved_exchange',
+  'approved_credit',
+  'approved_refund_pending',
+  'warranty_repair',
+  'rejected',
+] as const;
 export const CRM_ORDER_RETURN_CLAIM_SOURCE_CHANNELS = ['order_link', 'customer_portal', 'internal'] as const;
 export type CrmOrderReturnClaimTable = Refine<
   G.CrmOrderReturnClaimTable,
   {
     claim_type: (typeof CRM_ORDER_RETURN_CLAIM_TYPES)[number];
     status: Generated<(typeof CRM_ORDER_RETURN_CLAIM_STATUSES)[number]>;
+    final_decision: (typeof CRM_ORDER_RETURN_CLAIM_FINAL_DECISIONS)[number] | null;
     source_channel: Generated<(typeof CRM_ORDER_RETURN_CLAIM_SOURCE_CHANNELS)[number]>;
   }
 >;

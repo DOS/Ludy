@@ -20,7 +20,7 @@ import type {
   OrderReturnClaimTriageDraftOutput,
 } from '@ludy/kernel-contract';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
-import type { OrderReturnTriageAiSource } from '@ludy/mod-crm';
+import type { OrderReturnClaimTriageAiSource } from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface CrmOrderReturnAi {
@@ -37,7 +37,7 @@ export function crmOrderReturnAi(
   return { ...ports, budget };
 }
 
-function resolveWarrantyState(source: OrderReturnTriageAiSource): OrderReturnTriageWarrantyState {
+function resolveWarrantyState(source: OrderReturnClaimTriageAiSource): OrderReturnTriageWarrantyState {
   if (source.warrantyMonths === null) return 'none';
   return source.warrantyValidAtClaim === true ? 'valid' : 'expired';
 }
@@ -49,7 +49,7 @@ export async function draftTriageForOrderReturn(
   actor: UserActor,
   input: OrderReturnClaimTriageDraftInput,
 ): Promise<OrderReturnClaimTriageDraftOutput> {
-  const source = await runtime.query<OrderReturnTriageAiSource>(
+  const source = await runtime.query<OrderReturnClaimTriageAiSource>(
     'crm.order_return_claim.triage_ai_source',
     { claimId: input.claimId },
     { actor, orgId },

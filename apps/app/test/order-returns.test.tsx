@@ -86,7 +86,7 @@ describe('Wave H5 Order Returns, Exchanges & Warranty UI & i18n (#12631)', () =>
   });
 
   it('registers the orderReturns route, CRM screen, and i18n chunk cleanly', () => {
-    expect(MODULE_SCREENS.crm).toContain('orderReturns');
+    expect(MODULE_SCREENS.crm.routes.some((r) => r.path === 'orders/returns' && r.find === 'orderReturns')).toBe(true);
     expect(LOCALE_CHUNK_SPECS.crm.namespaces).toContain('orderReturns');
 
     const routerSrc = readFileSync(`${SRC_DIR}/router.tsx`, 'utf8');

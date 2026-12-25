@@ -120,7 +120,7 @@ suite('Sales Order Returns, Exchanges & Warranty Claims product flows (#12631)',
 
     const { partyId } = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
-      { kind: 'person', name: 'Le Minh Chau', email: 'minhchau@returns-flows.test', phone: '0909888777' },
+      { kind: 'person', name: 'Le Minh Chau', email: 'minhchau@returns-flows.test', phone: '0909123456' },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
 

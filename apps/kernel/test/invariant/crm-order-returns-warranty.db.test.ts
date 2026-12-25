@@ -52,7 +52,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 const BUYER_EMAIL_CANARY = 'returns-secret-12631@example.com';
-const BUYER_PHONE_CANARY = '0908126310';
+const BUYER_PHONE_CANARY = '0909123456';
 const BUYER_ADDR_CANARY = '88 Le Loi, Q1';
 const REASON_CANARY = 'REASON-SECRET-12631-CRACKED-SCREEN';
 const EVIDENCE_CANARY = 'EVIDENCE-SECRET-12631-SERIAL-XYZ';
@@ -370,26 +370,34 @@ suite('Sales Order Returns, Exchanges & Warranty Claims security invariants (#12
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // 6. SQL guard trigger ludy_crm.order_return_claim_guard blocks immutable column edits while allowing no-op UPDATE.
+    // 6. Column-level GRANT blocks immutable column edits (permission denied), and SQL guard trigger
+    // ludy_crm.order_return_claim_guard blocks tampering with PDPL-granted reason while allowing no-op UPDATE.
     const appClient = createDbClient({ connectionString: new URL(adminUrl).toString().replace(/\/\/[^@]+@/, `//${dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'}:test-app-pw@`) }, dbIds);
     await appClient.connect();
     try {
       await appClient.query('BEGIN');
-      await enterUser(appClient, s.orgId, s.owner);
+      await enterUser(appClient, s.owner, s.orgId);
       await expect(
         appClient.query("UPDATE ludy_crm.order_return_claim SET claim_type = 'return' WHERE org_id = $1 AND id = $2", [s.orgId, claimId]),
-      ).rejects.toThrow(/immutable/i);
+      ).rejects.toThrow(/permission denied/i);
       await appClient.query('ROLLBACK');
 
       await appClient.query('BEGIN');
-      await enterUser(appClient, s.orgId, s.owner);
+      await enterUser(appClient, s.owner, s.orgId);
       await expect(
         appClient.query('UPDATE ludy_crm.order_return_claim SET quantity = 99 WHERE org_id = $1 AND id = $2', [s.orgId, claimId]),
-      ).rejects.toThrow(/immutable/i);
+      ).rejects.toThrow(/permission denied/i);
       await appClient.query('ROLLBACK');
 
       await appClient.query('BEGIN');
-      await enterUser(appClient, s.orgId, s.owner);
+      await enterUser(appClient, s.owner, s.orgId);
+      await expect(
+        appClient.query("UPDATE ludy_crm.order_return_claim SET reason = 'tampered' WHERE org_id = $1 AND id = $2", [s.orgId, claimId]),
+      ).rejects.toThrow(/ORDER_RETURN_CLAIM_IMMUTABLE/i);
+      await appClient.query('ROLLBACK');
+
+      await appClient.query('BEGIN');
+      await enterUser(appClient, s.owner, s.orgId);
       // No-op UPDATE must succeed cleanly (required for migration/admin idempotency).
       await appClient.query('UPDATE ludy_crm.order_return_claim SET status = status WHERE org_id = $1 AND id = $2', [s.orgId, claimId]);
       await appClient.query('ROLLBACK');
@@ -420,6 +428,15 @@ suite('Sales Order Returns, Exchanges & Warranty Claims security invariants (#12
     );
     expect(replacement.replacementOrderStatus).toBe('pending_confirmation');
 
+    // While a non-cancelled replacement order is linked, switching the claim to refund/credit/rejected is refused.
+    await expect(
+      rt.execute(
+        'crm.order_return_claim.decide',
+        { claimId, status: 'approved_refund_pending', resolutionNote: 'double dip attempt' },
+        { actor: asUser(s.member), orgId: s.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'REPLACEMENT_ORDER_ALREADY_CREATED' });
+
     const journalAfter = await admin(async (c) => {
       const r = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [s.orgId]);
       return Number(r.rows[0]!.n);
@@ -428,12 +445,12 @@ suite('Sales Order Returns, Exchanges & Warranty Claims security invariants (#12
 
     // 8. PDPL find locates the claim and PDPL erase scrubs reason/evidence_note/resolution_note, stamps erased_at,
     // and hides it from both the queue and public order/portal views.
-    const found = await rt.query<{ areas: Array<{ area: string; count: number }> }>(
+    const found = await rt.execute<{ matches: Array<{ column: string; rowId: string | null }> }>(
       'kernel.personal_data.find',
       { value: BUYER_EMAIL_CANARY },
-      { actor: asUser(s.owner), orgId: s.orgId },
+      { actor: asUser(s.owner), orgId: s.orgId, idempotencyKey: randomUUID() },
     );
-    expect(found.areas.some((a) => a.area === 'crm.order_return_claim' && a.count === 1)).toBe(true);
+    expect(found.matches.some((m) => m.column === 'ludy_crm.order_return_claim.reason' && m.rowId === claimId)).toBe(true);
 
     await rt.execute(
       'kernel.personal_data.erase',

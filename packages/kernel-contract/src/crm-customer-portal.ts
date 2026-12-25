@@ -174,9 +174,6 @@ export const zCustomerPortalPublicBooking = z.strictObject({
   status: z.enum(['confirmed', 'pending', 'cancelled']),
   locationKind: z.string(),
   feedback: zCustomerPortalPublicFeedbackStatus.optional(),
-  returnClaimTargetRef: z.string().regex(ORDER_RETURN_TARGET_REF_PATTERN).nullable().optional(),
-  warrantyLines: z.array(zCustomerPortalPublicWarrantyLine).optional(),
-  returnClaims: z.array(zPublicOrderReturnClaim).optional(),
 });
 export type CustomerPortalPublicBooking = z.infer<typeof zCustomerPortalPublicBooking>;
 

@@ -233,17 +233,19 @@ function ClaimRowCard({
 
       {/* Action bar */}
       <div className="flex flex-wrap items-center gap-2 pt-1">
-        <AiActionButton
-          module="crm"
-          variant="outline"
-          size="sm"
-          className={PHONE_TARGET}
-          loading={triageMutation.isPending}
-          onClick={() => triageMutation.mutate()}
-          data-testid="order-return-triage-btn"
-        >
-          {t('draftTriageButton')}
-        </AiActionButton>
+        {canEdit && (
+          <AiActionButton
+            module="crm"
+            variant="outline"
+            size="sm"
+            className={PHONE_TARGET}
+            loading={triageMutation.isPending}
+            onClick={() => triageMutation.mutate()}
+            data-testid="order-return-triage-btn"
+          >
+            {t('draftTriageButton')}
+          </AiActionButton>
+        )}
 
         {canEdit && item.status !== 'closed' && (
           <Button
@@ -486,7 +488,7 @@ export function OrderReturnsPage() {
           <StatCard
             density="compact"
             label={t('stats.open')}
-            value={summary.openCount + summary.reviewingCount}
+            value={summary.openCount}
             active={tab === 'open'}
             onClick={() => setTab('open')}
           />

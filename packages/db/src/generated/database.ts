@@ -1722,6 +1722,7 @@ export interface CrmOrderReturnClaimTable {
   stock_item_id: ColumnType<string | null, string | null, NotGranted>;
   claim_type: ColumnType<string, string, NotGranted>;
   status: Generated<string>;
+  final_decision: string | null;
   quantity: ColumnType<string, string | undefined, NotGranted>;
   reason: string;
   evidence_note: string | null;

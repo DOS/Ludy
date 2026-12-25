@@ -470,8 +470,24 @@ export const orderReturnClaimCreate = defineCommand({
     if (deliveredQty.lessThanOrEqualTo(0) || deliveredOn === null) {
       throw new DomainError('ORDER_LINE_NOT_DELIVERED', 409, 'Dòng hàng chưa được đánh dấu đã giao nên chưa thể tạo yêu cầu');
     }
-    if (money(input.quantity).greaterThan(deliveredQty)) {
-      throw new DomainError('CLAIM_QUANTITY_EXCEEDS_DELIVERED', 422, 'Số lượng yêu cầu vượt quá số lượng đã giao');
+    let availableQty = deliveredQty;
+    if (input.claimType === 'return' || input.claimType === 'exchange') {
+      const { rows: priorRows } = await sql<{ prior_qty: string }>`
+        SELECT COALESCE(pg_catalog.sum(c.quantity), 0)::text AS prior_qty
+        FROM ludy_crm.order_return_claim c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.sales_order_id = ${order.id}::uuid
+          AND c.line_no = ${line.line_no}
+          AND c.erased_at IS NULL
+          AND c.claim_type IN ('return', 'exchange')
+          AND (
+            c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
+            OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
+          )`.execute(ctx.trx);
+      availableQty = deliveredQty.minus(money(priorRows[0]?.prior_qty ?? '0'));
+    }
+    if (money(input.quantity).greaterThan(availableQty)) {
+      throw new DomainError('CLAIM_QUANTITY_EXCEEDS_DELIVERED', 422, 'Số lượng yêu cầu vượt quá số lượng đã giao còn lại');
     }
     if (input.claimType === 'warranty' && line.warranty_months === null) {
       throw new DomainError('WARRANTY_NOT_CONFIGURED', 422, 'Dòng hàng này không áp dụng chính sách bảo hành');
@@ -563,7 +579,7 @@ export const orderReturnClaimDecide = defineCommand({
 
     const claim = await ctx.trx
       .selectFrom('ludy_crm.order_return_claim')
-      .select(['id', 'sales_order_id', 'party_id', 'status', 'erased_at'])
+      .select(['id', 'sales_order_id', 'party_id', 'status', 'replacement_order_id', 'erased_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.claimId)
       .forUpdate()
@@ -575,24 +591,54 @@ export const orderReturnClaimDecide = defineCommand({
       throw new DomainError('ORDER_RETURN_CLAIM_CLOSED', 409, 'Yêu cầu đã đóng, không thể thay đổi quyết định');
     }
 
+    if (
+      claim.replacement_order_id !== null &&
+      input.status !== 'approved_exchange' &&
+      input.status !== 'warranty_repair'
+    ) {
+      const linkedOrder = await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select(['status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', claim.replacement_order_id)
+        .executeTakeFirst();
+      if (linkedOrder && linkedOrder.status !== 'cancelled') {
+        throw new DomainError(
+          'REPLACEMENT_ORDER_ALREADY_CREATED',
+          409,
+          'Yêu cầu đã có đơn đổi / bảo hành đang hoạt động; vui lòng hủy đơn đổi trước khi chuyển sang hướng xử lý khác',
+        );
+      }
+    }
+
     const note = input.resolutionNote === undefined
       ? undefined
       : input.resolutionNote === null || input.resolutionNote.trim().length === 0
         ? null
         : input.resolutionNote.trim();
 
-    await ctx.trx
-      .updateTable('ludy_crm.order_return_claim')
-      .set({
-        status: input.status,
-        decided_by: userId,
-        decided_at: ctx.now,
-        ...(note !== undefined ? { resolution_note: note } : {}),
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', claim.id)
-      .execute();
+    const nextFinalDecision = input.status === 'reviewing' ? null : input.status;
+
+    try {
+      await ctx.trx
+        .updateTable('ludy_crm.order_return_claim')
+        .set({
+          status: input.status,
+          final_decision: nextFinalDecision,
+          decided_by: userId,
+          decided_at: ctx.now,
+          ...(note !== undefined ? { resolution_note: note } : {}),
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', claim.id)
+        .execute();
+    } catch (error: unknown) {
+      if ((error as { code?: string }).code === '23505') {
+        throw new DomainError('ORDER_RETURN_CLAIM_ALREADY_OPEN', 409, 'Dòng hàng này đang có một yêu cầu đổi trả / bảo hành chưa xử lý xong');
+      }
+      throw error;
+    }
 
     ctx.audit({
       claimId: claim.id,
@@ -703,7 +749,15 @@ export const orderReturnClaimCreateReplacementDraft = defineCommand({
       );
     }
     if (claim.replacement_order_id !== null) {
-      throw new DomainError('REPLACEMENT_ORDER_ALREADY_CREATED', 409, 'Yêu cầu này đã có đơn đổi / bảo hành nháp');
+      const existingReplacement = await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select(['status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', claim.replacement_order_id)
+        .executeTakeFirst();
+      if (existingReplacement && existingReplacement.status !== 'cancelled') {
+        throw new DomainError('REPLACEMENT_ORDER_ALREADY_CREATED', 409, 'Yêu cầu này đã có đơn đổi / bảo hành nháp');
+      }
     }
 
     const origOrder = await ctx.trx
@@ -766,7 +820,7 @@ export const orderReturnClaimCreateReplacementDraft = defineCommand({
         org_id: ctx.orgId,
         id: replacementOrderId,
         quote_id: null,
-        deal_id: origOrder.deal_id,
+        deal_id: origOrder.party_id === claim.party_id ? origOrder.deal_id : null,
         party_id: claim.party_id,
         issuer_entity_id: origOrder.issuer_entity_id,
         number: replacementOrderNumber,
@@ -789,8 +843,6 @@ export const orderReturnClaimCreateReplacementDraft = defineCommand({
         conversation_id: null,
         source_channel: null,
         created_by: userId,
-        created_at: ctx.now,
-        updated_at: ctx.now,
       })
       .execute();
 

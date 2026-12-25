@@ -293,7 +293,11 @@ function InlinePortalReturns({
             const first = eligibleLines[0];
             if (first) {
               setLineNo(first.lineNo);
-              setQuantity(first.deliveredQuantity.replace(/\.?0+$/, '') || '1');
+              setQuantity(
+                (first.deliveredQuantity.includes('.')
+                  ? first.deliveredQuantity.replace(/0+$/, '').replace(/\.$/, '')
+                  : first.deliveredQuantity) || '1',
+              );
               setClaimType(first.warrantyMonths ? 'warranty' : 'return');
             }
             setDoneMsg(null);
@@ -321,7 +325,11 @@ function InlinePortalReturns({
                 setLineNo(nextNo);
                 const chosen = eligibleLines.find((l) => l.lineNo === nextNo);
                 if (chosen) {
-                  setQuantity(chosen.deliveredQuantity.replace(/\.?0+$/, '') || '1');
+                  setQuantity(
+                    (chosen.deliveredQuantity.includes('.')
+                      ? chosen.deliveredQuantity.replace(/0+$/, '').replace(/\.$/, '')
+                      : chosen.deliveredQuantity) || '1',
+                  );
                   if (claimType === 'warranty' && !chosen.warrantyMonths) setClaimType('return');
                 }
               }}
@@ -354,12 +362,14 @@ function InlinePortalReturns({
           </div>
           <Textarea
             rows={2}
+            aria-label={t('reasonPlaceholder')}
             maxLength={ORDER_RETURN_CLAIM_REASON_MAX}
             placeholder={t('reasonPlaceholder')}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
           />
           <Input
+            aria-label={t('evidencePlaceholder')}
             maxLength={ORDER_RETURN_CLAIM_EVIDENCE_MAX}
             placeholder={t('evidencePlaceholder')}
             value={evidenceNote}

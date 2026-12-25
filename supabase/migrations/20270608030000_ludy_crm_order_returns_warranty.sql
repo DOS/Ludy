@@ -70,6 +70,9 @@ CREATE TABLE IF NOT EXISTS ludy_crm.order_return_claim (
   status text NOT NULL DEFAULT 'submitted' CONSTRAINT order_return_claim_status_chk CHECK (
     status IN ('submitted', 'reviewing', 'approved_exchange', 'approved_credit', 'approved_refund_pending', 'warranty_repair', 'rejected', 'closed')
   ),
+  final_decision text NULL CONSTRAINT order_return_claim_final_decision_chk CHECK (
+    final_decision IS NULL OR final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending', 'warranty_repair', 'rejected')
+  ),
   quantity numeric(16,4) NOT NULL DEFAULT 1 CONSTRAINT order_return_claim_quantity_chk CHECK (quantity > 0),
   reason text NOT NULL CONSTRAINT order_return_claim_reason_chk CHECK (pg_catalog.char_length(pg_catalog.btrim(reason)) BETWEEN 1 AND 1000),
   evidence_note text NULL CONSTRAINT order_return_claim_evidence_note_chk CHECK (evidence_note IS NULL OR pg_catalog.char_length(evidence_note) <= 500),
@@ -131,6 +134,7 @@ SELECT ludy_kernel.apply_tenant_rls('ludy_crm.order_return_claim');
 REVOKE UPDATE, DELETE ON ludy_crm.order_return_claim FROM ludy_tenant;
 GRANT UPDATE (
   status,
+  final_decision,
   reason,
   evidence_note,
   resolution_note,
@@ -254,8 +258,29 @@ BEGIN
   END IF;
 
   IF OLD.replacement_order_id IS NOT NULL AND NEW.replacement_order_id IS DISTINCT FROM OLD.replacement_order_id THEN
-    RAISE EXCEPTION 'ORDER_RETURN_CLAIM_IMMUTABLE'
-      USING ERRCODE = '42501', DETAIL = 'replacement_order_id cannot be overwritten once linked';
+    IF EXISTS (
+      SELECT 1 FROM ludy_crm.sales_order ro
+      WHERE ro.org_id = OLD.org_id
+        AND ro.id = OLD.replacement_order_id
+        AND ro.status <> 'cancelled'
+    ) THEN
+      RAISE EXCEPTION 'ORDER_RETURN_CLAIM_IMMUTABLE'
+        USING ERRCODE = '42501', DETAIL = 'replacement_order_id cannot be overwritten while linked order is active';
+    END IF;
+  END IF;
+
+  IF OLD.replacement_order_id IS NOT NULL
+     AND NEW.status IS DISTINCT FROM OLD.status
+     AND NEW.status NOT IN ('approved_exchange', 'warranty_repair', 'closed') THEN
+    IF EXISTS (
+      SELECT 1 FROM ludy_crm.sales_order ro
+      WHERE ro.org_id = OLD.org_id
+        AND ro.id = OLD.replacement_order_id
+        AND ro.status <> 'cancelled'
+    ) THEN
+      RAISE EXCEPTION 'ORDER_RETURN_CLAIM_REPLACEMENT_ACTIVE'
+        USING ERRCODE = '42501', DETAIL = 'cannot change claim decision while a non-cancelled replacement order is linked';
+    END IF;
   END IF;
 
   IF NEW.decided_by IS DISTINCT FROM OLD.decided_by OR NEW.decided_at IS DISTINCT FROM OLD.decided_at THEN
@@ -325,16 +350,28 @@ CREATE POLICY sales_order_insert ON ludy_crm.sales_order AS RESTRICTIVE FOR INSE
           ))
         OR (sales_order.status = 'pending_confirmation'
           AND sales_order.quote_id IS NULL
-          AND sales_order.total >= 0
+          AND sales_order.subtotal = 0
+          AND sales_order.vat_amount = 0
+          AND sales_order.total = 0
+          AND sales_order.payment_code IS NULL
+          AND sales_order.conversation_id IS NULL
           AND EXISTS (SELECT 1 FROM ludy_kernel.party p WHERE p.org_id = sales_order.org_id AND p.id = sales_order.party_id AND p.erased_at IS NULL)
           AND EXISTS (SELECT 1 FROM ludy_kernel.legal_entity e WHERE e.org_id = sales_order.org_id AND e.id = sales_order.issuer_entity_id)
+          AND (sales_order.deal_id IS NULL
+            OR EXISTS (SELECT 1 FROM ludy_crm.deal d WHERE d.org_id = sales_order.org_id AND d.id = sales_order.deal_id AND d.party_id = sales_order.party_id))
           AND EXISTS (
             SELECT 1 FROM ludy_crm.order_return_claim rc
             WHERE rc.org_id = sales_order.org_id
               AND rc.party_id = sales_order.party_id
               AND rc.status IN ('approved_exchange', 'warranty_repair')
-              AND rc.replacement_order_id IS NULL
               AND rc.erased_at IS NULL
+              AND (
+                rc.replacement_order_id IS NULL
+                OR EXISTS (
+                  SELECT 1 FROM ludy_crm.sales_order ro
+                  WHERE ro.org_id = rc.org_id AND ro.id = rc.replacement_order_id AND ro.status = 'cancelled'
+                )
+              )
           ))
       )));
 
@@ -457,6 +494,20 @@ BEGIN
 
   IF v_delivered_qty <= 0 OR v_delivered_on IS NULL THEN
     RAISE EXCEPTION 'ORDER_LINE_NOT_DELIVERED' USING ERRCODE = 'P0001';
+  END IF;
+  IF p_claim_type IN ('return', 'exchange') THEN
+    SELECT v_delivered_qty - COALESCE(pg_catalog.sum(c.quantity), 0)
+    INTO v_delivered_qty
+    FROM ludy_crm.order_return_claim c
+    WHERE c.org_id = v_order.org_id
+      AND c.sales_order_id = v_order.id
+      AND c.line_no = v_line.line_no
+      AND c.erased_at IS NULL
+      AND c.claim_type IN ('return', 'exchange')
+      AND (
+        c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
+        OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
+      );
   END IF;
   IF p_quantity > v_delivered_qty THEN
     RAISE EXCEPTION 'CLAIM_QUANTITY_EXCEEDS_DELIVERED' USING ERRCODE = '22023';
@@ -760,6 +811,20 @@ BEGIN
 
   IF v_delivered_qty <= 0 OR v_delivered_on IS NULL THEN
     RAISE EXCEPTION 'ORDER_LINE_NOT_DELIVERED' USING ERRCODE = 'P0001';
+  END IF;
+  IF p_claim_type IN ('return', 'exchange') THEN
+    SELECT v_delivered_qty - COALESCE(pg_catalog.sum(c.quantity), 0)
+    INTO v_delivered_qty
+    FROM ludy_crm.order_return_claim c
+    WHERE c.org_id = v_order.org_id
+      AND c.sales_order_id = v_order.id
+      AND c.line_no = v_line.line_no
+      AND c.erased_at IS NULL
+      AND c.claim_type IN ('return', 'exchange')
+      AND (
+        c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
+        OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
+      );
   END IF;
   IF p_quantity > v_delivered_qty THEN
     RAISE EXCEPTION 'CLAIM_QUANTITY_EXCEEDS_DELIVERED' USING ERRCODE = '22023';
