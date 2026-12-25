@@ -232,7 +232,7 @@ export function CounterpartyHistoryDrawer({
       <SheetContent
         side="right"
         closeLabel={common('close')}
-        className="w-full sm:max-w-2xl"
+        className="min-w-0 w-full sm:max-w-2xl"
         data-testid="sign-counterparty-history-drawer"
       >
         <SheetHeader>
@@ -261,7 +261,7 @@ export function CounterpartyHistoryDrawer({
                   <Badge
                     key={email}
                     variant="secondary"
-                    className="max-w-full font-mono text-xs [overflow-wrap:anywhere]"
+                    className="h-auto max-w-full whitespace-normal font-mono text-xs [overflow-wrap:anywhere]"
                     data-testid="sign-counterparty-history-email-chip"
                   >
                     {email}
@@ -271,7 +271,7 @@ export function CounterpartyHistoryDrawer({
                   <Badge
                     key={mst}
                     variant="outline"
-                    className="max-w-full font-mono text-xs [overflow-wrap:anywhere]"
+                    className="h-auto max-w-full whitespace-normal font-mono text-xs [overflow-wrap:anywhere]"
                     data-testid="sign-counterparty-history-mst-chip"
                   >
                     {t('mstChipLabel', { mst })}
@@ -482,6 +482,7 @@ export function CounterpartyHistoryDrawer({
                     return (
                       <Card
                         key={item.envelopeId}
+                        className="min-w-0"
                         data-testid={`sign-counterparty-history-item-${item.envelopeId}`}
                       >
                         <CardContent className="p-3.5 space-y-2.5">
