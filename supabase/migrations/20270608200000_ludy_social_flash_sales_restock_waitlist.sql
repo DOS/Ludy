@@ -1369,7 +1369,9 @@ BEGIN
     RAISE EXCEPTION 'restock waitlist limit reached' USING ERRCODE = '54000';
   END IF;
 
-  -- Resolve or create canonical non-erased party (match by phone_key first, then lower(btrim(email))).
+  -- Resolve or create canonical non-erased party. Never mutate an existing party from an unauthenticated join:
+  -- when the visitor submits an email, only match a phone-matched party if it already carries that exact email;
+  -- otherwise match by email or create a separate unverified, tainted party holding the submitted contact details.
   v_party_id := NULL;
   IF v_phone <> '' THEN
     v_phone_k := ludy_kernel.phone_key(v_phone);
@@ -1384,6 +1386,10 @@ BEGIN
         AND ludy_kernel.phone_key(p.phone) = v_phone_k
         AND p.erased_at IS NULL
         AND canonical.erased_at IS NULL
+        AND (
+          v_email = ''
+          OR (canonical.email IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(canonical.email)) = v_email)
+        )
       ORDER BY p.created_at ASC, p.id ASC
       LIMIT 1;
     END IF;
@@ -1401,19 +1407,6 @@ BEGIN
       AND canonical.erased_at IS NULL
     ORDER BY p.created_at ASC, p.id ASC
     LIMIT 1;
-  END IF;
-
-  -- When an existing phone-matched canonical party has no email yet and the visitor supplied one,
-  -- record it as unverified so back-in-stock email notification can reach them.
-  IF v_party_id IS NOT NULL AND v_email <> '' THEN
-    UPDATE ludy_kernel.party
-    SET email = v_email,
-        email_trust = 'unverified',
-        updated_at = v_now
-    WHERE org_id = v_page.org_id
-      AND id = v_party_id
-      AND email IS NULL
-      AND erased_at IS NULL;
   END IF;
 
   -- If the party already has an active waiting row for this item, succeed silently with the exact same response.

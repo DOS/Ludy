@@ -417,7 +417,17 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     expect(expiredItem.effectivePrice).toBe('250000.0000');
 
     const app = makeApp();
-    // Stale expectedUnitPrice (buyer saw flash price 150000 before window closed) -> 409 LANDING_PAGE_STALE.
+    // Stale expectedUnitPrice on promo-check (buyer saw flash price 150000 before window closed) -> 409 LANDING_PAGE_STALE, never 500.
+    const stalePromoRes = await app.request(`/p/${slug}/promo-check`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        items: [{ itemId: expiredItem.id, quantity: 1, expectedUnitPrice: '150000' }],
+      }),
+    });
+    expect(stalePromoRes.status).toBe(409);
+
+    // Stale expectedUnitPrice on checkout (buyer saw flash price 150000 before window closed) -> 409 LANDING_PAGE_STALE.
     const stalePriceRes = await app.request(`/p/${slug}/checkout`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -552,6 +562,46 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     );
     const item = saved.catalogItems[0]!;
     const app = makeApp();
+
+    // Anti-hijack invariant: an existing phone-only customer party must NEVER have its email mutated by an unauthenticated waitlist join.
+    const existingPhoneOnlyPartyId = randomUUID();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, phone, phone_trust, email, source_trust)
+         VALUES ($1::uuid, $2::uuid, 'person', 'Phone Only VIP', '0900000004', 'verified', NULL, 'internal')`,
+        [org.orgId, existingPhoneOnlyPartyId],
+      ),
+    );
+    const spoofRes = await app.request(`/p/${slug}/restock-waitlist`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        pageId: pub.id,
+        pageUpdatedAt: pub.updatedAt,
+        catalogItemId: item.id,
+        name: 'Spoof Attempt',
+        phone: '0900000004',
+        email: 'attacker-spoof@example.test',
+        consent: true,
+        consentVersion: LANDING_PAGE_CONSENT_VERSION,
+      }),
+    });
+    expect(spoofRes.status).toBe(202);
+    const vipCheck = await withAdmin((c) =>
+      c.query<{ email: string | null }>('SELECT email FROM ludy_kernel.party WHERE org_id = $1::uuid AND id = $2::uuid', [
+        org.orgId,
+        existingPhoneOnlyPartyId,
+      ]),
+    );
+    expect(vipCheck.rows[0]!.email).toBeNull();
+    // Remove the spoof waitlist row so the remaining test assertions operate strictly on the CANARY entry.
+    await withAdmin((c) =>
+      c.query('DELETE FROM ludy_crm.restock_waitlist WHERE org_id = $1::uuid AND catalog_item_id = $2::uuid', [
+        org.orgId,
+        item.id,
+      ]),
+    );
+
     const joined = await app.request(`/p/${slug}/restock-waitlist`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },

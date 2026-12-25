@@ -371,11 +371,11 @@ export const restockWaitlistSendNotice = defineCommand({
 
     const metaMap = await fetchCatalogMetaMap(ctx, [row.catalog_item_id]);
     const meta = metaMap.get(row.catalog_item_id);
-    if (meta && meta.soldOut) {
+    if (!meta || !meta.active || meta.pageStatus !== 'published' || meta.soldOut) {
       throw new DomainError(
         'CATALOG_ITEM_OUT_OF_STOCK',
         409,
-        'Sản phẩm hiện vẫn đang hết hàng; hãy bổ sung số lượng trước khi gửi thông báo có hàng',
+        'Sản phẩm hiện chưa sẵn sàng mở bán trở lại; hãy đảm bảo trang đang xuất bản và sản phẩm còn hàng trước khi gửi thông báo',
       );
     }
 

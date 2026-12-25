@@ -627,6 +627,9 @@ export async function landingPagePromoPreview(
       return rows[0]?.result ?? null;
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
+      if (code === 'P0001') {
+        throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng tải lại và kiểm tra lại');
+      }
       if (code === 'P0002') {
         throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
       }
