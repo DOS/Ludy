@@ -123,6 +123,10 @@ function makeBuildInput(
           ledgerBalance: '54200.00',
           difference: '0.00',
           matched: true,
+          likelyCause: null,
+          manualVoucherCount: 0,
+          duplicateLineCount: 0,
+          balanceBreakCount: 0,
         },
       },
     ],
@@ -211,9 +215,9 @@ describe('Accountant Readiness Summary cover sheet in 5-folder ZIP (#12692)', ()
       );
       expect(coverCsv).toContain(regime);
       expect(coverCsv).toContain(currency);
-      expect(coverCsv).toContain('Period lock state,1/1,locked');
-      expect(coverCsv).toContain('7-account TB roll-forward ratio,6/7,attention_required');
-      expect(coverCsv).toContain(`Bank account (${bankCode}) reconciliation counts,1/1,matched`);
+      expect(coverCsv).toContain('Period lock state,1 of 1,locked');
+      expect(coverCsv).toContain('7-account TB roll-forward ratio,6 of 7,attention_required');
+      expect(coverCsv).toContain(`Bank account (${bankCode}) reconciliation counts,1 of 1,matched`);
       expect(coverCsv).toContain('TB_EVIDENCE_MISSING');
       expect(coverCsv).toContain('humanSigningRequired=true; autoSigned=false; autoFiled=false');
       expect(coverCsv).toContain(TAX_AUDIT_DOSSIER_STATUS);
@@ -254,7 +258,10 @@ describe('Accountant Readiness Summary cover sheet in 5-folder ZIP (#12692)', ()
             ledgerBalance: '95000000',
             difference: '5000000',
             matched: false,
-            likelyCause: 'Unbooked transfer fee',
+            likelyCause: 'unknown',
+            manualVoucherCount: 0,
+            duplicateLineCount: 0,
+            balanceBreakCount: 0,
           },
         },
       ],
@@ -281,8 +288,8 @@ describe('Accountant Readiness Summary cover sheet in 5-folder ZIP (#12692)', ()
     expect(coverCsv.split('\n')[0]).toBe(`\uFEFF${ACCOUNTANT_READINESS_SUMMARY_HEADER_VI.join(',')}`);
     expect(coverCsv).toContain('tt133');
     expect(coverCsv).toContain('VND');
-    expect(coverCsv).toContain('Trạng thái khóa kỳ,0/1,unlocked');
-    expect(coverCsv).toContain('Số lượng đối chiếu TK 112,0/1,mismatch');
+    expect(coverCsv).toContain('Trạng thái khóa kỳ,0 trên 1,unlocked');
+    expect(coverCsv).toContain('Số lượng đối chiếu TK 112,0 trên 1,mismatch');
     expect(coverCsv).toContain(TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI);
     expect(coverCsv).toContain('humanSigningRequired=true; autoSigned=false; autoFiled=false');
   });
@@ -391,8 +398,16 @@ describe('Accountant Readiness Summary cover sheet in 5-folder ZIP (#12692)', ()
     );
     expect(coverEntry).toBeDefined();
     const coverText = Buffer.from(coverEntry!.data).toString('utf8');
-    expect(coverText).toContain('Period lock state,1/2,partially_locked');
+    expect(coverText).toContain('Period lock state,1 of 2,partially_locked');
     expect(coverText).toContain('Unlocked period(s): 2026-10');
     expect(coverText).toContain('Periods with missing sources: 2026-09');
+
+    // Empty periodStatuses must never falsely claim all covered periods are locked
+    const emptyLockCsv = Buffer.from(
+      buildAccountantReadinessSummaryCsv(makeBuildInput({ periodStatuses: [] })).bytes,
+    ).toString('utf8');
+    expect(emptyLockCsv).toContain('Period lock state,0 of 1,unlocked');
+    expect(emptyLockCsv).toContain('Period lock status unavailable for this scope.');
+    expect(emptyLockCsv).not.toContain('All covered periods are locked.');
   });
 });

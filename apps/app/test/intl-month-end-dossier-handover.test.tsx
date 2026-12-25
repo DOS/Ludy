@@ -115,6 +115,75 @@ vi.mock('../src/lib/toast.ts', () => ({
   toast: vi.fn(),
 }));
 
+vi.mock('@ludy/ui/components/tabs', async () => {
+  const { createContext, createElement: h, useContext } = await import('react');
+  const TabsCtx = createContext<{ value: string; onValueChange?: ((next: string) => void) | undefined }>({
+    value: '',
+  });
+  return {
+    Tabs: ({
+      value = '',
+      onValueChange,
+      children,
+      ...rest
+    }: {
+      value?: string | undefined;
+      onValueChange?: ((next: string) => void) | undefined;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) =>
+      h(
+        TabsCtx.Provider,
+        { value: { value, onValueChange } },
+        h('div', { 'data-slot': 'tabs', ...rest }, children),
+      ),
+    TabsList: ({
+      children,
+      variant: _variant,
+      ...rest
+    }: {
+      children?: ReactNode;
+      variant?: string;
+      [k: string]: unknown;
+    }) => h('div', { role: 'tablist', 'data-slot': 'tabs-list', ...rest }, children),
+    TabsTrigger: ({
+      value,
+      children,
+      ...rest
+    }: {
+      value: string;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(TabsCtx);
+      return h(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          'aria-selected': ctx.value === value,
+          onClick: () => ctx.onValueChange?.(value),
+          ...rest,
+        },
+        children,
+      );
+    },
+    TabsContent: ({
+      value,
+      children,
+      ...rest
+    }: {
+      value: string;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(TabsCtx);
+      if (ctx.value !== value) return null;
+      return h('div', { role: 'tabpanel', 'data-slot': 'tabs-content', ...rest }, children);
+    },
+  };
+});
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
     to,
@@ -398,6 +467,7 @@ const SAMPLE_CARRY_FORWARD: CarryForwardListOut = {
 };
 
 const SAMPLE_MONTH_CLOSE: MonthClose = {
+  legalEntityId: ENTITY_ID,
   month: '2026-10',
   items: [
     { key: 'proposals', count: 0, period: null },
@@ -450,6 +520,8 @@ function wrapRender(
   );
 }
 
+const domHarness = createScopedDomHarness();
+
 beforeEach(() => {
   testState.cache.clear();
   testState.aiStatus = 'off';
@@ -460,7 +532,8 @@ beforeEach(() => {
   testState.recordedQueries.length = 0;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await domHarness.teardownScopedDom();
   vi.restoreAllMocks();
 });
 
@@ -567,6 +640,35 @@ describe('Pure formula-safe CSV builders & Handover Readiness metrics (#12692)',
     expect(ready.tbAttentionCount).toBe(0);
     expect(ready.missingWarningCount).toBe(0);
     expect(ready.overallState).toBe('ready');
+
+    // Fiscal-year scope must use preview.tbAccountStatuses (year's latest period), never an unrelated single-month rollForward
+    const fyPreview: TaxAuditDossierPreviewOut = {
+      ...makeGlobalPreview('us_gaap', 'USD', true),
+      scope: 'fiscal_year',
+      period: '2026',
+      periods: ['2026-07', '2026-12'],
+      tbAccountStatuses: makeGlobalPreview('us_gaap', 'USD', true).tbAccountStatuses.map((s, idx) => ({
+        ...s,
+        folderStatus: idx < 2 ? 'needs_evidence' : 'complete',
+      })),
+      missingSourceFindings: [],
+    };
+    const midYearCleanRf: TbSupportingRollForwardOut = {
+      ...makeGlobalRollForward('us_gaap', 'USD'),
+      month: '2026-07',
+      summary: {
+        ...makeGlobalRollForward('us_gaap', 'USD').summary,
+        needsEvidenceCount: 0,
+        attentionRequiredCount: 0,
+        completeCount: 7,
+        noBalanceCount: 0,
+      },
+    };
+    const fyMetrics = computeHandoverReadinessMetrics(fyPreview, midYearCleanRf);
+    expect(fyMetrics.tbReadyCount).toBe(5);
+    expect(fyMetrics.tbTrackedCount).toBe(7);
+    expect(fyMetrics.tbAttentionCount).toBe(2);
+    expect(fyMetrics.overallState).toBe('attention');
   });
 });
 
@@ -616,8 +718,8 @@ describe('CarryForwardPanel currency parity, VN link guard & CSV export (#12692)
     expect(vnHtml).toContain('₫');
   });
 
-  it('triggers formula-safe Carry-Forward CSV download and satisfies WCAG 2.5.3 Label in Name in EN & VI', async () => {
-    const { body, restore } = createScopedDomHarness();
+  it('triggers formula-safe Carry-Forward CSV download (including truncated disclosure) and satisfies WCAG 2.5.3 Label in Name in EN & VI', async () => {
+    const body = domHarness.installScopedDom();
     const createdUrls: string[] = [];
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
@@ -627,7 +729,10 @@ describe('CarryForwardPanel currency parity, VN link guard & CSV export (#12692)
     });
     URL.revokeObjectURL = vi.fn();
 
-    const root = createRoot(body as unknown as Element);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
     try {
       for (const locale of ['en', 'vi'] as const) {
         await act(async () => {
@@ -636,7 +741,7 @@ describe('CarryForwardPanel currency parity, VN link guard & CSV export (#12692)
               <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
                 <OrgCurrencyProvider currency="EUR">
                   <CarryForwardPanelContent
-                    data={SAMPLE_CARRY_FORWARD}
+                    data={{ ...SAMPLE_CARRY_FORWARD, truncated: locale === 'en' }}
                     slug="acme-eu"
                     bookCurrency="EUR"
                     isGlobal={true}
@@ -662,18 +767,16 @@ describe('CarryForwardPanel currency parity, VN link guard & CSV export (#12692)
         await act(async () => {
           clickFakeNode(btn);
         });
-        expect(body.querySelector('[data-testid="carry-forward-export-status"]')?.textContent).toContain(
-          'acme-eu-carry-forward-2026-10.csv',
-        );
+        const statusText = body.querySelector('[data-testid="carry-forward-export-status"]')?.textContent ?? '';
+        expect(statusText).toContain('acme-eu-carry-forward-2026-10.csv');
+        if (locale === 'en') {
+          expect(statusText).toContain('Partial export');
+        }
       }
       expect(createdUrls.length).toBe(2);
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
-      restore();
     }
   });
 });
@@ -696,13 +799,16 @@ describe('TbSupportingDossierPanel handover strip, CSV export & explicit delta c
       makeGlobalPreview('uk_gaap', 'GBP', false),
     );
 
-    const { body, restore } = createScopedDomHarness();
+    const body = domHarness.installScopedDom();
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
     URL.createObjectURL = vi.fn(() => 'blob:tb-csv');
     URL.revokeObjectURL = vi.fn();
 
-    const root = createRoot(body as unknown as Element);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
     try {
       for (const locale of ['en', 'vi'] as const) {
         await act(async () => {
@@ -753,13 +859,43 @@ describe('TbSupportingDossierPanel handover strip, CSV export & explicit delta c
           'acme-uk-tb-rollforward-2026-10.csv',
         );
       }
-    } finally {
+
+      // Zero bank statements renders distinct "No bank statements checked" copy rather than "0 matched"
+      testState.cache.setQueryData(
+        ['financeMonthEnd', 'taxAuditDossierPreview', { scope: 'month', period: '2026-10', legalEntityId: ENTITY_ID }],
+        {
+          ...makeGlobalPreview('uk_gaap', 'GBP', true),
+          periodStatuses: [
+            {
+              ...makeGlobalPreview('uk_gaap', 'GBP', true).periodStatuses[0]!,
+              bankAccountCheckCount: 0,
+              bankMismatchedCount: 0,
+            },
+          ],
+        },
+      );
       await act(async () => {
-        root.unmount();
+        root.render(
+          <QueryClientProvider client={testState.cache}>
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+              <OrgCurrencyProvider currency="GBP">
+                <TbSupportingDossierPanel
+                  slug="acme-uk"
+                  month="2026-10"
+                  legalEntityId={ENTITY_ID}
+                  ready={true}
+                />
+              </OrgCurrencyProvider>
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
       });
+      expect(body.querySelector('[data-testid="handover-badge-bank"]')?.textContent).toBe(
+        enMessages.taxAuditDossier.handover.bankNoStatements,
+      );
+    } finally {
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
-      restore();
     }
   });
 });
@@ -876,66 +1012,69 @@ describe('Global Month-End Hub tab unlock, fail-closed guards & VN zero-regressi
     );
     expect(dataQueries.every((q) => q.enabled === false)).toBe(true);
 
-    // 2. Uncontrolled InternationalMonthEndHubView resets active tab on [slug, legalEntityId] switch
-    const { body, restore } = createScopedDomHarness();
-    const root = createRoot(body as unknown as Element);
-    try {
-      await act(async () => {
-        root.render(
-          <QueryClientProvider client={testState.cache}>
-            <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
-              <OrgCurrencyProvider currency="USD">
-                <InternationalMonthEndHubView
-                  slug="acme-us"
-                  legalEntityId={ENTITY_ID}
-                  month="2026-10"
-                  monthOptions={['2026-10']}
-                  onMonthChange={() => undefined}
-                  regime="us_gaap"
-                  fiscalYearEndMonth={12}
-                  checklist={SAMPLE_MONTH_CLOSE}
-                />
-              </OrgCurrencyProvider>
-            </IntlProvider>
-          </QueryClientProvider>,
-        );
-      });
-      expect(body.querySelector('[data-testid="intl-month-end-live-checklist"]')).not.toBeNull();
+    // 2. Uncontrolled InternationalMonthEndHubView switches tabs on click and resets cleanly on [slug, legalEntityId] change
+    const body = domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
-      // Switch to Carry-Forward tab via click
-      await act(async () => {
-        clickFakeNode(body.querySelector('[data-testid="intl-month-end-tab-carry_forward"]'));
-      });
-      expect(body.querySelector('[data-testid="intl-month-end-tabpanel-carry_forward"]')).not.toBeNull();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.cache}>
+          <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+            <OrgCurrencyProvider currency="USD">
+              <InternationalMonthEndHubView
+                slug="acme-us"
+                legalEntityId={ENTITY_ID}
+                month="2026-10"
+                monthOptions={['2026-10']}
+                onMonthChange={() => undefined}
+                regime="us_gaap"
+                fiscalYearEndMonth={12}
+                checklist={SAMPLE_MONTH_CLOSE}
+              />
+            </OrgCurrencyProvider>
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(body.querySelector('[data-testid="intl-month-end-live-checklist"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="intl-month-end-tabpanel-carry_forward"]')).toBeNull();
 
-      // Switch legalEntityId -> resets cleanly back to checklist
-      await act(async () => {
-        root.render(
-          <QueryClientProvider client={testState.cache}>
-            <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
-              <OrgCurrencyProvider currency="USD">
-                <InternationalMonthEndHubView
-                  slug="acme-us"
-                  legalEntityId="0190a000-0000-7000-8000-000000000999"
-                  month="2026-10"
-                  monthOptions={['2026-10']}
-                  onMonthChange={() => undefined}
-                  regime="us_gaap"
-                  fiscalYearEndMonth={12}
-                  checklist={SAMPLE_MONTH_CLOSE}
-                />
-              </OrgCurrencyProvider>
-            </IntlProvider>
-          </QueryClientProvider>,
-        );
-      });
-      expect(body.querySelector('[data-testid="intl-month-end-live-checklist"]')).not.toBeNull();
-    } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      restore();
-    }
+    // Switch to Carry-Forward tab via click -> checklist unmounts, carry_forward mounts
+    await act(async () => {
+      clickFakeNode(body.querySelector('[data-testid="intl-month-end-tab-carry_forward"]'));
+    });
+    expect(body.querySelector('[data-testid="intl-month-end-live-checklist"]')).toBeNull();
+    expect(body.querySelector('[data-testid="intl-month-end-tabpanel-carry_forward"]')).not.toBeNull();
+    expect(
+      body.querySelector('[data-testid="intl-month-end-tab-carry_forward"]')?.getAttribute('aria-selected'),
+    ).toBe('true');
+
+    // Switch legalEntityId -> resets cleanly back to checklist
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.cache}>
+          <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+            <OrgCurrencyProvider currency="USD">
+              <InternationalMonthEndHubView
+                slug="acme-us"
+                legalEntityId="0190a000-0000-7000-8000-000000000999"
+                month="2026-10"
+                monthOptions={['2026-10']}
+                onMonthChange={() => undefined}
+                regime="us_gaap"
+                fiscalYearEndMonth={12}
+                checklist={SAMPLE_MONTH_CLOSE}
+              />
+            </OrgCurrencyProvider>
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(body.querySelector('[data-testid="intl-month-end-live-checklist"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="intl-month-end-tabpanel-carry_forward"]')).toBeNull();
   });
 
   it('preserves 100% Vietnam 5-tab Month-End Hub zero-regression and 1:1 EN/VI i18n key & placeholder parity', () => {

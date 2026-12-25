@@ -264,7 +264,7 @@ export function CarryForwardPanelContent({
     const fileName = carryForwardCsvFilename(slug, data.toMonth);
     downloadCsvFile(fileName, csv);
     setExportStatus(
-      t('export.success', {
+      t(data.truncated ? 'export.successTruncated' : 'export.success', {
         count: String(data.items.length),
         fileName,
       }),

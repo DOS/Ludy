@@ -67866,6 +67866,7 @@ export const en = {
       export: {
         button: 'Export CSV',
         success: 'Exported {count} carry-forward item(s) to {fileName}.',
+        successTruncated: 'Partial export: exported the first {count} carry-forward item(s) to {fileName} (more items exist).',
         headers: {
           toMonth: 'Target period',
           fromMonth: 'From period',
@@ -69333,8 +69334,9 @@ export const en = {
       periodLocked: 'Period locked ({locked}/{total})',
       periodUnlocked: 'Period unlocked ({locked}/{total} locked)',
       tbRatio: 'TB roll-forward {ready}/{total} ready',
-      bankMatched: 'Bank reconciled ({checked} account(s))',
-      bankMismatch: 'Bank mismatch ({mismatched}/{checked})',
+      bankMatched: 'Bank checks matched ({checked})',
+      bankNoStatements: 'No bank statements checked',
+      bankMismatch: 'Bank check mismatch ({mismatched}/{checked})',
       missingNone: 'No missing-source warnings',
       missingWarnings: '{count} missing-source warning(s)',
       coverSheetIncluded: 'Cover sheet included ({currency})',

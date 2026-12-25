@@ -601,8 +601,11 @@ export function TbSupportingDossierPanel({
     [rollForward],
   );
   const handoverMetrics = useMemo(
-    () => (preview ? computeHandoverReadinessMetrics(preview, rollForward) : null),
-    [preview, rollForward],
+    () =>
+      preview
+        ? computeHandoverReadinessMetrics(preview, scope === 'month' ? rollForward : undefined)
+        : null,
+    [preview, rollForward, scope],
   );
 
   const handleExportRollForwardCsv = () => {
@@ -1542,9 +1545,11 @@ export function TbSupportingDossierPanel({
                           mismatched: String(handoverMetrics.bankMismatchedCount),
                           checked: String(handoverMetrics.bankCheckedCount),
                         })
-                      : t('handover.bankMatched', {
-                          checked: String(handoverMetrics.bankCheckedCount),
-                        })}
+                      : handoverMetrics.bankCheckedCount > 0
+                        ? t('handover.bankMatched', {
+                            checked: String(handoverMetrics.bankCheckedCount),
+                          })
+                        : t('handover.bankNoStatements')}
                   </Badge>
                   <Badge
                     variant={handoverMetrics.missingWarningCount > 0 ? 'warning' : 'success'}

@@ -67899,6 +67899,7 @@ export const vi = {
       export: {
         button: 'Xuất CSV',
         success: 'Đã xuất {count} mục tồn đọng ra tệp {fileName}.',
+        successTruncated: 'Xuất một phần: đã xuất {count} mục tồn đọng đầu tiên ra tệp {fileName} (vẫn còn các mục khác).',
         headers: {
           toMonth: 'Kỳ đích',
           fromMonth: 'Kỳ nguồn',
@@ -69366,8 +69367,9 @@ export const vi = {
       periodLocked: 'Đã khóa kỳ ({locked}/{total})',
       periodUnlocked: 'Chưa khóa kỳ ({locked}/{total} đã khóa)',
       tbRatio: 'Đối chiếu CĐKT {ready}/{total} sẵn sàng',
-      bankMatched: 'Ngân hàng khớp ({checked} tài khoản)',
-      bankMismatch: 'Ngân hàng lệch ({mismatched}/{checked})',
+      bankMatched: 'Đối chiếu ngân hàng khớp ({checked} lượt)',
+      bankNoStatements: 'Chưa có đối chiếu sao kê',
+      bankMismatch: 'Đối chiếu ngân hàng lệch ({mismatched}/{checked})',
       missingNone: 'Không có cảnh báo thiếu nguồn',
       missingWarnings: '{count} cảnh báo thiếu nguồn',
       coverSheetIncluded: 'Kèm trang bìa tổng hợp ({currency})',

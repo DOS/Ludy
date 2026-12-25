@@ -1500,7 +1500,10 @@ function buildAccountantReadinessSummaryBytes(
     (sum, p) => sum + p.tbAttentionCount,
     0,
   );
-  const tbStatus = latestRf && tbAttentionCount === 0 ? 'ready' : 'attention_required';
+  const tbStatus =
+    latestRf && tbAttentionCount === 0 && tbTotalAttentionAcrossPeriods === 0
+      ? 'ready'
+      : 'attention_required';
 
   const periodBankChecked = input.periodStatuses.reduce((sum, p) => sum + p.bankAccountCheckCount, 0);
   const periodBankMismatched = input.periodStatuses.reduce(
@@ -1558,16 +1561,18 @@ function buildAccountantReadinessSummaryBytes(
       [
         'Period lock',
         'Period lock state',
-        `${lockedPeriods}/${totalPeriods}`,
+        `${lockedPeriods} of ${totalPeriods}`,
         lockStatus,
-        unlockedPeriods.length > 0
-          ? `Unlocked period(s): ${unlockedPeriods.join(', ')}`
-          : 'All covered periods are locked.',
+        lockStatus === 'locked'
+          ? 'All covered periods are locked.'
+          : unlockedPeriods.length > 0
+            ? `Unlocked period(s): ${unlockedPeriods.join(', ')}`
+            : 'Period lock status unavailable for this scope.',
       ],
       [
         'TB roll-forward',
         '7-account TB roll-forward ratio',
-        `${tbReadyCount}/${tbTrackedCount}`,
+        `${tbReadyCount} of ${tbTrackedCount}`,
         tbStatus,
         latestRf
           ? `Latest period ${latestRf.month}: ${latestRf.summary.completeCount} complete, ${latestRf.summary.carriedForwardCount} carried forward, ${latestRf.summary.settledCount} settled, ${latestRf.summary.noBalanceCount} no balance, ${tbAttentionCount} attention required, ${tbTotalEvidenceCount} linked item(s)${sortedRfs.length > 1 ? `; total period-account alerts across scope: ${tbTotalAttentionAcrossPeriods}` : ''}.`
@@ -1576,7 +1581,7 @@ function buildAccountantReadinessSummaryBytes(
       [
         'Bank reconciliation',
         `Bank account (${ctx.bankCode}) reconciliation counts`,
-        `${bankMatchedCount}/${bankCheckedCount}`,
+        `${bankMatchedCount} of ${bankCheckedCount}`,
         bankStatus,
         `Checked: ${bankCheckedCount}; matched: ${bankMatchedCount}; mismatched: ${bankMismatchedCount}.`,
       ],
@@ -1645,16 +1650,18 @@ function buildAccountantReadinessSummaryBytes(
       [
         'Khóa kỳ kế toán',
         'Trạng thái khóa kỳ',
-        `${lockedPeriods}/${totalPeriods}`,
+        `${lockedPeriods} trên ${totalPeriods}`,
         lockStatus,
-        unlockedPeriods.length > 0
-          ? `Kỳ chưa khóa sổ: ${unlockedPeriods.join(', ')}`
-          : 'Tất cả các kỳ trong phạm vi đã được khóa sổ.',
+        lockStatus === 'locked'
+          ? 'Tất cả các kỳ trong phạm vi đã được khóa sổ.'
+          : unlockedPeriods.length > 0
+            ? `Kỳ chưa khóa sổ: ${unlockedPeriods.join(', ')}`
+            : 'Chưa có dữ liệu trạng thái khóa kỳ cho phạm vi này.',
       ],
       [
         'Đối chiếu CĐKT',
         'Tỷ lệ sẵn sàng 7 tài khoản CĐKT',
-        `${tbReadyCount}/${tbTrackedCount}`,
+        `${tbReadyCount} trên ${tbTrackedCount}`,
         tbStatus,
         latestRf
           ? `Kỳ gần nhất ${latestRf.month}: ${latestRf.summary.completeCount} đủ hồ sơ, ${latestRf.summary.carriedForwardCount} kế thừa, ${latestRf.summary.settledCount} đã tất toán, ${latestRf.summary.noBalanceCount} không số dư, ${tbAttentionCount} cần rà soát, ${tbTotalEvidenceCount} chứng từ liên kết${sortedRfs.length > 1 ? `; tổng lượt cảnh báo trong phạm vi: ${tbTotalAttentionAcrossPeriods}` : ''}.`
@@ -1663,7 +1670,7 @@ function buildAccountantReadinessSummaryBytes(
       [
         'Đối chiếu ngân hàng',
         'Số lượng đối chiếu TK 112',
-        `${bankMatchedCount}/${bankCheckedCount}`,
+        `${bankMatchedCount} trên ${bankCheckedCount}`,
         bankStatus,
         `Đã đối chiếu: ${bankCheckedCount}; khớp: ${bankMatchedCount}; lệch: ${bankMismatchedCount}.`,
       ],

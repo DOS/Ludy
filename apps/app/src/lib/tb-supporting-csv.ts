@@ -332,20 +332,23 @@ function isAttentionFolderStatus(status: TbSupportingFolderStatusContract): bool
 export function computeHandoverReadinessMetrics(
   preview: Pick<
     TaxAuditDossierPreviewOut,
-    'periods' | 'periodStatuses' | 'tbAccountStatuses' | 'missingSourceFindings'
+    'scope' | 'period' | 'periods' | 'periodStatuses' | 'tbAccountStatuses' | 'missingSourceFindings'
   >,
-  rollForward?: Pick<TbSupportingRollForwardOut, 'summary'> | undefined,
+  rollForward?: Pick<TbSupportingRollForwardOut, 'month' | 'summary'> | undefined,
 ): HandoverReadinessMetrics {
   const totalPeriods =
     preview.periodStatuses.length > 0 ? preview.periodStatuses.length : preview.periods.length;
   const lockedPeriods = preview.periodStatuses.filter((p) => p.locked).length;
   const allPeriodsLocked = totalPeriods > 0 && lockedPeriods === totalPeriods;
 
-  const tbTrackedCount =
-    rollForward?.summary.trackedAccountCount ?? preview.tbAccountStatuses.length;
-  const tbAttentionCount =
-    rollForward?.summary.attentionRequiredCount ??
-    preview.tbAccountStatuses.filter((row) => isAttentionFolderStatus(row.folderStatus)).length;
+  const useRollForwardSummary =
+    rollForward !== undefined && preview.scope === 'month' && rollForward.month === preview.period;
+  const tbTrackedCount = useRollForwardSummary
+    ? rollForward.summary.trackedAccountCount
+    : preview.tbAccountStatuses.length;
+  const tbAttentionCount = useRollForwardSummary
+    ? rollForward.summary.attentionRequiredCount
+    : preview.tbAccountStatuses.filter((row) => isAttentionFolderStatus(row.folderStatus)).length;
   const tbReadyCount = Math.max(0, tbTrackedCount - tbAttentionCount);
 
   const bankCheckedCount = preview.periodStatuses.reduce(

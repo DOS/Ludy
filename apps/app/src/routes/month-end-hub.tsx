@@ -2805,7 +2805,8 @@ export function MonthEndHubView({
     orgMatchesSlug && orgQuery.data?.baseCurrency ? orgQuery.data.baseCurrency : orgCurrency,
   );
   const queriesEnabled = entity.ready && !orgQuery.isPending && orgMatchesSlug && !isGlobalOrg;
-  const intlChecklistEnabled = entity.ready && !orgQuery.isPending && orgMatchesSlug && isGlobalOrg;
+  const intlChecklistEnabled =
+    entity.ready && !orgQuery.isPending && orgMatchesSlug && isGlobalOrg && intlTab === 'checklist';
 
   const booksEffectiveQuery = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
