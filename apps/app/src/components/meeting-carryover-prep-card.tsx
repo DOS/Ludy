@@ -67,6 +67,7 @@ type NotesSaveFeedback =
   | { readonly kind: 'full' }
   | { readonly kind: 'stale' }
   | { readonly kind: 'dirty_notes' }
+  | { readonly kind: 'not_ready' }
   | { readonly kind: 'error'; readonly message: string };
 
 /**
@@ -171,6 +172,9 @@ export function MeetingCarryoverPrepCard({
   const [open, setOpen] = useState<boolean>(() => defaultOpen ?? true);
   const [trackedScopeKey, setTrackedScopeKey] = useState(scopeKey);
   const [trackedResetKey, setTrackedResetKey] = useState(selectionResetKey);
+  const [knownItemIds, setKnownItemIds] = useState<ReadonlySet<string>>(
+    () => new Set(allItems.map((item) => item.id)),
+  );
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
     () => new Set(model.defaultSelectedIds),
   );
@@ -186,13 +190,28 @@ export function MeetingCarryoverPrepCard({
 
   if (trackedScopeKey !== scopeKey) {
     setTrackedScopeKey(scopeKey);
+    setTrackedResetKey(selectionResetKey);
     setOpen(defaultOpen ?? true);
+    setKnownItemIds(new Set(allItems.map((item) => item.id)));
+    setSelectedIds(new Set(model.defaultSelectedIds));
     setNotesFeedback({ kind: 'idle' });
     setCopyStatus('idle');
-  }
-  if (trackedResetKey !== selectionResetKey) {
+  } else if (trackedResetKey !== selectionResetKey) {
+    // Same meeting/event scope, but additional items arrived asynchronously (e.g. contextHistory after brief):
+    // preserve the user's tick/untick choices for existing items and apply defaults only to newly arrived IDs.
     setTrackedResetKey(selectionResetKey);
-    setSelectedIds(new Set(model.defaultSelectedIds));
+    const currentIdSet = new Set(allItems.map((item) => item.id));
+    const defaultSet = new Set(model.defaultSelectedIds);
+    const merged = new Set<string>();
+    for (const id of currentIdSet) {
+      if (knownItemIds.has(id)) {
+        if (selectedIds.has(id)) merged.add(id);
+      } else if (defaultSet.has(id)) {
+        merged.add(id);
+      }
+    }
+    setKnownItemIds(currentIdSet);
+    setSelectedIds(merged);
   }
 
   useEffect(() => {
@@ -300,6 +319,8 @@ export function MeetingCarryoverPrepCard({
         setNotesFeedback({ kind: 'dirty_notes' });
       } else if (res.kind === 'stale') {
         setNotesFeedback({ kind: 'stale' });
+      } else if (res.kind === 'cancelled') {
+        setNotesFeedback({ kind: 'not_ready' });
       } else if (res.kind === 'error') {
         setNotesFeedback({ kind: 'error', message: res.message });
       }
@@ -742,7 +763,8 @@ export function MeetingCarryoverPrepCard({
                 notesFeedback.kind === 'error' ||
                 notesFeedback.kind === 'full' ||
                 notesFeedback.kind === 'stale' ||
-                notesFeedback.kind === 'dirty_notes'
+                notesFeedback.kind === 'dirty_notes' ||
+                notesFeedback.kind === 'not_ready'
                   ? 'alert'
                   : 'status'
               }
@@ -758,6 +780,24 @@ export function MeetingCarryoverPrepCard({
               )}
               {notesFeedback.kind === 'full' && (
                 <span className="text-destructive">{copy.notesFull(NOTES_BODY_MAX)}</span>
+              )}
+              {notesFeedback.kind === 'not_ready' && (
+                <>
+                  <span className="text-destructive" data-testid="carryover-prep-not-ready">
+                    {copy.notesNotReady}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    disabled={saveNotesMutation.isPending}
+                    onClick={handleAddToNotes}
+                    data-testid="carryover-prep-retry-notes"
+                  >
+                    {copy.retry}
+                  </Button>
+                </>
               )}
               {notesFeedback.kind === 'dirty_notes' && (
                 <>

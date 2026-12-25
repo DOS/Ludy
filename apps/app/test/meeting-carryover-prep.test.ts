@@ -532,6 +532,22 @@ describe('appendCarryoverBlockToNotes (#12886)', () => {
     const separated = appendCarryoverBlockToNotes(withTrailingProse, expanded, NOTES_BODY_MAX);
     expect(separated.kind).toBe('ok');
     expect(separated.nextBody).toBe(`${withTrailingProse}\n\n- [ ] Kiểm tra hợp đồng SLA`);
+
+    // Re-inserting on a later day when overdue day count or due-soon prefix changes still deduplicates cleanly
+    const day1 = [
+      '## Chương trình kế thừa',
+      '- [ ] [Quá hạn 2 ngày] Gửi báo giá cập nhật (Chị Lan · Hạn 18/12/2026)',
+      '- [ ] [Sắp đến hạn] Chốt danh sách tài khoản test (Minh · Hạn 22/12/2026)',
+    ].join('\n');
+    const day2 = [
+      '## Chương trình kế thừa',
+      '- [ ] [Quá hạn 3 ngày] Gửi báo giá cập nhật (Chị Lan · Hạn 18/12/2026)',
+      '- [ ] [Quá hạn 1 ngày] Chốt danh sách tài khoản test (Minh · Hạn 22/12/2026)',
+    ].join('\n');
+    expect(appendCarryoverBlockToNotes(day1, day2, NOTES_BODY_MAX)).toEqual({
+      kind: 'already',
+      nextBody: day1,
+    });
   });
 
   it('counts Unicode code points accurately and refuses writes exceeding NOTES_BODY_MAX without mutating existing body', () => {

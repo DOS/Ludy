@@ -186,6 +186,7 @@ export interface CarryoverPrepCopy {
   readonly notesFull: (max: number) => string;
   readonly notesStale: string;
   readonly notesDirty: string;
+  readonly notesNotReady: string;
   readonly retry: string;
   readonly buildAndRecord: string;
   readonly copyAgenda: string;
@@ -274,6 +275,7 @@ export const CARRYOVER_PREP_COPY: Readonly<Record<CarryoverPrepLocale, Carryover
     notesStale: 'Ghi chú vừa được cập nhật ở nơi khác. Nhấn "Thử lại" để đồng bộ và chèn chương trình.',
     notesDirty:
       'Bạn đang có thay đổi chưa lưu trong mục Ghi chú họp. Hãy lưu ghi chú trước rồi nhấn "Đưa vào ghi chú họp" lại để không mất nội dung đang gõ.',
+    notesNotReady: 'Ghi chú họp chưa sẵn sàng hoặc đang gõ dở. Hãy thử lại sau giây lát.',
     retry: 'Thử lại',
     buildAndRecord: 'Tạo chương trình & Ghi họp',
     copyAgenda: 'Sao chép chương trình',
@@ -348,6 +350,7 @@ export const CARRYOVER_PREP_COPY: Readonly<Record<CarryoverPrepLocale, Carryover
     notesStale: 'Notes changed elsewhere. Click Retry to sync and insert the agenda.',
     notesDirty:
       'You have unsaved edits in Meeting notes. Save your notes first, then click "Add to meeting notes" again so nothing is lost.',
+    notesNotReady: 'Meeting notes are not ready yet or composition is in progress. Please try again.',
     retry: 'Retry',
     buildAndRecord: 'Build agenda & Record',
     copyAgenda: 'Copy agenda',
@@ -1120,10 +1123,19 @@ export function formatCarryoverAgendaMarkdown(
   return [...headerLines, ...lines].join('\n');
 }
 
+const VOLATILE_ACTION_PREFIX_RE =
+  /^(- \[ \] )(?:\[(?:Quá hạn \d+ ngày|Sắp đến hạn|\d+d overdue|Due soon)\]\s+)/u;
+
+function canonicalizeCarryoverLineForDedup(line: string): string {
+  const cleaned = cleanInline(line);
+  if (cleaned === '') return '';
+  return cleaned.replace(VOLATILE_ACTION_PREFIX_RE, '$1');
+}
+
 function normalizeParagraphForDedup(value: string): string {
   return cleanMultilineBlock(value)
     .split('\n')
-    .map((line) => cleanInline(line))
+    .map((line) => canonicalizeCarryoverLineForDedup(line))
     .filter((line) => line !== '')
     .join('\n');
 }
@@ -1172,21 +1184,23 @@ export function appendCarryoverBlockToNotes(
   const existingLineSet = new Set(
     existingNormalized
       .split('\n')
-      .map((line) => cleanInline(line))
+      .map((line) => canonicalizeCarryoverLineForDedup(line))
       .filter((line) => line !== ''),
   );
 
-  // Check if all non-empty lines of the block are already present.
-  if (blockLines.every((line) => existingLineSet.has(line))) {
+  // Check if all non-empty lines of the block are already present (ignoring day-dependent overdue/due-soon prefixes).
+  if (blockLines.every((line) => existingLineSet.has(canonicalizeCarryoverLineForDedup(line)))) {
     return { kind: 'already', nextBody: safeExisting };
   }
 
   // If the block heading is already present in notes, append only the new item lines to avoid duplicating items.
   const headingLine = blockLines[0]!;
-  const headingAlreadyPresent = existingLineSet.has(headingLine);
+  const headingAlreadyPresent = existingLineSet.has(canonicalizeCarryoverLineForDedup(headingLine));
   let textToAppend = cleanBlock;
   if (headingAlreadyPresent) {
-    const missingLines = blockLines.filter((line) => !existingLineSet.has(line));
+    const missingLines = blockLines.filter(
+      (line) => !existingLineSet.has(canonicalizeCarryoverLineForDedup(line)),
+    );
     if (missingLines.length === 0) {
       return { kind: 'already', nextBody: safeExisting };
     }

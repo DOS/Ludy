@@ -2238,6 +2238,14 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     [phase, slug, userId, activeAgendaId, nowMs],
   );
 
+  const selectedContext = meetingContextPayload(displayedContext, contextData);
+  const effectivePrefill: RecordPrefill = {
+    ...(prefill.title !== undefined ? { title: prefill.title } : {}),
+    ...(prefill.calendarEventId !== undefined ? { calendarEventId: prefill.calendarEventId } : {}),
+    ...(activeAgendaId !== undefined ? { agendaId: activeAgendaId } : {}),
+    ...selectedContext,
+  };
+
   // Bind the active recording's meetingId to its starting agendaId (via start() across route hops,
   // plus a mount-scoped ref when landing already-recording) so navigating to /record?agendaId=B while
   // meeting A is recording never offers B's staged carryover inside A.
@@ -2366,13 +2374,6 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     readinessBlocker === null || readinessBlocker === 'busy'
       ? null
       : t(`record.readiness.${readinessBlocker}`);
-  const selectedContext = meetingContextPayload(displayedContext, contextData);
-  const effectivePrefill: RecordPrefill = {
-    ...(prefill.title !== undefined ? { title: prefill.title } : {}),
-    ...(prefill.calendarEventId !== undefined ? { calendarEventId: prefill.calendarEventId } : {}),
-    ...(activeAgendaId !== undefined ? { agendaId: activeAgendaId } : {}),
-    ...selectedContext,
-  };
 
   return (
     <PageCanvas>
