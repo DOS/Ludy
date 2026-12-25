@@ -1,14 +1,71 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { sql } from 'kysely';
-import { defineQuery } from '@ludy/kernel-runtime';
-import { type FinanceBooksHealthResult, vietnamMonth, vietnamToday, zFinanceBooksHealthInput } from '@ludy/kernel-contract';
-import { resolveLegalEntity } from './legal-entity.ts';
-import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
-import { financeMonthClose } from './month-close.ts';
-import { readSharedPeriodReads } from './period-shared.ts';
+import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  type BankAccountBalanceCheck,
+  type BooksHealthHintCode,
+  type BooksHealthItemKey,
+  type FinanceBooksHealthResult,
+  type LocalizationPack,
+  vietnamMonth,
+  vietnamToday,
+  zFinanceBooksHealthInput,
+} from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
+import { bankBalanceChecks } from './bank-balance-check.ts';
+import { orgLocale } from './book-currency.ts';
+import { dailyCashNets } from './cash-balance.ts';
+import { accountFor } from './domain/account-map.ts';
+import { negativeCashDays } from './domain/cash-balance.ts';
+import { monthBounds } from './domain/month-close.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
+import { financeMonthClose } from './month-close.ts';
+import { databaseToday } from './period-lock.ts';
+import {
+  readSharedOpenStaffAdvances,
+  readSharedPeriodReads,
+  readSharedUnbookedBankLines,
+  type SharedPeriodReads,
+} from './period-shared.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
+import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const CRITICAL_RATIO_THRESHOLD = new Decimal('0.6');
+
+// Vietnam-only month-close keys excluded from Global month_close_readiness scoring.
+const GLOBAL_EXCLUDED_MONTH_CLOSE_KEYS = new Set(['proposals', 'bank', 'invoices', 'cash', 'vat', 'marketplace']);
+// Dedicated or separately-scored month-close keys excluded from Vietnam month_close_readiness scoring.
+const VN_EXCLUDED_MONTH_CLOSE_KEYS = new Set(['proposals', 'bank', 'invoices', 'cash']);
+
+export interface BooksHealthRubricEntry {
+  readonly key: BooksHealthItemKey;
+  readonly maxWeight: number;
+  readonly fullDeductionAt: number;
+}
+
+// Vietnam pack rubric: 8 signals, maxWeight sum = 20 + 18 + 16 + 14 + 10 + 8 + 7 + 7 = 100.
+export const VN_BOOKS_HEALTH_RUBRIC: readonly BooksHealthRubricEntry[] = [
+  { key: 'missing_purchase_invoices', maxWeight: 20, fullDeductionAt: 10 },
+  { key: 'unmatched_bank_lines', maxWeight: 18, fullDeductionAt: 10 },
+  { key: 'tax_risk_blockers', maxWeight: 16, fullDeductionAt: 4 },
+  { key: 'month_close_readiness', maxWeight: 14, fullDeductionAt: 5 },
+  { key: 'bank_balance_breaks', maxWeight: 10, fullDeductionAt: 3 },
+  { key: 'negative_cash_days', maxWeight: 8, fullDeductionAt: 5 },
+  { key: 'overdue_doc_requests', maxWeight: 7, fullDeductionAt: 5 },
+  { key: 'pending_proposals', maxWeight: 7, fullDeductionAt: 5 },
+];
+
+// Global pack rubric (us_gaap, uk_gaap, ifrs_sme): 6 signals, maxWeight sum = 28 + 20 + 18 + 12 + 12 + 10 = 100.
+export const GLOBAL_BOOKS_HEALTH_RUBRIC: readonly BooksHealthRubricEntry[] = [
+  { key: 'unmatched_bank_lines', maxWeight: 28, fullDeductionAt: 10 },
+  { key: 'month_close_readiness', maxWeight: 20, fullDeductionAt: 5 },
+  { key: 'bank_balance_breaks', maxWeight: 18, fullDeductionAt: 3 },
+  { key: 'negative_cash_days', maxWeight: 12, fullDeductionAt: 5 },
+  { key: 'overdue_doc_requests', maxWeight: 12, fullDeductionAt: 5 },
+  { key: 'pending_proposals', maxWeight: 10, fullDeductionAt: 5 },
+];
 
 export interface BooksHealthSignals {
   unmatchedBankLines: number;
@@ -16,85 +73,222 @@ export interface BooksHealthSignals {
   pendingProposals: number;
   taxRiskBlockers: number;
   monthCloseReadiness: number;
-  receivedPendingReview?: number;
-  overdueCount?: number;
+  bankBalanceBreaks?: number | undefined;
+  negativeCashDays?: number | undefined;
+  receivedPendingReview?: number | undefined;
+  overdueCount?: number | undefined;
 }
 
-export function computeBooksHealth(signals: BooksHealthSignals, locale: 'en' | 'vi' = 'vi'): FinanceBooksHealthResult {
-  let score = 100;
+export interface BooksHealthOptions {
+  localizationPack?: LocalizationPack | undefined;
+  bookCurrency?: string | undefined;
+  locale?: 'en' | 'vi' | undefined;
+}
+
+function sanitizeCount(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) return 0;
+  return Math.max(0, Math.floor(raw));
+}
+
+/**
+ * Deterministic graduated deduction using decimal.js (zero JS floating-point arithmetic).
+ * Monotonically increases from 0 (at count = 0) up to maxWeight (at count >= fullDeductionAt).
+ */
+export function computeGraduatedDeduction(
+  count: number,
+  maxWeight: number,
+  fullDeductionAt: number,
+): { weightDeducted: number; severity: 'ok' | 'warning' | 'critical' } {
+  const safeCount = sanitizeCount(count);
+  const safeMaxWeight = sanitizeCount(maxWeight);
+  const safeSaturation = Math.max(1, sanitizeCount(fullDeductionAt));
+  if (safeCount === 0 || safeMaxWeight === 0) {
+    return { weightDeducted: 0, severity: 'ok' };
+  }
+
+  const ratio = Decimal.min(new Decimal(1), new Decimal(safeCount).div(safeSaturation));
+  const rawDeduction = new Decimal(safeMaxWeight).mul(ratio).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  const weightDeducted = Decimal.min(new Decimal(safeMaxWeight), Decimal.max(new Decimal(1), rawDeduction)).toNumber();
+  const severity: 'warning' | 'critical' = ratio.gte(CRITICAL_RATIO_THRESHOLD) ? 'critical' : 'warning';
+  return { weightDeducted, severity };
+}
+
+/** Counts bank balance breaks across all accounts in shared.bankChecks. */
+export function countBankBalanceBreaks(
+  bankChecks: readonly Pick<BankAccountBalanceCheck, 'matched' | 'balanceBreakCount'>[],
+): number {
+  let total = 0;
+  for (const check of bankChecks) {
+    const breaks = sanitizeCount(check.balanceBreakCount);
+    if (breaks > 0) total += breaks;
+    else if (!check.matched) total += 1;
+  }
+  return total;
+}
+
+const PRIORITY_HINT_TEXT: Record<BooksHealthHintCode, { en: string; vi: string }> = {
+  healthy: {
+    en: 'All indicators are healthy.',
+    vi: 'Mọi chỉ số đều tốt.',
+  },
+  missing_purchase_invoices: {
+    en: 'Prioritize adding missing purchase invoices.',
+    vi: 'Cần ưu tiên bổ sung hóa đơn đầu vào.',
+  },
+  unmatched_bank_lines: {
+    en: 'Prioritize matching bank statements.',
+    vi: 'Cần ưu tiên khớp sổ phụ ngân hàng.',
+  },
+  tax_risk_blockers: {
+    en: 'Prioritize resolving tax risks.',
+    vi: 'Cần giải quyết rủi ro thuế.',
+  },
+  month_close_readiness: {
+    en: 'Prioritize completing month-close steps.',
+    vi: 'Cần hoàn thành các bước khóa sổ.',
+  },
+  bank_balance_breaks: {
+    en: 'Prioritize reconciling bank balance breaks.',
+    vi: 'Cần ưu tiên xử lý chênh lệch số dư ngân hàng.',
+  },
+  negative_cash_days: {
+    en: 'Prioritize reviewing negative cash balance days.',
+    vi: 'Cần kiểm tra các ngày quỹ tiền mặt âm.',
+  },
+  overdue_doc_requests: {
+    en: 'Prioritize following up on overdue document requests.',
+    vi: 'Cần đôn đốc các yêu cầu chứng từ quá hạn.',
+  },
+  pending_proposals: {
+    en: 'Prioritize reviewing pending proposals.',
+    vi: 'Cần duyệt các đề xuất đang chờ.',
+  },
+};
+
+export function priorityHintText(hintCode: BooksHealthHintCode, locale: 'en' | 'vi'): string {
+  return PRIORITY_HINT_TEXT[hintCode][locale];
+}
+
+function signalCountFor(key: BooksHealthItemKey, signals: BooksHealthSignals): number {
+  switch (key) {
+    case 'missing_purchase_invoices':
+      return sanitizeCount(signals.missingPurchaseInvoices);
+    case 'unmatched_bank_lines':
+      return sanitizeCount(signals.unmatchedBankLines);
+    case 'tax_risk_blockers':
+      return sanitizeCount(signals.taxRiskBlockers);
+    case 'month_close_readiness':
+      return sanitizeCount(signals.monthCloseReadiness);
+    case 'bank_balance_breaks':
+      return sanitizeCount(signals.bankBalanceBreaks);
+    case 'negative_cash_days':
+      return sanitizeCount(signals.negativeCashDays);
+    case 'overdue_doc_requests':
+      return sanitizeCount(signals.overdueCount);
+    case 'pending_proposals':
+      return sanitizeCount(signals.pendingProposals);
+  }
+}
+
+export function computeBooksHealth(
+  signals: BooksHealthSignals,
+  localeOrOptions: 'en' | 'vi' | BooksHealthOptions = 'vi',
+): FinanceBooksHealthResult {
+  const options: BooksHealthOptions =
+    typeof localeOrOptions === 'string' ? { locale: localeOrOptions } : localeOrOptions;
+  const localizationPack: LocalizationPack = options.localizationPack === 'global' ? 'global' : 'vn';
+  const bookCurrency = options.bookCurrency ?? (localizationPack === 'global' ? 'USD' : 'VND');
+  const locale: 'en' | 'vi' = options.locale ?? (localizationPack === 'global' ? 'en' : 'vi');
+  const rubric = localizationPack === 'global' ? GLOBAL_BOOKS_HEALTH_RUBRIC : VN_BOOKS_HEALTH_RUBRIC;
+
+  let totalDeducted = new Decimal(0);
   const items: FinanceBooksHealthResult['items'] = [];
 
-  // Define weights
-  const weights = {
-    unmatched_bank_lines: 20,
-    missing_purchase_invoices: 30,
-    pending_proposals: 10,
-    tax_risk_blockers: 20,
-    month_close_readiness: 20,
-  };
-
-  function add(key: FinanceBooksHealthResult['items'][0]['key'], count: number, maxWeight: number) {
-    let weightDeducted = 0;
-    let severity: 'ok' | 'warning' | 'critical' = 'ok';
-    if (count > 0) {
-      // Linear or just full deduction? Let's do simple deduction:
-      // We deduct maxWeight if > 0. Or maybe proportion?
-      // "deterministic scoring helper ... clear weights (total 100, clamped 0..100)"
-      // For simplicity, let's deduct full weight if count > 0.
-      weightDeducted = maxWeight;
-      severity = count > 5 ? 'critical' : 'warning';
-      score -= weightDeducted;
-    }
+  for (const entry of rubric) {
+    const count = signalCountFor(entry.key, signals);
+    const { weightDeducted, severity } = computeGraduatedDeduction(count, entry.maxWeight, entry.fullDeductionAt);
+    totalDeducted = totalDeducted.plus(weightDeducted);
     items.push({
-      key,
+      key: entry.key,
       count,
       amountVnd: null,
       severity,
       weightDeducted,
+      maxWeight: entry.maxWeight,
+      recoverablePoints: weightDeducted,
     });
   }
 
-  add('missing_purchase_invoices', signals.missingPurchaseInvoices, weights.missing_purchase_invoices);
-  add('unmatched_bank_lines', signals.unmatchedBankLines, weights.unmatched_bank_lines);
-  add('tax_risk_blockers', signals.taxRiskBlockers, weights.tax_risk_blockers);
-  add('month_close_readiness', signals.monthCloseReadiness, weights.month_close_readiness);
-  add('pending_proposals', signals.pendingProposals, weights.pending_proposals);
+  const scoreDecimal = Decimal.max(new Decimal(0), Decimal.min(new Decimal(100), new Decimal(100).minus(totalDeducted)));
+  const score = scoreDecimal.toNumber();
+  const band: 'healthy' | 'attention' | 'critical' =
+    scoreDecimal.lt(60) ? 'critical' : scoreDecimal.lt(85) ? 'attention' : 'healthy';
 
-  score = Math.max(0, Math.min(100, score));
-  let band: 'healthy' | 'attention' | 'critical' = 'healthy';
-  if (score < 60) band = 'critical';
-  else if (score < 85) band = 'attention';
-
-  let topKey: string | null = null;
-  let maxDed = 0;
+  let topKey: BooksHealthItemKey | null = null;
+  let maxDeducted = new Decimal(0);
   for (const item of items) {
-    if (item.weightDeducted > maxDed) {
-      maxDed = item.weightDeducted;
+    const deducted = new Decimal(item.recoverablePoints ?? item.weightDeducted);
+    if (deducted.gt(maxDeducted)) {
+      maxDeducted = deducted;
       topKey = item.key;
     }
   }
 
-  let text = locale === 'en' ? 'All indicators are healthy.' : 'Mọi chỉ số đều tốt.';
-  if (topKey === 'missing_purchase_invoices') text = locale === 'en' ? 'Prioritize adding missing purchase invoices.' : 'Cần ưu tiên bổ sung hóa đơn đầu vào.';
-  else if (topKey === 'unmatched_bank_lines') text = locale === 'en' ? 'Prioritize matching bank statements.' : 'Cần ưu tiên khớp sổ phụ ngân hàng.';
-  else if (topKey === 'tax_risk_blockers') text = locale === 'en' ? 'Prioritize resolving tax risks.' : 'Cần giải quyết rủi ro thuế.';
-  else if (topKey === 'month_close_readiness') text = locale === 'en' ? 'Prioritize completing month-close steps.' : 'Cần hoàn thành các bước khóa sổ.';
-  else if (topKey === 'pending_proposals') text = locale === 'en' ? 'Prioritize reviewing pending proposals.' : 'Cần duyệt các đề xuất đang chờ.';
+  const hintCode: BooksHealthHintCode = topKey ?? 'healthy';
 
   return {
     month: '',
     legalEntityId: '',
     purchasePeriod: null,
+    localizationPack,
+    bookCurrency,
     score,
     band,
     items,
     priorityHint: {
       kind: 'deterministic',
-      text,
+      text: priorityHintText(hintCode, locale),
       topKey,
+      hintCode,
     },
-    receivedPendingReview: signals.receivedPendingReview ?? 0,
-    overdueCount: signals.overdueCount ?? 0,
+    receivedPendingReview: sanitizeCount(signals.receivedPendingReview),
+    overdueCount: sanitizeCount(signals.overdueCount),
+  };
+}
+
+/**
+ * Shared period reads for Global orgs: skips Vietnam GDT portalCheck and VAT filing period queries
+ * while still reusing bank balance checks, open bank lines, daily cash balances, and staff advances.
+ */
+async function readGlobalSharedPeriodReads(
+  ctx: QueryContext,
+  entity: string,
+  month: string,
+): Promise<SharedPeriodReads> {
+  const bounds = monthBounds(month);
+  const today = await databaseToday(ctx.trx);
+  const cashUpTo = bounds.last < today ? bounds.last : today;
+  const { regime } = await effectiveBooksRegime(ctx, entity, bounds.last);
+  const advanceAccount = accountFor(regime, 'employee_advances');
+  const cashOpts = { prefix: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo };
+
+  const [bankChecks, unbookedBankLines, cashNets, openStaffAdvances] = await Promise.all([
+    bankBalanceChecks(ctx, entity, bounds.month, { diagnose: true }),
+    readSharedUnbookedBankLines(ctx, entity, bounds),
+    dailyCashNets(ctx, entity, cashOpts),
+    readSharedOpenStaffAdvances(ctx, entity, bounds, advanceAccount),
+  ]);
+
+  return {
+    entity,
+    bounds,
+    today,
+    filingPeriod: null,
+    portalCheck: { purchase: null, sale: null },
+    bankChecks,
+    unbookedBankLines,
+    negativeCashDays: negativeCashDays(cashNets, bounds.from, cashUpTo).length,
+    openStaffAdvances,
   };
 }
 
@@ -105,32 +299,44 @@ export const financeBooksHealthSummary = defineQuery({
   handler: async (ctx, input): Promise<FinanceBooksHealthResult> => {
     const currentMonth = input.month || vietnamMonth();
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const { localizationPack, baseCurrency: bookCurrency } = await orgLocale(ctx);
+    const isGlobal = localizationPack === 'global';
+    const locale: 'en' | 'vi' = input.locale ?? (isGlobal ? 'en' : 'vi');
 
-    // Read shared period data once (portal reconciliation, bank checks, open bank lines, cash, advances)
-    // and reuse across tax-risk-audit, month-close, and books-health scoring (#9672).
-    const shared = await readSharedPeriodReads(ctx, legalEntityId, currentMonth);
+    // Read shared period data once; Global orgs skip VN-only GDT portal reconciliation and tax-risk audit.
+    const shared = isGlobal
+      ? await readGlobalSharedPeriodReads(ctx, legalEntityId, currentMonth)
+      : await readSharedPeriodReads(ctx, legalEntityId, currentMonth);
 
-    // Get tax risk blockers
-    const taxRisk = await financeTaxRiskAuditPeriod(ctx, { legalEntityId, month: currentMonth }, shared);
-    const taxRiskBlockers = taxRisk.findings.filter((f) => f.hardBlocker).length;
+    // Tax risk blockers (Vietnam pack only; skipped on Global orgs).
+    const taxRiskBlockers = isGlobal
+      ? 0
+      : (await financeTaxRiskAuditPeriod(ctx, { legalEntityId, month: currentMonth }, shared)).findings.filter(
+          (f) => f.hardBlocker,
+        ).length;
 
-    // Get month close and proposals/bank lines
+    // Month-close checklist reuses shared period reads with zero duplicate bank/cash/portal queries.
     const monthClose = await financeMonthClose(ctx, { legalEntityId, month: currentMonth }, shared);
 
     let pendingProposals = 0;
     let unmatchedBankLines = 0;
     let monthCloseReadiness = 0;
+    const excludedCloseKeys = isGlobal ? GLOBAL_EXCLUDED_MONTH_CLOSE_KEYS : VN_EXCLUDED_MONTH_CLOSE_KEYS;
 
     for (const item of monthClose.items) {
       if (item.key === 'proposals') pendingProposals = item.count;
       else if (item.key === 'bank') unmatchedBankLines = item.count;
-      else if (item.key !== 'invoices') {
+      else if (!excludedCloseKeys.has(item.key)) {
         if (item.count > 0) monthCloseReadiness += 1;
       }
     }
 
-    // Missing + amount-mismatch purchase invoices from the shared portal check (consistent with month-close & tax-risk-audit)
-    const purchaseSummary = shared.portalCheck.purchase;
+    // Continuous-close drift signals from already-fetched shared period reads.
+    const bankBalanceBreaks = countBankBalanceBreaks(shared.bankChecks);
+    const negativeCashDayCount = shared.negativeCashDays;
+
+    // Missing + amount-mismatch purchase invoices from the shared GDT portal check (Vietnam pack only).
+    const purchaseSummary = isGlobal ? null : shared.portalCheck.purchase;
     const purchasePeriod = purchaseSummary?.period ?? null;
     const missingPurchaseInvoices = purchaseSummary
       ? purchaseSummary.missing + purchaseSummary.amountMismatch
@@ -163,15 +369,20 @@ export const financeBooksHealthSummary = defineQuery({
     const receivedPendingReview = Number.parseInt(docReqRows[0]?.received_pending_review ?? '0', 10) || 0;
     const overdueCount = Number.parseInt(docReqRows[0]?.overdue_count ?? '0', 10) || 0;
 
-    const result = computeBooksHealth({
-      unmatchedBankLines,
-      missingPurchaseInvoices,
-      pendingProposals,
-      taxRiskBlockers,
-      monthCloseReadiness,
-      receivedPendingReview,
-      overdueCount,
-    });
+    const result = computeBooksHealth(
+      {
+        unmatchedBankLines,
+        missingPurchaseInvoices,
+        pendingProposals,
+        taxRiskBlockers,
+        monthCloseReadiness,
+        bankBalanceBreaks,
+        negativeCashDays: negativeCashDayCount,
+        receivedPendingReview,
+        overdueCount,
+      },
+      { localizationPack, bookCurrency, locale },
+    );
 
     result.month = currentMonth;
     result.legalEntityId = legalEntityId;
@@ -179,4 +390,5 @@ export const financeBooksHealthSummary = defineQuery({
     return result;
   },
 });
+
 export const booksHealthQueries = [financeBooksHealthSummary];

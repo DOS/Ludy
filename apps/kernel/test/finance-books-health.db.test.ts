@@ -24,31 +24,85 @@ suite('finance.books_health.summary', () => {
   let o: { orgId: string; owner: string };
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
-  const person = (name: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@health.test`, name: null });
+  const person = (name: string) =>
+    upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `${name}-${randomUUID().slice(0, 8)}@health.test`,
+      name: null,
+    });
 
-  const portalList = async (period: string, direction: 'purchase' | 'sale', numbers: string[]) => {
+  const portalList = async (orgId: string, period: string, direction: 'purchase' | 'sale', numbers: string[]) => {
     const root = new pg.Client({ connectionString: adminUrl });
     await root.connect();
     try {
       const fileId = randomUUID();
       const sha = randomUUID().replaceAll('-', '').repeat(2);
-      await root.query(`INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source) VALUES ($1, $2, $3, $4, 'ds.xlsx', 'application/octet-stream', 10, 'upload')`, [o.orgId, fileId, sha, `org/${o.orgId}/${sha}`]);
-      const entityRow = (await root.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`, [o.orgId])).rows[0];
+      await root.query(
+        `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source) VALUES ($1, $2, $3, $4, 'ds.xlsx', 'application/octet-stream', 10, 'upload')`,
+        [orgId, fileId, sha, `org/${orgId}/${sha}`],
+      );
+      const entityRow = (
+        await root.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+          [orgId],
+        )
+      ).rows[0];
       if (!entityRow) throw new Error('No legal entity found');
       const defaultEntity = entityRow.id;
-      const listRow = (await root.query<{ id: string }>(`INSERT INTO ludy_finance.portal_invoice_list (org_id, period, file_id, filename, direction, legal_entity_id) VALUES ($1, $2, $3, 'ds.xlsx', $4, $5) RETURNING id`, [o.orgId, period, fileId, direction, defaultEntity])).rows[0];
+      const listRow = (
+        await root.query<{ id: string }>(
+          `INSERT INTO ludy_finance.portal_invoice_list (org_id, period, file_id, filename, direction, legal_entity_id) VALUES ($1, $2, $3, 'ds.xlsx', $4, $5) RETURNING id`,
+          [orgId, period, fileId, direction, defaultEntity],
+        )
+      ).rows[0];
       if (!listRow) throw new Error('Failed to insert list');
       const id = String(listRow.id);
       const quarter = /^(\d{4})-Q(\d)$/.exec(period);
-      const issued = quarter ? `${quarter[1]}-${String((Number(quarter[2]) - 1) * 3 + 1).padStart(2, '0')}-10` : `${period}-10`;
+      const issued = quarter
+        ? `${quarter[1]}-${String((Number(quarter[2]) - 1) * 3 + 1).padStart(2, '0')}-10`
+        : `${period}-10`;
       for (const [i, number] of numbers.entries()) {
-        await root.query(`INSERT INTO ludy_finance.portal_invoice_row (org_id, list_id, row_no, seller_tax_code, seller_name, buyer_tax_code, template, series, number, issue_date, subtotal, vat_amount, total, status) VALUES ($1, $2, $3, '0101234564', 'Bên bán', $4, '1', 'C26TAA', $5, $6, 1000000, 100000, 1100000, 'original')`, [o.orgId, id, i + 1, direction === 'sale' ? '0301234567' : null, number, issued]);
+        await root.query(
+          `INSERT INTO ludy_finance.portal_invoice_row (org_id, list_id, row_no, seller_tax_code, seller_name, buyer_tax_code, template, series, number, issue_date, subtotal, vat_amount, total, status) VALUES ($1, $2, $3, '0101234564', 'Vendor A', $4, '1', 'C26TAA', $5, $6, 1000000, 100000, 1100000, 'original')`,
+          [orgId, id, i + 1, direction === 'sale' ? '0301234567' : null, number, issued],
+        );
       }
-      await root.query(`UPDATE ludy_finance.portal_invoice_list SET status = 'done', row_count = $2 WHERE id = $1`, [id, numbers.length]);
+      await root.query(`UPDATE ludy_finance.portal_invoice_list SET status = 'done', row_count = $2 WHERE id = $1`, [
+        id,
+        numbers.length,
+      ]);
     } finally {
       await root.end();
     }
   };
+
+  async function seedBankLines(
+    orgId: string,
+    legalEntityId: string,
+    bankAccount: string,
+    valueDate: string,
+    count: number,
+  ): Promise<string[]> {
+    const importId = randomUUID();
+    const root = new pg.Client({ connectionString: adminUrl });
+    await root.connect();
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const res = await root.query<{ id: string }>(
+          `INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, import_id, position, value_date, amount, description)
+           VALUES ($1, $2, $3, $4, $5, $6, '-125.50', $7)
+           RETURNING id`,
+          [orgId, legalEntityId, bankAccount, importId, i + 1, valueDate, `Bank line ${i + 1}`],
+        );
+        ids.push(res.rows[0]!.id);
+      }
+      return ids;
+    } finally {
+      await root.end();
+    }
+  }
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -65,7 +119,10 @@ suite('finance.books_health.summary', () => {
     app.password = 'test-app-pw';
     pool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
 
     const owner = await person('owner');
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
@@ -82,46 +139,151 @@ suite('finance.books_health.summary', () => {
     }
   });
 
-  it('returns healthy summary for new org', async () => {
-    const result = (await rt.query('finance.books_health.summary', {
-      month: '2026-10',
-    }, { orgId: o.orgId, actor: asUser(o.owner) })) as FinanceBooksHealthResult;
+  it('returns graduated summary for new Vietnam org with 100-point rubric and recoverablePoints', async () => {
+    const result = (await rt.query(
+      'finance.books_health.summary',
+      { month: '2026-10' },
+      { orgId: o.orgId, actor: asUser(o.owner) },
+    )) as FinanceBooksHealthResult;
 
-    expect(result.score).toBe(80);
-    expect(result.band).toBe('attention');
+    // New VN org has 2 open month-close items (vat, lock) -> round(14 * 2 / 5) = 6 -> score 94.
+    expect(result.score).toBe(94);
+    expect(result.band).toBe('healthy');
+    expect(result.localizationPack).toBe('vn');
+    expect(result.bookCurrency).toBe('VND');
+    expect(result.priorityHint.kind).toBe('deterministic');
     expect(result.priorityHint.topKey).toBe('month_close_readiness');
+    expect(result.priorityHint.hintCode).toBe('month_close_readiness');
     expect(result.month).toBe('2026-10');
     expect(result.purchasePeriod).toBeNull();
+    expect(result.items.reduce((sum, item) => sum + (item.maxWeight ?? 0), 0)).toBe(100);
+    expect(result.items.reduce((sum, item) => sum + (item.recoverablePoints ?? 0), 0)).toBe(100 - result.score);
+    expect(result.items.map((item) => item.key)).toEqual([
+      'missing_purchase_invoices',
+      'unmatched_bank_lines',
+      'tax_risk_blockers',
+      'month_close_readiness',
+      'bank_balance_breaks',
+      'negative_cash_days',
+      'overdue_doc_requests',
+      'pending_proposals',
+    ]);
   });
 
-  it('reads quarterly portal list for missing purchase invoices', async () => {
-    // 1. Update org VAT filing period to 'quarter'
-    await rt.execute('kernel.org.set_vat_filing_period', { vatFilingPeriod: 'quarter' }, {
-      actor: asUser(o.owner),
-      orgId: o.orgId,
-      idempotencyKey: randomUUID(),
-    });
+  it('reads quarterly portal list for missing purchase invoices with graduated deduction', async () => {
+    await rt.execute(
+      'kernel.org.set_vat_filing_period',
+      { vatFilingPeriod: 'quarter' },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
 
-    // 2. Add a list for 2026-Q4 with 2 missing purchase invoices
-    await portalList('2026-Q4', 'purchase', ['Q1', 'Q2']);
+    await portalList(o.orgId, '2026-Q4', 'purchase', ['Q1', 'Q2']);
 
-    // 3. Query books_health.summary for 2026-12 (the last month of Q4)
-    const result12 = (await rt.query('finance.books_health.summary', {
-      month: '2026-12',
-    }, { orgId: o.orgId, actor: asUser(o.owner) })) as FinanceBooksHealthResult;
+    const result12 = (await rt.query(
+      'finance.books_health.summary',
+      { month: '2026-12' },
+      { orgId: o.orgId, actor: asUser(o.owner) },
+    )) as FinanceBooksHealthResult;
 
-    const missingItems = result12.items.find(i => i.key === 'missing_purchase_invoices');
+    const missingItems = result12.items.find((i) => i.key === 'missing_purchase_invoices');
     expect(missingItems?.count).toBe(2);
+    expect(missingItems?.maxWeight).toBe(20);
+    expect(missingItems?.weightDeducted).toBe(4);
+    expect(missingItems?.recoverablePoints).toBe(4);
+    expect(missingItems?.severity).toBe('warning');
     expect(result12.purchasePeriod).toBe('2026-Q4');
 
-    // 4. Query for 2026-11 (middle month of Q4)
-    const result11 = (await rt.query('finance.books_health.summary', {
-      month: '2026-11',
-    }, { orgId: o.orgId, actor: asUser(o.owner) })) as FinanceBooksHealthResult;
-    
-    // For 2026-11, portalPeriods is ['2026-11']. It shouldn't read the Q4 list.
-    const missingItems11 = result11.items.find(i => i.key === 'missing_purchase_invoices');
+    const result11 = (await rt.query(
+      'finance.books_health.summary',
+      { month: '2026-11' },
+      { orgId: o.orgId, actor: asUser(o.owner) },
+    )) as FinanceBooksHealthResult;
+
+    const missingItems11 = result11.items.find((i) => i.key === 'missing_purchase_invoices');
     expect(missingItems11?.count).toBe(0);
+    expect(missingItems11?.recoverablePoints).toBe(0);
     expect(result11.purchasePeriod).toBeNull();
+  });
+
+  it('scores Global pack (us_gaap / USD) across 0-100 rubric, skips VN portal & tax-risk queries, and emits English hints', async () => {
+    const globalOwner = await person('global-owner');
+    const { orgId: globalOrgId } = await createOrg(rt, asUser(globalOwner), `Global Org ${randomUUID().slice(0, 6)}`);
+
+    const root = new pg.Client({ connectionString: adminUrl });
+    await root.connect();
+    let entityId = '';
+    try {
+      await root.query(
+        `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD', country_code = 'US' WHERE org_id = $1`,
+        [globalOrgId],
+      );
+      entityId = (
+        await root.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC LIMIT 1`,
+          [globalOrgId],
+        )
+      ).rows[0]!.id;
+      await root.query(`SELECT * FROM ludy_finance.configure_global_books($1::uuid, 'us_gaap', 12)`, [entityId]);
+    } finally {
+      await root.end();
+    }
+
+    // Even if a GDT portal list exists in DB, Global pack must skip portalCheck and exclude VN-only signals.
+    await portalList(globalOrgId, '2026-10', 'purchase', ['G1', 'G2', 'G3']);
+
+    const clean = (await rt.query(
+      'finance.books_health.summary',
+      { month: '2026-10', legalEntityId: entityId },
+      { orgId: globalOrgId, actor: asUser(globalOwner) },
+    )) as FinanceBooksHealthResult;
+
+    expect(clean.localizationPack).toBe('global');
+    expect(clean.bookCurrency).toBe('USD');
+    expect(clean.purchasePeriod).toBeNull();
+    expect(clean.items.map((i) => i.key)).toEqual([
+      'unmatched_bank_lines',
+      'month_close_readiness',
+      'bank_balance_breaks',
+      'negative_cash_days',
+      'overdue_doc_requests',
+      'pending_proposals',
+    ]);
+    expect(clean.items.reduce((sum, item) => sum + (item.maxWeight ?? 0), 0)).toBe(100);
+    // Only 'lock' is open (VAT and marketplace are excluded on Global) -> count 1 -> round(20 * 1 / 5) = 4 -> score 96.
+    expect(clean.score).toBe(96);
+    expect(clean.band).toBe('healthy');
+    expect(clean.priorityHint.hintCode).toBe('month_close_readiness');
+    expect(clean.priorityHint.text).toBe('Prioritize completing month-close steps.');
+
+    // Seed 10 unmatched bank lines and 1 overdue document request -> score drops well below 70 (proving no 70 floor).
+    const bankLineIds = await seedBankLines(globalOrgId, entityId, '1010', '2026-10-15', 10);
+    await rt.execute(
+      'finance.document_request.create',
+      {
+        legalEntityId: entityId,
+        bankLineIds: bankLineIds.slice(0, 2),
+        recipientName: 'Acme Supplier LLC',
+        channel: 'link',
+        dueDate: '2025-01-10',
+      },
+      { actor: asUser(globalOwner), orgId: globalOrgId },
+    );
+
+    const degraded = (await rt.query(
+      'finance.books_health.summary',
+      { month: '2026-10', legalEntityId: entityId },
+      { orgId: globalOrgId, actor: asUser(globalOwner) },
+    )) as FinanceBooksHealthResult;
+
+    const bankItem = degraded.items.find((i) => i.key === 'unmatched_bank_lines');
+    const overdueItem = degraded.items.find((i) => i.key === 'overdue_doc_requests');
+    expect(bankItem).toMatchObject({ count: 10, maxWeight: 28, weightDeducted: 28, recoverablePoints: 28, severity: 'critical' });
+    expect(overdueItem).toMatchObject({ count: 1, maxWeight: 12, weightDeducted: 2, recoverablePoints: 2, severity: 'warning' });
+    expect(degraded.overdueCount).toBe(1);
+    expect(degraded.score).toBe(66); // 100 - 28 (bank) - 4 (lock) - 2 (overdue) = 66 (< 70 floor!)
+    expect(degraded.band).toBe('attention');
+    expect(degraded.priorityHint.topKey).toBe('unmatched_bank_lines');
+    expect(degraded.priorityHint.text).toBe('Prioritize matching bank statements.');
+    expect(degraded.items.reduce((sum, item) => sum + (item.recoverablePoints ?? 0), 0)).toBe(100 - degraded.score);
   });
 });
