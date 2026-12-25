@@ -69351,6 +69351,23 @@ export const en = {
           link: 'Open bank statements',
         },
       },
+      globalSteps: {
+        depreciation_fixed_assets: { title: 'Fixed-asset depreciation & amortization (1510 / 1610)' },
+        allocation_prepaid_tools: { title: 'Prepaid expense allocation (1300)', count: '{count} prepaid items' },
+      },
+      csv: {
+        export: 'Export CSV',
+        exportAria: 'Export CSV of periodic operations for {month}',
+        exportFailed: 'Could not save the CSV file. Please try again.',
+        headers: {
+          month: 'Month',
+          operation: 'Operation',
+          status: 'Status',
+          items: 'Items',
+          estimatedAmount: 'Estimated amount',
+          currency: 'Currency',
+        },
+      },
       result: {
         title: 'Periodic proposal preparation results',
         depreciationCreated: 'Created depreciation and prepaid allocation proposal in the Inbox for approval.',
@@ -71859,6 +71876,29 @@ export const en = {
       title: 'No tax obligations match this filter',
       hint: 'Switch to Full year or clear the status filter to inspect all obligations.',
     },
+    csv: {
+      export: 'Export CSV',
+      exportCalendarAria: 'Export CSV of the tax obligations shown',
+      exportMilestonesAria: 'Export CSV of the planning reminders',
+      exportFailed: 'Could not save the CSV file. Please try again.',
+      headers: {
+        daysLeft: 'Days left',
+        deadlineCheck: 'Deadline check',
+        legalBasis: 'Legal basis',
+        currency: 'Currency',
+        filingStatus: 'Filing status',
+        blockers: 'Blockers',
+        warnings: 'Warnings',
+        receiptNumber: 'Receipt number',
+        notes: 'Notes',
+        date: 'Planning date',
+        milestone: 'Milestone',
+        basis: 'Reminder type',
+        fiscalYearEnd: 'Fiscal year end',
+        country: 'Country',
+        note: 'Note',
+      },
+    },
     intl: {
       title: 'Fiscal year-end & filing reminders',
       subtitle: 'Track fiscal year-end close milestones, international financial statement exports, and local tax filing coordination.',
@@ -71885,6 +71925,69 @@ export const en = {
       stepCorporateTitle: '4. Annual corporate tax filing',
       stepCorporateBody: 'Verify your active accounting standard and fiscal year-end month in Accounting Settings, then share exported statements with your tax advisor.',
       stepCorporateAction: 'Review Accounting Settings',
+      milestones: {
+        title: 'Upcoming planning reminders',
+        hint: 'Worked out from your fiscal year-end. These are planning reminders, not confirmed filing deadlines.',
+        fiscalYear: 'Fiscal year ending {date}',
+        basis: {
+          internal: 'Planning target',
+          typical: 'Typical date, confirm locally',
+        },
+        items: {
+          quarter_close: {
+            title: 'Close the fiscal quarter',
+            note: 'Reconcile bank, receivables and payables, and gather sales tax, VAT or GST records.',
+          },
+          year_end_cutoff: {
+            title: 'Fiscal year-end cut-off',
+            note: 'Record the last invoices and expenses of the year, and count stock and cash.',
+          },
+          statements_draft: {
+            title: 'Draft annual statements',
+            note: 'Review the balance sheet, income statement and cash flow for the closed year.',
+          },
+          adviser_handoff: {
+            title: 'Hand the books to your tax adviser',
+            note: 'Send the exported statements and agree the filing dates that apply to you.',
+          },
+          us_estimated_tax: {
+            title: 'Quarterly estimated tax (US corporation)',
+            note: 'Usually the 15th of the 4th, 6th, 9th and 12th month of the tax year.',
+          },
+          us_form_1120: {
+            title: 'Form 1120 or extension (US corporation)',
+            note: 'Usually the 15th of the 4th month after year end. S corporations and partnerships file a month earlier.',
+          },
+          gb_corporation_tax_payment: {
+            title: 'Corporation Tax payment (UK)',
+            note: 'Usually 9 months and 1 day after the accounting period. Large companies pay in instalments.',
+          },
+          gb_companies_house_accounts: {
+            title: 'Companies House accounts (UK private company)',
+            note: 'Usually 9 months after year end. First accounts follow a different rule.',
+          },
+          gb_ct600: {
+            title: 'Company Tax Return CT600 (UK)',
+            note: 'Usually 12 months after the accounting period ends.',
+          },
+          sg_eci: {
+            title: 'Estimated Chargeable Income (Singapore)',
+            note: 'Usually within 3 months of year end. Some small companies are exempt.',
+          },
+          sg_annual_return: {
+            title: 'ACRA annual return (Singapore)',
+            note: 'Usually within 7 months of year end for a private company.',
+          },
+          sg_form_c: {
+            title: 'Form C-S or Form C (Singapore)',
+            note: 'Usually 30 November of the year after the fiscal year ends.',
+          },
+          au_bas: {
+            title: 'Quarterly BAS (Australia)',
+            note: 'Usually 28 October, 28 February, 28 April and 28 July. Monthly reporters differ.',
+          },
+        },
+      },
       disclaimer: 'Filing dates depend on your local jurisdiction and entity structure. Confirm statutory deadlines with a qualified local accountant.',
     },
   },
