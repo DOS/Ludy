@@ -434,6 +434,8 @@ import {
 } from './finance-cash-forecast.ts';
 import { zAskBooksAnswer, zFinanceAskBooksInput } from './finance-ask-books.ts';
 import {
+  zCashBasisPnl,
+  zCashBasisPnlInput,
   zFinanceOverview,
   zFinanceOverviewExplainAsk,
   zFinanceOverviewInput,
@@ -1680,6 +1682,8 @@ export const financeContractParts = {
     // Wave 7C-1A (#10958): line-item GL drilldown for B01/B02/B03 and metered PII-free Ly variance commentary.
     statementLineDrilldown: oc.input(zStatementLineDrilldownInput).output(zStatementLineDrilldown),
     statementVarianceCommentary: oc.input(zStatementVarianceCommentaryInput).output(zStatementVarianceCommentaryOut),
+    // Wave 25-4 (#12903): deterministic Cash Basis P&L and Accrual-to-Cash Bridge.
+    cashBasisPnl: oc.input(zCashBasisPnlInput).output(zCashBasisPnl),
   },
   // Period lock (#329): every member reads it; owners and admins lock the next month once it has ended; only owners
   // unlock the last locked month (R3: fresh MFA), with a reason. A retry with the same idempotencyKey returns the first
