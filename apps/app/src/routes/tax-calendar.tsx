@@ -26,6 +26,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
+import { CsvExportButton } from '../components/finance/csv-export-button.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
@@ -43,6 +44,12 @@ import {
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { decodeBase64ToBlob } from '../lib/month-end-hub.ts';
+import {
+  buildGlobalMilestonesCsv,
+  buildTaxCalendarCsv,
+  complianceCsvFilename,
+  computeGlobalComplianceMilestones,
+} from '../lib/tax-calendar-csv.ts';
 import {
   TAX_CALENDAR_FILTERS,
   buildTaxCalendarYearOptions,
@@ -156,6 +163,30 @@ export function InternationalTaxCalendarView({
     () => nextFiscalYearEndIso(fiscalYearEndMonth, todayIso),
     [fiscalYearEndMonth, todayIso],
   );
+  const milestones = useMemo(
+    () => computeGlobalComplianceMilestones({ countryCode: normalizedCountry, fiscalYearEndMonth, todayIso }),
+    [normalizedCountry, fiscalYearEndMonth, todayIso],
+  );
+  const buildMilestonesCsv = () => ({
+    filename: complianceCsvFilename(slug, 'compliance-calendar', todayIso),
+    csv: buildGlobalMilestonesCsv({
+      milestones,
+      countryCode: normalizedCountry,
+      labels: {
+        headers: {
+          date: t('csv.headers.date'),
+          milestone: t('csv.headers.milestone'),
+          basis: t('csv.headers.basis'),
+          fiscalYearEnd: t('csv.headers.fiscalYearEnd'),
+          country: t('csv.headers.country'),
+          note: t('csv.headers.note'),
+        },
+        title: (id) => t(`intl.milestones.items.${id}.title`),
+        note: (id) => t(`intl.milestones.items.${id}.note`),
+        basis: (basis) => t(`intl.milestones.basis.${basis}`),
+      },
+    }),
+  });
   const jurisdictionKey =
     normalizedCountry === 'US' ? 'jurisdictionUs' : normalizedCountry === 'GB' ? 'jurisdictionUk' : 'jurisdictionOther';
 
@@ -234,6 +265,56 @@ export function InternationalTaxCalendarView({
           {t(`intl.${jurisdictionKey}`)}
         </p>
       </Card>
+
+      <section
+        aria-labelledby="intl-tax-milestones-heading"
+        className="accounting-panel-reveal mb-6 space-y-3"
+        data-testid="intl-tax-calendar-milestones"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 id="intl-tax-milestones-heading" className="text-sm font-semibold text-foreground">
+              {t('intl.milestones.title')}
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">{t('intl.milestones.hint')}</p>
+          </div>
+          <CsvExportButton
+            key={slug}
+            label={t('csv.export')}
+            ariaLabel={t('csv.exportMilestonesAria')}
+            errorText={t('csv.exportFailed')}
+            build={buildMilestonesCsv}
+            testId="intl-tax-calendar-export-csv"
+          />
+        </div>
+        <Card className="px-4 py-1">
+          <ol className="divide-y divide-border">
+            {milestones.map((m) => (
+              <li
+                key={m.id}
+                className="flex flex-wrap items-start gap-x-4 gap-y-1 py-3"
+                data-testid={`intl-tax-milestone-${m.id}`}
+              >
+                <time dateTime={m.date} className="w-28 shrink-0 text-sm font-medium tabular-nums text-foreground">
+                  {f.date(m.date)}
+                </time>
+                <div className="min-w-0 flex-1 basis-60 space-y-0.5">
+                  <p className="text-sm font-medium text-foreground">{t(`intl.milestones.items.${m.id}.title`)}</p>
+                  <p className="text-xs text-muted-foreground">{t(`intl.milestones.items.${m.id}.note`)}</p>
+                  {m.fiscalYearEnd && (
+                    <p className="text-xs text-subtle-foreground">
+                      {t('intl.milestones.fiscalYear', { date: f.date(m.fiscalYearEnd) })}
+                    </p>
+                  )}
+                </div>
+                <Badge variant={m.basis === 'typical' ? 'secondary' : 'outline'}>
+                  {t(`intl.milestones.basis.${m.basis}`)}
+                </Badge>
+              </li>
+            ))}
+          </ol>
+        </Card>
+      </section>
 
       <section aria-labelledby="intl-tax-guidance-heading" className="accounting-panel-reveal space-y-3" data-testid="intl-tax-calendar-guidance">
         <h2 id="intl-tax-guidance-heading" className="text-sm font-semibold text-foreground">
@@ -325,6 +406,7 @@ export function TaxCalendarPage() {
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
   const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const bookCurrency = (org.data?.slug === slug && org.data.baseCurrency) || 'VND';
   const booksEffective = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
       input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
@@ -461,13 +543,42 @@ export function TaxCalendarPage() {
 
   const hub = hubQuery.data;
   const kpis = useMemo(
-    () => (hub ? computeTaxCalendarKpis(hub.items, hub.summary) : null),
-    [hub],
+    () => (hub ? computeTaxCalendarKpis(hub.items, hub.summary, bookCurrency) : null),
+    [hub, bookCurrency],
   );
   const visibleItems = useMemo(
     () => (hub ? sortTaxCalendarItems(filterTaxCalendarItems(hub.items, filter)) : []),
     [hub, filter],
   );
+
+  const buildVnCsv = () => ({
+    filename: complianceCsvFilename(slug, 'tax-calendar', hub?.today ?? today),
+    csv: buildTaxCalendarCsv({
+      items: visibleItems,
+      bookCurrency,
+      labels: {
+        headers: {
+          dueDate: t('columns.dueDate'),
+          daysLeft: t('csv.headers.daysLeft'),
+          obligation: t('columns.obligation'),
+          period: t('columns.period'),
+          legalBasis: t('csv.headers.legalBasis'),
+          estimatedPayable: t('columns.estimatedPayable'),
+          currency: t('csv.headers.currency'),
+          readiness: t('columns.readiness'),
+          filingStatus: t('csv.headers.filingStatus'),
+          blockers: t('csv.headers.blockers'),
+          warnings: t('csv.headers.warnings'),
+          receiptNumber: t('csv.headers.receiptNumber'),
+          notes: t('csv.headers.notes'),
+        },
+        obligation: (item) => t(`obligations.${item.obligation}`),
+        period: (item) => formatTaxCalendarPeriod(item.period, locale),
+        readiness: (item) => t(`readiness.${item.readiness}`),
+        filingStatus: (item) => t(`filingStatus.${item.filingStatus}`),
+      },
+    }),
+  });
 
   const brief = briefQuery.data;
   const briefAiUsed = brief?.ai === 'used' && !brief.fallback;
@@ -740,12 +851,12 @@ export function TaxCalendarPage() {
               label={t('kpi.estimatedPayable')}
               value={
                 <MoneyText className="text-base sm:text-xl lg:text-2xl">
-                  {f.money(kpis.estimatedPayableVnd, 'VND')}
+                  {f.money(kpis.estimatedPayableVnd, bookCurrency)}
                 </MoneyText>
               }
               hint={
                 hub.summary.fctOpenCount > 0
-                  ? t('kpi.estimatedPayableFctHint', { amount: f.money(hub.summary.estimatedFctOutflowVnd, 'VND') })
+                  ? t('kpi.estimatedPayableFctHint', { amount: f.money(hub.summary.estimatedFctOutflowVnd, bookCurrency) })
                   : t('kpi.estimatedPayableHint')
               }
               className="min-w-0"
@@ -848,9 +959,20 @@ export function TaxCalendarPage() {
                 </Button>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite" data-testid="tax-calendar-row-count">
-              {t('table.showingCount', { shown: String(visibleItems.length), total: String(hub.items.length) })}
-            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite" data-testid="tax-calendar-row-count">
+                {t('table.showingCount', { shown: String(visibleItems.length), total: String(hub.items.length) })}
+              </p>
+              <CsvExportButton
+                key={hub.legalEntityId}
+                label={t('csv.export')}
+                ariaLabel={t('csv.exportCalendarAria')}
+                errorText={t('csv.exportFailed')}
+                build={buildVnCsv}
+                disabled={visibleItems.length === 0}
+                testId="tax-calendar-export-csv"
+              />
+            </div>
           </div>
 
           {/* Readiness Table (stacked mobile cards on 360px-390px via DataTable stacked) */}
@@ -931,7 +1053,7 @@ export function TaxCalendarPage() {
 
                     <TableCell data-label={t('columns.estimatedPayable')} className="text-right tabular-nums">
                       {item.estimatedAmountVnd !== null ? (
-                        <MoneyText>{f.money(item.estimatedAmountVnd, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(item.estimatedAmountVnd, bookCurrency)}</MoneyText>
                       ) : (
                         <span className="text-muted-foreground">-</span>
                       )}

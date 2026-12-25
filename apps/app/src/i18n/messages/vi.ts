@@ -68957,6 +68957,23 @@ export const vi = {
           link: 'Mở sao kê ngân hàng',
         },
       },
+      globalSteps: {
+        depreciation_fixed_assets: { title: 'Khấu hao tài sản cố định & tài sản vô hình (1510 / 1610)' },
+        allocation_prepaid_tools: { title: 'Phân bổ chi phí trả trước (1300)' },
+      },
+      csv: {
+        export: 'Xuất CSV',
+        exportAria: 'Xuất CSV khoản định kỳ tháng {month}',
+        exportFailed: 'Không lưu được tệp CSV. Vui lòng thử lại.',
+        headers: {
+          month: 'Tháng',
+          operation: 'Khoản định kỳ',
+          status: 'Trạng thái',
+          items: 'Số mục',
+          estimatedAmount: 'Số tiền ước tính',
+          currency: 'Tiền tệ',
+        },
+      },
       result: {
         title: 'Kết quả tạo đề xuất cuối tháng',
         depreciationCreated: 'Đã tạo đề xuất khấu hao và phân bổ trả trước trong Chứng từ chờ duyệt.',
@@ -71438,6 +71455,28 @@ export const vi = {
       title: 'Không có nghĩa vụ thuế nào phù hợp bộ lọc',
       hint: 'Thử chuyển sang phạm vi Cả năm hoặc xóa bộ lọc trạng thái để xem toàn bộ lịch thuế.',
     },
+    csv: {
+      export: 'Xuất CSV',
+      exportCalendarAria: 'Xuất CSV các nghĩa vụ thuế đang hiển thị',
+      exportMilestonesAria: 'Xuất CSV các mốc nhắc việc',
+      exportFailed: 'Không lưu được tệp CSV. Vui lòng thử lại.',
+      headers: {
+        daysLeft: 'Số ngày còn lại',
+        legalBasis: 'Căn cứ pháp lý',
+        currency: 'Tiền tệ',
+        filingStatus: 'Trạng thái nộp',
+        blockers: 'Lỗi chặn',
+        warnings: 'Lưu ý',
+        receiptNumber: 'Số biên nhận',
+        notes: 'Ghi chú',
+        date: 'Ngày dự kiến',
+        milestone: 'Mốc công việc',
+        basis: 'Loại nhắc việc',
+        fiscalYearEnd: 'Kết thúc năm tài chính',
+        country: 'Quốc gia',
+        note: 'Ghi chú',
+      },
+    },
     intl: {
       title: 'Nhắc việc chốt năm tài chính & kê khai',
       subtitle: 'Theo dõi các mốc chốt sổ năm tài chính, xuất báo cáo tài chính quốc tế và phối hợp nộp thuế tại quốc gia đăng ký.',
@@ -71464,6 +71503,69 @@ export const vi = {
       stepCorporateTitle: '4. Kê khai thuế thu nhập doanh nghiệp năm',
       stepCorporateBody: 'Kiểm tra chuẩn kế toán và tháng kết thúc năm tài chính trong Cài đặt kế toán, sau đó gửi bộ BCTC đã xuất cho đơn vị tư vấn thuế.',
       stepCorporateAction: 'Xem Cài đặt kế toán',
+      milestones: {
+        title: 'Mốc nhắc việc sắp tới',
+        hint: 'Tính từ tháng kết thúc năm tài chính. Đây là mốc nhắc để lên kế hoạch, không phải hạn nộp chính thức.',
+        fiscalYear: 'Năm tài chính kết thúc {date}',
+        basis: {
+          internal: 'Mốc kế hoạch',
+          typical: 'Ngày thường gặp, cần xác nhận',
+        },
+        items: {
+          quarter_close: {
+            title: 'Chốt sổ quý tài chính',
+            note: 'Đối chiếu ngân hàng, phải thu, phải trả và gom chứng từ thuế bán hàng, VAT hoặc GST.',
+          },
+          year_end_cutoff: {
+            title: 'Khóa số liệu cuối năm tài chính',
+            note: 'Ghi nhận hóa đơn, chi phí cuối cùng của năm và kiểm kê kho, tiền mặt.',
+          },
+          statements_draft: {
+            title: 'Lập nháp báo cáo tài chính năm',
+            note: 'Rà soát bảng cân đối kế toán, kết quả kinh doanh và lưu chuyển tiền tệ của năm vừa chốt.',
+          },
+          adviser_handoff: {
+            title: 'Gửi sổ sách cho đơn vị tư vấn thuế',
+            note: 'Gửi bộ báo cáo đã xuất và thống nhất các hạn nộp áp dụng cho doanh nghiệp.',
+          },
+          us_estimated_tax: {
+            title: 'Thuế tạm tính quý (công ty Mỹ)',
+            note: 'Thường là ngày 15 của tháng thứ 4, 6, 9 và 12 trong năm tính thuế.',
+          },
+          us_form_1120: {
+            title: 'Form 1120 hoặc xin gia hạn (công ty Mỹ)',
+            note: 'Thường là ngày 15 tháng thứ 4 sau năm tài chính. S corporation và partnership nộp sớm hơn một tháng.',
+          },
+          gb_corporation_tax_payment: {
+            title: 'Nộp tiền Corporation Tax (Anh)',
+            note: 'Thường là 9 tháng 1 ngày sau kỳ kế toán. Công ty lớn nộp theo nhiều đợt.',
+          },
+          gb_companies_house_accounts: {
+            title: 'Báo cáo Companies House (công ty tư nhân Anh)',
+            note: 'Thường là 9 tháng sau năm tài chính. Báo cáo năm đầu tiên theo quy tắc khác.',
+          },
+          gb_ct600: {
+            title: 'Tờ khai thuế công ty CT600 (Anh)',
+            note: 'Thường là 12 tháng sau khi kỳ kế toán kết thúc.',
+          },
+          sg_eci: {
+            title: 'Thu nhập chịu thuế ước tính ECI (Singapore)',
+            note: 'Thường trong 3 tháng sau năm tài chính. Một số công ty nhỏ được miễn.',
+          },
+          sg_annual_return: {
+            title: 'Báo cáo thường niên ACRA (Singapore)',
+            note: 'Thường trong 7 tháng sau năm tài chính với công ty tư nhân.',
+          },
+          sg_form_c: {
+            title: 'Form C-S hoặc Form C (Singapore)',
+            note: 'Thường là ngày 30/11 của năm sau năm kết thúc năm tài chính.',
+          },
+          au_bas: {
+            title: 'Tờ khai BAS theo quý (Úc)',
+            note: 'Thường là 28/10, 28/02, 28/04 và 28/07. Doanh nghiệp kê khai theo tháng có hạn khác.',
+          },
+        },
+      },
       disclaimer: 'Hạn nộp phụ thuộc vào quy định của quốc gia và loại hình doanh nghiệp. Vui lòng xác nhận hạn nộp chính thức với kế toán địa phương.',
     },
   },
