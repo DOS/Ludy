@@ -86,6 +86,7 @@ export interface HrAttendanceExceptionsCardProps {
   locale: Locale;
   localizationPack?: HrLocalizationPack;
   defaultDepartmentId?: string;
+  defaultLegalEntityId?: string;
   focusedMonth?: string | null;
   focusFreeze?: boolean;
   focusSignal?: number;
@@ -104,6 +105,7 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
     locale,
     localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     defaultDepartmentId = '',
+    defaultLegalEntityId = '',
     focusedMonth = null,
     focusFreeze = false,
     focusSignal = 0,
@@ -148,10 +150,11 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
   const prevScopeRef = useRef(currentScope);
   const lastRefreshSignalRef = useRef(refreshSignal);
   const lastFocusSignalRef = useRef(focusSignal);
-  const prevDepartmentIdRef = useRef(defaultDepartmentId);
+  const filterScopeKey = `${defaultDepartmentId}:${defaultLegalEntityId}`;
+  const prevFilterScopeRef = useRef(filterScopeKey);
 
   const queryMonthKey = selectedMonth ?? 'current';
-  const briefScopeKey = `${currentScope}:${queryMonthKey}:${defaultDepartmentId}:${locale}`;
+  const briefScopeKey = `${currentScope}:${queryMonthKey}:${defaultDepartmentId}:${defaultLegalEntityId}:${locale}`;
   const briefScopeRef = useRef(briefScopeKey);
   briefScopeRef.current = briefScopeKey;
 
@@ -206,15 +209,15 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
   }, [currentScope, purgeWithTrigger]);
 
   useEffect(() => {
-    if (prevDepartmentIdRef.current === defaultDepartmentId) return;
-    prevDepartmentIdRef.current = defaultDepartmentId;
+    if (prevFilterScopeRef.current === filterScopeKey) return;
+    prevFilterScopeRef.current = filterScopeKey;
     setReviewItemId(null);
     setDecisionNote('');
     setBatchConfirmOpen(false);
     setBatchNote('');
     setActionSuccess(null);
     setActionError(null);
-  }, [defaultDepartmentId]);
+  }, [filterScopeKey]);
 
   useEffect(() => {
     if (!isActive) {
@@ -293,6 +296,7 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
     queryFn: async ({ signal }) => {
       const outcome = await loadHrAttendanceExceptionWorkbench(actionDeps, {
         month: selectedMonth ?? undefined,
+        legalEntityId: defaultLegalEntityId || undefined,
         departmentId: defaultDepartmentId || undefined,
       });
       if (signal.aborted || !isTenantScopeCurrent()) {
@@ -333,6 +337,7 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
     queryFn: async ({ signal }) => {
       const outcome = await loadHrAttendanceWorkbenchAiStatus(actionDeps, {
         month: data?.month ?? selectedMonth ?? undefined,
+        legalEntityId: data?.legalEntityId ?? (defaultLegalEntityId || undefined),
         departmentId: defaultDepartmentId || undefined,
       });
       if (signal.aborted || !isTenantScopeCurrent()) {
@@ -370,6 +375,7 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
     queryFn: async ({ signal }) => {
       const outcome = await requestHrAttendanceWorkbenchBrief(actionDeps, {
         month: data?.month ?? selectedMonth ?? undefined,
+        legalEntityId: data?.legalEntityId ?? (defaultLegalEntityId || undefined),
         departmentId: defaultDepartmentId || undefined,
         lang: locale,
         checksOnly: true,
@@ -487,6 +493,14 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
           decision,
           note: decisionNote,
         });
+        if (outcome.ok && scopeRef.current === callScope && isTenantScopeCurrent()) {
+          void qc.invalidateQueries({
+            queryKey: hrOpsTodayAttendanceWatchesScopeKey(serverUrl, orgSlug),
+          });
+          if (mountedRef.current) {
+            onDecided?.();
+          }
+        }
         if (!mountedRef.current || scopeRef.current !== callScope || epochRef.current !== callEpoch) {
           return;
         }
@@ -512,10 +526,6 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
         );
         void workbenchQuery.refetch();
         void deterministicChecksQuery.refetch();
-        void qc.invalidateQueries({
-          queryKey: hrOpsTodayAttendanceWatchesScopeKey(serverUrl, orgSlug),
-        });
-        onDecided?.();
       } finally {
         if (scopeRef.current === callScope) inFlightRef.current = false;
         if (mountedRef.current && scopeRef.current === callScope) setSubmittingTarget(null);
@@ -526,6 +536,7 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
       isReadOnly,
       actionDeps,
       decisionNote,
+      isTenantScopeCurrent,
       onScopeRevoked,
       workbenchQuery.refetch,
       deterministicChecksQuery.refetch,
@@ -556,11 +567,19 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
     try {
       const outcome = await batchApproveCleanAttendanceWorkbenchItems(actionDeps, {
         month: data.month,
-        legalEntityId: data.legalEntityId,
+        legalEntityId: data.legalEntityId ?? (defaultLegalEntityId || undefined),
         items: filteredItems,
         viewerCapability: data.viewerCapability,
         note: batchNote,
       });
+      if (outcome.ok && scopeRef.current === callScope && isTenantScopeCurrent()) {
+        void qc.invalidateQueries({
+          queryKey: hrOpsTodayAttendanceWatchesScopeKey(serverUrl, orgSlug),
+        });
+        if (mountedRef.current) {
+          onDecided?.();
+        }
+      }
       if (!mountedRef.current || scopeRef.current !== callScope || epochRef.current !== callEpoch) {
         return;
       }
@@ -592,10 +611,6 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
       );
       void workbenchQuery.refetch();
       void deterministicChecksQuery.refetch();
-      void qc.invalidateQueries({
-        queryKey: hrOpsTodayAttendanceWatchesScopeKey(serverUrl, orgSlug),
-      });
-      onDecided?.();
     } finally {
       if (scopeRef.current === callScope) inFlightRef.current = false;
       if (mountedRef.current && scopeRef.current === callScope) setSubmittingTarget(null);
@@ -604,10 +619,12 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
     busy,
     isReadOnly,
     data,
+    defaultLegalEntityId,
     cleanBatch,
     filteredItems,
     batchNote,
     actionDeps,
+    isTenantScopeCurrent,
     onScopeRevoked,
     workbenchQuery.refetch,
     deterministicChecksQuery.refetch,
@@ -627,7 +644,7 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
     try {
       const outcome = await requestHrAttendanceWorkbenchBrief(actionDeps, {
         month: data.month,
-        legalEntityId: data.legalEntityId,
+        legalEntityId: data.legalEntityId ?? (defaultLegalEntityId || undefined),
         departmentId: defaultDepartmentId || undefined,
         lang: locale,
         checksOnly: false,
@@ -654,7 +671,16 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
         setBriefBusy(false);
       }
     }
-  }, [briefBusy, isReadOnly, data, actionDeps, defaultDepartmentId, locale, onScopeRevoked]);
+  }, [
+    briefBusy,
+    isReadOnly,
+    data,
+    defaultLegalEntityId,
+    actionDeps,
+    defaultDepartmentId,
+    locale,
+    onScopeRevoked,
+  ]);
 
   return (
     <View

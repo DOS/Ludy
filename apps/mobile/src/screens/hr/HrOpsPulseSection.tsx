@@ -430,6 +430,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const digestScopeKey = `${currentScope}:${months}:${locale}`;
   const digestScopeRef = useRef(digestScopeKey);
   digestScopeRef.current = digestScopeKey;
+  const attendanceCardOffsetYRef = useRef(0);
 
   const notifyScopeRevokedOnce = useCallback(
     (reason: 'module-disabled' | 'auth') => {
@@ -559,6 +560,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setKioskOfflineFocused(false);
     setKioskOfflineHighSkew(false);
     setAttendanceWorkbenchFocus(null);
+    attendanceCardOffsetYRef.current = 0;
     setVerifyingMfa(false);
     setMfaFeedback(null);
     setDigestBusy(false);
@@ -1176,7 +1178,10 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         month: options.month,
         signal: (prev?.signal ?? 0) + 1,
       }));
-      listRef.current?.scrollToEnd({ animated: true });
+      listRef.current?.scrollToOffset({
+        offset: Math.max(0, attendanceCardOffsetYRef.current),
+        animated: true,
+      });
     },
     [],
   );
@@ -1282,6 +1287,30 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
             onPress={() => void handleVerifyMfa()}
           />
         </Banner>
+      ) : null}
+
+      {!isAccessDenied && !isReadOnly ? (
+        <View
+          onLayout={(event) => {
+            attendanceCardOffsetYRef.current = event.nativeEvent.layout.y;
+          }}
+        >
+          <HrAttendanceExceptionsCard
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            locale={locale}
+            localizationPack={localizationPack}
+            focusedMonth={attendanceWorkbenchFocus?.month ?? null}
+            focusFreeze={attendanceWorkbenchFocus?.focus === 'freeze'}
+            focusSignal={attendanceWorkbenchFocus?.signal ?? 0}
+            isActive={isActive}
+            isReadOnly={isReadOnly}
+            refreshSignal={attendanceWorkbenchRefreshSignal}
+            onDecided={handleAttendanceWorkbenchDecided}
+            onScopeRevoked={notifyScopeRevokedOnce}
+          />
+        </View>
       ) : null}
 
       {!isAccessDenied && !isReadOnly ? (
@@ -1418,22 +1447,6 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const listFooter =
     !isAccessDenied && !isReadOnly ? (
       <View style={{ gap: 12, marginTop: 18 }}>
-        <HrAttendanceExceptionsCard
-          serverUrl={serverUrl}
-          orgSlug={orgSlug}
-          userId={userId}
-          locale={locale}
-          localizationPack={localizationPack}
-          focusedMonth={attendanceWorkbenchFocus?.month ?? null}
-          focusFreeze={attendanceWorkbenchFocus?.focus === 'freeze'}
-          focusSignal={attendanceWorkbenchFocus?.signal ?? 0}
-          isActive={isActive}
-          isReadOnly={isReadOnly}
-          refreshSignal={attendanceWorkbenchRefreshSignal}
-          onDecided={handleAttendanceWorkbenchDecided}
-          onScopeRevoked={notifyScopeRevokedOnce}
-        />
-
         <HrKioskOfflineQueueSection
           serverUrl={serverUrl}
           orgSlug={orgSlug}

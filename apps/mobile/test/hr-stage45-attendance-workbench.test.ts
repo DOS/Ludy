@@ -1249,4 +1249,43 @@ describe('Stage 45 S45-4: Hygiene, Zero Workspace Imports, minHeight: 48, #1210 
     expect(tVi('hr.ops.feed.items.hr-attendance-pre-payroll-unfrozen')).toContain('Bảng công');
     expect(tEn('hr.ops.feed.items.hr-attendance-pre-payroll-unfrozen')).toContain('timesheet');
   });
+
+  it('wires accurate watch scroll offset, team-switch mount retention, legalEntityId scoping, and background-safe watch invalidation', () => {
+    const opsPulseSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrOpsPulseSection.tsx'),
+      'utf8',
+    );
+    expect(opsPulseSrc).toContain('attendanceCardOffsetYRef');
+    expect(opsPulseSrc).toContain('attendanceCardOffsetYRef.current = event.nativeEvent.layout.y');
+    expect(opsPulseSrc).toContain('offset: Math.max(0, attendanceCardOffsetYRef.current)');
+    expect(opsPulseSrc).not.toContain('scrollToEnd(');
+
+    const teamSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrTeamConsoleView.tsx'),
+      'utf8',
+    );
+    expect(teamSrc).toContain('hasManagedTeamInScope');
+    expect(teamSrc).toContain('defaultLegalEntityId={selectedDepartmentLegalEntityId}');
+
+    const cardSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrAttendanceExceptionsCard.tsx'),
+      'utf8',
+    );
+    const decideBlock = cardSrc.slice(
+      cardSrc.indexOf('const handleDecideItem'),
+      cardSrc.indexOf('const handleBatchApproveClean'),
+    );
+    expect(decideBlock.indexOf('hrOpsTodayAttendanceWatchesScopeKey')).toBeGreaterThan(-1);
+    expect(decideBlock.indexOf('hrOpsTodayAttendanceWatchesScopeKey')).toBeLessThan(
+      decideBlock.indexOf('epochRef.current !== callEpoch'),
+    );
+    const batchBlock = cardSrc.slice(
+      cardSrc.indexOf('const handleBatchApproveClean'),
+      cardSrc.indexOf('const handleGenerateLyBrief'),
+    );
+    expect(batchBlock.indexOf('hrOpsTodayAttendanceWatchesScopeKey')).toBeGreaterThan(-1);
+    expect(batchBlock.indexOf('hrOpsTodayAttendanceWatchesScopeKey')).toBeLessThan(
+      batchBlock.indexOf('epochRef.current !== callEpoch'),
+    );
+  });
 });
