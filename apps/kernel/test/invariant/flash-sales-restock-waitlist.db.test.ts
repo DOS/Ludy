@@ -740,14 +740,15 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     expect(erasedRows.items[0]!.partyEmail).toBeNull();
     expect(erasedRows.items[0]!.partyPhone).toBeNull();
 
-    // Pending send-notice proposal carries zero PII and fails closed when approved after PDPL erasure.
+    // Pending send-notice proposal carries zero PII and is automatically rejected by engage_proposal_erase_gone() on PDPL erasure,
+    // so approving it afterwards fails closed with 409 PROPOSAL_DECIDED and queues zero emails.
     await expect(
       rt.execute(
         'kernel.proposal.approve',
         { id: proposed.proposalId, revision: 1 },
         { actor: asUser(org.owner, 'aal2'), orgId: org.orgId },
       ),
-    ).rejects.toMatchObject({ code: 'RESTOCK_WAITLIST_NOT_FOUND', status: 404 });
+    ).rejects.toMatchObject({ code: 'PROPOSAL_DECIDED', status: 409 });
 
     const sentAfterErase = await withAdmin((c) =>
       c.query<{ cnt: string }>(

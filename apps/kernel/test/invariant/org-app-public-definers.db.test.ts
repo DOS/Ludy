@@ -83,9 +83,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12849 (Wave I5, graduated from Step 0 #12884): ludy_social.landing_page_restock_waitlist_join(text,jsonb) graduated to CHECKED below.
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card_link_view graduated to CHECKED below.
   // #12908 (Wave 25-1, graduated from Step 0b #12942): ludy_finance.payment_collection_hook_lookup and payment_collection_hook_put_notice graduated to CHECKED below.
-  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): Tingee supplier batch payout webhook lookup and notice park definers (mirroring bank_feed_hook_*).
-  { fn: 'ludy_finance.disbursement_hook_lookup(text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-disbursement-webhook.ts', secdef: true, appExecutable: true, reason: '#12945 (Wave 26-1 Tingee supplier disbursement webhook lookup definer)', expires: '2027-03-31' },
-  { fn: 'ludy_finance.disbursement_hook_put_notice(uuid,text,text,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-disbursement-webhook.ts', secdef: true, appExecutable: true, reason: '#12945 (Wave 26-1 Tingee supplier disbursement webhook notice park definer)', expires: '2027-03-31' },
+  // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_lookup and disbursement_hook_put_notice graduated to CHECKED below.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -164,16 +162,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): all 3 ludy_email.provider_account_secret_{put,get,drop} definers graduated to EXEMPT below.
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[]) graduated to EXEMPT below.
-  [
-    'ludy_finance.disbursement_hook_set(uuid,text)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id owner role); only reachable after Runtime enforces MODULE_OFF and entitlement via R3 finance.disbursement.hook_set (#12945)',
-    { reason: '#12945 (Wave 26-1 Tingee supplier disbursement webhook hook set/rotate definer)', expires: '2027-03-31' },
-  ],
-  [
-    'ludy_finance.disbursement_hook_status(uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (#12945)',
-    { reason: '#12945 (Wave 26-1 Tingee supplier disbursement webhook hook status definer)', expires: '2027-03-31' },
-  ],
+  // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_{set,status} graduated to EXEMPT below.
   [
     'ludy_kernel.invite_org_id(uuid,text,boolean)',
     'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053); read-only invite org lookup for pre-lock billing seat ceiling resolution (#12738)',
@@ -248,6 +237,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_finance.bank_feed_notice_enqueue_capped(text,text[])', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.misa_amis_callback_claim(integer)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'misa-amis-callback-relay.ts', secdef: true, appExecutable: false },
   { fn: 'ludy_finance.bank_feed_hook_lookup(text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-hook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.disbursement_hook_lookup(text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-disbursement-webhook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.disbursement_hook_put_notice(uuid,text,text,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-disbursement-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.bank_feed_hook_put_notice(uuid,text,text,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-hook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.payment_collection_hook_lookup(text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-collection-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.payment_collection_hook_put_notice(uuid,text,text,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-collection-webhook.ts', secdef: true, appExecutable: true },
@@ -461,6 +452,8 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_finance.account_number_is_own(text)', 'sealed-context definer (requires ctx_org_id); only reachable inside Runtime-gated finance bank-rule and voucher commands/queries'],
   ['ludy_finance.bank_account_rule_hash(integer,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.disbursement_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id owner role); only reachable after Runtime enforces MODULE_OFF and entitlement via R3 finance.disbursement.hook_set (#12946)'],
+  ['ludy_finance.disbursement_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (#12946)'],
   ['ludy_finance.bank_feed_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_notice_enqueue(text,text[])', 'orgless webhook pending-buffer enqueue (stores no org data; worker claim/sweep gates on org_app_on and runtime.appOn)'],
   ['ludy_finance.bank_party_rule_hash(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

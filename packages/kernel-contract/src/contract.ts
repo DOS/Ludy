@@ -63,6 +63,7 @@ export type ContractRouter = {
   household: typeof financeContractParts.household;
   supplierBank: typeof financeContractParts.supplierBank;
   supplierPayment: typeof financeContractParts.supplierPayment;
+  disbursement: typeof financeContractParts.disbursement;
   paymentCollection: typeof financeContractParts.paymentCollection;
   paymentReminders: typeof financeContractParts.paymentReminders;
   einvoice: typeof financeContractParts.einvoice;
@@ -181,6 +182,7 @@ export const contract: ContractRouter = {
   household: financeContractParts.household,
   supplierBank: financeContractParts.supplierBank,
   supplierPayment: financeContractParts.supplierPayment,
+  disbursement: financeContractParts.disbursement,
   paymentCollection: financeContractParts.paymentCollection,
   paymentReminders: financeContractParts.paymentReminders,
   einvoice: financeContractParts.einvoice,

@@ -537,6 +537,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_payment_collection_live.sql',
       // #12848 (Wave I4 Unified Multi-Channel Campaign Workspace): org_purge restates the full table list adding ludy_social.marketing_campaign_item and ludy_social.marketing_campaign ahead of ludy_social.campaign_qr_scan_daily, preserving the meetings translation policy intact.
       'ludy_social_marketing_campaigns.sql',
+      // #12946 (Wave 26-1 Tingee supplier batch payout): org_purge restates the full table list adding the 6 ludy_finance.disbursement_* tables ahead of supplier_payment, preserving the meetings translation policy intact.
+      'ludy_finance_supplier_disbursement.sql',
       // #12849 (Wave I5 flash sales & restock waitlist): org_purge restates the full table list adding ludy_crm.restock_waitlist ahead of landing_page_catalog_item and party, preserving the meetings translation policy intact.
       'ludy_social_flash_sales_restock_waitlist.sql',
     ]);

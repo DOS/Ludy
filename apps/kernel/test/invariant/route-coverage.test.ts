@@ -338,15 +338,14 @@ const PUBLIC: Record<string, string> = {
     'Wave 25-1 (#12908, graduated from Step 0 #12907): Tingee live payment collection signed webhook at per-connection :hookKey address (mirrors /api/bank-feed/:provider/webhook/:hookKey: per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window and files pending finance.voucher.record proposal)',
   '/api/payment-collection/:provider/webhook/:orgId':
     'Wave 25-1 (#12908, graduated from Step 0 #12907): sandbox-only payment collection webhook route (dev/tests only, raw-body HMAC-SHA512 + +/-5 min replay window, per-IP rate limit, 16 KB cap, never opens live org credentials)',
+  '/api/payment-disbursement/:provider/webhook/:hookKey':
+    'Wave 26-1 (#12946, graduated from Step 0 #12945, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook at per-connection :hookKey address (per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window and queues only pending finance.voucher.record proposals)',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
-const PENDING: Record<string, string> = {
-  '/api/payment-disbursement/:provider/webhook/:hookKey':
-    'Wave 26-1 (Step 0 #12945, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook at per-connection :hookKey address (mirrors /api/bank-feed/:provider/webhook/:hookKey: per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window and queues only pending finance.voucher.record proposals)',
-};
+const PENDING: Record<string, string> = {};
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
 const WEB_DIST = mkdtempSync(join(tmpdir(), 'ludy-route-coverage-'));
@@ -376,6 +375,7 @@ function app(authenticate: HttpDeps['authenticate']) {
     // An adapter that takes signed notices, so the bank feed route is registered and listed (ADR-0039, #2044).
     bankFeedWebhooks: { bank_sandbox: { id: 'bank_sandbox', hosts: [], verifyWebhook: () => [] } } as unknown as NonNullable<HttpDeps['bankFeedWebhooks']>,
     bankFeedHooks: { bank_tingee: { id: 'bank_tingee', hosts: [], hookTimestampFresh: () => true, verifyHook: () => 'ok' } } as unknown as NonNullable<HttpDeps['bankFeedHooks']>,
+    disbursementHooks: { disbursement_tingee: { id: 'disbursement_tingee', hosts: [], isTimestampFresh: () => true, verifyWebhook: () => ({ ok: false, reason: 'signature' }) } } as unknown as NonNullable<HttpDeps['disbursementHooks']>,
     paymentCollectionLiveHooks: { tingee: { id: 'tingee', hosts: [], isTimestampFresh: () => true, verifyWebhook: () => ({ ok: false, reason: 'malformed' }) } } as unknown as NonNullable<HttpDeps['paymentCollectionLiveHooks']>,
     paymentCollectionHooks: { sandbox: { provider: { id: 'sandbox', hosts: [], isTimestampFresh: () => true, verifyWebhook: () => ({ ok: false, reason: 'malformed' }) }, resolveSecret: async () => null } } as unknown as NonNullable<HttpDeps['paymentCollectionHooks']>,
     // A marketplace that takes signed pushes, so its route is registered and listed (#4346).
