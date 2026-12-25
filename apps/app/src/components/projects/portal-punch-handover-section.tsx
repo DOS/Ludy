@@ -67,7 +67,7 @@ export function PortalPunchHandoverSection({
         </div>
         {visibleHandovers.length > 0 && (
           <Badge variant="outline" className="tabular-nums">
-            {t('handoverCountBadge', { count: visibleHandovers.length })}
+            {t('handoverCountBadge', { count: String(visibleHandovers.length) })}
           </Badge>
         )}
       </div>
@@ -84,7 +84,7 @@ export function PortalPunchHandoverSection({
                 data-testid="portal-punch-readiness-badge"
               >
                 {punchReadiness.openCritical > 0
-                  ? t('openCriticalBadge', { count: punchReadiness.openCritical })
+                  ? t('openCriticalBadge', { count: String(punchReadiness.openCritical) })
                   : t('readyForHandoverBadge')}
               </Badge>
             </div>
@@ -144,7 +144,7 @@ export function PortalPunchHandoverSection({
                 className="text-xs text-muted-foreground"
                 data-testid="portal-punch-readiness-waived"
               >
-                {t('waivedNote', { count: punchReadiness.waived })}
+                {t('waivedNote', { count: String(punchReadiness.waived) })}
               </p>
             )}
           </CardContent>

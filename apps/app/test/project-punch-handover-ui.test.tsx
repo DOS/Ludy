@@ -389,13 +389,53 @@ describe('ProjectPunchHandoverPanel SSR & role gating', () => {
   });
 });
 
+function samplePunchList(
+  items: ProjectPunchItemView[],
+  summary: ProjectPunchListSummary = sampleSummary(),
+  canManage = true,
+): ProjectPunchItemListResult {
+  return {
+    projectId: PROJECT_ID,
+    items,
+    summary,
+    canManage,
+  };
+}
+
+function sampleHandoverList(
+  items: ProjectHandoverView[],
+  punchSummary: ProjectPunchListSummary = sampleSummary(),
+  canManage = true,
+): ProjectHandoverListResult {
+  return {
+    projectId: PROJECT_ID,
+    items,
+    punchSummary,
+    canManage,
+  };
+}
+
 describe('ProjectPunchHandoverPanel interactive handover gates & immutability', () => {
   const harness = createScopedDomHarness();
+
+  async function mountPanel(overrides: Partial<ProjectPunchHandoverPanelProps> = {}) {
+    const locale = activeLocale();
+    const props = defaultPanelProps(overrides);
+    return harness.render(
+      <IntlProvider locale={locale} messages={catalog(locale)}>
+        <QueryClientProvider client={rpcState.queryClient}>
+          <ProjectPunchHandoverPanel {...props} />
+        </QueryClientProvider>
+      </IntlProvider>,
+    );
+  }
 
   beforeEach(() => {
     harness.install();
     rpcState.markReadyCalls.length = 0;
     rpcState.signCalls.length = 0;
+    rpcState.transitionCalls.length = 0;
+    rpcState.createPunchCalls.length = 0;
     rpcState.queryClient.clear();
   });
 

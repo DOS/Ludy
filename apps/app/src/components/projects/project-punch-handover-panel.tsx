@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   PROJECT_HANDOVER_CLIENT_CONTACT_MAX,
   PROJECT_HANDOVER_CLIENT_NAME_MAX,
+  PROJECT_HANDOVER_LIST_LIMIT_MAX,
   PROJECT_HANDOVER_NUMBER_MAX,
   PROJECT_HANDOVER_SCOPE_SUMMARY_MAX,
   PROJECT_HANDOVER_SIGNED_BY_MAX,
@@ -904,6 +905,7 @@ function HandoverFormDialog({
   const [clientContact, setClientContact] = useState('');
   const [scopeSummary, setScopeSummary] = useState('');
   const [signEnvelopeId, setSignEnvelopeId] = useState('');
+  const [customEnvelopeMode, setCustomEnvelopeMode] = useState(false);
   const [clearUnavailableEnvelope, setClearUnavailableEnvelope] = useState(false);
   const [portalVisible, setPortalVisible] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -943,6 +945,7 @@ function HandoverFormDialog({
     setWaitingReload(false);
     setExpectedUpdatedAt(currentUpdatedAt);
     setSnapshotUpdatedAt(currentUpdatedAt);
+    setCustomEnvelopeMode(false);
     setClearUnavailableEnvelope(false);
 
     if (mode === 'edit' && handover) {
@@ -1227,11 +1230,17 @@ function HandoverFormDialog({
           {canLinkEsign ? (
             <div className="space-y-1.5">
               <Label htmlFor={signEnvelopeIdField}>{t('handoverForm.signEnvelopeLabel')}</Label>
-              {selectableEnvelopes.length > 0 || missingLinkedEnvelopeOption ? (
+              {!customEnvelopeMode && (selectableEnvelopes.length > 0 || missingLinkedEnvelopeOption) ? (
                 <NativeSelect
                   id={signEnvelopeIdField}
                   value={signEnvelopeId}
-                  onChange={(e) => setSignEnvelopeId(e.target.value)}
+                  onChange={(e) => {
+                    if (e.target.value === '__custom__') {
+                      setCustomEnvelopeMode(true);
+                      return;
+                    }
+                    setSignEnvelopeId(e.target.value);
+                  }}
                   className="w-full [&>select]:min-h-11"
                   data-testid="handover-form-sign-envelope"
                 >
@@ -1248,6 +1257,9 @@ function HandoverFormDialog({
                       {`${env.title} (${env.status})`}
                     </NativeSelectOption>
                   ))}
+                  <NativeSelectOption value="__custom__">
+                    {t('handoverForm.customSignEnvelopeOption')}
+                  </NativeSelectOption>
                 </NativeSelect>
               ) : (
                 <Input
@@ -1476,9 +1488,9 @@ function HandoverMarkReadyDialog({
 
           <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
             {t('markReadyDialog.punchReadinessSummary', {
-              total: punchSummary.total,
-              verified: punchSummary.verifiedCount,
-              openCritical: punchSummary.openCriticalCount,
+              total: String(punchSummary.total),
+              verified: String(punchSummary.verifiedCount),
+              openCritical: String(punchSummary.openCriticalCount),
             })}
           </div>
 
@@ -1490,7 +1502,7 @@ function HandoverMarkReadyDialog({
               <div className="flex items-start gap-2">
                 <ProjectIcon name="alertTriangle" className="mt-0.5 text-destructive" />
                 <p className="text-sm font-medium text-destructive">
-                  {t('openCriticalGate.warning', { count: punchSummary.openCriticalCount })}
+                  {t('openCriticalGate.warning', { count: String(punchSummary.openCriticalCount) })}
                 </p>
               </div>
               <div className="flex min-h-11 items-start gap-2.5">
@@ -1502,7 +1514,7 @@ function HandoverMarkReadyDialog({
                 />
                 <Label htmlFor={ackId} className="cursor-pointer text-xs font-medium text-foreground">
                   {t('openCriticalGate.markReadyCheckbox', {
-                    count: punchSummary.openCriticalCount,
+                    count: String(punchSummary.openCriticalCount),
                   })}
                 </Label>
               </div>
@@ -1587,6 +1599,7 @@ function HandoverSignDialog({
 
   const [signedByClientName, setSignedByClientName] = useState('');
   const [signEnvelopeId, setSignEnvelopeId] = useState('');
+  const [customEnvelopeMode, setCustomEnvelopeMode] = useState(false);
   const [clearUnavailableEnvelope, setClearUnavailableEnvelope] = useState(false);
   const [portalVisible, setPortalVisible] = useState(false);
   const [acknowledgeOpenCritical, setAcknowledgeOpenCritical] = useState(false);
@@ -1626,6 +1639,7 @@ function HandoverSignDialog({
     setExpectedUpdatedAt(handover?.updatedAt ?? '');
     setSignedByClientName(handover?.clientName ?? '');
     setSignEnvelopeId(handover?.signEnvelopeId ?? '');
+    setCustomEnvelopeMode(false);
     setClearUnavailableEnvelope(false);
     setPortalVisible(handover?.portalVisible ?? false);
     // Fresh unchecked-by-default human confirmation on every open.
@@ -1761,11 +1775,17 @@ function HandoverSignDialog({
           {canLinkEsign ? (
             <div className="space-y-1.5">
               <Label htmlFor={envelopeIdField}>{t('signDialog.signEnvelopeLabel')}</Label>
-              {completedEnvelopes.length > 0 || missingCompletedEnvelopeOption ? (
+              {!customEnvelopeMode && (completedEnvelopes.length > 0 || missingCompletedEnvelopeOption) ? (
                 <NativeSelect
                   id={envelopeIdField}
                   value={signEnvelopeId}
-                  onChange={(e) => setSignEnvelopeId(e.target.value)}
+                  onChange={(e) => {
+                    if (e.target.value === '__custom__') {
+                      setCustomEnvelopeMode(true);
+                      return;
+                    }
+                    setSignEnvelopeId(e.target.value);
+                  }}
                   className="w-full [&>select]:min-h-11"
                   data-testid="handover-sign-envelope-input"
                 >
@@ -1782,6 +1802,9 @@ function HandoverSignDialog({
                       {env.title}
                     </NativeSelectOption>
                   ))}
+                  <NativeSelectOption value="__custom__">
+                    {t('handoverForm.customSignEnvelopeOption')}
+                  </NativeSelectOption>
                 </NativeSelect>
               ) : (
                 <Input
@@ -1833,7 +1856,7 @@ function HandoverSignDialog({
               <div className="flex items-start gap-2">
                 <ProjectIcon name="alertTriangle" className="mt-0.5 text-destructive" />
                 <p className="text-sm font-medium text-destructive">
-                  {t('openCriticalGate.warning', { count: punchSummary.openCriticalCount })}
+                  {t('openCriticalGate.warning', { count: String(punchSummary.openCriticalCount) })}
                 </p>
               </div>
               <div className="flex min-h-11 items-start gap-2.5">
@@ -1845,7 +1868,7 @@ function HandoverSignDialog({
                 />
                 <Label htmlFor={ackId} className="cursor-pointer text-xs font-medium text-foreground">
                   {t('openCriticalGate.signCheckbox', {
-                    count: punchSummary.openCriticalCount,
+                    count: String(punchSummary.openCriticalCount),
                   })}
                 </Label>
               </div>
@@ -1996,6 +2019,7 @@ export function ProjectPunchHandoverPanel({
   const [photoBlobMap, setPhotoBlobMap] = useState<
     Record<string, { url: string | null; blob: Blob | null; loading: boolean; error: boolean }>
   >({});
+  const [photoRetryNonce, setPhotoRetryNonce] = useState(0);
   const objectUrlMapRef = useRef<Map<string, string>>(new Map());
   const mountedRef = useRef(true);
   const scopeKeyRef = useRef(`${slug}:${projectId}`);
@@ -2403,7 +2427,7 @@ export function ProjectPunchHandoverPanel({
       cancelled = true;
       controller.abort();
     };
-  }, [activePhotoIdsKey, slug, doApiFetch]);
+  }, [activePhotoIdsKey, photoRetryNonce, slug, doApiFetch]);
 
   const reloadAll = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: orpc.projects.punchItems.list.key() });
@@ -2622,7 +2646,7 @@ export function ProjectPunchHandoverPanel({
     } catch (err) {
       if (isPunchPhotoLimitError(err)) {
         setUploadError(
-          t('errors.photoLimitReached', { max: PROJECT_PUNCH_ITEM_PHOTOS_MAX_PER_ITEM }),
+          t('errors.photoLimitReached', { max: String(PROJECT_PUNCH_ITEM_PHOTOS_MAX_PER_ITEM) }),
         );
       } else if (isPunchItemLockedError(err)) {
         setUploadError(t('errors.punchLocked'));
@@ -2645,6 +2669,16 @@ export function ProjectPunchHandoverPanel({
           orgSlug: slug,
           doApiFetch,
         }));
+      if (!existing && mountedRef.current) {
+        const objectUrl = URL.createObjectURL(blob);
+        const prevUrl = objectUrlMapRef.current.get(photo.id);
+        if (prevUrl) URL.revokeObjectURL(prevUrl);
+        objectUrlMapRef.current.set(photo.id, objectUrl);
+        setPhotoBlobMap((prev) => ({
+          ...prev,
+          [photo.id]: { url: objectUrl, blob, loading: false, error: false },
+        }));
+      }
       triggerBlobDownload(blob, photo.filename || `punch-photo-${photo.id}.jpg`);
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -2828,8 +2862,8 @@ export function ProjectPunchHandoverPanel({
             </p>
             <p className="text-xs text-muted-foreground">
               {t('kpi.openHint', {
-                open: punchSummary.openCount,
-                inProgress: punchSummary.inProgressCount,
+                open: String(punchSummary.openCount),
+                inProgress: String(punchSummary.inProgressCount),
               })}
             </p>
           </CardContent>
@@ -2885,7 +2919,7 @@ export function ProjectPunchHandoverPanel({
               {punchSummary.verifiedCount}
             </p>
             <p className="text-xs text-muted-foreground" data-testid="punch-kpi-waived">
-              {t('kpi.waivedHint', { count: punchSummary.waivedCount })}
+              {t('kpi.waivedHint', { count: String(punchSummary.waivedCount) })}
             </p>
           </CardContent>
         </Card>
@@ -2901,7 +2935,7 @@ export function ProjectPunchHandoverPanel({
             </p>
             {isPunchListTruncated && (
               <p className="text-xs text-muted-foreground">
-                {t('kpi.photosLoadedHint', { count: rawPunchItems.length })}
+                {t('kpi.photosLoadedHint', { count: String(rawPunchItems.length) })}
               </p>
             )}
           </CardContent>
@@ -3132,12 +3166,12 @@ export function ProjectPunchHandoverPanel({
                   <AlertDescription className="text-xs">
                     {hasActiveServerPunchFilters
                       ? t('filters.truncatedFilteredNotice', {
-                          limit: PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX,
+                          limit: String(PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX),
                         })
                       : t('filters.truncatedNotice', {
-                          loaded: rawPunchItems.length,
-                          total: punchSummary.total,
-                          limit: PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX,
+                          loaded: String(rawPunchItems.length),
+                          total: String(punchSummary.total),
+                          limit: String(PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX),
                         })}
                   </AlertDescription>
                 </Alert>
@@ -3198,7 +3232,7 @@ export function ProjectPunchHandoverPanel({
                           </span>
                         )}
                         <span className="tabular-nums">
-                          {t('detail.photoCountShort', { count: item.photoCount })}
+                          {t('detail.photoCountShort', { count: String(item.photoCount) })}
                         </span>
                       </div>
                     </button>
@@ -3428,7 +3462,7 @@ export function ProjectPunchHandoverPanel({
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h4 className="text-sm font-semibold text-foreground">
-                            {t('photos.heading', { count: activePhotos.length })}
+                            {t('photos.heading', { count: String(activePhotos.length) })}
                           </h4>
                           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('photos.filterAria')}>
                             {PHOTO_KIND_FILTERS.map((kind) => (
@@ -3563,7 +3597,13 @@ export function ProjectPunchHandoverPanel({
                                 >
                                   <button
                                     type="button"
-                                    onClick={() => setLightboxPhotoId(photo.id)}
+                                    onClick={() => {
+                                      if (blobEntry?.error) {
+                                        setPhotoRetryNonce((n) => n + 1);
+                                        return;
+                                      }
+                                      setLightboxPhotoId(photo.id);
+                                    }}
                                     className="block w-full overflow-hidden rounded-md border border-border bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                     aria-label={t('photos.previewAria', {
                                       filename: photo.filename || photo.kind,
@@ -3577,10 +3617,17 @@ export function ProjectPunchHandoverPanel({
                                         className="h-36 w-full object-cover"
                                       />
                                     ) : (
-                                      <div className="flex h-36 items-center justify-center text-xs text-muted-foreground">
-                                        {blobEntry?.error
-                                          ? t('photos.previewFailed')
-                                          : t('photos.loadingPreview')}
+                                      <div className="flex h-36 flex-col items-center justify-center gap-1 px-2 text-center text-xs text-muted-foreground">
+                                        <span>
+                                          {blobEntry?.error
+                                            ? t('photos.previewFailed')
+                                            : t('photos.loadingPreview')}
+                                        </span>
+                                        {blobEntry?.error && (
+                                          <span className="font-medium text-primary underline">
+                                            {t('photos.retryPreview')}
+                                          </span>
+                                        )}
                                       </div>
                                     )}
                                   </button>
@@ -3719,6 +3766,16 @@ export function ProjectPunchHandoverPanel({
               </NativeSelect>
             </div>
           </div>
+
+          {handoverItems.length >= PROJECT_HANDOVER_LIST_LIMIT_MAX && (
+            <Alert data-testid="handovers-list-truncated-notice">
+              <AlertDescription className="text-xs">
+                {t('filters.handoversTruncatedNotice', {
+                  limit: String(PROJECT_HANDOVER_LIST_LIMIT_MAX),
+                })}
+              </AlertDescription>
+            </Alert>
+          )}
 
           {handoverListQuery.isPending && !handoverListQuery.data ? (
             <ListSkeleton rows={3} />

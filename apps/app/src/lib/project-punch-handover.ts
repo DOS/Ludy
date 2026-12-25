@@ -4,6 +4,7 @@
 // guards, optimistic-concurrency error helpers, and open-critical handover gate utilities
 // for Project Punch List, Site Photo Verification & Client Handover Studio.
 import {
+  PROJECT_HANDOVER_LIST_LIMIT_MAX,
   PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX,
   PROJECT_PUNCH_ITEM_PHOTO_ALLOWED_MIMES,
   PROJECT_PUNCH_ITEM_PHOTO_CAPTION_MAX,
@@ -51,7 +52,7 @@ import {
 import { apiErrorFromResponse, retryWhileBusy } from './errors.ts';
 
 export const PROJECT_PUNCH_ITEM_DEFAULT_LIMIT = PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX;
-export const PROJECT_HANDOVER_DEFAULT_LIMIT = 20;
+export const PROJECT_HANDOVER_DEFAULT_LIMIT = PROJECT_HANDOVER_LIST_LIMIT_MAX;
 
 export const PROJECT_PUNCH_ITEM_PHOTO_ALLOWED_EXTENSIONS = [
   '.png',
