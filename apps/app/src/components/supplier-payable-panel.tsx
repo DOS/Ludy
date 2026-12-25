@@ -275,12 +275,12 @@ export function SupplierPayablePanel({
   const visible = orgMatchesSlug && (rows.length > 0 || requests.length > 0);
   // The Home action "Trả nhà cung cấp" links here (#supplier-payable): the invoices to pay arrive after the page opens, so the panel brings itself into view and takes the focus when it shows for that link (lean nav F10, #4800).
   // When nothing waits to be paid, that link still gets its answer, once the list has been read: the panel says so, and is otherwise absent.
-  const linked = typeof window !== 'undefined' && window.location.hash === '#supplier-payable';
+  const linked = typeof window !== 'undefined' && window.location?.hash === '#supplier-payable';
   const none = orgMatchesSlug && !visible && linked && list.data !== undefined;
   const shown = visible || none;
 
   useEffect(() => {
-    if (!shown || window.location.hash !== '#supplier-payable') return;
+    if (!shown || typeof window === 'undefined' || window.location?.hash !== '#supplier-payable') return;
     const section = document.getElementById('supplier-payable');
     section?.scrollIntoView({ block: 'start' });
     section?.focus({ preventScroll: true });

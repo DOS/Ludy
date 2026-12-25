@@ -361,7 +361,8 @@ describe('Supplier Payment Planner pure decimal.js engine (#12691)', () => {
     expect(getCurrencyMinorUnits('USD')).toBe(2);
     expect(getCurrencyMinorUnits('EUR')).toBe(2);
     expect(getCurrencyMinorUnits('KWD')).toBe(3);
-    expect(getCurrencyMinorUnits('constructor')).toBe(2);
+    expect(getCurrencyMinorUnits('CHF')).toBe(2);
+    expect(getCurrencyMinorUnits('constructor')).toBe(0);
   });
 
   it('classifies readiness into four disjoint buckets', () => {
@@ -648,7 +649,10 @@ describe('SupplierPayablePanel & SupplierPaymentsPanel UI, safety controls, and 
     const blobPromises = new Map<string, Promise<string>>();
     const createObjectURL = vi.fn((blob: Blob) => {
       const id = `blob:test-${blobPromises.size + 1}`;
-      blobPromises.set(id, blob.text());
+      blobPromises.set(
+        id,
+        blob.arrayBuffer().then((buf) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(buf)),
+      );
       return id;
     });
     const revokeObjectURL = vi.fn();
@@ -775,7 +779,10 @@ describe('SupplierPayablePanel & SupplierPaymentsPanel UI, safety controls, and 
     vi.stubGlobal('URL', {
       createObjectURL: vi.fn((blob: Blob) => {
         const id = `blob:batch-${blobPromises.size + 1}`;
-        blobPromises.set(id, blob.text());
+        blobPromises.set(
+          id,
+          blob.arrayBuffer().then((buf) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(buf)),
+        );
         return id;
       }),
       revokeObjectURL: vi.fn(),

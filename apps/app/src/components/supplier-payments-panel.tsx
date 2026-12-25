@@ -7,7 +7,11 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { isGlobalPack, type SupplierPayment } from '@ludy/kernel-contract';
+import {
+  SUPPLIER_PAYMENT_BANK_FILE_MAX,
+  isGlobalPack,
+  type SupplierPayment,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -189,8 +193,24 @@ export function SupplierPaymentsPanel({
     return next;
   }, [approved, picked]);
 
-  // Snapshot render clock per approved list snapshot so derived memos stay stable across unrelated UI state changes.
-  const now = useMemo(() => Date.now(), [approved]);
+  // Advance render clock when the list refetches or when the earliest active 24-hour hold expires.
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  const now = list.dataUpdatedAt > clockNow ? list.dataUpdatedAt : clockNow;
+  useEffect(() => {
+    let earliestFutureMs = Number.POSITIVE_INFINITY;
+    for (const p of approved) {
+      if (p.payableAfter === null) continue;
+      const ms = Date.parse(p.payableAfter);
+      if (Number.isFinite(ms) && ms > now && ms < earliestFutureMs) {
+        earliestFutureMs = ms;
+      }
+    }
+    const delayMs = earliestFutureMs - now;
+    // Only schedule for holds expiring within 25 hours (avoids 32-bit setTimeout overflow on distant dates).
+    if (!Number.isFinite(delayMs) || delayMs <= 0 || delayMs > 25 * 60 * 60 * 1000) return;
+    const timer = setTimeout(() => setClockNow(Date.now()), delayMs + 50);
+    return () => clearTimeout(timer);
+  }, [approved, now]);
   const approvedSummary = useMemo(
     () => summarizeApprovedPaymentBatch(approved, undefined, now, preferredCurrency),
     [approved, now, preferredCurrency],
@@ -290,12 +310,14 @@ export function SupplierPaymentsPanel({
     setExportedCount(null);
   };
   // Quick-select only immediately downloadable payments (not in 24h hold and not already exported),
-  // leaving re-export of previously exported payments to explicit manual row selection so new and old
-  // payments are never accidentally combined into a reexport=1 batch.
+  // capped at SUPPLIER_PAYMENT_BANK_FILE_MAX (200) so the selection never exceeds the bank file limit.
+  // Re-export of previously exported payments stays strictly manual.
   const selectDownloadableByCurrency = (currencyCode: string | null) => {
     const clickNow = Date.now();
+    setClockNow(clickNow);
     const next = new Set<string>();
     for (const p of approved) {
+      if (next.size >= SUPPLIER_PAYMENT_BANK_FILE_MAX) break;
       const isHeld = p.payableAfter !== null && Date.parse(p.payableAfter) > clickNow;
       if (isHeld || p.exportedAt !== null) continue;
       if (currencyCode === null || normalizeCurrencyCode(p.currency) === currencyCode) {
@@ -432,30 +454,35 @@ export function SupplierPaymentsPanel({
                   size="sm"
                   variant="outline"
                   className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
-                  aria-label={tb('selectAllAria', { count: String(downloadableSummary.selectedCount) })}
+                  aria-label={tb('selectAllAria', {
+                    count: String(Math.min(downloadableSummary.selectedCount, SUPPLIER_PAYMENT_BANK_FILE_MAX)),
+                  })}
                   onClick={() => selectDownloadableByCurrency(null)}
                   data-testid="supplier-payments-select-all"
                 >
                   {tb('selectAll')}
                 </Button>
               ) : (
-                downloadableSummary.byCurrency.map((group) => (
-                  <Button
-                    key={group.currency}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
-                    aria-label={tb('selectCurrencyAria', {
-                      currency: group.currency,
-                      count: String(group.count),
-                    })}
-                    onClick={() => selectDownloadableByCurrency(group.currency)}
-                    data-testid={`supplier-payments-pick-currency-${group.currency}`}
-                  >
-                    {tb('selectCurrency', { currency: group.currency })} ({group.count})
-                  </Button>
-                ))
+                downloadableSummary.byCurrency.map((group) => {
+                  const pickableCount = Math.min(group.count, SUPPLIER_PAYMENT_BANK_FILE_MAX);
+                  return (
+                    <Button
+                      key={group.currency}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-label={tb('selectCurrencyAria', {
+                        currency: group.currency,
+                        count: String(pickableCount),
+                      })}
+                      onClick={() => selectDownloadableByCurrency(group.currency)}
+                      data-testid={`supplier-payments-pick-currency-${group.currency}`}
+                    >
+                      {tb('selectCurrency', { currency: group.currency })} ({pickableCount})
+                    </Button>
+                  );
+                })
               )}
               {activePicked.size > 0 && (
                 <Button
