@@ -3,7 +3,7 @@
 // the forecast sees the list; an owner or an admin adds, edits and removes (the server refuses anyone else, so the buttons are only hidden). Money is whole dong typed as digits and sent as a string, never a
 // number. The label is the owner's own words: it is shown here and nowhere else (not in the audit, not to the coworker). No AI part: the core works with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   CASH_FORECAST_ENTERED_CATEGORIES,
@@ -23,15 +23,22 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
-import { ErrorText, Field, focusFirstInvalid } from './ui.tsx';
+import { ErrorText, Field, MoneyText, focusFirstInvalid } from './ui.tsx';
 import type { Locale } from '../i18n/locale.ts';
 import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  cashForecastNetTone,
+  filterCashForecastItemsByDirection,
+  summarizeCashForecastItems,
+  type CashForecastItemFilterDirection,
+} from '../lib/cash-forecast-csv.ts';
 import { showDecimal } from '../lib/decimal-input.ts';
 import { toast } from '../lib/toast.ts';
 import { isVoucherAmount, minorUnitsOf, normalizeAmount, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
 const WHOLE_AMOUNT = /^[1-9]\d{0,14}$/;
+const EMPTY_ITEMS: readonly CashForecastItemView[] = [];
 
 interface Draft {
   label: string;
@@ -243,23 +250,78 @@ function ItemDialog({
 
 // The list of the chosen entity's items and, for an owner or an admin, the way to change it.
 export function CashForecastItems({
+  slug,
   legalEntityId,
   currency,
   isGlobalOrg = false,
 }: {
+  slug?: string | undefined;
   legalEntityId: string;
   currency?: string | undefined;
   isGlobalOrg?: boolean | undefined;
 }) {
   const t = useTranslations('financeCashForecast.items');
+  const tSummary = useTranslations('financeOverview.cashForecast.itemsSummary');
+  const tFilter = useTranslations('financeOverview.cashForecast.itemsFilter');
   const f = useFormat();
   const orgCurrency = useOrgCurrency();
-  const bookCurrency = currency ?? orgCurrency;
   const org = useQuery(orpc.org.get.queryOptions());
-  const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
-  const list = useQuery(orpc.financeCashForecast.items.queryOptions({ input: { legalEntityId } }));
-  const [editing, setEditing] = useState<CashForecastItemView | 'new' | null>(null);
-  const [removing, setRemoving] = useState<CashForecastItemView | null>(null);
+  // Fail closed whenever a route slug is supplied and cached org data is absent or belongs to another org.
+  const orgMatchesSlug = slug === undefined ? true : Boolean(slug) && org.data?.slug === slug;
+  const bookCurrency =
+    currency ?? (orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency);
+  const canManage = orgMatchesSlug && (org.data?.role === 'owner' || org.data?.role === 'admin');
+  const list = useQuery({
+    ...orpc.financeCashForecast.items.queryOptions({ input: { legalEntityId } }),
+    enabled: orgMatchesSlug,
+  });
+  const itemsScopeKey = `${slug ?? ''}:${legalEntityId}`;
+  const [scopedUiState, setScopedUiState] = useState<{
+    scopeKey: string;
+    editing: CashForecastItemView | 'new' | null;
+    removing: CashForecastItemView | null;
+    directionFilter: CashForecastItemFilterDirection;
+  }>(() => ({
+    scopeKey: itemsScopeKey,
+    editing: null,
+    removing: null,
+    directionFilter: 'all',
+  }));
+  if (scopedUiState.scopeKey !== itemsScopeKey) {
+    setScopedUiState({
+      scopeKey: itemsScopeKey,
+      editing: null,
+      removing: null,
+      directionFilter: 'all',
+    });
+  }
+  const editing = scopedUiState.scopeKey === itemsScopeKey ? scopedUiState.editing : null;
+  const removing = scopedUiState.scopeKey === itemsScopeKey ? scopedUiState.removing : null;
+  const directionFilter = scopedUiState.scopeKey === itemsScopeKey ? scopedUiState.directionFilter : 'all';
+  const setEditing = (next: CashForecastItemView | 'new' | null): void => {
+    setScopedUiState((prev) => ({
+      scopeKey: itemsScopeKey,
+      editing: next,
+      removing: prev.scopeKey === itemsScopeKey ? prev.removing : null,
+      directionFilter: prev.scopeKey === itemsScopeKey ? prev.directionFilter : 'all',
+    }));
+  };
+  const setRemoving = (next: CashForecastItemView | null): void => {
+    setScopedUiState((prev) => ({
+      scopeKey: itemsScopeKey,
+      editing: prev.scopeKey === itemsScopeKey ? prev.editing : null,
+      removing: next,
+      directionFilter: prev.scopeKey === itemsScopeKey ? prev.directionFilter : 'all',
+    }));
+  };
+  const setDirectionFilter = (next: CashForecastItemFilterDirection): void => {
+    setScopedUiState((prev) => ({
+      scopeKey: itemsScopeKey,
+      editing: prev.scopeKey === itemsScopeKey ? prev.editing : null,
+      removing: prev.scopeKey === itemsScopeKey ? prev.removing : null,
+      directionFilter: next,
+    }));
+  };
   const remove = useMutation({
     mutationFn: (id: string) => orpc.financeCashForecast.removeItem.call({ id }),
     onSuccess: async () => {
@@ -267,7 +329,27 @@ export function CashForecastItems({
       toast(t('removed'), 'success');
     },
   });
-  const items = list.data?.items ?? [];
+  const resetRemoveError = remove.reset;
+  useEffect(() => {
+    resetRemoveError();
+  }, [itemsScopeKey, resetRemoveError]);
+  const items = orgMatchesSlug ? (list.data?.items ?? EMPTY_ITEMS) : EMPTY_ITEMS;
+  const summary = useMemo(() => summarizeCashForecastItems(items, bookCurrency), [items, bookCurrency]);
+  const filteredItems = useMemo(
+    () => filterCashForecastItemsByDirection(items, directionFilter),
+    [items, directionFilter],
+  );
+  const netTone = cashForecastNetTone(summary.netTotal);
+  const netFormatted =
+    netTone === 'positive'
+      ? `+${f.money(summary.netTotal, bookCurrency)}`
+      : f.money(summary.netTotal, bookCurrency);
+  const netToneClass =
+    netTone === 'positive'
+      ? 'text-success'
+      : netTone === 'negative'
+        ? 'text-destructive'
+        : 'text-foreground';
   return (
     <div className="mt-4 border-t pt-4" data-testid="cash-forecast-items">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -279,45 +361,151 @@ export function CashForecastItems({
         )}
       </div>
       <p className="mt-1 text-xs text-subtle-foreground">{t('hint')}</p>
-      {list.isError && <ErrorText>{errorMessage(list.error)}</ErrorText>}
-      {list.data && items.length === 0 && (
+      {orgMatchesSlug && list.isError && <ErrorText>{errorMessage(list.error)}</ErrorText>}
+      {orgMatchesSlug && list.data && items.length === 0 && (
         <p className="mt-3 text-sm text-muted-foreground" data-testid="cash-forecast-items-empty">
           {t('empty')}
         </p>
       )}
       {items.length > 0 && (
-        <ul className="mt-3 divide-y text-sm">
-          {items.map((item) => (
-            <li key={item.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2" data-testid="cash-forecast-item">
-              <div className="min-w-0">
-                <p className="break-words font-medium">{item.label}</p>
-                <p className="text-xs text-muted-foreground">
-                  {t(`category.${item.category}`)} · {t(`recurrence.${item.recurrence}`)}
-                  {item.endDate ? ` · ${t('until', { date: f.date(item.endDate) })}` : ''} · {item.nextDate ? t('next', { date: f.date(item.nextDate) }) : t('noNext')}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="tabular-nums font-medium">
-                  {t(`direction.${item.direction}`)} {f.money(item.amount, bookCurrency)}
+        <>
+          <div
+            role="region"
+            aria-label={tSummary('regionAria')}
+            className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3"
+            data-testid="cash-forecast-items-summary"
+          >
+            <div className="min-w-0 rounded-md border bg-muted/40 px-3 py-2" data-testid="cash-forecast-items-summary-inflow">
+              <div className="flex flex-wrap items-baseline justify-between gap-1">
+                <span className="text-xs text-muted-foreground">{tSummary('inflowLabel')}</span>
+                <span className="text-xs tabular-nums text-subtle-foreground">
+                  {tSummary('count', { count: String(summary.inflowCount) })}
                 </span>
-                {canManage && (
-                  <>
-                    <Button type="button" variant="ghost" className="min-h-11" aria-label={t('editLabel', { label: item.label })} onClick={() => setEditing(item)}>
-                      {t('edit')}
-                    </Button>
-                    <Button type="button" variant="ghost" className="min-h-11" aria-label={t('removeLabel', { label: item.label })} onClick={() => setRemoving(item)}>
-                      {t('remove')}
-                    </Button>
-                  </>
-                )}
               </div>
-            </li>
-          ))}
-        </ul>
+              <MoneyText className="mt-0.5 block text-sm font-semibold tabular-nums text-success">
+                {f.money(summary.inflowTotal, bookCurrency)}
+              </MoneyText>
+            </div>
+            <div className="min-w-0 rounded-md border bg-muted/40 px-3 py-2" data-testid="cash-forecast-items-summary-outflow">
+              <div className="flex flex-wrap items-baseline justify-between gap-1">
+                <span className="text-xs text-muted-foreground">{tSummary('outflowLabel')}</span>
+                <span className="text-xs tabular-nums text-subtle-foreground">
+                  {tSummary('count', { count: String(summary.outflowCount) })}
+                </span>
+              </div>
+              <MoneyText className="mt-0.5 block text-sm font-semibold tabular-nums text-foreground">
+                {f.money(summary.outflowTotal, bookCurrency)}
+              </MoneyText>
+            </div>
+            <div className="min-w-0 rounded-md border bg-muted/40 px-3 py-2" data-testid="cash-forecast-items-summary-net">
+              <div className="flex flex-wrap items-baseline justify-between gap-1">
+                <span className="text-xs text-muted-foreground">{tSummary('netLabel')}</span>
+                <span className="text-xs tabular-nums text-subtle-foreground">
+                  {tSummary('count', { count: String(summary.totalCount) })}
+                </span>
+              </div>
+              <MoneyText className={`mt-0.5 block text-sm font-semibold tabular-nums ${netToneClass}`}>
+                {netFormatted}
+              </MoneyText>
+            </div>
+          </div>
+
+          <div
+            role="group"
+            aria-label={tFilter('groupAria')}
+            className="mt-3 flex flex-wrap gap-2"
+            data-testid="cash-forecast-items-filter"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant={directionFilter === 'all' ? 'default' : 'outline'}
+              aria-pressed={directionFilter === 'all'}
+              aria-label={tFilter('allAria', { count: String(summary.totalCount) })}
+              onClick={() => setDirectionFilter('all')}
+              className="h-auto min-h-11 whitespace-normal px-3 py-2 text-xs"
+              data-testid="cash-forecast-items-filter-all"
+            >
+              {tFilter('all', { count: String(summary.totalCount) })}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={directionFilter === 'in' ? 'default' : 'outline'}
+              aria-pressed={directionFilter === 'in'}
+              aria-label={tFilter('inflowAria', { count: String(summary.inflowCount) })}
+              onClick={() => setDirectionFilter('in')}
+              className="h-auto min-h-11 whitespace-normal px-3 py-2 text-xs"
+              data-testid="cash-forecast-items-filter-in"
+            >
+              {tFilter('inflow', { count: String(summary.inflowCount) })}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={directionFilter === 'out' ? 'default' : 'outline'}
+              aria-pressed={directionFilter === 'out'}
+              aria-label={tFilter('outflowAria', { count: String(summary.outflowCount) })}
+              onClick={() => setDirectionFilter('out')}
+              className="h-auto min-h-11 whitespace-normal px-3 py-2 text-xs"
+              data-testid="cash-forecast-items-filter-out"
+            >
+              {tFilter('outflow', { count: String(summary.outflowCount) })}
+            </Button>
+          </div>
+
+          {filteredItems.length > 0 ? (
+            <ul className="mt-3 divide-y text-sm">
+              {filteredItems.map((item) => (
+                <li key={item.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2" data-testid="cash-forecast-item">
+                  <div className="min-w-0">
+                    <p className="break-words font-medium">{item.label}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {t(`category.${item.category}`)} · {t(`recurrence.${item.recurrence}`)}
+                      {item.endDate ? ` · ${t('until', { date: f.date(item.endDate) })}` : ''} · {item.nextDate ? t('next', { date: f.date(item.nextDate) }) : t('noNext')}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="tabular-nums font-medium">
+                      {t(`direction.${item.direction}`)} {f.money(item.amount, bookCurrency)}
+                    </span>
+                    {canManage && (
+                      <>
+                        <Button type="button" variant="ghost" className="min-h-11" aria-label={t('editLabel', { label: item.label })} onClick={() => setEditing(item)}>
+                          {t('edit')}
+                        </Button>
+                        <Button type="button" variant="ghost" className="min-h-11" aria-label={t('removeLabel', { label: item.label })} onClick={() => setRemoving(item)}>
+                          {t('remove')}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed px-3 py-3 text-sm text-muted-foreground" data-testid="cash-forecast-items-filter-empty">
+              <p className="min-w-0 break-words">
+                {directionFilter === 'in' ? tFilter('emptyInflow') : tFilter('emptyOutflow')}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={tFilter('showAllAria')}
+                onClick={() => setDirectionFilter('all')}
+                className="h-auto min-h-11 shrink-0 whitespace-normal px-3 py-2 text-xs"
+                data-testid="cash-forecast-items-filter-reset"
+              >
+                {tFilter('showAll')}
+              </Button>
+            </div>
+          )}
+        </>
       )}
-      {!canManage && org.data && <p className="mt-2 text-xs text-subtle-foreground">{t('readOnly')}</p>}
-      {remove.isError && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
-      {editing !== null && (
+      {orgMatchesSlug && !canManage && org.data && <p className="mt-2 text-xs text-subtle-foreground">{t('readOnly')}</p>}
+      {orgMatchesSlug && remove.isError && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
+      {canManage && editing !== null && (
         <ItemDialog
           legalEntityId={legalEntityId}
           item={editing === 'new' ? null : editing}
@@ -327,14 +515,14 @@ export function CashForecastItems({
         />
       )}
       <ConfirmDialog
-        open={removing !== null}
+        open={canManage && removing !== null}
         onOpenChange={(open) => !open && setRemoving(null)}
         title={t('removeTitle')}
         description={t('removeDescription')}
         confirm={t('removeYes')}
         destructive
         onConfirm={() => {
-          if (removing) remove.mutate(removing.id);
+          if (canManage && removing) remove.mutate(removing.id);
           setRemoving(null);
         }}
       />
