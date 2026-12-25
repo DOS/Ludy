@@ -191,7 +191,7 @@ describe('Wave 6 routes: containment, motion, live regions, focus, and 44px mobi
     { file: 'portal-list.tsx', containers: 2, stacked: 0 },
     { file: 'einvoice-connections.tsx', containers: 1, stacked: 0 },
     { file: 'books-regime.tsx', containers: 0, stacked: 0 },
-    { file: 'receivable-review-card.tsx', containers: 2, stacked: 2 },
+    { file: 'receivable-review-card.tsx', containers: 3, stacked: 3 },
     { file: 'expense-variance-card.tsx', containers: 1, stacked: 0 },
     { file: 'quarter-summary-card.tsx', containers: 1, stacked: 0 },
     { file: 'unusual-entries-card.tsx', containers: 1, stacked: 0 },
