@@ -111,24 +111,36 @@ export async function runPaymentCollectionDispatch(
       await recordLinkFailure(intent.id, 'no_connection');
       return { ok: false, errorKind: 'no_connection' };
     }
-    let secret: string;
+    let sealed: SealedChannelCredential;
     try {
-      const sealed = await deps.runtime.query<SealedChannelCredential>(
+      sealed = await deps.runtime.query<SealedChannelCredential>(
         'kernel.channel.credential',
         { connectionId: target.connectionId },
         options,
       );
+    } catch (error) {
+      if (error instanceof DomainError && (error.code === 'CHANNEL_OWNER_LEFT' || error.code === 'CHANNEL_NOT_ACTIVE')) {
+        await recordLinkFailure(intent.id, 'no_connection');
+        return { ok: false, errorKind: 'no_connection' };
+      }
+      if (error instanceof DomainError && error.status >= 400 && error.status < 500) {
+        await recordLinkFailure(intent.id, 'config');
+        return { ok: false, errorKind: 'config' };
+      }
+      if (isFinalAttempt) {
+        await recordLinkFailure(intent.id, 'upstream');
+      }
+      throw error;
+    }
+    let secret: string;
+    try {
       secret = deps.broker.open(
         { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
         { orgId: job.orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
       );
-    } catch (error) {
-      const errorKind: PaymentCollectionDispatchErrorKey =
-        error instanceof DomainError && (error.code === 'CHANNEL_OWNER_LEFT' || error.code === 'CHANNEL_NOT_ACTIVE')
-          ? 'no_connection'
-          : 'config';
-      await recordLinkFailure(intent.id, errorKind);
-      return { ok: false, errorKind };
+    } catch {
+      await recordLinkFailure(intent.id, 'config');
+      return { ok: false, errorKind: 'config' };
     }
 
     try {
@@ -175,24 +187,36 @@ export async function runPaymentCollectionDispatch(
       await recordVaFailure(va.id, 'no_connection');
       return { ok: false, errorKind: 'no_connection' };
     }
-    let secret: string;
+    let sealed: SealedChannelCredential;
     try {
-      const sealed = await deps.runtime.query<SealedChannelCredential>(
+      sealed = await deps.runtime.query<SealedChannelCredential>(
         'kernel.channel.credential',
         { connectionId: target.connectionId },
         options,
       );
+    } catch (error) {
+      if (error instanceof DomainError && (error.code === 'CHANNEL_OWNER_LEFT' || error.code === 'CHANNEL_NOT_ACTIVE')) {
+        await recordVaFailure(va.id, 'no_connection');
+        return { ok: false, errorKind: 'no_connection' };
+      }
+      if (error instanceof DomainError && error.status >= 400 && error.status < 500) {
+        await recordVaFailure(va.id, 'config');
+        return { ok: false, errorKind: 'config' };
+      }
+      if (isFinalAttempt) {
+        await recordVaFailure(va.id, 'upstream');
+      }
+      throw error;
+    }
+    let secret: string;
+    try {
       secret = deps.broker.open(
         { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
         { orgId: job.orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
       );
-    } catch (error) {
-      const errorKind: PaymentCollectionDispatchErrorKey =
-        error instanceof DomainError && (error.code === 'CHANNEL_OWNER_LEFT' || error.code === 'CHANNEL_NOT_ACTIVE')
-          ? 'no_connection'
-          : 'config';
-      await recordVaFailure(va.id, errorKind);
-      return { ok: false, errorKind };
+    } catch {
+      await recordVaFailure(va.id, 'config');
+      return { ok: false, errorKind: 'config' };
     }
 
     try {
@@ -307,11 +331,15 @@ export async function verifyAndRecordPaymentCollectionHookNotices(
     }
     let verdict: ReturnType<PaymentCollectionProvider['verifyWebhook']>;
     try {
-      verdict = provider.verifyWebhook(secret, {
-        timestamp: row.timestamp,
-        signature: row.signature,
-        body: new TextEncoder().encode(row.body),
-      });
+      verdict = provider.verifyWebhook(
+        secret,
+        {
+          timestamp: row.timestamp,
+          signature: row.signature,
+          body: new TextEncoder().encode(row.body),
+        },
+        row.receivedAt ? row.receivedAt.getTime() : undefined,
+      );
     } catch {
       verdicts.push('dropped');
       continue;

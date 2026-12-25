@@ -126,6 +126,7 @@ export interface PaymentCollectionHookNoticeRow {
   timestamp: string;
   signature: string;
   body: string;
+  receivedAt?: Date;
 }
 
 export interface PaymentCollectionHookClaimBatch {
@@ -146,8 +147,9 @@ export async function claimPaymentCollectionHookBatch(
     notice_timestamp: string | null;
     signature: string | null;
     body: string | null;
+    received_at: Date | string | null;
   }>`
-    SELECT org_id, hook_id, generation, connection_id, provider, request_id, notice_timestamp, signature, body
+    SELECT org_id, hook_id, generation, connection_id, provider, request_id, notice_timestamp, signature, body, received_at
     FROM ludy_finance.payment_collection_hook_claim(${PAYMENT_COLLECTION_HOOK_CLAIM}::int)`.execute(trx);
 
   const active: PaymentCollectionHookNoticeRow[] = [];
@@ -175,6 +177,7 @@ export async function claimPaymentCollectionHookBatch(
       timestamp: r.notice_timestamp,
       signature: r.signature,
       body: r.body,
+      ...(r.received_at ? { receivedAt: r.received_at instanceof Date ? r.received_at : new Date(r.received_at) } : {}),
     });
   }
   return { rows: active, claimed: rows.length };

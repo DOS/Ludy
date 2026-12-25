@@ -296,6 +296,7 @@ const cancelIntent = defineCommand({
       .set({
         status: 'cancelled',
         cancelled_at: now,
+        ...(existing.dispatch_status === 'queued' ? { dispatch_status: 'failed' as const, dispatch_error: null } : {}),
         updated_at: now,
       })
       .where('org_id', '=', ctx.orgId)

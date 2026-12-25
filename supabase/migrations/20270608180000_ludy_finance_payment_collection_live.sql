@@ -298,7 +298,8 @@ RETURNS TABLE (
   notice_timestamp text,
   signature text,
   body text,
-  generation integer
+  generation integer,
+  received_at timestamptz
 )
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
@@ -336,7 +337,8 @@ BEGIN
     CASE WHEN cl.c_received_at >= v_cutoff AND t.org_id IS NOT NULL THEN cl.c_timestamp END,
     CASE WHEN cl.c_received_at >= v_cutoff AND t.org_id IS NOT NULL THEN cl.c_signature END,
     CASE WHEN cl.c_received_at >= v_cutoff AND t.org_id IS NOT NULL THEN cl.c_body END,
-    CASE WHEN cl.c_received_at >= v_cutoff AND t.org_id IS NOT NULL THEN h.generation END
+    CASE WHEN cl.c_received_at >= v_cutoff AND t.org_id IS NOT NULL THEN h.generation END,
+    CASE WHEN cl.c_received_at >= v_cutoff AND t.org_id IS NOT NULL THEN cl.c_received_at END
   FROM claimed cl
   LEFT JOIN ludy_finance.payment_collection_hook h
     ON h.org_id = cl.c_org AND h.id = cl.c_hook AND h.stopped_at IS NULL
