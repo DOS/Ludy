@@ -115,6 +115,15 @@ import {
   subscribeActiveRecordingAudioStream,
 } from '../lib/meeting-recording-health.ts';
 import { copyPlainText } from '../lib/open-actions-filters.ts';
+import {
+  appendCarryoverBlockToNotes,
+  clearAllPendingCarryoverAgendas,
+  clearPendingCarryoverAgenda,
+  getCarryoverPrepCopy,
+  readPendingCarryoverAgenda,
+  resolveCarryoverPrepLocale,
+  type PendingCarryoverAgenda,
+} from '../lib/meeting-carryover-prep.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
@@ -225,12 +234,12 @@ function RecordPrepContext({
         <CardContent id={panelId} className="space-y-4 pt-0">
           {prefill.agendaId ? (
             <>
-              <MeetingBrief slug={slug} agendaId={prefill.agendaId} />
+              <MeetingBrief slug={slug} agendaId={prefill.agendaId} linkedMeetingId={meetingId} isRecorder />
               <ContactMeetingFacts slug={slug} targetKind="agenda" targetId={prefill.agendaId} linkedMeetingId={meetingId} isRecorder />
             </>
           ) : (
             <>
-              <MeetingBrief slug={slug} meetingId={meetingId} />
+              <MeetingBrief slug={slug} meetingId={meetingId} isRecorder />
               {(prefill.partyId || prefill.dealId || prefill.calendarEventId) && (
                 <ContactMeetingFacts slug={slug} targetKind="meeting" targetId={meetingId} linkedMeetingId={meetingId} isRecorder />
               )}
@@ -244,6 +253,10 @@ function RecordPrepContext({
 }
 
 function LiveScratchpad({
+  slug,
+  userId,
+  agendaId,
+  nowMs,
   meetingId,
   elapsedMs,
   summaryTemplate,
@@ -254,6 +267,10 @@ function LiveScratchpad({
   templateSync,
   flushRef,
 }: {
+  slug: string;
+  userId: string | null;
+  agendaId?: string | undefined;
+  nowMs?: number | undefined;
   meetingId: string;
   elapsedMs: number;
   summaryTemplate: BuiltInSummaryTemplate;
@@ -268,6 +285,7 @@ function LiveScratchpad({
   const rawLocale = useLocale();
   const locale = resolveQuickTitleLocale(rawLocale);
   const parallelCopy = getLiveParallelNotesCopy(resolveLiveParallelNotesLocale(rawLocale));
+  const carryoverCopy = getCarryoverPrepCopy(resolveCarryoverPrepLocale(rawLocale));
   const capacityId = useId();
   const notes = useQuery({
     ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId } }),
@@ -282,6 +300,12 @@ function LiveScratchpad({
   const [flushError, setFlushError] = useState<unknown>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [flushTick, setFlushTick] = useState(0);
+  const [pendingCarryover, setPendingCarryover] = useState<PendingCarryoverAgenda | null>(() =>
+    readPendingCarryoverAgenda({ orgSlug: slug, userId, agendaId, nowMs }),
+  );
+  const [insertingCarryover, setInsertingCarryover] = useState(false);
+  const insertingCarryoverRef = useRef(false);
+  const carryoverSeqRef = useRef(0);
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
   const pendingCursorRef = useRef<number | null>(null);
@@ -328,6 +352,13 @@ function LiveScratchpad({
     deferredBasedOnRef.current = null;
     appliedSaveIdRef.current = saveSeqRef.current;
   }, [meetingId]);
+
+  useEffect(() => {
+    carryoverSeqRef.current += 1;
+    insertingCarryoverRef.current = false;
+    setInsertingCarryover(false);
+    setPendingCarryover(readPendingCarryoverAgenda({ orgSlug: slug, userId, agendaId, nowMs }));
+  }, [slug, userId, agendaId, meetingId, nowMs]);
 
   const prevStructureKeyRef = useRef(`${summaryTemplate}:${selectedPlaybookId}`);
   useEffect(() => {
@@ -1041,6 +1072,110 @@ function LiveScratchpad({
     areaRef.current?.setSelectionRange?.(pos, pos);
   }, [text]);
 
+  const handleInsertPendingCarryover = () => {
+    if (
+      pendingCarryover === null ||
+      insertingCarryoverRef.current ||
+      stale ||
+      !latestRef.current.notesReady ||
+      composingRef.current
+    ) {
+      return;
+    }
+    const appended = appendCarryoverBlockToNotes(
+      latestRef.current.text,
+      pendingCarryover.markdown,
+      NOTES_BODY_MAX,
+    );
+    if (appended.kind === 'full') {
+      setLimitError(null);
+      setInsertAnnouncement({ kind: 'error', text: carryoverCopy.notesFull(NOTES_BODY_MAX) });
+      areaRef.current?.focus?.();
+      return;
+    }
+    if (appended.kind === 'already') {
+      const persistedAlready =
+        !latestRef.current.dirty &&
+        appendCarryoverBlockToNotes(savedRef.current.body, pendingCarryover.markdown, NOTES_BODY_MAX).kind ===
+          'already';
+      if (persistedAlready) {
+        clearPendingCarryoverAgenda({ orgSlug: slug, userId, agendaId });
+        setPendingCarryover(null);
+        setLimitError(null);
+        setInsertAnnouncement({ kind: 'status', text: carryoverCopy.alreadyInNotes });
+        areaRef.current?.focus?.();
+        return;
+      }
+      // Already merged into the dirty local draft (e.g. retrying after a transient save failure): flush it now.
+      insertingCarryoverRef.current = true;
+      const carryoverSeq = ++carryoverSeqRef.current;
+      setInsertingCarryover(true);
+      setLimitError(null);
+      setFlushError(null);
+      const flushFn = flushRef.current;
+      void (async () => {
+        try {
+          const ok = flushFn ? await flushFn() : false;
+          if (!mountedRef.current || carryoverSeqRef.current !== carryoverSeq) return;
+          if (ok) {
+            clearPendingCarryoverAgenda({ orgSlug: slug, userId, agendaId });
+            setPendingCarryover(null);
+            setInsertAnnouncement({ kind: 'status', text: carryoverCopy.addedToNotes });
+            areaRef.current?.focus?.();
+          }
+        } finally {
+          if (carryoverSeqRef.current === carryoverSeq) {
+            insertingCarryoverRef.current = false;
+            if (mountedRef.current) setInsertingCarryover(false);
+          }
+        }
+      })();
+      return;
+    }
+    insertingCarryoverRef.current = true;
+    const carryoverSeq = ++carryoverSeqRef.current;
+    setInsertingCarryover(true);
+    setLimitError(null);
+    setSavedNotice(false);
+    setFlushError(null);
+    const effectiveBase = deferredBasedOnRef.current ?? savedRef.current.updatedAt;
+    const nextDraft = editNotes(draftRef.current, appended.nextBody, effectiveBase);
+    if (deferredBasedOnRef.current !== null) {
+      nextDraft.basedOn = deferredBasedOnRef.current;
+    }
+    draftRef.current = nextDraft;
+    latestRef.current = {
+      ...latestRef.current,
+      text: nextDraft.text,
+      basedOn: nextDraft.basedOn,
+      dirty: nextDraft.text.trim() !== savedRef.current.body.trim(),
+    };
+    setDraft(nextDraft);
+    const flushFn = flushRef.current;
+    void (async () => {
+      try {
+        const ok = flushFn ? await flushFn() : false;
+        if (!mountedRef.current || carryoverSeqRef.current !== carryoverSeq) return;
+        if (ok) {
+          clearPendingCarryoverAgenda({ orgSlug: slug, userId, agendaId });
+          setPendingCarryover(null);
+          setInsertAnnouncement({ kind: 'status', text: carryoverCopy.addedToNotes });
+          areaRef.current?.focus?.();
+        }
+      } finally {
+        if (carryoverSeqRef.current === carryoverSeq) {
+          insertingCarryoverRef.current = false;
+          if (mountedRef.current) setInsertingCarryover(false);
+        }
+      }
+    })();
+  };
+
+  const handleDismissPendingCarryover = () => {
+    clearPendingCarryoverAgenda({ orgSlug: slug, userId, agendaId });
+    setPendingCarryover(null);
+  };
+
   const handleInsertHeadings = (headings: readonly string[]) => {
     const res = mergeTemplateHeadings(text, headings, NOTES_BODY_MAX);
     if (!res.ok) {
@@ -1225,6 +1360,46 @@ function LiveScratchpad({
       </CardHeader>
       <CardContent className="space-y-3">
         {notes.error && <ErrorText>{errorMessage(notes.error)}</ErrorText>}
+        {pendingCarryover !== null && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs"
+            data-testid="record-pending-carryover-banner"
+          >
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-foreground">{carryoverCopy.pendingBannerTitle}</span>
+                <Badge variant="secondary" className="tabular-nums">
+                  {carryoverCopy.pendingBannerCount(pendingCarryover.itemCount)}
+                </Badge>
+              </div>
+              <p className="text-muted-foreground">{carryoverCopy.pendingBannerDesc}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                className="min-h-11"
+                loading={insertingCarryover}
+                disabled={insertingCarryover || stale || !notesReady}
+                onClick={handleInsertPendingCarryover}
+                data-testid="record-insert-carryover"
+              >
+                {insertingCarryover ? carryoverCopy.pendingInserting : carryoverCopy.pendingInsertButton}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="min-h-11"
+                disabled={insertingCarryover}
+                onClick={handleDismissPendingCarryover}
+                data-testid="record-dismiss-carryover"
+              >
+                {carryoverCopy.pendingDismissButton}
+              </Button>
+            </div>
+          </div>
+        )}
         <MeetingLiveNotesToolbar onFormat={handleQuickFormat} />
         <Textarea
           ref={areaRef}
@@ -2021,6 +2196,33 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
 
   const healthLocale = resolveRecordingHealthLocale(locale);
   const healthCopy = RECORDING_HEALTH_COPY[healthLocale];
+  const carryoverCopy = getCarryoverPrepCopy(resolveCarryoverPrepLocale(locale));
+  const idlePendingCarryover = useMemo(
+    () =>
+      phase === 'idle'
+        ? readPendingCarryoverAgenda({ orgSlug: slug, userId, agendaId: activeAgendaId, nowMs })
+        : null,
+    [phase, slug, userId, activeAgendaId, nowMs],
+  );
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    void import('../lib/ceremony-boot.ts')
+      .then((mod) => {
+        if (!active) return;
+        unsubscribe = mod.subscribeCeremonySignedOut(() => {
+          clearAllPendingCarryoverAgendas();
+        });
+      })
+      .catch(() => {
+        // Non-browser or mocked test environment without ceremony boot.
+      });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, []);
 
   const uploadAndClear = async (meta: RecordingMeta): Promise<void> => {
     if (!store || batchUploadingRef.current) return;
@@ -2304,6 +2506,14 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
               </Button>
             </div>
             {uploadMeetingCreated && <p className="text-xs text-muted-foreground">{t('form.lockedHint')}</p>}
+            {idlePendingCarryover !== null && (
+              <p
+                className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+                data-testid="record-pending-carryover-ready"
+              >
+                {carryoverCopy.pendingIdleReady(idlePendingCarryover.itemCount)}
+              </p>
+            )}
             <div className="space-y-1">
               <Label htmlFor="record-title">{t('form.title')}</Label>
               <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
@@ -2606,6 +2816,10 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
         <div className="space-y-4">
           <LiveScratchpad
             key={activeMeetingId}
+            slug={slug}
+            userId={userId}
+            agendaId={effectivePrefill.agendaId}
+            nowMs={nowMs}
             meetingId={activeMeetingId}
             elapsedMs={elapsed}
             summaryTemplate={summaryTemplate}
