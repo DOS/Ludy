@@ -13372,6 +13372,9 @@ export function createRpcHandler(
       statementLineDrilldown: os.ledger.statementLineDrilldown.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.statement.line_drilldown', input, { actor, orgId })),
       ),
+      cashBasisPnl: os.ledger.cashBasisPnl.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.statements.cash_basis_pnl', input, { actor, orgId })),
+      ),
       statementVarianceCommentary: os.ledger.statementVarianceCommentary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { period, legalEntityId, lang } = input;
@@ -18252,6 +18255,47 @@ export function createRpcHandler(
         ),
         applyProposal: os.projects.punchHandover.applyProposal.handler(
           projectsCommand('projects.punch_handover.apply_proposal'),
+        ),
+      },
+      equipmentAssets: {
+        list: os.projects.equipmentAssets.list.handler(
+          projectsQuery('projects.equipment_asset.list'),
+        ),
+        get: os.projects.equipmentAssets.get.handler(projectsQuery('projects.equipment_asset.get')),
+        create: os.projects.equipmentAssets.create.handler(
+          projectsCommand('projects.equipment_asset.create'),
+        ),
+        update: os.projects.equipmentAssets.update.handler(
+          projectsCommand('projects.equipment_asset.update'),
+        ),
+        delete: os.projects.equipmentAssets.delete.handler(
+          projectsCommand('projects.equipment_asset.delete'),
+        ),
+      },
+      equipmentCheckouts: {
+        list: os.projects.equipmentCheckouts.list.handler(
+          projectsQuery('projects.equipment_checkout.list'),
+        ),
+        get: os.projects.equipmentCheckouts.get.handler(
+          projectsQuery('projects.equipment_checkout.get'),
+        ),
+        summary: os.projects.equipmentCheckouts.summary.handler(
+          projectsQuery('projects.equipment_checkout.summary'),
+        ),
+        create: os.projects.equipmentCheckouts.create.handler(
+          projectsCommand('projects.equipment_checkout.create'),
+        ),
+        update: os.projects.equipmentCheckouts.update.handler(
+          projectsCommand('projects.equipment_checkout.update'),
+        ),
+        returnCheckout: os.projects.equipmentCheckouts.returnCheckout.handler(
+          projectsCommand('projects.equipment_checkout.return'),
+        ),
+        cancel: os.projects.equipmentCheckouts.cancel.handler(
+          projectsCommand('projects.equipment_checkout.cancel'),
+        ),
+        deletePhoto: os.projects.equipmentCheckouts.deletePhoto.handler(
+          projectsCommand('projects.equipment_photo.delete'),
         ),
       },
       costControl: {

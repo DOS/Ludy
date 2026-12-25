@@ -53,6 +53,10 @@ const MACHINERY = new Set([
   // (deleted on claim and by 10-minute sweep): reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
   'ludy_finance.payment_collection_hook',
   'ludy_finance.payment_collection_webhook_notice',
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): supplier batch payout webhook hook key (only the SHA-256 of 128 random bits, never the key) and transient signed notices waiting for worker
+  // HMAC-SHA512 verification (deleted on claim and by 10-minute sweep): reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
+  'ludy_finance.disbursement_webhook_hook',
+  'ludy_finance.disbursement_webhook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'ludy_ads.ad_token_seal',
   // #9548: definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants.
@@ -229,6 +233,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_crm.affiliate_partner',
   // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table.
   'ludy_crm.lifecycle_reminder',
+  // #12849 (Wave I5, Step 0): opted-in contacts waiting for a sold-out mini-catalog item. Lands before its table.
+  'ludy_crm.restock_waitlist',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -240,6 +246,13 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): isolated Tingee supplier batch payout tables (limit policy, batch header, per-invoice items, verified webhook event log, and definer-only MACHINERY hook/notice tables). Land before their tables.
+  'ludy_finance.disbursement_batch',
+  'ludy_finance.disbursement_batch_item',
+  'ludy_finance.disbursement_limit_policy',
+  'ludy_finance.disbursement_webhook_event',
+  'ludy_finance.disbursement_webhook_hook',
+  'ludy_finance.disbursement_webhook_notice',
   // #10370 (External Email API v1.1 Slice 3, graduated from Step 0 #10573): ludy_email.webhook_delivery and ludy_email.webhook_endpoint graduated to active MACHINERY RLS checks.
   // #9888 (Wave 5B-1, Step 0 #9895 -> Slice 1): ludy_finance.balance_confirmation_request graduated to active RLS checks.
   // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
@@ -341,10 +354,7 @@ const PENDING_TABLES = new Set<string>([
   // #12415 Step 0 (#12380) -> Slice 1 (Wave 40B): ludy_projects.project_subcontract and project_subcontract_cert graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
-  // #12883 (Projects Wave 43B Step 0): org-wide project equipment catalog, project equipment check-out/return log, and condition verification photos. Land before their tables.
-  'ludy_projects.project_equipment_assets',
-  'ludy_projects.project_equipment_checkouts',
-  'ludy_projects.project_equipment_photos',
+  // #12912 Step 0 (#12883) -> Slice 1 (Wave 43B): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to active RLS checks under user/system read + briefing_sealed_closed (plus #2604 project_visibility on checkouts and photos).
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -4044,6 +4054,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'salutation = salutation' },
   },
+  // #12849 (Wave I5, Step 0): one opted-in contact waiting for a sold-out mini-catalog item (org_id, PRIMARY KEY (org_id, id), composite FKs, contact details only on the linked
+  // party, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.restock_waitlist': {
+    make: (o) => {
+      const page = socialLandingPageRow(o);
+      const item = randomUUID();
+      const party = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: party, name: 'RLS restock waitlist party' } },
+          { table: 'ludy_social.landing_page', values: page },
+          {
+            table: 'ludy_social.landing_page_catalog_item',
+            values: { org_id: o.id, id: item, page_id: page.id, source_kind: 'custom', display_title: 'RLS restock item', unit_price: '100000', created_by: o.owner },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, catalog_item_id: item, party_id: party, status: 'waiting', consent_version: 'v1-draft-pending-62' },
+      };
+    },
+    update: { set: 'status = status' },
+  },
   // #12304 (Wave E2, graduated from Step 0 #12317): recurring CRM retainers linked to a won deal or confirmed sales order (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.retainer': {
     make: (o) => {
@@ -5522,6 +5553,118 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_finance.fixed_asset', values: asset }],
         row: { org_id: o.id, id: randomUUID(), asset_id: asset.id, month: '2026-10-01', amount: '1000000', entry_id: randomUUID() },
+      };
+    },
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): approved supplier payout batch header with RESTRICTIVE le_scope on legal_entity_id (filled by b_legal_entity) and owner/admin/system write control. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_batch': {
+    update: { set: 'status = status', blindSet: "status = 'queued'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'disbursement_sandbox',
+        proposal_id: randomUUID(),
+        approved_by: o.owner,
+        approver_step_up_at: '2026-12-25T00:00:00Z',
+        total_amount: '100000.0000',
+        currency: 'VND',
+        status: 'queued',
+      },
+    }),
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): per-invoice supplier payout batch item with RESTRICTIVE le_scope on legal_entity_id, composite idempotency key, and partial live-payment unique indexes. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_batch_item': {
+    update: { set: 'status = status', blindSet: "status = 'queued'" },
+    noInsertControl: 'enforces partial unique indexes on (org_id, supplier_payment_id) and (org_id, purchase_document_id) for live items; disbursement commands and triggers govern inserts (disbursement.db.test.ts tests it)',
+    make: (o) => {
+      const account = randomUUID();
+      const hash = randomUUID().replaceAll('-', '').repeat(2);
+      const payment = randomUUID();
+      const batch = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_finance.supplier_bank_account',
+            values: { org_id: o.id, id: account, party_id: o.party, bank_name: 'RLS matrix bank', account_holder_sealed: 'crove:s1:rls-matrix-holder', number_sealed: 'crove:s1:rls-matrix', number_hash: hash, hash_key_id: 'k1', last4: '1234', created_by: o.owner },
+          },
+          {
+            table: 'ludy_finance.supplier_bank_account_change',
+            values: { org_id: o.id, id: randomUUID(), party_id: o.party, account_id: account, kind: 'added', new_number_hash: hash, changed_by: o.owner, step_up_at: '2026-12-25T00:00:00Z' },
+          },
+          {
+            table: 'ludy_finance.supplier_payment',
+            values: { org_id: o.id, id: payment, party_id: o.party, purchase_document_id: o.document, amount: '100000.0000', currency: 'VND', bank_account_id: account, number_hash: hash, hash_key_id: 'k1', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z' },
+          },
+          {
+            table: 'ludy_finance.disbursement_batch',
+            values: { org_id: o.id, id: batch, provider: 'disbursement_sandbox', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z', total_amount: '100000.0000', currency: 'VND', status: 'queued' },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          batch_id: batch,
+          supplier_payment_id: payment,
+          purchase_document_id: o.document,
+          idempotency_key: `LUDY-${hex64().slice(0, 24)}`,
+          amount: '100000.0000',
+          status: 'queued',
+        },
+      };
+    },
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): per-org R3 per-batch and daily VND cap policy (PRIMARY KEY (org_id, id), UNIQUE (org_id), apply_tenant_rls, RESTRICTIVE owner-only write policy). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_limit_policy': {
+    noInsertControl: 'one row per org (PRIMARY KEY (org_id, id), UNIQUE (org_id)); owners manage via R3 finance.disbursement_limit.update with fresh aal2 MFA (disbursement.db.test.ts tests it)',
+    update: { set: 'max_batch_amount_vnd = max_batch_amount_vnd' },
+    make: (o) => ({
+      setup: [],
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        max_batch_amount_vnd: '50000000.0000',
+        max_daily_amount_vnd: '100000000.0000',
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): idempotent verified disbursement webhook event log (UNIQUE (org_id, provider, external_tx_id), apply_tenant_rls, system write). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_webhook_event': {
+    noInsertControl: 'system-only write control: only the disbursement reconciliation worker writes verified webhook events via finance.disbursement.reconcile_status (disbursement.db.test.ts tests it)',
+    update: { set: 'processing_status = processing_status', blindSet: "processing_status = 'received'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'disbursement_sandbox',
+        external_tx_id: `disb-${tag()}`,
+        signature_sha512: 'a'.repeat(128),
+        processing_status: 'received',
+      },
+    }),
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): per-connection disbursement webhook hook key (SHA-256 of 128 random bits, mirrors bank_feed_hook). Definer-only, in MACHINERY; lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_webhook_hook': {
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'disbursement_tingee' };
+      return {
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
+        row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, hook_key_sha256: hex64() },
+      };
+    },
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): transient signed disbursement webhook notice parked for worker HMAC-SHA512 verification (deleted on claim and by 10-minute sweep). Definer-only, in MACHINERY; lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_webhook_notice': {
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'disbursement_tingee' };
+      const hook = { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, hook_key_sha256: hex64() };
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_finance.disbursement_webhook_hook', values: hook },
+        ],
+        row: { org_id: o.id, id: randomUUID(), hook_id: hook.id, request_id: randomUUID(), notice_timestamp: '20261225120000000', signature: hex64(), body: '{"clientId":"rls-matrix"}' },
       };
     },
   },
