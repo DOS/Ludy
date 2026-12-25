@@ -731,10 +731,13 @@ describe('OAuth Page/account picker (#9012)', () => {
     // Card header does not render a duplicate Step 2/2 badge while the picker is open.
     expect(container.querySelector('[data-testid="guided-meta-ads-step-badge"]')).toBeNull();
 
-    const skipLink = container.querySelector('[data-testid="oauth-picker-cancel"]')!;
-    expect(skipLink.textContent).toBe(viMessages.social.guidedMetaAdsSkip);
-    expect(skipLink.getAttribute('href')).toBe('/hoa-mai/social/channels');
-    expect(skipLink.className).toContain('min-h-11');
+    const skipButton = container.querySelector('[data-testid="oauth-picker-cancel"]')!;
+    expect(skipButton.textContent).toBe(viMessages.social.guidedMetaAdsSkip);
+    expect(skipButton.className).toContain('min-h-11');
+    await act(async () => {
+      clickNode(skipButton);
+    });
+    expect(testState.navigations.at(-1)).toEqual({ to: '/$slug/social/channels', params: { slug: 'hoa-mai' } });
 
     // English SSR check for guided picker props.
     const enHtml = renderToStaticMarkup(

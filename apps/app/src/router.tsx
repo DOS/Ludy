@@ -3,8 +3,8 @@ import './zod-jitless.ts';
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
 import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, FEEDBACK_PAGE_PATH, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
-import { Suspense } from 'react';
-import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
+import { Suspense, useState } from 'react';
+import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useParams, useSearch, type ErrorComponentProps, type RouteComponent } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { ensureLocaleChunksLoaded, type LocaleChunkId } from './i18n/runtime.ts';
@@ -25,6 +25,7 @@ import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
+import { peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
 import { isReservedNonOrgSlug } from './lib/org-path.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
 import { pendingInvite, rememberInvite, takeTokenFromHash } from './lib/invite.ts';
@@ -105,7 +106,36 @@ function lazyPage<T extends Record<string, any>, TKey extends keyof T = 'default
 }
 
 const PublishHoldBanner = lazyPage(['core', 'social'], () => import('./components/social-publish-hold.tsx'), 'PublishHoldBanner');
-const AdsPage = lazyPage(['core', 'email-ads', 'finance', 'social'], () => import('./routes/ads.tsx'), 'AdsPage');
+const SocialOAuthResultDialog = lazyPage(['core', 'email-ads', 'social'], () => import('./components/social-oauth-result.tsx'), 'SocialOAuthResultDialog');
+
+// The result of an OAuth connection that just came back to this screen, in a dialog over it (#12694). Its code and words load only
+// when there is one, so an ordinary visit to the screen downloads neither.
+function OAuthResultHost({ slug, surface }: { slug: string; surface: OAuthSurface }) {
+  const [waiting] = useState(() => peekOAuthHandoff(slug, surface) !== null);
+  if (!waiting) return null;
+  return (
+    <Suspense fallback={null}>
+      <SocialOAuthResultDialog slug={slug} surface={surface} />
+    </Suspense>
+  );
+}
+
+// The page keeps its own preload, so pointing at its link still fetches it ahead.
+function withOAuthResult(Page: RouteComponent, surface: OAuthSurface): RouteComponent {
+  const PageWithOAuthResult: RouteComponent = () => {
+    const { slug } = useParams({ strict: false }) as { slug: string };
+    return (
+      <>
+        <Page />
+        <OAuthResultHost key={slug} slug={slug} surface={surface} />
+      </>
+    );
+  };
+  if (Page.preload) PageWithOAuthResult.preload = Page.preload;
+  return PageWithOAuthResult;
+}
+
+const AdsPage = lazyPage(['core', 'email-ads', 'finance'], () => import('./routes/ads.tsx'), 'AdsPage');
 const EmailPage = lazyPage(['core', 'email-ads', 'social'], () => import('./routes/email.tsx'), 'EmailPage');
 const MessengerPage = lazyPage(['core', 'crm'], () => import('./routes/messenger.tsx'), 'MessengerPage');
 const AnalyticsPage = lazyPage(['core'], () => import('./routes/analytics.tsx'), 'AnalyticsPage');
@@ -168,7 +198,7 @@ const BalanceConfirmPage = lazyPage(['public-core', 'public-misc'], () => import
 const SocialReportPage = lazyPage(['public-core', 'social'], () => import('./routes/social-report.tsx'), 'SocialReportPage');
 const BookingPage = lazyPage(['public-core', 'public-misc'], () => import('./routes/booking-page.tsx'), 'BookingPage');
 const SocialPlanPrintPage = lazyPage(['core', 'social'], () => import('./routes/social-plan-print.tsx'), 'SocialPlanPrintPage');
-const SocialChannelsPage = lazyPage(['core', 'crm', 'email-ads', 'social'], () => import('./routes/social-channels.tsx'), 'SocialChannelsPage');
+const SocialChannelsPage = lazyPage(['core', 'crm', 'social'], () => import('./routes/social-channels.tsx'), 'SocialChannelsPage');
 const OAuthCallbackPage = lazyPage(['core', 'email-ads', 'projects', 'social'], () => import('./routes/social-oauth.tsx'), 'OAuthCallbackPage');
 const CalendarOAuthCallbackPage = lazyPage(['core'], () => import('./routes/calendar-oauth.tsx'), 'CalendarOAuthCallbackPage');
 const MarketplaceOAuthCallbackPage = lazyPage(['core', 'finance'], () => import('./routes/marketplace-oauth.tsx'), 'MarketplaceOAuthCallbackPage');
@@ -1357,7 +1387,7 @@ const socialNewRoute = createRoute({
   }),
   component: SocialComposePage,
 });
-const socialChannelsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'channels', component: SocialChannelsPage });
+const socialChannelsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'channels', component: withOAuthResult(SocialChannelsPage, 'channels') });
 const socialImportRoute = createRoute({ getParentRoute: () => socialRoute, path: 'import', component: SocialImportPage });
 const socialSnippetsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'snippets', component: SocialSnippetsPage });
 const socialNotificationsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'notifications', component: SocialNotificationsPage });
@@ -1842,7 +1872,7 @@ const messengerRoute = createRoute({
   component: MessengerPage,
 });
 const analyticsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'analytics', component: AnalyticsPage });
-const adsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads', validateSearch: parseAdsSearch, component: AdsPage });
+const adsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads', validateSearch: parseAdsSearch, component: withOAuthResult(AdsPage, 'ads') });
 // The campaign builder of the ads module (W1c, #2295): ?draft= is the draft open in the builder. An item of the Marketing group, after the figures.
 const adsCampaignsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads/campaigns', validateSearch: parseCampaignsSearch, component: AdsCampaignsPage });
 // The reports of the Engage app (#2435), the last item of its menu: ?area= is the tab shown (the conversations, the sales, the posts or the ads).

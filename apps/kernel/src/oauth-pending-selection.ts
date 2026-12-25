@@ -178,7 +178,11 @@ export class OAuthPendingSelectionStore {
     download: (url: string) => Promise<string | null>,
   ): Promise<string | null> {
     const entry = this.entries.get(params.selectionId);
-    if (!entry || entry.orgId !== params.orgId || entry.userId !== params.userId || !this.isOpen(entry)) return null;
+    if (!entry || entry.orgId !== params.orgId || entry.userId !== params.userId) return null;
+    if (!this.isOpen(entry)) {
+      if (!entry.consumed) this.drop(params.selectionId, entry);
+      return null;
+    }
     const id = params.externalAccountId;
     const url = entry.accountsByExternalId?.get(id)?.avatarUrl;
     if (!url) return null;

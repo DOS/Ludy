@@ -3,7 +3,7 @@
 // accounts of a grant that covers several, what was connected, the optional Meta Ads step after a Facebook Page (#9890), and a refusal
 // or a cancelled sign-in. The callback address (routes/social-oauth.tsx) finishes the attempt and hands the result over in memory.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { OAUTH_MAX_ACCOUNTS_PER_GRANT, isOAuthMultiAccountProvider } from '@ludy/kernel-contract';
@@ -48,6 +48,7 @@ function OAuthResult({ handoff, open, onClose }: { handoff: OAuthHandoff; open: 
   const t = useTranslations('social');
   const ta = useTranslations('ads');
   const root = useTranslations();
+  const navigate = useNavigate();
   // An ad platform (Meta ads, #2218) has its own words; so does the connection that can run ads (ADR-0043, W0b): it reads no figures,
   // it can change campaigns.
   const ads = isAdOAuthProvider(provider);
@@ -146,8 +147,7 @@ function OAuthResult({ handoff, open, onClose }: { handoff: OAuthHandoff; open: 
               stepLabel={isGuidedMetaAds ? t('guidedMetaAdsStep') : undefined}
               skipLabel={isGuidedMetaAds ? t('guidedMetaAdsSkip') : undefined}
               // The guided step began on the Channels screen, so skipping it goes back there.
-              cancelTo={isGuidedMetaAds ? '/$slug/social/channels' : undefined}
-              onCancel={isGuidedMetaAds ? undefined : onClose}
+              onCancel={isGuidedMetaAds ? () => void navigate({ to: '/$slug/social/channels', params: { slug } }) : onClose}
               onSubmit={(externalAccountIds) => selectAccounts.mutate({ selectionId: pendingSelection.selectionId, externalAccountIds })}
             />
           </>
