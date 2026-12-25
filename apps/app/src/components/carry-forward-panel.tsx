@@ -5,17 +5,25 @@
 // (`finance.carry_forward.resolve`) with >= 44px (`min-h-11`) touch targets.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { CarryForwardItemContract, CarryForwardListOut } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatMoney } from '../lib/format.ts';
+import {
+  buildCarryForwardCsv,
+  carryForwardCsvFilename,
+  downloadCsvFile,
+} from '../lib/tb-supporting-csv.ts';
 import { CardSkeleton, ErrorText, LoadError, MoneyText } from './ui.tsx';
 
-const LINK_CLASS = 'inline-flex min-h-11 items-center text-xs font-medium text-link hover:underline';
+const LINK_CLASS =
+  'inline-flex min-h-11 items-center rounded-sm text-xs font-medium text-link hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50';
 
 function readStringMeta(meta: Record<string, unknown>, key: string): string | null {
   const val = meta[key];
@@ -25,16 +33,30 @@ function readStringMeta(meta: Record<string, unknown>, key: string): string | nu
 function CarryForwardFixLink({
   item,
   slug,
+  isGlobal = false,
   onSelectCrossAudit,
   children,
 }: {
   item: CarryForwardItemContract;
   slug: string;
+  isGlobal?: boolean | undefined;
   onSelectCrossAudit?: (() => void) | undefined;
   children: ReactNode;
 }) {
   const params = { slug };
   if (item.itemKind === 'missing_invoice') {
+    if (isGlobal) {
+      return (
+        <Link
+          to="/$slug/documents"
+          params={params}
+          className={LINK_CLASS}
+          data-testid={`carry-forward-link-${item.id}`}
+        >
+          {children}
+        </Link>
+      );
+    }
     const period = readStringMeta(item.metadata, 'period') ?? item.fromMonth;
     const direction = readStringMeta(item.metadata, 'direction');
     return (
@@ -67,6 +89,18 @@ function CarryForwardFixLink({
   }
   const pair = readStringMeta(item.metadata, 'pair');
   if (pair === 'invoices_vat') {
+    if (isGlobal) {
+      return (
+        <Link
+          to="/$slug/documents"
+          params={params}
+          className={LINK_CLASS}
+          data-testid={`carry-forward-link-${item.id}`}
+        >
+          {children}
+        </Link>
+      );
+    }
     return (
       <Link
         to="/$slug/portal-invoices"
@@ -80,6 +114,19 @@ function CarryForwardFixLink({
     );
   }
   if (pair === 'vat_ledger') {
+    if (isGlobal) {
+      return (
+        <Link
+          to="/$slug/ledger"
+          params={params}
+          search={{ period: item.fromMonth }}
+          className={LINK_CLASS}
+          data-testid={`carry-forward-link-${item.id}`}
+        >
+          {children}
+        </Link>
+      );
+    }
     return (
       <Link
         to="/$slug/vat"
@@ -129,7 +176,7 @@ function CarryForwardFixLink({
       </Link>
     );
   }
-  if (onSelectCrossAudit) {
+  if (!isGlobal && onSelectCrossAudit) {
     return (
       <button
         type="button"
@@ -156,6 +203,9 @@ function CarryForwardFixLink({
 export function CarryForwardPanelContent({
   data,
   slug,
+  legalEntityId,
+  bookCurrency,
+  isGlobal = false,
   canResolve,
   resolvingId,
   resolveError,
@@ -164,6 +214,9 @@ export function CarryForwardPanelContent({
 }: {
   data: CarryForwardListOut;
   slug: string;
+  legalEntityId?: string | undefined;
+  bookCurrency?: string | undefined;
+  isGlobal?: boolean | undefined;
   canResolve: boolean;
   resolvingId: string | null;
   resolveError: string | null;
@@ -172,6 +225,51 @@ export function CarryForwardPanelContent({
 }) {
   const t = useTranslations('financeMonthEndHub.carryForward');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const orgCurrency = useOrgCurrency();
+  const resolvedCurrency = normalizeOrgCurrency(bookCurrency?.trim() ? bookCurrency : orgCurrency);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    setExportStatus(null);
+  }, [slug, legalEntityId, data.toMonth, locale]);
+
+  const handleExportCsv = () => {
+    if (data.items.length === 0) return;
+    const csv = buildCarryForwardCsv(data, {
+      bookCurrency: resolvedCurrency,
+      labels: {
+        headers: {
+          toMonth: t('export.headers.toMonth'),
+          fromMonth: t('export.headers.fromMonth'),
+          itemKind: t('export.headers.itemKind'),
+          status: t('export.headers.status'),
+          summary: t('export.headers.summary'),
+          amount: t('export.headers.amount', { currency: resolvedCurrency }),
+          currency: t('export.headers.currency'),
+          sourceRef: t('export.headers.sourceRef'),
+          resolvedAt: t('export.headers.resolvedAt'),
+        },
+        kindLabels: {
+          missing_invoice: t('kinds.missing_invoice'),
+          unresolved_finding: t('kinds.unresolved_finding'),
+          unlinked_bank_line: t('kinds.unlinked_bank_line'),
+        },
+        statusLabels: {
+          open: t('statuses.open'),
+          resolved: t('statuses.resolved'),
+          dismissed: t('statuses.dismissed'),
+        },
+      },
+    });
+    const fileName = carryForwardCsvFilename(slug, data.toMonth);
+    downloadCsvFile(fileName, csv);
+    setExportStatus(
+      t(data.truncated ? 'export.successTruncated' : 'export.success', {
+        count: String(data.items.length),
+        fileName,
+      }),
+    );
+  };
 
   return (
     <Card className="p-4" data-testid="month-end-carry-forward-panel">
@@ -192,8 +290,34 @@ export function CarryForwardPanelContent({
               {t('resolvedCount', { count: String(data.counts.resolved) })}
             </Badge>
           )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={data.items.length === 0}
+            onClick={handleExportCsv}
+            aria-label={`${t('export.button')} (${data.toMonth})`}
+            className="h-auto min-h-11 whitespace-normal py-2"
+            data-testid="carry-forward-export-csv-btn"
+          >
+            <ProjectIcon name="download" className="mr-1.5 size-4 shrink-0" />
+            <span>{t('export.button')}</span>
+          </Button>
         </div>
       </div>
+
+      <p
+        role="status"
+        aria-live="polite"
+        data-testid="carry-forward-export-status"
+        className={
+          exportStatus
+            ? 'mb-3 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs font-medium text-success'
+            : 'sr-only'
+        }
+      >
+        {exportStatus ?? ''}
+      </p>
 
       {resolveError && (
         <div className="mb-3">
@@ -238,7 +362,7 @@ export function CarryForwardPanelContent({
                       <>
                         {' · '}
                         <MoneyText className="text-xs font-medium text-foreground">
-                          {formatMoney(amount, locale, 'VND')}
+                          {formatMoney(amount, locale, resolvedCurrency)}
                         </MoneyText>
                       </>
                     )}
@@ -250,6 +374,7 @@ export function CarryForwardPanelContent({
                   <CarryForwardFixLink
                     item={item}
                     slug={slug}
+                    isGlobal={isGlobal}
                     onSelectCrossAudit={onSelectCrossAudit}
                   >
                     {t('openFixScreen')}
@@ -296,6 +421,8 @@ export function CarryForwardPanel({
   month,
   legalEntityId,
   slug,
+  bookCurrency,
+  isGlobal = false,
   ready,
   canResolve,
   onSelectCrossAudit,
@@ -303,6 +430,8 @@ export function CarryForwardPanel({
   month: string;
   legalEntityId?: string | undefined;
   slug: string;
+  bookCurrency?: string | undefined;
+  isGlobal?: boolean | undefined;
   ready: boolean;
   canResolve: boolean;
   onSelectCrossAudit?: (() => void) | undefined;
@@ -337,6 +466,12 @@ export function CarryForwardPanel({
     },
   });
 
+  const resetResolveMutation = resolveMutation.reset;
+  useEffect(() => {
+    setResolvingId(null);
+    resetResolveMutation();
+  }, [slug, month, legalEntityId, resetResolveMutation]);
+
   if (listQuery.isError) {
     return (
       <LoadError
@@ -355,6 +490,9 @@ export function CarryForwardPanel({
     <CarryForwardPanelContent
       data={listQuery.data}
       slug={slug}
+      legalEntityId={legalEntityId}
+      bookCurrency={bookCurrency}
+      isGlobal={isGlobal}
       canResolve={canResolve}
       resolvingId={resolvingId}
       resolveError={resolveMutation.isError ? errorMessage(resolveMutation.error) : null}
