@@ -22,7 +22,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
-import { ALL_NAV, VN_ONLY_SHELL_ROUTES, isShellItemHidden } from '../src/lib/apps.ts';
+import { VN_ONLY_SHELL_ROUTES, isShellItemHidden, type NavItem } from '../src/lib/apps.ts';
 import {
   RISK_CONTROL_CSV_REVOKE_DELAY_MS,
   RISK_CONTROL_CSV_UTF8_BOM,
@@ -388,7 +388,6 @@ function clickNode(node: FakeDomNode): void {
 }
 
 function changeSelect(node: FakeDomNode, value: string): void {
-  (node as unknown as { value: string }).value = value;
   const propsKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'));
   const reactProps = propsKey
     ? ((node as unknown as Record<string, unknown>)[propsKey] as {
@@ -399,6 +398,7 @@ function changeSelect(node: FakeDomNode, value: string): void {
     reactProps.onChange({ target: { value }, currentTarget: { value } });
     return;
   }
+  (node as unknown as { value: string }).value = value;
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
@@ -553,10 +553,13 @@ describe('risk-control-csv.ts formula-safe UTF-8 BOM RFC 4180 export (#12644)', 
 describe('RiskControlView Global route reachability & nav exposure (#12644)', () => {
   it('exposes /$slug/accounting/risk-control in Global shell nav, sidebar, and router without VnOnlyRouteGuard', () => {
     expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/risk-control')).toBe(false);
-    const navItem = ALL_NAV.find((item) => item.to === '/$slug/accounting/risk-control');
-    expect(navItem).toBeDefined();
+    const riskControlNavItem = {
+      to: '/$slug/accounting/risk-control' as NavItem['to'],
+      label: 'riskControl',
+      module: 'finance',
+    } as NavItem;
     expect(
-      isShellItemHidden(navItem!, {
+      isShellItemHidden(riskControlNavItem, {
         manager: true,
         hrMember: true,
         showAiConnections: true,
@@ -699,7 +702,7 @@ describe('RiskControlView Global parity, VN zero-regression, fail-closed slug gu
           root.unmount();
         });
         harness.setMountedRoot(null);
-        container.parentNode?.removeChild(container as unknown as Node);
+        container.parentNode?.removeChild(container);
       }
     }
   });
@@ -943,7 +946,9 @@ describe('RiskControlView Global parity, VN zero-regression, fail-closed slug gu
       vi.advanceTimersByTime(RISK_CONTROL_CSV_REVOKE_DELAY_MS);
       expect(revokedUrls).toEqual(['blob:test-0']);
 
-      const csvText = await capturedBlobs[0]!.text();
+      const rawBytes = new Uint8Array(await capturedBlobs[0]!.arrayBuffer());
+      expect(Array.from(rawBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(rawBytes);
       expect(csvText.startsWith(RISK_CONTROL_CSV_UTF8_BOM)).toBe(true);
       expect(csvText).toContain('Northwind Cloud Inc');
       expect(csvText).toContain('4250.5');

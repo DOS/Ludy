@@ -68634,7 +68634,7 @@ export const vi = {
       title: 'Kiểm soát nội bộ & rà soát ngoại lệ',
       subtitle: 'Theo dõi hóa đơn nhà cung cấp trùng số, đề xuất kế toán chờ duyệt quá hạn và các bút toán đã ghi sổ bất thường.',
       loadingSubtitle: 'Đang tải cấu hình kiểm soát rủi ro của tổ chức...',
-      askVyPrompt: 'Tóm tắt các ngoại lệ kiểm soát nội bộ kỳ {month} (hóa đơn nhà cung cấp trùng, đề xuất chờ duyệt quá hạn và bút toán ghi sổ bất thường) và đề xuất thứ tự ưu tiên xử lý.',
+      askVyPrompt: 'Tóm tắt các ngoại lệ kiểm soát nội bộ kỳ {month} và đề xuất thứ tự ưu tiên xử lý.',
       kpi: {
         duplicateInvoices: 'Hóa đơn nhà cung cấp trùng',
         unusualEntries: 'Bút toán ghi sổ bất thường',
@@ -68643,7 +68643,7 @@ export const vi = {
       sections: {
         unusualEntries: {
           title: 'Bút toán đã ghi sổ bất thường',
-          description: 'Quét ngoại lệ định kỳ trên các bút toán đã ghi sổ bằng {currency} (hóa đơn trùng, bút toán tay chạm tài khoản kiểm soát, giá trị bất thường, tài khoản dùng lần đầu và ghi sổ ngày nghỉ).',
+          description: 'Quét ngoại lệ trên bút toán ghi sổ bằng {currency}: hóa đơn trùng, tài khoản kiểm soát, bất thường giá trị và ngày nghỉ.',
           monthInProgressBadge: 'Kỳ chưa kết thúc',
           monthInProgressTitle: 'Rà soát sau khi kết thúc tháng',
           monthInProgressBody: 'Quy tắc rà soát bút toán ghi sổ bất thường chạy sau khi kỳ {month} kết thúc. Các mục kiểm tra hóa đơn trùng và đề xuất treo ở trên vẫn hoạt động bình thường.',
