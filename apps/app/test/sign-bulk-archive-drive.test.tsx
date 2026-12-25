@@ -76,6 +76,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 vi.mock('../src/lib/sign-api.ts', () => ({
   uploadSignPdf: vi.fn(),
+  downloadSignPdfBytes: vi.fn(),
   importSignFromGoogleDrive: vi.fn(),
   signApi: {
     archiveExternalEnvelope: vi.fn(),
@@ -267,7 +268,7 @@ describe('sign-bulk-archive Google Drive import progress, retry, and extraction 
     expect(state.every((item) => item.status === 'archived')).toBe(true);
   });
 
-  it('hands off Drive-imported items (file === null) cleanly to server-side Vy obligation extraction', async () => {
+  it('downloads and extracts PDF page text for Drive-imported items (file === null) before Vy obligation extraction', async () => {
     const driveArchived: BulkArchiveQueueItem[] = [
       {
         id: 'drive-1',
@@ -292,6 +293,8 @@ describe('sign-bulk-archive Google Drive import progress, retry, and extraction 
 
     let state = [...driveArchived];
     const extractPdfText = vi.fn();
+    const drivePages = [{ page: 1, text: 'Office lease expires 2027-12-25' }];
+    const extractDrivePdfText = vi.fn(async () => drivePages);
     const extractObligations = vi.fn(async () => ({
       ai: 'ok',
       status: 'proposed',
@@ -305,6 +308,7 @@ describe('sign-bulk-archive Google Drive import progress, retry, and extraction 
       items: state,
       getEnvelope: async () => ({ inspectStatus: 'passed' }),
       extractPdfText,
+      extractDrivePdfText,
       extractObligations,
       formatError: (err) => String(err),
       onUpdate: (id, patch) => {
@@ -313,7 +317,8 @@ describe('sign-bulk-archive Google Drive import progress, retry, and extraction 
     });
 
     expect(extractPdfText).not.toHaveBeenCalled();
-    expect(extractObligations).toHaveBeenCalledWith('env-drive-1', undefined);
+    expect(extractDrivePdfText).toHaveBeenCalledWith('file-1');
+    expect(extractObligations).toHaveBeenCalledWith('env-drive-1', drivePages);
     expect(result).toEqual({
       extractedFiles: 1,
       totalObligations: 1,

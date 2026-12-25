@@ -407,6 +407,7 @@ export async function runBulkObligationExtraction(params: {
   items: readonly BulkArchiveQueueItem[];
   getEnvelope: (envelopeId: string) => Promise<{ inspectStatus: SignInspectStatus }>;
   extractPdfText: (file: File) => Promise<Array<{ page: number; text: string }> | undefined>;
+  extractDrivePdfText?: ((importedFileId: string) => Promise<Array<{ page: number; text: string }> | undefined>) | undefined;
   extractObligations: (
     envelopeId: string,
     pages?: ReadonlyArray<{ page: number; text: string }>,
@@ -431,6 +432,7 @@ export async function runBulkObligationExtraction(params: {
     items,
     getEnvelope,
     extractPdfText,
+    extractDrivePdfText,
     extractObligations,
     formatError,
     onUpdate,
@@ -468,6 +470,13 @@ export async function runBulkObligationExtraction(params: {
     if (item.file) {
       try {
         const parsed = await extractPdfText(item.file);
+        if (parsed && parsed.length > 0) pages = parsed;
+      } catch {
+        // Client-side PDF text extraction is best-effort; server handles fallback cleanly.
+      }
+    } else if (item.importedFileId && extractDrivePdfText) {
+      try {
+        const parsed = await extractDrivePdfText(item.importedFileId);
         if (parsed && parsed.length > 0) pages = parsed;
       } catch {
         // Client-side PDF text extraction is best-effort; server handles fallback cleanly.

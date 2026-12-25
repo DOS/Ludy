@@ -99,11 +99,13 @@ export function GoogleDriveMultiPickButton({
   disabled = false,
   onPicked,
   onError,
+  onBusyChange,
   testId = 'sign-google-drive-multi-pick-btn',
 }: {
   disabled?: boolean;
   onPicked: (files: GooglePickedDriveFile[]) => void;
   onError: (message: string) => void;
+  onBusyChange?: ((busy: boolean) => void) | undefined;
   testId?: string;
 }) {
   const t = useTranslations('sign');
@@ -115,6 +117,7 @@ export function GoogleDriveMultiPickButton({
   const handleClick = async () => {
     if (busy || disabled) return;
     setBusy(true);
+    onBusyChange?.(true);
     try {
       const picked = await pickDriveFiles(pickerConfig, {
         mimeTypes: GOOGLE_PICKER_SIGN_ARCHIVE_MIME_TYPES,
@@ -137,6 +140,7 @@ export function GoogleDriveMultiPickButton({
       }
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   };
 
