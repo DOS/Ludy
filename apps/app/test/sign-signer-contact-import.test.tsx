@@ -279,6 +279,26 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedHotlineWithMst.columnMapping.phone).toBe(2);
     expect(parsedHotlineWithMst.columnMapping.mst).toBe(3);
 
+    // Non-mobile 01xxxxxxxx MST with checksum typo still maps to MST (not phone) in both column orders
+    const typoMstBeforePhone = 'Cong Ty A\ta@example.com\t0123456789\t0901234567';
+    const parsedTypoBefore = parseAndValidateSignerContacts(typoMstBeforePhone);
+    expect(parsedTypoBefore.rows[0]?.mst).toBe('0123456789');
+    expect(parsedTypoBefore.rows[0]?.phone).toBe('0901234567');
+    expect(parsedTypoBefore.rows[0]?.warnings.map((w) => w.code)).toContain('mst_checksum_warning');
+
+    const phoneBeforeTypoMst =
+      'Cong Ty A\ta@example.com\t0901234567\t0123456787\nCong Ty B\tb@example.com\t0901234568\t0123456789';
+    const parsedPhoneBeforeTypo = parseAndValidateSignerContacts(phoneBeforeTypoMst);
+    expect(parsedPhoneBeforeTypo.columnMapping.phone).toBe(2);
+    expect(parsedPhoneBeforeTypo.columnMapping.mst).toBe(3);
+    expect(parsedPhoneBeforeTypo.rows[1]?.warnings.map((w) => w.code)).toContain('mst_checksum_warning');
+
+    // CR-only (Excel Macintosh CSV) line endings and 12-digit Excel-stripped branch MST
+    const crOnlyCsv = 'Name,Email,MST\rCong Ty A,a@example.com,123456787001\rCong Ty B,b@example.com,0123456787';
+    const parsedCrOnly = parseAndValidateSignerContacts(crOnlyCsv);
+    expect(parsedCrOnly.totalRows).toBe(2);
+    expect(parsedCrOnly.rows[0]?.mst).toBe('0123456787-001');
+
     // 9-digit Excel MST with valid mod-11 checksum restores leading zero; angle-bracket emails extract cleanly
     const excelMstAndAngleEmail =
       'Tên khách hàng,Mailing Address,Email,MST\nNguyen A,123 Le Loi,An <a@example.com>,123456787';

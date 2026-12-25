@@ -312,9 +312,9 @@ export function isValidContactPhone(phone: string): boolean {
 }
 
 export function detectImportDelimiter(raw: string): SignerContactImportDelimiter {
-  const cleaned = raw.replace(/^\uFEFF/, '');
+  const cleaned = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const lines = cleaned
-    .split(/\r?\n/)
+    .split('\n')
     .filter((line) => line.trim() !== '')
     .slice(0, 20);
   if (lines.length === 0) return ',';
@@ -358,7 +358,7 @@ export function parseDelimitedRows(
   delimiter: SignerContactImportDelimiter,
   maxParsedRows?: number | undefined,
 ): { rows: string[][]; unterminatedQuote: boolean; truncatedByCap: boolean } {
-  const text = raw.replace(/^\uFEFF/, '');
+  const text = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const rows: string[][] = [];
   let currentRow: string[] = [];
   let currentValue = '';
@@ -550,6 +550,7 @@ function inferHeaderlessMapping(
     clearPhoneHits: number;
     anyPhoneHits: number;
     clearMstHits: number;
+    nonMobileMstFail: number;
     ambiguousMstPass: number;
     ambiguousMstFail: number;
     allNonText: boolean;
@@ -561,6 +562,7 @@ function inferHeaderlessMapping(
     let clearPhoneHits = 0;
     let anyPhoneHits = 0;
     let clearMstHits = 0;
+    let nonMobileMstFail = 0;
     let ambiguousMstPass = 0;
     let ambiguousMstFail = 0;
     let nonTextHits = 0;
@@ -638,8 +640,8 @@ function inferHeaderlessMapping(
         } else if (mstCheck.checksumValid === true) {
           clearMstHits += 1;
         } else {
-          // Unverified 10-digit non-mobile code (e.g. old landline or checksum typo) counts only when no phone evidence dominates.
-          ambiguousMstFail += 1;
+          // Non-mobile 10-digit MST with failed checksum (e.g. typo on 01xxxxxxxx): never treated as a mobile phone.
+          nonMobileMstFail += 1;
         }
         continue;
       }
@@ -656,6 +658,7 @@ function inferHeaderlessMapping(
       clearPhoneHits,
       anyPhoneHits,
       clearMstHits,
+      nonMobileMstFail,
       ambiguousMstPass,
       ambiguousMstFail,
       allNonText: nonEmpty > 0 && nonTextHits === nonEmpty,
@@ -736,6 +739,17 @@ function inferHeaderlessMapping(
     const phoneChoice = [...ambiguousCols].sort((a, b) => b.anyPhoneHits - a.anyPhoneHits || a.col - b.col)[0]!;
     mapping.phone = phoneChoice.col;
     usedCols.add(phoneChoice.col);
+  }
+
+  // Step C2: Allow a remaining non-mobile MST column (e.g. 01xxxxxxxx with checksum typos) with zero phone hits.
+  if (mapping.mst === null) {
+    const nonMobileMstChoice = [...colStats]
+      .filter((s) => !usedCols.has(s.col) && s.anyPhoneHits === 0 && s.clearMstHits + s.nonMobileMstFail > 0)
+      .sort((a, b) => b.clearMstHits + b.nonMobileMstFail - (a.clearMstHits + a.nonMobileMstFail) || b.col - a.col)[0];
+    if (nonMobileMstChoice) {
+      mapping.mst = nonMobileMstChoice.col;
+      usedCols.add(nonMobileMstChoice.col);
+    }
   }
 
   // Fallback phone column if still unmapped
@@ -913,11 +927,16 @@ export function parseAndValidateSignerContacts(
 
     if (rawMst) {
       let mstCheck = validateVietnamMst(rawMst);
-      // Restore leading zero for 9-digit Excel numeric MST cells only when the 10-digit mod-11 checksum passes.
+      // Restore leading zero for 9-digit enterprise or 12-digit branch Excel numeric MST cells only when mod-11 checksum passes.
       if (!mstCheck.valid && /^\d{9}$/.test(rawMst)) {
         const paddedCheck = validateVietnamMst(`0${rawMst}`);
         if (paddedCheck.valid && paddedCheck.checksumValid === true) {
           mstCheck = paddedCheck;
+        }
+      } else if (!mstCheck.valid && /^[1-9]\d{11}$/.test(rawMst)) {
+        const paddedBranch = validateVietnamMst(`0${rawMst}`);
+        if (paddedBranch.valid && paddedBranch.kind === 'branch' && paddedBranch.checksumValid === true) {
+          mstCheck = paddedBranch;
         }
       }
       if (mstCheck.valid) {
