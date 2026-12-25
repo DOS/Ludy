@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Left-rail signer roster, routing toggle, delivery/OTP settings, and active Zalo/email controls (#3325).
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -42,6 +42,11 @@ import {
   VietnamMstField,
 } from './frequent-signers-bar.tsx';
 import { appendMstToRoleLabel, validateVietnamMst } from '../../features/sign/vietnam-mst.ts';
+import {
+  loadSavedSignerContacts,
+  type ImportedSignerContact,
+} from '../../features/sign/signer-contact-import.ts';
+import { SignerContactImportModal } from './signer-contact-import-modal.tsx';
 
 export interface AddSignerFormInput {
   name: string;
@@ -79,6 +84,9 @@ export interface SignerDirectoryOption {
   memberRole?: string | null | undefined;
   lastUsedAt?: string | null | undefined;
   useCount?: number | undefined;
+  roleLabel?: string | null | undefined;
+  mst?: string | null | undefined;
+  imported?: boolean | undefined;
 }
 
 export interface SignerCrmContactLike {
@@ -304,14 +312,59 @@ export function SignerPanel({
   const [submitting, setSubmitting] = useState(false);
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [directorySearch, setDirectorySearch] = useState('');
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const importTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [importedContacts, setImportedContacts] = useState<readonly ImportedSignerContact[]>(() =>
+    loadSavedSignerContacts(orgSlug),
+  );
 
   useEffect(() => {
     setDirectoryOpen(false);
     setDirectorySearch('');
+    setImportModalOpen(false);
+    setImportedContacts(loadSavedSignerContacts(orgSlug));
   }, [orgSlug]);
 
+  const effectiveDirectoryOptions = useMemo<readonly SignerDirectoryOption[]>(() => {
+    const base = directoryOptions ?? [];
+    if (importedContacts.length === 0) return base;
+    const seenEmails = new Set<string>();
+    const seenKeys = new Set<string>();
+    for (const opt of base) {
+      seenKeys.add(opt.key);
+      if (opt.email) seenEmails.add(opt.email.trim().toLowerCase());
+    }
+    const merged: SignerDirectoryOption[] = [...base];
+    for (const contact of importedContacts) {
+      const emailLower = contact.email?.trim().toLowerCase() ?? '';
+      if (emailLower && seenEmails.has(emailLower)) continue;
+      if (seenKeys.has(contact.id)) continue;
+      seenKeys.add(contact.id);
+      if (emailLower) seenEmails.add(emailLower);
+      merged.push({
+        key: contact.id,
+        name: contact.name,
+        email: contact.email,
+        phone: contact.phone,
+        source: 'crm',
+        roleLabel: contact.role,
+        mst: contact.mst,
+        imported: true,
+      });
+    }
+    return merged;
+  }, [directoryOptions, importedContacts]);
+
+  const existingDirectoryEmails = useMemo(() => {
+    const emails: string[] = [];
+    for (const opt of effectiveDirectoryOptions) {
+      if (opt.email) emails.push(opt.email);
+    }
+    return emails;
+  }, [effectiveDirectoryOptions]);
+
   const filteredDirectoryOptions = useMemo(() => {
-    const list = directoryOptions ?? [];
+    const list = effectiveDirectoryOptions;
     const term = directorySearch.trim().toLowerCase();
     if (!term) return list.slice(0, 20);
     return list
@@ -320,10 +373,11 @@ export function SignerPanel({
           opt.name.toLowerCase().includes(term) ||
           (opt.email?.toLowerCase().includes(term) ?? false) ||
           (opt.phone?.toLowerCase().includes(term) ?? false) ||
+          (opt.mst?.toLowerCase().includes(term) ?? false) ||
           (opt.memberRole?.toLowerCase().includes(term) ?? false),
       )
       .slice(0, 20);
-  }, [directoryOptions, directorySearch]);
+  }, [effectiveDirectoryOptions, directorySearch]);
 
   const actingFormattedMeta = useMemo(() => {
     if (!actingDelegateEnabled || signerRole === 'cc') {
@@ -833,35 +887,52 @@ export function SignerPanel({
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 border-t pt-3" data-testid="add-signer-form">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-muted-foreground">{t('signer.addTitle')}</h3>
-              {directoryOptions && directoryOptions.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1">
+                {effectiveDirectoryOptions.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs max-md:min-h-11"
+                    onClick={() => setDirectoryOpen((prev) => !prev)}
+                    aria-expanded={directoryOpen}
+                    data-testid="signer-directory-toggle"
+                  >
+                    {t('signer.directoryPickLabel')}
+                  </Button>
+                ) : null}
                 <Button
+                  ref={importTriggerRef}
                   type="button"
                   size="sm"
-                  variant="ghost"
+                  variant="outline"
+                  disabled={busy || submitting}
                   className="h-7 px-2 text-xs max-md:min-h-11"
-                  onClick={() => setDirectoryOpen((prev) => !prev)}
-                  aria-expanded={directoryOpen}
-                  data-testid="signer-directory-toggle"
+                  onClick={() => setImportModalOpen(true)}
+                  data-testid="signer-contact-import-open"
                 >
-                  {t('signer.directoryPickLabel')}
+                  {t('signer.importContactsButton')}
                 </Button>
-              ) : null}
+              </div>
             </div>
-            {directoryOptions && directoryOptions.length > 0 ? (
+            {effectiveDirectoryOptions.length > 0 ? (
               <FrequentSignersBar
-                options={directoryOptions}
+                options={effectiveDirectoryOptions}
                 disabled={busy || submitting}
                 onPick={(option) => {
                   setName(option.name);
                   setEmail(option.email ?? '');
                   setPhone(option.phone ?? '');
+                  if (option.roleLabel !== undefined) setRoleLabel(option.roleLabel ?? '');
+                  else setRoleLabel('');
+                  setMst(option.mst ?? '');
                   setFormError(null);
                   setDirectoryOpen(false);
                   setDirectorySearch('');
                 }}
               />
             ) : null}
-            {directoryOpen && directoryOptions && directoryOptions.length > 0 ? (
+            {directoryOpen && effectiveDirectoryOptions.length > 0 ? (
               <div
                 className="space-y-2 rounded-md border bg-muted/30 p-2"
                 onKeyDown={(e) => {
@@ -897,6 +968,8 @@ export function SignerPanel({
                               setName(option.name);
                               setEmail(option.email ?? '');
                               setPhone(option.phone ?? '');
+                              if (option.roleLabel) setRoleLabel(option.roleLabel);
+                              if (option.mst) setMst(option.mst);
                               setFormError(null);
                               setDirectoryOpen(false);
                               setDirectorySearch('');
@@ -922,9 +995,11 @@ export function SignerPanel({
                                 </Badge>
                               ) : (
                                 <Badge variant="outline" className="shrink-0 text-xs">
-                                  {option.source === 'crm'
-                                    ? t('signer.directorySourceCrm')
-                                    : t('signer.directorySourcePast')}
+                                  {option.imported
+                                    ? t('signer.directorySourceImported')
+                                    : option.source === 'crm'
+                                      ? t('signer.directorySourceCrm')
+                                      : t('signer.directorySourcePast')}
                                 </Badge>
                               )}
                               {memberRoleLabel ? (
@@ -1317,6 +1392,18 @@ export function SignerPanel({
               {t('signer.addButton')}
             </Button>
           </form>
+        ) : null}
+        {canEdit ? (
+          <SignerContactImportModal
+            open={importModalOpen}
+            onOpenChange={setImportModalOpen}
+            orgSlug={orgSlug}
+            existingEmails={existingDirectoryEmails}
+            triggerRef={importTriggerRef}
+            onContactsSaved={(contacts) => {
+              setImportedContacts(contacts);
+            }}
+          />
         ) : null}
       </CardContent>
     </Card>

@@ -1,0 +1,1059 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure deterministic CSV/TSV parser, Vietnam MST bulk validator, duplicate email detector,
+// org-scoped contact-book persistence, and #12657 scope-fenced importer (#12859, Wave 50A Slice 169).
+// 100% AI-off, zero React imports.
+import { isMailAddress } from '@ludy/kernel-contract';
+import {
+  validateVietnamMst,
+  type VietnamMstErrorCode,
+  type VietnamMstKind,
+} from './vietnam-mst.ts';
+
+export const SIGNER_CONTACT_IMPORT_MAX_ROWS = 500;
+export const SIGNER_CONTACT_IMPORT_MAX_BYTES = 2 * 1024 * 1024;
+export const SIGNER_CONTACT_BOOK_MAX_ITEMS = 500;
+export const SIGNER_CONTACT_NAME_MAX_CHARS = 200;
+export const SIGNER_CONTACT_EMAIL_MAX_CHARS = 320;
+export const SIGNER_CONTACT_PHONE_MAX_CHARS = 40;
+export const SIGNER_CONTACT_ROLE_MAX_CHARS = 100;
+export const SIGNER_CONTACT_COMPANY_MAX_CHARS = 160;
+
+export const SIGNER_CONTACT_IMPORT_FIELDS = [
+  'name',
+  'email',
+  'phone',
+  'role',
+  'company',
+  'mst',
+] as const;
+
+export type SignerContactImportField = (typeof SIGNER_CONTACT_IMPORT_FIELDS)[number];
+export type SignerContactImportDelimiter = ',' | ';' | '\t';
+export type SignerContactImportRowStatus = 'valid' | 'duplicate' | 'error';
+
+export type SignerContactImportIssueCode =
+  | 'missing_name'
+  | 'name_too_long'
+  | 'missing_contact_channel'
+  | 'invalid_email'
+  | 'invalid_phone'
+  | 'invalid_mst'
+  | 'mst_checksum_warning'
+  | 'duplicate_email_in_batch'
+  | 'duplicate_email_existing';
+
+export interface SignerContactImportIssue {
+  readonly code: SignerContactImportIssueCode;
+  readonly field: SignerContactImportField;
+  readonly severity: 'error' | 'warning';
+  readonly detail?: string | undefined;
+  readonly duplicateOfRowIndex?: number | undefined;
+  readonly mstErrorCode?: VietnamMstErrorCode | undefined;
+}
+
+export interface ParsedSignerContactRow {
+  readonly rowIndex: number;
+  readonly name: string;
+  readonly email: string;
+  readonly phone: string;
+  readonly role: string;
+  readonly company: string;
+  readonly mst: string;
+  readonly mstKind: VietnamMstKind | null;
+  readonly mstChecksumValid: boolean | null;
+  readonly status: SignerContactImportRowStatus;
+  readonly duplicateSource: 'batch' | 'existing' | null;
+  readonly duplicateOfRowIndex: number | null;
+  readonly errors: readonly SignerContactImportIssue[];
+  readonly warnings: readonly SignerContactImportIssue[];
+}
+
+export interface SignerContactImportResult {
+  readonly delimiter: SignerContactImportDelimiter;
+  readonly hasHeaderRow: boolean;
+  readonly detectedHeaders: readonly string[];
+  readonly columnMapping: Readonly<Record<SignerContactImportField, number | null>>;
+  readonly totalRows: number;
+  readonly validCount: number;
+  readonly duplicateCount: number;
+  readonly errorCount: number;
+  readonly warningCount: number;
+  readonly truncatedRowCount: number;
+  readonly unterminatedQuote: boolean;
+  readonly rows: readonly ParsedSignerContactRow[];
+  readonly validRows: readonly ParsedSignerContactRow[];
+  readonly duplicateRows: readonly ParsedSignerContactRow[];
+  readonly errorRows: readonly ParsedSignerContactRow[];
+}
+
+export interface ImportedSignerContact {
+  readonly id: string;
+  readonly name: string;
+  readonly email: string | null;
+  readonly phone: string | null;
+  readonly role: string | null;
+  readonly company: string | null;
+  readonly mst: string | null;
+  readonly importedAt: string;
+}
+
+export interface SaveImportedSignerContactsResult {
+  readonly contacts: readonly ImportedSignerContact[];
+  readonly addedCount: number;
+  readonly skippedDuplicateCount: number;
+}
+
+export interface ParseSignerContactImportOptions {
+  readonly existingEmails?: readonly string[] | undefined;
+  readonly maxRows?: number | undefined;
+}
+
+export interface ScopedSignerContactImportInput {
+  readonly contacts: readonly ImportedSignerContact[];
+  readonly isScopeCurrent: () => boolean;
+  readonly persist: (
+    contacts: readonly ImportedSignerContact[],
+  ) =>
+    | Promise<{ addedCount: number; skippedDuplicateCount?: number | undefined } | void>
+    | { addedCount: number; skippedDuplicateCount?: number | undefined }
+    | void;
+  readonly formatError?: ((error: unknown) => string) | undefined;
+}
+
+export interface ScopedSignerContactImportOutcome {
+  readonly status: 'imported' | 'aborted' | 'error';
+  readonly addedCount: number;
+  readonly skippedDuplicateCount: number;
+  readonly errorMessage?: string | undefined;
+}
+
+const CONTROL_CHARS_RE = /[\p{Cc}\p{Cf}]/gu;
+const HTML_TAG_RE = /<[^>]*>/g;
+const ANGLE_BRACKETS_RE = /[<>]/g;
+const LEADING_FORMULA_TRIGGER_RE = /^[=+\-@\s]+/;
+const MULTI_SPACE_RE = /\s+/g;
+const PHONE_ALLOWED_CHARS_RE = /^[+\d\s().-]+$/;
+const PHONE_DIGITS_RE = /\d/g;
+const STORAGE_KEY_PREFIX = 'ludy:sign:signer-contact-book:v1:';
+
+const HEADER_ALIASES: Readonly<Record<SignerContactImportField, readonly string[]>> = {
+  name: [
+    'name',
+    'full name',
+    'fullname',
+    'signer',
+    'signer name',
+    'recipient',
+    'recipient name',
+    'contact',
+    'contact name',
+    'ho ten',
+    'ho va ten',
+    'ten',
+    'ten nguoi ky',
+    'nguoi ky',
+    'nguoi nhan',
+    'lien he',
+  ],
+  email: [
+    'email',
+    'e mail',
+    'mail',
+    'email address',
+    'signer email',
+    'dia chi email',
+    'email nguoi ky',
+    'thu dien tu',
+  ],
+  phone: [
+    'phone',
+    'phone number',
+    'mobile',
+    'tel',
+    'telephone',
+    'sdt',
+    'so dien thoai',
+    'dien thoai',
+    'di dong',
+    'zalo',
+    'so zalo',
+    'hotline',
+  ],
+  role: [
+    'role',
+    'role label',
+    'title',
+    'job title',
+    'position',
+    'chuc vu',
+    'chuc danh',
+    'vai tro',
+  ],
+  company: [
+    'company',
+    'company name',
+    'organization',
+    'org',
+    'business',
+    'enterprise',
+    'department',
+    'cong ty',
+    'ten cong ty',
+    'don vi',
+    'to chuc',
+    'doanh nghiep',
+    'phong ban',
+  ],
+  mst: [
+    'mst',
+    'tax code',
+    'taxcode',
+    'tax id',
+    'taxid',
+    'tin',
+    'vat',
+    'vat code',
+    'ma so thue',
+    'ma thue',
+    'mst doanh nghiep',
+    'mst cong ty',
+  ],
+};
+
+function stripDiacritics(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd');
+}
+
+export function normalizeHeaderToken(raw: string): string {
+  return stripDiacritics(raw)
+    .replace(CONTROL_CHARS_RE, ' ')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Neutralizes untrusted text cells (name, role, company) by stripping control/bidi chars,
+ * HTML tags, angle brackets, and leading spreadsheet formula-injection triggers (=, +, -, @),
+ * then collapsing whitespace and clamping to `maxChars`.
+ */
+export function neutralizeContactText(
+  raw: string | null | undefined,
+  maxChars: number = SIGNER_CONTACT_NAME_MAX_CHARS,
+): string {
+  if (typeof raw !== 'string') return '';
+  let text = raw
+    .replace(CONTROL_CHARS_RE, ' ')
+    .replace(HTML_TAG_RE, '')
+    .replace(ANGLE_BRACKETS_RE, '')
+    .replace(MULTI_SPACE_RE, ' ')
+    .trim();
+  text = text.replace(LEADING_FORMULA_TRIGGER_RE, '').trim();
+  if (maxChars > 0 && text.length > maxChars) {
+    return text.slice(0, maxChars).trimEnd();
+  }
+  return text;
+}
+
+export function sanitizeContactEmail(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(CONTROL_CHARS_RE, '')
+    .replace(HTML_TAG_RE, '')
+    .replace(ANGLE_BRACKETS_RE, '')
+    .replace(MULTI_SPACE_RE, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function sanitizeContactPhone(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(CONTROL_CHARS_RE, ' ')
+    .replace(HTML_TAG_RE, '')
+    .replace(ANGLE_BRACKETS_RE, '')
+    .replace(MULTI_SPACE_RE, ' ')
+    .trim();
+}
+
+export function isValidContactPhone(phone: string): boolean {
+  if (!phone) return false;
+  if (phone.length > SIGNER_CONTACT_PHONE_MAX_CHARS) return false;
+  if (!PHONE_ALLOWED_CHARS_RE.test(phone)) return false;
+  const digitCount = phone.match(PHONE_DIGITS_RE)?.length ?? 0;
+  return digitCount >= 7 && digitCount <= 15;
+}
+
+export function detectImportDelimiter(raw: string): SignerContactImportDelimiter {
+  const cleaned = raw.replace(/^\uFEFF/, '');
+  const lines = cleaned
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== '')
+    .slice(0, 20);
+  if (lines.length === 0) return ',';
+
+  const candidates: readonly SignerContactImportDelimiter[] = ['\t', ',', ';'];
+  const countInLine = (line: string, delimiter: SignerContactImportDelimiter): number => {
+    let count = 0;
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (ch === '"') {
+        inQuotes = !inQuotes;
+      } else if (ch === delimiter && !inQuotes) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+
+  const scored = candidates.map((delimiter) => {
+    const counts = lines.map((line) => countInLine(line, delimiter));
+    const head = counts[0] ?? 0;
+    const consistent = head > 0 && counts.every((n) => n === head);
+    const total = counts.reduce((sum, n) => sum + n, 0);
+    return { delimiter, head, consistent, total };
+  });
+
+  scored.sort(
+    (a, b) =>
+      Number(b.consistent) - Number(a.consistent) ||
+      b.head - a.head ||
+      b.total - a.total,
+  );
+
+  const best = scored[0];
+  return best && best.total > 0 ? best.delimiter : ',';
+}
+
+export function parseDelimitedRows(
+  raw: string,
+  delimiter: SignerContactImportDelimiter,
+  maxParsedRows?: number | undefined,
+): { rows: string[][]; unterminatedQuote: boolean; truncatedByCap: boolean } {
+  const text = raw.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentValue = '';
+  let inQuotes = false;
+  let truncatedByCap = false;
+  const rowCap =
+    typeof maxParsedRows === 'number' && Number.isFinite(maxParsedRows) && maxParsedRows > 0
+      ? Math.floor(maxParsedRows)
+      : Number.POSITIVE_INFINITY;
+
+  const pushCell = () => {
+    currentRow.push(currentValue);
+    currentValue = '';
+  };
+
+  const pushRow = (): boolean => {
+    pushCell();
+    if (currentRow.some((cell) => cell.trim() !== '')) {
+      if (rows.length >= rowCap) {
+        truncatedByCap = true;
+        currentRow = [];
+        return false;
+      }
+      rows.push(currentRow);
+    }
+    currentRow = [];
+    return true;
+  };
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        currentValue += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        currentValue += ch;
+      }
+    } else if (ch === '"' && currentValue === '') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      pushCell();
+    } else if (ch === '\n') {
+      if (!pushRow()) {
+        break;
+      }
+    } else if (ch !== '\r') {
+      currentValue += ch;
+    }
+  }
+
+  if (!truncatedByCap && (currentValue !== '' || currentRow.length > 0)) {
+    pushRow();
+  }
+
+  return { rows, unterminatedQuote: inQuotes, truncatedByCap };
+}
+
+function emptyColumnMapping(): Record<SignerContactImportField, number | null> {
+  return {
+    name: null,
+    email: null,
+    phone: null,
+    role: null,
+    company: null,
+    mst: null,
+  };
+}
+
+function matchHeaderField(cell: string): SignerContactImportField | null {
+  const normalized = normalizeHeaderToken(cell);
+  if (!normalized) return null;
+
+  for (const field of SIGNER_CONTACT_IMPORT_FIELDS) {
+    if (HEADER_ALIASES[field].includes(normalized)) {
+      return field;
+    }
+  }
+
+  if (normalized.includes('email') || normalized.includes('mail')) return 'email';
+  if (normalized.includes('mst') || normalized.includes('ma so thue') || normalized.includes('tax')) return 'mst';
+  if (normalized.includes('phone') || normalized.includes('dien thoai') || normalized.includes('sdt') || normalized.includes('zalo')) {
+    return 'phone';
+  }
+  if (normalized.includes('chuc vu') || normalized.includes('chuc danh') || normalized.includes('role') || normalized.includes('title')) {
+    return 'role';
+  }
+  if (normalized.includes('cong ty') || normalized.includes('company') || normalized.includes('don vi') || normalized.includes('doanh nghiep')) {
+    return 'company';
+  }
+  if (normalized.includes('ho ten') || normalized.includes('ho va ten') || normalized.includes('name')) {
+    return 'name';
+  }
+  return null;
+}
+
+function detectHeaderRow(
+  firstRow: readonly string[],
+): { isHeaderRow: boolean; mapping: Record<SignerContactImportField, number | null> } {
+  const mapping = emptyColumnMapping();
+  let matchedCount = 0;
+
+  for (let colIdx = 0; colIdx < firstRow.length; colIdx += 1) {
+    const cell = firstRow[colIdx]?.trim() ?? '';
+    if (!cell) continue;
+    // A real header row never contains an email address or a valid 10/13-digit MST.
+    if (cell.includes('@') || validateVietnamMst(cell).valid) {
+      return { isHeaderRow: false, mapping: emptyColumnMapping() };
+    }
+    const matched = matchHeaderField(cell);
+    if (matched && mapping[matched] === null) {
+      mapping[matched] = colIdx;
+      matchedCount += 1;
+    }
+  }
+
+  return {
+    isHeaderRow: matchedCount > 0,
+    mapping: matchedCount > 0 ? mapping : emptyColumnMapping(),
+  };
+}
+
+function inferHeaderlessMapping(
+  sampleRows: readonly (readonly string[])[],
+): Record<SignerContactImportField, number | null> {
+  const mapping = emptyColumnMapping();
+  const sample = sampleRows.slice(0, 10);
+  const maxCols = sample.reduce((max, row) => Math.max(max, row.length), 0);
+  if (maxCols === 0) return mapping;
+
+  const usedCols = new Set<number>();
+
+  // 1. Email column
+  let bestEmailCol = -1;
+  let bestEmailHits = 0;
+  for (let c = 0; c < maxCols; c += 1) {
+    let hits = 0;
+    for (const row of sample) {
+      const cell = sanitizeContactEmail(row[c]);
+      if (cell && cell.includes('@')) hits += 1;
+    }
+    if (hits > bestEmailHits) {
+      bestEmailHits = hits;
+      bestEmailCol = c;
+    }
+  }
+  if (bestEmailCol >= 0) {
+    mapping.email = bestEmailCol;
+    usedCols.add(bestEmailCol);
+  }
+
+  // 2. MST column (10/13-digit Vietnam tax code, excluding obvious VN phone prefixes like 09/03/07/08/05 if phone-like)
+  let bestMstCol = -1;
+  let bestMstHits = 0;
+  for (let c = 0; c < maxCols; c += 1) {
+    if (usedCols.has(c)) continue;
+    let hits = 0;
+    for (const row of sample) {
+      const raw = (row[c] ?? '').trim();
+      if (!raw) continue;
+      if (raw.startsWith('+') || /^0[35789]\d{8}$/.test(raw.replace(/[\s.-]/g, ''))) {
+        continue;
+      }
+      if (validateVietnamMst(raw).valid) hits += 1;
+    }
+    if (hits > bestMstHits) {
+      bestMstHits = hits;
+      bestMstCol = c;
+    }
+  }
+  if (bestMstCol >= 0) {
+    mapping.mst = bestMstCol;
+    usedCols.add(bestMstCol);
+  }
+
+  // 3. Phone column
+  let bestPhoneCol = -1;
+  let bestPhoneHits = 0;
+  for (let c = 0; c < maxCols; c += 1) {
+    if (usedCols.has(c)) continue;
+    let hits = 0;
+    for (const row of sample) {
+      const cell = sanitizeContactPhone(row[c]);
+      if (cell && isValidContactPhone(cell)) hits += 1;
+    }
+    if (hits > bestPhoneHits) {
+      bestPhoneHits = hits;
+      bestPhoneCol = c;
+    }
+  }
+  if (bestPhoneCol >= 0) {
+    mapping.phone = bestPhoneCol;
+    usedCols.add(bestPhoneCol);
+  }
+
+  // 4. Remaining columns in positional order: name, role, company, then fallback mst/phone if still unmapped
+  const remainingCols: number[] = [];
+  for (let c = 0; c < maxCols; c += 1) {
+    if (!usedCols.has(c)) remainingCols.push(c);
+  }
+  const fallbackOrder: readonly SignerContactImportField[] = ['name', 'role', 'company', 'mst', 'phone', 'email'];
+  for (const field of fallbackOrder) {
+    if (mapping[field] !== null) continue;
+    const nextCol = remainingCols.shift();
+    if (nextCol === undefined) break;
+    mapping[field] = nextCol;
+  }
+
+  return mapping;
+}
+
+function emptyImportResult(): SignerContactImportResult {
+  return {
+    delimiter: ',',
+    hasHeaderRow: false,
+    detectedHeaders: [],
+    columnMapping: emptyColumnMapping(),
+    totalRows: 0,
+    validCount: 0,
+    duplicateCount: 0,
+    errorCount: 0,
+    warningCount: 0,
+    truncatedRowCount: 0,
+    unterminatedQuote: false,
+    rows: [],
+    validRows: [],
+    duplicateRows: [],
+    errorRows: [],
+  };
+}
+
+/**
+ * Parses raw CSV/TSV text (from clipboard paste or file upload), auto-detects headers,
+ * validates name, email, phone, and 10/13-digit Vietnam MST, neutralizes untrusted text,
+ * and flags duplicate emails both within the batch and against existing org contacts.
+ */
+export function parseAndValidateSignerContacts(
+  rawText: string,
+  options: ParseSignerContactImportOptions = {},
+): SignerContactImportResult {
+  if (!rawText || !rawText.trim()) {
+    return emptyImportResult();
+  }
+
+  const maxRows =
+    typeof options.maxRows === 'number' && Number.isFinite(options.maxRows) && options.maxRows > 0
+      ? Math.min(Math.floor(options.maxRows), SIGNER_CONTACT_IMPORT_MAX_ROWS)
+      : SIGNER_CONTACT_IMPORT_MAX_ROWS;
+
+  const existingEmailSet = new Set<string>();
+  for (const rawEmail of options.existingEmails ?? []) {
+    const clean = sanitizeContactEmail(rawEmail);
+    if (clean) existingEmailSet.add(clean);
+  }
+
+  const delimiter = detectImportDelimiter(rawText);
+  const parsed = parseDelimitedRows(rawText, delimiter);
+  if (parsed.rows.length === 0) {
+    return emptyImportResult();
+  }
+
+  const firstRow = parsed.rows[0]!;
+  const headerDetection = detectHeaderRow(firstRow);
+  const hasHeaderRow = headerDetection.isHeaderRow;
+  const detectedHeaders = hasHeaderRow ? firstRow.map((h) => neutralizeContactText(h, 80)) : [];
+  const allDataRows = hasHeaderRow ? parsed.rows.slice(1) : parsed.rows;
+  const columnMapping = hasHeaderRow ? headerDetection.mapping : inferHeaderlessMapping(allDataRows);
+
+  const truncatedRowCount = Math.max(0, allDataRows.length - maxRows);
+  const dataRows = allDataRows.slice(0, maxRows);
+
+  const cellOf = (row: readonly string[], field: SignerContactImportField): string => {
+    const idx = columnMapping[field];
+    if (idx === null || idx < 0 || idx >= row.length) return '';
+    return row[idx] ?? '';
+  };
+
+  // Pass 1: Sanitize and validate non-duplicate fields for every row.
+  const draftRows = dataRows.map((rawRow, idx) => {
+    const rowIndex = idx + 1;
+    const rawName = cellOf(rawRow, 'name');
+    const rawNameCollapsed = rawName
+      .replace(CONTROL_CHARS_RE, ' ')
+      .replace(HTML_TAG_RE, '')
+      .replace(ANGLE_BRACKETS_RE, '')
+      .replace(MULTI_SPACE_RE, ' ')
+      .trim()
+      .replace(LEADING_FORMULA_TRIGGER_RE, '')
+      .trim();
+    const nameTooLong = rawNameCollapsed.length > SIGNER_CONTACT_NAME_MAX_CHARS;
+    const name = neutralizeContactText(rawName, SIGNER_CONTACT_NAME_MAX_CHARS);
+
+    const email = sanitizeContactEmail(cellOf(rawRow, 'email'));
+    const phone = sanitizeContactPhone(cellOf(rawRow, 'phone'));
+    const role = neutralizeContactText(cellOf(rawRow, 'role'), SIGNER_CONTACT_ROLE_MAX_CHARS);
+    const company = neutralizeContactText(cellOf(rawRow, 'company'), SIGNER_CONTACT_COMPANY_MAX_CHARS);
+    const rawMst = cellOf(rawRow, 'mst').replace(CONTROL_CHARS_RE, '').trim();
+
+    const errors: SignerContactImportIssue[] = [];
+    const warnings: SignerContactImportIssue[] = [];
+
+    if (!name) {
+      errors.push({
+        code: 'missing_name',
+        field: 'name',
+        severity: 'error',
+      });
+    } else if (nameTooLong) {
+      errors.push({
+        code: 'name_too_long',
+        field: 'name',
+        severity: 'error',
+      });
+    }
+
+    let emailValid = false;
+    if (email) {
+      if (email.length <= SIGNER_CONTACT_EMAIL_MAX_CHARS && isMailAddress(email)) {
+        emailValid = true;
+      } else {
+        errors.push({
+          code: 'invalid_email',
+          field: 'email',
+          severity: 'error',
+          detail: email,
+        });
+      }
+    }
+
+    if (phone && !isValidContactPhone(phone)) {
+      errors.push({
+        code: 'invalid_phone',
+        field: 'phone',
+        severity: 'error',
+        detail: phone,
+      });
+    }
+
+    if (!email && !phone) {
+      errors.push({
+        code: 'missing_contact_channel',
+        field: 'email',
+        severity: 'error',
+      });
+    }
+
+    let normalizedMst = '';
+    let mstKind: VietnamMstKind | null = null;
+    let mstChecksumValid: boolean | null = null;
+
+    if (rawMst) {
+      const mstCheck = validateVietnamMst(rawMst);
+      if (mstCheck.valid) {
+        normalizedMst = mstCheck.normalized;
+        mstKind = mstCheck.kind;
+        mstChecksumValid = mstCheck.checksumValid;
+        if (mstCheck.checksumValid === false) {
+          warnings.push({
+            code: 'mst_checksum_warning',
+            field: 'mst',
+            severity: 'warning',
+            detail: mstCheck.normalized,
+          });
+        }
+      } else {
+        normalizedMst = neutralizeContactText(rawMst, 40);
+        errors.push({
+          code: 'invalid_mst',
+          field: 'mst',
+          severity: 'error',
+          detail: normalizedMst,
+          mstErrorCode: mstCheck.errorCode,
+        });
+      }
+    }
+
+    return {
+      rowIndex,
+      name,
+      email,
+      emailValid,
+      phone,
+      role,
+      company,
+      mst: normalizedMst,
+      mstKind,
+      mstChecksumValid,
+      errors,
+      warnings,
+      hasFieldErrors: errors.length > 0,
+    };
+  });
+
+  // Pass 2: Pick winning row per valid email (prefer first row without field errors)
+  // and flag batch & existing-book duplicates.
+  const winnerByEmail = new Map<string, { rowIndex: number; hasFieldErrors: boolean }>();
+  for (const row of draftRows) {
+    if (!row.emailValid) continue;
+    const existing = winnerByEmail.get(row.email);
+    if (!existing) {
+      winnerByEmail.set(row.email, {
+        rowIndex: row.rowIndex,
+        hasFieldErrors: row.hasFieldErrors,
+      });
+    } else if (existing.hasFieldErrors && !row.hasFieldErrors) {
+      winnerByEmail.set(row.email, {
+        rowIndex: row.rowIndex,
+        hasFieldErrors: false,
+      });
+    }
+  }
+
+  const rows: ParsedSignerContactRow[] = draftRows.map((draft) => {
+    const errors = [...draft.errors];
+    const warnings = [...draft.warnings];
+    let duplicateSource: 'batch' | 'existing' | null = null;
+    let duplicateOfRowIndex: number | null = null;
+
+    if (draft.emailValid) {
+      if (existingEmailSet.has(draft.email)) {
+        duplicateSource = 'existing';
+        warnings.push({
+          code: 'duplicate_email_existing',
+          field: 'email',
+          severity: 'warning',
+          detail: draft.email,
+        });
+      } else {
+        const winner = winnerByEmail.get(draft.email);
+        if (winner && winner.rowIndex !== draft.rowIndex) {
+          duplicateSource = 'batch';
+          duplicateOfRowIndex = winner.rowIndex;
+          warnings.push({
+            code: 'duplicate_email_in_batch',
+            field: 'email',
+            severity: 'warning',
+            detail: draft.email,
+            duplicateOfRowIndex: winner.rowIndex,
+          });
+        }
+      }
+    }
+
+    const status: SignerContactImportRowStatus =
+      errors.length > 0 ? 'error' : duplicateSource !== null ? 'duplicate' : 'valid';
+
+    return {
+      rowIndex: draft.rowIndex,
+      name: draft.name,
+      email: draft.email,
+      phone: draft.phone,
+      role: draft.role,
+      company: draft.company,
+      mst: draft.mst,
+      mstKind: draft.mstKind,
+      mstChecksumValid: draft.mstChecksumValid,
+      status,
+      duplicateSource,
+      duplicateOfRowIndex,
+      errors,
+      warnings,
+    };
+  });
+
+  const validRows = rows.filter((row) => row.status === 'valid');
+  const duplicateRows = rows.filter((row) => row.status === 'duplicate');
+  const errorRows = rows.filter((row) => row.status === 'error');
+  const warningCount = validRows.filter((row) => row.warnings.length > 0).length;
+
+  return {
+    delimiter,
+    hasHeaderRow,
+    detectedHeaders,
+    columnMapping,
+    totalRows: rows.length,
+    validCount: validRows.length,
+    duplicateCount: duplicateRows.length,
+    errorCount: errorRows.length,
+    warningCount,
+    truncatedRowCount,
+    unterminatedQuote: parsed.unterminatedQuote,
+    rows,
+    validRows,
+    duplicateRows,
+    errorRows,
+  };
+}
+
+export function buildImportedContactId(input: {
+  readonly email: string | null;
+  readonly phone: string | null;
+  readonly name: string;
+}): string {
+  if (input.email) {
+    return `imported:email:${input.email.toLowerCase()}`;
+  }
+  const phoneDigits = (input.phone ?? '').replace(/\D/g, '');
+  return `imported:phone:${phoneDigits}|${input.name.toLowerCase()}`;
+}
+
+export function buildImportedSignerContacts(
+  rows: readonly ParsedSignerContactRow[],
+  nowIso: string = new Date().toISOString(),
+): ImportedSignerContact[] {
+  const result: ImportedSignerContact[] = [];
+  const seenIds = new Set<string>();
+
+  for (const row of rows) {
+    if (row.status !== 'valid') continue;
+    const email = row.email || null;
+    const phone = row.phone || null;
+    const id = buildImportedContactId({ email, phone, name: row.name });
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    result.push({
+      id,
+      name: row.name,
+      email,
+      phone,
+      role: row.role || null,
+      company: row.company || null,
+      mst: row.mst || null,
+      importedAt: nowIso,
+    });
+  }
+
+  return result;
+}
+
+export function signerContactBookStorageKey(orgSlug: string | null | undefined): string | null {
+  const normalized = typeof orgSlug === 'string' ? orgSlug.trim().toLowerCase() : '';
+  if (!normalized) return null;
+  return `${STORAGE_KEY_PREFIX}${normalized}`;
+}
+
+function getBrowserLocalStorage(): Storage | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function parseStoredContactItem(raw: unknown): ImportedSignerContact | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const name = neutralizeContactText(typeof record.name === 'string' ? record.name : '', SIGNER_CONTACT_NAME_MAX_CHARS);
+  if (!name) return null;
+  const emailRaw = sanitizeContactEmail(typeof record.email === 'string' ? record.email : '');
+  const email = emailRaw && isMailAddress(emailRaw) ? emailRaw : null;
+  const phoneRaw = sanitizeContactPhone(typeof record.phone === 'string' ? record.phone : '');
+  const phone = phoneRaw && isValidContactPhone(phoneRaw) ? phoneRaw : null;
+  if (!email && !phone) return null;
+
+  const role = neutralizeContactText(typeof record.role === 'string' ? record.role : '', SIGNER_CONTACT_ROLE_MAX_CHARS) || null;
+  const company = neutralizeContactText(typeof record.company === 'string' ? record.company : '', SIGNER_CONTACT_COMPANY_MAX_CHARS) || null;
+  const mstRaw = typeof record.mst === 'string' ? record.mst : '';
+  const mstCheck = mstRaw ? validateVietnamMst(mstRaw) : null;
+  const mst = mstCheck?.valid ? mstCheck.normalized : null;
+  const importedAt =
+    typeof record.importedAt === 'string' && record.importedAt.trim()
+      ? record.importedAt.trim()
+      : new Date(0).toISOString();
+
+  return {
+    id: buildImportedContactId({ email, phone, name }),
+    name,
+    email,
+    phone,
+    role,
+    company,
+    mst,
+    importedAt,
+  };
+}
+
+export function loadSavedSignerContacts(orgSlug: string | null | undefined): ImportedSignerContact[] {
+  const key = signerContactBookStorageKey(orgSlug);
+  if (!key) return [];
+  const storage = getBrowserLocalStorage();
+  if (!storage) return [];
+
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const deduped = new Map<string, ImportedSignerContact>();
+    for (const item of parsed) {
+      const contact = parseStoredContactItem(item);
+      if (!contact) continue;
+      if (!deduped.has(contact.id)) {
+        deduped.set(contact.id, contact);
+      }
+      if (deduped.size >= SIGNER_CONTACT_BOOK_MAX_ITEMS) break;
+    }
+    return Array.from(deduped.values());
+  } catch {
+    return [];
+  }
+}
+
+export function saveImportedSignerContacts(
+  orgSlug: string | null | undefined,
+  incoming: readonly ImportedSignerContact[],
+): SaveImportedSignerContactsResult {
+  const key = signerContactBookStorageKey(orgSlug);
+  if (!key) {
+    return { contacts: [], addedCount: 0, skippedDuplicateCount: incoming.length };
+  }
+
+  const existing = loadSavedSignerContacts(orgSlug);
+  const existingIds = new Set(existing.map((c) => c.id));
+  const existingEmails = new Set(
+    existing
+      .map((c) => c.email?.toLowerCase() ?? '')
+      .filter((email) => email.length > 0),
+  );
+
+  const merged = [...existing];
+  let addedCount = 0;
+  let skippedDuplicateCount = 0;
+
+  for (const contact of incoming) {
+    const emailLower = contact.email?.toLowerCase() ?? '';
+    if (existingIds.has(contact.id) || (emailLower && existingEmails.has(emailLower))) {
+      skippedDuplicateCount += 1;
+      continue;
+    }
+    if (merged.length >= SIGNER_CONTACT_BOOK_MAX_ITEMS) {
+      skippedDuplicateCount += 1;
+      continue;
+    }
+    existingIds.add(contact.id);
+    if (emailLower) existingEmails.add(emailLower);
+    merged.push(contact);
+    addedCount += 1;
+  }
+
+  const storage = getBrowserLocalStorage();
+  if (storage) {
+    try {
+      storage.setItem(key, JSON.stringify(merged));
+    } catch {
+      // Ignore quota/storage errors in private browsing; in-memory state still updates cleanly.
+    }
+  }
+
+  return {
+    contacts: merged,
+    addedCount,
+    skippedDuplicateCount,
+  };
+}
+
+/**
+ * #12657 session fencing predicate: only abort an in-flight import on a real sign-out
+ * or session switch (same-session SIGNED_IN or TOKEN_REFRESHED stays valid).
+ */
+export function shouldAbortContactImportSession(
+  event: string,
+  nextSessionId: string | null,
+  pinnedSessionId: string | null | undefined,
+): boolean {
+  if (event === 'SIGNED_OUT') return true;
+  if (event === 'TOKEN_REFRESHED') return false;
+  if (pinnedSessionId === undefined) return false;
+  if (nextSessionId === null) return true;
+  return pinnedSessionId !== nextSessionId;
+}
+
+function defaultFormatImportError(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return String(error);
+}
+
+/**
+ * Executes an async or sync contact import with strict #12657 org/session scope fencing:
+ * verifies `isScopeCurrent()` before and after persisting so stale org/session/modal writes
+ * are aborted without mutating the active view.
+ */
+export async function executeScopedSignerContactImport(
+  input: ScopedSignerContactImportInput,
+): Promise<ScopedSignerContactImportOutcome> {
+  if (!input.isScopeCurrent()) {
+    return { status: 'aborted', addedCount: 0, skippedDuplicateCount: 0 };
+  }
+
+  try {
+    const res = await input.persist(input.contacts);
+    if (!input.isScopeCurrent()) {
+      return { status: 'aborted', addedCount: 0, skippedDuplicateCount: 0 };
+    }
+    const addedCount =
+      res && typeof res.addedCount === 'number' && Number.isFinite(res.addedCount)
+        ? Math.max(0, Math.floor(res.addedCount))
+        : input.contacts.length;
+    const skippedDuplicateCount =
+      res && typeof res.skippedDuplicateCount === 'number' && Number.isFinite(res.skippedDuplicateCount)
+        ? Math.max(0, Math.floor(res.skippedDuplicateCount))
+        : 0;
+    return {
+      status: 'imported',
+      addedCount,
+      skippedDuplicateCount,
+    };
+  } catch (error) {
+    if (!input.isScopeCurrent()) {
+      return { status: 'aborted', addedCount: 0, skippedDuplicateCount: 0 };
+    }
+    const formatErr = input.formatError ?? defaultFormatImportError;
+    return {
+      status: 'error',
+      addedCount: 0,
+      skippedDuplicateCount: 0,
+      errorMessage: formatErr(error),
+    };
+  }
+}

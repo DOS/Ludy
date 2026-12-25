@@ -1,0 +1,530 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit, bilingual SSR, i18n parity, and mounted DOM tests for Wave 50A Slice 169:
+// Signer Contact Book CSV/TSV Import & Vietnam MST Bulk Validator (#12859).
+import { act, type ReactElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildImportedSignerContacts,
+  detectImportDelimiter,
+  executeScopedSignerContactImport,
+  loadSavedSignerContacts,
+  neutralizeContactText,
+  parseAndValidateSignerContacts,
+  saveImportedSignerContacts,
+  shouldAbortContactImportSession,
+  signerContactBookStorageKey,
+  type ImportedSignerContact,
+} from '../src/features/sign/signer-contact-import.ts';
+import { catalog } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement: h } = await import('react');
+  type Props = Record<string, unknown> & { children?: ReactNode };
+  const pass =
+    (tag: string) =>
+    ({ children, ...rest }: Props) =>
+      h(tag, rest, children);
+  return {
+    Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+      open ? h('div', { role: 'dialog' }, children) : null,
+    DialogContent: ({
+      children,
+      closeLabel: _closeLabel,
+      showCloseButton: _showCloseButton,
+      finalFocus: _finalFocus,
+      ...rest
+    }: Props) => h('div', rest, children),
+    DialogHeader: pass('div'),
+    DialogFooter: pass('div'),
+    DialogTitle: pass('h2'),
+    DialogDescription: pass('p'),
+  };
+});
+
+const { SignerContactImportModal } = await import(
+  '../src/components/sign/signer-contact-import-modal.tsx'
+);
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function setInputValue(node: FakeDomNode | null, nextValue: string): void {
+  expect(node).not.toBeNull();
+  if (node!.tagName === 'INPUT' && node!.type === '') {
+    node!.type = 'text';
+  }
+  valueSetter.call(node!, nextValue);
+  node!.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function clickNode(node: FakeDomNode | null): void {
+  expect(node).not.toBeNull();
+  node!.dispatchEvent({
+    type: 'click',
+    button: 0,
+    bubbles: true,
+    cancelable: true,
+    cancelBubble: false,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {},
+  });
+}
+
+function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
+  return container.querySelector(`[data-testid="${testId}"]`);
+}
+
+function renderLocale(element: ReactElement, locale: 'vi' | 'en' = 'vi'): string {
+  return renderToStaticMarkup(
+    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+      {element}
+    </IntlProvider>,
+  );
+}
+
+function collectLeafEntries(obj: unknown, prefix = ''): Array<[string, string]> {
+  if (typeof obj === 'string') return [[prefix, obj]];
+  if (!obj || typeof obj !== 'object') return [];
+  const entries: Array<[string, string]> = [];
+  for (const [key, val] of Object.entries(obj as Record<string, unknown>)) {
+    const next = prefix ? `${prefix}.${key}` : key;
+    entries.push(...collectLeafEntries(val, next));
+  }
+  return entries;
+}
+
+describe('signer-contact-import pure parser & Vietnam MST bulk validator', () => {
+  it('auto-detects TSV from Excel/Google Sheets paste with Vietnamese headers and normalizes 10/13-digit MST', () => {
+    const tsv = [
+      'Họ và tên\tEmail\tSố điện thoại\tChức vụ\tCông ty\tMã số thuế',
+      'Nguyễn Văn An\tan@example.com\t0901234567\tGiám đốc\tCông ty ABC\t0123456787',
+      'Trần Thị Bình\tbinh@example.com\t+84 912 345 678\tKế toán trưởng\tChi nhánh Hà Nội\t0123456787001',
+    ].join('\n');
+
+    expect(detectImportDelimiter(tsv)).toBe('\t');
+    const result = parseAndValidateSignerContacts(tsv);
+
+    expect(result.delimiter).toBe('\t');
+    expect(result.hasHeaderRow).toBe(true);
+    expect(result.totalRows).toBe(2);
+    expect(result.validCount).toBe(2);
+    expect(result.duplicateCount).toBe(0);
+    expect(result.errorCount).toBe(0);
+
+    expect(result.rows[0]).toMatchObject({
+      rowIndex: 1,
+      name: 'Nguyễn Văn An',
+      email: 'an@example.com',
+      phone: '0901234567',
+      role: 'Giám đốc',
+      company: 'Công ty ABC',
+      mst: '0123456787',
+      mstKind: 'enterprise',
+      status: 'valid',
+    });
+
+    expect(result.rows[1]).toMatchObject({
+      rowIndex: 2,
+      name: 'Trần Thị Bình',
+      email: 'binh@example.com',
+      phone: '+84 912 345 678',
+      mst: '0123456787-001',
+      mstKind: 'branch',
+      status: 'valid',
+    });
+  });
+
+  it('handles quoted CSV cells, BOM, semicolon delimiter, and headerless spreadsheet paste', () => {
+    const csv = [
+      '\uFEFF"Full Name";"Email";"Phone";"Company";"Tax Code"',
+      '"Le, Minh ""CEO""";"minh@example.com";"0900000001";"Minh; Co., Ltd";"0123456787-002"',
+    ].join('\r\n');
+
+    const parsedCsv = parseAndValidateSignerContacts(csv);
+    expect(parsedCsv.delimiter).toBe(';');
+    expect(parsedCsv.validCount).toBe(1);
+    expect(parsedCsv.rows[0]?.name).toBe('Le, Minh "CEO"');
+    expect(parsedCsv.rows[0]?.company).toBe('Minh; Co., Ltd');
+    expect(parsedCsv.rows[0]?.mst).toBe('0123456787-002');
+
+    const headerless = [
+      'Pham Van Cuong\tcuong@example.com\t0909111222\t0123456787',
+      'Do Thi Dung\tdung@example.com\t0909333444\t0123456787-005',
+    ].join('\n');
+
+    const parsedHeaderless = parseAndValidateSignerContacts(headerless);
+    expect(parsedHeaderless.hasHeaderRow).toBe(false);
+    expect(parsedHeaderless.validCount).toBe(2);
+    expect(parsedHeaderless.rows[0]?.name).toBe('Pham Van Cuong');
+    expect(parsedHeaderless.rows[0]?.email).toBe('cuong@example.com');
+    expect(parsedHeaderless.rows[0]?.mst).toBe('0123456787');
+    expect(parsedHeaderless.rows[1]?.mst).toBe('0123456787-005');
+  });
+
+  it('flags invalid MSTs (12-digit CCCD, 000 branch suffix, invalid chars/length) and warns on checksum mismatch', () => {
+    const csv = [
+      'Name,Email,MST',
+      'Enterprise Checksum Warn,warn@example.com,0123456789',
+      'Individual CCCD,cccd@example.com,012345678901',
+      'Zero Branch,branch0@example.com,0123456787-000',
+      'Bad Chars,chars@example.com,01234ABC87',
+      'Too Short,short@example.com,12345',
+    ].join('\n');
+
+    const result = parseAndValidateSignerContacts(csv);
+    expect(result.totalRows).toBe(5);
+    expect(result.validCount).toBe(1);
+    expect(result.errorCount).toBe(4);
+    expect(result.warningCount).toBe(1);
+
+    expect(result.rows[0]?.status).toBe('valid');
+    expect(result.rows[0]?.mstChecksumValid).toBe(false);
+    expect(result.rows[0]?.warnings.map((w) => w.code)).toContain('mst_checksum_warning');
+
+    expect(result.rows[1]?.errors[0]).toMatchObject({
+      code: 'invalid_mst',
+      mstErrorCode: 'individual_not_allowed',
+    });
+    expect(result.rows[2]?.errors[0]).toMatchObject({
+      code: 'invalid_mst',
+      mstErrorCode: 'invalid_branch_suffix',
+    });
+    expect(result.rows[3]?.errors[0]).toMatchObject({
+      code: 'invalid_mst',
+      mstErrorCode: 'invalid_characters',
+    });
+    expect(result.rows[4]?.errors[0]).toMatchObject({
+      code: 'invalid_mst',
+      mstErrorCode: 'invalid_length',
+    });
+  });
+
+  it('detects duplicate emails within batch (with valid-row winner) and against existing org contacts', () => {
+    const csv = [
+      'Name,Email,Phone,MST',
+      'Broken First,dup@example.com,0901234567,BADMST',
+      'Valid Second,DUP@example.com,0901234567,0123456787',
+      'Third Repeat,dup@example.com,0901234567,0123456787',
+      'Already Saved,existing@example.com,0909998888,0123456787',
+    ].join('\n');
+
+    const result = parseAndValidateSignerContacts(csv, {
+      existingEmails: ['EXISTING@example.com'],
+    });
+
+    expect(result.totalRows).toBe(4);
+    expect(result.validCount).toBe(1);
+    expect(result.duplicateCount).toBe(2);
+    expect(result.errorCount).toBe(1);
+
+    // Row 1 had an invalid MST so it stays error; Row 2 wins for dup@example.com
+    expect(result.rows[0]?.status).toBe('error');
+    expect(result.rows[1]?.status).toBe('valid');
+    expect(result.rows[2]?.status).toBe('duplicate');
+    expect(result.rows[2]?.duplicateSource).toBe('batch');
+    expect(result.rows[2]?.duplicateOfRowIndex).toBe(2);
+
+    // Row 4 matches existing contact book
+    expect(result.rows[3]?.status).toBe('duplicate');
+    expect(result.rows[3]?.duplicateSource).toBe('existing');
+  });
+
+  it('neutralizes HTML tags, control chars, and formula triggers while enforcing max rows', () => {
+    expect(neutralizeContactText('=CMD("calc")<script>alert(1)</script>\u202E Alice')).toBe(
+      'CMD("calc")alert(1) Alice',
+    );
+    expect(neutralizeContactText('= +CMD("calc")')).toBe('CMD("calc")');
+
+    const lines = ['Name,Email'];
+    for (let i = 1; i <= 5; i += 1) {
+      lines.push(`User ${i},user${i}@example.com`);
+    }
+    const result = parseAndValidateSignerContacts(lines.join('\n'), { maxRows: 3 });
+    expect(result.totalRows).toBe(3);
+    expect(result.truncatedRowCount).toBe(2);
+  });
+
+  it('isolates org-scoped localStorage contact book persistence and enforces #12657 scoped import fencing', async () => {
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => store.clear(),
+      key: () => null,
+      length: 0,
+    };
+
+    const originalWindow = globalThis.window;
+    (globalThis as unknown as { window: unknown }).window = { localStorage: fakeStorage };
+    try {
+      expect(signerContactBookStorageKey('Org-Alpha')).toBe('ludy:sign:signer-contact-book:v1:org-alpha');
+      expect(signerContactBookStorageKey('   ')).toBeNull();
+
+      const parsed = parseAndValidateSignerContacts(
+        'Name,Email,Phone,MST\nNguyen An,an@example.com,0901234567,0123456787',
+      );
+      const contacts = buildImportedSignerContacts(parsed.validRows, '2026-12-25T00:00:00.000Z');
+
+      const firstSave = saveImportedSignerContacts('org-alpha', contacts);
+      expect(firstSave.addedCount).toBe(1);
+      expect(firstSave.skippedDuplicateCount).toBe(0);
+
+      // Re-importing same contact into org-alpha skips duplicate
+      const secondSave = saveImportedSignerContacts('org-alpha', contacts);
+      expect(secondSave.addedCount).toBe(0);
+      expect(secondSave.skippedDuplicateCount).toBe(1);
+
+      // Org isolation: org-beta does not see org-alpha contacts
+      expect(loadSavedSignerContacts('org-alpha')).toHaveLength(1);
+      expect(loadSavedSignerContacts('org-beta')).toHaveLength(0);
+    } finally {
+      (globalThis as unknown as { window: unknown }).window = originalWindow;
+    }
+
+    // #12657 session predicate & scoped async execution
+    expect(shouldAbortContactImportSession('SIGNED_OUT', null, 'sess-1')).toBe(true);
+    expect(shouldAbortContactImportSession('TOKEN_REFRESHED', 'sess-1', 'sess-1')).toBe(false);
+    expect(shouldAbortContactImportSession('SIGNED_IN', 'sess-2', 'sess-1')).toBe(true);
+    expect(shouldAbortContactImportSession('SIGNED_IN', 'sess-1', 'sess-1')).toBe(false);
+
+    let scopeActive = true;
+    const aborted = await executeScopedSignerContactImport({
+      contacts: [],
+      isScopeCurrent: () => scopeActive,
+      persist: async () => {
+        scopeActive = false;
+        return { addedCount: 1 };
+      },
+    });
+    expect(aborted.status).toBe('aborted');
+  });
+});
+
+describe('SignerContactImportModal bilingual SSR & i18n parity', () => {
+  it('maintains exact VI/EN key parity, <= 140 chars per key, and zero em/en dashes', () => {
+    const enMessages = (catalog('en') as { sign: { signer: { contactImport: unknown } } }).sign.signer.contactImport;
+    const viMessages = (catalog('vi') as { sign: { signer: { contactImport: unknown } } }).sign.signer.contactImport;
+
+    const enEntries = collectLeafEntries(enMessages).sort((a, b) => a[0].localeCompare(b[0]));
+    const viEntries = collectLeafEntries(viMessages).sort((a, b) => a[0].localeCompare(b[0]));
+
+    expect(enEntries.length).toBeGreaterThan(20);
+    expect(enEntries.map(([k]) => k)).toEqual(viEntries.map(([k]) => k));
+
+    for (const [key, value] of [...enEntries, ...viEntries]) {
+      expect(value.length, `${key} exceeds 140 chars`).toBeLessThanOrEqual(140);
+      expect(value, `${key} contains em/en dash`).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+
+  it('renders bilingual SSR markup with min-h-11 touch targets and [overflow-wrap:anywhere]', () => {
+    for (const locale of ['vi', 'en'] as const) {
+      const html = renderLocale(
+        <SignerContactImportModal open={true} onOpenChange={() => {}} orgSlug="demo-org" />,
+        locale,
+      );
+      expect(html).toContain('data-testid="signer-contact-import-modal"');
+      expect(html).toContain('data-testid="signer-contact-import-textarea"');
+      expect(html).toContain('data-testid="signer-contact-import-file-btn"');
+      expect(html).toContain('min-h-11');
+      expect(html).toContain('[overflow-wrap:anywhere]');
+      expect(html).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+});
+
+describe('SignerContactImportModal mounted DOM interactions', () => {
+  let domHarness: ReturnType<typeof createScopedDomHarness> | null = null;
+  let root: ReturnType<typeof createRoot> | null = null;
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root!.unmount();
+      });
+      root = null;
+    }
+    if (domHarness) {
+      await domHarness.teardownScopedDom();
+      domHarness = null;
+    }
+  });
+
+  it('parses pasted TSV live, filters by status, and imports only valid contacts with normalized MST', async () => {
+    domHarness = createScopedDomHarness();
+    domHarness.installScopedDom();
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    root = createRoot(container as unknown as Element);
+
+    const importedBatches: Array<readonly ImportedSignerContact[]> = [];
+    const onImportContacts = vi.fn(async (contacts: readonly ImportedSignerContact[]) => {
+      importedBatches.push(contacts);
+      return { addedCount: contacts.length };
+    });
+
+    await act(async () => {
+      root!.render(
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <SignerContactImportModal
+            open={true}
+            onOpenChange={() => {}}
+            orgSlug="acme-vn"
+            existingEmails={['saved@example.com']}
+            onImportContacts={onImportContacts}
+            readVerifiedSessionOverride={async () => ({ sessionId: 'sess-1' })}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    const textarea = byTestId(container, 'signer-contact-import-textarea');
+    const tsv = [
+      'Họ tên\tEmail\tSố điện thoại\tChức vụ\tMST',
+      'Nguyễn Văn A\ta@example.com\t0901234567\tGiám đốc\t0123456787001',
+      'Trần Thị B\tsaved@example.com\t0902223333\tKế toán\t0123456787',
+      'Lỗi MST\terr@example.com\t0903334444\tNhân sự\t012345678901',
+    ].join('\n');
+
+    await act(async () => {
+      setInputValue(textarea, tsv);
+    });
+
+    expect(byTestId(container, 'signer-contact-import-count-total')?.textContent).toContain('3');
+    expect(byTestId(container, 'signer-contact-import-count-valid')?.textContent).toContain('1');
+    expect(byTestId(container, 'signer-contact-import-count-duplicate')?.textContent).toContain('1');
+    expect(byTestId(container, 'signer-contact-import-count-error')?.textContent).toContain('1');
+    expect(byTestId(container, 'signer-contact-import-row-mst-1')?.textContent).toContain('0123456787-001');
+
+    // Filter to Errors only
+    await act(async () => {
+      clickNode(byTestId(container, 'signer-contact-import-filter-error'));
+    });
+    expect(byTestId(container, 'signer-contact-import-row-1')).toBeNull();
+    expect(byTestId(container, 'signer-contact-import-row-3')).not.toBeNull();
+
+    // Click 1-click import
+    await act(async () => {
+      clickNode(byTestId(container, 'signer-contact-import-submit-btn'));
+    });
+
+    expect(onImportContacts).toHaveBeenCalledTimes(1);
+    expect(importedBatches[0]).toHaveLength(1);
+    expect(importedBatches[0]?.[0]).toMatchObject({
+      name: 'Nguyễn Văn A',
+      email: 'a@example.com',
+      phone: '0901234567',
+      role: 'Giám đốc',
+      mst: '0123456787-001',
+    });
+    expect(byTestId(container, 'signer-contact-import-success')).not.toBeNull();
+  });
+
+  it('aborts stale async import and clears draft when orgSlug switches mid-flight (#12657)', async () => {
+    domHarness = createScopedDomHarness();
+    domHarness.installScopedDom();
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    root = createRoot(container as unknown as Element);
+
+    let resolvePersist: (() => void) | null = null;
+    const onContactsSaved = vi.fn();
+    const onImportContacts = vi.fn(
+      () =>
+        new Promise<{ addedCount: number }>((resolve) => {
+          resolvePersist = () => resolve({ addedCount: 1 });
+        }),
+    );
+
+    const renderModal = (slug: string) => (
+      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+        <SignerContactImportModal
+          open={true}
+          onOpenChange={() => {}}
+          orgSlug={slug}
+          onImportContacts={onImportContacts}
+          onContactsSaved={onContactsSaved}
+          readVerifiedSessionOverride={async () => ({ sessionId: 'sess-1' })}
+        />
+      </IntlProvider>
+    );
+
+    await act(async () => {
+      root!.render(renderModal('org-one'));
+    });
+
+    await act(async () => {
+      setInputValue(
+        byTestId(container, 'signer-contact-import-textarea'),
+        'Name,Email,MST\nAlice,alice@example.com,0123456787',
+      );
+    });
+
+    await act(async () => {
+      clickNode(byTestId(container, 'signer-contact-import-submit-btn'));
+    });
+
+    expect(onImportContacts).toHaveBeenCalledTimes(1);
+
+    // Switch active org while persist is still pending
+    await act(async () => {
+      root!.render(renderModal('org-two'));
+    });
+
+    // Draft and preview must be cleared immediately on org switch
+    expect(byTestId(container, 'signer-contact-import-textarea')?.value).toBe('');
+    expect(byTestId(container, 'signer-contact-import-preview')).toBeNull();
+
+    // Resolve the stale promise from org-one
+    await act(async () => {
+      resolvePersist?.();
+      await Promise.resolve();
+    });
+
+    expect(onContactsSaved).not.toHaveBeenCalled();
+    expect(byTestId(container, 'signer-contact-import-success')).toBeNull();
+  });
+
+  it('fails closed when orgSlug is empty and no custom async importer is provided', async () => {
+    domHarness = createScopedDomHarness();
+    domHarness.installScopedDom();
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root!.render(
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <SignerContactImportModal open={true} onOpenChange={() => {}} orgSlug="" />
+        </IntlProvider>,
+      );
+    });
+
+    await act(async () => {
+      setInputValue(
+        byTestId(container, 'signer-contact-import-textarea'),
+        'Name,Email,MST\nAlice,alice@example.com,0123456787',
+      );
+    });
+
+    const submitBtn = byTestId(container, 'signer-contact-import-submit-btn');
+    expect(submitBtn?.getAttribute('disabled')).not.toBeNull();
+  });
+});
