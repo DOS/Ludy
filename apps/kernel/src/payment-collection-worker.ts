@@ -259,13 +259,24 @@ export async function runPaymentCollectionDispatch(
   if (!va || va.provider !== 'tingee' || !va.providerVaId || !target.connectionId) {
     return { ok: true };
   }
-  let secret: string;
+  let sealed: SealedChannelCredential;
   try {
-    const sealed = await deps.runtime.query<SealedChannelCredential>(
+    sealed = await deps.runtime.query<SealedChannelCredential>(
       'kernel.channel.credential',
       { connectionId: target.connectionId },
       options,
     );
+  } catch (error) {
+    if (error instanceof DomainError && (error.code === 'CHANNEL_OWNER_LEFT' || error.code === 'CHANNEL_NOT_ACTIVE')) {
+      return { ok: false, errorKind: 'no_connection' };
+    }
+    if (error instanceof DomainError && error.status >= 400 && error.status < 500) {
+      return { ok: false, errorKind: 'config' };
+    }
+    throw error;
+  }
+  let secret: string;
+  try {
     secret = deps.broker.open(
       { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
       { orgId: job.orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },

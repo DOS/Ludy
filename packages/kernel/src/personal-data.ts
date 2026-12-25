@@ -666,6 +666,13 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "The owner's own label for a monthly recurring fixed-expense voucher template, which may name a person: mentions are replaced with a redaction marker",
   },
+  // Recurring customer invoice templates (#12904, Wave 25-5): the owner's own label may name an individual customer or contact,
+  // so an erasure redacts mentions out of the label while keeping the template. Never copied to audit_event or LLM prompts.
+  'ludy_finance.recurring_invoice_template.label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "The owner's own label for a recurring customer invoice template, which may name a person: mentions are replaced with a redaction marker",
+  },
   // Stock warehouses (#7040, Refs #2525): street address of the org's own warehouse or stock location.
   'ludy_finance.stock_warehouse.address': {
     kind: 'address',
@@ -6438,6 +6445,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_notification.zns_params_json',
   'ludy_finance.cash_forecast_item.label',
   'ludy_finance.recurring_expense_template.label',
+  'ludy_finance.recurring_invoice_template.label',
   'ludy_finance.recurring_sales_invoice.name',
   'ludy_finance.recurring_sales_invoice.note',
   'ludy_finance.employee_advance.purpose',
@@ -11980,6 +11988,20 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = r.org_id AND o.id = r.id AND r.org_id = ${ctx.orgId}::uuid AND ${recurringLabel}
          RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
       add('ludy_finance.recurring_expense_template.label', recurringTemplates.filter((r) => r.label).length);
+
+      // Recurring customer invoice templates whose label quotes the person (#12904, Wave 25-5): replace the mention, bounded to 120 chars and trimmed.
+      const recurringInvoiceLabel = freeTextMatch(probe, sql.ref('ri.label'));
+      const { rows: recurringInvoiceTemplates } = await sql<{ label: boolean }>`
+        UPDATE ludy_finance.recurring_invoice_template ri
+           SET label = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ri.label'), REDACTED_MARK)}, 120::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+          FROM ludy_finance.recurring_invoice_template o
+         WHERE o.org_id = ri.org_id AND o.id = ri.id AND ri.org_id = ${ctx.orgId}::uuid AND ${recurringInvoiceLabel}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
+      add('ludy_finance.recurring_invoice_template.label', recurringInvoiceTemplates.filter((r) => r.label).length);
 
       // Standalone TK 141 employee advances and expense claims (#10102, Wave 5C-B1): redact mentions out of mutable free-text fields, bounded to column CHECK limits.
       const advancePurpose = freeTextMatch(probe, sql.ref('a.purpose'));

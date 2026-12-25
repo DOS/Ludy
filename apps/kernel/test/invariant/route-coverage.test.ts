@@ -344,6 +344,8 @@ const PUBLIC: Record<string, string> = {
 const PENDING: Record<string, string> = {
   '/api/payment-disbursement/:provider/webhook/:hookKey':
     'Wave 26-1 (Step 0 #12945, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook at per-connection :hookKey address (mirrors /api/bank-feed/:provider/webhook/:hookKey: per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window and queues only pending finance.voucher.record proposals)',
+  '/p/:slug/restock-waitlist':
+    'public landing page "tell me when it is back" waitlist form for a sold-out mini-catalog item (#12849, Wave I5, Step 0): POST only, validates slug before per-IP/per-slug rate limits and body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and dual-module publicPageAllowed + landingPageCheckoutAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement for both) -> uniform opaque 404, stores one waitlist row via ludy_social.landing_page_restock_waitlist_join, and answers the same body for a new and an already waiting contact (no PII, UUID or membership disclosure) with Cache-Control: no-store and Referrer-Policy: no-referrer',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -455,6 +457,11 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     expect(Object.keys(PUBLIC).filter((path) => !paths.has(path))).toEqual([]);
     // A pending route leaves PENDING when it moves into PUBLIC.
     expect(Object.keys(PENDING).filter((path) => Object.hasOwn(PUBLIC, path))).toEqual([]);
+  });
+
+  it('keeps /p/:slug/restock-waitlist POST-only once registered (#12849)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/p/:slug/restock-waitlist');
+    for (const route of registered) expect(route.method, `/p/:slug/restock-waitlist must be POST-only, found ${route.method}`).toBe('POST');
   });
 
   it('keeps /-/c/:token GET-only once registered (#545)', () => {
