@@ -17,7 +17,10 @@ import {
   purgeBudgetForecastQueries,
 } from './budget-forecast-model.ts';
 import { purgeCommissionApprovalQueries } from './commission-model.ts';
-import { purgeJobPayChangeQueriesForTrigger } from './hr-query-cache.ts';
+import {
+  purgeAttendanceWorkbenchQueriesForTrigger,
+  purgeJobPayChangeQueriesForTrigger,
+} from './hr-query-cache.ts';
 import { HrBudgetForecastCard } from './HrBudgetForecastCard.tsx';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
 import { HrJobPayChangeSection } from './HrJobPayChangeSection.tsx';
@@ -202,6 +205,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
       purgeCommissionApprovalQueries(qc);
       purgeSelfOnboardingQueries(qc);
       purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
+      purgeAttendanceWorkbenchQueriesForTrigger(qc, 'tab-leave');
     }
   }, [canAccessOps, isActiveTab, qc]);
 
@@ -247,6 +251,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
         purgeCommissionApprovalQueries(qc);
         purgeSelfOnboardingQueries(qc);
         purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
+        purgeAttendanceWorkbenchQueriesForTrigger(qc, 'tab-leave');
       }
       setGuidedPayrollFocus((prev) => ({
         step: options.step,
@@ -288,6 +293,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
       purgeCommissionApprovalQueries(qc);
       purgeSelfOnboardingQueries(qc);
       purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
+      purgeAttendanceWorkbenchQueriesForTrigger(qc, 'tab-leave');
     }
     if (activePill === 'payroll-close' && next !== 'payroll-close') {
       purgePayrollCloseQueries(qc);

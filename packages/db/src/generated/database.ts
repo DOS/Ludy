@@ -4364,6 +4364,8 @@ export interface FinancePaymentCollectionIntentTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   legal_entity_id: string;
   paid_amount: Generated<string>;
+  dispatch_status: Generated<string>;
+  dispatch_error: string | null;
 }
 
 /** ludy_finance.payment_collection_webhook_event */
@@ -5070,6 +5072,8 @@ export interface FinanceVirtualAccountAssignmentTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   legal_entity_id: string;
+  dispatch_status: Generated<string>;
+  dispatch_error: string | null;
 }
 
 /** ludy_hr.approval_delegation */
