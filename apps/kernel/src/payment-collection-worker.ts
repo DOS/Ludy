@@ -300,18 +300,28 @@ export async function verifyAndRecordPaymentCollectionHookNotices(
     const key = `${row.orgId}:${row.connectionId}`;
     if (secrets.has(key)) return secrets.get(key) as string | null;
     let secret: string | null = null;
+    let sealed: SealedChannelCredential;
     try {
-      const sealed = await deps.runtime.query<SealedChannelCredential>(
+      sealed = await deps.runtime.query<SealedChannelCredential>(
         'kernel.channel.credential',
         { connectionId: row.connectionId },
         { actor: SYSTEM, orgId: row.orgId },
       );
+    } catch (error) {
+      if (moduleOffOf(error) !== null || (error instanceof DomainError && error.status >= 400 && error.status < 500)) {
+        secrets.set(key, null);
+        return null;
+      }
+      // Transient DB error: rethrow so the outer claim transaction rolls back and preserves the parked notice for retry.
+      throw error;
+    }
+    try {
       secret = deps.broker.open(
         { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
         { orgId: row.orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
       );
     } catch {
-      // Broken/revoked credential drops only this org's notices; never blocks other orgs in the batch.
+      // Corrupt/revoked envelope drops only this org's notices; never blocks other orgs in the batch.
     }
     secrets.set(key, secret);
     return secret;
