@@ -9,9 +9,16 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent } from '@ludy/ui/components/card';
 import { useFormat } from '../../i18n/provider.tsx';
-import { errorMessage } from '../../lib/api.ts';
 import type { SignEnvelopeStatus } from '../../lib/sign-fields.ts';
-import { resolveExtendExpiryErrorKey } from './sign-extend-expiry-dialog.tsx';
+
+function resolveExtendExpiryErrorKey(err: unknown): 'versionConflict' | 'alreadyExpired' | 'invalidExpiry' | null {
+  if (!err || typeof err !== 'object') return null;
+  const code = (err as { code?: unknown }).code;
+  if (code === 'SIGN_VERSION_CONFLICT') return 'versionConflict';
+  if (code === 'SIGN_ENVELOPE_EXPIRED' || code === 'SIGN_ENVELOPE_NOT_ACTIVE') return 'alreadyExpired';
+  if (code === 'SIGN_INVALID_EXPIRY') return 'invalidExpiry';
+  return null;
+}
 
 export const SIGN_EXPIRY_COUNTDOWN_WINDOW_HOURS = 72;
 export const SIGN_EXPIRY_CRITICAL_HOURS = 24;
@@ -250,8 +257,8 @@ export function ExpiryCountdownBanner({
     if (key === 'invalidExpiry') {
       return tExtendErrors('invalidExpiry', { max: String(SIGN_DEFAULT_EXPIRY_DAYS_MAX) });
     }
-    const fallback = errorMessage(err);
-    return fallback || t('extendFailedFallback');
+    if (err instanceof Error && err.message) return err.message;
+    return t('extendFailedFallback');
   };
 
   const handleExtendDays = async (days: SignExpiryQuickExtendDays) => {

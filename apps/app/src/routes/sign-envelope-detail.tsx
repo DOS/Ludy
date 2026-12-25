@@ -4165,7 +4165,6 @@ export function SignEnvelopeDetailPage() {
             extendExpiryMutation.reset();
             setExtendExpiryOpen(true);
           }}
-          {...(canDuplicateEnvelope ? { onRecoverExpired: () => setCloneDialogOpen(true) } : {})}
         />
       ) : null}
 
