@@ -114,6 +114,28 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#12628 (Wave H2 Step 0: public group session registration self-cancel by SHA-256 token gated via booking_event_type + publicPageAllowed)',
     expires: '2027-07-31',
   },
+  {
+    fn: 'ludy_crm.order_return_claim_submit(text,smallint,text,numeric,text,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'order-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12631 (Wave H5 Step 0: public /-/order#<token> return, exchange, and warranty claim submission definer; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.customer_portal_return_claim_submit(text,uuid,smallint,text,numeric,text,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'customer-portal-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12631 (Wave H5 Step 0: public /-/customer#<token> return, exchange, and warranty claim submission definer; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
