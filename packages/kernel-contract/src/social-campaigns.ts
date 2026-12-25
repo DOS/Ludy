@@ -501,6 +501,7 @@ export type MarketingCampaignKitDraftOutput = z.infer<typeof zMarketingCampaignK
 
 export const zMarketingCampaignSaveKitInput = z.strictObject({
   campaignId: zId,
+  requestId: z.string().trim().min(8).max(80).optional(),
   kit: zMarketingCampaignKitDraftContent.omit({ tainted: true }),
   createLandingPage: z.boolean().default(true),
   socialChannelIds: z.array(zId).max(10).optional(),

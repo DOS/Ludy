@@ -560,10 +560,13 @@ export const adsCampaignWorkspaceSummary = defineQuery({
       );
     };
 
-    const [drafts, pickerDrafts] = await Promise.all([
-      loadDrafts(uniqueIds),
-      input.includePicker ? loadDrafts() : Promise.resolve([]),
-    ]);
+    const isViewer = ctx.actor.type === 'user' && ctx.role === 'viewer';
+    const [drafts, pickerDrafts] = isViewer
+      ? [[], []]
+      : await Promise.all([
+          loadDrafts(uniqueIds),
+          input.includePicker ? loadDrafts() : Promise.resolve([]),
+        ]);
 
     const spendByCurrencyMap = new Map<string, { spend: Decimal; campaigns: Set<string> }>();
     if (hasConnectedAds && (uniqueIds.length > 0 || utm)) {

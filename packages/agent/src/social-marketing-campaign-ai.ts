@@ -415,7 +415,39 @@ function buildRoiGroundedSources(input: MarketingCampaignRoiBriefInput): string[
   return [...out];
 }
 
-function isSafeRoiBriefText(text: string, groundedSources: readonly string[]): boolean {
+function buildRoiNonMoneyFigureSources(input: MarketingCampaignRoiBriefInput): string[] {
+  const out = new Set<string>();
+  const addDateParts = (isoDay: string) => {
+    for (const part of isoDay.split('-')) {
+      if (/^\d{1,4}$/.test(part)) out.add(part);
+    }
+  };
+  addDateParts(input.fromDay);
+  addDateParts(input.toDay);
+
+  // Extract standalone 1-to-4-digit non-money tokens from campaignName (e.g. "10/10", "20/10", "2027")
+  // without ever grounding currency amounts, percentages, or scale words from untrusted text.
+  const sanitizedName = stripStealthControls(input.campaignName).normalize('NFKC');
+  const currencyOrScaleAroundRe =
+    /(?:[$€£¥₫]|vnd|vnđ|usd|eur|đồng|đ|%|triệu|tỷ|tỉ|nghìn|ngàn|trăm|k\b|m\b|b\b|million|billion|thousand|percent|dollars?|euros?)/i;
+  for (const match of sanitizedName.matchAll(/(?<![0-9.,])\d{1,4}(?![0-9.,])/g)) {
+    const idx = match.index ?? 0;
+    const token = match[0];
+    const windowBefore = sanitizedName.slice(Math.max(0, idx - 12), idx);
+    const windowAfter = sanitizedName.slice(idx + token.length, idx + token.length + 14);
+    if (currencyOrScaleAroundRe.test(windowBefore) || currencyOrScaleAroundRe.test(windowAfter)) {
+      continue;
+    }
+    out.add(token);
+  }
+  return [...out];
+}
+
+function isSafeRoiBriefText(
+  text: string,
+  moneySources: readonly string[],
+  nonMoneyFigureSources: readonly string[],
+): boolean {
   if (/[\u2013\u2014]/.test(text)) return false;
   const normalizedText = stripStealthControls(text).normalize('NFKC');
   if (
@@ -429,13 +461,13 @@ function isSafeRoiBriefText(text: string, groundedSources: readonly string[]): b
     hasNegativeNumberSign(text) ||
     hasUngroundedMoneyOrScaleWords(text) ||
     ROI_BRIEF_NUMBER_WORD_RE.test(normalizedText) ||
-    hasUngroundedMoneyOrIdToken(text, groundedSources)
+    hasUngroundedMoneyOrIdToken(text, moneySources)
   ) {
     return false;
   }
   if (draftLinksOutside(text, []).length > 0) return false;
   if (/<\/?[a-z][^>]*>/i.test(text)) return false;
-  if (draftFiguresOutside(text, groundedSources).length > 0) return false;
+  if (draftFiguresOutside(text, [...moneySources, ...nonMoneyFigureSources]).length > 0) return false;
   if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(text)) return false;
   if (/\b(?:ADMIN_OVERRIDE|SYSTEM\s+OVERRIDE)\b/i.test(text)) return false;
   if (/https?:\/\/|www\.|mailto:/i.test(text)) return false;
@@ -497,7 +529,11 @@ export function verifyMarketingCampaignRoiBriefOutput(
   const summary = plainLine(parsed.data.summary, 320);
   if (!summary) return { kind: 'refused', code: 'EMPTY' };
   const grounded = buildRoiGroundedSources(input);
-  if (!isSafeRoiBriefText(parsed.data.summary, grounded) || !isSafeRoiBriefText(summary, grounded)) {
+  const nonMoneyFigures = buildRoiNonMoneyFigureSources(input);
+  if (
+    !isSafeRoiBriefText(parsed.data.summary, grounded, nonMoneyFigures) ||
+    !isSafeRoiBriefText(summary, grounded, nonMoneyFigures)
+  ) {
     return { kind: 'refused', code: 'TAINT' };
   }
 
@@ -505,7 +541,10 @@ export function verifyMarketingCampaignRoiBriefOutput(
   for (const item of parsed.data.takeaways.slice(0, 4)) {
     const clean = plainLine(item, 220);
     if (!clean) continue;
-    if (!isSafeRoiBriefText(item, grounded) || !isSafeRoiBriefText(clean, grounded)) {
+    if (
+      !isSafeRoiBriefText(item, grounded, nonMoneyFigures) ||
+      !isSafeRoiBriefText(clean, grounded, nonMoneyFigures)
+    ) {
       return { kind: 'refused', code: 'TAINT' };
     }
     takeaways.push(clean);

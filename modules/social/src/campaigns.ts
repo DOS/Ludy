@@ -50,6 +50,7 @@ import {
   type CommandContext,
   type QueryContext,
 } from '@ludy/kernel-runtime';
+import { channelScope, connectionInScope, postInScope, refusePostOutside } from './channel-access.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -102,6 +103,10 @@ interface EmailWorkspaceSummary {
   pickerCampaigns: EmailWorkspaceItem[];
   topics: Array<{ id: string; name: string }>;
   audiences: Array<{ id: string; name: string }>;
+  totals: {
+    recipients: number;
+    opens: number;
+  };
 }
 
 interface AdsWorkspaceDraftItem {
@@ -382,7 +387,13 @@ async function queryEmailWorkspace(
   ctx: Pick<QueryContext, 'installed' | 'query'>,
   input: { ids: string[]; utmCampaign?: string; includePicker?: boolean },
 ): Promise<{ available: boolean; data: EmailWorkspaceSummary }> {
-  const empty: EmailWorkspaceSummary = { campaigns: [], pickerCampaigns: [], topics: [], audiences: [] };
+  const empty: EmailWorkspaceSummary = {
+    campaigns: [],
+    pickerCampaigns: [],
+    topics: [],
+    audiences: [],
+    totals: { recipients: 0, opens: 0 },
+  };
   if (!ctx.installed('email')) return { available: false, data: empty };
   try {
     const res = await ctx.query<EmailWorkspaceSummary>('email.campaign.workspace_summary', input);
@@ -573,6 +584,9 @@ async function loadCampaignDetail(
   const { fromDay, toDay } = resolveCampaignRoiWindow(campaign, now);
   const canonicalUtm = campaign.utm_campaign.trim().toLowerCase();
 
+  const isViewer = ctx.actor.type === 'user' && ctx.role === 'viewer';
+  const scope = await channelScope(ctx);
+
   const [
     postRows,
     variantRows,
@@ -590,6 +604,7 @@ async function loadCampaignDetail(
           .select(['id', 'title', 'body', 'link_url', 'status', 'scheduled_at', 'archived_at'])
           .where('org_id', '=', ctx.orgId)
           .where('id', 'in', socialPostIds)
+          .where(() => postInScope(scope, 'id', 'org_id'))
           .execute(),
     socialPostIds.length === 0
       ? Promise.resolve([])
@@ -598,6 +613,7 @@ async function loadCampaignDetail(
           .select(['post_id', 'status', 'scheduled_at', 'queue_slot_at', 'link_url', 'settings'])
           .where('org_id', '=', ctx.orgId)
           .where('post_id', 'in', socialPostIds)
+          .where(() => connectionInScope(scope, 'channel_connection_id'))
           .execute(),
     landingPageIds.length === 0
       ? Promise.resolve([])
@@ -671,10 +687,46 @@ async function loadCampaignDetail(
   let scheduleMismatchCount = 0;
   let utmMismatchCount = 0;
 
+  const postVariantsNeedApproval = (
+    postStatus: string,
+    variants: ReadonlyArray<{ status: string }>,
+  ): boolean => {
+    const activeVariants = variants.filter((v) => v.status !== 'cancelled');
+    if (activeVariants.length === 0) return postStatus === 'draft';
+    return activeVariants.some(
+      (v) =>
+        v.status === 'draft' ||
+        v.status === 'in_review' ||
+        v.status === 'changes_requested' ||
+        v.status === 'rejected',
+    );
+  };
+
   const linkedItems: MarketingCampaignLinkedItem[] = rawItems.map((raw) => {
     if (raw.asset_kind === 'social_post') {
       const post = postById.get(raw.asset_id);
       if (!post) {
+        if (scope !== null) {
+          return {
+            id: raw.id,
+            assetKind: raw.asset_kind,
+            assetId: raw.asset_id,
+            assetLabel: null,
+            title: 'Bài đăng ngoài phạm vi kênh',
+            status: 'restricted',
+            scheduledAt: null,
+            startsAt: null,
+            endsAt: null,
+            utmCampaign: null,
+            utmMatches: true,
+            needsApproval: false,
+            scheduleMismatch: false,
+            missing: false,
+            slugOrCode: null,
+            metricSummary: null,
+            createdAt: raw.created_at.toISOString(),
+          };
+        }
         return {
           id: raw.id,
           assetKind: raw.asset_kind,
@@ -696,10 +748,7 @@ async function loadCampaignDetail(
         };
       }
       const variants = variantsByPost.get(post.id) ?? [];
-      const hasUnapprovedVariant = variants.some((v) =>
-        v.status === 'draft' || v.status === 'in_review' || v.status === 'changes_requested',
-      );
-      const needsApproval = post.status === 'draft' || hasUnapprovedVariant;
+      const needsApproval = postVariantsNeedApproval(post.status, variants);
       if (needsApproval) unapprovedSocialPosts += 1;
 
       const earliestVariantAt = variants
@@ -742,6 +791,27 @@ async function loadCampaignDetail(
     }
 
     if (raw.asset_kind === 'email_campaign') {
+      if (isViewer) {
+        return {
+          id: raw.id,
+          assetKind: raw.asset_kind,
+          assetId: raw.asset_id,
+          assetLabel: null,
+          title: 'Chiến dịch email',
+          status: 'restricted',
+          scheduledAt: null,
+          startsAt: null,
+          endsAt: null,
+          utmCampaign: null,
+          utmMatches: true,
+          needsApproval: false,
+          scheduleMismatch: false,
+          missing: false,
+          slugOrCode: null,
+          metricSummary: null,
+          createdAt: raw.created_at.toISOString(),
+        };
+      }
       const email = emailById.get(raw.asset_id);
       if (!email) {
         return {
@@ -796,6 +866,27 @@ async function loadCampaignDetail(
     }
 
     if (raw.asset_kind === 'ads_campaign') {
+      if (isViewer) {
+        return {
+          id: raw.id,
+          assetKind: raw.asset_kind,
+          assetId: raw.asset_id,
+          assetLabel: null,
+          title: 'Chiến dịch quảng cáo',
+          status: 'restricted',
+          scheduledAt: null,
+          startsAt: null,
+          endsAt: null,
+          utmCampaign: null,
+          utmMatches: true,
+          needsApproval: false,
+          scheduleMismatch: false,
+          missing: false,
+          slugOrCode: null,
+          metricSummary: null,
+          createdAt: raw.created_at.toISOString(),
+        };
+      }
       const draft = adsById.get(raw.asset_id);
       if (!draft) {
         return {
@@ -1093,16 +1184,9 @@ async function loadCampaignDetail(
     });
   }
 
-  // Deduplicate email metrics across linked + utm-matched emails.
-  const seenEmailIds = new Set<string>();
-  let emailRecipients = 0;
-  let emailOpens = 0;
-  for (const e of emailRes.data.campaigns) {
-    if (seenEmailIds.has(e.id)) continue;
-    seenEmailIds.add(e.id);
-    emailRecipients += e.totalRecipients;
-    emailOpens += e.openCount;
-  }
+  // Email metrics come from deduplicated workspace totals so viewers still receive aggregate ROI without per-campaign metadata.
+  const emailRecipients = emailRes.data.totals.recipients;
+  const emailOpens = emailRes.data.totals.opens;
 
   const roasByCurrency = buildRoasByCurrency(crmRes.data.revenueByCurrency, adsRes.data.spendByCurrency);
   const roi: MarketingCampaignRoi = {
@@ -1286,15 +1370,17 @@ export const marketingCampaignGet = defineQuery({
 export const marketingCampaignAssetOptions = defineQuery({
   name: 'social.campaign.asset_options',
   input: z.strictObject({}),
-  access: ALL,
+  access: EDITORS,
   handler: async (ctx): Promise<MarketingCampaignAssetOptionsOutput> => {
     const today = vietnamToday();
+    const scope = await channelScope(ctx);
     const [posts, landingPages, qrs, channels, emailRes, adsRes, crmRes] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_social.post')
         .select(['id', 'title', 'body', 'status', 'scheduled_at'])
         .where('org_id', '=', ctx.orgId)
         .where('archived_at', 'is', null)
+        .where(() => postInScope(scope, 'id', 'org_id'))
         .orderBy('updated_at', 'desc')
         .limit(100)
         .execute(),
@@ -1319,6 +1405,7 @@ export const marketingCampaignAssetOptions = defineQuery({
         .select(['id', 'provider', 'display_name'])
         .where('org_id', '=', ctx.orgId)
         .where('status', 'in', ['connected', 'active'])
+        .where(() => connectionInScope(scope, 'id'))
         .orderBy('display_name', 'asc')
         .limit(50)
         .execute(),
@@ -1666,6 +1753,8 @@ export const marketingCampaignLinkItem = defineCommand({
       throw new DomainError('CAMPAIGN_ARCHIVED', 409, 'Chiến dịch đã lưu trữ; hãy khôi phục trước khi gắn tài sản');
     }
 
+    const postScope =
+      input.assetKind === 'social_post' ? await refusePostOutside(ctx, input.assetId) : null;
     await assertAssetExistsInOrg(ctx, input.assetKind, input.assetId);
 
     const cntRes = await ctx.trx
@@ -1724,18 +1813,37 @@ export const marketingCampaignLinkItem = defineCommand({
     let endsAt: string | null = null;
 
     if (inserted.asset_kind === 'social_post') {
-      const post = await ctx.trx
-        .selectFrom('ludy_social.post')
-        .select(['title', 'body', 'status', 'scheduled_at', 'link_url'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', inserted.asset_id)
-        .executeTakeFirst();
+      const [post, variants] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_social.post')
+          .select(['title', 'body', 'status', 'scheduled_at', 'link_url'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', inserted.asset_id)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_social.post_variant')
+          .select(['status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('post_id', '=', inserted.asset_id)
+          .where(() => connectionInScope(postScope, 'channel_connection_id'))
+          .execute(),
+      ]);
       if (post) {
         title = inserted.asset_label ?? ((post.title ?? '').trim() || plainLine(post.body, 80) || 'Bài đăng MXH');
         status = post.status;
         scheduledAt = post.scheduled_at ? post.scheduled_at.toISOString() : null;
         detectedUtm = extractUtmCampaignFromUrl(post.link_url);
-        needsApproval = post.status === 'draft';
+        const activeVariants = variants.filter((v) => v.status !== 'cancelled');
+        needsApproval =
+          activeVariants.length === 0
+            ? post.status === 'draft'
+            : activeVariants.some(
+                (v) =>
+                  v.status === 'draft' ||
+                  v.status === 'in_review' ||
+                  v.status === 'changes_requested' ||
+                  v.status === 'rejected',
+              );
       }
     } else if (inserted.asset_kind === 'landing_page') {
       const lp = await ctx.trx

@@ -189,6 +189,7 @@ export function SocialCampaignsPage() {
     tainted: boolean;
   } | null>(null);
   const [saveKitOpen, setSaveKitOpen] = useState(false);
+  const [saveKitRequestId, setSaveKitRequestId] = useState<string>(() => crypto.randomUUID());
   const [saveLandingPage, setSaveLandingPage] = useState(true);
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
   const [selectedEmailTopicId, setSelectedEmailTopicId] = useState('');
@@ -417,6 +418,7 @@ export function SocialCampaignsPage() {
       if (!detail || !kitResult) throw new Error(t('validation.kitRequired'));
       return client.social.campaigns.saveKitDrafts({
         campaignId: detail.id,
+        requestId: saveKitRequestId,
         kit: kitResult.kit,
         createLandingPage: canCreateLandingPage && saveLandingPage,
         socialChannelIds: selectedChannelIds,
@@ -430,6 +432,7 @@ export function SocialCampaignsPage() {
       setSaveKitOpen(false);
       setSaveKitError(null);
       setSaveKitOutcome(res);
+      setSaveKitRequestId(crypto.randomUUID());
       invalidateCampaigns();
     },
     onError: (err) => setSaveKitError(errorMessage(err)),
@@ -1182,6 +1185,7 @@ export function SocialCampaignsPage() {
                           className="min-h-11 md:min-h-9"
                           onClick={() => {
                             setSaveKitError(null);
+                            setSaveKitRequestId(crypto.randomUUID());
                             setSaveKitOpen(true);
                           }}
                           data-testid="campaign-kit-save-open-button"
@@ -1500,7 +1504,13 @@ export function SocialCampaignsPage() {
       </Dialog>
 
       {/* Save Starter Kit Drafts Dialog (Strictly Draft-Only) */}
-      <Dialog open={saveKitOpen} onOpenChange={setSaveKitOpen}>
+      <Dialog
+        open={saveKitOpen}
+        onOpenChange={(open) => {
+          setSaveKitOpen(open);
+          if (open) setSaveKitRequestId(crypto.randomUUID());
+        }}
+      >
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>{t('saveKitDialog.title')}</DialogTitle>
@@ -1512,7 +1522,10 @@ export function SocialCampaignsPage() {
               <Checkbox
                 checked={canCreateLandingPage && saveLandingPage}
                 disabled={!canCreateLandingPage}
-                onCheckedChange={(checked) => setSaveLandingPage(Boolean(checked))}
+                onCheckedChange={(checked) => {
+                  setSaveLandingPage(Boolean(checked));
+                  setSaveKitRequestId(crypto.randomUUID());
+                }}
               />
               <span>
                 {t('saveKitDialog.createLandingPage')}
@@ -1532,7 +1545,10 @@ export function SocialCampaignsPage() {
                     <label key={ch.id} className="flex min-h-11 items-center gap-2 px-1 text-sm md:min-h-8">
                       <Checkbox
                         checked={selectedChannelIds.includes(ch.id)}
-                        onCheckedChange={() => toggleChannelId(ch.id)}
+                        onCheckedChange={() => {
+                          toggleChannelId(ch.id);
+                          setSaveKitRequestId(crypto.randomUUID());
+                        }}
                       />
                       <span>
                         {ch.displayName} ({ch.provider})
@@ -1549,7 +1565,10 @@ export function SocialCampaignsPage() {
                 <NativeSelect
                   id="save-kit-email-topic"
                   value={selectedEmailTopicId}
-                  onChange={(e) => setSelectedEmailTopicId(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedEmailTopicId(e.target.value);
+                    setSaveKitRequestId(crypto.randomUUID());
+                  }}
                   className="min-h-11 w-full md:min-h-9"
                 >
                   <NativeSelectOption value="">{t('saveKitDialog.skipEmailOption')}</NativeSelectOption>
@@ -1565,7 +1584,10 @@ export function SocialCampaignsPage() {
                 <NativeSelect
                   id="save-kit-email-audience"
                   value={selectedEmailAudienceId}
-                  onChange={(e) => setSelectedEmailAudienceId(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedEmailAudienceId(e.target.value);
+                    setSaveKitRequestId(crypto.randomUUID());
+                  }}
                   className="min-h-11 w-full md:min-h-9"
                 >
                   <NativeSelectOption value="">{t('saveKitDialog.skipEmailOption')}</NativeSelectOption>

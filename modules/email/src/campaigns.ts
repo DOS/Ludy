@@ -4658,6 +4658,10 @@ export interface EmailCampaignWorkspaceSummaryResult {
   pickerCampaigns: EmailCampaignWorkspaceItem[];
   topics: Array<{ id: string; name: string }>;
   audiences: Array<{ id: string; name: string }>;
+  totals: {
+    recipients: number;
+    opens: number;
+  };
 }
 
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -4671,6 +4675,7 @@ export const emailCampaignWorkspaceSummary = defineQuery({
   }),
   access: ALL_ROLES,
   handler: async (ctx, input): Promise<EmailCampaignWorkspaceSummaryResult> => {
+    const isViewer = ctx.actor.type === 'user' && ctx.role === 'viewer';
     const uniqueIds = [...new Set(input.ids)];
     const utm = input.utmCampaign ? input.utmCampaign.trim().toLowerCase() : null;
 
@@ -4726,6 +4731,32 @@ export const emailCampaignWorkspaceSummary = defineQuery({
             .limit(200)
             .execute();
 
+    const computeTotals = (
+      rows: ReadonlyArray<{ id: string; total_recipients: number; open_count: number }>,
+    ): { recipients: number; opens: number } => {
+      const seen = new Set<string>();
+      let recipients = 0;
+      let opens = 0;
+      for (const r of rows) {
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+        recipients += r.total_recipients;
+        opens += r.open_count;
+      }
+      return { recipients, opens };
+    };
+
+    if (isViewer) {
+      const rows = await campaignsPromise;
+      return {
+        campaigns: [],
+        pickerCampaigns: [],
+        topics: [],
+        audiences: [],
+        totals: computeTotals(rows),
+      };
+    }
+
     if (!input.includePicker) {
       const rows = await campaignsPromise;
       return {
@@ -4733,6 +4764,7 @@ export const emailCampaignWorkspaceSummary = defineQuery({
         pickerCampaigns: [],
         topics: [],
         audiences: [],
+        totals: computeTotals(rows),
       };
     }
 
@@ -4781,6 +4813,7 @@ export const emailCampaignWorkspaceSummary = defineQuery({
       pickerCampaigns: pickerRows.map(toItem),
       topics: topics.map((t) => ({ id: t.id, name: t.name })),
       audiences: audiences.map((a) => ({ id: a.id, name: a.name })),
+      totals: computeTotals(rows),
     };
   },
 });

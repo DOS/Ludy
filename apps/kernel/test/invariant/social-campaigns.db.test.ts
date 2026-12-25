@@ -18,6 +18,7 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   LandingPageDetail,
+  MarketingCampaignAssetOptionsOutput,
   MarketingCampaignDetail,
   MarketingCampaignSummary,
 } from '@ludy/kernel-contract';
@@ -142,15 +143,21 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
       email: `viewer-${randomUUID().slice(0, 8)}@camp-inv.test`,
       name: `${name} Viewer`,
     });
+    const limitedMember = await upsertIdentity(appDb, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `member-${randomUUID().slice(0, 8)}@camp-inv.test`,
+      name: `${name} Limited Member`,
+    });
     const { orgId } = await createOrg(rt, asUser(owner), name);
     await withAdmin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-         VALUES ($1, $2, 'viewer')`,
-        [orgId, viewer],
+         VALUES ($1, $2, 'viewer'), ($1, $3, 'member')`,
+        [orgId, viewer, limitedMember],
       );
     });
-    return { orgId, owner, viewer };
+    return { orgId, owner, viewer, limitedMember };
   }
 
   it('enforces cross-org RLS isolation, viewer RBAC, company-only MCP read, AI kill switches, and org_purge cleanup', async () => {
@@ -284,6 +291,168 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
     await expect(
       rt.query('social.campaign.roi_brief_source', { campaignId: campaignA.id }, { actor: asUser(orgA.viewer), orgId: orgA.orgId }),
     ).rejects.toMatchObject({ status: 403 });
+
+    // Viewer is denied asset_options (403), gets aggregates-only from email/ads workspace summaries,
+    // and sees linked email/ads items redacted in social.campaign.get.
+    await expect(
+      rt.query('social.campaign.asset_options', {}, { actor: asUser(orgA.viewer), orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Seed two channels, posts on each channel, an unapproved email campaign, and an ad draft in Org A.
+    const chAllowedId = randomUUID();
+    const chForbiddenId = randomUUID();
+    const emailTopicId = randomUUID();
+    const emailAudienceId = randomUUID();
+    const emailCampId = randomUUID();
+    const adAccountId = randomUUID();
+    const adDraftId = randomUUID();
+    await withAdmin(async (c) => {
+      const entityRes = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`,
+        [orgA.orgId],
+      );
+      const legalEntityId = entityRes.rows[0]?.id;
+      if (!legalEntityId) throw new Error('missing default legal entity');
+
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_id, display_name, status)
+         VALUES ($1, $2, 'sandbox', 'ch-allow', 'Kênh Được Phép', 'active'),
+                ($1, $3, 'sandbox', 'ch-deny', 'Kênh Nội Bộ Bí Mật', 'active')`,
+        [orgA.orgId, chAllowedId, chForbiddenId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by)
+         VALUES ($1, $2, $3, $4)`,
+        [orgA.orgId, orgA.limitedMember, chAllowedId, orgA.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_email.topic (org_id, id, name, preference_text, created_by)
+         VALUES ($1, $2, 'Chủ đề VIP Bí Mật', 'Tin nội bộ', $3)`,
+        [orgA.orgId, emailTopicId, orgA.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_email.audience (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Nhóm VIP Nội Bộ', 'static', $3)`,
+        [orgA.orgId, emailAudienceId, orgA.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_email.campaign (org_id, id, name, topic_id, audience_id, subject, preheader, blocks, content_hash, status, utm_enabled, utm_campaign, total_recipients, open_count, created_by)
+         VALUES ($1, $2, 'Email Nháp Mật 10.10', $3, $4, 'Chủ đề mật', 'Mở đầu', '[{"type":"text","text":"Nội dung"}]'::jsonb, 'h-inv', 'draft', true, 'sale_10_10_hoa_a', 120, 45, $5)`,
+        [orgA.orgId, emailCampId, emailTopicId, emailAudienceId, orgA.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, currency, backfill_from, created_by)
+         VALUES ($1, $2, $3, $4, 'meta', 'act_inv_1', 'TK QC Nội Bộ', 'VND', '2027-09-01', $5)`,
+        [orgA.orgId, adAccountId, legalEntityId, chAllowedId, orgA.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, legal_entity_id, name, objective, status, max_spend, created_by)
+         VALUES ($1, $2, $3, $4, 'Ad Draft Mật 50M', 'traffic', 'draft', '50000000', $5)`,
+        [orgA.orgId, adDraftId, adAccountId, legalEntityId, orgA.owner],
+      );
+    });
+
+    const postAllowed = await rt.execute<{ postId: string }>(
+      'social.post.create',
+      { title: 'Bài Kênh Được Phép', body: 'Nội dung công khai', channels: [{ connectionId: chAllowedId }] },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const postForbidden = await rt.execute<{ postId: string }>(
+      'social.post.create',
+      { title: 'Bài Kênh Bí Mật', body: 'Nội dung ngoài phạm vi', channels: [{ connectionId: chForbiddenId }] },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+
+    await rt.execute(
+      'social.campaign.link_item',
+      { campaignId: campaignA.id, assetKind: 'social_post', assetId: postForbidden.postId, assetLabel: 'Nhãn Bài Bí Mật' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    await rt.execute(
+      'social.campaign.link_item',
+      { campaignId: campaignA.id, assetKind: 'email_campaign', assetId: emailCampId, assetLabel: 'Nhãn Email Mật' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    await rt.execute(
+      'social.campaign.link_item',
+      { campaignId: campaignA.id, assetKind: 'ads_campaign', assetId: adDraftId, assetLabel: 'Nhãn Ad Mật' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+
+    // Per-member channel scope (#1081): limitedMember only sees chAllowed + postAllowed in asset_options,
+    // cannot link postForbidden, and sees postForbidden redacted in social.campaign.get.
+    const limitedOpts = await rt.query<MarketingCampaignAssetOptionsOutput>(
+      'social.campaign.asset_options',
+      {},
+      { actor: asUser(orgA.limitedMember), orgId: orgA.orgId },
+    );
+    expect(limitedOpts.socialChannels.map((c) => c.id)).toEqual([chAllowedId]);
+    expect(limitedOpts.socialPosts.map((p) => p.assetId)).toEqual([postAllowed.postId]);
+
+    await expect(
+      rt.execute(
+        'social.campaign.link_item',
+        { campaignId: campaignA.id, assetKind: 'social_post', assetId: postForbidden.postId },
+        { actor: asUser(orgA.limitedMember), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED', status: 403 });
+
+    const limitedDetail = await rt.query<{ item: MarketingCampaignDetail }>(
+      'social.campaign.get',
+      { id: campaignA.id },
+      { actor: asUser(orgA.limitedMember), orgId: orgA.orgId },
+    );
+    const forbiddenPostItem = limitedDetail.item.items.find((it) => it.assetId === postForbidden.postId);
+    expect(forbiddenPostItem).toBeDefined();
+    expect(forbiddenPostItem?.status).toBe('restricted');
+    expect(forbiddenPostItem?.assetLabel).toBeNull();
+    expect(forbiddenPostItem?.title).not.toContain('Bí Mật');
+
+    // Viewer gets aggregates-only from email/ads summaries and redacted email/ads items in campaign.get.
+    const viewerEmailSummary = await rt.query<{
+      campaigns: unknown[];
+      pickerCampaigns: unknown[];
+      topics: unknown[];
+      audiences: unknown[];
+      totals: { recipients: number; opens: number };
+    }>(
+      'email.campaign.workspace_summary',
+      { ids: [emailCampId], utmCampaign: 'sale_10_10_hoa_a', includePicker: true },
+      { actor: asUser(orgA.viewer), orgId: orgA.orgId },
+    );
+    expect(viewerEmailSummary.campaigns).toEqual([]);
+    expect(viewerEmailSummary.pickerCampaigns).toEqual([]);
+    expect(viewerEmailSummary.topics).toEqual([]);
+    expect(viewerEmailSummary.audiences).toEqual([]);
+    expect(viewerEmailSummary.totals).toEqual({ recipients: 120, opens: 45 });
+
+    const viewerAdsSummary = await rt.query<{
+      drafts: unknown[];
+      pickerDrafts: unknown[];
+    }>(
+      'ads.campaign.workspace_summary',
+      { ids: [adDraftId], fromDay: '2027-10-01', toDay: '2027-10-15', includePicker: true },
+      { actor: asUser(orgA.viewer), orgId: orgA.orgId },
+    );
+    expect(viewerAdsSummary.drafts).toEqual([]);
+    expect(viewerAdsSummary.pickerDrafts).toEqual([]);
+
+    const viewerRedactedDetail = await rt.query<{ item: MarketingCampaignDetail }>(
+      'social.campaign.get',
+      { id: campaignA.id },
+      { actor: asUser(orgA.viewer), orgId: orgA.orgId },
+    );
+    const viewerEmailItem = viewerRedactedDetail.item.items.find((it) => it.assetId === emailCampId);
+    const viewerAdsItem = viewerRedactedDetail.item.items.find((it) => it.assetId === adDraftId);
+    expect(viewerEmailItem?.status).toBe('restricted');
+    expect(viewerEmailItem?.assetLabel).toBeNull();
+    expect(viewerEmailItem?.title).not.toContain('Mật');
+    expect(viewerAdsItem?.status).toBe('restricted');
+    expect(viewerAdsItem?.assetLabel).toBeNull();
+    expect(viewerAdsItem?.metricSummary).toBeNull();
+    expect(viewerAdsItem?.title).not.toContain('50M');
+    expect(viewerRedactedDetail.item.roi.emailRecipients).toBe(120);
+    expect(viewerRedactedDetail.item.roi.emailOpens).toBe(45);
 
     // Zero-PII company-only MCP read (social.mcp.campaigns)
     const archivedA = await rt.execute<{ item: MarketingCampaignSummary }>(

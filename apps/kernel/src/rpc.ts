@@ -8764,8 +8764,9 @@ export function createRpcHandler(
             let createdEmailCampaignId: string | null = null;
             const skippedReasons: string[] = [];
 
-            // Separate per-step payload hashes so retries with identical payloads are idempotent
-            // and changing downstream selections never causes IDEMPOTENCY_MISMATCH on earlier steps.
+            // Separate per-step payload hashes scoped by client requestId so retries of the same
+            // submission are idempotent while later re-saves create fresh drafts instead of replaying stale keys.
+            const reqScope = input.requestId ?? randomBytes(12).toString('hex');
             const hashPayload = (payload: unknown): string =>
               createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
 
@@ -8793,7 +8794,7 @@ export function createRpcHandler(
                   sourceTag: campaign.utmCampaign.slice(0, 80),
                   tainted: input.originAi,
                 };
-                const lpHash = hashPayload({ campaignId: campaign.id, lpPayloadBase });
+                const lpHash = hashPayload({ campaignId: campaign.id, reqScope, lpPayloadBase });
                 let createdPage: LandingPageDetail | null = null;
                 for (let attempt = 0; attempt < 3; attempt += 1) {
                   const suffix = hashPayload({ lpHash, attempt }).slice(0, 6);
@@ -8848,7 +8849,7 @@ export function createRpcHandler(
                   origin: input.originAi ? 'ai' : 'human',
                   ...(input.originAi ? { aiAssisted: true as const } : {}),
                 };
-                const postHash = hashPayload({ campaignId: campaign.id, postIndex, postPayload });
+                const postHash = hashPayload({ campaignId: campaign.id, reqScope, postIndex, postPayload });
                 const createdPost = await runtime.execute<{ postId: string }>(
                   'social.post.create',
                   postPayload,
@@ -8886,7 +8887,7 @@ export function createRpcHandler(
                   utmEnabled: true,
                   utmCampaign: campaign.utmCampaign.slice(0, 80),
                 };
-                const emailHash = hashPayload({ campaignId: campaign.id, emailPayload });
+                const emailHash = hashPayload({ campaignId: campaign.id, reqScope, emailPayload });
                 const createdEmail = await runtime.execute<{ id: string }>(
                   'email.campaign.create',
                   emailPayload,

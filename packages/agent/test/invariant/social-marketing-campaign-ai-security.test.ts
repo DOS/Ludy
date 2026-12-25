@@ -208,6 +208,24 @@ describe('social.marketing_campaign_kit_draft & social.marketing_campaign_roi_br
       expect(ok.tainted).toBe(true);
     }
 
+    // Valid brief referencing period dates and numbered campaign name (non-money tokens) passes
+    const okWithDates = verifyMarketingCampaignRoiBriefOutput(CLEAN_ROI_INPUT, {
+      summary: 'Chiến dịch Sale 10/10 từ 2027-10-01 đến 2027-10-15 đạt 7 đơn xác nhận và 18 khách quan tâm.',
+      takeaways: ['Doanh thu đạt 12500000 VND với chi phí 2500000 VND.'],
+    });
+    expect(okWithDates.kind).toBe('ok');
+
+    // Adversarial money token injected inside campaignName must NEVER be grounded
+    expect(
+      verifyMarketingCampaignRoiBriefOutput(
+        { ...CLEAN_ROI_INPUT, campaignName: 'Sale 10/10 9999999 VND' },
+        {
+          summary: 'Chiến dịch đạt doanh thu 9999999 VND.',
+          takeaways: [],
+        },
+      ),
+    ).toEqual({ kind: 'refused', code: 'TAINT' });
+
     // Hallucinated figure (999 not in allowedFigures)
     expect(
       verifyMarketingCampaignRoiBriefOutput(CLEAN_ROI_INPUT, {
