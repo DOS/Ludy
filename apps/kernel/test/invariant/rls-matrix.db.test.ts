@@ -233,6 +233,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_crm.affiliate_partner',
   // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table.
   'ludy_crm.lifecycle_reminder',
+  // #12849 (Wave I5, Step 0): opted-in contacts waiting for a sold-out mini-catalog item. Lands before its table.
+  'ludy_crm.restock_waitlist',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -346,10 +348,7 @@ const PENDING_TABLES = new Set<string>([
   // #12415 Step 0 (#12380) -> Slice 1 (Wave 40B): ludy_projects.project_subcontract and project_subcontract_cert graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
-  // #12883 (Projects Wave 43B Step 0): org-wide project equipment catalog, project equipment check-out/return log, and condition verification photos. Land before their tables.
-  'ludy_projects.project_equipment_assets',
-  'ludy_projects.project_equipment_checkouts',
-  'ludy_projects.project_equipment_photos',
+  // #12912 Step 0 (#12883) -> Slice 1 (Wave 43B): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to active RLS checks under user/system read + briefing_sealed_closed (plus #2604 project_visibility on checkouts and photos).
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -4051,6 +4050,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'salutation = salutation' },
   },
+  // #12849 (Wave I5, Step 0): one opted-in contact waiting for a sold-out mini-catalog item (org_id, PRIMARY KEY (org_id, id), composite FKs, contact details only on the linked
+  // party, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.restock_waitlist': {
+    make: (o) => {
+      const page = socialLandingPageRow(o);
+      const item = randomUUID();
+      const party = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: party, name: 'RLS restock waitlist party' } },
+          { table: 'ludy_social.landing_page', values: page },
+          {
+            table: 'ludy_social.landing_page_catalog_item',
+            values: { org_id: o.id, id: item, page_id: page.id, source_kind: 'custom', display_title: 'RLS restock item', unit_price: '100000', created_by: o.owner },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, catalog_item_id: item, party_id: party, status: 'waiting', consent_version: 'v1-draft-pending-62' },
+      };
+    },
+    update: { set: 'status = status' },
+  },
   // #12304 (Wave E2, graduated from Step 0 #12317): recurring CRM retainers linked to a won deal or confirmed sales order (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.retainer': {
     make: (o) => {
@@ -5570,11 +5590,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           },
           {
             table: 'ludy_finance.supplier_payment',
-            values: { org_id: o.id, id: payment, party_id: o.party, purchase_document_id: o.document, amount: '100000.0000', currency: 'VND', bank_account_id: account, number_hash: hash, hash_key_id: 'k1', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z' },
+            values: { org_id: o.id, id: payment, party_id: o.party, purchase_document_id: o.document, amount: '110.0000', currency: 'VND', bank_account_id: account, number_hash: hash, hash_key_id: 'k1', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z' },
           },
           {
             table: 'ludy_finance.disbursement_batch',
-            values: { org_id: o.id, id: batch, provider: 'disbursement_sandbox', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z', total_amount: '100000.0000', currency: 'VND', status: 'queued' },
+            values: { org_id: o.id, id: batch, provider: 'disbursement_sandbox', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z', total_amount: '110.0000', currency: 'VND', status: 'queued' },
           },
         ],
         row: {
@@ -5584,7 +5604,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           supplier_payment_id: payment,
           purchase_document_id: o.document,
           idempotency_key: `LUDY-${hex64().slice(0, 24)}`,
-          amount: '100000.0000',
+          amount: '110.0000',
           status: 'queued',
         },
       };

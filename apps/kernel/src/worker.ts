@@ -3959,7 +3959,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           await boss.send(
             QUEUES.financeDisbursementReconcile,
             { sweep: true },
-            { singletonKey: 'finance-disbursement-reconcile:backoff', startAfter: 60 },
+            { singletonKey: systemJobKey(QUEUES.financeDisbursementReconcile, 'backoff'), startAfter: 60 },
           );
         }
       },

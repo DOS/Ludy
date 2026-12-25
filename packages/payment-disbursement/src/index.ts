@@ -46,9 +46,9 @@ export type DisbursementItemOutcome = 'submitted' | 'succeeded' | 'failed' | 'am
 export interface DisbursementItemResult {
   readonly idempotencyKey: string;
   readonly status: DisbursementItemOutcome;
-  readonly providerTxId?: string;
-  readonly providerCode?: string;
-  readonly settledAt?: string;
+  readonly providerTxId?: string | undefined;
+  readonly providerCode?: string | undefined;
+  readonly settledAt?: string | undefined;
 }
 
 export type DisbursementPollOutcome = 'pending' | 'submitted' | 'succeeded' | 'failed' | 'ambiguous';
@@ -56,9 +56,9 @@ export type DisbursementPollOutcome = 'pending' | 'submitted' | 'succeeded' | 'f
 export interface DisbursementStatusResult {
   readonly idempotencyKey: string;
   readonly status: DisbursementPollOutcome;
-  readonly providerTxId?: string;
-  readonly providerCode?: string;
-  readonly settledAt?: string;
+  readonly providerTxId?: string | undefined;
+  readonly providerCode?: string | undefined;
+  readonly settledAt?: string | undefined;
 }
 
 export interface DisbursementWebhookNotice {
@@ -73,8 +73,8 @@ export interface DisbursementWebhookEvent {
   readonly status: 'succeeded' | 'failed';
   readonly amount: string;
   readonly currency: 'VND';
-  readonly providerCode?: string;
-  readonly settledAt?: string;
+  readonly providerCode?: string | undefined;
+  readonly settledAt?: string | undefined;
   readonly signatureSha512: string;
 }
 

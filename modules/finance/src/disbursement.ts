@@ -21,7 +21,7 @@ import {
 } from '@ludy/kernel-runtime';
 import { VOUCHER_COMMAND } from './cash-voucher.ts';
 import { HOLDER_PLACE, NUMBER_PLACE, supplierSubject } from './supplier-bank-account.ts';
-import { SUPPLIER_PAYMENT_COMMAND } from './supplier-payment.ts';
+const SUPPLIER_PAYMENT_COMMAND = 'finance.supplier_payment.record';
 
 const MANAGERS = ['owner', 'admin'] as const;
 const OWNERS = ['owner'] as const;
@@ -1232,5 +1232,3 @@ export const disbursementQueries = [
   disbursementActiveConnection,
   disbursementDispatchContext,
 ];
-
-export const LIVE_DISBURSEMENT_ITEM_STATUSES = LIVE_ITEM_STATUSES;

@@ -678,10 +678,12 @@ export function SupplierPaymentsPanel({
           finalFocus={() => resolveVietQrTrigger() ?? true}
         />
       )}
-      <SupplierDisbursementPanel
-        selectedPayments={approved.filter((p) => picked.has(p.id))}
-        selectedIds={selectedIds}
-      />
+      {orpc.disbursement && (
+        <SupplierDisbursementPanel
+          selectedPayments={approved.filter((p) => picked.has(p.id))}
+          selectedIds={[...picked]}
+        />
+      )}
     </section>
   );
 }

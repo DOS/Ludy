@@ -298,6 +298,11 @@ import {
   hrLeaveCalendarAi,
   type HrLeaveCalendarBriefPorts,
 } from './hr-leave-calendar-ai.ts';
+import {
+  generateHrAttendanceWorkbenchBrief,
+  hrAttendanceWorkbenchAi,
+  type HrAttendanceWorkbenchBriefPorts,
+} from './hr-attendance-workbench-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -501,6 +506,7 @@ import type {
   HrGuidedPayrollBriefSourceData,
   HrJobPayChangeBriefSourceData,
   HrTeamLeaveCalendarBriefSourceData,
+  HrAttendanceWorkbenchBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -1963,6 +1969,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const attendanceWorkbenchAi = hrAttendanceWorkbenchAi(
+    conversationReader?.hrAttendanceWorkbenchBrief
+      ? {
+          hrAttendanceWorkbenchBrief:
+            conversationReader.hrAttendanceWorkbenchBrief.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -3274,6 +3289,27 @@ export function createRpcHandler(
       ).aiStopped,
     record: (input) =>
       runtime.execute('hr.team.leave_calendar.brief_audit', input, { actor, orgId }),
+  });
+  const hrAttendanceWorkbenchPorts = (
+    orgId: string,
+    actor: UserActor,
+  ): HrAttendanceWorkbenchBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrAttendanceWorkbenchBriefSourceData>(
+        'hr.attendance.exception_workbench.brief_read',
+        input,
+        { actor, orgId },
+      ),
+    isAiStopped: async (statusInput) =>
+      (
+        await runtime.query<{ aiStopped: boolean }>(
+          'hr.attendance.exception_workbench.ai_status',
+          statusInput,
+          { actor, orgId },
+        )
+      ).aiStopped,
+    record: (input) =>
+      runtime.execute('hr.attendance.exception_workbench.brief_audit', input, { actor, orgId }),
   });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
@@ -4592,6 +4628,23 @@ export function createRpcHandler(
           ),
           batchApproveClean: os.hr.attendance.exceptionWorkbench.batchApproveClean.handler(
             hrCommand('hr.attendance.exception_workbench.batch_approve_clean'),
+          ),
+          aiStatus: os.hr.attendance.exceptionWorkbench.aiStatus.handler(
+            hrQuery('hr.attendance.exception_workbench.ai_status'),
+          ),
+          brief: os.hr.attendance.exceptionWorkbench.brief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrAttendanceWorkbenchBrief(
+                attendanceWorkbenchAi,
+                hrAttendanceWorkbenchPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
           ),
         },
         corrections: {
@@ -17821,6 +17874,47 @@ export function createRpcHandler(
         ),
         applyProposal: os.projects.punchHandover.applyProposal.handler(
           projectsCommand('projects.punch_handover.apply_proposal'),
+        ),
+      },
+      equipmentAssets: {
+        list: os.projects.equipmentAssets.list.handler(
+          projectsQuery('projects.equipment_asset.list'),
+        ),
+        get: os.projects.equipmentAssets.get.handler(projectsQuery('projects.equipment_asset.get')),
+        create: os.projects.equipmentAssets.create.handler(
+          projectsCommand('projects.equipment_asset.create'),
+        ),
+        update: os.projects.equipmentAssets.update.handler(
+          projectsCommand('projects.equipment_asset.update'),
+        ),
+        delete: os.projects.equipmentAssets.delete.handler(
+          projectsCommand('projects.equipment_asset.delete'),
+        ),
+      },
+      equipmentCheckouts: {
+        list: os.projects.equipmentCheckouts.list.handler(
+          projectsQuery('projects.equipment_checkout.list'),
+        ),
+        get: os.projects.equipmentCheckouts.get.handler(
+          projectsQuery('projects.equipment_checkout.get'),
+        ),
+        summary: os.projects.equipmentCheckouts.summary.handler(
+          projectsQuery('projects.equipment_checkout.summary'),
+        ),
+        create: os.projects.equipmentCheckouts.create.handler(
+          projectsCommand('projects.equipment_checkout.create'),
+        ),
+        update: os.projects.equipmentCheckouts.update.handler(
+          projectsCommand('projects.equipment_checkout.update'),
+        ),
+        returnCheckout: os.projects.equipmentCheckouts.returnCheckout.handler(
+          projectsCommand('projects.equipment_checkout.return'),
+        ),
+        cancel: os.projects.equipmentCheckouts.cancel.handler(
+          projectsCommand('projects.equipment_checkout.cancel'),
+        ),
+        deletePhoto: os.projects.equipmentCheckouts.deletePhoto.handler(
+          projectsCommand('projects.equipment_photo.delete'),
         ),
       },
       costControl: {

@@ -546,6 +546,9 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_deliverable_proof': ProjectsProjectDeliverableProofTable;
   'ludy_projects.project_deliverable_proof_pin': ProjectsProjectDeliverableProofPinTable;
   'ludy_projects.project_deliverable_proof_revision': ProjectsProjectDeliverableProofRevisionTable;
+  'ludy_projects.project_equipment_assets': ProjectsProjectEquipmentAssetsTable;
+  'ludy_projects.project_equipment_checkouts': ProjectsProjectEquipmentCheckoutsTable;
+  'ludy_projects.project_equipment_photos': ProjectsProjectEquipmentPhotosTable;
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_goal_link': ProjectsProjectGoalLinkTable;
@@ -3425,6 +3428,71 @@ export interface FinanceDepreciationLineTable {
   generation: ColumnType<number, number | undefined, NotGranted>;
 }
 
+/** ludy_finance.disbursement_batch_item */
+export interface FinanceDisbursementBatchItemTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  batch_id: string;
+  supplier_payment_id: string;
+  purchase_document_id: string;
+  idempotency_key: string;
+  amount: string;
+  status: Generated<string>;
+  cap_date: string | null;
+  submitting_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  dispatched_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  provider_tx_id: string | null;
+  provider_code: string | null;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  voucher_proposal_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.disbursement_batch */
+export interface FinanceDisbursementBatchTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  provider: string;
+  proposal_id: string;
+  approved_by: string | null;
+  approver_step_up_at: ColumnType<Date, Date | string, Date | string>;
+  total_amount: string;
+  currency: Generated<string>;
+  hold_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status: Generated<string>;
+  cancelled_by: string | null;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancel_reason: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.disbursement_limit_policy */
+export interface FinanceDisbursementLimitPolicyTable {
+  org_id: string;
+  id: Generated<string>;
+  max_batch_amount_vnd: Generated<string>;
+  max_daily_amount_vnd: Generated<string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.disbursement_webhook_event */
+export interface FinanceDisbursementWebhookEventTable {
+  org_id: string;
+  id: Generated<string>;
+  provider: string;
+  external_tx_id: string;
+  signature_sha512: string;
+  processing_status: Generated<string>;
+  proposal_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_finance.document_request_item */
 export interface FinanceDocumentRequestItemTable {
   org_id: string;
@@ -4316,71 +4384,6 @@ export interface FinancePartnerAccessAuditTable {
   http_status: ColumnType<number, number, NotGranted>;
   request_ref: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-}
-
-/** ludy_finance.disbursement_batch */
-export interface FinanceDisbursementBatchTable {
-  org_id: string;
-  id: Generated<string>;
-  legal_entity_id: string;
-  provider: string;
-  proposal_id: string;
-  approved_by: string | null;
-  approver_step_up_at: ColumnType<Date, Date | string, Date | string>;
-  total_amount: string;
-  currency: Generated<string>;
-  hold_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  status: Generated<string>;
-  cancelled_by: string | null;
-  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  cancel_reason: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_finance.disbursement_batch_item */
-export interface FinanceDisbursementBatchItemTable {
-  org_id: string;
-  id: Generated<string>;
-  legal_entity_id: string;
-  batch_id: string;
-  supplier_payment_id: string;
-  purchase_document_id: string;
-  idempotency_key: string;
-  amount: string;
-  status: Generated<string>;
-  cap_date: string | null;
-  submitting_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  dispatched_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  provider_tx_id: string | null;
-  provider_code: string | null;
-  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  voucher_proposal_id: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_finance.disbursement_limit_policy */
-export interface FinanceDisbursementLimitPolicyTable {
-  org_id: string;
-  id: Generated<string>;
-  max_batch_amount_vnd: Generated<string>;
-  max_daily_amount_vnd: Generated<string>;
-  updated_by: string | null;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_finance.disbursement_webhook_event */
-export interface FinanceDisbursementWebhookEventTable {
-  org_id: string;
-  id: Generated<string>;
-  provider: string;
-  external_tx_id: string;
-  signature_sha512: string;
-  processing_status: Generated<string>;
-  proposal_id: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.payment_collection_intent */
@@ -10209,6 +10212,70 @@ export interface ProjectsProjectDeliverableProofTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_equipment_assets */
+export interface ProjectsProjectEquipmentAssetsTable {
+  org_id: string;
+  id: Generated<string>;
+  code: string;
+  name: string;
+  category: Generated<string>;
+  ownership_kind: Generated<string>;
+  serial_number: Generated<string>;
+  vendor_name: Generated<string>;
+  daily_rental_rate: Generated<string>;
+  currency: Generated<string>;
+  status: Generated<string>;
+  notes: Generated<string>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_equipment_checkouts */
+export interface ProjectsProjectEquipmentCheckoutsTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  asset_id: string;
+  checkout_number: string;
+  status: Generated<string>;
+  custodian_member_id: string | null;
+  custodian_name: Generated<string>;
+  checked_out_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expected_return_date: string | null;
+  returned_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  checkout_condition: Generated<string>;
+  return_condition: string | null;
+  daily_rental_rate: Generated<string>;
+  currency: Generated<string>;
+  rental_days: Generated<number>;
+  rental_total: Generated<string>;
+  expense_id: string | null;
+  checkout_note: Generated<string>;
+  return_note: Generated<string>;
+  tainted: Generated<boolean>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_equipment_photos */
+export interface ProjectsProjectEquipmentPhotosTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  checkout_id: string;
+  kind: Generated<string>;
+  storage_key: string;
+  filename: Generated<string>;
+  mime_type: string;
+  byte_size: number;
+  sha256: string;
+  caption: Generated<string>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_expense */

@@ -177,6 +177,8 @@ CREATE INDEX IF NOT EXISTS disbursement_batch_item_daily_cap_idx
   ON ludy_finance.disbursement_batch_item (org_id, cap_date)
   WHERE status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous');
 CREATE INDEX IF NOT EXISTS disbursement_batch_item_batch_idx ON ludy_finance.disbursement_batch_item (org_id, batch_id);
+CREATE INDEX IF NOT EXISTS disbursement_batch_item_payment_idx ON ludy_finance.disbursement_batch_item (org_id, supplier_payment_id);
+CREATE INDEX IF NOT EXISTS disbursement_batch_item_document_idx ON ludy_finance.disbursement_batch_item (org_id, purchase_document_id);
 CREATE INDEX IF NOT EXISTS disbursement_batch_item_entity_idx ON ludy_finance.disbursement_batch_item (legal_entity_id, org_id);
 CREATE INDEX IF NOT EXISTS disbursement_batch_item_status_idx ON ludy_finance.disbursement_batch_item (org_id, status, submitting_at);
 CREATE INDEX IF NOT EXISTS disbursement_batch_item_voucher_proposal_idx
@@ -955,6 +957,7 @@ DECLARE
     'ludy_projects.project_snag', 'ludy_projects.project_warranty',
     'ludy_projects.project_cash_advance_settlement', 'ludy_projects.project_cash_advance', 'ludy_projects.project_material_return', 'ludy_projects.project_material_issue',
     'ludy_projects.project_work_order_attachment', 'ludy_projects.project_work_order_submission', 'ludy_projects.project_work_order',
+    'ludy_projects.project_equipment_photos', 'ludy_projects.project_equipment_checkouts', 'ludy_projects.project_equipment_assets',
     'ludy_projects.project_expense',
     'ludy_projects.project_budget_line',
     'ludy_projects.project_intake_form',
@@ -1383,6 +1386,9 @@ BEGIN
       UNION
       SELECT pip.storage_key AS k FROM ludy_projects.project_punch_item_photos pip
       WHERE pip.org_id = v_org AND pip.storage_key LIKE 'projects/' || v_org::text || '/%'
+      UNION
+      SELECT pep.storage_key AS k FROM ludy_projects.project_equipment_photos pep
+      WHERE pep.org_id = v_org AND pep.storage_key LIKE 'projects/' || v_org::text || '/%'
     ) s ORDER BY 1);
   v_hr_cv_keys := ARRAY(
     SELECT DISTINCT c.cv_storage_key FROM ludy_hr.candidate c

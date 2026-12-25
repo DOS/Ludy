@@ -409,6 +409,16 @@ One bullet for each invariant file, in the order they were added: a pull request
 
 **Tingee Supplier Batch Payout and Disbursement ("Chi ho"), step 0 and Wave 26-1 graduation (Refs #12945, #12946, #12902; `docs/plan/tingee-disbursement.md`).** Wave 26-0 (#12945) pre-registered all PENDING entries; Wave 26-1 (#12946) ships isolated `packages/payment-disbursement` (with `test/invariant/disbursement-guards.test.ts`), the 6 `ludy_finance.disbursement_*` tables + definers + `org_purge`, `payment-disbursement-webhook.ts`, worker dispatch/reconciliation, and graduates every Wave 26-0 PENDING entry into active enforcement (`rls-matrix.db.test.ts`, `org-app-public-definers.db.test.ts`, `route-coverage.test.ts`, `app-gate-routes.test.ts`, `job-egress.test.ts`, `no-idempotency.test.ts`). `packages/payment-collection/test/invariant/collection-only.test.ts` and `packages/bank-feed` remain 100% untouched.
 
+**Time-Boxed Flash Sales, Limited-Quantity Drops and Restock Waitlist, step 0 (Wave I5, Refs #12849).** Ahead of Step 1, purely additive pre-registrations; no base invariant is loosened and no runtime code or migration changes.
+- `rls-matrix.db.test.ts`: `ludy_crm.restock_waitlist` in `PENDING_TABLES` and `ROW_FACTORIES` (`org_id`, `PRIMARY KEY (org_id, id)`, `apply_tenant_rls`; linked to a `party`). Not checked here: Step 1 must keep contact details on `party` only, add the table to `ludy_kernel.org_purge`, and close waiting rows on PDPL erasure.
+- `route-coverage.test.ts` and `app-gate-routes.test.ts`: `POST /p/:slug/restock-waitlist` in `PENDING` and as `gate: 'pending'`, with a test that keeps it POST-only once registered.
+- `org-app-public-definers.db.test.ts`: `ludy_social.landing_page_restock_waitlist_join(text,jsonb)` in `PENDING_CHECKED`. The suite checks the `social` gate; Step 1's own invariant must prove the `crm` gate, as for `landing_page_checkout`.
+- `mcp-proposals.db.test.ts` and `mcp-scope.db.test.ts`: the R2 proposal-only twin `crm.restock_waitlist.send_notice_approved` under `ludy.engage.write`. `approval-preset.db.test.ts` and `mcp-email-proposals.db.test.ts` expect one more `APPROVAL_POLICY_VERSION` only once it is registered.
+- `mcp-scope.db.test.ts`: `crm.mcp.restock_waitlist:ludy.read` and `crm.wake.restock_waitlist:ludy.read` in `CRM_READS`, pinned to `['owner', 'admin']`.
+- `mcp-wake-engage.test.ts`: `engage.catalog_restocked` in `DECISION_EVENTS` (ids, a day and enum words only: a wake body has no plain count, so the waiting count comes from the wake read).
+
+The flash price window and the atomic quantity cap add columns to the existing `ludy_social.landing_page_catalog_item` and need no entry here. Step 1 graduates every entry and adds dedicated invariants for overselling, cancellation release, the price window, the opaque 404 and erasure.
+
 ## How CI runs it
 
 From `.github/workflows/protected.yml`, on every PR:

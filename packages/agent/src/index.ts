@@ -183,6 +183,7 @@ export * from './hr-global-payroll-coworker.ts';
 export * from './hr-guided-payroll-coworker.ts';
 export * from './hr-job-pay-change-coworker.ts';
 export * from './hr-leave-calendar-coworker.ts';
+export * from './hr-attendance-workbench-coworker.ts';
 export * from './meter.ts';
 export * from './pii-shield.ts';
 export * from './ly-action-draft.ts';

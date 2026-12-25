@@ -159,6 +159,7 @@ export const financeManifest = defineModule({
       supplier_bank_account: columns(['org_id', 'id', 'party_id', 'bank_name', 'hash_key_id', 'status', 'retired_at', 'created_by', 'created_at'], { account_holder_sealed: 'payment', number_sealed: 'payment', number_hash: 'payment', last4: 'payment' }),
       supplier_bank_account_change: columns(['org_id', 'id', 'party_id', 'account_id', 'kind', 'changed_by', 'changed_at', 'step_up_at'], { old_number_hash: 'payment', new_number_hash: 'payment' }),
       supplier_payment: columns(['org_id', 'id', 'legal_entity_id', 'party_id', 'purchase_document_id', 'amount', 'currency', 'bank_account_id', 'hash_key_id', 'status', 'proposal_id', 'approved_by', 'approved_at', 'approver_step_up_at', 'payable_after', 'hold_reason', 'confirmed_by', 'confirmed_at', 'confirmed_channel', 'stale_at', 'cancelled_by', 'cancelled_at', 'cancel_reason', 'paid_at', 'created_at', 'exported_by', 'exported_at', 'export_count', 'first_exported_at'], { number_hash: 'payment' }),
+      disbursement_batch: columns(['org_id', 'id', 'legal_entity_id', 'provider', 'proposal_id', 'approved_by', 'approver_step_up_at', 'total_amount', 'currency', 'hold_until', 'status', 'cancelled_by', 'cancelled_at', 'cancel_reason', 'created_at', 'updated_at']),
       // Archived electronic tax filing receipts (#7930, Wave 64b): append-only PDF/XML evidence kept with the books.
       tax_filing_receipt: columns(['org_id', 'id', 'legal_entity_id', 'period', 'return_kind', 'file_id', 'file_sha256', 'content_type', 'receipt_number', 'submitted_on', 'supersedes_receipt_id', 'recorded_by', 'created_at'], { file_name: 'pii' }),
       // Append-only versioned tax risk explanations (#8645, RISK-2): accountant explanations kept with the books.
@@ -225,6 +226,7 @@ export const financeManifest = defineModule({
     { type: 'finance.supplier_bank_account', table: 'supplier_bank_account', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.supplier_bank_account_change', table: 'supplier_bank_account_change', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.supplier_payment', table: 'supplier_payment', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.disbursement_batch', table: 'disbursement_batch', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.tax_filing_receipt', table: 'tax_filing_receipt', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.tax_risk_explanation', table: 'tax_risk_explanation', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.virtual_account_assignment', table: 'virtual_account_assignment', legalEntityScoped: true, audit: 'command' },

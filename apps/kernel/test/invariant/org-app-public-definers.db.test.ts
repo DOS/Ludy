@@ -103,6 +103,18 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection webhook notice parking definer)',
     expires: '2027-06-30',
   },
+  // #12849 (Wave I5, Step 0): the body must ask org_app_on for both social (checked here) and crm (the table is a CRM table), as landing_page_checkout does.
+  {
+    fn: 'ludy_social.landing_page_restock_waitlist_join(text,jsonb)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'landing-page-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12849 (Wave I5 Step 0: public restock waitlist join definer for a sold-out mini-catalog item; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is

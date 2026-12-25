@@ -307,7 +307,21 @@ export function SupplierDisbursementPanel({
                         {fmt.money(batch.totalAmount, 'VND')}
                       </span>
                       <Badge variant={STATUS_TONE[batch.status] ?? 'outline'}>
-                        {t(`status.${batch.status}` as Parameters<typeof t>[0])}
+                        {batch.status === 'queued'
+                          ? t('status.queued')
+                          : batch.status === 'submitting'
+                            ? t('status.submitting')
+                            : batch.status === 'submitted'
+                              ? t('status.submitted')
+                              : batch.status === 'partial'
+                                ? t('status.partial')
+                                : batch.status === 'succeeded'
+                                  ? t('status.succeeded')
+                                  : batch.status === 'failed'
+                                    ? t('status.failed')
+                                    : batch.status === 'ambiguous'
+                                      ? t('status.ambiguous')
+                                      : t('status.cancelled')}
                       </Badge>
                       <span className="text-xs text-muted-foreground">
                         {t('itemCount', { count: batch.items.length })}
