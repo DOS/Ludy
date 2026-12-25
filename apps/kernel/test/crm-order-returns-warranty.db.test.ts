@@ -17,6 +17,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type {
   CustomerPortalLinkCreated,
   CustomerPortalPublicHub,
+  EngageWakeCrm,
   OrderLinkCreated,
   OrderReturnClaimItem,
   OrderReturnClaimListResult,
@@ -455,5 +456,88 @@ suite('Sales Order Returns, Exchanges & Warranty Claims product flows (#12631)',
         { actor: asUser(member), orgId },
       ),
     ).rejects.toMatchObject({ code: 'CLAIM_QUANTITY_EXCEEDS_DELIVERED' });
+
+    // 10. Confirming a 0-total replacement order never triggers engage.order_unpaid (>24h),
+    // and rejects manual payment confirmation & payment reminders with ORDER_PAYMENT_NOT_ALLOWED.
+    const confirmedRepl = await rt.execute<{ status: string; version: number }>(
+      'crm.sales_order.confirm',
+      { orderId: repl.replacementOrderId, version: replOrder.version },
+      { actor: asUser(member), orgId },
+    );
+    expect(confirmedRepl.status).toBe('confirmed');
+    await expect(
+      rt.execute(
+        'crm.sales_order.confirm_payment',
+        { orderId: repl.replacementOrderId, version: confirmedRepl.version, mode: 'manual' },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ORDER_PAYMENT_NOT_ALLOWED' });
+    await expect(
+      rt.query(
+        'crm.sales_order.payment_reminder_source',
+        { orderId: repl.replacementOrderId },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ORDER_PAYMENT_NOT_ALLOWED' });
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.sales_order SET confirmed_at = pg_catalog.now() - interval '25 hours' WHERE org_id = $1 AND id = $2`,
+        [orgId, repl.replacementOrderId],
+      );
+    });
+    const wakeFacts = await rt.query<EngageWakeCrm>(
+      'crm.wake.facts',
+      {},
+      { actor: asUser(owner), orgId },
+    );
+    expect(wakeFacts.ordersUnpaid.some((row) => row.orderId === repl.replacementOrderId)).toBe(false);
+
+    // 11. Undelivering a line with an active return/exchange claim is refused with ORDER_LINE_HAS_RETURN_CLAIM.
+    await expect(
+      rt.execute(
+        'crm.sales_order.undeliver',
+        { orderId: orderCapSwap.id, lineNo: 1 },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ORDER_LINE_HAS_RETURN_CLAIM' });
+
+    // 12. Staff can create a return claim on an order whose original party was later merged into a canonical contact.
+    const { partyId: dupPartyId } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Le Minh Chau (Old)' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const mergedOrder = await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: dupPartyId,
+        currency: 'VND',
+        lines: [
+          {
+            kind: 'item',
+            description: 'Am sieu toc',
+            unit: 'cai',
+            quantity: '1',
+            unitPrice: '450000',
+            vatRate: '10%',
+            warrantyMonths: 12,
+          },
+        ],
+      },
+      { actor: asUser(member), orgId },
+    );
+    await rt.execute('crm.sales_order.deliver', { orderId: mergedOrder.id, lineNo: 1, quantity: '1' }, { actor: asUser(member), orgId });
+    await rt.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: dupPartyId, keepId: partyId },
+      { actor: asUser(owner), orgId },
+    );
+    const mergedClaim = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      { salesOrderId: mergedOrder.id, lineNo: 1, claimType: 'warranty', quantity: '1', reason: 'Warranty claim after party merge' },
+      { actor: asUser(member), orgId },
+    );
+    expect(mergedClaim.partyId).toBe(partyId);
   });
 });

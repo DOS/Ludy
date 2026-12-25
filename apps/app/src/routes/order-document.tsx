@@ -232,6 +232,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
   const isPendingConfirmation = doc.status === 'pending_confirmation';
   const isCancelled = doc.status === 'cancelled';
   const isPayable = isConfirmed || isPendingConfirmation;
+  const isZeroTotal = !/[1-9]/.test(doc.total);
   const isPaid = doc.paymentStatus === 'paid';
   const pc = doc.paymentCollection;
   const hasPartialCollection = doc.hasPartialCollection === true;
@@ -299,12 +300,14 @@ function OrderDocumentView({ token }: { token: string | null }) {
               >
                 {t(`status.${doc.status}`)}
               </Badge>
-              <Badge
-                variant={isPaid ? 'success' : doc.paymentStatus === 'proposed' ? 'warning' : 'outline'}
-                data-testid="order-document-payment-status"
-              >
-                {t(`paymentStatus.${doc.paymentStatus}`)}
-              </Badge>
+              {(!isZeroTotal || doc.paymentStatus !== 'unpaid') && (
+                <Badge
+                  variant={isPaid ? 'success' : doc.paymentStatus === 'proposed' ? 'warning' : 'outline'}
+                  data-testid="order-document-payment-status"
+                >
+                  {t(`paymentStatus.${doc.paymentStatus}`)}
+                </Badge>
+              )}
               {isConfirmed && (
                 <Badge
                   variant={doc.fulfillment.status === 'delivered' ? 'success' : doc.fulfillment.status === 'partial' ? 'warning' : 'outline'}
@@ -318,6 +321,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
         </header>
 
         {/* Payment section */}
+        {(!isZeroTotal || isPaid || isAwaitingConfirm) && (
         <section aria-labelledby="order-payment-heading" className="space-y-3" data-testid="order-document-payment">
           <h2 id="order-payment-heading" className="text-sm font-semibold text-foreground">
             {t('payment.heading')}
@@ -565,6 +569,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
             </p>
           )}
         </section>
+        )}
 
         {/* Line items */}
         <section aria-labelledby="order-lines-heading" className="space-y-3">

@@ -700,6 +700,9 @@ export const salesOrderConfirmPayment = defineCommand({
     if (order.payment_status === 'paid') {
       throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng này đã được xác nhận thanh toán');
     }
+    if (money(order.total).lessThanOrEqualTo(0)) {
+      throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Đơn hàng 0 đồng không cần xác nhận thanh toán');
+    }
 
     let paidSource: SalesOrderPaymentPaidSource;
     let paidRefId: string | null;
@@ -873,6 +876,9 @@ export const salesOrderPaymentReminderSource = defineQuery({
     }
     if (order.payment_status === 'proposed') {
       throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Đơn hàng này đã có khoản khớp thanh toán đang chờ xác nhận');
+    }
+    if (money(order.total).lessThanOrEqualTo(0)) {
+      throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Đơn hàng 0 đồng không cần nhắc thanh toán');
     }
 
     const [tenant, entity, setting, lineCountRow, linkedQuote, gateResult] = await Promise.all([

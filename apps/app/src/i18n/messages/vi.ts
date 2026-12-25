@@ -51345,6 +51345,7 @@ export const vi = {
       ORDER_DELIVERY_DATE_BEFORE_ORDER: 'Ngày giao hàng không được trước ngày đặt hàng',
       ORDER_LINE_ALREADY_DELIVERED: 'Dòng này đã được ghi giao hàng đủ số lượng',
       ORDER_LINE_NOT_DELIVERED: 'Dòng này chưa được ghi giao hàng',
+      ORDER_LINE_HAS_RETURN_CLAIM: 'Dòng hàng đang có yêu cầu đổi trả / bảo hành; hãy xử lý hoặc đóng yêu cầu trước khi hoàn giao',
       CLAIM_QUANTITY_EXCEEDS_DELIVERED: 'Số lượng yêu cầu vượt quá số lượng đã giao của dòng hàng',
       WARRANTY_NOT_CONFIGURED: 'Dòng hàng này không áp dụng chính sách bảo hành',
       ORDER_RETURN_CLAIM_ALREADY_OPEN: 'Dòng hàng này đang có một yêu cầu đổi trả / bảo hành chưa xử lý xong',

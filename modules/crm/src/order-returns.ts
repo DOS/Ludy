@@ -431,17 +431,24 @@ export const orderReturnClaimCreate = defineCommand({
       throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Chỉ tạo yêu cầu đổi trả / bảo hành cho đơn hàng đã xác nhận');
     }
 
-    const party = await ctx.trx
-      .selectFrom('ludy_kernel.party')
-      .select(['id', 'erased_at', 'duplicate_of'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', order.party_id)
-      .executeTakeFirst();
-    if (!party || party.erased_at !== null) {
-      throw new DomainError('PARTY_ERASED', 409, 'Khách hàng đã xóa dữ liệu cá nhân nên không thể tạo yêu cầu');
-    }
-    if (party.duplicate_of !== null) {
-      throw new DomainError('PARTY_MERGED', 409, 'Liên hệ đã được gộp; vui lòng thao tác trên liên hệ chính');
+    let canonicalPartyId = order.party_id;
+    for (let hops = 0; hops < 10; hops++) {
+      const party = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'erased_at', 'duplicate_of'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', canonicalPartyId)
+        .executeTakeFirst();
+      if (!party || party.erased_at !== null) {
+        throw new DomainError('PARTY_ERASED', 409, 'Khách hàng đã xóa dữ liệu cá nhân nên không thể tạo yêu cầu');
+      }
+      if (party.duplicate_of === null) {
+        break;
+      }
+      canonicalPartyId = party.duplicate_of;
+      if (hops === 9) {
+        throw new DomainError('PARTY_MERGED', 409, 'Liên hệ đã được gộp; vui lòng thao tác trên liên hệ chính');
+      }
     }
 
     const line = await ctx.trx
@@ -535,7 +542,7 @@ export const orderReturnClaimCreate = defineCommand({
         org_id: ctx.orgId,
         sales_order_id: order.id,
         line_no: line.line_no,
-        party_id: order.party_id,
+        party_id: canonicalPartyId,
         stock_item_id: line.stock_item_id,
         claim_type: input.claimType,
         status: 'submitted',
@@ -569,7 +576,7 @@ export const orderReturnClaimCreate = defineCommand({
       sourceChannel: 'internal',
       warrantyValidAtClaim,
     });
-    await ctx.activity('kernel.party', order.party_id, 'order_return_claim.created', 'Ghi nhận yêu cầu đổi trả / bảo hành cho đơn hàng');
+    await ctx.activity('kernel.party', canonicalPartyId, 'order_return_claim.created', 'Ghi nhận yêu cầu đổi trả / bảo hành cho đơn hàng');
     const created = await loadClaimItem(ctx, inserted.id, ctx.now);
     if (!created) throw new DomainError('ORDER_RETURN_CLAIM_NOT_FOUND', 404, 'Không tìm thấy yêu cầu vừa tạo');
     return created;

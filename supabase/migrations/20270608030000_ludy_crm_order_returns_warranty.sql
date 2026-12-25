@@ -391,6 +391,9 @@ RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_ca
 DECLARE
   v_link ludy_crm.sales_order_link;
   v_order ludy_crm.sales_order;
+  v_canonical_id uuid;
+  v_next_id uuid;
+  v_hops integer := 0;
   v_line ludy_crm.sales_order_line;
   v_delivered_qty numeric := 0;
   v_delivered_on date := NULL;
@@ -449,12 +452,21 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  IF NOT EXISTS (
-    SELECT 1 FROM ludy_kernel.party p
-    WHERE p.org_id = v_order.org_id AND p.id = v_order.party_id AND p.erased_at IS NULL
-  ) THEN
-    RETURN NULL;
-  END IF;
+  v_canonical_id := v_order.party_id;
+  LOOP
+    SELECT p.duplicate_of INTO v_next_id
+    FROM ludy_kernel.party p
+    WHERE p.org_id = v_order.org_id AND p.id = v_canonical_id AND p.erased_at IS NULL;
+    IF NOT FOUND THEN
+      RETURN NULL;
+    END IF;
+    EXIT WHEN v_next_id IS NULL;
+    v_canonical_id := v_next_id;
+    v_hops := v_hops + 1;
+    IF v_hops >= 10 THEN
+      RETURN NULL;
+    END IF;
+  END LOOP;
 
   SELECT l.* INTO v_link
   FROM ludy_crm.sales_order_link l
@@ -573,7 +585,7 @@ BEGIN
     v_order.org_id,
     v_order.id,
     v_line.line_no,
-    v_order.party_id,
+    v_canonical_id,
     v_line.stock_item_id,
     p_claim_type,
     'submitted',

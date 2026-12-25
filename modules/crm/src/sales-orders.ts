@@ -2197,6 +2197,38 @@ export const salesOrderUndeliver = defineCommand({
       }
       target = { id: single.id, quantity: money(single.quantity), deliveredOn: day(single.delivered_on) };
     }
+    const currentDelivered = await activeLineDeliveredQty(ctx, input.orderId, input.lineNo);
+    const { rows: claimRows } = await sql<{ open_count: string; active_qty: string }>`
+      SELECT
+        pg_catalog.count(*) FILTER (WHERE c.status IN ('submitted', 'reviewing'))::text AS open_count,
+        COALESCE(
+          pg_catalog.sum(c.quantity) FILTER (
+            WHERE c.status IN ('submitted', 'reviewing', 'approved_exchange', 'approved_credit', 'approved_refund_pending', 'warranty_repair')
+              OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
+              OR (
+                c.replacement_order_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM ludy_crm.sales_order ro
+                  WHERE ro.org_id = c.org_id AND ro.id = c.replacement_order_id AND ro.status <> 'cancelled'
+                )
+              )
+          ),
+          0
+        )::text AS active_qty
+      FROM ludy_crm.order_return_claim c
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.sales_order_id = ${input.orderId}::uuid
+        AND c.line_no = ${input.lineNo}
+        AND c.erased_at IS NULL`.execute(ctx.trx);
+    const openClaims = Number(claimRows[0]?.open_count ?? '0');
+    const activeClaimQty = money(claimRows[0]?.active_qty ?? '0');
+    if (openClaims > 0 || currentDelivered.minus(target.quantity).lessThan(activeClaimQty)) {
+      throw new DomainError(
+        'ORDER_LINE_HAS_RETURN_CLAIM',
+        409,
+        'Dòng hàng đang có yêu cầu đổi trả / bảo hành; hãy xử lý hoặc đóng yêu cầu trước khi hoàn giao',
+      );
+    }
     const qtyText = target.quantity.toFixed();
     try {
       await ctx.trx

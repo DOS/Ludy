@@ -161,6 +161,7 @@ export const crmWakeFacts = defineQuery({
       WHERE o.org_id = ${ctx.orgId}::uuid
         AND o.status = 'confirmed'
         AND o.payment_status = 'unpaid'
+        AND o.total > 0
         AND (q.id IS NULL OR q.payment_status = 'unpaid')
         AND o.confirmed_at <= ${unpaidOrderBefore}::timestamptz
         AND o.confirmed_at >= ${raisedSince}::timestamptz

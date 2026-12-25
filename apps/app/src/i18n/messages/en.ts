@@ -51312,6 +51312,7 @@ export const en = {
       ORDER_DELIVERY_DATE_BEFORE_ORDER: 'The delivery date cannot be before the order date.',
       ORDER_LINE_ALREADY_DELIVERED: 'This line is already fully delivered.',
       ORDER_LINE_NOT_DELIVERED: 'This line is not marked delivered.',
+      ORDER_LINE_HAS_RETURN_CLAIM: 'This order line has an active return or warranty claim; resolve or close it before reversing delivery.',
       CLAIM_QUANTITY_EXCEEDS_DELIVERED: 'Requested quantity exceeds the delivered quantity on this order line.',
       WARRANTY_NOT_CONFIGURED: 'Warranty coverage is not configured for this order line.',
       ORDER_RETURN_CLAIM_ALREADY_OPEN: 'An open return, exchange, or warranty claim already exists for this order line.',
