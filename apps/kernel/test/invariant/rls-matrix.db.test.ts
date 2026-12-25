@@ -344,9 +344,7 @@ const PENDING_TABLES = new Set<string>([
   // #9894 Step 0 (#10002) -> Slice 1: ludy_social.listening_item, ludy_social.listening_source, and ludy_social.listening_source_secret graduated to active RLS checks.
   // #12123 (Wave D3, Step 0): one-page campaign landing pages (/p/<slug>) and PII-free submission consent/attribution linkage. Land before their tables.
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_catalog_item graduated to active RLS checks.
-  // #12630 (Wave H4, Step 0): offline-to-online campaign QR studio codes and zero-PII daily scan counters. Land before their tables.
-  'ludy_social.campaign_qr',
-  'ludy_social.campaign_qr_scan_daily',
+  // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr and ludy_social.campaign_qr_scan_daily graduated to active RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -1578,7 +1576,7 @@ const socialCampaignQrRow = (o: { id: string; owner: string }) => ({
   placement: 'counter_standee',
   target_kind: 'landing_page',
   target_slug: `rls-lp-${tag()}`,
-  utm_campaign: `qr-${tag()}`,
+  utm_campaign: 'rls-qr-campaign',
   created_by: o.owner,
 });
 const socialIdeaRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), title: 'RLS matrix idea', stage: 'new', created_by: o.owner });

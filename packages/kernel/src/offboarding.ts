@@ -420,6 +420,8 @@ export const EXPORT_TABLES = {
   'social.bio_click': { from: 'ludy_social.bio_click', omit: [] },
   'social.bio_inquiry': { from: 'ludy_social.bio_inquiry', omit: [] },
   'social.bio_page': { from: 'ludy_social.bio_page', omit: [] },
+  'social.campaign_qr': { from: 'ludy_social.campaign_qr', omit: [] },
+  'social.campaign_qr_scan_daily': { from: 'ludy_social.campaign_qr_scan_daily', omit: [] },
   'social.landing_page': { from: 'ludy_social.landing_page', omit: [] },
   'social.landing_page_catalog_item': { from: 'ludy_social.landing_page_catalog_item', omit: [] },
   'social.landing_page_submission': { from: 'ludy_social.landing_page_submission', omit: [] },

@@ -328,14 +328,14 @@ const PUBLIC: Record<string, string> = {
     'public Sales Order tracking page self-service return, exchange, and warranty claim submission (#12631, Wave H5, graduated from Step 0 #12635): POST JSON with 43-char 256-bit order capability token in body only (never URL), 8 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, delivered-order and line validation, single-open-claim-per-line guard, bounded reason and evidence note, zero raw UUIDs, no-store/no-referrer/noindex headers, and writes exclusively via ludy_crm.order_return_claim_submit',
   '/api/customer-portal/return-claim':
     'public Unified Customer Self-Service Hub self-service return, exchange, and warranty claim submission (#12631, Wave H5, graduated from Step 0 #12635): POST JSON with 43-char 256-bit customer portal capability token in body only (never URL) plus XOR-masked targetRef (zero raw UUIDs), 8 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, canonical non-erased party and delivered-order line ownership validation, single-open-claim-per-line guard, bounded reason and evidence note, no-store/no-referrer/noindex headers, and writes exclusively via ludy_crm.customer_portal_return_claim_submit',
+  '/q/:code':
+    'offline-to-online campaign QR redirect (#12630, Wave H4, graduated from Step 0 #12636): GET only, rate limited per IP, no-store and no-referrer headers, gates via publicPageAllowedOrg (org_app_on(social) + billing entitlement, plus crm entitlement for booking_page targets) -> uniform opaque 404, increments zero-PII daily scan counter via ludy_social.campaign_qr_resolve, and redirects strictly to verified internal org routes (/p/<slug>, /b/<slug>, /-/b/<org>/<slug>) with sanitized utm_source=qr&utm_medium=offline&utm_campaign=<slug> (zero external URLs, zero open redirects)',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/q/:code':
-    'offline-to-online campaign QR redirect (#12630, Wave H4 Step 0): GET only, rate limited per IP, no-store and no-referrer headers, gates via publicPageAllowedOrg (org_app_on(social) + billing entitlement, plus crm entitlement for booking_page targets) -> uniform opaque 404, increments zero-PII daily scan counter via ludy_social.campaign_qr_resolve, and redirects strictly to verified internal org routes (/p/<slug>, /b/<slug>, /-/b/<org>/<slug>) with sanitized utm_source=qr&utm_medium=offline&utm_campaign=<slug> (zero external URLs, zero open redirects)',
   '/api/gift-card/view':
     'public digital gift card and prepaid store credit balance view (#12629, Wave H3 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), 1 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, Referrer-Policy: no-referrer, Cache-Control: no-store, noindex, and zero cross-org/PII/UUID leakage',
 };
