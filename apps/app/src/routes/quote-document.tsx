@@ -277,9 +277,17 @@ function QuoteDocumentView({ token }: { token: string | null }) {
     : items.some((l) => l.vatRate !== null);
   const showVatTotalRow = !isGlobalPack || hasVat || hasPositiveVatAmount;
   const hasPositiveSelection = decMoney(displayTotals.total).greaterThan(0);
+  const rawGiftCardApplied = decMoney(doc?.giftCardAppliedAmount ?? '0');
+  const displayTotalDec = decMoney(displayTotals.total);
+  const appliedGiftCardDec = rawGiftCardApplied.greaterThan(0)
+    ? Decimal.min(rawGiftCardApplied, displayTotalDec)
+    : new Decimal(0);
+  const hasGiftCardCredit = appliedGiftCardDec.greaterThan(0);
+  const amountDueDec = Decimal.max(displayTotalDec.minus(appliedGiftCardDec), new Decimal(0));
   const pendingPcMatchesTotal =
     pc?.status !== 'pending' ||
-    (decMoney(displayTotals.total).equals(decMoney(pc.amount)) &&
+    (amountDueDec.greaterThan(0) &&
+      amountDueDec.equals(decMoney(pc.amount)) &&
       (pc.currency ?? 'VND').trim().toUpperCase() === quoteCurrency.trim().toUpperCase());
   const showPaymentCollection = Boolean(
     pc && (pc.status === 'paid' || (doc?.status !== 'declined' && !hasCustomerResponse)) && pendingPcMatchesTotal,
@@ -287,7 +295,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const isVndQuote = quoteCurrency.trim().toUpperCase() === 'VND';
   const pendingVietQrMatchesTotal =
     vietQr?.status !== 'pending' ||
-    (isVndQuote && vietQr.currency === 'VND' && decMoney(displayTotals.total).equals(decMoney(vietQr.amount)));
+    (isVndQuote && vietQr.currency === 'VND' && amountDueDec.greaterThan(0) && amountDueDec.equals(decMoney(vietQr.amount)));
   const showVietQr = Boolean(
     !showPaymentCollection &&
       isVndQuote &&
@@ -618,6 +626,21 @@ function QuoteDocumentView({ token }: { token: string | null }) {
             )}
             <dt className="font-semibold text-foreground">{t('total')}</dt>
             <dd className="text-right font-semibold text-foreground" data-testid="quote-document-grand-total">{money(displayTotals.total)}</dd>
+            {hasGiftCardCredit && (
+              <>
+                <dt className="text-muted-foreground">
+                  {t('giftCardCredit')}
+                  {doc.giftCardCode ? ` (${doc.giftCardCode})` : ''}
+                </dt>
+                <dd className="text-right text-success" data-testid="quote-document-gift-card-credit">
+                  -{money(appliedGiftCardDec.toFixed())}
+                </dd>
+                <dt className="border-t border-border pt-1 font-semibold text-foreground">{t('amountDue')}</dt>
+                <dd className="border-t border-border pt-1 text-right font-semibold text-foreground" data-testid="quote-document-amount-due">
+                  {money(amountDueDec.toFixed())}
+                </dd>
+              </>
+            )}
           </dl>
 
           {doc.status === 'accepted' && (confirmed || doc.acceptedByName) && (
@@ -719,7 +742,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                   )}
                 </Field>
                 <p className="text-sm font-medium tabular-nums text-foreground" data-testid="quote-self-accept-total">
-                  {t('selfAccept.summaryTotal', { total: money(displayTotals.total) })}
+                  {t('selfAccept.summaryTotal', { total: money(amountDueDec.toFixed()) })}
                 </p>
                 {displayTotals.promoMinOrderNotMet && doc.promoTerms?.minOrderAmount && (
                   <ErrorText>

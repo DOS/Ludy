@@ -64,6 +64,8 @@ export interface LudyCrmSchema {
   'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
   'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
+  'ludy_crm.gift_card': CrmGiftCardTable;
+  'ludy_crm.gift_card_ledger': CrmGiftCardLedgerTable;
   'ludy_crm.group_session': CrmGroupSessionTable;
   'ludy_crm.group_session_registration': CrmGroupSessionRegistrationTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
@@ -1627,6 +1629,55 @@ export interface CrmEventTypeTable {
   waitlist_enabled: Generated<boolean>;
 }
 
+/** ludy_crm.gift_card_ledger */
+export interface CrmGiftCardLedgerTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  gift_card_id: ColumnType<string, string, NotGranted>;
+  entry_kind: ColumnType<string, string, NotGranted>;
+  delta_amount: ColumnType<string, string, NotGranted>;
+  balance_after: ColumnType<string, string, NotGranted>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
+  quote_id: ColumnType<string | null, string | null, NotGranted>;
+  sales_order_id: ColumnType<string | null, string | null, NotGranted>;
+  party_id: ColumnType<string | null, string | null, NotGranted>;
+  note: ColumnType<string | null, string | null, NotGranted>;
+  actor_user_id: ColumnType<string | null, string | null, NotGranted>;
+  occurred_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_crm.gift_card */
+export interface CrmGiftCardTable {
+  org_id: string;
+  id: Generated<string>;
+  kind: string;
+  code_norm: string;
+  currency: Generated<string>;
+  initial_amount: string;
+  balance_amount: string;
+  party_id: string | null;
+  source_order_id: string | null;
+  recipient_label: string | null;
+  note: string | null;
+  token_sha256: string | null;
+  token_revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  token_revoked_by: string | null;
+  issued_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status: Generated<string>;
+  voided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  voided_by: string | null;
+  void_reason: string | null;
+  expiry_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  expiry_reminded_by: string | null;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.group_session_registration */
 export interface CrmGroupSessionRegistrationTable {
   org_id: string;
@@ -2208,6 +2259,9 @@ export interface CrmQuoteTable {
   promo_code_id: string | null;
   promo_code: string | null;
   promo_discount_amount: Generated<string>;
+  gift_card_id: string | null;
+  gift_card_code: string | null;
+  gift_card_applied_amount: Generated<string>;
 }
 
 /** ludy_crm.referral_conversion */
@@ -2487,6 +2541,9 @@ export interface CrmSalesOrderTable {
   promo_code: ColumnType<string | null, string | null, NotGranted>;
   promo_discount_amount: ColumnType<string, string | undefined, NotGranted>;
   landing_page_id: ColumnType<string | null, string | null, NotGranted>;
+  gift_card_id: string | null;
+  gift_card_code: string | null;
+  gift_card_applied_amount: Generated<string>;
 }
 
 /** ludy_crm.sales_target */

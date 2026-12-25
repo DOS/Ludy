@@ -2,7 +2,7 @@ import './zod-jitless.ts';
 // Register route-focus's popstate listener before createRouter() attaches its own: AT_TARGET listeners on window run in
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
-import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, FEEDBACK_PAGE_PATH, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, FEEDBACK_PAGE_PATH, GIFT_CARD_PAGE_PATH, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
 import { Suspense } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
@@ -162,6 +162,7 @@ const SocialReviewPage = lazyPage(['public-core', 'social'], () => import('./rou
 const QuoteDocumentPage = lazyPage(['public-core', 'public-quote'], () => import('./routes/quote-document.tsx'), 'QuoteDocumentPage');
 const OrderDocumentPage = lazyPage(['public-core', 'public-quote'], () => import('./routes/order-document.tsx'), 'OrderDocumentPage');
 const CustomerPortalPage = lazyPage(['public-core', 'public-quote'], () => import('./routes/customer-portal.tsx'), 'CustomerPortalPage');
+const GiftCardPublicPage = lazyPage(['public-core', 'public-quote'], () => import('./routes/gift-card-public.tsx'), 'GiftCardPublicPage');
 const FeedbackPublicPage = lazyPage(['public-core', 'public-quote'], () => import('./routes/feedback-public.tsx'), 'FeedbackPublicPage');
 const MinutesPublicPage = lazyPage(['public-core', 'public-misc'], () => import('./routes/minutes-page.tsx'), 'MinutesPublicPage');
 const DocumentRequestUploadPage = lazyPage(['public-core', 'public-misc'], () => import('./routes/document-request-upload.tsx'), 'DocumentRequestUploadPage');
@@ -192,6 +193,7 @@ const DealsPage = lazyPage(['core', 'crm'], () => import('./routes/deals.tsx'), 
 const QuotesPage = lazyPage(['core', 'crm'], () => import('./routes/quotes.tsx'), 'QuotesPage');
 const SalesOrdersPage = lazyPage(['core', 'crm'], () => import('./routes/sales-orders.tsx'), 'SalesOrdersPage');
 const OrderReturnsPage = lazyPage(['core', 'crm'], () => import('./routes/order-returns.tsx'), 'OrderReturnsPage');
+const GiftCardsPage = lazyPage(['core', 'crm'], () => import('./routes/gift-cards.tsx'), 'GiftCardsPage');
 const FeedbackPage = lazyPage(['core', 'crm'], () => import('./routes/feedback.tsx'), 'FeedbackPage');
 const NotesPage = lazyPage(['core', 'meetings', 'notes', 'projects', 'sign'], () => import('./routes/notes.tsx'), 'NotesPage');
 const MyWorkPage = lazyPage(['core', 'meetings', 'notes', 'projects'], () => import('./routes/my-work.tsx'), 'MyWorkPage');
@@ -473,6 +475,14 @@ const customerPortalRoute = createRoute({
   path: CUSTOMER_PORTAL_PAGE_PATH,
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: CustomerPortalPage,
+});
+
+// Public Digital Gift Card and Store Credit Balance Page (#12629, Wave H3): /-/gift#<token>, no account.
+const giftCardPublicRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: GIFT_CARD_PAGE_PATH,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: GiftCardPublicPage,
 });
 
 // Public Post-Order & Post-Booking CSAT Collector (#12508, Wave G4): /-/feedback#<token>, no account.
@@ -1684,6 +1694,13 @@ const orderReturnsRoute = createRoute({
   path: 'orders/returns',
   component: OrderReturnsPage,
 });
+
+// Digital Gift Cards & Prepaid Store Credit Wallets workspace (#12629, Wave H3).
+const giftCardsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'gift-cards',
+  component: GiftCardsPage,
+});
 // CRM CSAT recovery queue & verified testimonials moderation workspace (#12508, Wave G4).
 const feedbackRoute = createRoute({
   getParentRoute: () => orgRoute,
@@ -1938,6 +1955,7 @@ const routeTree = rootRoute.addChildren([
   quoteDocumentRoute,
   orderDocumentRoute,
   customerPortalRoute,
+  giftCardPublicRoute,
   feedbackPublicRoute,
   minutesPageRoute,
   publicDocUploadRoute,
@@ -1978,7 +1996,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, feedbackRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, giftCardsRoute, feedbackRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

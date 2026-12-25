@@ -3001,6 +3001,32 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'crm.group_session_waitlist_offer',
       ),
     ),
+    cleanCase('crm.gift_card_expiry_reminder.clean', 'crm.gift_card_expiry_reminder', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.giftCardExpiryWords(
+              { locale: 'vi', kind: 'gift_card', hasExpiryDate: true },
+              ['Studio Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.gift_card_expiry_reminder',
+      ),
+    ),
+    cleanCase('crm.gift_card_promo_copy.clean', 'crm.gift_card_promo_copy', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.giftCardPromoWords(
+              { locale: 'vi', occasion: 'tet', hasPresetAmounts: true },
+              ['Studio Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.gift_card_promo_copy',
+      ),
+    ),
     cleanCase('crm.customer_portal_suggest.clean', 'crm.customer_portal_suggest', 'vi', (rt) =>
       runCleanChecked(
         () =>

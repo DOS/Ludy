@@ -41,6 +41,7 @@ const PHONE_PATTERN = /^\+?[0-9 ().-]{3,30}$/;
 const UTM_TOKEN_PATTERN = /^[A-Za-z0-9._:/+-]{1,80}$/;
 const HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const PROMO_CODE_PATTERN = /^[A-Z0-9_-]{3,32}$/;
+const GIFT_CARD_CODE_PATTERN = /^[A-Z0-9_-]{4,32}$/;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_IMAGE_SEMAPHORE = new ConcurrencySemaphore({ maxConcurrent: LANDING_PAGE_IMAGE_MAX_CONCURRENT_READS });
 
@@ -104,6 +105,7 @@ const zLandingSubmitBody = z.strictObject({
 const zLandingPromoPreviewBody = z.strictObject({
   items: z.array(zCatalogSelectionItem).min(1).max(LANDING_PAGE_CATALOG_ITEMS_MAX),
   promoCode: zOptionalClean(32),
+  giftCardCode: zOptionalClean(32),
 });
 
 const zLandingCheckoutBody = z.strictObject({
@@ -117,6 +119,7 @@ const zLandingCheckoutBody = z.strictObject({
   shippingAddress: zOptionalClean(400),
   note: zOptionalClean(500),
   promoCode: zOptionalClean(32),
+  giftCardCode: zOptionalClean(32),
   referralCode: zOptionalClean(32),
   ref: zOptionalClean(32),
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
@@ -183,7 +186,10 @@ export interface LandingPagePromoPreviewResult {
   subtotal: string;
   vatAmount: string;
   discountAmount: string;
+  giftCardCode: string | null;
+  giftCardAppliedAmount: string;
   total: string;
+  amountDue: string;
 }
 
 export interface LandingPageCheckoutResult {
@@ -198,7 +204,10 @@ export interface LandingPageCheckoutResult {
   vatAmount: string | null;
   promoCode: string | null;
   promoDiscountAmount: string | null;
+  giftCardCode: string | null;
+  giftCardAppliedAmount: string | null;
   total: string | null;
+  amountDue: string | null;
   paymentCode: string | null;
 }
 
@@ -219,6 +228,7 @@ export interface LandingPageRenderValues {
   readonly shippingAddress?: string | undefined;
   readonly note?: string | undefined;
   readonly promoCode?: string | undefined;
+  readonly giftCardCode?: string | undefined;
   readonly consent?: boolean | undefined;
   readonly emailMarketingConsent?: boolean | undefined;
   readonly quantities?: Readonly<Record<string, string>> | undefined;
@@ -559,9 +569,14 @@ export async function landingPagePromoPreview(
   if (rawPromoCode !== null && !PROMO_CODE_PATTERN.test(rawPromoCode)) {
     throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
   }
+  const rawGiftCardCode = cleanSingleLine(parsed.data.giftCardCode)?.toUpperCase() ?? null;
+  if (rawGiftCardCode !== null && !GIFT_CARD_CODE_PATTERN.test(rawGiftCardCode)) {
+    throw new DomainError('GIFT_CARD_INVALID', 422, 'Mã thẻ quà tặng không hợp lệ, đã hết hạn hoặc không đủ số dư');
+  }
   const payload = {
     items: parsed.data.items,
     promoCode: rawPromoCode,
+    giftCardCode: rawGiftCardCode,
   };
   return runtime.orgless(async (db) => {
     try {
@@ -573,6 +588,9 @@ export async function landingPagePromoPreview(
       const code = (error as { code?: string } | null)?.code;
       if (code === 'P0002') {
         throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
+      }
+      if (code === 'P0003') {
+        throw new DomainError('GIFT_CARD_INVALID', 422, 'Mã thẻ quà tặng không hợp lệ, đã hết hạn hoặc không đủ số dư');
       }
       if (code === '22023') {
         throw new DomainError('VALIDATION', 422, 'Vui lòng chọn ít nhất 1 sản phẩm hợp lệ');
@@ -605,7 +623,10 @@ export async function landingPageCheckout(
         vatAmount: null,
         promoCode: null,
         promoDiscountAmount: null,
+        giftCardCode: null,
+        giftCardAppliedAmount: null,
         total: null,
+        amountDue: null,
         paymentCode: null,
       };
     }
@@ -649,6 +670,10 @@ export async function landingPageCheckout(
   if (rawPromoCode !== null && !PROMO_CODE_PATTERN.test(rawPromoCode)) {
     throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
   }
+  const rawGiftCardCode = cleanSingleLine(r.giftCardCode)?.toUpperCase() ?? null;
+  if (rawGiftCardCode !== null && !GIFT_CARD_CODE_PATTERN.test(rawGiftCardCode)) {
+    throw new DomainError('GIFT_CARD_INVALID', 422, 'Mã thẻ quà tặng không hợp lệ, đã hết hạn hoặc không đủ số dư');
+  }
 
   // Generate 256-bit capability token in Node; ONLY its SHA-256 hex digest ever enters Postgres.
   const token = randomBytes(32).toString('base64url');
@@ -664,6 +689,7 @@ export async function landingPageCheckout(
     shippingAddress,
     note,
     promoCode: rawPromoCode,
+    giftCardCode: rawGiftCardCode,
     referralCode: sanitizeReferralCode(r.referralCode ?? r.ref),
     consentVersion: r.consentVersion,
     utmSource: sanitizeUtmToken(r.utmSource || r.utm_source),
@@ -684,7 +710,10 @@ export async function landingPageCheckout(
     vatAmount: string;
     promoCode: string | null;
     promoDiscountAmount: string;
+    giftCardCode: string | null;
+    giftCardAppliedAmount: string;
     total: string;
+    amountDue: string;
     paymentCode: string | null;
   }
 
@@ -701,6 +730,9 @@ export async function landingPageCheckout(
       }
       if (code === 'P0002') {
         throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
+      }
+      if (code === 'P0003') {
+        throw new DomainError('GIFT_CARD_INVALID', 422, 'Mã thẻ quà tặng không hợp lệ, đã hết hạn hoặc không đủ số dư');
       }
       if (code === '22023') {
         throw new DomainError('VALIDATION', 422, 'Thông tin đặt hàng không hợp lệ, vui lòng kiểm tra lại');
@@ -730,7 +762,10 @@ export async function landingPageCheckout(
     vatAmount: row.vatAmount,
     promoCode: row.promoCode,
     promoDiscountAmount: row.promoDiscountAmount,
+    giftCardCode: row.giftCardCode ?? null,
+    giftCardAppliedAmount: row.giftCardAppliedAmount ?? '0',
     total: row.total,
+    amountDue: row.amountDue ?? row.total,
     paymentCode: row.paymentCode,
   };
 }
@@ -986,7 +1021,8 @@ ${item.description ? `<p class="catalog-desc">${escapeHtml(item.description)}</p
 <div class="summary-row"><span>Tạm tính</span><strong>${escapeHtml(formatPublicPrice(state.promoPreview.subtotal, state.promoPreview.currency))}</strong></div>
 ${state.promoPreview.vatAmount !== '0' ? `<div class="summary-row"><span>Thuế GTGT</span><strong>${escapeHtml(formatPublicPrice(state.promoPreview.vatAmount, state.promoPreview.currency))}</strong></div>` : ''}
 ${state.promoPreview.discountAmount !== '0' ? `<div class="summary-row summary-discount"><span>Giảm giá${state.promoPreview.promoCode ? ` (${escapeHtml(state.promoPreview.promoCode)})` : ''}</span><strong>-${escapeHtml(formatPublicPrice(state.promoPreview.discountAmount, state.promoPreview.currency))}</strong></div>` : ''}
-<div class="summary-row summary-total"><span>Tổng thanh toán</span><strong>${escapeHtml(formatPublicPrice(state.promoPreview.total, state.promoPreview.currency))}</strong></div>
+${state.promoPreview.giftCardAppliedAmount && state.promoPreview.giftCardAppliedAmount !== '0' ? `<div class="summary-row summary-discount"><span>Thẻ quà tặng${state.promoPreview.giftCardCode ? ` (${escapeHtml(state.promoPreview.giftCardCode)})` : ''}</span><strong>-${escapeHtml(formatPublicPrice(state.promoPreview.giftCardAppliedAmount, state.promoPreview.currency))}</strong></div>` : ''}
+<div class="summary-row summary-total"><span>Tổng cần thanh toán</span><strong>${escapeHtml(formatPublicPrice(state.promoPreview.amountDue || state.promoPreview.total, state.promoPreview.currency))}</strong></div>
 </div>`
       : '';
 
@@ -1016,6 +1052,13 @@ ${
 </div>`
     : ''
 }
+<div class="field promo-row">
+<label for="lp-gift-card-code">Mã thẻ quà tặng (tùy chọn)</label>
+<div class="promo-input-group">
+<input id="lp-gift-card-code" name="giftCardCode" type="text" maxlength="32" autocomplete="off" value="${escapeHtml((values.giftCardCode ?? '').slice(0, 32))}">
+<button class="promo-btn" type="submit" formaction="${base}/promo-check" formnovalidate>Kiểm tra thẻ</button>
+</div>
+</div>
 ${promoPreviewHtml}
 <div class="field"><label for="lp-buyer-name">Họ và tên <span aria-hidden="true">*</span></label><input id="lp-buyer-name" name="buyerName" type="text" maxlength="120" autocomplete="name" required value="${escapeHtml(buyerNameVal)}"></div>
 <div class="field"><label for="lp-phone">Số điện thoại</label><input id="lp-phone" name="phone" type="tel" maxlength="30" autocomplete="tel" value="${escapeHtml((values.phone ?? '').slice(0, 30))}"></div>

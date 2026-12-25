@@ -2307,8 +2307,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
         return;
       }
-      const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'queued' }, { actor, orgId });
-      if (!claim.claimed) return;
+      const claim = await deps.runtime.execute<{ claimed: boolean; configChanged?: true }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'queued' }, { actor, orgId });
+      if (!claim.claimed) {
+        // The carrier config changed after the fee was approved (#12424): never dispatch at a price nobody approved; a person quotes again.
+        if (claim.configChanged) {
+          await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED', onlyUnclaimed: true }, { actor, orgId });
+        }
+        return;
+      }
       const created = await adapter.createShipment({
         token,
         shopId: payload.shopId,
@@ -2412,7 +2418,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const broker = deps.channels?.broker;
       const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
       if (!broker || !adapter || !adapter.testConnection) {
-        await deps.runtime.execute('crm.shipping.carrier_test_record', { carrier, status: 'failed', errorCode: 'CARRIER_NOT_CONFIGURED' }, { actor, orgId });
+        await deps.runtime.execute('crm.shipping.carrier_test_record', { carrier, configVersion: payload.configVersion, status: 'failed', errorCode: 'CARRIER_NOT_CONFIGURED' }, { actor, orgId });
         return;
       }
       let token: string;
@@ -2421,7 +2427,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
       } catch (error) {
         const code = error instanceof DomainError ? error.code : 'CARRIER_CREDENTIAL_ERROR';
-        await deps.runtime.execute('crm.shipping.carrier_test_record', { carrier, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        await deps.runtime.execute('crm.shipping.carrier_test_record', { carrier, configVersion: payload.configVersion, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
         return;
       }
       const tested = await adapter.testConnection({ token, shopId: payload.shopId });
@@ -2429,6 +2435,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         'crm.shipping.carrier_test_record',
         {
           carrier,
+          configVersion: payload.configVersion,
           status: tested.status,
           errorCode: tested.status === 'ok' ? null : tested.code,
         },

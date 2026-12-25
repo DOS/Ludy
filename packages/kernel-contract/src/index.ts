@@ -124,6 +124,7 @@ export * from './crm-sales-orders.ts';
 export * from './crm-sales-week.ts';
 export * from './crm-service-packs.ts';
 export * from './crm-group-sessions.ts';
+export * from './crm-gift-cards.ts';
 export * from './crm-targets.ts';
 export * from './finance-employee-advances.ts';
 export * from './finance-orders.ts';

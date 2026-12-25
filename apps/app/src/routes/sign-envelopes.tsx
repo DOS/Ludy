@@ -167,6 +167,15 @@ import {
   type EnvelopeSmartView,
 } from '../components/sign/envelope-smart-views.tsx';
 import {
+  EnvelopeMstSearchBar,
+  EnvelopeMstSearchEmptyCard,
+} from '../components/sign/envelope-mst-search-bar.tsx';
+import {
+  classifyEnvelopeSearchQuery,
+  filterEnvelopesByMstSearch,
+  type SearchableEnvelopeMetadata,
+} from '../features/sign/envelope-mst-search.ts';
+import {
   INITIAL_SIGN_NAV_CHORD_STATE,
   resolveSignNavShortcut,
   type SignNavChordState,
@@ -2727,6 +2736,7 @@ export function SignEnvelopesPage() {
     initialFilters.quickView === 'deposit_pending' && !renewalsSupported ? 'all' : initialFilters.quickView,
   );
   const [smartView, setSmartView] = useState<EnvelopeSmartView>(initialFilters.smartView);
+  const [searchQuery, setSearchQuery] = useState('');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
   const [stuckOnly, setStuckOnly] = useState<boolean>(initialFilters.stuckOnly);
@@ -3642,9 +3652,23 @@ export function SignEnvelopesPage() {
     () => computeEnvelopeSmartViewCounts(quickViewFiltered, smartViewOptions),
     [quickViewFiltered, smartViewOptions],
   );
-  const displayedEnvelopes = useMemo(
+  const smartViewFiltered = useMemo(
     () => filterEnvelopesBySmartView(quickViewFiltered, smartView, smartViewOptions),
     [quickViewFiltered, smartView, smartViewOptions],
+  );
+  const renewalMetadataByEnvelopeId = useMemo(() => {
+    const map = new Map<string, SearchableEnvelopeMetadata>();
+    for (const entry of renewalItems) {
+      if (entry.obligation.counterpartyName) {
+        map.set(entry.envelope.id, { counterpartyName: entry.obligation.counterpartyName });
+      }
+    }
+    return map;
+  }, [renewalItems]);
+  const hasSearchQuery = !classifyEnvelopeSearchQuery(searchQuery).isEmpty;
+  const displayedEnvelopes = useMemo(
+    () => filterEnvelopesByMstSearch(smartViewFiltered, searchQuery, renewalMetadataByEnvelopeId),
+    [smartViewFiltered, searchQuery, renewalMetadataByEnvelopeId],
   );
   const radarSummary = renewalsQuery.data?.summary;
   const overviewEnvelopes = tab === 'all' ? items : (allEnvelopesQuery.data?.items ?? items);
@@ -4826,6 +4850,7 @@ export function SignEnvelopesPage() {
             expiringSoonOnly ||
             quickView !== 'all' ||
             smartView !== 'all' ||
+            hasSearchQuery ||
             (isCompletedTab && hasArchiveFilter)
           }
           onClearAll={() => {
@@ -4837,6 +4862,7 @@ export function SignEnvelopesPage() {
             setExpiringSoonOnly(false);
             setQuickView('all');
             setSmartView('all');
+            setSearchQuery('');
             resetArchiveFilters();
             setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
           }}
@@ -4924,23 +4950,35 @@ export function SignEnvelopesPage() {
       ) : null}
 
       {!isRenewalsTab && !isCounterpartiesTab && !isReceivablesTab && !(isWaitingTab && waitingView === 'signers') ? (
-        <EnvelopeSmartViewsBar
-          activeView={smartView}
-          counts={smartViewCounts}
-          countsUnavailable={
-            quickView === 'deposit_pending' &&
-            !renewalsQuery.data &&
-            (renewalsQuery.isLoading || renewalsQuery.isError)
-          }
-          onSelectView={(nextView, label) => {
-            setSmartView(nextView);
-            setLiveAnnouncement(
-              nextView === 'all'
-                ? t('dashboardV2.announceFiltersCleared')
-                : t('dashboardV2.announceStatusSelected', { label }),
-            );
-          }}
-        />
+        <>
+          <EnvelopeSmartViewsBar
+            activeView={smartView}
+            counts={smartViewCounts}
+            countsUnavailable={
+              quickView === 'deposit_pending' &&
+              !renewalsQuery.data &&
+              (renewalsQuery.isLoading || renewalsQuery.isError)
+            }
+            onSelectView={(nextView, label) => {
+              setSmartView(nextView);
+              setLiveAnnouncement(
+                nextView === 'all'
+                  ? t('dashboardV2.announceFiltersCleared')
+                  : t('dashboardV2.announceStatusSelected', { label }),
+              );
+            }}
+          />
+          <EnvelopeMstSearchBar
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            matchCount={displayedEnvelopes.length}
+            totalCount={smartViewFiltered.length}
+            onClear={() => {
+              setSearchQuery('');
+              setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
+            }}
+          />
+        </>
       ) : null}
 
       <div ref={listContainerRef} className="p-4">
@@ -5166,7 +5204,15 @@ export function SignEnvelopesPage() {
           !envelopesQuery.isError &&
           !(quickView === 'deposit_pending' && renewalsQuery.isError) &&
           displayedEnvelopes.length === 0 ? (
-            overviewEnvelopes.length === 0 && !hasListSubFilter && tab === 'all' && quickView === 'all' && smartView === 'all' ? (
+            hasSearchQuery ? (
+              <EnvelopeMstSearchEmptyCard
+                query={searchQuery}
+                onReset={() => {
+                  setSearchQuery('');
+                  setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
+                }}
+              />
+            ) : overviewEnvelopes.length === 0 && !hasListSubFilter && tab === 'all' && quickView === 'all' && smartView === 'all' ? (
               <SignEmptyOnboarding
                 slug={slug}
                 canWriteSign={canWriteSign}

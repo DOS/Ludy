@@ -2085,6 +2085,27 @@ export type CrmSessionCreditLedgerTable = Refine<
     >;
   }
 >;
+// Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave H3).
+export const CRM_GIFT_CARD_KINDS = ['gift_card', 'store_credit'] as const;
+export const CRM_GIFT_CARD_STATUSES = ['active', 'depleted', 'expired', 'voided'] as const;
+export const CRM_GIFT_CARD_LEDGER_ENTRY_KINDS = ['issue', 'redeem', 'refund_restore', 'expire', 'void'] as const;
+export type CrmGiftCardTable = Refine<
+  G.CrmGiftCardTable,
+  {
+    kind: (typeof CRM_GIFT_CARD_KINDS)[number];
+    status: Generated<(typeof CRM_GIFT_CARD_STATUSES)[number]>;
+  }
+>;
+export type CrmGiftCardLedgerTable = Refine<
+  G.CrmGiftCardLedgerTable,
+  {
+    entry_kind: ColumnType<
+      (typeof CRM_GIFT_CARD_LEDGER_ENTRY_KINDS)[number],
+      (typeof CRM_GIFT_CARD_LEDGER_ENTRY_KINDS)[number],
+      G.NotGranted
+    >;
+  }
+>;
 // Customer-group & loyalty-tier price lists and multi-line combo bundles (#12509, Wave G5).
 export const CRM_PRICE_LIST_STATUSES = ['active', 'archived'] as const;
 export const CRM_PRICE_LIST_ITEM_TARGET_KINDS = ['stock_item', 'quote_preset', 'description'] as const;
@@ -5549,6 +5570,8 @@ type Refined = Tables<{
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.group_session': CrmGroupSessionTable;
   'ludy_crm.group_session_registration': CrmGroupSessionRegistrationTable;
+  'ludy_crm.gift_card': CrmGiftCardTable;
+  'ludy_crm.gift_card_ledger': CrmGiftCardLedgerTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;

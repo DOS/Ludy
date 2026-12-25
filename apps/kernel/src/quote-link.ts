@@ -50,7 +50,7 @@ const tokenBucket = (token: string): string => createHash('sha256').update(token
 // and verified NAPAS BIN via vietQrForBank. Returns null if bank BIN is unverified or inputs fail checks.
 export function sanitizePublicQuoteVietQr(
   raw: unknown,
-  quote: { currency?: string | undefined; total: string; paymentStatus?: string | undefined },
+  quote: { currency?: string | undefined; total: string; giftCardAppliedAmount?: string | undefined; paymentStatus?: string | undefined },
 ): PublicQuoteVietQr | null {
   if ((quote.currency ?? 'VND') !== 'VND') return null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -65,7 +65,9 @@ export function sanitizePublicQuoteVietQr(
   let normalizedAmount: string;
   try {
     const parsedAmount = money(rawAmount);
-    if (parsedAmount.lessThanOrEqualTo(0) || !parsedAmount.equals(money(quote.total))) return null;
+    const rawDue = money(quote.total).minus(money(quote.giftCardAppliedAmount ?? '0'));
+    const expectedDue = rawDue.lessThan(0) ? money('0') : rawDue;
+    if (parsedAmount.lessThanOrEqualTo(0) || !parsedAmount.equals(expectedDue)) return null;
     normalizedAmount = parsedAmount.toFixed();
   } catch {
     return null;
@@ -238,6 +240,7 @@ export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteD
   const vietQr = sanitizePublicQuoteVietQr(rawVietQr, {
     currency: rest.currency,
     total: rest.total,
+    giftCardAppliedAmount: rest.giftCardAppliedAmount,
     paymentStatus: rest.paymentStatus,
   });
   const milestones: PublicQuoteMilestone[] | undefined = hasMilestones

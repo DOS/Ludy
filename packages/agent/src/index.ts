@@ -209,6 +209,7 @@ export * from './order-payment-reminder.ts';
 export * from './booking-deposit-reminder.ts';
 export * from './service-pack-renewal.ts';
 export * from './group-session-waitlist-offer.ts';
+export * from './gift-card-ai.ts';
 export * from './customer-portal-suggest.ts';
 export * from './crm-followup.ts';
 export * from './crm-retainer-renewal.ts';

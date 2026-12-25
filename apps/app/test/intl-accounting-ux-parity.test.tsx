@@ -22,9 +22,27 @@ import {
 
 vi.mock('../src/lib/api.ts', () => ({
   orpc: {
+    org: {
+      get: {
+        queryOptions: () => ({ queryKey: ['org.get'], queryFn: async () => null }),
+      },
+    },
+    booksRegime: {
+      effective: {
+        queryOptions: () => ({ queryKey: ['booksRegime.effective'], queryFn: async () => null }),
+      },
+    },
     financeWorkbench: {
       summary: {
         queryOptions: () => ({ queryKey: ['workbench'], queryFn: async () => null }),
+      },
+    },
+    financeDebtOffset: {
+      candidates: {
+        queryOptions: () => ({ queryKey: ['financeDebtOffset.candidates'], queryFn: async () => null }),
+      },
+      propose: {
+        mutationOptions: () => ({ mutationFn: async () => ({}) }),
       },
     },
   },
@@ -125,7 +143,7 @@ describe('International accounting UX parity (#11956)', () => {
       },
     );
 
-    it('hides VN-only workbench shortcuts and DebtOffsetAdvancePanel for Global orgs and links to Filing Reminders', async () => {
+    it('hides VN-only workbench shortcuts, enables Global DebtOffsetAdvancePanel (1100/2000), and links to Filing Reminders', async () => {
       const html = await renderInRouter(
         'en',
         <AccountingWorkbench slug="acme-global" ready={false} isGlobalPack />,
@@ -133,11 +151,16 @@ describe('International accounting UX parity (#11956)', () => {
       expect(html).toContain('data-testid="workbench-utility-intl-statements"');
       expect(html).toContain('data-testid="workbench-utility-tax-calendar"');
       expect(html).toContain('data-testid="workbench-utility-month-end"');
+      expect(html).toContain('data-testid="debt-offset-panel"');
+      expect(html).toContain('1100 / 2000');
       expect(html).toContain('/acme-global/accounting/tax-calendar');
       expect(html).toContain('/acme-global/accounting/month-end');
       expect(html).not.toContain('data-testid="workbench-utility-portal-sync"');
       expect(html).not.toContain('Bù trừ công nợ');
+      expect(html).not.toContain('131');
+      expect(html).not.toContain('331');
       expect(html).not.toMatch(VN_JARGON);
+      expect(html).not.toMatch(COWORKER_CHAT_JARGON);
       expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/tax-calendar')).toBe(false);
       expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/month-end')).toBe(false);
     });

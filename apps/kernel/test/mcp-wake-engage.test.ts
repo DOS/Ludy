@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { ORDER_MILESTONE_URGENCY_KEY_IDS, SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmGroupSessionItems, crmItems, crmLoyaltyItems, crmOrderMilestoneItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { ORDER_MILESTONE_URGENCY_KEY_IDS, SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmGiftCardItems, crmGroupSessionItems, crmItems, crmLoyaltyItems, crmOrderMilestoneItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -802,5 +802,69 @@ describe('Engage wake feed helpers', () => {
     // Fail-closed: if suppression lookup errors, drop openings tied to a partyId.
     const failClosed = await engageWakeFeed(fakeRuntime('throw'), at).read(grant, plan);
     expect(failClosed.filter((i) => i.type === 'engage.session_waitlist_opening')).toEqual([]);
+  });
+
+  it('turns expiring gift cards into zero-PII engage.gift_card_expiring events and fail-closed filters suppressed parties (#12629)', async () => {
+    const [cardA, partyA, cardB, partyB] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmGiftCardItems({
+      cards: [
+        { giftCardId: cardA, partyId: partyA, kind: 'gift_card', balanceAmount: '500000.0000', currency: 'VND', expiresOn: '2027-01-05', asOf: '2026-12-25' },
+        { giftCardId: cardB, partyId: partyB, kind: 'store_credit', balanceAmount: '250000.0000', currency: 'VND', expiresOn: '2027-01-06', asOf: '2026-12-25' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.gift_card_expiring',
+        key: `engage_gift_card_expiring:${cardA}:${partyA}:2026-12-25`,
+        data: { gift_card_id: cardA, party_id: partyA, kind: 'gift_card', balance: '500000', currency: 'vnd', expires_on: '2027-01-05' },
+      },
+      {
+        type: 'engage.gift_card_expiring',
+        key: `engage_gift_card_expiring:${cardB}:${partyB}:2026-12-25`,
+        data: { gift_card_id: cardB, party_id: partyB, kind: 'store_credit', balance: '250000', currency: 'vnd', expires_on: '2027-01-06' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmGiftCardItems({ cards: [] })).toEqual([]);
+
+    const fakeRuntime = (suppressed: readonly string[] | 'throw') =>
+      ({
+        query: async (name: string) => {
+          if (name === 'crm.wake.gift_cards') {
+            return {
+              cards: [
+                { giftCardId: cardA, partyId: partyA, kind: 'gift_card', balanceAmount: '500000.0000', currency: 'VND', expiresOn: '2027-01-05', asOf: '2026-12-25' },
+                { giftCardId: cardB, partyId: partyB, kind: 'store_credit', balanceAmount: '250000.0000', currency: 'VND', expiresOn: '2027-01-06', asOf: '2026-12-25' },
+              ],
+            };
+          }
+          if (name === 'kernel.mail.suppressed_parties') {
+            if (suppressed === 'throw') throw new Error('suppression check failed');
+            return { suppressedPartyIds: suppressed };
+          }
+          return undefined;
+        },
+      }) as unknown as Runtime;
+
+    const grant = { orgId: randomUUID(), grantId: randomUUID(), userId: randomUUID() };
+    const plan = {
+      kind: 'company' as const,
+      scopes: ['ludy.read', 'ludy.engage.write'],
+      appsOff: ['social'],
+      unansweredHours: 4,
+      replyWindowHours: 3,
+      quoteDays: 5,
+    };
+    const at = () => new Date('2026-12-25T05:00:00.000Z');
+    const filtered = await engageWakeFeed(fakeRuntime([partyA]), at).read(grant, plan);
+    expect(filtered.filter((i) => i.type === 'engage.gift_card_expiring').map((i) => i.data.gift_card_id)).toEqual([cardB]);
+
+    // Fail-closed: if suppression lookup errors, emit zero gift card expiry wake events.
+    const failClosed = await engageWakeFeed(fakeRuntime('throw'), at).read(grant, plan);
+    expect(failClosed.filter((i) => i.type === 'engage.gift_card_expiring')).toEqual([]);
   });
 });
