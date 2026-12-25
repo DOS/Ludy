@@ -4,7 +4,7 @@
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ENVELOPE_SMART_VIEWS,
   EnvelopeSmartViewsBar,
@@ -20,6 +20,20 @@ import {
   readInitialWorkspaceFilters,
   syncWorkspaceFiltersToUrl,
 } from '../src/routes/sign-envelopes.tsx';
+
+vi.mock('../src/lib/api.ts', () => ({
+  orpc: {},
+  queryClient: {},
+  client: {},
+  clientForOrg: () => ({}),
+  orglessClient: {},
+  getCurrentOrg: () => 'acme',
+  errorMessage: (e: unknown) => String(e),
+  isStepUpRequired: () => false,
+  apiFetch: vi.fn(),
+  fetchFile: vi.fn(),
+  uploadFiles: vi.fn(),
+}));
 
 const NOW_MS = Date.parse('2026-12-25T08:00:00.000Z');
 
@@ -407,8 +421,8 @@ describe('Wave 45B (#12610): EnvelopeSmartViewsBar rendering, a11y, and VI/EN i1
   });
 
   it('enforces EN/VI i18n parity, <= 140 char copy-ratchet, and zero em dashes', () => {
-    const viSmartViews = (catalog('vi').sign as Record<string, Record<string, string>>).smartViews;
-    const enSmartViews = (catalog('en').sign as Record<string, Record<string, string>>).smartViews;
+    const viSmartViews: Record<string, string> = catalog('vi').sign.smartViews;
+    const enSmartViews: Record<string, string> = catalog('en').sign.smartViews;
 
     expect(viSmartViews).toBeDefined();
     expect(enSmartViews).toBeDefined();
