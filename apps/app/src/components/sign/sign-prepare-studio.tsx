@@ -27,15 +27,17 @@ import {
   type SignFieldType,
 } from '../../lib/sign-fields.ts';
 import {
-  alignFields,
   duplicateFieldWithinBounds,
-  matchFieldWidth,
   matchStudioFieldShortcut,
-  nudgeFieldGroupWithinBounds,
-  nudgeFieldWithinBounds,
   type StudioAlignAxis,
   type StudioNudgeDirection,
 } from '../../features/sign/studio-field-geometry.ts';
+import {
+  applyStudioAlignmentAction,
+  computeStudioFieldBoxUpdates,
+  nudgeFieldByPixels,
+  nudgeFieldGroupByPixels,
+} from '../../features/sign/studio-field-alignment.ts';
 import {
   STUDIO_CONTACT_PRESETS,
   STUDIO_DRAG_MIME,
@@ -54,6 +56,7 @@ import { FieldOverlayLayer, SignStudioRoleBalanceBar } from './field-placer.tsx'
 import { PdfCanvasViewer } from './pdf-canvas-viewer.tsx';
 import { PdfPageThumbnailsRail, type PdfPagePrepOp } from './pdf-page-thumbnails-rail.tsx';
 import { SignStudioCoachmark } from './sign-studio-coachmark.tsx';
+import { StudioAlignmentToolbar } from './studio-alignment-toolbar.tsx';
 import { StudioFieldChecklist, type StudioFieldChecklistEntry } from './studio-field-checklist.tsx';
 
 function FieldTypeIcon({ fieldType, className }: { fieldType: SignFieldType; className?: string }) {
@@ -900,6 +903,7 @@ export function SignPrepareStudio({
   const [rightTab, setRightTab] = useState<'pages' | 'properties'>('pages');
   const [mobilePane, setMobilePane] = useState<'fields' | 'canvas' | 'right'>('canvas');
   const [senderPrefillMode, setSenderPrefillMode] = useState(false);
+  const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const [extraSelectedFieldIds, setExtraSelectedFieldIds] = useState<string[]>([]);
   const skipClearExtraForIdRef = useRef<string | null>(null);
@@ -952,6 +956,13 @@ export function SignPrepareStudio({
       setAnnouncement(externalAnnouncement);
     }
   }, [open, externalAnnouncement]);
+
+  // Reset shortcuts popover whenever Studio closes or the selection bar hides.
+  useEffect(() => {
+    if (!open || !showSelectionBar) {
+      setShortcutsPopoverOpen(false);
+    }
+  }, [open, showSelectionBar]);
 
   // Auto-switch right rail to Properties when a field is selected, and back to Pages if deselected.
   // Also reset multi-selection whenever the primary selection changes externally (e.g. adding a new field)
@@ -1049,16 +1060,12 @@ export function SignPrepareStudio({
       if (activeSelectedFields.length === 0) return;
       const nudged =
         activeSelectedFields.length > 1
-          ? nudgeFieldGroupWithinBounds(activeSelectedFields, direction, { coarse })
+          ? nudgeFieldGroupByPixels(activeSelectedFields, direction, { shiftKey: coarse })
           : activeSelectedFields.map((field) => ({
               ...field,
-              ...nudgeFieldWithinBounds(clampFieldBox(field), direction, { coarse }),
+              ...nudgeFieldByPixels(clampFieldBox(field), direction, { shiftKey: coarse }),
             }));
-      const updates = activeSelectedFields.map((field, idx) => ({
-        fieldId: field.localId,
-        originBox: clampFieldBox(field),
-        box: clampFieldBox(nudged[idx]!),
-      }));
+      const updates = computeStudioFieldBoxUpdates(activeSelectedFields, nudged);
       applyFieldBoxUpdates(updates);
     },
     [activeSelectedFields, applyFieldBoxUpdates],
@@ -1067,17 +1074,14 @@ export function SignPrepareStudio({
   const handleAlignSelected = useCallback(
     (axis: StudioAlignAxis) => {
       if (!selectedField || activeSelectedFields.length < 2) return;
-      const aligned = alignFields(samePageFields, activeSelectedIdSet, axis, selectedField.localId);
-      const updates = aligned
-        .filter((field) => activeSelectedIdSet.has(field.localId))
-        .map((field) => {
-          const original = samePageFields.find((item) => item.localId === field.localId)!;
-          return {
-            fieldId: field.localId,
-            originBox: clampFieldBox(original),
-            box: clampFieldBox(field),
-          };
-        });
+      const action = axis === 'left' ? 'align-left' : 'align-top';
+      const aligned = applyStudioAlignmentAction(
+        samePageFields,
+        activeSelectedIdSet,
+        action,
+        selectedField.localId,
+      );
+      const updates = computeStudioFieldBoxUpdates(samePageFields, aligned, activeSelectedIdSet);
       applyFieldBoxUpdates(updates);
       setAnnouncement(
         tStudio(axis === 'left' ? 'selectionBar.announceAlignedLeft' : 'selectionBar.announceAlignedTop', {
@@ -1090,17 +1094,13 @@ export function SignPrepareStudio({
 
   const handleMatchWidthSelected = useCallback(() => {
     if (!selectedField || activeSelectedFields.length < 2) return;
-    const matched = matchFieldWidth(samePageFields, activeSelectedIdSet, selectedField.localId);
-    const updates = matched
-      .filter((field) => activeSelectedIdSet.has(field.localId))
-      .map((field) => {
-        const original = samePageFields.find((item) => item.localId === field.localId)!;
-        return {
-          fieldId: field.localId,
-          originBox: clampFieldBox(original),
-          box: clampFieldBox(field),
-        };
-      });
+    const matched = applyStudioAlignmentAction(
+      samePageFields,
+      activeSelectedIdSet,
+      'match-width',
+      selectedField.localId,
+    );
+    const updates = computeStudioFieldBoxUpdates(samePageFields, matched, activeSelectedIdSet);
     applyFieldBoxUpdates(updates);
     setAnnouncement(
       tStudio('selectionBar.announceMatchedWidth', {
@@ -1369,6 +1369,11 @@ export function SignPrepareStudio({
       }
       if (event.key === 'Escape') {
         if (isEditableEventTarget(event.target)) return;
+        if (shortcutsPopoverOpen) {
+          event.preventDefault();
+          setShortcutsPopoverOpen(false);
+          return;
+        }
         event.preventDefault();
         onClose();
         return;
@@ -1410,6 +1415,7 @@ export function SignPrepareStudio({
   }, [
     open,
     nestedDialogOpen,
+    shortcutsPopoverOpen,
     onClose,
     canUndo,
     canRedo,
@@ -1912,130 +1918,20 @@ export function SignPrepareStudio({
             </section>
           ) : null}
           {showSelectionBar ? (
-            <div
-              role="toolbar"
-              aria-label={tStudio('selectionBar.toolbarLabel')}
-              data-testid="studio-field-align-bar"
-              className="mb-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 shadow-xs"
-            >
-              <Badge
-                variant="secondary"
-                className="shrink-0 text-xs tabular-nums"
-                data-testid="studio-selected-count-badge"
-              >
-                {tStudio('selectionBar.selectedCount', { count: String(activeSelectedFields.length) })}
-              </Badge>
-              {samePageFields.length >= 2 && activeSelectedFields.length < samePageFields.length ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-11 shrink-0 text-xs"
-                  aria-label={tStudio('selectionBar.selectAllOnPageTitle')}
-                  onClick={handleSelectAllOnPage}
-                  data-testid="studio-select-page-fields-btn"
-                >
-                  {tStudio('selectionBar.selectAllOnPageButton')}
-                </Button>
-              ) : null}
-              <div
-                role="group"
-                aria-label={tStudio('selectionBar.toolbarLabel')}
-                className="flex flex-wrap items-center gap-1"
-              >
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                  aria-disabled={!canAlign || undefined}
-                  aria-label={
-                    canAlign
-                      ? tStudio('selectionBar.alignLeftTitle')
-                      : `${tStudio('selectionBar.alignLeftButton')}: ${tStudio('selectionBar.multiSelectHint')}`
-                  }
-                  onClick={() => {
-                    if (!canAlign) return;
-                    handleAlignSelected('left');
-                  }}
-                  data-testid="studio-align-left-btn"
-                >
-                  {tStudio('selectionBar.alignLeftButton')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                  aria-disabled={!canAlign || undefined}
-                  aria-label={
-                    canAlign
-                      ? tStudio('selectionBar.alignTopTitle')
-                      : `${tStudio('selectionBar.alignTopButton')}: ${tStudio('selectionBar.multiSelectHint')}`
-                  }
-                  onClick={() => {
-                    if (!canAlign) return;
-                    handleAlignSelected('top');
-                  }}
-                  data-testid="studio-align-top-btn"
-                >
-                  {tStudio('selectionBar.alignTopButton')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                  aria-disabled={!canAlign || undefined}
-                  aria-label={
-                    canAlign
-                      ? tStudio('selectionBar.matchWidthTitle')
-                      : `${tStudio('selectionBar.matchWidthButton')}: ${tStudio('selectionBar.multiSelectHint')}`
-                  }
-                  onClick={() => {
-                    if (!canAlign) return;
-                    handleMatchWidthSelected();
-                  }}
-                  data-testid="studio-match-width-btn"
-                >
-                  {tStudio('selectionBar.matchWidthButton')}
-                </Button>
-              </div>
-              <span
-                role="separator"
-                aria-orientation="vertical"
-                className="hidden h-5 border-l border-border sm:inline-block"
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                aria-disabled={!canDuplicate || undefined}
-                aria-label={tStudio('selectionBar.duplicateTitle')}
-                onClick={() => {
-                  if (!canDuplicate) return;
-                  handleDuplicateSelected();
-                }}
-                data-testid="studio-duplicate-field-btn"
-              >
-                {tStudio('selectionBar.duplicateButton')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="min-h-11 shrink-0 text-xs text-destructive hover:text-destructive"
-                aria-label={tStudio('selectionBar.deleteTitle')}
-                onClick={handleDeleteSelected}
-                data-testid="studio-delete-field-btn"
-              >
-                {tStudio('selectionBar.deleteButton')}
-              </Button>
-              <span className="ml-auto hidden text-xs text-muted-foreground xl:inline">
-                {tStudio('selectionBar.shortcutHint')}
-              </span>
-            </div>
+            <StudioAlignmentToolbar
+              selectedCount={activeSelectedFields.length}
+              samePageCount={samePageFields.length}
+              canAlign={canAlign}
+              canDuplicate={canDuplicate}
+              onSelectAllOnPage={handleSelectAllOnPage}
+              onAlignLeft={() => handleAlignSelected('left')}
+              onAlignTop={() => handleAlignSelected('top')}
+              onMatchWidth={handleMatchWidthSelected}
+              onDuplicate={handleDuplicateSelected}
+              onDelete={handleDeleteSelected}
+              shortcutsOpen={shortcutsPopoverOpen}
+              onShortcutsOpenChange={setShortcutsPopoverOpen}
+            />
           ) : null}
           <PdfCanvasViewer
             pdfBytes={pdfBytes}
