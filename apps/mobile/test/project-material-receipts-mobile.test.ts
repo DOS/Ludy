@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import type { SessionState } from '../src/auth/session.ts';
 import type { KeyValue } from '../src/auth/vault.ts';
 import { MESSAGES } from '../src/i18n.ts';
 import {
@@ -13,6 +14,7 @@ import {
   MATERIALS_MESSAGES_VI,
 } from '../src/screens/teamwork/i18n-materials.ts';
 import {
+  MAX_MATERIAL_SYNC_ATTEMPTS,
   MAX_OFFLINE_MATERIAL_RECEIPTS,
   applyDecidedReceiptToList,
   applyProjectMaterialReceiptProposalOnServer,
@@ -97,19 +99,27 @@ function fakeCrypto(seed = 1) {
   };
 }
 
-function makeMemoryKv(): KeyValue & { dump: () => Map<string, string> } {
+function makeMemoryKv(): KeyValue & {
+  dump: () => Map<string, string>;
+  setFailGets: (fail: boolean) => void;
+} {
   const store = new Map<string, string>();
+  let failGets = false;
   return {
     async get(key: string): Promise<string | null> {
+      if (failGets) throw new Error('Keychain temporarily unavailable');
       return store.get(key) ?? null;
     },
     async set(key: string, value: string): Promise<void> {
       store.set(key, value);
     },
-    async del(key: string): Promise<void> {
+    async remove(key: string): Promise<void> {
       store.delete(key);
     },
     dump: () => store,
+    setFailGets: (fail: boolean) => {
+      failGets = fail;
+    },
   };
 }
 
@@ -143,7 +153,7 @@ function makeReceipt(overrides: Partial<MaterialReceiptItem> = {}): MaterialRece
     totalAmount: overrides.totalAmount ?? '11040000.00',
     currency: overrides.currency ?? 'VND',
     supplierName: overrides.supplierName ?? 'VLXD Minh Tam',
-    supplierContact: overrides.supplierContact ?? '0909123456',
+    supplierContact: overrides.supplierContact ?? 'vlxd-minh-tam@example.com',
     deliveryDate: overrides.deliveryDate ?? '2026-04-28',
     status: overrides.status ?? 'submitted',
     notes: overrides.notes ?? 'Giao du so luong tai cong truong',
@@ -228,10 +238,10 @@ function makeScope(overrides: Partial<MaterialReceiptsQueueScope> = {}): Materia
 }
 
 describe('materials-model exact scaled-BigInt math and validation', () => {
-  it('parses and normalizes 4dp quantities with ROUND_HALF_UP and rejects ambiguous/invalid values', () => {
+  it('parses and normalizes up to 4dp quantities and rejects ambiguous/excess/invalid values', () => {
     expect(parseMaterialQuantityToScaled4('12')).toBe(120_000n);
-    expect(parseMaterialQuantityToScaled4('12.34565')).toBe(123_457n);
-    expect(parseMaterialQuantityToScaled4('12.34564')).toBe(123_456n);
+    expect(parseMaterialQuantityToScaled4('12.3456')).toBe(123_456n);
+    expect(parseMaterialQuantityToScaled4('12.34565')).toBeNull();
     expect(normalizeMaterialQuantityInput('0.5')).toBe('0.5000');
     expect(normalizeMaterialQuantityInput('2,5')).toBe('2.5000');
     expect(normalizeMaterialQuantityInput('1 250.75')).toBe('1250.7500');
@@ -248,33 +258,52 @@ describe('materials-model exact scaled-BigInt math and validation', () => {
     expect(normalizeMaterialQuantityInput('1e4')).toBeNull();
   });
 
-  it('parses VND (0dp integer) and USD (2dp) money inputs without floating-point drift', () => {
-    expect(normalizeMaterialMoneyInput('92000', 'VND')).toBe('92000.00');
-    expect(normalizeMaterialMoneyInput('92.000', 'VND')).toBe('92000.00');
-    expect(normalizeMaterialMoneyInput('92,000', 'VND')).toBe('92000.00');
-    expect(normalizeMaterialMoneyInput('0', 'VND')).toBe('0.00');
-    expect(normalizeMaterialMoneyInput('92000.50', 'VND')).toBeNull();
-    expect(normalizeMaterialMoneyInput('-100', 'VND')).toBeNull();
+  it('parses VND (0dp HALF_UP) and USD (2dp HALF_UP) money inputs without floating-point drift', () => {
+    expect(normalizeMaterialMoneyInput('92000', { allowZero: true, currency: 'VND' })).toBe(
+      '92000.00',
+    );
+    expect(normalizeMaterialMoneyInput('92.000', { allowZero: true, currency: 'VND' })).toBe(
+      '92000.00',
+    );
+    expect(normalizeMaterialMoneyInput('92,000', { allowZero: true, currency: 'VND' })).toBe(
+      '92000.00',
+    );
+    expect(normalizeMaterialMoneyInput('0', { allowZero: true, currency: 'VND' })).toBe('0.00');
+    expect(normalizeMaterialMoneyInput('0', { allowZero: false, currency: 'VND' })).toBeNull();
+    expect(
+      normalizeMaterialMoneyInput('92000.50', { allowZero: true, currency: 'VND', locale: 'en' }),
+    ).toBe('92001.00');
+    expect(normalizeMaterialMoneyInput('-100', { allowZero: true, currency: 'VND' })).toBeNull();
 
-    expect(parseMaterialMoneyToScaled2('19.99', 'USD')).toBe(1999n);
-    expect(normalizeMaterialMoneyInput('1,234.565', 'USD')).toBe('1234.57');
-    expect(normalizeMaterialMoneyInput('1,234.564', 'USD')).toBe('1234.56');
-    expect(normalizeMaterialMoneyInput('1.234,56', 'USD')).toBe('1234.56');
-    expect(normalizeMaterialMoneyInput('0.00', 'USD')).toBe('0.00');
+    expect(
+      parseMaterialMoneyToScaled2('19.99', { allowZero: true, currency: 'USD', locale: 'en' }),
+    ).toBe(1999n);
+    expect(
+      normalizeMaterialMoneyInput('1,234.565', { allowZero: true, currency: 'USD', locale: 'en' }),
+    ).toBe('1234.57');
+    expect(
+      normalizeMaterialMoneyInput('1,234.564', { allowZero: true, currency: 'USD', locale: 'en' }),
+    ).toBe('1234.56');
+    expect(
+      normalizeMaterialMoneyInput('1.234,56', { allowZero: true, currency: 'USD', locale: 'vi' }),
+    ).toBe('1234.56');
+    expect(
+      normalizeMaterialMoneyInput('0.00', { allowZero: true, currency: 'USD', locale: 'en' }),
+    ).toBe('0.00');
 
     expect(toMaterialInputAmountString('92000.00', 'VND')).toBe('92000');
     expect(toMaterialInputAmountString('19.99', 'USD')).toBe('19.99');
-    expect(resolveMaterialReceiptProjectCurrency('usd')).toBe('USD');
+    expect(resolveMaterialReceiptProjectCurrency('USD')).toBe('USD');
     expect(resolveMaterialReceiptProjectCurrency('VND')).toBe('VND');
-    expect(resolveMaterialReceiptProjectCurrency('EUR')).toBe('VND');
-    expect(resolveMaterialReceiptProjectCurrency(null)).toBe('VND');
+    expect(resolveMaterialReceiptProjectCurrency('EUR')).toBeNull();
+    expect(resolveMaterialReceiptProjectCurrency(null)).toBeNull();
   });
 
   it('computes single-line and multi-line batch totals with exact BigInt arithmetic', () => {
     // VND rounds total to whole dong (0dp) using ROUND_HALF_UP
     const vndLine = computeMaterialReceiptPreview({
-      quantityRaw: '12.5',
-      unitCostRaw: '92001',
+      quantity: '12.5',
+      unitCost: '92001',
       currency: 'VND',
     });
     expect(vndLine).toEqual({
@@ -282,25 +311,28 @@ describe('materials-model exact scaled-BigInt math and validation', () => {
       quantity: '12.5000',
       unitCost: '92001.00',
       totalAmount: '1150013.00',
+      isZeroTotal: false,
     });
 
     // USD preserves 2dp cents using ROUND_HALF_UP
     const usdLine = computeMaterialReceiptPreview({
-      quantityRaw: '2.5',
-      unitCostRaw: '10.05',
+      quantity: '2.5',
+      unitCost: '10.05',
       currency: 'USD',
+      locale: 'en',
     });
     expect(usdLine).toEqual({
       ok: true,
       quantity: '2.5000',
       unitCost: '10.05',
       totalAmount: '25.13',
+      isZeroTotal: false,
     });
 
     // Zero unit cost is valid (e.g. warranty replacement delivery)
     const zeroLine = computeMaterialReceiptPreview({
-      quantityRaw: '10',
-      unitCostRaw: '0',
+      quantity: '10',
+      unitCost: '0',
       currency: 'VND',
     });
     expect(zeroLine).toEqual({
@@ -308,19 +340,22 @@ describe('materials-model exact scaled-BigInt math and validation', () => {
       quantity: '10.0000',
       unitCost: '0.00',
       totalAmount: '0.00',
+      isZeroTotal: true,
     });
 
-    // Multi-line batch preview sums valid lines without float error
+    // Multi-line batch preview sums valid lines without float error (0.1 + 0.2 === 0.30 exact)
     const batch = computeMaterialReceiptBatchPreview({
       currency: 'USD',
+      locale: 'en',
       lines: [
         { id: 'l1', materialName: 'Steel', unit: 'kg', quantity: '0.1', unitCost: '1.00' },
         { id: 'l2', materialName: 'Wire', unit: 'kg', quantity: '0.2', unitCost: '1.00' },
       ],
     });
     expect(batch.allValid).toBe(true);
-    expect(batch.validCount).toBe(2);
+    expect(batch.linePreviews).toHaveLength(2);
     expect(batch.totalAmount).toBe('0.30');
+    expect(batch.isZeroTotal).toBe(false);
 
     // Invalid line marks batch invalid while still computing valid lines sum
     const partialBatch = computeMaterialReceiptBatchPreview({
@@ -331,7 +366,8 @@ describe('materials-model exact scaled-BigInt math and validation', () => {
       ],
     });
     expect(partialBatch.allValid).toBe(false);
-    expect(partialBatch.validCount).toBe(1);
+    expect(partialBatch.linePreviews[0]?.ok).toBe(true);
+    expect(partialBatch.linePreviews[1]?.ok).toBe(false);
     expect(partialBatch.totalAmount).toBe('900000.00');
   });
 
@@ -373,36 +409,32 @@ describe('materials-model RBAC, lifecycle, expense guardrails, and optimistic co
     const approved = makeReceipt({ status: 'approved' });
     const rejected = makeReceipt({ status: 'rejected' });
 
-    expect(isMaterialReceiptLocked('draft')).toBe(false);
-    expect(isMaterialReceiptLocked('submitted')).toBe(false);
-    expect(isMaterialReceiptLocked('approved')).toBe(true);
-    expect(isMaterialReceiptLocked('rejected')).toBe(true);
+    expect(isMaterialReceiptLocked(draft)).toBe(false);
+    expect(isMaterialReceiptLocked(submitted)).toBe(false);
+    expect(isMaterialReceiptLocked(approved)).toBe(true);
+    expect(isMaterialReceiptLocked(rejected)).toBe(true);
 
-    // Manager on active project
-    expect(canEditMaterialReceipt(true, 'active', draft)).toBe(true);
-    expect(canEditMaterialReceipt(true, 'active', submitted)).toBe(true);
-    expect(canEditMaterialReceipt(true, 'active', approved)).toBe(false);
-    expect(canEditMaterialReceipt(true, 'active', rejected)).toBe(false);
+    // Manager on active project (canMutate = true)
+    expect(canEditMaterialReceipt(draft, true)).toBe(true);
+    expect(canEditMaterialReceipt(submitted, true)).toBe(true);
+    expect(canEditMaterialReceipt(approved, true)).toBe(false);
+    expect(canEditMaterialReceipt(rejected, true)).toBe(false);
 
-    expect(canDecideMaterialReceipt(true, 'active', submitted)).toBe(true);
-    expect(canDecideMaterialReceipt(true, 'active', draft)).toBe(false);
-    expect(canDecideMaterialReceipt(true, 'active', approved)).toBe(false);
-    expect(canDecideMaterialReceipt(true, 'active', rejected)).toBe(false);
+    // Contract allows deciding both draft and submitted receipts
+    expect(canDecideMaterialReceipt(draft, true)).toBe(true);
+    expect(canDecideMaterialReceipt(submitted, true)).toBe(true);
+    expect(canDecideMaterialReceipt(approved, true)).toBe(false);
+    expect(canDecideMaterialReceipt(rejected, true)).toBe(false);
 
-    expect(canDeleteMaterialReceipt(true, 'active', draft)).toBe(true);
-    expect(canDeleteMaterialReceipt(true, 'active', submitted)).toBe(true);
-    expect(canDeleteMaterialReceipt(true, 'active', approved)).toBe(false);
-    expect(canDeleteMaterialReceipt(true, 'active', rejected)).toBe(false);
+    expect(canDeleteMaterialReceipt(draft, true)).toBe(true);
+    expect(canDeleteMaterialReceipt(submitted, true)).toBe(true);
+    expect(canDeleteMaterialReceipt(approved, true)).toBe(false);
+    expect(canDeleteMaterialReceipt(rejected, true)).toBe(false);
 
-    // Non-manager member: strictly read-only
-    expect(canEditMaterialReceipt(false, 'active', draft)).toBe(false);
-    expect(canDecideMaterialReceipt(false, 'active', submitted)).toBe(false);
-    expect(canDeleteMaterialReceipt(false, 'active', submitted)).toBe(false);
-
-    // Archived project: strictly read-only even for manager
-    expect(canEditMaterialReceipt(true, 'archived', submitted)).toBe(false);
-    expect(canDecideMaterialReceipt(true, 'archived', submitted)).toBe(false);
-    expect(canDeleteMaterialReceipt(true, 'archived', submitted)).toBe(false);
+    // Non-manager member or archived project (canMutate = false): strictly read-only
+    expect(canEditMaterialReceipt(draft, false)).toBe(false);
+    expect(canDecideMaterialReceipt(submitted, false)).toBe(false);
+    expect(canDeleteMaterialReceipt(submitted, false)).toBe(false);
   });
 
   it('disables recordExpense on zero-total receipt or archived BOQ line', () => {
@@ -412,7 +444,7 @@ describe('materials-model RBAC, lifecycle, expense guardrails, and optimistic co
     const zeroReceipt = makeReceipt({ totalAmount: '0.00', budgetLineStatus: 'active' });
     expect(canRecordExpenseOnMaterialApproval(zeroReceipt)).toEqual({
       allowed: false,
-      reason: 'zero_total',
+      reason: 'zeroTotal',
     });
 
     const archivedBoqReceipt = makeReceipt({
@@ -423,7 +455,7 @@ describe('materials-model RBAC, lifecycle, expense guardrails, and optimistic co
     expect(isMaterialReceiptBudgetLineArchived(archivedBoqReceipt)).toBe(true);
     expect(canRecordExpenseOnMaterialApproval(archivedBoqReceipt)).toEqual({
       allowed: false,
-      reason: 'archived_boq',
+      reason: 'archivedBudgetLine',
     });
 
     // Also checks BOQ picker fallback if receipt omits status
@@ -433,58 +465,57 @@ describe('materials-model RBAC, lifecycle, expense guardrails, and optimistic co
     });
     expect(
       canRecordExpenseOnMaterialApproval(missingStatusReceipt, [
-        {
-          id: 'boq-2',
-          code: 'MAT-02',
-          name: 'Old BOQ',
-          category: 'materials',
-          revisedAmount: '5000000.00',
-          currency: 'VND',
-          status: 'archived',
-        },
+        { id: 'boq-2', status: 'archived' },
       ]),
     ).toEqual({
       allowed: false,
-      reason: 'archived_boq',
+      reason: 'archivedBudgetLine',
     });
   });
 
-  it('pins decide concurrency snapshot and applies synchronous local cache transitions', () => {
+  it('pins decide concurrency snapshot and applies synchronous local cache transitions with filter support', () => {
     const receipt = makeReceipt({ id: 'mat-1', updatedAt: '2026-04-28T08:00:00.000Z' });
-    const pinned = createDecideMaterialReceiptSnapshot({ receipt, openToken: 1 });
+    const pinned = createDecideMaterialReceiptSnapshot({ receipt, todayIso: '2026-04-28' });
     expect(pinned.expectedUpdatedAt).toBe('2026-04-28T08:00:00.000Z');
-    expect(pinned.recordExpenseDefault).toBe(true);
+    expect(pinned.recordExpense).toBe(true);
 
     // Background refetch updates receipt.updatedAt, but pinned snapshot MUST NOT silently re-init
     const backgroundUpdated = makeReceipt({ id: 'mat-1', updatedAt: '2026-04-28T08:05:00.000Z' });
     expect(
       shouldReinitDecideMaterialReceiptSnapshot({
-        current: pinned,
-        nextReceipt: backgroundUpdated,
-        openToken: 1,
+        open: true,
+        currentSnapshot: pinned,
+        receipt: backgroundUpdated,
+        waitingReload: false,
       }),
-    ).toBe('keep');
+    ).toBe('none');
 
-    // Explicit Reload Latest bumps openToken -> re-init
+    // Explicit Reload Latest sets waitingReload=true -> re-init
     expect(
       shouldReinitDecideMaterialReceiptSnapshot({
-        current: pinned,
-        nextReceipt: backgroundUpdated,
-        openToken: 2,
+        open: true,
+        currentSnapshot: pinned,
+        receipt: backgroundUpdated,
+        waitingReload: true,
       }),
-    ).toBe('reinit');
+    ).toBe('init');
 
-    // If receipt became approved/rejected on server -> close modal
-    const lockedReceipt = makeReceipt({ id: 'mat-1', status: 'approved' });
+    // If receipt became approved/rejected on server after reload -> close-already-decided
+    const lockedReceipt = makeReceipt({
+      id: 'mat-1',
+      status: 'approved',
+      updatedAt: '2026-04-28T08:06:00.000Z',
+    });
     expect(
       shouldReinitDecideMaterialReceiptSnapshot({
-        current: pinned,
-        nextReceipt: lockedReceipt,
-        openToken: 1,
+        open: true,
+        currentSnapshot: pinned,
+        receipt: lockedReceipt,
+        waitingReload: true,
       }),
-    ).toBe('close');
+    ).toBe('close-already-decided');
 
-    // Synchronous local cache lock on decide
+    // Synchronous local cache lock on decide (keeps under 'all', drops under mismatched 'submitted' filter)
     const list = [
       makeReceipt({ id: 'mat-1', status: 'submitted' }),
       makeReceipt({ id: 'mat-2', status: 'submitted' }),
@@ -507,26 +538,28 @@ describe('materials-model RBAC, lifecycle, expense guardrails, and optimistic co
 
     expect(
       canLoadMoreMaterialReceipts({
-        nextCursor: { deliveryDate: '2026-04-28', id: 'mat-2' },
-        loading: false,
+        hasNextCursor: true,
         loadingMore: false,
+        loadingList: false,
+        refreshing: false,
         isOfflineOrReadOnly: false,
       }),
     ).toBe(true);
     expect(
       canLoadMoreMaterialReceipts({
-        nextCursor: { deliveryDate: '2026-04-28', id: 'mat-2' },
-        loading: false,
+        hasNextCursor: true,
         loadingMore: true,
+        loadingList: false,
+        refreshing: false,
         isOfflineOrReadOnly: false,
       }),
     ).toBe(false);
   });
 
-  it('classifies conflict, locked, archived BOQ, auth, mfa, forbidden, and offline errors', () => {
+  it('classifies stale, locked, archived BOQ, auth, mfa, forbidden, and offline errors', () => {
     const staleErr = makeKernelError('PROJECT_MATERIAL_RECEIPT_STALE', 409);
     expect(isMaterialReceiptStaleError(staleErr)).toBe(true);
-    expect(classifyMaterialReceiptError(staleErr).kind).toBe('conflict');
+    expect(classifyMaterialReceiptError(staleErr).kind).toBe('stale');
 
     const lockedErr = makeKernelError('PROJECT_MATERIAL_RECEIPT_LOCKED', 409);
     expect(isMaterialReceiptLockedError(lockedErr)).toBe(true);
@@ -534,7 +567,7 @@ describe('materials-model RBAC, lifecycle, expense guardrails, and optimistic co
 
     const boqErr = makeKernelError('PROJECT_BUDGET_LINE_ARCHIVED', 409);
     expect(isMaterialReceiptArchivedBoqError(boqErr)).toBe(true);
-    expect(classifyMaterialReceiptError(boqErr).kind).toBe('conflict');
+    expect(classifyMaterialReceiptError(boqErr).kind).toBe('boq-archived');
 
     expect(classifyMaterialReceiptError(makeKernelError('FORBIDDEN', 403)).kind).toBe('forbidden');
     expect(classifyMaterialReceiptError(makeKernelError('NOT_FOUND', 404)).kind).toBe('not-found');
@@ -544,21 +577,21 @@ describe('materials-model RBAC, lifecycle, expense guardrails, and optimistic co
     );
 
     expect(shouldRetainMaterialIdempotencyKeyAfterError('offline')).toBe(true);
-    expect(shouldRetainMaterialIdempotencyKeyAfterError('unknown')).toBe(true);
-    expect(shouldRetainMaterialIdempotencyKeyAfterError('conflict')).toBe(false);
+    expect(shouldRetainMaterialIdempotencyKeyAfterError('generic')).toBe(true);
+    expect(shouldRetainMaterialIdempotencyKeyAfterError('stale')).toBe(false);
     expect(shouldRetainMaterialIdempotencyKeyAfterError('locked')).toBe(false);
   });
 });
 
 describe('persistent offline field queue, reconnect flush, deduplication, and session wipe', () => {
-  it('persists chunked drafts in encrypted KeyValue, recovers syncing->pending, and enforces scope isolation', async () => {
+  it('persists chunked drafts in encrypted KeyValue, recovers syncing->pending, enforces scope isolation, and never wipes on transient kv.get error', async () => {
     const kv = makeMemoryKv();
     const queue = createTeamworkMaterialReceiptsQueue(kv);
     const scopeA = makeScope({ orgId: 'org-a', userId: 'user-a' });
     const scopeB = makeScope({ orgId: 'org-b', userId: 'user-a' });
     const crypto = fakeCrypto(5);
 
-    const enq = await queue.enqueue(
+    const enq = await queue.enqueueBatch(
       scopeA,
       [
         {
@@ -570,7 +603,7 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
           unitCost: '16500000.00',
           currency: 'VND',
           supplierName: 'Dai ly Thep Hoa Phat',
-          supplierContact: '0912000111',
+          supplierContact: 'thep-hoa-phat@example.com',
           deliveryDate: '2026-04-28',
           receiptNumber: 'PNK-01',
           budgetLineId: 'boq-1',
@@ -581,7 +614,7 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
           notes: 'Giao ca sang',
         },
       ],
-      { crypto, now: 1_000_000 },
+      { crypto, now: () => 1_000_000 },
     );
 
     expect(enq.ok).toBe(true);
@@ -589,30 +622,68 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     expect(enq.added).toHaveLength(1);
     const addedItem = enq.added[0]!;
     expect(addedItem.idempotencyKey).toBeTruthy();
-    expect(addedItem.status).toBe('pending');
+    expect(addedItem.syncStatus).toBe('pending');
     expect(addedItem.attempts).toBe(0);
 
     // Scope B cannot see Scope A's queued receipts
-    expect(await queue.list(scopeB, 'proj-1')).toEqual([]);
-    expect(await queue.list(scopeA, 'proj-2')).toEqual([]);
-    expect(await queue.list(scopeA, 'proj-1')).toHaveLength(1);
+    expect(await queue.loadProject(scopeB, 'proj-1')).toEqual([]);
+    expect(await queue.loadProject(scopeA, 'proj-2')).toEqual([]);
+    expect(await queue.loadProject(scopeA, 'proj-1')).toHaveLength(1);
 
-    // Mark syncing then simulate app restart (new queue instance on same KV) -> recovers to pending
-    await queue.markSyncing(scopeA, addedItem.localId, 1_001_000);
+    // Transient Keychain read error during enqueueBatch or update MUST NOT overwrite persisted items
+    kv.setFailGets(true);
+    const failedEnq = await queue.enqueueBatch(
+      scopeA,
+      [
+        {
+          projectId: 'proj-1',
+          projectName: 'Nha xuong Binh Duong',
+          materialName: 'Cat xay',
+          unit: 'm3',
+          quantity: '2.0000',
+          unitCost: '350000.00',
+          currency: 'VND',
+          supplierName: '',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: '',
+          budgetLineId: null,
+          budgetLineLabel: null,
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'draft',
+          notes: '',
+        },
+      ],
+      { crypto, now: () => 1_000_500 },
+    );
+    expect(failedEnq).toEqual({ ok: false, reason: 'storage_error' });
+    const failedUpd = await queue.update(scopeA, (curr) => ({ items: curr, write: true }));
+    expect(failedUpd.saved).toBe(false);
+    kv.setFailGets(false);
+    expect(await queue.loadProject(scopeA, 'proj-1')).toHaveLength(1);
+
+    // Mark syncing then simulate cold app restart (new queue instance on same KV) -> recovers syncing->pending
+    await queue.update(scopeA, (curr) => ({
+      items: curr.map((item) =>
+        item.id === addedItem.id ? { ...item, syncStatus: 'syncing' as const } : item,
+      ),
+      write: true,
+    }));
     const restartedQueue = createTeamworkMaterialReceiptsQueue(kv);
-    const recovered = await restartedQueue.recoverInFlight(scopeA, 1_002_000);
+    const recovered = await restartedQueue.loadProject(scopeA, 'proj-1');
     expect(recovered).toHaveLength(1);
-    expect(recovered[0]?.status).toBe('pending');
+    expect(recovered[0]?.syncStatus).toBe('pending');
     expect(recovered[0]?.idempotencyKey).toBe(addedItem.idempotencyKey);
   });
 
-  it('preserves stable idempotencyKey across transient failure + reconnect flush without duplicates', async () => {
+  it('preserves stable idempotencyKey across transient failure + reconnect flush and enforces MAX_MATERIAL_SYNC_ATTEMPTS', async () => {
     const kv = makeMemoryKv();
     const queue = createTeamworkMaterialReceiptsQueue(kv);
     const scope = makeScope();
     const crypto = fakeCrypto(9);
 
-    const enq = await queue.enqueue(
+    const enq = await queue.enqueueBatch(
       scope,
       [
         {
@@ -635,7 +706,7 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
           notes: '',
         },
       ],
-      { crypto, now: 2_000_000 },
+      { crypto, now: () => 2_000_000 },
     );
     expect(enq.ok).toBe(true);
     if (!enq.ok) return;
@@ -643,62 +714,68 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
 
     const client = makeMockClient();
     const createMock = client.projects.materialReceipts.create as ReturnType<typeof vi.fn>;
-    // First attempt fails with transient network error
-    createMock.mockRejectedValueOnce(new TypeError('Network request failed'));
+    const summary = makeSummary();
 
-    const firstFlush = await flushMaterialReceiptsQueue({
+    // Exhaust MAX_MATERIAL_SYNC_ATTEMPTS transient errors -> marks failed/retryable=false so auto-flush stops
+    for (let attempt = 1; attempt <= MAX_MATERIAL_SYNC_ATTEMPTS; attempt += 1) {
+      createMock.mockRejectedValueOnce(new TypeError('Network request failed'));
+      const res = await flushMaterialReceiptsQueue({
+        queue,
+        scope,
+        projectId: 'proj-1',
+        client,
+        forceRetry: attempt > 1,
+        now: () => 2_000_000 + attempt * 1000,
+      });
+      expect(res.syncedCount).toBe(0);
+      expect(res.remainingCount).toBe(1);
+      expect(res.items[0]?.idempotencyKey).toBe(stableKey);
+      expect(res.items[0]?.attempts).toBe(attempt);
+    }
+
+    const afterMax = await queue.loadProject(scope, 'proj-1');
+    expect(afterMax[0]?.syncStatus).toBe('failed');
+    expect(afterMax[0]?.retryable).toBe(false);
+
+    // Non-forced auto-flush MUST NOT call server again once MAX_MATERIAL_SYNC_ATTEMPTS is reached
+    const callsBeforeAuto = createMock.mock.calls.length;
+    await flushMaterialReceiptsQueue({
       queue,
       scope,
       projectId: 'proj-1',
       client,
-      crypto,
-      now: () => 2_001_000,
+      forceRetry: false,
+      now: () => 9_000_000,
     });
-    expect(firstFlush.syncedCount).toBe(0);
-    expect(firstFlush.deferredCount).toBe(1);
-    expect(firstFlush.remaining).toHaveLength(1);
-    expect(firstFlush.remaining[0]?.idempotencyKey).toBe(stableKey);
-    expect(firstFlush.remaining[0]?.attempts).toBe(1);
+    expect(createMock.mock.calls.length).toBe(callsBeforeAuto);
 
-    // Before backoff elapses, non-forced flush defers without calling server again
-    const deferredFlush = await flushMaterialReceiptsQueue({
+    // Manual forced flush sends the EXACT SAME idempotencyKey and clears queue on success
+    createMock.mockResolvedValueOnce({ receipt: makeReceipt({ id: 'mat-new' }), summary });
+    const forcedFlush = await flushMaterialReceiptsQueue({
       queue,
       scope,
       projectId: 'proj-1',
       client,
-      crypto,
-      now: () => 2_002_000,
-    });
-    expect(deferredFlush.syncedCount).toBe(0);
-    expect(createMock).toHaveBeenCalledTimes(1);
-
-    // Reconnect / forced flush sends the EXACT SAME idempotencyKey and clears queue
-    createMock.mockResolvedValueOnce({ receipt: makeReceipt({ id: 'mat-new' }) });
-    const secondFlush = await flushMaterialReceiptsQueue({
-      queue,
-      scope,
-      projectId: 'proj-1',
-      client,
-      crypto,
       forceRetry: true,
-      now: () => 2_003_000,
+      now: () => 9_001_000,
     });
-    expect(secondFlush.syncedCount).toBe(1);
-    expect(secondFlush.remaining).toEqual([]);
-    expect(createMock).toHaveBeenCalledTimes(2);
-    expect(createMock.mock.calls[0]?.[0]?.idempotencyKey).toBe(stableKey);
-    expect(createMock.mock.calls[1]?.[0]?.idempotencyKey).toBe(stableKey);
+    expect(forcedFlush.syncedCount).toBe(1);
+    expect(forcedFlush.remainingCount).toBe(0);
+    expect(forcedFlush.items).toEqual([]);
+    for (const call of createMock.mock.calls) {
+      expect(call[0]?.idempotencyKey).toBe(stableKey);
+    }
     expect(computeMaterialSyncBackoffMs(1)).toBeGreaterThan(0);
     expect(computeMaterialSyncBackoffMs(10)).toBeLessThanOrEqual(300_000);
   });
 
-  it('supports editing queued drafts (rotates key after prior attempt) and discarding drafts', async () => {
+  it('supports editing queued drafts (currency + key rotation after prior attempt) and discarding drafts', async () => {
     const kv = makeMemoryKv();
     const queue = createTeamworkMaterialReceiptsQueue(kv);
     const scope = makeScope();
     const crypto = fakeCrypto(15);
 
-    const enq = await queue.enqueue(
+    const enq = await queue.enqueueBatch(
       scope,
       [
         {
@@ -721,41 +798,53 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
           notes: '',
         },
       ],
-      { crypto, now: 3_000_000 },
+      { crypto, now: () => 3_000_000 },
     );
     expect(enq.ok).toBe(true);
     if (!enq.ok) return;
     const item = enq.added[0]!;
 
-    // Edit before first attempt preserves original idempotencyKey
+    // Edit before first attempt preserves original idempotencyKey and allows switching currency cleanly
     const edited1 = await queue.updateDraft(
       scope,
-      item.localId,
-      { quantity: '5500.0000', notes: 'Sua lai so luong' },
-      { crypto, now: 3_001_000 },
+      item.id,
+      { quantity: '10.0000', unitCost: '19.99', currency: 'USD', notes: 'Sua lai don gia USD' },
+      { crypto, now: () => 3_001_000 },
     );
-    expect(edited1?.quantity).toBe('5500.0000');
-    expect(edited1?.idempotencyKey).toBe(item.idempotencyKey);
+    expect(edited1.ok).toBe(true);
+    expect(edited1.item?.currency).toBe('USD');
+    expect(edited1.item?.unitCost).toBe('19.99');
+    expect(edited1.item?.totalAmount).toBe('199.90');
+    expect(edited1.item?.idempotencyKey).toBe(item.idempotencyKey);
 
     // Record a failed attempt, then edit -> rotates idempotencyKey so new payload is not swallowed by stale server cache
-    await queue.markFailed(scope, item.localId, {
-      permanent: true,
-      errorCode: 'PROJECT_BUDGET_LINE_ARCHIVED',
-      errorMessage: 'Archived BOQ',
-      now: 3_002_000,
-    });
+    await queue.update(scope, (curr) => ({
+      items: curr.map((entry) =>
+        entry.id === item.id
+          ? {
+              ...entry,
+              syncStatus: 'failed' as const,
+              attempts: 1,
+              retryable: false,
+              lastErrorCode: 'PROJECT_BUDGET_LINE_ARCHIVED',
+            }
+          : entry,
+      ),
+      write: true,
+    }));
     const edited2 = await queue.updateDraft(
       scope,
-      item.localId,
+      item.id,
       { budgetLineId: null, budgetLineLabel: null },
-      { crypto, now: 3_003_000 },
+      { crypto, now: () => 3_003_000 },
     );
-    expect(edited2?.status).toBe('pending');
-    expect(edited2?.attempts).toBe(0);
-    expect(edited2?.idempotencyKey).not.toBe(item.idempotencyKey);
+    expect(edited2.ok).toBe(true);
+    expect(edited2.item?.syncStatus).toBe('pending');
+    expect(edited2.item?.attempts).toBe(0);
+    expect(edited2.item?.idempotencyKey).not.toBe(item.idempotencyKey);
 
     // Discard removes draft permanently
-    const afterRemove = await queue.remove(scope, item.localId);
+    const afterRemove = await queue.remove(scope, item.id);
     expect(afterRemove).toEqual([]);
   });
 
@@ -784,16 +873,17 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
       status: 'draft' as const,
       notes: '',
     }));
-    const overflowRes = await queue.enqueue(scope, overflowBatch, { crypto, now: 4_000_000 });
+    const overflowRes = await queue.enqueueBatch(scope, overflowBatch, {
+      crypto,
+      now: () => 4_000_000,
+    });
     expect(overflowRes).toEqual({ ok: false, reason: 'queue_full' });
 
     // Enqueue 1 valid item and bind session wipe listener
-    await queue.enqueue(scope, [overflowBatch[0]!], { crypto, now: 4_001_000 });
-    expect(await queue.list(scope)).toHaveLength(1);
+    await queue.enqueueBatch(scope, [overflowBatch[0]!], { crypto, now: () => 4_001_000 });
+    expect(await queue.load(scope)).toHaveLength(1);
 
-    let currentState:
-      | { status: 'active'; serverUrl: string; orgSlug: string }
-      | { status: 'signed-out' } = {
+    let currentState: SessionState = {
       status: 'active',
       serverUrl: scope.serverUrl,
       orgSlug: scope.orgSlug,
@@ -814,13 +904,13 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     });
 
     // Simulate sign-out
-    currentState = { status: 'signed-out' };
+    currentState = { status: 'signed-out', notice: null };
     currentUser = null;
     for (const l of listeners) l();
     await new Promise((r) => setTimeout(r, 10));
 
     expect(clearedIdempotency).toBe(true);
-    expect(await queue.list(scope)).toEqual([]);
+    expect(await queue.load(scope)).toEqual([]);
     unbind();
   });
 });
@@ -851,6 +941,7 @@ describe('materials-model RPC wrappers, fencing, locks, and i18n label keys', ()
       items: [receipt],
       nextCursor: null,
       summary,
+      canManage: true,
     });
     (client.projects.materialReceipts.get as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       receipt,
@@ -870,23 +961,28 @@ describe('materials-model RPC wrappers, fencing, locks, and i18n label keys', ()
         status: 'submitted',
         photoCount: 3,
       },
+      canManage: true,
     });
     (client.projects.materialReceipts.summary as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       summary,
     });
     (client.projects.materialReceipts.create as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       receipt,
+      summary,
     });
     (client.projects.materialReceipts.update as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       receipt,
+      summary,
     });
     (client.projects.materialReceipts.decide as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       receipt: makeReceipt({ status: 'approved', expenseId: 'exp-1' }),
+      summary,
       expenseId: 'exp-1',
     });
     (client.projects.materialReceipts.delete as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       id: receipt.id,
       deleted: true,
+      summary,
     });
     (client.projects.materialReceipts.advisor as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       projectId: 'proj-1',
@@ -952,6 +1048,7 @@ describe('materials-model RPC wrappers, fencing, locks, and i18n label keys', ()
       tainted: true,
     });
     (client.projects.budgetLines!.list as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      projectCurrency: 'VND',
       lines: [
         {
           id: 'boq-1',
@@ -963,7 +1060,6 @@ describe('materials-model RPC wrappers, fencing, locks, and i18n label keys', ()
           status: 'active',
         },
       ],
-      summary: { currency: 'VND' },
     });
     (client.projects.siteLogs!.list as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       items: [
@@ -972,7 +1068,7 @@ describe('materials-model RPC wrappers, fencing, locks, and i18n label keys', ()
           logDate: '2026-04-28',
           title: 'Do be tong',
           status: 'submitted',
-          photoCount: 3,
+          photos: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }],
         },
       ],
     });
@@ -1203,7 +1299,7 @@ describe('materials-model RPC wrappers, fencing, locks, and i18n label keys', ()
   });
 });
 
-describe('click-only @Vy compliance, no post-delete get, runtime wipe, and VI/EN parity', () => {
+describe('click-only @Vy compliance, no post-delete get, runtime/account wipe, and VI/EN parity', () => {
   it('verifies MaterialReceiptsAdvisorCard is strictly click-only with zero coworker chat UI', () => {
     const advisorSrc = readFileSync(
       join(SRC_ROOT, 'screens/teamwork/MaterialReceiptsAdvisorCard.tsx'),
@@ -1255,20 +1351,30 @@ describe('click-only @Vy compliance, no post-delete get, runtime wipe, and VI/EN
       join(SRC_ROOT, 'screens/teamwork/ProjectMaterialReceiptsSheet.tsx'),
       'utf8',
     );
-    const delMatch = /async function executeDeleteReceipt[\s\S]*?\n  \}/.exec(sheetSrc);
+    const delMatch = /const executeDeleteReceipt = async[\s\S]*?\n  \};/.exec(sheetSrc);
     expect(delMatch).not.toBeNull();
     if (delMatch) {
       expect(delMatch[0]).not.toContain('getProjectMaterialReceiptOnServer');
-      expect(delMatch[0]).not.toContain('loadReceiptDetail');
+      expect(delMatch[0]).not.toContain('loadDetail');
       expect(delMatch[0]).toContain('removeDeletedReceiptFromList');
     }
   });
 
-  it('wipes teamworkMaterialsQueue and sharedMaterialReceiptsIdempotencyStore on session wipe in runtime.ts', () => {
+  it('wipes teamworkMaterialsQueue and sharedMaterialReceiptsIdempotencyStore across runtime, App, and AccountPrivacyScreen', () => {
     const runtimeSrc = readFileSync(join(SRC_ROOT, 'runtime.ts'), 'utf8');
+    const appSrc = readFileSync(join(SRC_ROOT, 'App.tsx'), 'utf8');
+    const accountSrc = readFileSync(join(SRC_ROOT, 'screens/account/AccountPrivacyScreen.tsx'), 'utf8');
+    const accountModelSrc = readFileSync(join(SRC_ROOT, 'screens/account/model.ts'), 'utf8');
+
     expect(runtimeSrc).toContain('teamworkMaterialsQueue');
     expect(runtimeSrc).toContain('bindMaterialReceiptsQueueSessionWipe');
     expect(runtimeSrc).toContain('sharedMaterialReceiptsIdempotencyStore.clearAll()');
+
+    expect(accountModelSrc).toContain('clearTeamworkMaterialsQueue');
+    expect(appSrc).toContain('teamworkMaterialsQueue.clear()');
+    expect(appSrc).toContain('clearTeamworkMaterialsQueue');
+    expect(accountSrc).toContain('clearTeamworkMaterialsQueue');
+    expect(accountSrc).toContain('teamworkMaterialsQueue.clear()');
   });
 
   it('exposes material receipts entry points to both members and managers (clean read-only view)', () => {

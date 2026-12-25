@@ -40,7 +40,6 @@ import {
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import {
-  createIdempotencyKey,
   formatDateShort,
   formatDateTimeShort,
   formatMoney,
@@ -215,6 +214,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     effectiveProjectCurrencyInput,
   );
   const effectiveCurrency: MaterialReceiptCurrency = resolvedProjectCurrency ?? 'VND';
+  const isProjectCurrencyKnown = resolvedProjectCurrency !== null;
 
   // List, filter, search, pagination, summary, and detail state
   const [statusFilter, setStatusFilter] = useState<MaterialReceiptStatusFilter>('all');
@@ -259,6 +259,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
   const [formDeliveryDate, setFormDeliveryDate] = useState(todayIso);
   const [formReceiptNumber, setFormReceiptNumber] = useState('');
   const [formStatus, setFormStatus] = useState<MaterialReceiptEditableStatus>('submitted');
+  const [formCurrencyChoice, setFormCurrencyChoice] = useState<MaterialReceiptCurrency>('VND');
   const [formSupplierName, setFormSupplierName] = useState('');
   const [formSupplierContact, setFormSupplierContact] = useState('');
   const [formBudgetLineId, setFormBudgetLineId] = useState<string | null>(null);
@@ -293,8 +294,14 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
   const isScopeStillActiveRef = useRef(isScopeStillActive);
   isScopeStillActiveRef.current = isScopeStillActive;
 
-  const effectiveCanManage = canManage && serverCanManage && !accessRestricted;
+  const isManagerRole = canManage && !accessRestricted;
+  const effectiveCanManage = isManagerRole && serverCanManage;
   const canMutate = canMutateMaterialReceipts(effectiveCanManage, projectStatus);
+
+  const isSessionScopeActive = useCallback(
+    () => isScopeStillActiveRef.current?.() ?? true,
+    [],
+  );
 
   const canStillApply = useCallback(
     () => mountedRef.current && (isScopeStillActiveRef.current?.() ?? true),
@@ -332,6 +339,10 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  useEffect(() => {
+    setServerCanManage(canManage);
+  }, [canManage]);
+
   // Reset all project-scoped state when projectId or scopeKey changes (request fencing)
   useEffect(() => {
     listFenceRef.current.invalidate();
@@ -344,10 +355,13 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     setItems([]);
     setNextCursor(null);
     setSummary(null);
-    setServerCanManage(canManage);
     setAccessRestricted(false);
     setSelectedId(null);
     setSelectedDetail(null);
+    setLoadingList(false);
+    setRefreshing(false);
+    setLoadingMore(false);
+    setLoadingDetail(false);
     setListError(null);
     setDetailError(null);
     setFeedback(null);
@@ -359,7 +373,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     setBoqLines([]);
     setSiteLogs([]);
     setDatedSiteLogs([]);
-  }, [projectId, scopeKey, canManage]);
+  }, [projectId, scopeKey]);
 
   // Load persisted offline queue items for this project
   const refreshQueuedItems = useCallback(async () => {
@@ -403,6 +417,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
       }
       const filterScope = `${scopeKey}|${statusFilter}|${boqFilterId ?? ''}|${debouncedSearch}`;
       const token = listFenceRef.current.next(filterScope, projectId);
+      setLoadingMore(false);
       if (opts?.isRefresh) {
         setRefreshing(true);
       } else {
@@ -511,10 +526,33 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
   }, [formOpen, isOfflineOrReadOnly, formDeliveryDate, client, projectId, canStillApply]);
 
   const mergedSiteLogs = useMemo(() => {
-    if (datedSiteLogs.length === 0) return siteLogs;
-    const seen = new Set(datedSiteLogs.map((l) => l.id));
-    return [...datedSiteLogs, ...siteLogs.filter((l) => !seen.has(l.id))];
-  }, [datedSiteLogs, siteLogs]);
+    const out: MaterialReceiptSiteLogPickerItem[] = [];
+    const seen = new Set<string>();
+    const linked = selectedDetail?.siteLog ?? null;
+    if (linked) {
+      seen.add(linked.id);
+      out.push({
+        id: linked.id,
+        logDate: linked.logDate,
+        title: linked.title,
+        status: linked.status,
+        photoCount: linked.photoCount,
+      });
+    }
+    for (const log of datedSiteLogs) {
+      if (!seen.has(log.id)) {
+        seen.add(log.id);
+        out.push(log);
+      }
+    }
+    for (const log of siteLogs) {
+      if (!seen.has(log.id)) {
+        seen.add(log.id);
+        out.push(log);
+      }
+    }
+    return out;
+  }, [selectedDetail?.siteLog, datedSiteLogs, siteLogs]);
 
   // Load selected receipt detail
   const loadDetail = useCallback(
@@ -574,6 +612,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     setFormDeliveryDate(latest.deliveryDate);
     setFormReceiptNumber(latest.receiptNumber);
     setFormStatus(latest.status === 'draft' ? 'draft' : 'submitted');
+    setFormCurrencyChoice(latest.currency);
     setFormSupplierName(latest.supplierName);
     setFormSupplierContact(latest.supplierContact);
     setFormBudgetLineId(latest.budgetLineId);
@@ -650,7 +689,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           projectId,
           client,
           forceRetry: opts?.forceRetry ?? true,
-          isScopeStillActive: canStillApply,
+          isScopeStillActive: isSessionScopeActive,
           onKernelError: (err) => onKernelErrorRef.current?.(err),
         });
         if (!canStillApply()) return;
@@ -693,6 +732,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
       syncBusyKeys,
       materialsQueue,
       client,
+      isSessionScopeActive,
       canStillApply,
       loadList,
     ],
@@ -766,6 +806,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     setFormDeliveryDate(todayIso);
     setFormReceiptNumber('');
     setFormStatus('submitted');
+    setFormCurrencyChoice(effectiveCurrency);
     setFormSupplierName('');
     setFormSupplierContact('');
     setFormBudgetLineId(boqFilterId);
@@ -789,6 +830,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     setFormDeliveryDate(receipt.deliveryDate);
     setFormReceiptNumber(receipt.receiptNumber);
     setFormStatus(receipt.status === 'draft' ? 'draft' : 'submitted');
+    setFormCurrencyChoice(receipt.currency);
     setFormSupplierName(receipt.supplierName);
     setFormSupplierContact(receipt.supplierContact);
     setFormBudgetLineId(receipt.budgetLineId);
@@ -819,6 +861,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     setFormDeliveryDate(queued.deliveryDate);
     setFormReceiptNumber(queued.receiptNumber);
     setFormStatus(queued.status);
+    setFormCurrencyChoice(queued.currency);
     setFormSupplierName(queued.supplierName);
     setFormSupplierContact(queued.supplierContact);
     setFormBudgetLineId(queued.budgetLineId);
@@ -838,14 +881,22 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     setFormOpen(true);
   };
 
+  const formCurrency: MaterialReceiptCurrency =
+    formMode === 'create' && isProjectCurrencyKnown
+      ? effectiveCurrency
+      : formCurrencyChoice;
+
+  const showCurrencyPickerInForm =
+    formMode === 'edit-queued' || (formMode === 'create' && !isProjectCurrencyKnown);
+
   const batchPreview = useMemo(
     () =>
       computeMaterialReceiptBatchPreview({
         lines: formLines,
-        currency: effectiveCurrency,
+        currency: formCurrency,
         locale,
       }),
-    [formLines, effectiveCurrency, locale],
+    [formLines, formCurrency, locale],
   );
 
   const handleSaveForm = async () => {
@@ -911,6 +962,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
             unit: line.unit.trim(),
             quantity: linePrev.quantity,
             unitCost: linePrev.unitCost,
+            currency: formCurrency,
             supplierName: formSupplierName.trim(),
             supplierContact: formSupplierContact.trim(),
             deliveryDate: formDeliveryDate.trim(),
@@ -954,7 +1006,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
               unit: line.unit.trim(),
               quantity: prev.quantity,
               unitCost: prev.unitCost,
-              currency: effectiveCurrency,
+              currency: formCurrency,
               supplierName: formSupplierName.trim(),
               supplierContact: formSupplierContact.trim(),
               deliveryDate: formDeliveryDate.trim(),
@@ -1007,6 +1059,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         let createdCount = 0;
         let lastReceipt: MaterialReceiptItem | null = null;
         let lastSummary: MaterialReceiptSummary | null = null;
+        const committedLineIds = new Set<string>();
 
         for (let i = 0; i < formLines.length; i += 1) {
           const line = formLines[i]!;
@@ -1019,13 +1072,17 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
             receiptNumber: formReceiptNumber.trim(),
             budgetLineId: formBudgetLineId,
             siteLogId: formSiteLogId,
+            supplierName: formSupplierName.trim(),
+            supplierContact: formSupplierContact.trim(),
+            status: formStatus,
+            notes: formNotes.trim(),
+            currency: formCurrency,
             materialName: line.materialName.trim(),
             unit: line.unit.trim(),
             quantity: prev.quantity,
             unitCost: prev.unitCost,
-            idx: i,
           });
-          const slotKey = `create:${i}:${line.id}`;
+          const slotKey = `create:${line.id}`;
           const idemKey = idempotencyStore.getOrCreate(idemScopeKey, slotKey, fingerprint, crypto);
 
           const outcome = await createProjectMaterialReceiptOnServer({
@@ -1039,7 +1096,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
             unit: line.unit.trim(),
             quantity: prev.quantity,
             unitCost: prev.unitCost,
-            currency: effectiveCurrency,
+            currency: formCurrency,
             supplierName: formSupplierName.trim(),
             supplierContact: formSupplierContact.trim(),
             deliveryDate: formDeliveryDate.trim(),
@@ -1053,19 +1110,24 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           if (!canStillApply()) return;
 
           if (!outcome.ok) {
+            if (committedLineIds.size > 0) {
+              // Trim already-committed lines so retrying never duplicates line 1..k on the server.
+              setFormLines((prevLines) => prevLines.filter((item) => !committedLineIds.has(item.id)));
+            }
             if (outcome.kind === 'offline' && queueScope) {
-              // Preserve the exact idempotencyKey of the failed line so reconnect sync never duplicates!
-              idempotencyStore.clear(idemScopeKey, slotKey);
+              // Preserve the exact idempotencyKey of the failed line so reconnect sync never duplicates.
+              // Clear the in-memory store key ONLY after enqueueBatch succeeds.
               const startEpoch = materialsQueue.epoch();
               const remaining = buildEnqueueInputs(i, idemKey);
               const enqueued = await materialsQueue.enqueueBatch(
                 queueScope,
                 remaining,
                 { crypto },
-                { expectedEpoch: startEpoch, isScopeStillActive: canStillApply },
+                { expectedEpoch: startEpoch, isScopeStillActive: isSessionScopeActive },
               );
               if (!canStillApply()) return;
               if (enqueued.ok) {
+                idempotencyStore.clear(idemScopeKey, slotKey);
                 setQueuedItems(enqueued.items.filter((item) => item.projectId === projectId));
                 if (createdCount > 0) {
                   void loadList({ isRefresh: true });
@@ -1079,6 +1141,17 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                 });
                 return;
               }
+              setFormError(
+                enqueued.reason === 'queue_full'
+                  ? t('teamwork.materials.queue.queueFull', {
+                      max: String(MAX_OFFLINE_MATERIAL_RECEIPTS),
+                    })
+                  : t('teamwork.materials.error.generic'),
+              );
+              if (createdCount > 0) {
+                void loadList({ isRefresh: true });
+              }
+              return;
             }
             if (!shouldRetainMaterialIdempotencyKeyAfterError(outcome.kind, outcome.code)) {
               idempotencyStore.clear(idemScopeKey, slotKey);
@@ -1092,6 +1165,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           }
 
           idempotencyStore.clear(idemScopeKey, slotKey);
+          committedLineIds.add(line.id);
           createdCount += 1;
           lastReceipt = outcome.value.receipt;
           lastSummary = outcome.value.summary;
@@ -1130,12 +1204,37 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           ? formSiteLogId !== existingReceipt.siteLogId
           : true;
 
+        const expectedAt = editExpectedUpdatedAt || existingReceipt?.updatedAt || '';
+        const editFingerprint = JSON.stringify({
+          receiptId: editingReceiptId,
+          expectedUpdatedAt: expectedAt,
+          budgetLineId: budgetLineChanged ? formBudgetLineId : undefined,
+          siteLogId: siteLogChanged ? formSiteLogId : undefined,
+          receiptNumber: formReceiptNumber.trim(),
+          materialName: line.materialName.trim(),
+          unit: line.unit.trim(),
+          quantity: prev.quantity,
+          unitCost: prev.unitCost,
+          supplierName: formSupplierName.trim(),
+          supplierContact: formSupplierContact.trim(),
+          deliveryDate: formDeliveryDate.trim(),
+          status: formStatus,
+          notes: formNotes.trim(),
+        });
+        const editSlotKey = `update:${editingReceiptId}`;
+        const editIdemKey = idempotencyStore.getOrCreate(
+          idemScopeKey,
+          editSlotKey,
+          editFingerprint,
+          crypto,
+        );
+
         const outcome = await updateProjectMaterialReceiptOnServer({
           client,
           crypto,
           projectId,
           receiptId: editingReceiptId,
-          expectedUpdatedAt: editExpectedUpdatedAt || existingReceipt?.updatedAt || '',
+          expectedUpdatedAt: expectedAt,
           ...(budgetLineChanged ? { budgetLineId: formBudgetLineId } : {}),
           ...(siteLogChanged ? { siteLogId: formSiteLogId } : {}),
           receiptNumber: formReceiptNumber.trim(),
@@ -1148,10 +1247,16 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           deliveryDate: formDeliveryDate.trim(),
           status: formStatus,
           notes: formNotes.trim(),
-          idempotencyKey: createIdempotencyKey(crypto),
+          idempotencyKey: editIdemKey,
           isOffline: isOfflineOrReadOnly,
           onKernelError: (err) => onKernelErrorRef.current?.(err),
         });
+        if (
+          outcome.ok ||
+          !shouldRetainMaterialIdempotencyKeyAfterError(outcome.kind, outcome.code)
+        ) {
+          idempotencyStore.clear(idemScopeKey, editSlotKey);
+        }
         if (!canStillApply()) return;
         if (!outcome.ok) {
           if (outcome.kind === 'stale' || outcome.kind === 'locked') {
@@ -1161,7 +1266,9 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           setFormError(mapErrorToText(outcome));
           return;
         }
-        setItems((prevItems) => applyDecidedReceiptToList(prevItems, outcome.value.receipt));
+        setItems((prevItems) =>
+          applyDecidedReceiptToList(prevItems, outcome.value.receipt, statusFilter),
+        );
         setSummary(outcome.value.summary);
         if (selectedDetail?.receipt.id === outcome.value.receipt.id) {
           setSelectedDetail({
@@ -1239,7 +1346,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
 
       // Synchronous local cache lock: update list and detail immediately so edit/delete/decide hide right away
       const lockedReceipt = outcome.value.receipt;
-      setItems((prev) => applyDecidedReceiptToList(prev, lockedReceipt));
+      setItems((prev) => applyDecidedReceiptToList(prev, lockedReceipt, statusFilter));
       setSummary(outcome.value.summary);
       setSelectedDetail((prev) =>
         prev && prev.receipt.id === lockedReceipt.id
@@ -1302,6 +1409,14 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     if (!actionLockRef.current.tryAcquire(lockKey)) return;
     syncBusyKeys();
 
+    const delSlotKey = `delete:${receipt.id}`;
+    const delIdemKey = idempotencyStore.getOrCreate(
+      idemScopeKey,
+      delSlotKey,
+      JSON.stringify({ receiptId: receipt.id, expectedUpdatedAt: receipt.updatedAt }),
+      crypto,
+    );
+
     try {
       const outcome = await deleteProjectMaterialReceiptOnServer({
         client,
@@ -1309,10 +1424,16 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         projectId,
         receiptId: receipt.id,
         expectedUpdatedAt: receipt.updatedAt,
-        idempotencyKey: createIdempotencyKey(crypto),
+        idempotencyKey: delIdemKey,
         isOffline: isOfflineOrReadOnly,
         onKernelError: (err) => onKernelErrorRef.current?.(err),
       });
+      if (
+        outcome.ok ||
+        !shouldRetainMaterialIdempotencyKeyAfterError(outcome.kind, outcome.code)
+      ) {
+        idempotencyStore.clear(idemScopeKey, delSlotKey);
+      }
       if (!canStillApply()) return;
       if (!outcome.ok) {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
@@ -1467,7 +1588,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         <Body tone="muted">{projectName}</Body>
 
         {/* Status / RBAC / Offline / Currency Banners */}
-        {!effectiveCanManage && !accessRestricted ? (
+        {!isManagerRole && !accessRestricted ? (
           <Banner tone="info">
             <Body tone="muted">
               {t('teamwork.materials.readOnlyMemberBanner', { gm: gmName })}
@@ -1489,7 +1610,11 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
 
         {isOfflineOrReadOnly ? (
           <Banner tone="warn">
-            <Body tone="warning">{t('teamwork.materials.offlineBanner')}</Body>
+            <Body tone="warning">
+              {canMutate
+                ? t('teamwork.materials.offlineBanner')
+                : t('teamwork.materials.offlineBannerReadOnly')}
+            </Body>
           </Banner>
         ) : null}
 
@@ -1534,7 +1659,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         ) : null}
 
         {/* Manager primary action: Create receipt (works both online & offline via queue) */}
-        {canMutate && resolvedProjectCurrency !== null ? (
+        {canMutate && (isProjectCurrencyKnown || !effectiveProjectCurrencyInput) ? (
           <PrimaryButton
             label={t('teamwork.materials.action.newReceipt')}
             onPress={openCreateModal}
@@ -1542,7 +1667,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         ) : null}
 
         {/* Persistent Offline Field Queue Section (manager-only) */}
-        {effectiveCanManage && queuedItems.length > 0 ? (
+        {isManagerRole && queuedItems.length > 0 ? (
           <View
             style={[
               styles.card,
@@ -2242,7 +2367,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           projectId={projectId}
           scopeKey={scopeKey}
           selectedDetail={selectedDetail}
-          canManage={effectiveCanManage}
+          canManage={isManagerRole}
           isArchived={isArchived}
           isOfflineOrReadOnly={isOfflineOrReadOnly}
           locale={locale}
@@ -2354,6 +2479,24 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                   />
                 ))}
               </View>
+
+              {showCurrencyPickerInForm ? (
+                <View style={{ gap: 6 }}>
+                  <Text style={[styles.meta, { color: palette.text }]}>
+                    {t('teamwork.materials.form.currencyLabel')}
+                  </Text>
+                  <View style={styles.actionsRow}>
+                    {(['VND', 'USD'] as const).map((cur) => (
+                      <ChoiceChip
+                        key={cur}
+                        label={cur}
+                        selected={formCurrency === cur}
+                        onPress={() => setFormCurrencyChoice(cur)}
+                      />
+                    ))}
+                  </View>
+                </View>
+              ) : null}
 
               <Text style={[styles.meta, { color: palette.text }]}>
                 {t('teamwork.materials.form.supplierNameLabel')}
@@ -2506,6 +2649,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                       placeholder={t('teamwork.materials.form.materialNamePlaceholder')}
                       placeholderTextColor={palette.muted}
                       maxLength={MATERIAL_RECEIPT_MATERIAL_NAME_MAX}
+                      accessibilityLabel={t('teamwork.materials.form.materialNameLabel')}
                     />
 
                     <Text style={[styles.meta, { color: palette.text }]}>
@@ -2521,6 +2665,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                       placeholder={t('teamwork.materials.form.unitPlaceholder')}
                       placeholderTextColor={palette.muted}
                       maxLength={MATERIAL_RECEIPT_UNIT_MAX}
+                      accessibilityLabel={t('teamwork.materials.form.unitLabel')}
                     />
 
                     <Text style={[styles.meta, { color: palette.text }]}>
@@ -2536,11 +2681,12 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                       placeholder={t('teamwork.materials.form.quantityPlaceholder')}
                       placeholderTextColor={palette.muted}
                       keyboardType="decimal-pad"
+                      accessibilityLabel={t('teamwork.materials.form.quantityLabel')}
                     />
 
                     <Text style={[styles.meta, { color: palette.text }]}>
                       {t('teamwork.materials.form.unitCostLabel', {
-                        currency: effectiveCurrency,
+                        currency: formCurrency,
                       })}
                     </Text>
                     <TextInput
@@ -2553,12 +2699,15 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                       placeholder={t('teamwork.materials.form.unitCostPlaceholder')}
                       placeholderTextColor={palette.muted}
                       keyboardType="decimal-pad"
+                      accessibilityLabel={t('teamwork.materials.form.unitCostLabel', {
+                        currency: formCurrency,
+                      })}
                     />
 
                     {linePrev && linePrev.ok ? (
                       <Text style={[styles.meta, { color: palette.primary, fontWeight: '700' }]}>
                         {t('teamwork.materials.form.lineTotalPreview', {
-                          total: formatMoney(linePrev.totalAmount, effectiveCurrency, locale),
+                          total: formatMoney(linePrev.totalAmount, formCurrency, locale),
                         })}
                       </Text>
                     ) : null}
@@ -2580,7 +2729,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                     })}
                   </Text>
                   <Text style={[styles.amount, { color: palette.primary }]}>
-                    {formatMoney(batchPreview.totalAmount, effectiveCurrency, locale)}
+                    {formatMoney(batchPreview.totalAmount, formCurrency, locale)}
                   </Text>
                   {batchPreview.isZeroTotal ? (
                     <Text style={[styles.meta, { color: palette.muted }]}>
@@ -2609,6 +2758,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                 placeholderTextColor={palette.muted}
                 multiline
                 maxLength={MATERIAL_RECEIPT_NOTES_MAX}
+                accessibilityLabel={t('teamwork.materials.form.notesLabel')}
               />
 
               <PrimaryButton
@@ -2782,6 +2932,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                               }
                               placeholder="YYYY-MM-DD"
                               placeholderTextColor={palette.muted}
+                              accessibilityLabel={t('teamwork.materials.decide.incurredOnLabel')}
                             />
                             <CheckboxRow
                               label={t('teamwork.materials.decide.billableLabel')}
@@ -2824,6 +2975,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                     placeholderTextColor={palette.muted}
                     multiline
                     maxLength={MATERIAL_RECEIPT_NOTES_MAX}
+                    accessibilityLabel={t('teamwork.materials.decide.notesLabel')}
                   />
 
                   {decideSnapshot.decision === 'reject' ? (

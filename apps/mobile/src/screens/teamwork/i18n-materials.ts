@@ -23,6 +23,9 @@ const vi = {
     'Dự án đã lưu trữ (chỉ đọc). Bạn vẫn xem được lịch sử giao nhận vật tư nhưng không thể tạo, sửa, xóa hoặc phê duyệt.',
   'teamwork.materials.offlineBanner':
     'Đang ngoại tuyến hoặc ở chế độ chỉ đọc. Bạn vẫn có thể ghi phiếu mới vào hàng đợi ngoại tuyến trên máy để đồng bộ tự động khi có mạng.',
+  'teamwork.materials.offlineBannerReadOnly':
+    'Đang ngoại tuyến hoặc ở chế độ chỉ đọc. Dữ liệu máy chủ sẽ được tải lại khi có kết nối mạng.',
+  'teamwork.materials.form.currencyLabel': 'Tiền tệ phiếu nhận',
   'teamwork.materials.offlineWriteBlocked':
     'Cần kết nối mạng trực tiếp tới máy chủ để sửa, xóa, phê duyệt phiếu hoặc chạy {gm}.',
   'teamwork.materials.unsupportedCurrencyBanner':
@@ -328,6 +331,9 @@ const en: Record<keyof typeof vi, string> = {
     'This project is archived (read-only). You can inspect delivery history, but cannot create, edit, delete, or approve.',
   'teamwork.materials.offlineBanner':
     'Offline or read-only mode. You can still queue new site receipts locally and sync cleanly once back online.',
+  'teamwork.materials.offlineBannerReadOnly':
+    'Offline or read-only mode. Server receipts will refresh once you are back online.',
+  'teamwork.materials.form.currencyLabel': 'Receipt currency',
   'teamwork.materials.offlineWriteBlocked':
     'A live server connection is required to edit, delete, decide receipts, or run {gm}.',
   'teamwork.materials.unsupportedCurrencyBanner':

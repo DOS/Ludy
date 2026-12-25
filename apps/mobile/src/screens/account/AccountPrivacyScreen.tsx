@@ -22,6 +22,7 @@ import {
   teamworkBoqCache,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkMaterialsQueue,
   teamworkEodCache,
   teamworkFieldOpsCache,
   teamworkProofsCache,
@@ -48,6 +49,7 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { OrgDetail } from '../approvals/model.ts';
 import { clearDeploymentAiCache } from '../conversations/model.ts';
+import { sharedMaterialReceiptsIdempotencyStore } from '../teamwork/materials-model.ts';
 import { watchSiteLogPhotoQueuePendingCount } from '../teamwork/site-log-photo-queue.ts';
 import {
   buildAccountWebUrl,
@@ -190,6 +192,10 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
           clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
           clearTeamworkSopCache: () => teamworkSopCache.clear(),
           clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
+          clearTeamworkMaterialsQueue: async () => {
+            sharedMaterialReceiptsIdempotencyStore.clearAll();
+            await teamworkMaterialsQueue.clear();
+          },
           clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
           clearTeamworkSiteLogPhotoQueue: () => teamworkSiteLogPhotoController.clearAll(),
           clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),

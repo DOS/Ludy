@@ -677,13 +677,18 @@ export function canRecordExpenseOnMaterialApproval(
 /**
  * Synchronously locks a decided receipt inside local list state so edit/delete/decide buttons
  * disappear immediately without waiting for an asynchronous refetch.
+ * When an active status filter is provided and the decided status no longer matches, removes it.
  */
 export function applyDecidedReceiptToList(
   items: readonly MaterialReceiptItem[],
   decidedReceipt: MaterialReceiptItem,
+  statusFilter?: MaterialReceiptStatusFilter,
 ): MaterialReceiptItem[] {
   const index = items.findIndex((item) => item.id === decidedReceipt.id);
   if (index === -1) return [...items];
+  if (statusFilter && statusFilter !== 'all' && decidedReceipt.status !== statusFilter) {
+    return items.filter((item) => item.id !== decidedReceipt.id);
+  }
   const next = [...items];
   next[index] = decidedReceipt;
   return next;
@@ -1162,6 +1167,7 @@ export interface UpdateQueuedMaterialReceiptPatch {
   unit?: string;
   quantity?: string;
   unitCost?: string;
+  currency?: MaterialReceiptCurrency;
   supplierName?: string;
   supplierContact?: string;
   deliveryDate?: string;
@@ -1413,11 +1419,21 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
 
   const chunkKey = (gen: number, idx: number) => `${QUEUE_CHUNK_PREFIX}${gen}.${idx}`;
 
-  async function readJson(key: string): Promise<unknown> {
+  // Propagates kv.get storage errors so write paths never mistake a transient Keychain failure
+  // for an empty queue and overwrite persisted drafts. Corrupt JSON still recovers cleanly to null.
+  async function readJsonStrict(key: string): Promise<unknown> {
+    const raw = await kv.get(key);
+    if (!raw) return null;
     try {
-      const raw = await kv.get(key);
-      if (!raw) return null;
       return JSON.parse(raw) as unknown;
+    } catch {
+      return null;
+    }
+  }
+
+  async function readJsonBestEffort(key: string): Promise<unknown> {
+    try {
+      return await readJsonStrict(key);
     } catch {
       return null;
     }
@@ -1430,12 +1446,12 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
   }
 
   async function readMetaUnlocked(): Promise<MaterialQueueMeta | null> {
-    const raw = await readJson(QUEUE_META_KEY);
+    const raw = await readJsonStrict(QUEUE_META_KEY);
     return isMaterialQueueMeta(raw) ? raw : null;
   }
 
   async function cleanupStaleStageUnlocked(activeMeta: MaterialQueueMeta | null): Promise<void> {
-    const rawStage = await readJson(QUEUE_STAGE_KEY);
+    const rawStage = await readJsonBestEffort(QUEUE_STAGE_KEY);
     if (!isMaterialQueueStage(rawStage)) return;
     if (!activeMeta || rawStage.gen !== activeMeta.gen) {
       await deleteChunks(rawStage.gen, rawStage.chunks);
@@ -1452,7 +1468,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
     if (!meta || !metaMatchesScope(meta, scope)) return [];
     let joined = '';
     for (let i = 0; i < meta.chunks; i += 1) {
-      const part = await kv.get(chunkKey(meta.gen, i)).catch(() => null);
+      const part = await kv.get(chunkKey(meta.gen, i));
       if (part === null) return [];
       joined += part;
     }
@@ -1527,8 +1543,9 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
   }
 
   async function clearUnlocked(): Promise<void> {
-    const meta = await readMetaUnlocked();
-    const rawStage = await readJson(QUEUE_STAGE_KEY);
+    const rawMeta = await readJsonBestEffort(QUEUE_META_KEY);
+    const meta = isMaterialQueueMeta(rawMeta) ? rawMeta : null;
+    const rawStage = await readJsonBestEffort(QUEUE_STAGE_KEY);
     await kv.remove(QUEUE_META_KEY).catch(() => undefined);
     await kv.remove(QUEUE_STAGE_KEY).catch(() => undefined);
     if (meta) {
@@ -1555,13 +1572,23 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
     },
 
     load(scope) {
-      return serialize(() => loadUnlocked(scope));
+      return serialize(async () => {
+        try {
+          return await loadUnlocked(scope);
+        } catch {
+          return [];
+        }
+      });
     },
 
     loadProject(scope, projectId) {
       return serialize(async () => {
-        const all = await loadUnlocked(scope);
-        return all.filter((item) => item.projectId === projectId);
+        try {
+          const all = await loadUnlocked(scope);
+          return all.filter((item) => item.projectId === projectId);
+        } catch {
+          return [];
+        }
       });
     },
 
@@ -1576,7 +1603,12 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         if (inputs.length === 0) {
           return { ok: false, reason: 'invalid_input' };
         }
-        const current = await loadUnlocked(scope);
+        let current: QueuedMaterialReceiptItem[];
+        try {
+          current = await loadUnlocked(scope);
+        } catch {
+          return { ok: false, reason: 'storage_error' };
+        }
         if (current.length + inputs.length > MAX_OFFLINE_MATERIAL_RECEIPTS) {
           return { ok: false, reason: 'queue_full' };
         }
@@ -1650,12 +1682,18 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         if (!isScopeValid(scope) || !guardAllows(guard)) {
           return { ok: false, item: null, items: [] };
         }
-        const current = await loadUnlocked(scope);
+        let current: QueuedMaterialReceiptItem[];
+        try {
+          current = await loadUnlocked(scope);
+        } catch {
+          return { ok: false, item: null, items: [] };
+        }
         const idx = current.findIndex((i) => i.id === itemId);
         if (idx === -1) {
           return { ok: false, item: null, items: current };
         }
         const existing = current[idx]!;
+        const nextCurrency = patch.currency ?? existing.currency;
         const nextMaterialName =
           patch.materialName !== undefined
             ? clipText(patch.materialName, MATERIAL_RECEIPT_MATERIAL_NAME_MAX)
@@ -1673,7 +1711,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         const preview = computeMaterialReceiptPreview({
           quantity: patch.quantity ?? existing.quantity,
           unitCost: patch.unitCost ?? existing.unitCost,
-          currency: existing.currency,
+          currency: nextCurrency,
         });
         if (!preview.ok) {
           return { ok: false, item: null, items: current };
@@ -1688,6 +1726,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         const updatedItem: QueuedMaterialReceiptItem = {
           ...existing,
           idempotencyKey: nextIdempotencyKey,
+          currency: nextCurrency,
           budgetLineId:
             patch.budgetLineId !== undefined
               ? clipNullableText(patch.budgetLineId, 80)
@@ -1749,10 +1788,16 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
     remove(scope, itemId, guard) {
       return serialize(async () => {
         if (!isScopeValid(scope) || !guardAllows(guard)) return [];
-        const current = await loadUnlocked(scope);
+        let current: QueuedMaterialReceiptItem[];
+        try {
+          current = await loadUnlocked(scope);
+        } catch {
+          return [];
+        }
         const nextItems = current.filter((item) => item.id !== itemId);
         if (nextItems.length !== current.length) {
-          await writeUnlocked(scope, nextItems, Date.now());
+          const writeOutcome = await writeUnlocked(scope, nextItems, Date.now());
+          if (writeOutcome !== 'ok') return current;
         }
         return nextItems;
       });
@@ -1763,7 +1808,12 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         if (!isScopeValid(scope) || !guardAllows(guard)) {
           return { saved: false, items: [] };
         }
-        const current = await loadUnlocked(scope);
+        let current: QueuedMaterialReceiptItem[];
+        try {
+          current = await loadUnlocked(scope);
+        } catch {
+          return { saved: false, items: [] };
+        }
         const result = updater(current);
         if (!result.write) {
           return { saved: false, items: result.items };
@@ -1778,7 +1828,8 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
 
     clearScope(scope) {
       return serialize(async () => {
-        const meta = await readMetaUnlocked();
+        const rawMeta = await readJsonBestEffort(QUEUE_META_KEY);
+        const meta = isMaterialQueueMeta(rawMeta) ? rawMeta : null;
         if (
           meta &&
           meta.serverUrl === scope.serverUrl.trim() &&
@@ -1887,6 +1938,7 @@ export async function flushMaterialReceiptsQueue(
 
     const candidates = matchingInitial.filter((item) => {
       if (!forceRetry && !item.retryable) return false;
+      if (!forceRetry && item.attempts >= MAX_MATERIAL_SYNC_ATTEMPTS) return false;
       if (!forceRetry && item.nextRetryAt !== null && item.nextRetryAt > now()) return false;
       return true;
     });
@@ -1957,10 +2009,10 @@ export async function flushMaterialReceiptsQueue(
               entry.id === item.id
                 ? {
                     ...entry,
-                    syncStatus: (isTransient ? 'pending' : 'failed') as OfflineMaterialQueueStatus,
+                    syncStatus: (canAutoRetry ? 'pending' : 'failed') as OfflineMaterialQueueStatus,
                     attempts: nextAttempts,
                     nextRetryAt,
-                    retryable: !isPermanent,
+                    retryable: !isPermanent && canAutoRetry,
                     lastErrorCode: classified.code,
                     lastErrorMessage: clipNullableText(classified.message, 240),
                     updatedAt: now(),
