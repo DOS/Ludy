@@ -1744,7 +1744,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
     const movedPartyId = await admin(async (c) => {
       const res = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
-         VALUES ($1::uuid, 'Khach Doi Email', 'person', 'old-address@giftcards.test', '0909998887')
+         VALUES ($1::uuid, 'Khach Doi Email', 'person', 'old-address@giftcards.test', NULL)
          RETURNING id`,
         [orgId],
       );
