@@ -11428,6 +11428,8 @@ export function createHttpApp(deps: HttpDeps) {
       const user = c.get('user');
       const { orgId, role } = await resolveMembership(runtime, user, readOrgHeader(c));
       if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được kênh');
+      // Enforce org-scoped session revocation (ADR-0028 §4) before reading in-memory selection state.
+      await runtime.query(STREAM_CHECK_QUERY, {}, { actor: actorOf(user), orgId });
       const selectionId = c.req.param('selectionId');
       const dataUrl = UUID_TEXT.test(selectionId)
         ? await oauthPendingSelections.avatar(

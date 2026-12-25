@@ -68,7 +68,7 @@ class Gate {
     this.max = max;
   }
 
-  async run<T>(task: () => Promise<T>): Promise<T> {
+  async acquire<T>(task: () => Promise<T>): Promise<T> {
     if (this.active >= this.max) await new Promise<void>((resolve) => this.waiting.push(resolve));
     else this.active += 1;
     try {
@@ -196,7 +196,7 @@ export class OAuthPendingSelectionStore {
 
   private loadAvatar(entry: StoredSelection, id: string, url: string, download: (url: string) => Promise<string | null>): Promise<string | null> {
     const load = entry.avatarGate
-      .run(() => this.avatarGate.run(async () => (this.isOpen(entry) ? download(url) : null)))
+      .acquire(() => this.avatarGate.acquire(async () => (this.isOpen(entry) ? download(url) : null)))
       .catch(() => null)
       .then((dataUrl) => {
         entry.avatarLoads.delete(id);

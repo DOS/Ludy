@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Security properties of the pictures shown while picking the accounts of an OAuth grant (#12694),
 // GET /api/channels/oauth-selections/:selectionId/accounts/:externalAccountId/avatar:
-// - only a signed-in owner or admin reaches it, and only the member who made the grant, in the org it was made in, gets a picture;
+// - only a signed-in owner or admin with a live, non-revoked session in that org (ADR-0028 §4) reaches it, and only the member who
+//   made the grant, in the org it was made in, gets a picture;
 // - an unknown, expired or used selection, another member's or org's one, and an account outside the selection answer the same 404, and
 //   nothing is downloaded for them;
 // - the server downloads only the address the platform gave for that account, through the guarded fetcher (host allowlist, no private
@@ -14,6 +15,7 @@ import type { AuthUser } from '../../src/auth.ts';
 import { loadConfig } from '../../src/config.ts';
 import { createHttpApp, type HttpDeps } from '../../src/http.ts';
 import { OAuthPendingSelectionStore, type SealedPendingAccount } from '../../src/oauth-pending-selection.ts';
+import { STREAM_CHECK_QUERY } from '../../src/stream.ts';
 
 const ORG_A = '01950000-0000-7000-8000-00000000000a';
 const ORG_B = '01950000-0000-7000-8000-00000000000b';
@@ -48,9 +50,13 @@ const account = (externalAccountId: string, avatarUrl?: string): SealedPendingAc
 });
 
 // `download` unset: the app's own guarded fetcher.
-function setup(download?: (url: string) => Promise<string | null>) {
+function setup(
+  download?: (url: string) => Promise<string | null>,
+  options: { query?: (name: string, input: unknown, ctx: { actor: unknown; orgId: string }) => Promise<unknown> } = {},
+) {
   let now = 1_800_000_000_000;
   const asked: string[] = [];
+  const queries: { name: string; input: unknown; ctx: { actor: unknown; orgId: string } }[] = [];
   const store = new OAuthPendingSelectionStore({ ttlMs: 60_000, now: () => now });
   const channels = {
     broker: { id: 'none' },
@@ -71,6 +77,11 @@ function setup(download?: (url: string) => Promise<string | null>) {
       installed: () => true,
       modules: () => ['kernel', 'social'],
       forUser: async (actor: { userId: string }) => ORGS[actor.userId] ?? [],
+      query: async (name: string, input: unknown, ctx: { actor: unknown; orgId: string }) => {
+        queries.push({ name, input, ctx });
+        if (options.query) return options.query(name, input, ctx);
+        return {};
+      },
     } as unknown as Runtime,
     store: {} as BlobStore,
     channels,
@@ -87,7 +98,7 @@ function setup(download?: (url: string) => Promise<string | null>) {
     app.request(`/api/channels/oauth-selections/${selectionId}/accounts/${encodeURIComponent(id)}/avatar`, {
       headers: { 'x-ludy-org': slug, ...(who ? { authorization: `Bearer ${who}` } : {}) },
     });
-  return { store, asked, make, get, tick: (ms: number) => (now += ms) };
+  return { store, asked, queries, make, get, tick: (ms: number) => (now += ms) };
 }
 
 const png = async () => `data:image/png;base64,${PNG.toString('base64')}`;
@@ -118,6 +129,35 @@ describe('pictures of the accounts of an OAuth selection (#12694)', () => {
     expect((await get(selectionId, '111', 'admin')).status).toBe(404);
     expect((await get(selectionId, '111', 'outsider', 'org-b')).status).toBe(404);
     expect((await get(selectionId, '111', 'owner', 'org-b')).status).toBe(404);
+    expect(asked).toEqual([]);
+  });
+
+  it('refuses a session revoked in the org with 401 SESSION_REVOKED_IN_ORG before reading or downloading any picture', async () => {
+    const { make, get, asked, queries } = setup(png, {
+      query: async () => {
+        throw new DomainError('SESSION_REVOKED_IN_ORG', 401, 'Phiên đăng nhập này đã bị thu hồi trong tổ chức này');
+      },
+    });
+    const selectionId = make([account('111', PICTURE_URL)]);
+    const response = await get(selectionId, '111');
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ code: 'SESSION_REVOKED_IN_ORG' });
+    expect(queries).toEqual([
+      {
+        name: STREAM_CHECK_QUERY,
+        input: {},
+        ctx: {
+          actor: {
+            type: 'user',
+            userId: USERS.owner,
+            aal: 'aal1',
+            sessionId: '01950000-0000-7000-8000-0000000000ff',
+            mfaAt: null,
+          },
+          orgId: ORG_A,
+        },
+      },
+    ]);
     expect(asked).toEqual([]);
   });
 
