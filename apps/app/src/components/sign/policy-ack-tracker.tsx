@@ -593,7 +593,7 @@ export function PolicyAckTrackerDialog({
                         {activeVyResult.subject}
                       </p>
                     ) : null}
-                    <p className="whitespace-pre-wrap text-xs text-foreground">
+                    <p className="whitespace-pre-wrap text-xs text-foreground [overflow-wrap:anywhere]">
                       {activeVyResult.message}
                     </p>
                     <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -758,7 +758,7 @@ export function PolicyAckTrackerDialog({
                                       void handleCopyIndividual(row);
                                     }}
                                   >
-                                    {onCopyIndividualLink && canManage
+                                    {canMintRowLink(row)
                                       ? t('copyLinkButton')
                                       : t('copySingleButton')}
                                   </Button>

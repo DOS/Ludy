@@ -103,7 +103,7 @@ export function DualCaChallengePanel({
             </Badge>
           </div>
           {latestOrgCaRequest.challengeCode && latestOrgCaRequest.status === 'pending' ? (
-            <p className="font-mono text-xs text-foreground" data-testid="sign-org-ca-challenge-code">
+            <p className="font-mono text-xs text-foreground [overflow-wrap:anywhere]" data-testid="sign-org-ca-challenge-code">
               {t('ca.challengeCodeLabel', { challenge: latestOrgCaRequest.challengeCode })}
             </p>
           ) : null}
@@ -129,7 +129,7 @@ export function DualCaChallengePanel({
             </Badge>
           </div>
           {latestMemberCaRequest.challengeCode && latestMemberCaRequest.status === 'pending' ? (
-            <p className="font-mono text-xs text-foreground" data-testid="sign-member-ca-challenge-code">
+            <p className="font-mono text-xs text-foreground [overflow-wrap:anywhere]" data-testid="sign-member-ca-challenge-code">
               {t('ca.challengeCodeLabel', { challenge: latestMemberCaRequest.challengeCode })}
             </p>
           ) : null}

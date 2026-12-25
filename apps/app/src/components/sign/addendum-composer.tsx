@@ -798,7 +798,7 @@ export function AddendumComposer({
             <dl className="space-y-1.5">
               <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2">
                 <dt className="text-muted-foreground">{t('parentTitleLabel')}</dt>
-                <dd className="font-medium text-foreground sm:text-right">{parentTitle}</dd>
+                <dd className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere] sm:text-right">{parentTitle}</dd>
               </div>
               {completedDateLabel ? (
                 <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2">
@@ -811,7 +811,7 @@ export function AddendumComposer({
               {verificationSha256 ? (
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
                   <dt className="text-muted-foreground">{t('parentSha256Label')}</dt>
-                  <dd className="flex items-center gap-1.5">
+                  <dd className="flex flex-wrap items-center gap-1.5">
                     <span
                       className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground"
                       data-testid="addendum-parent-sha256"
@@ -842,10 +842,10 @@ export function AddendumComposer({
                   {parentSigners.map((signer, idx) => {
                     const roleText = signer.roleLabel?.trim() || signer.signerRole?.trim() || null;
                     return (
-                      <li key={signer.id ?? `${signer.name}-${idx}`}>
+                      <li key={signer.id ?? `${signer.name}-${idx}`} className="min-w-0 max-w-full">
                         <Badge variant="secondary" className="max-w-full gap-1 font-normal">
                           <span className="truncate font-medium text-foreground">{signer.name}</span>
-                          {roleText ? <span className="text-muted-foreground">({roleText})</span> : null}
+                          {roleText ? <span className="min-w-0 truncate text-muted-foreground">({roleText})</span> : null}
                         </Badge>
                       </li>
                     );
@@ -1022,7 +1022,7 @@ export function AddendumComposer({
             data-testid="addendum-reference-preview"
           >
             <span className="font-medium text-foreground">{referenceClause.heading}</span>
-            <p className="leading-relaxed text-muted-foreground">{referenceClause.body}</p>
+            <p className="leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{referenceClause.body}</p>
           </div>
 
           <div className="space-y-2.5">

@@ -1506,9 +1506,9 @@ export function OnboardingPacketProgressStrip({
                         <Link
                           to="/$slug/sign/envelopes/$id"
                           params={{ slug, id: doc.envelopeId }}
-                          className="flex min-h-11 min-w-0 flex-1 items-center truncate font-medium text-foreground hover:underline"
+                          className="flex min-h-11 min-w-0 flex-1 items-center font-medium text-foreground hover:underline"
                         >
-                          {doc.docTitle}
+                          <span className="truncate">{doc.docTitle}</span>
                         </Link>
                         <Badge variant={statusVariant} className="shrink-0 text-xs">
                           {statusLabel}
@@ -1557,7 +1557,7 @@ export function OnboardingPacketProgressStrip({
                       <p className="mt-1 text-destructive">{vyState.error}</p>
                     ) : (
                       <>
-                        <p className="mt-1 whitespace-pre-line text-foreground">{vyState.answer}</p>
+                        <p className="mt-1 whitespace-pre-line text-foreground [overflow-wrap:anywhere]">{vyState.answer}</p>
                         <p className="mt-1.5 text-muted-foreground">
                           {t('vySummaryDisclaimer', { name: COWORKER_ROSTER.gm })}
                         </p>
