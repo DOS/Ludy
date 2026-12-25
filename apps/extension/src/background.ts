@@ -6,7 +6,26 @@
 import { consentBlocker, type ConsentMethod } from './consent.ts';
 import { activeAccount, readState, saveState, scopeAddressMatches, type Account, type State } from './state.ts';
 import { recordRecentMeeting, recentMeetingsAccountKey } from './recent-meetings.ts';
-import { clearSessionLiveNotes } from './live-notes-session.ts';
+import {
+  appendSessionLiveNote,
+  cleanQuickNoteText,
+  clearSessionLiveNotes,
+  formatMomentBookmarkPayload,
+  LIVE_NOTE_ELAPSED_MAX,
+  type LiveNoteQuickTagLang,
+} from './live-notes-session.ts';
+import {
+  createLiveNoteQueue,
+  LIVE_NOTE_FLUSH_BEFORE_STOP_MS,
+} from './live-note-queue.ts';
+import {
+  buildFloatingBarConfig,
+  mountFloatingBarIfPermitted,
+  parseFloatingBarMessage,
+  syncFloatingBarInTab,
+  unmountFloatingBarFromTab,
+  type FloatingBarHostApis,
+} from './floating-bar.ts';
 import {
   isOwnSender,
   LOST_KEY,
@@ -19,6 +38,8 @@ import {
   RECORDING_KEY,
   recordingElapsedMs,
   type CaptureStart,
+  type LiveNoteEnqueueReply,
+  type LiveNoteSyncState,
   type LostState,
   type PauseReply,
   type RecordingScope,
@@ -29,7 +50,7 @@ import {
 } from './messages.ts';
 import { createClient, LudyError } from './api.ts';
 import { formatClock } from '@ludy/meeting-recorder';
-import { T } from './strings.ts';
+import { ENGLISH, T } from './strings.ts';
 import { detectActiveMeetingTab, meetingPlatformLabel } from './meeting-detect.ts';
 
 const OFFSCREEN_PATH = 'offscreen.html';
@@ -263,7 +284,166 @@ const pendingStartScopes = new Map<string, RecordingScope>();
 const activeRecordings = new Map<string, RecordingState>();
 const terminalQueues = new Map<string, Promise<void>>();
 let inFlightStartScope: RecordingScope | null = null;
+let activeRecordingTabId: number | null = null;
 const START_NETWORK_TIMEOUT_MS = 3_000;
+
+function extensionLang(): LiveNoteQuickTagLang {
+  return T === ENGLISH ? 'en' : 'vi';
+}
+
+function floatingBarApis(): FloatingBarHostApis {
+  return {
+    permissions: chrome.permissions,
+    scripting: chrome.scripting,
+    tabs: chrome.tabs,
+  };
+}
+
+function validTabId(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? normalizeZero(value) : undefined;
+}
+
+async function resolveCurrentRecordingForSync(): Promise<RecordingState | null> {
+  const stored = readStoredRecording(
+    readStorageProp(await chrome.storage.local.get(RECORDING_KEY).catch(() => undefined), RECORDING_KEY),
+  );
+  if (!stored) return null;
+  const rec = activeRecordings.get(stored.meetingId) ?? stored;
+  if (rec.tabId !== undefined) activeRecordingTabId = rec.tabId;
+  return rec;
+}
+
+async function syncActiveFloatingBar(
+  recording?: RecordingState | null,
+  elapsedOverrideMs?: number,
+  syncOverride?: { pendingCount: number; syncState: LiveNoteSyncState },
+): Promise<void> {
+  const rec = recording ?? (await resolveCurrentRecordingForSync());
+  if (rec?.tabId !== undefined) activeRecordingTabId = rec.tabId;
+  const tabId = rec?.tabId ?? activeRecordingTabId;
+  if (tabId === null || tabId === undefined) return;
+  const now = Date.now();
+  const elapsedMs =
+    isFiniteNonNegative(elapsedOverrideMs)
+      ? normalizeZero(elapsedOverrideMs)
+      : rec
+        ? recordingElapsedMs(rec, now)
+        : 0;
+  const status = syncOverride ?? (await liveNoteQueue.getStatus(rec?.meetingId));
+  await syncFloatingBarInTab(
+    tabId,
+    {
+      type: 'floating-bar:sync',
+      paused: rec?.paused === true,
+      elapsedMs,
+      resumedAt: rec?.paused === true ? null : now,
+      pendingCount: status.pendingCount,
+      syncState: status.syncState,
+    },
+    floatingBarApis(),
+  );
+}
+
+async function mountActiveFloatingBar(recording: RecordingState, tabUrlHint?: string): Promise<void> {
+  const tabId = recording.tabId ?? activeRecordingTabId;
+  if (tabId === null || tabId === undefined) return;
+  let tabUrl: string | undefined = tabUrlHint;
+  if (typeof chrome.tabs?.get === 'function') {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return;
+    tabUrl = typeof tab.url === 'string' ? tab.url : undefined;
+  }
+  if (!tabUrl) return;
+  const status = await liveNoteQueue.getStatus(recording.meetingId);
+  const config = buildFloatingBarConfig({
+    recording,
+    lang: extensionLang(),
+    strings: T,
+    pendingCount: status.pendingCount,
+    syncState: status.syncState,
+  });
+  await mountFloatingBarIfPermitted(tabId, tabUrl, config, floatingBarApis());
+}
+
+async function unmountActiveFloatingBar(tabIdOverride?: number): Promise<void> {
+  const targets = new Set<number>();
+  const override = validTabId(tabIdOverride);
+  if (override !== undefined) targets.add(override);
+  if (activeRecordingTabId !== null) targets.add(activeRecordingTabId);
+  if (targets.size === 0 && override === undefined) {
+    const stored = readStoredRecording(
+      readStorageProp(await chrome.storage.local.get(RECORDING_KEY).catch(() => undefined), RECORDING_KEY),
+    );
+    if (stored?.tabId !== undefined) targets.add(stored.tabId);
+  }
+  if (override === undefined || override === activeRecordingTabId) {
+    activeRecordingTabId = null;
+  }
+  const apis = floatingBarApis();
+  await Promise.all([...targets].map((id) => unmountFloatingBarFromTab(id, apis).catch(() => undefined)));
+}
+
+const liveNoteQueue = createLiveNoteQueue({
+  getSessionArea: () => chrome.storage?.session,
+  sendNote: async (scope, input, options) => {
+    const state = await loadStateSafe();
+    const account = readActiveAccount(state);
+    if (
+      !account ||
+      !isScopeActiveInState(scope, state) ||
+      account.tokenId !== scope.tokenId ||
+      state.apiAddress !== scope.address
+    ) {
+      throw new LudyError('NOT_SIGNED_IN', 401, 'Session changed');
+    }
+    return createClient(state.apiAddress, account.token).appendMeetingNote(input, options);
+  },
+  isScopeStillActive: async (meetingId, scope) => {
+    if (stoppedRecordingIds.has(meetingId)) return false;
+    const [recBag, state] = await Promise.all([
+      chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
+      loadStateSafe().catch(() => null),
+    ]);
+    const rec = readStoredRecording(readStorageProp(recBag, RECORDING_KEY));
+    if (!rec || !state) return false;
+    return (
+      rec.meetingId.toLowerCase() === meetingId.toLowerCase() &&
+      isVerifiedRecordingScopeActive(rec, state) &&
+      rec.orgId === scope.orgId &&
+      rec.address === scope.address &&
+      rec.tokenId === scope.tokenId
+    );
+  },
+  onDelivered: async (event) => {
+    await appendSessionLiveNote(chrome.storage?.session, event.meetingId, {
+      elapsedSeconds: event.item.elapsedSeconds,
+      stamp: event.stamp,
+      text: event.item.isBookmark ? '★' : (event.item.text ?? ''),
+      isBookmark: event.item.isBookmark,
+      savedAt: event.savedAt,
+    }).catch(() => undefined);
+    void syncActiveFloatingBar(undefined, undefined, {
+      pendingCount: event.pendingCount,
+      syncState: event.pendingCount > 0 ? 'queued' : 'saved',
+    });
+  },
+  onStatusChange: (status) => {
+    if (activeRecordingTabId !== null) {
+      void syncActiveFloatingBar(undefined, undefined, {
+        pendingCount: status.pendingCount,
+        syncState: status.syncState,
+      });
+    }
+  },
+});
+
+async function safeWipeLiveNoteQueue(): Promise<void> {
+  try {
+    await liveNoteQueue.wipe().catch(() => undefined);
+  } catch {
+    // Never let session queue wipe errors abort lifecycle cleanup.
+  }
+}
 
 function addBoundedSet(set: Set<string>, id: string): void {
   set.delete(id);
@@ -326,6 +506,7 @@ function readStoredRecording(raw: unknown): RecordingState | undefined {
   const orgId = cleanStoredIdentifier(readStorageProp(raw, 'orgId'));
   const address = cleanStoredIdentifier(readStorageProp(raw, 'address'));
   const tokenId = cleanStoredIdentifier(readStorageProp(raw, 'tokenId'));
+  const tabId = validTabId(readStorageProp(raw, 'tabId'));
   const rawPaused = readStorageProp(raw, 'paused');
   const rawElapsedMs = readStorageProp(raw, 'elapsedMs');
   const rawResumedAt = readStorageProp(raw, 'resumedAt');
@@ -339,6 +520,7 @@ function readStoredRecording(raw: unknown): RecordingState | undefined {
     ...(orgId ? { orgId } : {}),
     ...(address ? { address } : {}),
     ...(tokenId ? { tokenId } : {}),
+    ...(tabId !== undefined ? { tabId } : {}),
     ...(typeof rawPaused === 'boolean' ? { paused: rawPaused } : {}),
     ...(isFiniteNonNegative(rawElapsedMs) ? { elapsedMs: normalizeZero(rawElapsedMs) } : {}),
     ...(isFiniteNonNegative(rawResumedAt) ? { resumedAt: normalizeZero(rawResumedAt) } : {}),
@@ -636,6 +818,8 @@ async function markLost(lost: LostState): Promise<void> {
         await chrome.storage.local.remove(RECORDING_KEY).catch(() => undefined);
       }
       await safeClearSessionLiveNotes();
+      await safeWipeLiveNoteQueue();
+      await unmountActiveFloatingBar(cachedRecording?.tabId);
     }
     if (lost.uploaded) {
       await chrome.storage.local.remove(scopeStorageKey).catch(() => undefined);
@@ -685,6 +869,7 @@ async function markLost(lost: LostState): Promise<void> {
 
 async function removeRecordingKeyWithRetry(): Promise<boolean> {
   await safeClearSessionLiveNotes();
+  await safeWipeLiveNoteQueue();
   const first = await chrome.storage.local.remove(RECORDING_KEY).then(() => true, () => false);
   if (first) return true;
   return chrome.storage.local.remove(RECORDING_KEY).then(() => true, () => false);
@@ -751,6 +936,7 @@ async function rollbackStartedCapture(meetingId: string, reason: 'signedOut' | '
   }
   await serializeMeetingTerminal(meetingId, async () => {
     await removeMatchingRecordingKey(meetingId).catch(() => undefined);
+    await unmountActiveFloatingBar().catch(() => undefined);
     if (!alreadyStopped || uploadedRecordingIds.has(meetingId)) {
       await chrome.storage.local.remove(pendingScopeKey(meetingId)).catch(() => undefined);
     }
@@ -933,6 +1119,7 @@ async function start(request: StartRequest): Promise<StartReply> {
     keepVideo: reply.videoMissing ? false : request.keepVideo,
     micMissing: reply.micMissing,
     ...(reply.videoMissing ? { videoMissing: true } : {}),
+    ...(request.tabId !== undefined ? { tabId: request.tabId } : {}),
     ...scope,
   };
   setBoundedMap(pendingStartScopes, reply.meetingId, scope);
@@ -995,7 +1182,9 @@ async function start(request: StartRequest): Promise<StartReply> {
     return rollbackStartedCapture(reply.meetingId, 'setup');
   }
   if (stopInFlight === null) {
+    activeRecordingTabId = recording.tabId ?? null;
     await setBadge(recording).catch(() => undefined);
+    void mountActiveFloatingBar(recording, request.joinUrl).catch(() => undefined);
   }
   return reply;
 }
@@ -1118,6 +1307,7 @@ async function runPauseToggle(wantPaused: boolean, epoch: number): Promise<Pause
     ...(latest.orgId ? { orgId: latest.orgId } : {}),
     ...(latest.address ? { address: latest.address } : {}),
     ...(latest.tokenId ? { tokenId: latest.tokenId } : {}),
+    ...(latest.tabId !== undefined ? { tabId: latest.tabId } : {}),
     paused: reply.paused,
     elapsedMs: normalizedElapsedMs,
     ...(!reply.paused ? { resumedAt: normalizedResumedAt } : {}),
@@ -1154,6 +1344,7 @@ async function runPauseToggle(wantPaused: boolean, epoch: number): Promise<Pause
     };
   }
   await setBadge(nextRecording, normalizedElapsedMs).catch(() => undefined);
+  void syncActiveFloatingBar(nextRecording, normalizedElapsedMs).catch(() => undefined);
   return reply;
 }
 
@@ -1177,11 +1368,14 @@ async function runStop(myStopEpoch: number): Promise<StopReply> {
   }
   const handoffRecording = pendingStopHandoffRecording;
   pendingStopHandoffRecording = null;
-  const storedExisting = readStoredRecording(
-    readStorageProp(await chrome.storage.local.get(RECORDING_KEY).catch(() => undefined), RECORDING_KEY),
-  );
+  const [storedRecBag, pendingBeforeStop] = await Promise.all([
+    chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
+    liveNoteQueue.peekPendingCount().catch(() => 0),
+  ]);
+  const storedExisting = readStoredRecording(readStorageProp(storedRecBag, RECORDING_KEY));
   const existing = storedExisting ?? handoffRecording ?? undefined;
   if (abortedStartStopEpoch === myStopEpoch && !existing) {
+    await unmountActiveFloatingBar().catch(() => undefined);
     return { ok: false, reason: 'idle' };
   }
   if (existing && !activeRecordings.has(existing.meetingId)) {
@@ -1190,10 +1384,17 @@ async function runStop(myStopEpoch: number): Promise<StopReply> {
   if (existing && stoppedRecordingIds.has(existing.meetingId)) {
     return serializeMeetingTerminal(existing.meetingId, async () => {
       const removed = await removeMatchingRecordingKey(existing.meetingId);
+      await unmountActiveFloatingBar(existing.tabId).catch(() => undefined);
       await setBadge(null).catch(() => undefined);
       await closeOffscreenOnce(existing.meetingId).catch(() => undefined);
       return removed ? { ok: false, reason: 'idle' } : { ok: false, reason: 'error' };
     });
+  }
+  // Flush queued live moment markers/notes within a bounded ~4s window BEFORE capture-stop / recordingStopped (#12817).
+  if (existing && pendingBeforeStop > 0) {
+    await liveNoteQueue
+      .flushBeforeStop(existing.meetingId, { timeoutMs: LIVE_NOTE_FLUSH_BEFORE_STOP_MS })
+      .catch(() => undefined);
   }
   let reply: StopReply | null = null;
   let sendError: unknown = null;
@@ -1287,6 +1488,7 @@ async function runStop(myStopEpoch: number): Promise<StopReply> {
       });
     const [removeResult] = await Promise.allSettled([
       removeAndRefreshBadge,
+      unmountActiveFloatingBar(cachedRecording?.tabId ?? existing?.tabId),
       closeOffscreenOnce(targetMeetingId),
       ...(reply.ok && reply.uploaded ? [chrome.storage.local.remove(pendingScopeKey(reply.meetingId))] : []),
       ...(persistHandoffScopePromise ? [persistHandoffScopePromise] : []),
@@ -1313,17 +1515,156 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       chrome.storage.local.get(RECORDING_KEY),
       loadStateSafe().catch(() => null),
     ])
-      .then(([stored, currentState]) => {
+      .then(async ([stored, currentState]) => {
         if (stopInFlight || epoch !== stopEpoch || gen !== badgeGeneration) return;
         const storedState = readStoredRecording(readStorageProp(stored, RECORDING_KEY));
         if (!storedState) return;
         const state = activeRecordings.get(storedState.meetingId) ?? storedState;
         if (state.paused === true || stoppedRecordingIds.has(state.meetingId)) return;
         if (!currentState || !isScopeActiveInState(state, currentState)) return;
-        return setBadge(state, tick.elapsedMs);
+        await setBadge(state, tick.elapsedMs);
+        void syncActiveFloatingBar(state, tick.elapsedMs).catch(() => undefined);
       })
       .catch(() => undefined);
     return undefined;
+  }
+  if (msgType === 'live-note:enqueue') {
+    // Popup-only live-note enqueue path: reject messages coming from any tab context.
+    if (readOwnProp(sender, 'tab') !== undefined) {
+      safeRespond(respond, { ok: false, handled: true, code: 'INVALID', pendingCount: 0 } satisfies LiveNoteEnqueueReply);
+      return undefined;
+    }
+    void (async (): Promise<LiveNoteEnqueueReply> => {
+      const meetingId = cleanStoredIdentifier(readStorageProp(raw, 'meetingId'));
+      const rawElapsed = readStorageProp(raw, 'elapsedSeconds');
+      const isBookmark = readStorageProp(raw, 'isBookmark') === true;
+      const rawText = readStorageProp(raw, 'text');
+      const text = isBookmark ? undefined : typeof rawText === 'string' ? cleanQuickNoteText(rawText) : '';
+      if (!meetingId || !isFiniteNonNegative(rawElapsed) || (!isBookmark && !text)) {
+        return { ok: false, handled: true, code: 'INVALID', pendingCount: await liveNoteQueue.peekPendingCount() };
+      }
+      const [recBag, state] = await Promise.all([
+        chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
+        loadStateSafe().catch(() => null),
+      ]);
+      const rec = readStoredRecording(readStorageProp(recBag, RECORDING_KEY));
+      if (
+        !rec ||
+        !state ||
+        stoppedRecordingIds.has(rec.meetingId) ||
+        rec.meetingId.toLowerCase() !== meetingId.toLowerCase() ||
+        !isVerifiedRecordingScopeActive(rec, state) ||
+        !rec.orgId ||
+        !rec.address ||
+        !rec.tokenId
+      ) {
+        return { ok: false, handled: true, code: 'IDLE', pendingCount: 0 };
+      }
+      const elapsedSeconds = Math.min(LIVE_NOTE_ELAPSED_MAX, Math.floor(rawElapsed));
+      const res = await liveNoteQueue.enqueue({
+        meetingId: rec.meetingId,
+        scope: { orgId: rec.orgId, address: rec.address, tokenId: rec.tokenId },
+        elapsedSeconds,
+        ...(!isBookmark && text !== undefined ? { text } : {}),
+        isBookmark,
+      });
+      return res.ok ? { ...res, handled: true } : { ...res, handled: true };
+    })().then(
+      (res) => safeRespond(respond, res),
+      () => safeRespond(respond, { ok: false, handled: true, code: 'FAILED', pendingCount: 0 } satisfies LiveNoteEnqueueReply),
+    );
+    return true;
+  }
+  if (msgType === 'live-note:queue-status') {
+    if (readOwnProp(sender, 'tab') !== undefined) {
+      safeRespond(respond, { ok: false, handled: true, pendingCount: 0, syncState: 'idle' });
+      return undefined;
+    }
+    const meetingId = cleanStoredIdentifier(readStorageProp(raw, 'meetingId'));
+    void liveNoteQueue.getStatus(meetingId).then(
+      (status) => safeRespond(respond, { ok: true, handled: true, ...status }),
+      () => safeRespond(respond, { ok: false, handled: true, pendingCount: 0, syncState: 'idle' }),
+    );
+    return true;
+  }
+  if (typeof msgType === 'string' && msgType.startsWith('floating-bar:')) {
+    const action = parseFloatingBarMessage(raw);
+    if (!action) {
+      safeRespond(respond, { ok: false, code: 'INVALID' });
+      return undefined;
+    }
+    const senderTab = readOwnProp(sender, 'tab');
+    const senderTabId = validTabId(readOwnProp(senderTab, 'id'));
+    const senderTabUrl = readOwnProp(senderTab, 'url');
+    const senderFrameId = readOwnProp(sender, 'frameId');
+    if (senderTabId === undefined || (senderFrameId !== undefined && senderFrameId !== 0)) {
+      safeRespond(respond, { ok: false, code: 'UNAUTHORIZED' });
+      return undefined;
+    }
+    void (async () => {
+      const [recBag, state] = await Promise.all([
+        chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
+        loadStateSafe().catch(() => null),
+      ]);
+      const rec = readStoredRecording(readStorageProp(recBag, RECORDING_KEY));
+      if (rec?.tabId !== undefined) activeRecordingTabId = rec.tabId;
+      const expectedTabId = rec?.tabId ?? activeRecordingTabId;
+      if (
+        !rec ||
+        !state ||
+        expectedTabId === null ||
+        expectedTabId === undefined ||
+        senderTabId !== expectedTabId ||
+        stoppedRecordingIds.has(rec.meetingId) ||
+        !isVerifiedRecordingScopeActive(rec, state) ||
+        !rec.orgId ||
+        !rec.address ||
+        !rec.tokenId
+      ) {
+        return { ok: false, code: 'UNAUTHORIZED' };
+      }
+      if (typeof senderTabUrl === 'string' && !detectActiveMeetingTab({ url: senderTabUrl })) {
+        return { ok: false, code: 'UNAUTHORIZED' };
+      }
+      if (action.type === 'floating-bar:pause') {
+        const res = await setPaused(true);
+        return { ok: res.ok };
+      }
+      if (action.type === 'floating-bar:resume') {
+        const res = await setPaused(false);
+        return { ok: res.ok };
+      }
+      if (action.type === 'floating-bar:stop') {
+        const res = await stop();
+        return { ok: res.ok };
+      }
+      if (action.type === 'floating-bar:sync-request') {
+        await syncActiveFloatingBar(rec);
+        return { ok: true };
+      }
+      const elapsedSeconds =
+        action.elapsedSeconds !== undefined
+          ? action.elapsedSeconds
+          : Math.min(LIVE_NOTE_ELAPSED_MAX, Math.max(0, Math.floor(recordingElapsedMs(rec) / 1000)));
+      const text =
+        action.type === 'floating-bar:marker'
+          ? formatMomentBookmarkPayload(action.tagId, extensionLang())
+          : action.text;
+      const queued = await liveNoteQueue.enqueue({
+        meetingId: rec.meetingId,
+        scope: { orgId: rec.orgId, address: rec.address, tokenId: rec.tokenId },
+        elapsedSeconds,
+        text,
+        isBookmark: false,
+      });
+      return queued.ok
+        ? { ok: true, status: queued.status, pendingCount: queued.pendingCount }
+        : { ok: false, code: queued.code, pendingCount: queued.pendingCount };
+    })().then(
+      (res) => safeRespond(respond, res),
+      () => safeRespond(respond, { ok: false, code: 'FAILED' }),
+    );
+    return true;
   }
   if (msgType === 'pause') {
     void setPaused(true).then(
@@ -1371,9 +1712,41 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   return undefined;
 });
 
-chrome.tabs?.onUpdated?.addListener((_tabId, changeInfo, tab) => {
+chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
   if (tab?.active !== false && (changeInfo.url !== undefined || changeInfo.status === 'complete' || changeInfo.title !== undefined)) {
     void refreshLiveMeetingBadge();
+  }
+  if (
+    (changeInfo.status === 'complete' || changeInfo.url !== undefined) &&
+    (activeRecordingTabId === null || tabId === activeRecordingTabId)
+  ) {
+    void Promise.all([
+      chrome.storage.local.get(RECORDING_KEY).catch(() => undefined),
+      loadStateSafe().catch(() => null),
+    ]).then(([recBag, state]) => {
+      const rec = readStoredRecording(readStorageProp(recBag, RECORDING_KEY));
+      const expectedTabId = rec?.tabId ?? activeRecordingTabId;
+      if (expectedTabId !== tabId) return;
+      if (rec?.tabId !== undefined) activeRecordingTabId = rec.tabId;
+      if (!rec || !state || !isVerifiedRecordingScopeActive(rec, state) || stoppedRecordingIds.has(rec.meetingId)) {
+        void unmountActiveFloatingBar(tabId);
+        return;
+      }
+      const url = typeof tab?.url === 'string' ? tab.url : changeInfo.url;
+      if (typeof url === 'string' && !detectActiveMeetingTab({ url })) {
+        void unmountFloatingBarFromTab(tabId, floatingBarApis());
+        return;
+      }
+      if (changeInfo.status === 'complete') {
+        void mountActiveFloatingBar(rec, url).catch(() => undefined);
+      }
+    });
+  }
+});
+
+chrome.tabs?.onRemoved?.addListener((tabId) => {
+  if (activeRecordingTabId !== null && tabId === activeRecordingTabId) {
+    activeRecordingTabId = null;
   }
 });
 
@@ -1390,8 +1763,13 @@ chrome.permissions?.onAdded?.addListener(() => {
   void refreshLiveMeetingBadge();
 });
 
-chrome.permissions?.onRemoved?.addListener(() => {
+chrome.permissions?.onRemoved?.addListener((removed) => {
   void refreshLiveMeetingBadge();
+  const droppedScripting = Array.isArray(removed?.permissions) && removed.permissions.includes('scripting');
+  const droppedOrigins = Array.isArray(removed?.origins) && removed.origins.length > 0;
+  if (droppedScripting || droppedOrigins) {
+    void unmountActiveFloatingBar();
+  }
 });
 
 async function stopIfStoredRecordingInvalidated(
@@ -1487,14 +1865,18 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
       void stopIfStoredRecordingInvalidated(seq, observedStartSeq, forceStopOnScopeChange, forceStopInFlight);
     }
   }
+  let oldRecTabId: number | undefined;
   if (hasRecordingChange) {
     const recordingChange = readOwnProp(changes, RECORDING_KEY);
+    oldRecTabId = readStoredRecording(readOwnProp(recordingChange, 'oldValue'))?.tabId;
     if (readStoredRecording(readOwnProp(recordingChange, 'newValue')) === undefined) {
       shouldClearLiveNotes = true;
     }
   }
   if (shouldClearLiveNotes) {
     void safeClearSessionLiveNotes();
+    void safeWipeLiveNoteQueue();
+    void unmountActiveFloatingBar(oldRecTabId);
   }
   if (hasRecordingChange || hasLostChange || hasStateChange) {
     if (typeof chrome.tabs?.query === 'function') {

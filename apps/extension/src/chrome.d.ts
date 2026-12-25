@@ -17,9 +17,16 @@ declare namespace chrome {
       web_accessible_resources?: Array<{ resources?: string[]; matches?: string[] }>;
       icons?: Record<string, string>;
     };
+    interface MessageSender {
+      id?: string;
+      tab?: chrome.tabs.Tab;
+      url?: string;
+      frameId?: number;
+    }
     function sendMessage(message: unknown): Promise<unknown>;
     const onMessage: {
-      addListener(listener: (message: unknown, sender: unknown, sendResponse: (response?: unknown) => void) => boolean | void): void;
+      addListener(listener: (message: unknown, sender: MessageSender, sendResponse: (response?: unknown) => void) => boolean | void): void;
+      removeListener(listener: (message: unknown, sender: MessageSender, sendResponse: (response?: unknown) => void) => boolean | void): void;
     };
     function getContexts(filter: { contextTypes: string[] }): Promise<unknown[]>;
   }
@@ -66,6 +73,8 @@ declare namespace chrome {
       windowId?: number;
     }
     function query(query: { active: boolean; currentWindow?: boolean; lastFocusedWindow?: boolean }): Promise<Tab[]>;
+    function get(tabId: number): Promise<Tab>;
+    function sendMessage(tabId: number, message: unknown): Promise<unknown>;
     function create(properties: { url: string }): Promise<Tab>;
     // The tab of the extension page that asks, and closing a tab: neither needs the `tabs` permission.
     function getCurrent(): Promise<Tab | undefined>;
@@ -75,6 +84,9 @@ declare namespace chrome {
     };
     const onActivated: {
       addListener(listener: (activeInfo: { tabId: number; windowId: number }) => void): void;
+    };
+    const onRemoved: {
+      addListener(listener: (tabId: number, removeInfo: { windowId: number; isWindowClosing: boolean }) => void): void;
     };
   }
   namespace windows {

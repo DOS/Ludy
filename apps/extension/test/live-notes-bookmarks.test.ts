@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createClient } from '../src/api.ts';
 import {
+  CANONICAL_LIVE_MOMENT_TAGS,
   LIVE_NOTE_ELAPSED_MAX,
   LIVE_NOTE_QUICK_TAGS,
   LIVE_NOTE_TEXT_MAX,
@@ -18,7 +19,9 @@ import {
   formatMomentBookmarkPayload,
   formatSessionLiveNotesForCopy,
   loadSessionLiveNotes,
+  momentTagLabel,
   readSessionLiveNotes,
+  resolveMomentShortcutTag,
   type LiveNoteQuickTagId,
   type LiveNoteQuickTagLang,
   type LiveNoteSessionEntry,
@@ -132,46 +135,79 @@ describe('session-only live notes storage helper (#8827)', () => {
     expect(await loadSessionLiveNotes(session, MEETING_ID)).toEqual([]);
   });
 
-  it('detects, applies, and formats 1-tap VI/EN Moment Tags while remaining backward-tolerant for legacy [Câu hỏi]/[Question] (#9708, #12365)', () => {
-    expect(LIVE_NOTE_QUICK_TAGS.map((t) => t.id)).toEqual(['important', 'action', 'decision', 'pricing']);
+  it('detects, applies, and formats canonical 5+1 VI/EN Moment Tags and IME-safe Alt+1..5 shortcuts (#9708, #12365, #12817)', () => {
+    expect(CANONICAL_LIVE_MOMENT_TAGS.map((t) => [t.id, t.shortcutDigit])).toEqual([
+      ['decision', 1],
+      ['pricing', 2],
+      ['action', 3],
+      ['risk', 4],
+      ['question', 5],
+    ]);
+    expect(LIVE_NOTE_QUICK_TAGS.map((t) => t.id)).toEqual([
+      'decision',
+      'pricing',
+      'action',
+      'risk',
+      'question',
+      'important',
+    ]);
     expect(LIVE_NOTE_QUICK_TAGS.map((t) => t.elementId)).toEqual([
-      'rec-tag-important',
-      'rec-tag-action',
       'rec-tag-decision',
       'rec-tag-pricing',
+      'rec-tag-action',
+      'rec-tag-risk',
+      'rec-tag-question',
+      'rec-tag-important',
     ]);
 
     expect(detectLiveNoteQuickTagId('[Quan trọng] Mốc bàn giao', 'vi')).toBe('important');
     expect(detectLiveNoteQuickTagId('[Việc cần làm] Gửi hợp đồng', 'vi')).toBe('action');
     expect(detectLiveNoteQuickTagId('[Quyết định] Chốt giá 15tr', 'vi')).toBe('decision');
     expect(detectLiveNoteQuickTagId('[Giá/Chốt] Giảm 10%', 'vi')).toBe('pricing');
+    expect(detectLiveNoteQuickTagId('[Rủi ro] Trễ tiến độ', 'vi')).toBe('risk');
+    expect(detectLiveNoteQuickTagId('[Câu hỏi] Khi nào nghiệm thu?', 'vi')).toBe('question');
     expect(detectLiveNoteQuickTagId('[Important] Key milestone', 'en')).toBe('important');
     expect(detectLiveNoteQuickTagId('[Action] Send quote', 'en')).toBe('action');
     expect(detectLiveNoteQuickTagId('[Decision] Finalize scope', 'en')).toBe('decision');
     expect(detectLiveNoteQuickTagId('[Pricing/Deal] 10% discount', 'en')).toBe('pricing');
+    expect(detectLiveNoteQuickTagId('[Risk] Tight deadline', 'en')).toBe('risk');
+    expect(detectLiveNoteQuickTagId('[Question] Timeline?', 'en')).toBe('question');
     // Recognizes canonical prefixes across both languages.
     expect(detectLiveNoteQuickTagId('[Decision] Chốt giá', 'vi')).toBe('decision');
     expect(detectLiveNoteQuickTagId('[Quyết định] Finalize', 'en')).toBe('decision');
     expect(detectLiveNoteQuickTagId('[Pricing/Deal] Chốt giá', 'vi')).toBe('pricing');
-    // Legacy [Câu hỏi]/[Question] is no longer an active canonical chip, but is stripped cleanly on replace.
-    expect(detectLiveNoteQuickTagId('[Câu hỏi] Khi nào nghiệm thu?', 'vi')).toBeNull();
-    expect(detectLiveNoteQuickTagId('[Question] Timeline?', 'en')).toBeNull();
+    expect(detectLiveNoteQuickTagId('[Risk] Rủi ro tồn kho', 'vi')).toBe('risk');
     // Preserves unrelated bracketed text.
     expect(detectLiveNoteQuickTagId('[Sprint 12] Chốt giá', 'vi')).toBeNull();
     expect(detectLiveNoteQuickTagId('Chốt giá [Quyết định]', 'vi')).toBeNull();
+
+    // IME-safe Alt+1..5 shortcut resolution (supports macOS Option via event.code and rejects IME/Ctrl/Meta).
+    expect(resolveMomentShortcutTag({ altKey: true, code: 'Digit1', key: '¡' })?.id).toBe('decision');
+    expect(resolveMomentShortcutTag({ altKey: true, code: 'Digit2', key: '2' })?.id).toBe('pricing');
+    expect(resolveMomentShortcutTag({ altKey: true, code: 'Digit3', key: '3' })?.id).toBe('action');
+    expect(resolveMomentShortcutTag({ altKey: true, code: 'Digit4', key: '4' })?.id).toBe('risk');
+    expect(resolveMomentShortcutTag({ altKey: true, code: 'Digit5', key: '5' })?.id).toBe('question');
+    expect(resolveMomentShortcutTag({ altKey: true, code: 'Digit1', isComposing: true })).toBeNull();
+    expect(resolveMomentShortcutTag({ altKey: true, code: 'Digit1', keyCode: 229 })).toBeNull();
+    expect(resolveMomentShortcutTag({ altKey: true, ctrlKey: true, code: 'Digit1' })).toBeNull();
+    expect(resolveMomentShortcutTag({ altKey: true, metaKey: true, code: 'Digit1' })).toBeNull();
+    expect(resolveMomentShortcutTag({ altKey: false, code: 'Digit1', key: '1' })).toBeNull();
 
     // Insertion on empty or plain text.
     expect(applyLiveNoteQuickTagPrefix('', 'decision', 'vi')).toBe('[Quyết định] ');
     expect(applyLiveNoteQuickTagPrefix('Chốt giá 15tr', 'decision', 'vi')).toBe('[Quyết định] Chốt giá 15tr');
     expect(applyLiveNoteQuickTagPrefix('  Send invoice', 'action', 'en')).toBe('[Action] Send invoice');
     expect(applyLiveNoteQuickTagPrefix('Chốt gói năm', 'pricing', 'vi')).toBe('[Giá/Chốt] Chốt gói năm');
+    expect(applyLiveNoteQuickTagPrefix('Thiếu kho', 'risk', 'vi')).toBe('[Rủi ro] Thiếu kho');
+    expect(applyLiveNoteQuickTagPrefix('Khi nào giao?', 'question', 'vi')).toBe('[Câu hỏi] Khi nào giao?');
     // Unrelated [bracket] text is preserved after the canonical tag.
     expect(applyLiveNoteQuickTagPrefix('[Sprint 12] Chốt giá', 'important', 'vi')).toBe('[Quan trọng] [Sprint 12] Chốt giá');
-    // Switching tags never stacks, including from legacy [Câu hỏi]/[Question] and across VI <-> EN.
+    // Switching tags never stacks, including across VI <-> EN.
     expect(applyLiveNoteQuickTagPrefix('[Quyết định] Chốt giá', 'action', 'vi')).toBe('[Việc cần làm] Chốt giá');
     expect(applyLiveNoteQuickTagPrefix('[Decision] Chốt giá', 'pricing', 'vi')).toBe('[Giá/Chốt] Chốt giá');
     expect(applyLiveNoteQuickTagPrefix('[Câu hỏi] Khi nào giao?', 'important', 'vi')).toBe('[Quan trọng] Khi nào giao?');
     expect(applyLiveNoteQuickTagPrefix('[Question] Timeline?', 'decision', 'en')).toBe('[Decision] Timeline?');
+    expect(applyLiveNoteQuickTagPrefix('[Rủi ro] Trễ hạn', 'question', 'vi')).toBe('[Câu hỏi] Trễ hạn');
     expect(applyLiveNoteQuickTagPrefix('[Việc cần làm]', 'decision', 'en')).toBe('[Decision] ');
     // Respects LIVE_NOTE_TEXT_MAX cap.
     const longBody = 'a'.repeat(LIVE_NOTE_TEXT_MAX);
@@ -182,16 +218,21 @@ describe('session-only live notes storage helper (#8827)', () => {
     expect(formatMomentBookmarkPayload('action', 'vi', '')).toBe('[Việc cần làm]');
     expect(formatMomentBookmarkPayload('decision', 'vi', '   \t\n  ')).toBe('[Quyết định]');
     expect(formatMomentBookmarkPayload('pricing', 'vi', '\u200B\uFEFF')).toBe('[Giá/Chốt]');
+    expect(formatMomentBookmarkPayload('risk', 'vi', '')).toBe('[Rủi ro]');
+    expect(formatMomentBookmarkPayload('question', 'vi', '')).toBe('[Câu hỏi]');
     expect(formatMomentBookmarkPayload('important', 'en')).toBe('[Important]');
     expect(formatMomentBookmarkPayload('action', 'en', '  ')).toBe('[Action]');
     expect(formatMomentBookmarkPayload('decision', 'en', '')).toBe('[Decision]');
     expect(formatMomentBookmarkPayload('pricing', 'en')).toBe('[Pricing/Deal]');
+    expect(formatMomentBookmarkPayload('risk', 'en')).toBe('[Risk]');
+    expect(formatMomentBookmarkPayload('question', 'en')).toBe('[Question]');
 
     // formatMomentBookmarkPayload: non-empty draft -> applies, switches, or toggles off without stacking.
     expect(formatMomentBookmarkPayload('important', 'vi', 'Chốt hợp đồng')).toBe('[Quan trọng] Chốt hợp đồng');
     expect(formatMomentBookmarkPayload('pricing', 'vi', '[Quan trọng] Chốt hợp đồng')).toBe('[Giá/Chốt] Chốt hợp đồng');
     expect(formatMomentBookmarkPayload('pricing', 'vi', '[Giá/Chốt] Chốt hợp đồng')).toBe('Chốt hợp đồng');
     expect(formatMomentBookmarkPayload('decision', 'vi', '[Decision] Chốt hợp đồng')).toBe('Chốt hợp đồng');
+    expect(formatMomentBookmarkPayload('question', 'vi', '[Câu hỏi] Khi nào?')).toBe('Khi nào?');
     expect(formatMomentBookmarkPayload('important', 'vi', '[Quan trọng] ')).toBe('');
     expect(formatMomentBookmarkPayload('decision', 'en', '[Câu hỏi] Timeline?')).toBe('[Decision] Timeline?');
     expect(formatMomentBookmarkPayload('important', 'fr' as LiveNoteQuickTagLang)).toBe('[Quan trọng]');
@@ -460,7 +501,7 @@ describe('session live notes hardening (#10277)', () => {
     expect(detectLiveNoteQuickTagId(nfdDecision, 'vi')).toBe('decision');
     expect(detectLiveNoteQuickTagId(nfdAction, 'vi')).toBe('action');
     expect(detectLiveNoteQuickTagId(nfdPricing, 'vi')).toBe('pricing');
-    expect(detectLiveNoteQuickTagId(nfdLegacyQuestion, 'vi')).toBeNull();
+    expect(detectLiveNoteQuickTagId(nfdLegacyQuestion, 'vi')).toBe('question');
     expect(detectLiveNoteQuickTagId(`\u200B\uFEFF\u202E ${nfdDecision}`, 'vi')).toBe('decision');
     expect(detectLiveNoteQuickTagId('\u200B[Decision]\u200B Finalize', 'en')).toBe('decision');
     expect(detectLiveNoteQuickTagId('[Decision]\u202EChốt', 'en')).toBeNull();
@@ -683,7 +724,10 @@ describe('bilingual live quick notes strings (#8827, #9708, #12365)', () => {
       'recBookmark',
       'recBookmarkLabel',
       'recQuickTagGroupLabel',
+      'recMomentRisk',
+      'recMomentQuestion',
       'recMomentSaved',
+      'recMomentQueued',
       'consentRemembered',
       'recNoteTimestampTitle',
       'recNoteTimestampFrozenTitle',
@@ -692,6 +736,23 @@ describe('bilingual live quick notes strings (#8827, #9708, #12365)', () => {
       'recQuickNoteSave',
       'recBookmarkSaved',
       'recNoteSaved',
+      'recNoteQueued',
+      'recSyncSaved',
+      'recSyncQueued',
+      'recSyncFailed',
+      'recQueueFull',
+      'floatingBarLabel',
+      'floatingBarDragLabel',
+      'floatingBarCollapse',
+      'floatingBarExpand',
+      'floatingBarNotePlaceholder',
+      'floatingBarNoteSave',
+      'floatingBarPause',
+      'floatingBarResume',
+      'floatingBarStop',
+      'floatingBarStatusSaved',
+      'floatingBarStatusQueued',
+      'floatingBarStatusError',
       'recNoteTooLong',
       'recNoteEnded',
       'recNoteFailed',
@@ -711,10 +772,10 @@ describe('bilingual live quick notes strings (#8827, #9708, #12365)', () => {
       }
     }
     for (const tag of LIVE_NOTE_QUICK_TAGS) {
-      expect(VIETNAMESE.recMomentTags[tag.id]).toBe(tag.labels.vi);
-      expect(ENGLISH.recMomentTags[tag.id]).toBe(tag.labels.en);
-      expect(VIETNAMESE.recMomentTags[tag.id]).not.toContain('\u2014');
-      expect(ENGLISH.recMomentTags[tag.id]).not.toContain('\u2014');
+      expect(momentTagLabel(tag.id, VIETNAMESE)).toBe(tag.labels.vi);
+      expect(momentTagLabel(tag.id, ENGLISH)).toBe(tag.labels.en);
+      expect(momentTagLabel(tag.id, VIETNAMESE)).not.toContain('\u2014');
+      expect(momentTagLabel(tag.id, ENGLISH)).not.toContain('\u2014');
     }
   });
 });
@@ -1226,6 +1287,8 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       const actionChip = idMap.get('rec-tag-action')!;
       const decisionChip = idMap.get('rec-tag-decision')!;
       const pricingChip = idMap.get('rec-tag-pricing')!;
+      const riskChip = idMap.get('rec-tag-risk')!;
+      const questionChip = idMap.get('rec-tag-question')!;
       const timestampEl = idMap.get('rec-note-timestamp')!;
       const noteInput = idMap.get('rec-note-input')!;
       const notesHeader = idMap.get('rec-notes-header')!;
@@ -1238,6 +1301,13 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       expect(actionChip.textContent).toBe('Việc cần làm');
       expect(decisionChip.textContent).toBe('Quyết định');
       expect(pricingChip.textContent).toBe('Giá/Chốt');
+      expect(riskChip.textContent).toBe('Rủi ro');
+      expect(questionChip.textContent).toBe('Câu hỏi');
+      expect(decisionChip.attributes['aria-keyshortcuts']).toBe('Alt+1');
+      expect(pricingChip.attributes['aria-keyshortcuts']).toBe('Alt+2');
+      expect(actionChip.attributes['aria-keyshortcuts']).toBe('Alt+3');
+      expect(riskChip.attributes['aria-keyshortcuts']).toBe('Alt+4');
+      expect(questionChip.attributes['aria-keyshortcuts']).toBe('Alt+5');
       expect(noteInput.attributes['aria-describedby']).toBe('rec-note-timestamp');
       expect(timestampEl.textContent).toBe('[01:05]');
       expect(timestampEl.attributes['data-frozen']).toBe('false');
