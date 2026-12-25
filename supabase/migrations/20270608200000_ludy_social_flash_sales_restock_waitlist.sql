@@ -27,7 +27,49 @@ ALTER TABLE ludy_social.landing_page_catalog_item
   ADD COLUMN IF NOT EXISTS flash_ends_at timestamptz NULL,
   ADD COLUMN IF NOT EXISTS quantity_cap integer NULL,
   ADD COLUMN IF NOT EXISTS quantity_sold integer NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS out_of_stock boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS out_of_stock boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS archived_at timestamptz NULL;
+
+-- Make sort_order nullable for archived historical items and defer the unique constraint so
+-- in-place reordering / inserting ahead of kept items works atomically inside one transaction (#12849).
+ALTER TABLE ludy_social.landing_page_catalog_item
+  ALTER COLUMN sort_order DROP NOT NULL;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'ludy_social.landing_page_catalog_item'::regclass
+      AND conname = 'landing_page_catalog_item_page_sort_uq'
+      AND NOT condeferrable
+  ) THEN
+    ALTER TABLE ludy_social.landing_page_catalog_item
+      DROP CONSTRAINT landing_page_catalog_item_page_sort_uq;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'ludy_social.landing_page_catalog_item'::regclass
+      AND conname = 'landing_page_catalog_item_page_sort_uq'
+  ) THEN
+    ALTER TABLE ludy_social.landing_page_catalog_item
+      ADD CONSTRAINT landing_page_catalog_item_page_sort_uq
+      UNIQUE (org_id, page_id, sort_order) DEFERRABLE INITIALLY DEFERRED;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'ludy_social.landing_page_catalog_item'::regclass
+      AND conname = 'landing_page_catalog_item_archive_ck'
+  ) THEN
+    ALTER TABLE ludy_social.landing_page_catalog_item
+      ADD CONSTRAINT landing_page_catalog_item_archive_ck
+      CHECK (
+        (archived_at IS NULL AND sort_order IS NOT NULL)
+        OR (archived_at IS NOT NULL AND sort_order IS NULL AND active = false)
+      );
+  END IF;
+END $$;
 
 DO $$
 BEGIN

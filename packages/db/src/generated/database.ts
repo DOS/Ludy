@@ -12350,7 +12350,7 @@ export interface SocialLandingPageCatalogItemTable {
   org_id: string;
   id: Generated<string>;
   page_id: string;
-  sort_order: Generated<number>;
+  sort_order: number | null;
   source_kind: string;
   source_id: string | null;
   display_title: string;
@@ -12372,6 +12372,7 @@ export interface SocialLandingPageCatalogItemTable {
   quantity_cap: number | null;
   quantity_sold: Generated<number>;
   out_of_stock: Generated<boolean>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_social.landing_page_submission */

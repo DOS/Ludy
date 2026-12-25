@@ -90,7 +90,7 @@ export type RestockWaitlistCancelResult = z.infer<typeof zRestockWaitlistCancelR
 
 export const zRestockWaitlistDraftNoticeInput = z.strictObject({
   waitlistId: zId,
-  language: z.enum(['vi', 'en']).default('vi'),
+  language: z.enum(['vi', 'en']).optional(),
 });
 export type RestockWaitlistDraftNoticeInput = z.infer<typeof zRestockWaitlistDraftNoticeInput>;
 

@@ -80,7 +80,7 @@ function isCatalogItemSoldOut(outOfStock: boolean, quantityCap: number | null, q
 
 interface CatalogItemDbRow {
   id: string;
-  sort_order: number;
+  sort_order: number | null;
   source_kind: string;
   source_id: string | null;
   display_title: string;
@@ -109,7 +109,7 @@ function mapCatalogItemRow(r: CatalogItemDbRow, nowMs: number): LandingPageCatal
   const soldOut = isCatalogItemSoldOut(r.out_of_stock, r.quantity_cap, r.quantity_sold);
   return {
     id: r.id,
-    sortOrder: r.sort_order,
+    sortOrder: r.sort_order ?? 0,
     sourceKind: r.source_kind as LandingPageCatalogSourceKind,
     sourceId: r.source_id,
     displayTitle: r.display_title,
@@ -269,6 +269,7 @@ async function loadPageCounts(ctx: Pick<QueryContext, 'trx' | 'orgId'>, pageIds:
       FROM ludy_social.landing_page_catalog_item
       WHERE org_id = ${ctx.orgId}::uuid
         AND page_id = ANY(${pageIds}::uuid[])
+        AND archived_at IS NULL
       GROUP BY page_id
     `.execute(ctx.trx),
   ]);
@@ -321,6 +322,7 @@ async function loadCatalogItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, pageId
     ])
     .where('org_id', '=', ctx.orgId)
     .where('page_id', '=', pageId)
+    .where('archived_at', 'is', null)
     .orderBy('sort_order', 'asc')
     .orderBy('id', 'asc')
     .execute();
@@ -869,13 +871,14 @@ async function replaceCatalogItemsInTrx(
     }
   }
 
-  // Lock existing catalog items in deterministic UUID order and upsert in place so existing IDs,
-  // `quantity_sold` counters, and restock waitlist links are preserved across catalog edits (#12849).
+  // Lock existing live (non-archived) catalog items in deterministic UUID order and upsert in place so
+  // existing IDs, `quantity_sold` counters, and restock waitlist links are preserved across catalog edits (#12849).
   const ownedRows = await ctx.trx
     .selectFrom('ludy_social.landing_page_catalog_item')
     .select(['id', 'quantity_cap', 'quantity_sold', 'out_of_stock', 'active'])
     .where('org_id', '=', ctx.orgId)
     .where('page_id', '=', input.pageId)
+    .where('archived_at', 'is', null)
     .orderBy('id', 'asc')
     .forUpdate()
     .execute();
@@ -905,30 +908,43 @@ async function replaceCatalogItemsInTrx(
     }
   }
 
+  const archiveRemovedRow = async (catalogItemId: string) => {
+    await ctx.trx
+      .updateTable('ludy_social.landing_page_catalog_item')
+      .set({
+        archived_at: ctx.now,
+        active: false,
+        sort_order: null,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', catalogItemId)
+      .execute();
+  };
+
   const removedRows = ownedRows.filter((r) => !reusedIds.has(r.id));
   for (const removed of removedRows) {
+    // Archive removed items that already have sales or waitlist history so historical references stay intact
+    // without permanently consuming the 12-item live catalog limit (#12849).
     if (removed.quantity_sold > 0) {
-      throw new DomainError(
-        'CATALOG_ITEM_IN_USE',
-        409,
-        'Không thể xóa sản phẩm đã có đơn mua; hãy tắt hiển thị thay vì xóa',
-        { catalogItemId: removed.id },
-      );
+      await archiveRemovedRow(removed.id);
+      continue;
     }
+    await sql`SAVEPOINT sp_catalog_item_del`.execute(ctx.trx);
     try {
       await ctx.trx
         .deleteFrom('ludy_social.landing_page_catalog_item')
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', removed.id)
         .execute();
+      await sql`RELEASE SAVEPOINT sp_catalog_item_del`.execute(ctx.trx);
     } catch (error) {
+      await sql`ROLLBACK TO SAVEPOINT sp_catalog_item_del`.execute(ctx.trx);
+      await sql`RELEASE SAVEPOINT sp_catalog_item_del`.execute(ctx.trx);
       if ((error as { code?: string }).code === '23503') {
-        throw new DomainError(
-          'CATALOG_ITEM_IN_USE',
-          409,
-          'Không thể xóa sản phẩm đang có khách đăng ký chờ báo có hàng; hãy tắt hiển thị thay vì xóa',
-          { catalogItemId: removed.id },
-        );
+        await archiveRemovedRow(removed.id);
+        continue;
       }
       throw error;
     }
@@ -998,6 +1014,7 @@ async function replaceCatalogItemsInTrx(
           quantity_cap: nextCap,
           quantity_sold: 0,
           out_of_stock: nextOutOfStock,
+          archived_at: null,
           currency: item.currency,
           vat_rate: item.vatRate,
           max_qty: item.maxQty,
@@ -1405,6 +1422,7 @@ export const landingPageCatalogRestock = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('page_id', '=', input.pageId)
       .where('id', '=', input.catalogItemId)
+      .where('archived_at', 'is', null)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) {
@@ -1502,23 +1520,48 @@ export const landingPageCatalogReleaseReservation = defineCommand({
     }
     const orderedIds = [...byId.keys()].sort();
     let releasedCount = 0;
+    const restockedIds: string[] = [];
 
     for (const catalogItemId of orderedIds) {
       const qty = byId.get(catalogItemId) ?? 0;
       if (qty <= 0) continue;
-      const res = await sql<{ id: string }>`
-        UPDATE ludy_social.landing_page_catalog_item
-        SET quantity_sold = GREATEST(0, quantity_sold - ${qty}::int),
-            updated_at = ${ctx.now}::timestamptz
-        WHERE org_id = ${ctx.orgId}::uuid
-          AND page_id = ${input.pageId}::uuid
-          AND id = ${catalogItemId}::uuid
-        RETURNING id
-      `.execute(ctx.trx);
-      if (res.rows.length > 0) releasedCount += 1;
+      const existing = await ctx.trx
+        .selectFrom('ludy_social.landing_page_catalog_item')
+        .select(['id', 'active', 'archived_at', 'out_of_stock', 'quantity_cap', 'quantity_sold'])
+        .where('org_id', '=', ctx.orgId)
+        .where('page_id', '=', input.pageId)
+        .where('id', '=', catalogItemId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!existing) continue;
+      const wasSoldOut = isCatalogItemSoldOut(existing.out_of_stock, existing.quantity_cap, existing.quantity_sold);
+      const nextSold = Math.max(0, existing.quantity_sold - qty);
+      const nowSoldOut = isCatalogItemSoldOut(existing.out_of_stock, existing.quantity_cap, nextSold);
+      await ctx.trx
+        .updateTable('ludy_social.landing_page_catalog_item')
+        .set({
+          quantity_sold: nextSold,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
+      releasedCount += 1;
+      if (existing.active && existing.archived_at === null && wasSoldOut && !nowSoldOut) {
+        restockedIds.push(existing.id);
+      }
     }
 
-    ctx.audit({ page_id: input.pageId, released_count: releasedCount });
+    const restockedOn = vietnamDate(ctx.now.toISOString());
+    for (const catalogItemId of restockedIds) {
+      await ctx.emit(CATALOG_ITEM_RESTOCKED_EVENT, {
+        pageId: input.pageId,
+        catalogItemId,
+        restockedOn,
+      });
+    }
+
+    ctx.audit({ page_id: input.pageId, released_count: releasedCount, restocked_count: restockedIds.length });
     return { releasedCount };
   },
 });

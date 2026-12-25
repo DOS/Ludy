@@ -723,7 +723,7 @@ function LandingPageEditor({
 
   const waitlistDraftNoticeMutation = useMutation({
     mutationFn: (waitlistId: string) =>
-      client.crm.restockWaitlist.draftNotice({ waitlistId, language: 'vi' }),
+      client.crm.restockWaitlist.draftNotice({ waitlistId }),
     onSuccess: (res) => {
       if (res.state === 'ok' && res.draft) {
         setWaitlistSubject(res.draft.subject);

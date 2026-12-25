@@ -291,15 +291,6 @@ suite('Time-boxed flash sales, limited-quantity drops & restock waitlist end-to-
     expect(htmlSoldOut).toContain('restock-waitlist');
     expect(htmlSoldOut).toContain('Báo tôi khi có hàng');
 
-    // Updating catalog preserves item id and quantitySold; deleting a sold item is refused (CATALOG_ITEM_IN_USE).
-    await expect(
-      rt.execute(
-        'social.landing_page.catalog_save',
-        { pageId: pub.id, items: [] },
-        { actor: asUser(org.owner), orgId: org.orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'CATALOG_ITEM_IN_USE', status: 409 });
-
     // Two contacts join the restock waitlist.
     const latestPub = await rt.query<LandingPageDetail>('social.landing_page.get', { id: pub.id }, { actor: asUser(org.owner), orgId: org.orgId });
     for (const [name, email, phone] of [
@@ -485,5 +476,130 @@ suite('Time-boxed flash sales, limited-quantity drops & restock waitlist end-to-
     );
     expect(finalList.waitingCount).toBe(1);
     expect(finalList.items.filter((row) => row.status === 'notified')).toHaveLength(2);
+  });
+
+  it('reorders kept items without 23505 and archives removed sold items on a full 12-item catalog', async () => {
+    const org = await makeOrg('reorder');
+    const slug = `flash-reorder-${randomUUID().slice(0, 6)}`;
+    const created = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      {
+        slug,
+        title: 'Kiểm tra sắp xếp & lưu trữ',
+        headline: 'Danh mục 12 sản phẩm',
+        ctaLabel: 'Đăng ký',
+        catalogEnabled: true,
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    const makeItem = (title: string, id?: string) => ({
+      ...(id ? { id } : {}),
+      sourceKind: 'custom' as const,
+      sourceId: null,
+      displayTitle: title,
+      description: null,
+      unit: 'hộp',
+      unitPrice: '100000',
+      flashPriceAmount: null,
+      flashStartsAt: null,
+      flashEndsAt: null,
+      quantityCap: 5,
+      outOfStock: false,
+      currency: 'VND',
+      vatRate: '0%' as const,
+      maxQty: 2,
+      mediaFileId: null,
+      active: true,
+    });
+
+    // Save two items [A, B], then swap to [B, A], then insert C ahead -> [C, B, A] (zero 23505).
+    const initial = await rt.execute<LandingPageDetail>(
+      'social.landing_page.catalog_save',
+      { pageId: created.id, items: [makeItem('Item A'), makeItem('Item B')] },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const [itemA, itemB] = initial.catalogItems;
+    const swapped = await rt.execute<LandingPageDetail>(
+      'social.landing_page.catalog_save',
+      { pageId: created.id, items: [makeItem('Item B', itemB!.id), makeItem('Item A', itemA!.id)] },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(swapped.catalogItems.map((i) => i.id)).toEqual([itemB!.id, itemA!.id]);
+
+    const prepended = await rt.execute<LandingPageDetail>(
+      'social.landing_page.catalog_save',
+      {
+        pageId: created.id,
+        items: [makeItem('Item C'), makeItem('Item B', itemB!.id), makeItem('Item A', itemA!.id)],
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(prepended.catalogItems.map((i) => i.displayTitle)).toEqual(['Item C', 'Item B', 'Item A']);
+    expect(prepended.catalogItems[1]!.id).toBe(itemB!.id);
+    expect(prepended.catalogItems[2]!.id).toBe(itemA!.id);
+
+    // Fill catalog to all 12 slots, publish, buy 1 unit of Item A, then replace Item A with a 13th product.
+    const full12 = await rt.execute<LandingPageDetail>(
+      'social.landing_page.catalog_save',
+      {
+        pageId: created.id,
+        items: [
+          ...prepended.catalogItems.map((i) => makeItem(i.displayTitle, i.id)),
+          ...Array.from({ length: 9 }, (_, n) => makeItem(`Item Extra ${n + 4}`)),
+        ],
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(full12.catalogItems).toHaveLength(12);
+    const pub = await rt.execute<LandingPageDetail>(
+      'social.landing_page.publish',
+      { id: created.id, publish: true },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    const app = makeApp();
+    const buy = await app.request(`/p/${slug}/checkout`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        pageId: pub.id,
+        pageUpdatedAt: pub.updatedAt,
+        name: 'Buyer Full Catalog',
+        phone: '0900000001',
+        email: 'full12@flash-e2e.test',
+        consent: true,
+        consentVersion: LANDING_PAGE_CONSENT_VERSION,
+        items: [{ itemId: itemA!.id, quantity: 1 }],
+      }),
+    });
+    expect(buy.status).toBe(201);
+
+    // Replace sold Item A with Item Replacement 13 on the full 12-item page.
+    const kept11 = full12.catalogItems.filter((i) => i.id !== itemA!.id);
+    const replaced = await rt.execute<LandingPageDetail>(
+      'social.landing_page.catalog_save',
+      {
+        pageId: created.id,
+        items: [...kept11.map((i) => makeItem(i.displayTitle, i.id)), makeItem('Item Replacement 13')],
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(replaced.catalogItems).toHaveLength(12);
+    expect(replaced.catalogItems.some((i) => i.id === itemA!.id)).toBe(false);
+    expect(replaced.catalogItems.some((i) => i.displayTitle === 'Item Replacement 13')).toBe(true);
+
+    // Archived Item A still exists in DB with archived_at IS NOT NULL, sort_order IS NULL, active = false, quantity_sold = 1.
+    const archivedRow = await admin((c) =>
+      c.query<{ archived_at: Date | null; sort_order: number | null; active: boolean; quantity_sold: number }>(
+        `SELECT archived_at, sort_order, active, quantity_sold FROM ludy_social.landing_page_catalog_item WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [org.orgId, itemA!.id],
+      ),
+    );
+    expect(archivedRow.rows).toHaveLength(1);
+    expect(archivedRow.rows[0]!.archived_at).not.toBeNull();
+    expect(archivedRow.rows[0]!.sort_order).toBeNull();
+    expect(archivedRow.rows[0]!.active).toBe(false);
+    expect(archivedRow.rows[0]!.quantity_sold).toBe(1);
   });
 });
