@@ -1233,5 +1233,30 @@ suite('org provisioning sweep (#7278)', () => {
     await expect(
       appRuntime.query('kernel.coworker.provision.reconcile_due', { coworkerKey: 'sales', externalAgentId: 'agent-sales-1' }, { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org }),
     ).rejects.toThrow();
+
+    // reconcile_grant CAS replaces a dead/replaced booting agent A with replacement agent B (both without a grant and with a grant).
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'active', external_agent_id = 'agent-boot-a', external_grant_id = NULL WHERE org_id = $1 AND coworker_key = 'sales'`,
+      [org],
+    );
+    const replaceNoGrant = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { coworkerKey: 'sales', outcome: 'provisioned', externalAgentId: 'agent-boot-b', expectedAgentId: 'agent-boot-a' },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: org },
+    );
+    expect(replaceNoGrant.recorded).toBe(true);
+    const replaceWithGrant = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { coworkerKey: 'sales', outcome: 'provisioned', externalAgentId: 'agent-boot-c', externalGrantId: 'grant-boot-c', expectedAgentId: 'agent-boot-b' },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: org },
+    );
+    expect(replaceWithGrant.recorded).toBe(true);
+    const afterReplace = (
+      await sqlAdmin<{ external_agent_id: string | null; external_grant_id: string | null }>(
+        `SELECT external_agent_id, external_grant_id FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'sales'`,
+        [org],
+      )
+    ).rows[0];
+    expect(afterReplace).toEqual({ external_agent_id: 'agent-boot-c', external_grant_id: 'grant-boot-c' });
   });
 });

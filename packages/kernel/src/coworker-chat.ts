@@ -437,6 +437,7 @@ export const coworkerProvisionRecord = defineCommand({
     outcome: z.enum(['provisioned', 'removed', 'ambiguous_provision']),
     externalAgentId: zBoundedExternalId.nullable().optional(),
     externalGrantId: zBoundedExternalId.nullable().optional(),
+    expectedAgentId: zBoundedExternalId.nullable().optional(),
     removedAgentId: zBoundedExternalId.nullable().optional(),
     resetActiveIfDeleted: z.boolean().optional(),
   }).superRefine((val, issueCtx) => {
@@ -507,6 +508,15 @@ export const coworkerProvisionRecord = defineCommand({
                       eb.and([
                         eb('ludy_kernel.org_coworker_entitlement.status', '=', 'active'),
                         eb('ludy_kernel.org_coworker_entitlement.external_agent_id', '=', input.externalAgentId ?? ''),
+                        eb('ludy_kernel.org_coworker_entitlement.external_grant_id', 'is', null),
+                      ]),
+                    ]
+                  : []),
+                ...(input.expectedAgentId
+                  ? [
+                      eb.and([
+                        eb('ludy_kernel.org_coworker_entitlement.status', '=', 'active'),
+                        eb('ludy_kernel.org_coworker_entitlement.external_agent_id', '=', input.expectedAgentId),
                         eb('ludy_kernel.org_coworker_entitlement.external_grant_id', 'is', null),
                       ]),
                     ]

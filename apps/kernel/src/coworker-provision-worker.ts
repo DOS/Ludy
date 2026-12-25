@@ -199,6 +199,19 @@ export async function sweepCoworkerProvisioning(deps: {
         });
         callingGateway = false;
         if (row.action === 'reconcile_grant' && made.externalGrantId === null) {
+          // If the gateway replaced the booting agent with a new agent id (even before minting a grant), compare-and-set to the new id so it is tracked.
+          if (row.external_agent_id && made.externalAgentId !== row.external_agent_id) {
+            await deps.runtime.execute(
+              'kernel.coworker.provision.record',
+              {
+                coworkerKey: row.coworker_key,
+                outcome: 'provisioned',
+                externalAgentId: made.externalAgentId,
+                expectedAgentId: row.external_agent_id,
+              },
+              { actor: ACTOR, orgId: row.org_id },
+            );
+          }
           // If an admin disabled this role while the reconcile POST was in flight, ensure removal_pending = true so any created agent is cleaned up; otherwise defer without blaming the role.
           await deps.runtime.execute(
             'kernel.coworker.provision.record',
@@ -215,6 +228,7 @@ export async function sweepCoworkerProvisioning(deps: {
             outcome: 'provisioned',
             externalAgentId: made.externalAgentId,
             ...(made.externalGrantId !== null ? { externalGrantId: made.externalGrantId } : {}),
+            ...(row.action === 'reconcile_grant' && row.external_agent_id ? { expectedAgentId: row.external_agent_id } : {}),
           },
           { actor: ACTOR, orgId: row.org_id },
         );
