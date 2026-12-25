@@ -57,16 +57,16 @@ const LOCAL_PHONE_RE =
 const UNSIGNED_THOUSANDS_RE = /^\d{1,3}(?:\.\d{3}){2,}$/;
 const SIGNED_THOUSANDS_RE = /^\+\d{1,3}(?:\.\d{3}){2,}$/;
 const CURRENCY_AFTER_RE =
-  /^[ \t]*(?:(?:đ|đồng|triệu|tỷ)(?![a-z0-9\u00c0-\u024f\u1e00-\u1eff])|₫|vnd\b|usd\b|eur\b|%)/i;
+  /^[ \t]*(?:(?:đ|đồng|triệu|tỷ|vnđ)(?![a-z0-9\u00c0-\u024f\u1e00-\u1eff])|₫|vnd\b|usd\b|eur\b|%)/i;
 const NON_CURRENCY_DONG_RE =
   /^[ \t]*đồng[ \t]+(?:ý|thời|nghiệp|hành|bộ|tình|thuận|loạt|hương|đội|môn|nhất|đều|cấp|quyền|chủ|sáng|phục|hồ|hóa|hội|minh|tâm|bào|cảm|dạng|giá|dư|bằng|tính|âm|nghĩa|vị)(?![a-z0-9\u00c0-\u024f\u1e00-\u1eff])/i;
 const DATE_PREFIX_RE = /^(?:0[1-9]|[12]\d|3[01])([.-])(?:0[1-9]|1[0-2])\1(?:19|20)\d{2}(?:$|[\s.-])/;
 const ISO_DATE_PREFIX_RE =
   /^(?:19|20)\d{2}([.-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?:$|[\s.-])/;
 const LABELED_ID_RE =
-  /\b(?:CCCD|CMND|MST|STK|TK)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
+  /\b(?:CCCD|CMND|MST|STK|TK)(?:[ \t]*\([^()\d\r\n]{0,30}\))?[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
 const SPELLED_LABELED_ID_RE =
-  /(^|[\s(,;:])(?:số[ \t]+tài[ \t]+khoản|mã[ \t]+số[ \t]+thuế|căn[ \t]+cước[ \t]+công[ \t]+dân)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
+  /(^|[\s(,;:])(?:số[ \t]+tài[ \t]+khoản|mã[ \t]+số[ \t]+thuế|căn[ \t]+cước[ \t]+công[ \t]+dân)(?:[ \t]*\([^()\d\r\n]{0,30}\))?[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
 const TWELVE_DIGIT_ID_RE = /\b\d{12}\b/g;
 
 const ENTITY_KIND_RANK: Readonly<Record<ContextBridgeEntityKind, number>> = {
@@ -865,11 +865,7 @@ function scrubPhonesHermes(text: string): string {
       return '';
     })
     .replace(LOCAL_PHONE_RE, (match) => {
-      if (
-        UNSIGNED_THOUSANDS_RE.test(match) ||
-        DATE_PREFIX_RE.test(match) ||
-        ISO_DATE_PREFIX_RE.test(match)
-      ) {
+      if (DATE_PREFIX_RE.test(match) || ISO_DATE_PREFIX_RE.test(match)) {
         return match;
       }
       const digits = match.replace(/\D/g, '');
