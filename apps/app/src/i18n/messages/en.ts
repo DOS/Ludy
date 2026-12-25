@@ -65752,6 +65752,15 @@ export const en = {
         sealPopoverBody: 'After signing, Ludy eSign records a SHA-256 fingerprint of this file so any later change is immediately detectable.',
         sealCloseButton: 'Close',
       },
+      draftResume: {
+        badge: 'Saved in this tab',
+        title: 'Resume your form entries',
+        summary: '{count} form fields saved at {time}. This tab copy excludes signatures and files.',
+        restoreButton: 'Restore entries',
+        discardButton: 'Discard',
+        restoredToast: 'Restored {count} form entries from this tab.',
+        discardedToast: 'Saved form entries cleared.',
+      },
     },
     ceremonyDraft: {
       badge: 'Saved on this device',
