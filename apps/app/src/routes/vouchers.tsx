@@ -707,7 +707,7 @@ export function VoucherFormPanel({
                   reason: t(`reasons.${fromLine.suggested.reason}`, { number: fromLine.suggested.invoice?.number ?? '' }),
                 })}
               </p>
-              {fromLine.confidenceTier && (
+              {orgMatchesSlug && fromLine.confidenceTier && (
                 <div className="space-y-1" data-testid="voucher-line-confidence">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <ConfidenceTierBadge
@@ -729,7 +729,7 @@ export function VoucherFormPanel({
           ) : fromLine && fromLine.candidates.length > 1 ? (
             <div className="mt-1 space-y-1.5">
               <p className="text-foreground">{t('form.candidates', { names: fromLine.candidates.map((c) => c.party.name).join(', ') })}</p>
-              {fromLine.confidenceTier && (
+              {orgMatchesSlug && fromLine.confidenceTier && (
                 <div className="space-y-1" data-testid="voucher-line-confidence">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <ConfidenceTierBadge
@@ -835,7 +835,7 @@ export function VoucherFormPanel({
 
       <div>
         <p className="text-xs font-medium text-subtle-foreground">{t('form.lines')}</p>
-        {fromLine && prefill && onlyLine && partyId === '' && !fromLine.suggested && fromLine.candidates.length === 0 && (
+        {orgMatchesSlug && fromLine && prefill && onlyLine && partyId === '' && !fromLine.suggested && fromLine.candidates.length === 0 && (
           <BankAccountSuggestion
             bankLineId={fromLine.line.id}
             currentAccount={onlyLine.account}

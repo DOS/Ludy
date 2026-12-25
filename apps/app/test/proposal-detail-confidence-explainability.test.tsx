@@ -155,6 +155,7 @@ function clickNode(node: FakeDomNode): void {
 
 function makeProposalDetail(overrides: {
   id?: string;
+  kind?: string;
   confidenceTier?: ConfidenceTier;
   confidenceScore?: string;
   confidenceReasons?: ConfidenceReasonCode[];
@@ -164,18 +165,20 @@ function makeProposalDetail(overrides: {
   warnChecks?: number;
   anomalyChecks?: number;
   currency?: string;
-  total?: string;
+  total?: string | null;
   checks?: Array<{ id: string; status: 'pass' | 'warn' | 'fail'; message?: string }>;
   voucher?: Record<string, unknown> | null;
+  reversal?: { entryId: string; entryDate: string; reason: string } | null;
   payload?: Record<string, unknown> | null;
 } = {}) {
   const currency = overrides.currency ?? 'USD';
-  const total = overrides.total ?? '1250.00';
+  const total = overrides.total === undefined ? '1250.00' : overrides.total;
+  const kind = overrides.kind ?? (overrides.voucher ? 'finance.cash_voucher' : overrides.reversal ? 'finance.journal_reversal' : 'finance.purchase');
   return {
     id: overrides.id ?? 'prop-usd-high',
     status: 'pending',
-    kind: overrides.voucher ? 'finance.cash_voucher' : 'finance.purchase',
-    direction: overrides.voucher ? null : 'purchase',
+    kind,
+    direction: kind === 'finance.purchase' ? 'purchase' : null,
     revision: 1,
     title: 'Cloud Infrastructure Bill #409',
     sellerName: 'Acme Cloud Inc',
@@ -238,7 +241,7 @@ function makeProposalDetail(overrides: {
               { id: 'unusual_amount', status: 'warn' },
             ],
           },
-    reversal: null,
+    reversal: overrides.reversal ?? null,
     voucher: overrides.voucher ?? null,
     journalVoucher: null,
     supplierPayment: null,
@@ -388,6 +391,112 @@ describe('ProposalDetail currency-aware confidence & Why Ly proposed this (#1268
     const mismatchHtml = renderStatic(<ProposalDetail slug="other-org" id="prop-jpy-high" mode="embedded" />, 'en', 'JPY');
     expect(mismatchHtml).not.toContain('data-testid="confidence-reasons"');
     expect(mismatchHtml).not.toContain('data-testid="why-proposed-panel"');
+  });
+
+  it('SSR: never emits false below-threshold claims ($5,000 USD without server chip, foreign invoice pending rate, null-total reversal) and omits Ly disclosure on non-finance proposals', () => {
+    // 1. $5,000 USD invoice where server did not attach high_value_amount -> must NEVER claim "Below $1,000.00".
+    testState.qc.setQueryData(
+      ['inbox', 'get', { id: 'prop-usd-5000' }],
+      makeProposalDetail({
+        id: 'prop-usd-5000',
+        total: '5000.00',
+        confidenceTier: 'high',
+        confidenceScore: '0.95',
+        confidenceReasons: ['xml_signature_verified', 'rule_vendor_exact'],
+        duplicateOf: null,
+        warnChecks: 0,
+        checks: [{ id: 'totals_match', status: 'pass' }],
+      }),
+    );
+    const usd5000Html = renderStatic(<ProposalDetail slug="acme-us" id="prop-usd-5000" mode="embedded" />, 'en', 'USD');
+    expect(usd5000Html).not.toContain('Below');
+    expect(usd5000Html).toMatch(/Amount is at or above the (?:US)?\$1,000\.00 review threshold/);
+
+    // 2. Foreign-currency invoice awaiting exchange rate (EUR invoice on USD org) -> "Not evaluated in USD yet".
+    testState.qc.setQueryData(
+      ['inbox', 'get', { id: 'prop-fx-pending' }],
+      makeProposalDetail({
+        id: 'prop-fx-pending',
+        currency: 'EUR',
+        total: '500.00',
+        confidenceReasons: ['xml_signature_verified'],
+        duplicateOf: null,
+      }),
+    );
+    const fxPendingHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-fx-pending" mode="embedded" />, 'en', 'USD');
+    expect(fxPendingHtml).toContain('Not evaluated in USD yet (waiting for exchange rate)');
+    expect(fxPendingHtml).not.toContain('Below');
+
+    // 3. Reversal proposal with null total -> shows "No amount evaluated for this proposal" (never "Below ...").
+    testState.qc.setQueryData(
+      ['inbox', 'get', { id: 'prop-reversal' }],
+      makeProposalDetail({
+        id: 'prop-reversal',
+        kind: 'finance.journal_reversal',
+        total: null,
+        payload: null,
+        reversal: { entryId: '0190a000-0000-7000-8000-000000000888', entryDate: '2026-12-10', reason: 'Wrong date' },
+        confidenceTier: 'medium',
+        confidenceScore: '0.65',
+        confidenceReasons: ['non_invoice_proposal'],
+        duplicateOf: null,
+        warnChecks: 0,
+      }),
+    );
+    const reversalHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-reversal" mode="embedded" />, 'en', 'USD');
+    expect(reversalHtml).toContain('Why Ly proposed this');
+    expect(reversalHtml).toContain('No amount evaluated for this proposal');
+    expect(reversalHtml).not.toContain('Below');
+
+    // 4. Suggested voucher without reason still classifies as bank statement match (not manual).
+    testState.qc.setQueryData(
+      ['inbox', 'get', { id: 'prop-voucher-suggested' }],
+      makeProposalDetail({
+        id: 'prop-voucher-suggested',
+        kind: 'finance.cash_voucher',
+        total: '450.00',
+        payload: null,
+        voucher: {
+          type: 'bank_debit',
+          date: '2026-12-10',
+          cashAccount: '1010',
+          description: 'Cloud bill payment',
+          total: '450.00',
+          party: null,
+          lines: [{ account: '6200', amount: '450.00' }],
+          matchedBy: { kind: 'suggested' },
+        },
+        confidenceTier: 'medium',
+        confidenceScore: '0.65',
+        confidenceReasons: ['non_invoice_proposal'],
+        duplicateOf: null,
+        warnChecks: 0,
+      }),
+    );
+    const voucherHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-voucher-suggested" mode="embedded" />, 'en', 'USD');
+    expect(voucherHtml).toContain('data-testid="why-proposed-basis">Bank statement match<');
+
+    // 5. Non-finance proposal (Ads campaign launch) -> renders ConfidenceReasonChips without Ly finance disclosure.
+    testState.qc.setQueryData(
+      ['inbox', 'get', { id: 'prop-ads' }],
+      makeProposalDetail({
+        id: 'prop-ads',
+        kind: 'ads.campaign_launch',
+        total: null,
+        payload: null,
+        confidenceTier: 'medium',
+        confidenceScore: '0.65',
+        confidenceReasons: ['non_invoice_proposal'],
+        duplicateOf: null,
+        warnChecks: 0,
+      }),
+    );
+    const adsHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-ads" mode="embedded" />, 'en', 'USD');
+    expect(adsHtml).toContain('data-testid="confidence-reasons"');
+    expect(adsHtml).toContain('data-testid="confidence-reason-non_invoice_proposal"');
+    expect(adsHtml).not.toContain('data-testid="why-proposed-toggle"');
+    expect(adsHtml).not.toContain('data-testid="why-proposed-panel"');
+    expect(adsHtml).not.toContain('Why Ly proposed this');
   });
 
   it('mounted DOM: toggles Why Ly proposed this panel, enforces WCAG 2.5.3 verbatim prefix in EN & VI, and resets on proposal change', async () => {

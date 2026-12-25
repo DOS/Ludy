@@ -1745,17 +1745,31 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
 
           {orgMatchesSlug && item && !item.voided && item.confidenceTier && (item.confidenceReasons?.length ?? 0) > 0 && (() => {
             const reasons = item.confidenceReasons ?? [];
+            const isFinanceProposal = item.kind.startsWith('finance.') && !ads && !issue && engage === null && !engageHidden;
             const rawScore = item.confidenceScore?.trim();
             const scorePercent =
               rawScore && /^\d+(\.\d+)?$/.test(rawScore)
                 ? new Decimal(rawScore).times(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)
                 : null;
+            const rawThreshold = highValueThresholdForCurrency(bookCurrency);
             const thresholdFormatted = formatMoney(
-              highValueThresholdForCurrency(bookCurrency),
+              rawThreshold,
               locale === 'en' ? 'en' : 'vi',
               bookCurrency,
             );
             const hasHighValueCap = reasons.includes('high_value_amount');
+            const rawTotal = item.total?.trim() ?? null;
+            const parsedTotal = rawTotal && /^-?\d+(\.\d+)?$/.test(rawTotal) ? new Decimal(rawTotal).abs() : null;
+            const isAtOrAboveThreshold = parsedTotal !== null && parsedTotal.greaterThanOrEqualTo(new Decimal(rawThreshold));
+            const highValueText = needsRate
+              ? t('whyProposed.highValuePendingRate', { baseCurrency: bookCurrency })
+              : parsedTotal === null
+                ? t('whyProposed.highValueNoAmount')
+                : hasHighValueCap
+                  ? t('whyProposed.highValueCapped', { threshold: thresholdFormatted })
+                  : isAtOrAboveThreshold
+                    ? t('whyProposed.highValueAtOrAbove', { threshold: thresholdFormatted })
+                    : t('whyProposed.highValueWithin', { threshold: thresholdFormatted });
             const hasDuplicate = Boolean(item.duplicateOf) || reasons.includes('possible_duplicate');
             const hasOverrideHistory = reasons.includes('rule_history_overridden');
             const baseBasis = payload
@@ -1769,10 +1783,12 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                     ? t('whyProposed.basis.imageAi')
                     : t('whyProposed.basis.invoiceOther')
               : voucher
-                ? voucher.matchedBy?.kind === 'suggested' && voucher.matchedBy.reason
-                  ? t('whyProposed.basis.voucherSuggested', {
-                      reason: root(`proposalSurface.bankMatchReasons.${voucher.matchedBy.reason}`),
-                    })
+                ? voucher.matchedBy?.kind === 'suggested'
+                  ? voucher.matchedBy.reason
+                    ? t('whyProposed.basis.voucherSuggested', {
+                        reason: root(`proposalSurface.bankMatchReasons.${voucher.matchedBy.reason}`),
+                      })
+                    : t('whyProposed.basis.voucherSuggestedGeneric')
                   : t('whyProposed.basis.voucherManual')
                 : t('whyProposed.basis.nonInvoice');
             const basisText =
@@ -1814,74 +1830,77 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                 <div className="flex flex-wrap gap-1.5">
                   <ConfidenceReasonChips reasons={item.confidenceReasons} bookCurrency={bookCurrency} />
                 </div>
-                <div className="border-t border-border pt-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-auto min-h-11 px-2 text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    aria-expanded={whyExpanded}
-                    aria-controls={whyExpanded ? whyPanelId : undefined}
-                    aria-label={t('whyProposed.toggleAria', { label: whyToggleLabel, title: titleText })}
-                    data-testid="why-proposed-toggle"
-                    onClick={() => setWhyExpanded((prev) => !prev)}
-                  >
-                    {whyToggleLabel}
-                  </Button>
-                  {whyExpanded && (
-                    <div
-                      id={whyPanelId}
-                      className="mt-2 rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground"
-                      data-testid="why-proposed-panel"
+                {isFinanceProposal && (
+                  <div className="border-t border-border pt-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-auto min-h-11 px-2 text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-expanded={whyExpanded}
+                      aria-controls={whyExpanded ? whyPanelId : undefined}
+                      aria-label={t('whyProposed.toggleAria', { label: whyToggleLabel, title: titleText })}
+                      data-testid="why-proposed-toggle"
+                      onClick={() => setWhyExpanded((prev) => !prev)}
                     >
-                      <dl className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
-                        <div className="sm:col-span-2">
-                          <dt className="font-medium text-subtle-foreground">{t('whyProposed.basisLabel')}</dt>
-                          <dd className="text-foreground" data-testid="why-proposed-basis">{basisText}</dd>
-                        </div>
-                        {scorePercent && item.confidenceScore && (
+                      {whyToggleLabel}
+                    </Button>
+                    {whyExpanded && (
+                      <div
+                        id={whyPanelId}
+                        className="mt-2 rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground"
+                        data-testid="why-proposed-panel"
+                      >
+                        <dl className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
+                          <div className="sm:col-span-2">
+                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.basisLabel')}</dt>
+                            <dd className="text-foreground" data-testid="why-proposed-basis">{basisText}</dd>
+                          </div>
+                          {scorePercent && item.confidenceScore && (
+                            <div>
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.scoreLabel')}</dt>
+                              <dd className="tabular-nums text-foreground" data-testid="why-proposed-score">
+                                {t('whyProposed.scoreValue', {
+                                  tier: root(`inbox.confidence.tiers.${item.confidenceTier}`),
+                                  percent: scorePercent,
+                                  score: item.confidenceScore,
+                                })}
+                              </dd>
+                            </div>
+                          )}
                           <div>
-                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.scoreLabel')}</dt>
-                            <dd className="tabular-nums text-foreground" data-testid="why-proposed-score">
-                              {t('whyProposed.scoreValue', {
-                                tier: root(`inbox.confidence.tiers.${item.confidenceTier}`),
-                                percent: scorePercent,
-                                score: item.confidenceScore,
-                              })}
+                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.checksLabel')}</dt>
+                            <dd className="tabular-nums text-foreground" data-testid="why-proposed-checks">{checksSummary}</dd>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.highValueLabel')}</dt>
+                            <dd
+                              className={!needsRate && parsedTotal !== null && (hasHighValueCap || isAtOrAboveThreshold) ? 'font-medium text-warning' : 'text-foreground'}
+                              data-testid="why-proposed-high-value"
+                            >
+                              {highValueText}
                             </dd>
                           </div>
-                        )}
-                        <div>
-                          <dt className="font-medium text-subtle-foreground">{t('whyProposed.checksLabel')}</dt>
-                          <dd className="tabular-nums text-foreground" data-testid="why-proposed-checks">{checksSummary}</dd>
-                        </div>
-                        <div className="sm:col-span-2">
-                          <dt className="font-medium text-subtle-foreground">{t('whyProposed.highValueLabel')}</dt>
-                          <dd className="text-foreground" data-testid="why-proposed-high-value">
-                            {hasHighValueCap
-                              ? t('whyProposed.highValueCapped', { threshold: thresholdFormatted })
-                              : t('whyProposed.highValueWithin', { threshold: thresholdFormatted })}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="font-medium text-subtle-foreground">{t('whyProposed.duplicateLabel')}</dt>
-                          <dd className={hasDuplicate ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-duplicate">
-                            {hasDuplicate ? t('whyProposed.duplicateFlagged') : t('whyProposed.duplicateClear')}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="font-medium text-subtle-foreground">{t('whyProposed.overrideLabel')}</dt>
-                          <dd className={hasOverrideHistory ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-override">
-                            {hasOverrideHistory ? t('whyProposed.overrideFlagged') : t('whyProposed.overrideClear')}
-                          </dd>
-                        </div>
-                      </dl>
-                      <p className="mt-2.5 text-subtle-foreground" data-testid="why-proposed-deterministic-note">
-                        {t('whyProposed.deterministicNote')}
-                      </p>
-                    </div>
-                  )}
-                </div>
+                          <div>
+                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.duplicateLabel')}</dt>
+                            <dd className={hasDuplicate ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-duplicate">
+                              {hasDuplicate ? t('whyProposed.duplicateFlagged') : t('whyProposed.duplicateClear')}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.overrideLabel')}</dt>
+                            <dd className={hasOverrideHistory ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-override">
+                              {hasOverrideHistory ? t('whyProposed.overrideFlagged') : t('whyProposed.overrideClear')}
+                            </dd>
+                          </div>
+                        </dl>
+                        <p className="mt-2.5 text-subtle-foreground" data-testid="why-proposed-deterministic-note">
+                          {t('whyProposed.deterministicNote')}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
               </Card>
             );
           })()}
