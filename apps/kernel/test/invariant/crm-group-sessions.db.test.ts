@@ -425,6 +425,17 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     const statusC = await groupSessionPublicStatus(rt, org.slug, et.slug, { sessionToken: regC!.token });
     expect(statusC!.locationText).toBeNull();
 
+    // Waitlist offer draft must never leak private locationText (join link/address) to waitlisted guests.
+    const waitlistDraft = await draftGroupSessionWaitlistOffer(
+      rt,
+      groupSessionAi({}, new DraftBudget()),
+      org.orgId,
+      asUser(org.owner),
+      { registrationId: regC!.registrationId, locale: 'vi' },
+    );
+    expect(waitlistDraft.subject).not.toContain(secretJoinLink);
+    expect(waitlistDraft.body).not.toContain(secretJoinLink);
+
     // Invalid token returns null (opaque).
     const bogusToken = 'A'.repeat(43);
     expect(await groupSessionPublicStatus(rt, org.slug, et.slug, { sessionToken: bogusToken })).toBeNull();

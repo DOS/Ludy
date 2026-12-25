@@ -1629,6 +1629,12 @@ async function crmGroupSessionWaitlistOfferAbout(trx: Transaction<Database>, org
               WHERE c.org_id = gs.org_id
                 AND c.session_id = gs.id
                 AND c.status IN ('confirmed', 'checked_in', 'no_show')
+                AND NOT (
+                  c.status = 'confirmed'
+                  AND c.deposit_status = 'pending'
+                  AND c.deposit_expires_at IS NOT NULL
+                  AND c.deposit_expires_at <= pg_catalog.now()
+                )
            ) AS confirmed_count,
            r.visitor_name,
            r.email,

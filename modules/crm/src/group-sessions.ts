@@ -585,7 +585,8 @@ export const groupSessionWaitlistOfferDraftSource = defineQuery({
       sessionId: session.id,
       sessionTitle: session.title,
       startsAt: session.startsAt,
-      locationLabel: session.locationText,
+      // Never leak private join links or private venue addresses to waitlisted/unpaid guests.
+      locationLabel: null,
       remainingSeats: session.remainingSeats,
       maxAttendees: session.maxAttendees,
       visitorName: reg.visitor_name,
@@ -1979,7 +1980,6 @@ export const groupSessionSendWaitlistOffer = defineCommand({
         registrationId: reg.id,
         sessionTitle: session.title,
         startsAt: iso(session.starts_at),
-        locationText: session.location_text,
         remainingSeats,
         maxAttendees: session.max_attendees,
         orgName,

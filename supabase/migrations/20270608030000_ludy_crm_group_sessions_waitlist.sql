@@ -791,10 +791,6 @@ DECLARE
   v_type_id uuid;
   v_reg ludy_crm.group_session_registration;
   v_session ludy_crm.group_session;
-  v_now timestamptz := pg_catalog.now();
-  v_hold_expired boolean := false;
-  v_effective_status text;
-  v_effective_cancelled_at timestamptz;
   v_confirmed integer;
   v_now timestamptz := pg_catalog.now();
 BEGIN
