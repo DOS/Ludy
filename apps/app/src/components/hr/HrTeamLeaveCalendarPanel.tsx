@@ -149,6 +149,33 @@ export function isCleanBatchEligibleEntry(entry: HrTeamLeaveCalendarEntry): bool
   );
 }
 
+/**
+ * Selects up to 100 clean pending leave requests safe for 1-click batch approval.
+ * Excludes entries that overlap any other pending request in the same department so
+ * batching cannot drop cumulative department coverage below the 60% safety threshold.
+ */
+export function selectCleanBatchEntries(
+  entries: readonly HrTeamLeaveCalendarEntry[],
+): HrTeamLeaveCalendarEntry[] {
+  const pendingLeaveEntries = entries.filter(
+    (entry) => entry.source === 'leave' && isPendingEntry(entry),
+  );
+  return pendingLeaveEntries
+    .filter((candidate) => {
+      if (!isCleanBatchEligibleEntry(candidate)) return false;
+      if (!candidate.departmentId) return true;
+      const overlapsSiblingPending = pendingLeaveEntries.some(
+        (other) =>
+          other.id !== candidate.id &&
+          other.departmentId === candidate.departmentId &&
+          other.startOn <= candidate.endOn &&
+          candidate.startOn <= other.endOn,
+      );
+      return !overlapsSiblingPending;
+    })
+    .slice(0, 100);
+}
+
 /** Filters calendar entries by status filter while keeping overdue pending items prioritized. */
 export function filterLeaveCalendarEntries(
   entries: readonly HrTeamLeaveCalendarEntry[],
@@ -389,10 +416,21 @@ export function HrTeamLeaveCalendarPanel({
     refetchOnWindowFocus: false,
   });
 
+  const briefScopeKey = [
+    range.startOn,
+    range.endOn,
+    legalEntityId ?? '',
+    effectiveDeptId ?? '',
+    effectiveLocationId ?? '',
+    lang,
+  ].join('|');
+  const briefScopeRef = useRef(briefScopeKey);
+  briefScopeRef.current = briefScopeKey;
+
   // Reset user-triggered metered brief when scope or date range changes.
   useEffect(() => {
     setLyBriefResult(null);
-  }, [range.startOn, range.endOn, legalEntityId, effectiveDeptId, effectiveLocationId, lang]);
+  }, [briefScopeKey]);
 
   const refreshCalendar = async () => {
     await Promise.all([
@@ -484,13 +522,17 @@ export function HrTeamLeaveCalendarPanel({
         lang,
         withAi: true,
       }),
-    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onMutate: () => ({ startedOrg: getCurrentOrg(), scopeKey: briefScopeRef.current }),
     onSuccess: (res, _vars, ctx) => {
-      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      if (ctx && (ctx.startedOrg !== getCurrentOrg() || ctx.scopeKey !== briefScopeRef.current)) {
+        return;
+      }
       setLyBriefResult(res);
     },
     onError: (err, _vars, ctx) => {
-      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      if (ctx && (ctx.startedOrg !== getCurrentOrg() || ctx.scopeKey !== briefScopeRef.current)) {
+        return;
+      }
       toast(errorMessage(err), 'error');
     },
   });
@@ -501,7 +543,7 @@ export function HrTeamLeaveCalendarPanel({
   }, [data?.entries, isManagerOrAdmin, statusFilter, activeToday]);
 
   const cleanBatchEntries = useMemo(
-    () => (isManagerOrAdmin ? visibleEntries.filter(isCleanBatchEligibleEntry).slice(0, 100) : []),
+    () => (isManagerOrAdmin ? selectCleanBatchEntries(visibleEntries) : []),
     [isManagerOrAdmin, visibleEntries],
   );
 
@@ -1126,7 +1168,7 @@ export function HrTeamLeaveCalendarPanel({
             className="space-y-2 rounded-md bg-muted/25 p-3"
             data-testid="hr-leave-calendar-who-is-out-today"
           >
-            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <h4 className="text-xs font-semibold text-muted-foreground">
               {t('whoIsOutTodayTitle')}
             </h4>
             {data.whoIsOutToday.length === 0 ? (
@@ -1162,10 +1204,15 @@ export function HrTeamLeaveCalendarPanel({
               className="space-y-2"
               data-testid="hr-leave-calendar-next-14-strip"
             >
-              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h4 className="text-xs font-semibold text-muted-foreground">
                 {t('next14DaysTitle')}
               </h4>
-              <div className="flex gap-2 overflow-x-auto pb-1">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label={t('next14DaysTitle')}
+                className="flex gap-2 overflow-x-auto rounded-md pb-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
                 {data.next14DaysStrip.map((day) => (
                   <div
                     key={day.date}
@@ -1211,7 +1258,12 @@ export function HrTeamLeaveCalendarPanel({
           )}
 
           {/* Visual Month / 2-Week Grid */}
-          <div className="overflow-x-auto">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label={t('title')}
+            className="overflow-x-auto rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
             <div
               className="min-w-[44rem] space-y-1"
               data-testid="hr-leave-calendar-grid"

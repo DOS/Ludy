@@ -11141,6 +11141,7 @@ export const vi = {
         previewTitle: 'Xem trước tác động đơn nghỉ',
         previewLoading: 'Đang tính số ngày làm việc, phép còn lại và độ phủ nhóm...',
         previewSingleMonthHint: 'Đơn nghỉ phép cần nằm trong cùng một tháng dương lịch.',
+        previewHalfDayStepHint: 'Xem trước tự động hỗ trợ bước 0,5 ngày. Bạn vẫn có thể gửi số ngày nghỉ không lương tùy chỉnh.',
         workdaysLabel: 'Ngày làm việc tính nghỉ',
         workdaysValue: '{days} ngày (làm việc: {workdays})',
         holidaysExcludedBadge: 'Đã trừ {count} ngày lễ',

@@ -175,6 +175,10 @@ export function HrLeaveRequestDrawer({
 
   const sameMonth = Boolean(startOn) && Boolean(endOn) && startOn.slice(0, 7) === endOn.slice(0, 7);
   const rangeValid = Boolean(startOn) && Boolean(endOn) && endOn >= startOn && sameMonth;
+  const hasNonHalfDayManualStep =
+    daysManuallyEdited &&
+    isValidDrawerLeaveDays(kind, days) &&
+    !HR_SELF_LEAVE_HALF_DAY_STEP_RE.test(days);
   const previewDaysArg =
     daysManuallyEdited && HR_SELF_LEAVE_HALF_DAY_STEP_RE.test(days) && Number(days) > 0
       ? days
@@ -182,7 +186,7 @@ export function HrLeaveRequestDrawer({
 
   const rawPreviewInput = useMemo(
     () =>
-      rangeValid
+      rangeValid && !hasNonHalfDayManualStep
         ? {
             startOn,
             endOn,
@@ -190,7 +194,7 @@ export function HrLeaveRequestDrawer({
             ...(previewDaysArg !== undefined ? { days: previewDaysArg } : {}),
           }
         : null,
-    [rangeValid, startOn, endOn, kind, previewDaysArg],
+    [rangeValid, hasNonHalfDayManualStep, startOn, endOn, kind, previewDaysArg],
   );
 
   const [debouncedInput, setDebouncedInput] = useState(rawPreviewInput);
@@ -217,7 +221,13 @@ export function HrLeaveRequestDrawer({
     refetchOnWindowFocus: false,
   });
 
-  const preview: HrSelfLeavePreviewResult | undefined = previewQ.data;
+  const preview: HrSelfLeavePreviewResult | undefined = hasNonHalfDayManualStep
+    ? undefined
+    : previewQ.data;
+  const localizationPackKnown =
+    isGlobalOrgProp !== undefined ||
+    preview?.payrollImpact.localizationPack !== undefined ||
+    orgQ.data !== undefined;
   const isGlobalOrg =
     isGlobalOrgProp !== undefined
       ? isGlobalOrgProp
@@ -227,17 +237,23 @@ export function HrLeaveRequestDrawer({
           ? isGlobalPack(orgQ.data)
           : false;
 
-  // Auto-sync computed effective workdays from Smart Preview unless the employee edited days manually.
+  const previewMatchesCurrent =
+    preview !== undefined &&
+    preview.startOn === startOn &&
+    preview.endOn === endOn &&
+    preview.kind === kind;
+
+  // Auto-sync computed effective workdays (including '0' on holidays/Sundays) unless edited manually.
   useEffect(() => {
-    if (!preview || daysManuallyEdited) return;
-    if (preview.requestedDays && Number(preview.requestedDays) > 0) {
+    if (!preview || !previewMatchesCurrent || daysManuallyEdited) return;
+    if (preview.requestedDays !== undefined) {
       setDays(preview.requestedDays);
     }
-  }, [preview, daysManuallyEdited]);
+  }, [preview, previewMatchesCurrent, daysManuallyEdited]);
 
-  // Clear VN BHXH fields if switching into Global pack or non-BHXH leave kind.
+  // Fail closed: only render/submit VN BHXH fields once VN localization pack is positively confirmed.
   const isBhxhKind = kind === 'sickness_bhxh' || kind === 'maternity_bhxh';
-  const showVnBhxhFields = !isGlobalOrg && isBhxhKind;
+  const showVnBhxhFields = localizationPackKnown && !isGlobalOrg && isBhxhKind;
   useEffect(() => {
     if (!showVnBhxhFields) {
       setHospitalDischargeOn('');
@@ -288,7 +304,12 @@ export function HrLeaveRequestDrawer({
     }
   }, [open, resetSubmitMut]);
 
-  const canSubmit = rangeValid && isValidDrawerLeaveDays(kind, days) && !submitMut.isPending;
+  const autoDaysSynced =
+    daysManuallyEdited ||
+    Boolean(previewQ.error) ||
+    (previewMatchesCurrent && preview?.requestedDays === days);
+  const canSubmit =
+    rangeValid && isValidDrawerLeaveDays(kind, days) && autoDaysSynced && !submitMut.isPending;
 
   const applyPreset = (preset: LeaveQuickPreset) => {
     const next = computeLeavePresetDates(preset, resolvedToday);
@@ -489,11 +510,20 @@ export function HrLeaveRequestDrawer({
               className="space-y-3 rounded-lg border border-border bg-muted/25 p-3.5"
               data-testid="hr-leave-drawer-preview"
             >
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h3 className="text-xs font-semibold text-muted-foreground">
                 {t('previewTitle')}
               </h3>
 
-              {previewQ.isFetching && !preview && (
+              {hasNonHalfDayManualStep && (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="hr-leave-drawer-preview-step-hint"
+                >
+                  {t('previewHalfDayStepHint')}
+                </p>
+              )}
+
+              {!hasNonHalfDayManualStep && previewQ.isFetching && !preview && (
                 <div className="space-y-2" aria-busy="true" data-testid="hr-leave-drawer-preview-loading">
                   <span className="sr-only">{t('previewLoading')}</span>
                   <Skeleton className="h-4 w-44" />

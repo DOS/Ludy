@@ -11112,6 +11112,7 @@ export const en = {
         previewTitle: 'Live smart preview',
         previewLoading: 'Calculating working days, leave balance, and team coverage...',
         previewSingleMonthHint: 'Leave requests must stay within a single calendar month.',
+        previewHalfDayStepHint: 'Live preview supports 0.5-day increments. You can still submit custom unpaid decimals directly.',
         workdaysLabel: 'Working days counted',
         workdaysValue: '{days} day(s) ({workdays} working days)',
         holidaysExcludedBadge: 'Excluded {count} holiday(s)',

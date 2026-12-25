@@ -249,6 +249,7 @@ const {
   filterLeaveCalendarEntries,
   isCleanBatchEligibleEntry,
   resolveLeaveCalendarDeepLink,
+  selectCleanBatchEntries,
 } = await import('../src/components/hr/HrTeamLeaveCalendarPanel.tsx');
 
 const ORG_LE_ID = '00000000-0000-7000-8000-000000000001';
@@ -328,9 +329,9 @@ function samplePreview(overrides: Partial<HrSelfLeavePreviewResult> = {}): HrSel
       {
         date: '2026-04-30',
         name: 'Ngày Giải phóng miền Nam',
-        kind: 'vn_statutory',
+        kind: 'holiday',
         isPaid: true,
-        source: 'vn_default',
+        source: 'statutory',
         overrideId: null,
       },
     ],
@@ -435,7 +436,6 @@ function sampleManagerCalendarData(
           employeeName: 'Nguyễn Văn An',
           startOn: '2026-04-27',
           endOn: '2026-04-28',
-          days: '2',
         },
       ],
     },
@@ -504,9 +504,9 @@ function sampleManagerCalendarData(
       {
         date: '2026-04-30',
         name: 'Ngày Giải phóng miền Nam',
-        kind: 'vn_statutory',
+        kind: 'holiday',
         isPaid: true,
-        source: 'vn_default',
+        source: 'statutory',
         overrideId: null,
       },
       {
@@ -514,7 +514,7 @@ function sampleManagerCalendarData(
         name: 'Làm bù lễ 30/4',
         kind: 'compensatory_workday',
         isPaid: true,
-        source: 'org_override',
+        source: 'org_compensatory_workday',
         overrideId: '00000000-0000-7000-8000-000000000901',
       },
     ],
@@ -820,8 +820,17 @@ describe('HR Stage 44 S44-3: 1-Click Leave Drawer, Visual Team OOO Calendar & In
     document.body.appendChild(container);
     const root = createRoot(container);
 
-    const previewData = samplePreview();
-    state.queryHandlers.set('hr.self.leave.preview', () => Promise.resolve(previewData));
+    state.queryHandlers.set('hr.self.leave.preview', (rawInput) => {
+      const i = rawInput as { startOn: string; endOn: string; kind: HrSelfLeavePreviewResult['kind']; days?: string };
+      return Promise.resolve(
+        samplePreview({
+          startOn: i.startOn,
+          endOn: i.endOn,
+          kind: i.kind,
+          requestedDays: i.days ?? '1',
+        }),
+      );
+    });
     state.mutationHandlers.set('hr.self.leave.submit', () =>
       Promise.resolve({ requestId: REQ_SELF_PENDING_ID, status: 'pending_l1', days: '0.5' }),
     );
@@ -873,10 +882,14 @@ describe('HR Stage 44 S44-3: 1-Click Leave Drawer, Visual Team OOO Calendar & In
       expect(findByTestId(rootNode, 'hr-leave-drawer-bhxh-fields')).not.toBeNull();
 
       // 2. Global (ludy.so) org: neutral Sick leave / Parental leave labels and ZERO BHXH fields
-      state.queryHandlers.set('hr.self.leave.preview', () =>
-        Promise.resolve(
+      state.queryHandlers.set('hr.self.leave.preview', (rawInput) => {
+        const i = rawInput as { startOn: string; endOn: string; kind: HrSelfLeavePreviewResult['kind']; days?: string };
+        return Promise.resolve(
           samplePreview({
-            kind: 'sickness_bhxh',
+            startOn: i.startOn,
+            endOn: i.endOn,
+            kind: i.kind,
+            requestedDays: i.days ?? '0.5',
             payrollImpact: {
               localizationPack: 'global',
               currency: 'USD',
@@ -887,8 +900,8 @@ describe('HR Stage 44 S44-3: 1-Click Leave Drawer, Visual Team OOO Calendar & In
               noteCode: 'global_statutory_or_unpaid_policy',
             },
           }),
-        ),
-      );
+        );
+      });
 
       setActiveLocale('en');
       await act(async () => {
@@ -1076,6 +1089,23 @@ describe('HR Stage 44 S44-3: 1-Click Leave Drawer, Visual Team OOO Calendar & In
     expect(isCleanBatchEligibleEntry(managerData.entries[1]!)).toBe(false);
     expect(isCleanBatchEligibleEntry(managerData.entries[2]!)).toBe(true);
     expect(isCleanBatchEligibleEntry(managerData.entries[3]!)).toBe(false);
+    // Cumulative guard: two pending requests in the same department on overlapping dates are BOTH excluded from clean batch
+    const siblingOverlapA: HrTeamLeaveCalendarEntry = {
+      ...managerData.entries[2]!,
+      id: '00000000-0000-7000-8000-000000000291',
+      startOn: '2026-05-06',
+      endOn: '2026-05-06',
+    };
+    const siblingOverlapB: HrTeamLeaveCalendarEntry = {
+      ...managerData.entries[2]!,
+      id: '00000000-0000-7000-8000-000000000292',
+      employeeId: EMP_2_ID,
+      startOn: '2026-05-06',
+      endOn: '2026-05-06',
+    };
+    expect(selectCleanBatchEntries([managerData.entries[2]!, siblingOverlapA, siblingOverlapB]).map((e) => e.id)).toEqual([
+      REQ_PENDING_CLEAN_ID,
+    ]);
 
     const harness = createScopedDomHarness();
     harness.installScopedDom();
