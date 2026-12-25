@@ -7128,20 +7128,20 @@ export interface KernelAiBudgetReservationTable {
 
 /** ludy_kernel.ai_overage_event */
 export interface KernelAiOverageEventTable {
-  org_id: string;
-  id: Generated<string>;
-  usage_id: string;
-  billing_period: string;
-  currency: string;
-  amount: string;
-  monthly_cap: string;
-  feature: string;
-  module: string;
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  usage_id: ColumnType<string, string, NotGranted>;
+  billing_period: ColumnType<string, string, NotGranted>;
+  currency: ColumnType<string, string, NotGranted>;
+  amount: ColumnType<string, string, NotGranted>;
+  monthly_cap: ColumnType<string, string, NotGranted>;
+  feature: ColumnType<string, string, NotGranted>;
+  module: ColumnType<string, string, NotGranted>;
   reported_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  attempts: Generated<number>;
+  attempts: ColumnType<number, number | undefined, number>;
   next_attempt_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  last_error: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  last_error: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

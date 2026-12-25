@@ -1987,6 +1987,9 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             billingSnapshot: resolved.billing.snapshot
               ? (orgId) => resolved.billing.snapshot!(orgId)
               : SELF_HOST_BILLING_SNAPSHOT,
+            ...(resolved.billing.invalidate
+              ? { invalidateBilling: (orgId: string) => resolved.billing.invalidate!(orgId) }
+              : {}),
             ...(config.BILLING_USAGE_REPORT_URL && config.BILLING_ENTITLEMENTS_KEY_ID && config.BILLING_ENTITLEMENTS_SECRET
               ? {
                   billingUsageReport: {

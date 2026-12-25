@@ -15,7 +15,7 @@
 // The worker's sweep tells the org's owners and admins once per budget, month and level when a budget crossed its
 // warning percentage or 100% (notification kind kernel.ai_budget, one key each), and gives an org with no budget of its
 // own the deployment's default.
-import { sql } from "kysely";
+import { sql, type RawBuilder } from "kysely";
 import { z } from "zod";
 import {
   DomainError,
@@ -90,6 +90,35 @@ export function extractCommercialAiBudget(
     return null;
   }
   return budget;
+}
+
+// Single shared Postgres NUMERIC formula for effectiveCommercialCeiling:
+//   monthlyCap + GREATEST(0, topUpBalance + effectiveTopUpDeducted - unreportedPriorPeriodOverage)
+// Subtracting unreported prior-period ai_overage_event rows prevents double-spending Top-up credit
+// across a calendar month rollover while prior-month overage delivery is still in flight.
+export function commercialCeilingSql(
+  orgIdExpr: RawBuilder<unknown>,
+  commercial: CommercialAiBudget,
+): RawBuilder<unknown> {
+  return sql`(
+    ${commercial.monthlyCap}::numeric
+    + GREATEST(
+        0::numeric,
+        ${commercial.topUpBalance}::numeric
+        + CASE
+            WHEN ${commercial.billingPeriod}::text < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
+              THEN 0::numeric
+            ELSE ${commercial.topUpDeductedThisPeriod}::numeric
+          END
+        - COALESCE((
+            SELECT pg_catalog.sum(e.amount)
+            FROM ludy_kernel.ai_overage_event e
+            WHERE e.org_id = ${orgIdExpr}
+              AND e.reported_at IS NULL
+              AND e.billing_period < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
+          ), 0::numeric)
+      )
+  )`;
 }
 
 const zAmount = z.string().regex(/^\d{1,12}(\.\d{1,6})?$/);
@@ -172,6 +201,18 @@ export async function reserveAiBudget(
       .where("updated_by", "=", DEPLOYMENT_DEFAULT_SETTER)
       .where("hard_stop", "=", true)
       .execute();
+  } else {
+    // Re-arm any previously disarmed deployment-default org row when returning to self_host or unavailable
+    // so fail-open / self-host parity stays 100% identical to today.
+    await trx
+      .updateTable("ludy_kernel.budget_policy")
+      .set({ hard_stop: true, updated_at: sql<Date>`pg_catalog.now()` })
+      .where("org_id", "=", canonicalOrgId)
+      .where("scope", "=", "org")
+      .where("target", "=", "*")
+      .where("updated_by", "=", DEPLOYMENT_DEFAULT_SETTER)
+      .where("hard_stop", "=", false)
+      .execute();
   }
 
   const readCheck = async () => {
@@ -194,15 +235,7 @@ export async function reserveAiBudget(
             ludy_kernel.ai_budget_spent(${canonicalOrgId}::uuid, 'org', '*')
             + ludy_kernel.ai_budget_reserved(${canonicalOrgId}::uuid, 'org', '*')
             + ${params.projectedCost}::numeric
-            >= (
-              ${commercial.monthlyCap}::numeric
-              + ${commercial.topUpBalance}::numeric
-              + CASE
-                  WHEN ${commercial.billingPeriod}::text < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
-                    THEN 0::numeric
-                  ELSE ${commercial.topUpDeductedThisPeriod}::numeric
-                END
-            )
+            >= ${commercialCeilingSql(sql`${canonicalOrgId}::uuid`, commercial)}
           ) AS commercial_exhausted,
           ((pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + pg_catalog.make_interval(months => 1)) AT TIME ZONE 'Asia/Ho_Chi_Minh') AS retry_at`.execute(
         trx,
@@ -485,15 +518,7 @@ const checkQuery = (
           (
             ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')
             + ludy_kernel.ai_budget_reserved(${ctx.orgId}::uuid, 'org', '*')
-            >= (
-              ${commercial.monthlyCap}::numeric
-              + ${commercial.topUpBalance}::numeric
-              + CASE
-                  WHEN ${commercial.billingPeriod}::text < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
-                    THEN 0::numeric
-                  ELSE ${commercial.topUpDeductedThisPeriod}::numeric
-                END
-            )
+            >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercial)}
           ) AS commercial_exhausted,
           ((pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + pg_catalog.make_interval(months => 1)) AT TIME ZONE 'Asia/Ho_Chi_Minh') AS retry_at`.execute(
           ctx.trx,
@@ -665,6 +690,16 @@ const ensureDefaultCommand = (billingSnapshot?: BillingSnapshotPort) =>
         await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId),
       );
       if (commercial !== null) {
+        await lockAiBudgetOrg(ctx.trx, ctx.orgId);
+        await ctx.trx
+          .updateTable("ludy_kernel.budget_policy")
+          .set({ hard_stop: false, updated_at: sql<Date>`pg_catalog.now()` })
+          .where("org_id", "=", ctx.orgId)
+          .where("scope", "=", "org")
+          .where("target", "=", "*")
+          .where("updated_by", "=", DEPLOYMENT_DEFAULT_SETTER)
+          .where("hard_stop", "=", true)
+          .execute();
         ctx.audit({
           created: false,
           monthly_limit: input.monthlyLimit,
@@ -881,58 +916,75 @@ export const aiStepRecordMember = stepCommand("kernel.ai.step.record_member", ME
 // Tells the org's owners and admins that a budget crossed its warning percentage ('warn') or 100% ('stop') this month,
 // once per budget, month and level (the notification's key). The crossing is read again from the database: the input
 // names a budget and a level, never a number the notice shows.
-export const aiBudgetNotify = defineCommand({
-  name: "kernel.ai.budget.notify",
-  input: z.strictObject({
-    scope: z.enum(["org", "module", "agent"]),
-    target: z.string().min(1).max(100),
-    level: z.enum(["warn", "stop"]),
-  }),
-  risk: "R1",
-  sideEffect: "internal",
-  access: "system",
-  handler: async (ctx, input) => {
-    const { rows } = await sql<BudgetRow>`
-      SELECT b.scope, b.target, b.monthly_limit::text AS monthly_limit, b.warn_percent, b.hard_stop,
-             s.spent::text AS spent,
-             CASE WHEN b.monthly_limit = 0 THEN 100 ELSE LEAST(pg_catalog.floor(s.spent * 100 / b.monthly_limit), 100000)::int END AS percent,
-             pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS month
-      FROM ludy_kernel.budget_policy b
-      CROSS JOIN LATERAL (SELECT ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target) AS spent) s
-      WHERE b.org_id = ${ctx.orgId}::uuid AND b.scope = ${input.scope} AND b.target = ${input.target}`.execute(
-      ctx.trx,
-    );
-    const b = rows[0];
-    const reached =
-      b !== undefined &&
-      (input.level === "stop"
-        ? b.hard_stop && b.percent >= 100
-        : b.percent >= b.warn_percent);
-    if (!b || !reached) return { told: 0 };
-    const told = await notifyMembers(ctx, {
-      kind: AI_BUDGET_NOTICE,
-      users: await ownersAndAdmins(ctx),
-      key: `ai_budget:${b.scope}:${b.target}:${b.month}:${input.level}`,
-      // Not one a member can turn off: the sweep counts a notice as sent by its row, so a muted one would be asked for again
-      // every ten minutes, and the stop notice is the one an owner has to act on.
-      required: true,
-      detail: {
-        level: input.level,
+const buildAiBudgetNotify = (billingSnapshot?: BillingSnapshotPort) =>
+  defineCommand({
+    name: "kernel.ai.budget.notify",
+    input: z.strictObject({
+      scope: z.enum(["org", "module", "agent"]),
+      target: z.string().min(1).max(100),
+      level: z.enum(["warn", "stop"]),
+    }),
+    risk: "R1",
+    sideEffect: "internal",
+    access: "system",
+    handler: async (ctx, input) => {
+      const commercial =
+        input.scope === "org"
+          ? extractCommercialAiBudget(
+              await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId),
+            )
+          : null;
+      const { rows } = await sql<BudgetRow & { updated_by: string }>`
+        SELECT b.scope, b.target, b.monthly_limit::text AS monthly_limit, b.warn_percent, b.hard_stop,
+               b.updated_by::text AS updated_by,
+               s.spent::text AS spent,
+               CASE WHEN b.monthly_limit = 0 THEN 100 ELSE LEAST(pg_catalog.floor(s.spent * 100 / b.monthly_limit), 100000)::int END AS percent,
+               pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS month
+        FROM ludy_kernel.budget_policy b
+        CROSS JOIN LATERAL (SELECT ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target) AS spent) s
+        WHERE b.org_id = ${ctx.orgId}::uuid AND b.scope = ${input.scope} AND b.target = ${input.target}`.execute(
+        ctx.trx,
+      );
+      const b = rows[0];
+      if (
+        commercial !== null &&
+        b !== undefined &&
+        b.scope === "org" &&
+        b.updated_by === DEPLOYMENT_DEFAULT_SETTER
+      ) {
+        return { told: 0 };
+      }
+      const reached =
+        b !== undefined &&
+        (input.level === "stop"
+          ? b.hard_stop && b.percent >= 100
+          : b.percent >= b.warn_percent);
+      if (!b || !reached) return { told: 0 };
+      const told = await notifyMembers(ctx, {
+        kind: AI_BUDGET_NOTICE,
+        users: await ownersAndAdmins(ctx),
+        key: `ai_budget:${b.scope}:${b.target}:${b.month}:${input.level}`,
+        // Not one a member can turn off: the sweep counts a notice as sent by its row, so a muted one would be asked for again
+        // every ten minutes, and the stop notice is the one an owner has to act on.
+        required: true,
+        detail: {
+          level: input.level,
+          scope: b.scope,
+          target: b.target,
+          percent: String(Math.min(b.percent, 999)),
+        },
+      });
+      ctx.audit({
         scope: b.scope,
         target: b.target,
-        percent: String(Math.min(b.percent, 999)),
-      },
-    });
-    ctx.audit({
-      scope: b.scope,
-      target: b.target,
-      level: input.level,
-      percent: b.percent,
-      told,
-    });
-    return { told };
-  },
-});
+        level: input.level,
+        percent: b.percent,
+        told,
+      });
+      return { told };
+    },
+  });
+export const aiBudgetNotify = buildAiBudgetNotify();
 
 const MONTH_START = sql`ludy_kernel.ai_month_start()`;
 
@@ -979,15 +1031,7 @@ const buildAiMeterStatus = (billingSnapshot?: BillingSnapshotPort) =>
           WITH c AS (
             SELECT
               ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*') AS spent,
-              (
-                ${commercial.monthlyCap}::numeric
-                + ${commercial.topUpBalance}::numeric
-                + CASE
-                    WHEN ${commercial.billingPeriod}::text < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
-                      THEN 0::numeric
-                    ELSE ${commercial.topUpDeductedThisPeriod}::numeric
-                  END
-              ) AS ceiling
+              ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercial)} AS ceiling
           )
           SELECT CASE WHEN c.ceiling <= 0 THEN 100 ELSE LEAST(pg_catalog.floor(c.spent * 100 / c.ceiling), 100000)::int END AS percent
           FROM c`.execute(ctx.trx);
@@ -1286,7 +1330,7 @@ export function buildAiBudgetCommands(options?: {
     reserveCommand("kernel.ai.budget.reserve_member", AI_MEMBER_ROLES, snap),
     aiBudgetRelease,
     aiBudgetReleaseMember,
-    aiBudgetNotify,
+    buildAiBudgetNotify(snap),
     recordCommand("kernel.ai.usage.record", "system", snap),
     recordCommand("kernel.ai.usage.record_member", AI_MEMBER_ROLES, snap),
     aiStepRecord,

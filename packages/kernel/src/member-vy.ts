@@ -17,6 +17,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { acquireNoteVyLock } from './advisory-lock.ts';
 import {
   DEPLOYMENT_DEFAULT_SETTER,
+  commercialCeilingSql,
   deleteAiBudgetReservation,
   extractCommercialAiBudget,
   lockAiBudgetOrg,
@@ -205,15 +206,7 @@ async function budgetSpent(
         OR (
           ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')
           + ludy_kernel.ai_budget_reserved(${ctx.orgId}::uuid, 'org', '*')
-          >= (
-            ${commercialBudget.monthlyCap}::numeric
-            + ${commercialBudget.topUpBalance}::numeric
-            + CASE
-                WHEN ${commercialBudget.billingPeriod}::text < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
-                  THEN 0::numeric
-                ELSE ${commercialBudget.topUpDeductedThisPeriod}::numeric
-              END
-          )
+          >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercialBudget)}
         )
       ) AS spent`.execute(ctx.trx);
     return rows[0]?.spent === true;
@@ -378,6 +371,16 @@ const buildMemberVyRunStart = (billingSnapshot?: BillingSnapshotPort) =>
           .where('target', '=', '*')
           .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
           .where('hard_stop', '=', true)
+          .execute();
+      } else {
+        await ctx.trx
+          .updateTable('ludy_kernel.budget_policy')
+          .set({ hard_stop: true, updated_at: sql<Date>`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('scope', '=', 'org')
+          .where('target', '=', '*')
+          .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
+          .where('hard_stop', '=', false)
           .execute();
       }
       const agent = await ensureMemberVyAgent(ctx, feature.module, userId, 'Bạn chưa được phép làm việc với Vy', commercialBudget);
@@ -556,6 +559,16 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
           .where('target', '=', '*')
           .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
           .where('hard_stop', '=', true)
+          .execute();
+      } else {
+        await ctx.trx
+          .updateTable('ludy_kernel.budget_policy')
+          .set({ hard_stop: true, updated_at: sql<Date>`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('scope', '=', 'org')
+          .where('target', '=', '*')
+          .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
+          .where('hard_stop', '=', false)
           .execute();
       }
       const agent = await ensureMemberVyAgent(ctx, feature.module, input.userId, 'Thành viên chưa được phép làm việc với Vy', commercialBudget);
@@ -1011,15 +1024,7 @@ const buildMemberVyMeterCheck = (billingSnapshot?: BillingSnapshotPort) =>
               ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')
               + ludy_kernel.ai_budget_reserved(${ctx.orgId}::uuid, 'org', '*')
               + ${projected}::numeric
-              >= (
-                ${commercial.monthlyCap}::numeric
-                + ${commercial.topUpBalance}::numeric
-                + CASE
-                    WHEN ${commercial.billingPeriod}::text < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
-                      THEN 0::numeric
-                    ELSE ${commercial.topUpDeductedThisPeriod}::numeric
-                  END
-              )
+              >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercial)}
             ) AS commercial_exhausted`.execute(ctx.trx);
         const scope = rows[0]?.scope ?? (rows[0]?.commercial_exhausted ? 'org' : null);
         return scope ? { allowed: false, scope, retryAt } : { allowed: true };
@@ -1241,15 +1246,7 @@ const buildMemberVyRunCheck = (billingSnapshot?: BillingSnapshotPort) =>
               ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')
               + ludy_kernel.ai_budget_reserved(${ctx.orgId}::uuid, 'org', '*')
               + ${projected}::numeric
-              >= (
-                ${commercial.monthlyCap}::numeric
-                + ${commercial.topUpBalance}::numeric
-                + CASE
-                    WHEN ${commercial.billingPeriod}::text < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
-                      THEN 0::numeric
-                    ELSE ${commercial.topUpDeductedThisPeriod}::numeric
-                  END
-              )
+              >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercial)}
             ) AS commercial_exhausted`.execute(ctx.trx);
         const scope = rows[0]?.scope ?? (rows[0]?.commercial_exhausted ? 'org' : null);
         if (scope) throw new DomainError('BUDGET_EXHAUSTED', 422, 'Vy đã hết ngân sách tháng này', { scope });

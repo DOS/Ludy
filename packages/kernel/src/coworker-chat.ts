@@ -9,6 +9,7 @@ import { ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type MemberRol
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
   DEPLOYMENT_DEFAULT_SETTER,
+  commercialCeilingSql,
   extractCommercialAiBudget,
   resolveBillingSnapshotSafe,
   type BillingSnapshotPort,
@@ -221,15 +222,7 @@ async function isCoworkerBudgetExhausted(
         OR (
           ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')
           + ludy_kernel.ai_budget_reserved(${ctx.orgId}::uuid, 'org', '*')
-          >= (
-            ${commercialBudget.monthlyCap}::numeric
-            + ${commercialBudget.topUpBalance}::numeric
-            + CASE
-                WHEN ${commercialBudget.billingPeriod}::text < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
-                  THEN 0::numeric
-                ELSE ${commercialBudget.topUpDeductedThisPeriod}::numeric
-              END
-          )
+          >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercialBudget)}
         )
       ) AS spent`.execute(ctx.trx);
     return rows[0]?.spent === true;

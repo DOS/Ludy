@@ -39,6 +39,10 @@ CREATE INDEX IF NOT EXISTS ai_overage_event_org_period_idx
   ON ludy_kernel.ai_overage_event (org_id, billing_period, created_at);
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.ai_overage_event');
+-- Ledger amounts and identity columns are immutable; only delivery state columns are updatable by tenant/worker roles.
+REVOKE UPDATE ON ludy_kernel.ai_overage_event FROM ludy_tenant;
+GRANT UPDATE (reported_at, attempts, next_attempt_at, last_error, updated_at)
+  ON ludy_kernel.ai_overage_event TO ludy_tenant;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.ai_overage_due_orgs(p_limit integer DEFAULT 50)
 RETURNS TABLE (org_id uuid)

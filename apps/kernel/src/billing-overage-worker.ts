@@ -42,6 +42,7 @@ export interface BillingOverageSweepDeps {
   readonly warn?: ((message: string) => void) | undefined;
   readonly orgLimit?: number | undefined;
   readonly batchLimit?: number | undefined;
+  readonly invalidateBilling?: ((orgId: string) => void) | undefined;
 }
 
 export interface BillingOverageBatchPayload {
@@ -205,6 +206,9 @@ export async function sweepBillingOverageReports(
           { actor: SYSTEM_ACTOR, orgId },
         );
         eventsReported += updated;
+        if (updated > 0) {
+          deps.invalidateBilling?.(orgId);
+        }
       } else {
         batchesFailed += 1;
         const backoffSeconds = computeOverageBackoffSeconds(maxAttempts);

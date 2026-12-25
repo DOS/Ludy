@@ -518,4 +518,66 @@ suite('open-core AiMeter commercial ceiling and overage reporting on PostgreSQL 
     );
     expect(rows.rows.map((r) => r.amount)).toEqual(['50.000000', '30.000000']);
   });
+
+  it('(f) re-arms DEPLOYMENT_DEFAULT_SETTER when snapshot transitions commercial -> unavailable and subtracts unreported prior-month overage on rollover', async () => {
+    const o = await createTestOrg();
+    // Seed a 10.000000 deployment default row.
+    await worker.execute('kernel.ai.budget.ensure_default', { monthlyLimit: '10.000000' }, { actor: system, orgId: o.orgId });
+
+    // Under commercial snapshot (monthlyCap = 100), spend 50 -> reserve disarms the legacy default row and admits.
+    snapshots.set(
+      o.orgId,
+      makeCommercialSnapshot({ monthlyCap: '100.000000', topUpBalance: '50.000000', topUpDeductedThisPeriod: '0.000000' }),
+    );
+    await worker.execute(
+      'kernel.ai.usage.record',
+      { feature: 'social.draft', module: 'social', agentId: null, inputTokens: 50, outputTokens: 0, cost: '50.000000' },
+      { actor: system, orgId: o.orgId },
+    );
+    const commRes = await worker.execute<{ allowed: boolean; reservationId?: string }>(
+      'kernel.ai.budget.reserve',
+      { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '5.000000' },
+      { actor: system, orgId: o.orgId },
+    );
+    expect(commRes.allowed).toBe(true);
+    if (commRes.reservationId) {
+      await worker.execute('kernel.ai.budget.release', { reservationId: commRes.reservationId }, { actor: system, orgId: o.orgId });
+    }
+
+    // Transition to unavailable -> reserve re-arms DEPLOYMENT_DEFAULT_SETTER (10.000000) and refuses (50 >= 10).
+    snapshots.set(o.orgId, { kind: 'unavailable', reason: 'outage' });
+    const unavailRes = await worker.execute<{ allowed: boolean; scope?: string }>(
+      'kernel.ai.budget.reserve',
+      { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '5.000000' },
+      { actor: system, orgId: o.orgId },
+    );
+    expect(unavailRes).toMatchObject({ allowed: false, scope: 'org' });
+
+    // Rollover protection: seed an unreported prior-period overage of 50 -> available Top-up (50 - 50 = 0),
+    // so effectiveCommercialCeiling = 100 + 0 = 100 (50 spent + 50 projected = 100 >= 100 -> refused).
+    const oRoll = await createTestOrg();
+    snapshots.set(
+      oRoll.orgId,
+      makeCommercialSnapshot({ monthlyCap: '100.000000', topUpBalance: '50.000000', topUpDeductedThisPeriod: '0.000000' }),
+    );
+    await admin(async (c) => {
+      const usageId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.org_usage (org_id, id, metric, amount, feature, module, input_tokens, output_tokens, created_at)
+         VALUES ($1, $2, 'ai_cost', '50.000000', 'social.draft', 'social', 50, 0, '2025-01-15T00:00:00Z')`,
+        [oRoll.orgId, usageId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.ai_overage_event (org_id, usage_id, billing_period, currency, amount, monthly_cap, feature, module)
+         VALUES ($1, $2, '2025-01', 'VND', '50.000000', '100.000000', 'social.draft', 'social')`,
+        [oRoll.orgId, usageId],
+      );
+    });
+    const rollRefused = await worker.execute<{ allowed: boolean; scope?: string }>(
+      'kernel.ai.budget.reserve',
+      { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '100.000000' },
+      { actor: system, orgId: oRoll.orgId },
+    );
+    expect(rollRefused).toMatchObject({ allowed: false, scope: 'org' });
+  });
 });
