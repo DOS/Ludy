@@ -1969,23 +1969,6 @@ export interface CrmQuoteLineTable {
   selected: Generated<boolean>;
 }
 
-/** ludy_crm.quote_payment_milestone */
-export interface CrmQuotePaymentMilestoneTable {
-  org_id: string;
-  id: Generated<string>;
-  quote_id: string;
-  position: number;
-  label: string;
-  percent: string | null;
-  amount: string;
-  due_kind: Generated<string>;
-  due_days: number | null;
-  due_date: Date | string | null;
-  payment_code: string | null;
-  created_at: Generated<Date>;
-  updated_at: Generated<Date>;
-}
-
 /** ludy_crm.quote_link */
 export interface CrmQuoteLinkTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1999,6 +1982,23 @@ export interface CrmQuoteLinkTable {
   revoked_by: string | null;
   first_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   views: ColumnType<number, number | undefined, NotGranted>;
+}
+
+/** ludy_crm.quote_payment_milestone */
+export interface CrmQuotePaymentMilestoneTable {
+  org_id: string;
+  id: Generated<string>;
+  quote_id: string;
+  position: number;
+  label: string;
+  percent: string | null;
+  amount: string;
+  due_kind: Generated<string>;
+  due_days: number | null;
+  due_date: string | null;
+  payment_code: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.quote_preset */
@@ -2274,23 +2274,23 @@ export interface CrmSalesOrderPaymentMilestoneTable {
   label: string;
   percent: string | null;
   amount: string;
-  due_date: Date | string | null;
+  due_date: string | null;
   payment_code: string | null;
   status: Generated<string>;
   proposed_source: string | null;
   proposed_ref_id: string | null;
   proposed_amount: string | null;
-  proposed_at: Date | string | null;
+  proposed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   dismissed_source: string | null;
   dismissed_ref_id: string | null;
-  paid_at: Date | string | null;
+  paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   paid_by: string | null;
   paid_note: string | null;
-  waived_at: Date | string | null;
+  waived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   waived_by: string | null;
   waived_note: string | null;
-  created_at: Generated<Date>;
-  updated_at: Generated<Date>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.sales_order_shipment */

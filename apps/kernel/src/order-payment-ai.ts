@@ -130,9 +130,9 @@ export async function draftOrderPaymentReminderForOrder(
       total: source.total,
       currency: source.currency,
       paymentCode: source.paymentCode,
-      milestonePosition: source.milestonePosition,
-      milestoneLabel: source.milestoneLabel,
-      milestoneDueDate: source.milestoneDueDate,
+      milestonePosition: source.milestonePosition ?? null,
+      milestoneLabel: source.milestoneLabel ?? null,
+      milestoneDueDate: source.milestoneDueDate ?? null,
     };
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) return fallback('budget');

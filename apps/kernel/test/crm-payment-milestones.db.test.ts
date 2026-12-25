@@ -24,6 +24,7 @@ import {
   type Quote,
   type QuoteDecided,
   type QuoteDocument,
+  type QuoteLinkCreated,
   type QuoteSent,
   type SalesOrder,
 } from '@ludy/kernel-contract';
@@ -191,7 +192,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules end-to-end (#12627)', 
       quoteId: sentQuote.id,
       version: sentQuote.version,
       acceptedOn: today,
-      acceptedVia: 'manual',
+      acceptedVia: 'in_person',
     });
     expect(accepted.orderId).not.toBeNull();
     const order = await query<SalesOrder>('crm.sales_order.get', { orderId: accepted.orderId! });
@@ -249,17 +250,18 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules end-to-end (#12627)', 
       version: withMs.version,
       via: 'link',
     });
+    const quoteLink = await exec<QuoteLinkCreated>('crm.quote.create_link', { quoteId: sent.quote.id });
 
     // Customer accepts only the required line #1 (unchecks optional line #2 -> total becomes 4,000,000).
     const accepted = await quoteAcceptPublic(h.runtime, {
-      token: sent.link!.token,
+      token: quoteLink.token,
       selectedLineNos: [1],
       acceptedByName: 'Nguyen Van Khach',
     });
     expect(accepted?.total).toBe('4000000');
 
     // Immediately after self-accept (even before worker finalization), quoteView serves the rescaled 2,000,000 deposit QR.
-    const acceptedDoc = (await quoteView(h.runtime, { token: sent.link!.token })) as QuoteDocument;
+    const acceptedDoc = (await quoteView(h.runtime, { token: quoteLink.token })) as QuoteDocument;
     expect(acceptedDoc.milestones?.map((m) => m.amount)).toEqual(['2000000', '2000000']);
     expect(acceptedDoc.milestones?.[0]?.vietQr?.amount).toBe('2000000');
 

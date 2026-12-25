@@ -592,7 +592,7 @@ export async function copyQuoteMilestonesToOrderInTrx(
       amount: rescaled[i]!,
       due_date: dueDate,
       payment_code: paymentCode,
-      status: 'pending',
+      status: 'pending' as const,
       created_at: ctx.now,
       updated_at: ctx.now,
     });
@@ -630,7 +630,7 @@ export async function insertDirectOrderMilestonesInTrx(
       amount: amounts[i]!,
       due_date: m.dueDate ?? null,
       payment_code: paymentCode,
-      status: 'pending',
+      status: 'pending' as const,
       created_at: ctx.now,
       updated_at: ctx.now,
     });
@@ -809,7 +809,7 @@ export const salesOrderSetMilestones = defineCommand({
           amount: amounts[i]!,
           due_date: m.dueDate ?? null,
           payment_code: paymentCode,
-          status: 'pending',
+          status: 'pending' as const,
           created_at: ctx.now,
           updated_at: ctx.now,
         });

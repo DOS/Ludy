@@ -1260,6 +1260,8 @@ export const salesOrderPaymentReminderSource = defineQuery({
       if (lookup.status === 'ok') {
         const info = lookup.value;
         if (targetMilestone) {
+          const nextUnpaidPosition = milestones.find((m) => m.status === 'pending')?.position ?? null;
+          const hasProposedMilestone = milestones.some((m) => m.proposedRefId !== null);
           hasVietQr =
             buildLocalMilestoneVietQr({
               currency: order.currency,
@@ -1268,8 +1270,8 @@ export const salesOrderPaymentReminderSource = defineQuery({
               milestoneStatus: 'pending',
               paidAt: null,
               orderStatus: 'confirmed',
-              isNextUnpaid: true,
-              mayAskToPay: !info.hasPartialCollection,
+              isNextUnpaid: targetMilestone.position === nextUnpaidPosition,
+              mayAskToPay: !info.hasPartialCollection && !hasProposedMilestone,
               financeInfo: info,
             }) !== null;
         } else {

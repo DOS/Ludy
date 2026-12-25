@@ -37,6 +37,7 @@ import {
   type PipelineStage,
   type Quote,
   type QuoteDocument,
+  type QuoteLinkCreated,
   type QuoteSent,
   type SalesOrder,
 } from '@ludy/kernel-contract';
@@ -204,7 +205,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
       await c.query(
         `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
          VALUES ($1, $2, $3, $4, 'MemberClient', 'client.example.com', ARRAY['ludy.read']::text[], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
-        [orgId, memberGrantId, member, `client-${memberGrantId}`, `oauth-${memberGrantId}`],
+        [orgId, memberGrantId, owner, `client-${memberGrantId}`, `oauth-${memberGrantId}`],
       );
     });
 
@@ -222,7 +223,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
     };
     const memberMcp: UserActor = {
       type: 'user',
-      userId: member,
+      userId: owner,
       aal: 'aal1',
       mcp: {
         grantId: memberGrantId,
@@ -230,7 +231,6 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
         clientName: 'MemberClient',
         scopes: ['ludy.read'],
         kind: 'member',
-        memberId: member,
       },
     };
 
@@ -596,7 +596,12 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
       { quoteId: quoteWithMs.id, version: quoteWithMs.version, via: 'link' },
       { actor: asUser(s.member), orgId: s.orgId },
     );
-    const quoteDoc = (await quoteView(rt, { token: sentQuote.link!.token })) as QuoteDocument;
+    const quoteLink = await rt.execute<QuoteLinkCreated>(
+      'crm.quote.create_link',
+      { quoteId: sentQuote.quote.id },
+      { actor: asUser(s.member), orgId: s.orgId },
+    );
+    const quoteDoc = (await quoteView(rt, { token: quoteLink.token })) as QuoteDocument;
     expect(quoteDoc).not.toBeNull();
     expect(quoteDoc.milestones?.length).toBe(2);
     expect(quoteDoc.milestones?.[0]?.vietQr?.status).toBe('pending');
@@ -610,7 +615,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
     expect(finOffOrder.milestones?.every((m) => m.vietQr === null)).toBe(true);
     const finOffPortal = (await customerPortalView(rt, { token: portalLink.token })) as CustomerPortalPublicHub;
     expect(finOffPortal.orders.find((o) => o.number === s.order.number)?.milestones?.every((m) => m.vietQr === null)).toBe(true);
-    const finOffQuote = (await quoteView(rt, { token: sentQuote.link!.token })) as QuoteDocument;
+    const finOffQuote = (await quoteView(rt, { token: quoteLink.token })) as QuoteDocument;
     expect(finOffQuote.milestones?.every((m) => m.vietQr === null)).toBe(true);
     await admin((c) => c.query("UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1", [s.orgId]));
 
@@ -656,7 +661,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
     // Also verify accepted quoteView linked to a sales order with a proposed milestone withholds VietQR & bankNote.
     const acceptedFromQuote = await rt.execute<{ orderId: string | null }>(
       'crm.quote.accept',
-      { quoteId: sentQuote.quote.id, version: sentQuote.quote.version, acceptedOn: vietnamToday(), acceptedVia: 'manual' },
+      { quoteId: sentQuote.quote.id, version: sentQuote.quote.version, acceptedOn: vietnamToday(), acceptedVia: 'in_person' },
       { actor: asUser(s.member), orgId: s.orgId },
     );
     const acceptedOrder = await rt.query<SalesOrder>(
@@ -672,7 +677,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
         [s.orgId, acceptedOrder.milestones![0]!.id, randomUUID()],
       ),
     );
-    const proposedQuoteDoc = (await quoteView(rt, { token: sentQuote.link!.token })) as QuoteDocument;
+    const proposedQuoteDoc = (await quoteView(rt, { token: quoteLink.token })) as QuoteDocument;
     expect(proposedQuoteDoc.milestones?.every((m) => m.vietQr === null)).toBe(true);
     expect(proposedQuoteDoc.seller.bankNote).toBeNull();
   });

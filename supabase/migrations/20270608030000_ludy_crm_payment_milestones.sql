@@ -65,7 +65,7 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF TG_OP = 'INSERT' AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+  IF TG_OP IN ('INSERT', 'UPDATE') AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
     RETURN NEW;
   END IF;
 
@@ -254,35 +254,38 @@ DECLARE
   v_waived_cols text[] := ARRAY['status', 'waived_at', 'waived_by', 'waived_note'];
   v_edit_cols text[] := ARRAY['position', 'label', 'percent', 'amount', 'due_date', 'payment_code'];
 BEGIN
-  -- Hard database-level invariant (#12627): NO actor (not even system, agent, or MCP) can create a
-  -- milestone already paid/waived or mark a milestone paid/waived except a real human user session.
-  IF v_actor IS NOT NULL THEN
-    IF TG_OP = 'INSERT' AND NEW.status <> 'pending' THEN
-      RAISE EXCEPTION 'ORDER_MILESTONE_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'a sales order milestone must start pending';
-    END IF;
-    IF TG_OP = 'UPDATE' AND NEW.status IN ('paid', 'waived') AND OLD.status IS DISTINCT FROM NEW.status THEN
-      IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
-        RAISE EXCEPTION 'ORDER_MILESTONE_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'only a human user may mark a sales order milestone paid or waived';
-      END IF;
-      SELECT o.status INTO v_order_status
-      FROM ludy_crm.sales_order o
-      WHERE o.org_id = OLD.org_id AND o.id = OLD.order_id;
-      IF OLD.status <> 'pending' OR v_order_status IS DISTINCT FROM 'confirmed' THEN
-        RAISE EXCEPTION 'ORDER_MILESTONE_INVALID' USING ERRCODE = '42501', DETAIL = 'milestone settlement requires a pending milestone on a confirmed sales order';
-      END IF;
-      IF NEW.status = 'paid' AND (NEW.paid_by IS DISTINCT FROM ludy_kernel.ctx_user_id() OR NEW.paid_at IS NULL) THEN
-        RAISE EXCEPTION 'ORDER_MILESTONE_INVALID' USING ERRCODE = '42501', DETAIL = 'marking a milestone paid requires the confirming user and timestamp';
-      END IF;
-      IF NEW.status = 'waived' AND (NEW.waived_by IS DISTINCT FROM ludy_kernel.ctx_user_id() OR NEW.waived_at IS NULL OR OLD.proposed_ref_id IS NOT NULL) THEN
-        RAISE EXCEPTION 'ORDER_MILESTONE_INVALID' USING ERRCODE = '42501', DETAIL = 'waiving a milestone requires the confirming user, timestamp, and no active payment proposal';
-      END IF;
-    END IF;
-  END IF;
-
   IF v_actor IS NULL THEN
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     IF TG_OP = 'UPDATE' THEN NEW.updated_at := pg_catalog.now(); END IF;
     RETURN NEW;
+  END IF;
+
+  -- Allow RLS WITH CHECK to reject cross-org INSERT/UPDATE attempts before domain guards run.
+  IF TG_OP IN ('INSERT', 'UPDATE') AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+    RETURN NEW;
+  END IF;
+
+  -- Hard database-level invariant (#12627): NO actor (not even system, agent, or MCP) can create a
+  -- milestone already paid/waived or mark a milestone paid/waived except a real human user session.
+  IF TG_OP = 'INSERT' AND NEW.status <> 'pending' THEN
+    RAISE EXCEPTION 'ORDER_MILESTONE_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'a sales order milestone must start pending';
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.status IN ('paid', 'waived') AND OLD.status IS DISTINCT FROM NEW.status THEN
+    IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
+      RAISE EXCEPTION 'ORDER_MILESTONE_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'only a human user may mark a sales order milestone paid or waived';
+    END IF;
+    SELECT o.status INTO v_order_status
+    FROM ludy_crm.sales_order o
+    WHERE o.org_id = OLD.org_id AND o.id = OLD.order_id;
+    IF OLD.status <> 'pending' OR v_order_status IS DISTINCT FROM 'confirmed' THEN
+      RAISE EXCEPTION 'ORDER_MILESTONE_INVALID' USING ERRCODE = '42501', DETAIL = 'milestone settlement requires a pending milestone on a confirmed sales order';
+    END IF;
+    IF NEW.status = 'paid' AND (NEW.paid_by IS DISTINCT FROM ludy_kernel.ctx_user_id() OR NEW.paid_at IS NULL) THEN
+      RAISE EXCEPTION 'ORDER_MILESTONE_INVALID' USING ERRCODE = '42501', DETAIL = 'marking a milestone paid requires the confirming user and timestamp';
+    END IF;
+    IF NEW.status = 'waived' AND (NEW.waived_by IS DISTINCT FROM ludy_kernel.ctx_user_id() OR NEW.waived_at IS NULL OR OLD.proposed_ref_id IS NOT NULL) THEN
+      RAISE EXCEPTION 'ORDER_MILESTONE_INVALID' USING ERRCODE = '42501', DETAIL = 'waiving a milestone requires the confirming user, timestamp, and no active payment proposal';
+    END IF;
   END IF;
 
   IF v_actor = 'system' THEN
@@ -326,10 +329,6 @@ BEGIN
       RAISE EXCEPTION 'ORDER_MILESTONE_FROZEN' USING ERRCODE = '42501', DETAIL = 'system context may only stage an exact-amount payment match proposal on a pending VND milestone';
     END IF;
     NEW.updated_at := pg_catalog.now();
-    RETURN NEW;
-  END IF;
-
-  IF TG_OP = 'INSERT' AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
     RETURN NEW;
   END IF;
 

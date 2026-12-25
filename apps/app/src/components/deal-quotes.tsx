@@ -1603,7 +1603,7 @@ export function QuoteEditor({
                   <PaymentMilestoneEditor
                     mode="quote"
                     total={quote.total}
-                    currency={quote.currency}
+                    currency={quote.currency ?? 'VND'}
                     existing={quote.milestones ?? []}
                     disabled={dirty}
                     saving={setQuoteMilestones.isPending}

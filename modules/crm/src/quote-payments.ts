@@ -100,6 +100,9 @@ export const quoteSyncPaymentMatches = defineCommand({
         .where('sent_at', 'is not', null)
         .where(
           sql<boolean>`NOT (status = 'accepted' AND EXISTS (SELECT 1 FROM ludy_crm.sales_order o WHERE o.org_id = ludy_crm.quote.org_id AND o.quote_id = ludy_crm.quote.id AND o.status = 'cancelled'))`,
+        )
+        .where(
+          sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_crm.quote_payment_milestone qm WHERE qm.org_id = ludy_crm.quote.org_id AND qm.quote_id = ludy_crm.quote.id)`,
         );
       if (input.quoteId) query = query.where('id', '=', input.quoteId);
       if (input.referenceId) {
