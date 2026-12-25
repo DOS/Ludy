@@ -383,6 +383,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const localNotesMutationSeqRef = useRef(0);
   const draftHydratedRef = useRef<boolean>(initialActiveHere === null);
   const draftUserEditedRef = useRef<boolean>(false);
+  const notesHydratedOrMutatedRef = useRef<boolean>(initialActiveHere === null);
   const saveStatusSeqRef = useRef(0);
   const activeStoreRef = useRef(activeStore);
   activeStoreRef.current = activeStore;
@@ -390,7 +391,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     (
       meta: ActiveRecordingSessionMeta | null,
       draftText: string,
-      options?: { skipActiveCheck?: boolean; preserveExistingDraftIfEmpty?: boolean },
+      options?: {
+        skipActiveCheck?: boolean;
+        preserveExistingDraftIfEmpty?: boolean;
+        preserveExistingNotesIfEmpty?: boolean;
+      },
     ) => Promise<boolean>
   >(() => Promise.resolve(false));
 
@@ -520,6 +525,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     saveStatusSeqRef.current += 1;
     draftHydratedRef.current = true;
     draftUserEditedRef.current = false;
+    notesHydratedOrMutatedRef.current = true;
     clearDraftSaveTimer();
     rehydratedKeyRef.current = '';
     if (mountedRef.current) {
@@ -537,7 +543,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     (
       meta: ActiveRecordingSessionMeta | null,
       draftText: string,
-      options?: { skipActiveCheck?: boolean; preserveExistingDraftIfEmpty?: boolean },
+      options?: {
+        skipActiveCheck?: boolean;
+        preserveExistingDraftIfEmpty?: boolean;
+        preserveExistingNotesIfEmpty?: boolean;
+      },
     ): Promise<boolean> => {
       clearDraftSaveTimer();
       if (!meta || !recordingBelongsTo(meta, scopeIdentityRef.current)) {
@@ -550,6 +560,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       const shouldPreserveExistingDraft =
         options?.preserveExistingDraftIfEmpty ??
         (!draftHydratedRef.current && !draftUserEditedRef.current && draftText.length === 0);
+      const shouldPreserveExistingNotes =
+        options?.preserveExistingNotesIfEmpty ??
+        (!notesHydratedOrMutatedRef.current && (meta.pendingNotes?.length ?? 0) === 0);
       const targetScope: LiveRecordingNotesScope = {
         serverUrl: meta.serverUrl,
         orgId: meta.orgId,
@@ -578,6 +591,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             expectedQueueEpoch,
             getQueueEpoch: () => meetingRecordingQueueStore.epoch(),
             preserveExistingDraftIfEmpty: shouldPreserveExistingDraft,
+            preserveExistingNotesIfEmpty: shouldPreserveExistingNotes,
             isSessionStillActive: () => {
               if (keyBefore !== '' && scopeKeyRef.current !== keyBefore) return false;
               if (options?.skipActiveCheck) return true;
@@ -761,6 +775,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               !draftHydratedRef.current &&
               !draftUserEditedRef.current &&
               noteDraftRef.current.length === 0,
+            preserveExistingNotesIfEmpty:
+              !notesHydratedOrMutatedRef.current &&
+              (orphanedActive.pendingNotes?.length ?? 0) === 0,
           });
         }
         activeStore.clear();
@@ -1342,6 +1359,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       rehydrateReqSeqRef.current += 1;
       draftHydratedRef.current = true;
       draftUserEditedRef.current = false;
+      notesHydratedOrMutatedRef.current = true;
       rehydratedKeyRef.current = `${targetScope.serverUrl}|${targetScope.orgId}|${targetScope.userId}|${startedAtMs}|meta`;
       const nextActiveMeta: ActiveRecordingSessionMeta = {
         serverUrl: targetScope.serverUrl,
@@ -1441,6 +1459,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               !draftHydratedRef.current &&
               !draftUserEditedRef.current &&
               noteDraftRef.current.length === 0,
+            preserveExistingNotesIfEmpty:
+              !notesHydratedOrMutatedRef.current &&
+              (orphanedActive.pendingNotes?.length ?? 0) === 0,
           });
         }
         activeStore.clear();
@@ -1479,6 +1500,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setRecoveredCarryoverAccepted(false);
     draftHydratedRef.current = true;
     draftUserEditedRef.current = false;
+    notesHydratedOrMutatedRef.current = true;
   }
 
   async function handleStopAndSave() {
@@ -1519,13 +1541,18 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       let effectiveMeta = activeMeta;
       let effectiveDraftToFlush = draftToFlush;
       let preHydrationLoadFailed = false;
+      const needPreHydrationDraft =
+        !draftHydratedRef.current &&
+        !draftUserEditedRef.current &&
+        effectiveDraftToFlush.trim().length === 0;
+      const needPreHydrationNotes =
+        !notesHydratedOrMutatedRef.current &&
+        (activeMeta?.pendingNotes?.length ?? 0) === 0;
       if (
         !sessionMoved() &&
         activeMeta &&
         recordingBelongsTo(activeMeta, scopeIdentityRef.current) &&
-        !draftHydratedRef.current &&
-        !draftUserEditedRef.current &&
-        effectiveDraftToFlush.trim().length === 0
+        (needPreHydrationDraft || needPreHydrationNotes)
       ) {
         let persisted: PersistedLiveRecordingNotes | null = null;
         try {
@@ -1543,10 +1570,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             persisted.startedAtMs === 0 ||
             persisted.startedAtMs === activeMeta.startedAtMs)
         ) {
-          if (persisted.draftText.trim().length > 0) {
+          if (needPreHydrationDraft && persisted.draftText.trim().length > 0) {
             effectiveDraftToFlush = persisted.draftText;
           }
-          if ((activeMeta.pendingNotes?.length ?? 0) === 0 && persisted.pendingNotes.length > 0) {
+          if (needPreHydrationNotes && persisted.pendingNotes.length > 0) {
             effectiveMeta = { ...activeMeta, pendingNotes: persisted.pendingNotes };
           }
         }
@@ -1560,6 +1587,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               !draftHydratedRef.current &&
               !draftUserEditedRef.current &&
               effectiveDraftToFlush.length === 0,
+            preserveExistingNotesIfEmpty:
+              !notesHydratedOrMutatedRef.current &&
+              (effectiveMeta.pendingNotes?.length ?? 0) === 0,
           });
           rehydrateReqSeqRef.current += 1;
           rehydratedKeyRef.current = '';
@@ -1981,6 +2011,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         const notesMutatedDuringLoad = localNotesMutationSeqRef.current !== mutationSeqBefore;
         if (!persisted) {
           draftHydratedRef.current = true;
+          notesHydratedOrMutatedRef.current = true;
           if (!notesMutatedDuringLoad) {
             setRecoveryState({ scopeKey, status: 'ready' });
             setRecoveredOfflineNotes(null);
@@ -1991,6 +2022,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         const currentActive = activeStore.get();
         if (currentActive !== null) {
           draftHydratedRef.current = true;
+          notesHydratedOrMutatedRef.current = true;
           setRecoveryState({ scopeKey, status: 'ready' });
           if (!recordingBelongsTo(currentActive, scopeIdentityRef.current)) return;
           if (
@@ -2045,6 +2077,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
         if (recorderRunning) {
           draftHydratedRef.current = true;
+          notesHydratedOrMutatedRef.current = true;
           setRecoveryState({ scopeKey, status: 'ready' });
           const recoveredMethod =
             persisted.consentMethod && consentMethodAllowedForPolicy(consentPolicy, persisted.consentMethod)
@@ -2237,6 +2270,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     }
     if (box.outcome?.ok) {
       localNotesMutationSeqRef.current += 1;
+      notesHydratedOrMutatedRef.current = true;
       setLastRemovedNote(null);
       setMomentFeedback(null);
       setNoteError(null);
@@ -2270,6 +2304,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     }
     if (box.outcome?.ok) {
       localNotesMutationSeqRef.current += 1;
+      notesHydratedOrMutatedRef.current = true;
       if (box.outcome.includedDraft || sanitizeNoteDraft(draftSnapshot).length > 0) {
         draftUserEditedRef.current = true;
         draftHydratedRef.current = true;
@@ -2314,6 +2349,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     }
     if (box.outcome?.ok) {
       localNotesMutationSeqRef.current += 1;
+      notesHydratedOrMutatedRef.current = true;
       if (box.outcome.includedDraft) {
         draftUserEditedRef.current = true;
         draftHydratedRef.current = true;
@@ -2374,6 +2410,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     });
     if (box.outcome?.ok) {
       localNotesMutationSeqRef.current += 1;
+      notesHydratedOrMutatedRef.current = true;
       setLastRemovedNote(box.outcome.removed);
       setMomentFeedback(null);
       setNoteError(null);
@@ -2409,6 +2446,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     }
     if (box.outcome?.ok) {
       localNotesMutationSeqRef.current += 1;
+      notesHydratedOrMutatedRef.current = true;
       setLastRemovedNote(null);
       setNoteError(null);
       setMomentFeedback(
@@ -2444,6 +2482,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     }
     if (box.outcome?.ok) {
       localNotesMutationSeqRef.current += 1;
+      notesHydratedOrMutatedRef.current = true;
       draftUserEditedRef.current = true;
       draftHydratedRef.current = true;
       noteDraftRef.current = '';

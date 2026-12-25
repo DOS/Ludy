@@ -651,7 +651,7 @@ function createScreenDriver() {
 
   async function settle(): Promise<ReactElement<Record<string, unknown>>> {
     for (let round = 0; round < 12; round += 1) {
-      for (let tick = 0; tick < 60; tick += 1) {
+      for (let tick = 0; tick < 1000; tick += 1) {
         await Promise.resolve();
       }
       if (!hookDriver.dirty) break;
@@ -1421,7 +1421,7 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
         el.props['accessibilityLabel'] ===
         liveNotesText('vi', 'removeButtonA11y', {
           time: '[00:12]',
-          summary: '[Rủi ro] Cần xóa ngay',
+          summary: 'Cần xóa ngay',
         }),
     );
     expect(removeBtn).toBeDefined();

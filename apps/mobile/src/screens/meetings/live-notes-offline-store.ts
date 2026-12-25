@@ -73,6 +73,12 @@ export interface LiveNotesWriteOptions {
    * or orphan reconciliations never overwrite an unhydrated scratchpad draft with `""`.
    */
   preserveExistingDraftIfEmpty?: boolean;
+  /**
+   * When true and `draft.pendingNotes` is empty, preserves any non-empty `pendingNotes` already
+   * stored in Keychain for the exact same `(scope, startedAtMs)` so pre-hydration orphan
+   * reconciliations or failed stops never overwrite unhydrated live notes with `[]`.
+   */
+  preserveExistingNotesIfEmpty?: boolean;
 }
 
 export interface LiveRecordingNotesOfflineStore {
@@ -656,18 +662,28 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
         const pendingCleanup = cleanupRes.value;
 
         let effectiveDraft = sanitizedDraft;
-        if (options?.preserveExistingDraftIfEmpty && effectiveDraft.length === 0 && previous) {
+        let effectiveNotes = sanitizedNotes;
+        const needPreserveDraft =
+          Boolean(options?.preserveExistingDraftIfEmpty) && effectiveDraft.length === 0;
+        const needPreserveNotes =
+          Boolean(options?.preserveExistingNotesIfEmpty) && effectiveNotes.length === 0;
+        if ((needPreserveDraft || needPreserveNotes) && previous) {
           try {
             const existing = await readExistingPayloadUnlocked(previous, canonical);
             if (
               existing &&
-              existing.draftText.length > 0 &&
               (startedAtMs === 0 || existing.startedAtMs === 0 || existing.startedAtMs === startedAtMs)
             ) {
-              effectiveDraft = existing.draftText;
+              if (needPreserveDraft && existing.draftText.length > 0) {
+                effectiveDraft = existing.draftText;
+              }
+              if (needPreserveNotes && existing.pendingNotes.length > 0) {
+                effectiveNotes = existing.pendingNotes;
+              }
             }
           } catch {
-            // If we cannot read the existing draft to preserve it, fail closed rather than clobbering it with "".
+            // If we cannot read the existing payload to preserve unhydrated draft/notes, fail closed
+            // rather than clobbering Keychain with empty state.
             return false;
           }
         }
@@ -679,7 +695,7 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
           userId: canonical.userId,
           startedAtMs,
           title: sanitizedTitle,
-          pendingNotes: sanitizedNotes,
+          pendingNotes: effectiveNotes,
           draftText: effectiveDraft,
           updatedAtMs,
           ...validatedMeta,
@@ -696,7 +712,7 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
         }
 
         const maxCleanupGen = pendingCleanup.reduce((acc, entry) => Math.max(acc, entry.gen), 0);
-        const nextGen = (Math.max(previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
+        const nextGen = Math.max(previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) + 1;
 
         if (staged && staged.gen !== previous?.gen) {
           await removeChunks(staged.gen, staged.chunks);
