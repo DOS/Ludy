@@ -566,7 +566,7 @@ export function BulkArchiveExternalDialog({
         const prevById = new Map(prev.map((r) => [r.envelopeId, r]));
         return nextRows.map((row) => {
           const existing = prevById.get(row.envelopeId);
-          return existing?.confirmed ? existing : row;
+          return existing && (existing.confirmed || existing.dirty) ? existing : row;
         });
       });
     } finally {
@@ -576,7 +576,9 @@ export function BulkArchiveExternalDialog({
 
   const handleChangeReviewRow = (envelopeId: string, patch: Partial<BulkReviewRow>) => {
     setBatchConfirmError(null);
-    setReviewRows((prev) => prev.map((r) => (r.envelopeId === envelopeId ? { ...r, ...patch } : r)));
+    setReviewRows((prev) =>
+      prev.map((r) => (r.envelopeId === envelopeId ? { ...r, ...patch, dirty: true } : r)),
+    );
   };
 
   const handleToggleAllReviewRows = (selected: boolean) => {
@@ -602,15 +604,19 @@ export function BulkArchiveExternalDialog({
       if (!live.current) return;
       const confirmedIds = new Set(payload.map((p) => p.envelopeId));
       setReviewRows((prev) =>
-        prev.map((r) => (confirmedIds.has(r.envelopeId) ? { ...r, confirmed: true, selected: false } : r)),
-      );
-      setItems((prev) =>
-        prev.map((entry) =>
-          entry.envelopeId && confirmedIds.has(entry.envelopeId)
-            ? { ...entry, manualSaved: true }
-            : entry,
+        prev.map((r) =>
+          confirmedIds.has(r.envelopeId) ? { ...r, confirmed: true, selected: false, dirty: false } : r,
         ),
       );
+      setItems((prev) => {
+        const next = prev.map((entry) =>
+          entry.envelopeId && confirmedIds.has(entry.envelopeId)
+            ? { ...entry, manualSaved: true, confirmedOnServer: true }
+            : entry,
+        );
+        itemsRef.current = next;
+        return next;
+      });
       await invalidateVaultQueries();
       toast(tReview('confirmSuccessToast', { count: String(res.confirmedCount) }), 'success');
     } catch (err) {
@@ -842,8 +848,23 @@ export function BulkArchiveExternalDialog({
       }
       patchItem(item.id, {
         manualSaved: true,
+        confirmedOnServer: true,
         extractedExpiryDate: expiryDate ?? item.extractedExpiryDate,
       });
+      setReviewRows((prev) =>
+        prev.map((r) =>
+          r.envelopeId === item.envelopeId
+            ? {
+                ...r,
+                counterpartyName: counterparty ?? r.counterpartyName,
+                expiryDate: expiryDate ?? r.expiryDate,
+                confirmed: true,
+                selected: false,
+                dirty: false,
+              }
+            : r,
+        ),
+      );
       await invalidateVaultQueries();
       toast(tScan('manualSavedToast'), 'success');
     } catch (err) {
@@ -863,7 +884,7 @@ export function BulkArchiveExternalDialog({
       submitTestId="sign-bulk-archive-submit-btn"
       wide={reviewRows.length > 0}
       busy={isArchiving}
-      dirty={pendingCount > 0}
+      dirty={pendingCount > 0 || reviewRows.some((r) => r.dirty && !r.confirmed)}
       submitDisabled={isBusy || pendingCount === 0}
       submitLabel={pendingCount > 0 ? copy.submitLabel(pendingCount) : archivedCount > 0 ? copy.submitDoneLabel : copy.submitLabel(0)}
       onClose={onClose}

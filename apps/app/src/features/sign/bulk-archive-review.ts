@@ -2,6 +2,7 @@
 // Pure deterministic pre-scan, row mapping, client-side validation (Decimal & MST), and batch_confirm payload builder for Wave 52B (#12961).
 import { Decimal, money, toMoney } from '@ludy/l10n-vn';
 import {
+  SIGN_MAX_PAGES,
   SIGN_OBLIGATION_BATCH_CONFIRM_MAX,
   type SignObligationCitationContract,
   type SignObligationPendingProposalItem,
@@ -44,6 +45,7 @@ export interface BulkReviewRow {
   citations: readonly SignObligationCitationContract[];
   obligations: readonly BulkReviewObligationItem[];
   confirmed: boolean;
+  dirty?: boolean | undefined;
   isImageOnlyScan?: boolean | undefined;
   visionFallbackUsed?: boolean | undefined;
 }
@@ -109,9 +111,13 @@ export function isValidIsoCalendarDate(raw: string): boolean {
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
 
-export function parseDecimalMoneyInput(raw: string): string | null {
+export function parseDecimalMoneyInput(raw: string, currency = 'VND'): string | null {
   const trimmed = raw.trim().replace(/\s+/g, '');
   if (trimmed === '') return null;
+  // Guard against Vietnamese dot-grouped thousands (e.g. "120.000") silently parsing as 120 VND.
+  if (currency.trim().toUpperCase() === 'VND' && /^\d{1,3}(\.\d{3})+$/.test(trimmed)) {
+    return null;
+  }
   if (!/^\d+(\.\d{1,4})?$/.test(trimmed)) return null;
   try {
     const dec = money(trimmed);
@@ -220,14 +226,18 @@ export function prescanPdfPagesDeterministic(
   if (!fullText.trim()) return empty;
 
   let counterpartyTaxCode: string | null = null;
-  const mstRe = /(?:mã\s*số\s*thuế|ma\s*so\s*thue|mst|tax\s*(?:code|id)|TIN)\s*[:.#-]?\s*(\d{10}(?:-\d{3}|\d{3})?)\b/gi;
   const mstMatches: string[] = [];
-  for (const match of fullText.matchAll(mstRe)) {
-    const raw = match[1];
-    if (!raw) continue;
-    const digits = normalizeTaxCodeDigits(raw);
-    if (/^\d{10}(\d{3})?$/.test(digits)) {
-      mstMatches.push(digits);
+  const mstLabelRe =
+    /(?<![\p{L}\p{N}])(?:mã\s*số\s*thuế|ma\s*so\s*thue|mst|tax\s*(?:code|id))(?![\p{L}\p{N}])\s*[:.#-]?\s*(\d{10}(?:-\d{3}|\d{3})?)(?!\d)/giu;
+  const tinLabelRe = /(?<![\p{L}\p{N}])TIN(?![\p{L}\p{N}])\s*[:.#-]?\s*(\d{10}(?:-\d{3}|\d{3})?)(?!\d)/gu;
+  for (const regex of [mstLabelRe, tinLabelRe]) {
+    for (const match of fullText.matchAll(regex)) {
+      const raw = match[1];
+      if (!raw) continue;
+      const digits = normalizeTaxCodeDigits(raw);
+      if (/^\d{10}(\d{3})?$/.test(digits) && !mstMatches.includes(digits)) {
+        mstMatches.push(digits);
+      }
     }
   }
   if (mstMatches.length > 0) {
@@ -236,18 +246,27 @@ export function prescanPdfPagesDeterministic(
   }
 
   let counterpartyName: string | null = null;
-  const partyRe = /(?:bên\s*b|ben\s*b|đối\s*tác|doi\s*tac|counterparty)\s*[:-]?\s*([^\n]{3,160})/i;
+  const nextLabelStopRe =
+    /(?:\s+(?:mã\s*số\s*thuế|ma\s*so\s*thue|mst|địa\s*chỉ|dia\s*chi|đại\s*diện|dai\s*dien|điện\s*thoại|dien\s*thoai|thông\s*tin|thong\s*tin|thanh\s*toán|thanh\s*toan|giá\s*trị|gia\s*tri|tổng\s*giá\s*trị|ngày\s*hiệu\s*lực|ngày\s*hết\s*hạn|bên\s*[ab]|ben\s*[ab]|tax\s*(?:code|id)|TIN|address|contract\s*value|effective\s*date|expiry\s*date)(?![\p{L}\p{N}])|\s*[-|•]\s*(?:mst|mã\s*số\s*thuế|địa\s*chỉ))/iu;
+  const partyRe =
+    /(?<![\p{L}\p{N}])(?:bên\s*b|ben\s*b|đối\s*tác|doi\s*tac|counterparty)(?![\p{L}\p{N}])\s*[:-]?\s*([^\n]{3,180})/iu;
   const partyMatch = partyRe.exec(fullText);
   if (partyMatch?.[1]) {
-    const candidate = partyMatch[1].replace(/\s+/g, ' ').trim();
+    const rawSegment = partyMatch[1].split(nextLabelStopRe)[0] ?? '';
+    const candidate = rawSegment.replace(/[\s,.;:-]+$/g, '').replace(/\s+/g, ' ').trim();
     if (candidate.length >= 3) {
       counterpartyName = candidate.slice(0, 300);
     }
   } else {
-    const companyRe = /\b((?:CÔNG\s*TY|CONG\s*TY)\s+(?:TNHH|CP|CỔ\s*PHẦN)[^\n,.;]{2,120})/i;
+    const companyRe =
+      /(?<![\p{L}\p{N}])((?:CÔNG\s*TY|CONG\s*TY)\s+(?:TNHH|CP|CỔ\s*PHẦN)[^\n,.;]{2,140})/iu;
     const companyMatch = companyRe.exec(fullText);
     if (companyMatch?.[1]) {
-      counterpartyName = companyMatch[1].replace(/\s+/g, ' ').trim().slice(0, 300);
+      const rawSegment = companyMatch[1].split(nextLabelStopRe)[0] ?? '';
+      const candidate = rawSegment.replace(/[\s,.;:-]+$/g, '').replace(/\s+/g, ' ').trim();
+      if (candidate.length >= 3) {
+        counterpartyName = candidate.slice(0, 300);
+      }
     }
   }
 
@@ -270,21 +289,24 @@ export function prescanPdfPagesDeterministic(
   let contractValue: string | null = null;
   let currency = 'VND';
   const labeledValueRe =
-    /(?:giá\s*trị\s*hợp\s*đồng|tổng\s*giá\s*trị|tổng\s*cộng|số\s*tiền|contract\s*value|total\s*amount)\s*[:-]?\s*(?:USD|\$)?\s*([\d.,]+)\s*(triệu|trieu|tỷ|tỉ|ty)?\s*(VND|VNĐ|đồng|USD|EUR|SGD|JPY)?/i;
+    /(?:giá\s*trị\s*hợp\s*đồng|tổng\s*giá\s*trị|tổng\s*cộng|số\s*tiền|contract\s*value|total\s*amount)\s*[:-]?\s*(USD|EUR|SGD|JPY|\$)?\s*([\d.,]+)\s*(triệu|trieu|tỷ|tỉ|ty)?\s*(VND|VNĐ|đồng|USD|EUR|SGD|JPY)?(?![\p{L}\p{N}])/iu;
   const valMatch = labeledValueRe.exec(fullText);
-  if (valMatch?.[1]) {
-    const parsed = normalizePrescannedAmount(valMatch[1], valMatch[2]);
+  if (valMatch?.[2]) {
+    const parsed = normalizePrescannedAmount(valMatch[2], valMatch[3]);
     if (parsed) {
       contractValue = parsed;
-      const curToken = (valMatch[3] ?? '').toUpperCase();
-      if (curToken === 'USD' || curToken === 'EUR' || curToken === 'SGD' || curToken === 'JPY') {
-        currency = curToken;
+      const prefixCur = (valMatch[1] ?? '').toUpperCase();
+      const suffixCur = (valMatch[4] ?? '').toUpperCase();
+      const resolvedCur = prefixCur === '$' ? 'USD' : prefixCur || suffixCur;
+      if (resolvedCur === 'USD' || resolvedCur === 'EUR' || resolvedCur === 'SGD' || resolvedCur === 'JPY') {
+        currency = resolvedCur;
       } else {
         currency = 'VND';
       }
     }
   } else {
-    const inlineVndRe = /\b(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(triệu|trieu|tỷ|tỉ|ty)?\s*(VND|VNĐ|đồng)\b/i;
+    const inlineVndRe =
+      /(?<![\p{L}\p{N}])(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(triệu|trieu|tỷ|tỉ|ty)?\s*(VND|VNĐ|đồng)(?![\p{L}\p{N}])/iu;
     const inlineMatch = inlineVndRe.exec(fullText);
     if (inlineMatch?.[1]) {
       const parsed = normalizePrescannedAmount(inlineMatch[1], inlineMatch[2]);
@@ -339,15 +361,26 @@ function normalizeObligationItems(
   if (!rawItems || rawItems.length === 0) return [];
   const out: BulkReviewObligationItem[] = [];
   for (const entry of rawItems) {
+    if (out.length >= 50) break;
     if (!entry || typeof entry !== 'object') continue;
     const rec = entry as Record<string, unknown>;
-    const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+    const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 300) : '';
     if (!title) continue;
-    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : undefined;
-    const dueDate = typeof rec.dueDate === 'string' && rec.dueDate.trim() ? rec.dueDate.trim() : null;
+    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim().slice(0, 80) : undefined;
+    const rawDue = typeof rec.dueDate === 'string' ? rec.dueDate.trim() : '';
+    const dueDate = rawDue && isValidIsoCalendarDate(rawDue) ? rawDue : null;
     const status = rec.status === 'completed' ? 'completed' : 'pending';
-    const pageNumber = typeof rec.pageNumber === 'number' && Number.isInteger(rec.pageNumber) ? rec.pageNumber : null;
-    const quoteExcerpt = typeof rec.quoteExcerpt === 'string' && rec.quoteExcerpt.trim() ? rec.quoteExcerpt.trim() : null;
+    const pageNumber =
+      typeof rec.pageNumber === 'number' &&
+      Number.isInteger(rec.pageNumber) &&
+      rec.pageNumber >= 1 &&
+      rec.pageNumber <= SIGN_MAX_PAGES
+        ? rec.pageNumber
+        : null;
+    const quoteExcerpt =
+      typeof rec.quoteExcerpt === 'string' && rec.quoteExcerpt.trim()
+        ? rec.quoteExcerpt.trim().slice(0, 1000)
+        : null;
     const proposedByAi = typeof rec.proposedByAi === 'boolean' ? rec.proposedByAi : defaultProposedByAi;
     out.push({ id, title, dueDate, status, pageNumber, quoteExcerpt, proposedByAi });
   }
@@ -396,9 +429,12 @@ export function buildBulkReviewRowFromArchiveItem(params: {
   const usedAiProposal = Boolean(proposal && item.extractStatus === 'extracted');
   const fallbackEffective = item.signedDate?.trim() || defaultSignedDate.trim() || '';
 
+  const manualCounterparty = item.manualCounterparty?.trim() || null;
+  const manualExpiry = item.manualExpiryDate?.trim() || null;
+
   const counterpartyName =
     (usedAiProposal ? proposal?.counterpartyName : null) ??
-    item.manualCounterparty?.trim() ??
+    manualCounterparty ??
     prescan?.counterpartyName ??
     '';
   const counterpartyTaxCode =
@@ -420,7 +456,7 @@ export function buildBulkReviewRowFromArchiveItem(params: {
   const expiryDate =
     (usedAiProposal ? proposal?.expiryDate : null) ??
     item.extractedExpiryDate ??
-    item.manualExpiryDate?.trim() ??
+    manualExpiry ??
     prescan?.expiryDate ??
     '';
   const noticeValue =
@@ -449,7 +485,7 @@ export function buildBulkReviewRowFromArchiveItem(params: {
     deterministicPrefill: !usedAiProposal,
     citations: usedAiProposal ? (proposal?.citations ?? []) : [],
     obligations: usedAiProposal ? normalizeObligationItems(proposal?.obligations, true) : [],
-    confirmed: Boolean(item.manualSaved),
+    confirmed: Boolean(item.confirmedOnServer || item.manualSaved),
     isImageOnlyScan: item.isImageOnlyScan,
     visionFallbackUsed: item.visionFallbackUsed,
   };
@@ -462,7 +498,7 @@ export function validateBulkReviewRow(row: BulkReviewRow): BulkReviewRowErrors {
     errors.counterpartyTaxCode = 'invalid_mst';
   }
 
-  if (row.contractValue.trim() !== '' && parseDecimalMoneyInput(row.contractValue) === null) {
+  if (row.contractValue.trim() !== '' && parseDecimalMoneyInput(row.contractValue, row.currency) === null) {
     errors.contractValue = 'invalid_value';
   }
 
@@ -538,19 +574,19 @@ export function buildBatchConfirmPayload(rows: readonly BulkReviewRow[]): BatchC
     if (items.length >= SIGN_OBLIGATION_BATCH_CONFIRM_MAX) break;
     seen.add(row.envelopeId);
 
-    const normalizedTaxCode =
-      row.counterpartyTaxCode.trim() === '' ? null : normalizeTaxCodeDigits(row.counterpartyTaxCode);
-    const normalizedValue =
-      row.contractValue.trim() === '' ? null : parseDecimalMoneyInput(row.contractValue);
-    const noticeTrim = row.renewalNoticeDays.trim();
-    const parsedNotice = noticeTrim === '' ? null : Number.parseInt(noticeTrim, 10);
     const normalizedCurrency = /^[A-Z]{3}$/.test(row.currency.trim().toUpperCase())
       ? row.currency.trim().toUpperCase()
       : 'VND';
+    const normalizedTaxCode =
+      row.counterpartyTaxCode.trim() === '' ? null : normalizeTaxCodeDigits(row.counterpartyTaxCode);
+    const normalizedValue =
+      row.contractValue.trim() === '' ? null : parseDecimalMoneyInput(row.contractValue, normalizedCurrency);
+    const noticeTrim = row.renewalNoticeDays.trim();
+    const parsedNotice = noticeTrim === '' ? null : Number.parseInt(noticeTrim, 10);
 
     items.push({
       envelopeId: row.envelopeId,
-      counterpartyName: row.counterpartyName.trim() || null,
+      counterpartyName: row.counterpartyName.trim().slice(0, 300) || null,
       counterpartyTaxCode: normalizedTaxCode,
       effectiveDate: row.effectiveDate.trim() || null,
       expiryDate: row.expiryDate.trim() || null,
@@ -558,7 +594,7 @@ export function buildBatchConfirmPayload(rows: readonly BulkReviewRow[]): BatchC
       autoRenew: row.autoRenew,
       contractValue: normalizedValue,
       currency: normalizedCurrency,
-      obligations: row.obligations.map((o) => ({
+      obligations: normalizeObligationItems(row.obligations, row.proposedByAi).map((o) => ({
         ...(o.id ? { id: o.id } : {}),
         title: o.title,
         dueDate: o.dueDate,

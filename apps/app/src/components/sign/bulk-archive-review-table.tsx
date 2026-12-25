@@ -316,6 +316,7 @@ export function BulkArchiveReviewTable({
                       id={`review-cp-${row.envelopeId}`}
                       value={row.counterpartyName}
                       placeholder={t('counterpartyPlaceholder')}
+                      maxLength={300}
                       disabled={rowDisabled}
                       onChange={(e) => onChangeRow(row.envelopeId, { counterpartyName: e.target.value })}
                       className="min-h-11 md:min-h-9"

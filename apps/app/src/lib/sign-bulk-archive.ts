@@ -70,6 +70,7 @@ export interface BulkArchiveQueueItem {
   manualCounterparty?: string | undefined;
   manualExpiryDate?: string | undefined;
   manualSaved?: boolean | undefined;
+  confirmedOnServer?: boolean | undefined;
 }
 
 export interface BulkArchiveBatchDefaults {
@@ -625,12 +626,14 @@ export async function runBulkObligationExtraction(params: {
           onUpdate(item.id, {
             isImageOnlyScan: true,
             ...(scanThumbnails ? { scanThumbnails } : {}),
+            ...(pages ? { extractedPages: pages } : {}),
             visionFallbackUsed: false,
             extractStatus: 'scan_manual',
             extractNote: res.ai,
           });
         } else {
           onUpdate(item.id, {
+            ...(pages ? { extractedPages: pages } : {}),
             extractStatus: 'ai_blocked',
             extractNote: res.ai,
           });
@@ -678,6 +681,7 @@ export async function runBulkObligationExtraction(params: {
           onUpdate(item.id, {
             isImageOnlyScan: true,
             ...(scanThumbnails ? { scanThumbnails } : {}),
+            ...(pages ? { extractedPages: pages } : {}),
             visionFallbackUsed: Boolean(visionPages && visionPages.length > 0),
             extractStatus: 'scan_manual',
             extractCount: 0,
@@ -686,6 +690,7 @@ export async function runBulkObligationExtraction(params: {
           });
         } else {
           onUpdate(item.id, {
+            ...(pages ? { extractedPages: pages } : {}),
             extractStatus: 'no_obligations',
             extractCount: 0,
             extractedExpiryDate: null,

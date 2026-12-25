@@ -78,6 +78,7 @@ export function PendingObligationsBanner({
       const msg = errorMessage(err);
       setSubmitError(msg);
       toast(msg, 'error');
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'pending-proposals'] });
     },
   });
 

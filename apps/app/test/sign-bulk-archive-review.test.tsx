@@ -43,12 +43,31 @@ vi.mock('@ludy/ui/components/sheet', async () => {
   };
 });
 
+vi.mock('../src/lib/coworker-names.ts', () => ({
+  useCoworkerNames: () => ({
+    gm: 'Vy',
+    finance: 'Ly',
+    sales: 'Uy',
+    marketing: 'Dy',
+    hr: 'My',
+    operations: 'Ty',
+  }),
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
+  const makeOrpcProxy = (): unknown =>
+    new Proxy(() => ({ queryKey: ['mock'], queryFn: async () => ({}) }), {
+      get: (_target, prop) => {
+        if (prop === 'queryOptions') return () => ({ queryKey: ['mock'], queryFn: async () => ({}) });
+        return makeOrpcProxy();
+      },
+    });
   return {
     queryClient: new QC({ defaultOptions: { queries: { retry: false } } }),
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
     getCurrentOrg: () => 'acme',
+    orpc: makeOrpcProxy(),
   };
 });
 
@@ -111,29 +130,30 @@ describe('Wave 52B deterministic pre-scan and validation helpers', () => {
     expect(isValidMstDigits('031234567A')).toBe(false);
   });
 
-  it('parses decimal money strings via Decimal without float drift and rejects invalid values', () => {
-    expect(parseDecimalMoneyInput('120000000')).toBe('120000000');
-    expect(parseDecimalMoneyInput('1250.50')).toBe('1250.5');
-    expect(parseDecimalMoneyInput('999999999999999.9999')).toBe('999999999999999.9999');
-    expect(parseDecimalMoneyInput('-500')).toBeNull();
-    expect(parseDecimalMoneyInput('12.34567')).toBeNull();
-    expect(parseDecimalMoneyInput('abc')).toBeNull();
+  it('parses decimal money strings via Decimal without float drift and rejects invalid or VND dot-grouped values', () => {
+    expect(parseDecimalMoneyInput('120000000', 'VND')).toBe('120000000');
+    expect(parseDecimalMoneyInput('120.000', 'VND')).toBeNull();
+    expect(parseDecimalMoneyInput('1250.50', 'USD')).toBe('1250.5');
+    expect(parseDecimalMoneyInput('999999999999999.9999', 'USD')).toBe('999999999999999.9999');
+    expect(parseDecimalMoneyInput('-500', 'VND')).toBeNull();
+    expect(parseDecimalMoneyInput('12.34567', 'USD')).toBeNull();
+    expect(parseDecimalMoneyInput('abc', 'VND')).toBeNull();
   });
 
-  it('deterministically pre-scans MST, Vietnamese dates, VND amount, notice days, and auto-renew with AI off', () => {
+  it('deterministically pre-scans single-line PDF text (matching extractPdfPagesText) for MST, dates, VND, notice days, and auto-renew', () => {
     const pages = [
       {
         page: 1,
         text: [
           'HỢP ĐỒNG DỊCH VỤ',
-          'Bên A: Công ty TNHH Minh Phát - MST: 0101234567',
+          'Bên A: Công ty TNHH Minh Phát MST: 0101234567',
           'Bên B: Công ty TNHH Sao Mai',
           'Mã số thuế: 0312345678-001',
           'Giá trị hợp đồng: 250.000.000 VNĐ',
           'Ngày hiệu lực: 01/03/2026',
           'Ngày hết hạn: 28/02/2027',
           'Hợp đồng tự động gia hạn nếu không thông báo trước 30 ngày.',
-        ].join('\n'),
+        ].join(' '),
       },
     ];
     const result = prescanPdfPagesDeterministic(pages);
@@ -146,6 +166,69 @@ describe('Wave 52B deterministic pre-scan and validation helpers', () => {
     expect(result.expiryDate).toBe('2027-02-28');
     expect(result.renewalNoticeDays).toBe(30);
     expect(result.autoRenew).toBe(true);
+  });
+
+  it('handles leading USD/$ currency prefixes, unlabeled VNĐ, BÊN BÁN headings, and ignores Thông tin phone numbers', () => {
+    const usdDollar = prescanPdfPagesDeterministic([{ page: 1, text: 'Contract value: $50,000' }]);
+    expect(usdDollar.contractValue).toBe('50000');
+    expect(usdDollar.currency).toBe('USD');
+
+    const usdCode = prescanPdfPagesDeterministic([{ page: 1, text: 'Total amount: USD 50,000' }]);
+    expect(usdCode.contractValue).toBe('50000');
+    expect(usdCode.currency).toBe('USD');
+
+    const unlabeledVnd = prescanPdfPagesDeterministic([
+      { page: 1, text: 'BÊN BÁN: CÔNG TY TNHH AN BÌNH Thông tin: 0901234567 Thanh toán 250.000.000 VNĐ' },
+    ]);
+    expect(unlabeledVnd.counterpartyName).toBe('CÔNG TY TNHH AN BÌNH');
+    expect(unlabeledVnd.counterpartyTaxCode).toBeNull();
+    expect(unlabeledVnd.contractValue).toBe('250000000');
+    expect(unlabeledVnd.currency).toBe('VND');
+  });
+
+  it('preserves confirmedOnServer even if manualSaved was cleared and clamps AI-tainted obligations bounds', () => {
+    const item: BulkArchiveQueueItem = {
+      id: 'q-2',
+      file: null,
+      fileName: 'Scan-1.pdf',
+      sizeBytes: 1024,
+      title: 'Scan-1',
+      signedDate: '2026-04-15',
+      status: 'archived',
+      errorMessage: null,
+      envelopeId: '55555555-5555-4555-8555-555555555555',
+      inspectStatus: 'passed',
+      extractStatus: 'scan_manual',
+      extractCount: 0,
+      extractedExpiryDate: null,
+      extractNote: null,
+      manualSaved: false,
+      confirmedOnServer: true,
+    };
+    const built = buildBulkReviewRowFromArchiveItem({ item, defaultSignedDate: '2026-04-15' });
+    expect(built?.confirmed).toBe(true);
+
+    const rowWithDirtyAi = makeSampleRow({
+      counterpartyName: 'A'.repeat(350),
+      obligations: [
+        {
+          id: 'id-'.repeat(40),
+          title: 'T'.repeat(350),
+          dueDate: '2026-02-31',
+          status: 'pending',
+          pageNumber: 9999,
+          quoteExcerpt: 'Q'.repeat(1200),
+          proposedByAi: true,
+        },
+      ],
+    });
+    const payload = buildBatchConfirmPayload([rowWithDirtyAi]);
+    expect(payload[0]?.counterpartyName?.length).toBe(300);
+    expect(payload[0]?.obligations[0]?.title.length).toBe(300);
+    expect(payload[0]?.obligations[0]?.id?.length).toBe(80);
+    expect(payload[0]?.obligations[0]?.dueDate).toBeNull();
+    expect(payload[0]?.obligations[0]?.pageNumber).toBeNull();
+    expect(payload[0]?.obligations[0]?.quoteExcerpt?.length).toBe(1000);
   });
 
   it('falls back to filename title and batch signedDate when PDF has no extractable text (AI off)', () => {

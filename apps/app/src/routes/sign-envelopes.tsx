@@ -304,9 +304,6 @@ export type LocalRadarBriefKey =
 export function buildLocalRadarBriefLines(params: {
   renewalItems: readonly SignObligationRenewalListItem[];
   depositItems: readonly SignRadarDepositItem[];
-  pendingProposals?: readonly SignObligationPendingProposalItem[] | undefined;
-  pendingProposalsTotalCount?: number | undefined;
-  onOpenEnvelope?: ((envelopeId: string) => void) | undefined;
   summary?: SignObligationRenewalsSummary | undefined;
   formatMoney: (amount: string, currency?: string) => string;
   t: (key: LocalRadarBriefKey, values?: Record<string, string>) => string;
