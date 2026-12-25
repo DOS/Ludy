@@ -314,6 +314,7 @@ export const EXPORT_TABLES = {
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
   'crm.quote_line': { from: 'ludy_crm.quote_line', omit: [] },
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },
+  'crm.quote_payment_milestone': { from: 'ludy_crm.quote_payment_milestone', omit: [] },
   'crm.quote_preset': { from: 'ludy_crm.quote_preset', omit: [] },
   'crm.quote_setting': { from: 'ludy_crm.quote_setting', omit: [] },
   'crm.retainer': { from: 'ludy_crm.retainer', omit: [] },
@@ -321,6 +322,7 @@ export const EXPORT_TABLES = {
   'crm.sales_order': { from: 'ludy_crm.sales_order', omit: [] },
   'crm.sales_order_line': { from: 'ludy_crm.sales_order_line', omit: [] },
   'crm.sales_order_link': { from: 'ludy_crm.sales_order_link', omit: ['token_sha256'] },
+  'crm.sales_order_payment_milestone': { from: 'ludy_crm.sales_order_payment_milestone', omit: [] },
   // Unified Customer Self-Service Hub capability links (#12389, Wave F3); token_sha256 is the visitor's credential and stays out.
   'crm.customer_portal_link': { from: 'ludy_crm.customer_portal_link', omit: ['token_sha256'] },
   // Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4); token_hash is the visitor's credential and stays out.

@@ -4,6 +4,15 @@
 // quantity is a decimal string, never a number. No agent holds a command of this file.
 import { z } from 'zod';
 import { zPartyLoyaltyCompact } from './crm-loyalty.ts';
+import {
+  MILESTONE_MAX_COUNT,
+  MILESTONE_MIN_COUNT,
+  zMilestoneSummary,
+  zSalesOrderPaymentMilestone,
+  zSalesOrderPaymentMilestoneInput,
+  type MilestoneSummary,
+  type PublicSalesOrderMilestone,
+} from './crm-payment-milestones.ts';
 import { zResolvedPartyPriceListInfo, zSuggestedBundle } from './crm-price-lists.ts';
 import {
   zChatOrderSuggestedPromo,
@@ -206,6 +215,7 @@ export const zSalesOrderSummary = z.strictObject({
   paymentPaidAt: z.string().nullable().optional(),
   paymentPaidSource: z.enum(QUOTE_PAYMENT_PAID_SOURCES).nullable().optional(),
   paymentPaidAmount: z.string().nullable().optional(),
+  milestoneSummary: zMilestoneSummary.nullable().optional(),
 });
 export type SalesOrderSummary = z.infer<typeof zSalesOrderSummary>;
 
@@ -227,6 +237,7 @@ export const zSalesOrder = zSalesOrderSummary.extend({
   lines: z.array(zQuoteLine),
   // The lines delivered so far (a line with no row here is not delivered); a reversed one stays listed, marked, so the screen can say it was taken back.
   deliveries: z.array(zSalesOrderDelivery),
+  milestones: z.array(zSalesOrderPaymentMilestone).optional(),
 });
 export type SalesOrder = z.infer<typeof zSalesOrder>;
 export const zSalesOrderPage = z.strictObject({ items: z.array(zSalesOrderSummary), next: z.strictObject({ createdAt: z.string(), id: z.string() }).nullable() });
@@ -281,6 +292,12 @@ const zSalesOrderCreateDirectShape = z.strictObject({
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
   promoCode: zPromoCodeValue.nullable().optional(),
   lines: z.array(zDirectOrderLineInput).min(1).max(QUOTE_LINES_MAX),
+  milestones: z
+    .array(zSalesOrderPaymentMilestoneInput)
+    .refine((items) => items.length === 0 || (items.length >= MILESTONE_MIN_COUNT && items.length <= MILESTONE_MAX_COUNT), {
+      message: `milestones must be empty or have between ${MILESTONE_MIN_COUNT} and ${MILESTONE_MAX_COUNT} tranches`,
+    })
+    .optional(),
 });
 
 function validateDirectOrder(
@@ -577,6 +594,8 @@ export interface OrderPublicDocument {
   paymentCollection: PublicPaymentCollectionView | null;
   vietQr: PublicOrderVietQr | null;
   hasPartialCollection?: boolean;
+  milestones?: PublicSalesOrderMilestone[];
+  milestoneSummary?: MilestoneSummary | null;
 }
 
 export const zOrderLinkCreate = z.strictObject({
@@ -639,6 +658,8 @@ export const zOrderPaymentInfo = z.strictObject({
   vietQr: zPublicOrderVietQr.nullable(),
   paymentCollection: zPublicPaymentCollectionView.nullable(),
   hasPartialCollection: z.boolean().optional(),
+  milestones: z.array(zSalesOrderPaymentMilestone).optional(),
+  milestoneSummary: zMilestoneSummary.nullable().optional(),
   links: z.array(zOrderLinkSummary),
 });
 export type OrderPaymentInfo = z.infer<typeof zOrderPaymentInfo>;
@@ -738,6 +759,7 @@ export const zSalesOrderSendPaymentLinkProposal = z
   .strictObject({
     orderId: zId,
     conversationId: zId,
+    milestoneId: zId.optional(),
     message: z.string().trim().min(1).max(ORDER_PAYMENT_REMINDER_MAX),
     lastSeenSeq: z.number().int().min(0).optional(),
   })
@@ -762,6 +784,7 @@ export type SalesOrderSendPaymentLinkProposal = z.infer<typeof zSalesOrderSendPa
 // On-demand Dy reminder drafting for a confirmed sales order (read-only, metered, deterministic fallback with AI off).
 export const zOrderPaymentReminderDraftInput = z.strictObject({
   orderId: zId,
+  milestoneId: zId.optional(),
   locale: z.enum(['vi', 'en']).optional(),
   publicUrl: z.string().trim().max(500).optional(),
 });
@@ -775,5 +798,8 @@ export const zOrderPaymentReminderDraft = z.strictObject({
   total: z.string(),
   currency: zBaseCurrency,
   paymentCode: z.string().nullable(),
+  milestonePosition: z.number().int().nullable().optional(),
+  milestoneLabel: z.string().nullable().optional(),
+  milestoneDueDate: z.string().nullable().optional(),
 });
 export type OrderPaymentReminderDraft = z.infer<typeof zOrderPaymentReminderDraft>;

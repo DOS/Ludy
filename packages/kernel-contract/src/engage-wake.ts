@@ -37,6 +37,7 @@ export const ENGAGE_WAKE_READ_NAMES = [
   'crm.wake.loyalty',
   'crm.wake.service_packs',
   'crm.wake.csat_low',
+  'crm.wake.order_milestones',
   'email.mcp.campaigns',
   'email.wake.facts',
   'social.wake.facts',
@@ -576,6 +577,26 @@ export const zEngageWakeSelfServiceOrders = z.strictObject({
 });
 export type EngageWakeSelfServiceOrders = z.infer<typeof zEngageWakeSelfServiceOrders>;
 
+export const ORDER_MILESTONE_WAKE_URGENCIES = ['due_soon', 'overdue'] as const;
+export type OrderMilestoneWakeUrgency = (typeof ORDER_MILESTONE_WAKE_URGENCIES)[number];
+// crm.wake.order_milestones (#12627, Wave H1): ids, due day, amount, currency, and urgency enum only (zero PII).
+export const zEngageWakeOrderMilestones = z.strictObject({
+  milestones: z
+    .array(
+      z.strictObject({
+        orderId: zId,
+        milestoneId: zId,
+        partyId: zId,
+        dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+        urgency: z.enum(ORDER_MILESTONE_WAKE_URGENCIES),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeOrderMilestones = z.infer<typeof zEngageWakeOrderMilestones>;
+
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
 
@@ -603,6 +624,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.shipment_update', scope: 'ludy.engage.write' },
   { type: 'engage.order_unshipped', scope: 'ludy.engage.write' },
   { type: 'engage.order_unpaid', scope: 'ludy.engage.write' },
+  { type: 'engage.order_milestone_due', scope: 'ludy.engage.write' },
   { type: 'engage.lead_new', scope: 'ludy.engage.write' },
   { type: 'engage.review_ask_due', scope: 'ludy.engage.write' },
   { type: 'engage.contact_shared', scope: 'ludy.engage.write' },

@@ -111,6 +111,7 @@ export * from './crm-referrals.ts';
 export * from './crm-booking-prep.ts';
 export * from './crm-meeting-brief.ts';
 export * from './crm-meeting-facts.ts';
+export * from './crm-payment-milestones.ts';
 export * from './crm-pre-meeting-brief.ts';
 export * from './crm-price-lists.ts';
 export * from './crm-promo-codes.ts';
