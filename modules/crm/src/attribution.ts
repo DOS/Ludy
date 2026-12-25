@@ -1944,7 +1944,7 @@ export const crmAttributionBriefSource = defineQuery({
 export const crmAttributionQrCampaigns = defineQuery({
   name: 'crm.attribution.qr_campaigns',
   input: z.strictObject({
-    utmCampaigns: z.array(z.string().trim().min(1).max(80)).max(2000).optional(),
+    utmCampaigns: z.array(z.string().trim().min(1).max(80)).max(10_000).optional(),
   }),
   access: ALL,
   handler: async (
@@ -1974,6 +1974,10 @@ export const crmAttributionQrCampaigns = defineQuery({
       return { byCampaign: {}, totals: { leads: 0, wonDeals: 0, revenueByCurrency: [] } };
     }
 
+    const leadCampaignPredicate =
+      normalizedFilter !== null
+        ? sql`AND pg_catalog.lower(pg_catalog.btrim(ct.utm_campaign)) = ANY(${normalizedFilter}::text[])`
+        : sql``;
     const campaignPredicate =
       normalizedFilter !== null
         ? sql`AND pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)) = ANY(${normalizedFilter}::text[])`
@@ -1981,10 +1985,11 @@ export const crmAttributionQrCampaigns = defineQuery({
 
     const [leadRes, dealRes, revRes] = await Promise.all([
       sql<{ utm_campaign: string; leads: number }>`
-        WITH qr_touches AS (
-          SELECT DISTINCT ON (coalesce(p.duplicate_of, p.id), pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)))
-            coalesce(p.duplicate_of, p.id) AS canonical_party_id,
-            pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)) AS utm_campaign
+        WITH canonical_touches AS (
+          SELECT DISTINCT ON (coalesce(p.duplicate_of, p.id))
+            t.utm_source,
+            t.utm_medium,
+            t.utm_campaign
           FROM ludy_crm.attribution_touch t
           JOIN ludy_kernel.party p
             ON p.org_id = t.org_id
@@ -1992,16 +1997,19 @@ export const crmAttributionQrCampaigns = defineQuery({
           WHERE t.org_id = ${ctx.orgId}::uuid
             AND t.deal_id IS NULL
             AND t.touch_role = 'first'
-            AND pg_catalog.lower(coalesce(t.utm_source, '')) = 'qr'
-            AND pg_catalog.lower(coalesce(t.utm_medium, '')) = 'offline'
-            AND t.utm_campaign IS NOT NULL
-            AND pg_catalog.btrim(t.utm_campaign) <> ''
-            ${campaignPredicate}
+          ORDER BY coalesce(p.duplicate_of, p.id), t.touched_at ASC, t.id ASC
         )
-        SELECT utm_campaign, pg_catalog.count(*)::int AS leads
-        FROM qr_touches
-        GROUP BY utm_campaign
-        ORDER BY utm_campaign ASC
+        SELECT
+          pg_catalog.lower(pg_catalog.btrim(ct.utm_campaign)) AS utm_campaign,
+          pg_catalog.count(*)::int AS leads
+        FROM canonical_touches ct
+        WHERE pg_catalog.lower(coalesce(ct.utm_source, '')) = 'qr'
+          AND pg_catalog.lower(coalesce(ct.utm_medium, '')) = 'offline'
+          AND ct.utm_campaign IS NOT NULL
+          AND pg_catalog.btrim(ct.utm_campaign) <> ''
+          ${leadCampaignPredicate}
+        GROUP BY pg_catalog.lower(pg_catalog.btrim(ct.utm_campaign))
+        ORDER BY pg_catalog.lower(pg_catalog.btrim(ct.utm_campaign)) ASC
       `.execute(ctx.trx),
       sql<{ utm_campaign: string; deals: number; won_deals: number }>`
         SELECT

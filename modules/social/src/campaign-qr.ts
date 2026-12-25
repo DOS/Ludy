@@ -151,7 +151,7 @@ async function loadCrmQrAttribution(
   if (unique.length === 0) return EMPTY_CRM_QR_ATTR;
   try {
     const res = await ctx.query<CrmQrCampaignAttributionOutput>('crm.attribution.qr_campaigns', {
-      utmCampaigns: unique,
+      utmCampaigns: unique.slice(0, 10_000),
     });
     return res.status === 'ok' ? res.value : EMPTY_CRM_QR_ATTR;
   } catch (error: unknown) {
@@ -729,10 +729,8 @@ export const campaignQrUpdate = defineCommand({
     const nextTargetKind = input.targetKind ?? existing.target_kind;
     const nextTargetSlug = input.targetSlug ?? existing.target_slug;
     const targetChanged = nextTargetKind !== existing.target_kind || nextTargetSlug !== existing.target_slug;
-    let isBioFeedback = false;
     if (targetChanged || existing.status === 'active') {
-      const checked = await assertValidTarget(ctx, nextTargetKind, nextTargetSlug);
-      isBioFeedback = checked.isBioFeedback;
+      await assertValidTarget(ctx, nextTargetKind, nextTargetSlug);
     }
 
     const updated = await ctx.trx
@@ -776,12 +774,12 @@ export const campaignQrUpdate = defineCommand({
       utmCampaign: updated.utm_campaign,
     });
 
-    const [orgSlug, scanTotals, crmAttr] = await Promise.all([
+    const [orgSlug, bioFeedbackSlugs, scanTotals, crmAttr] = await Promise.all([
       loadOrgSlug(ctx),
+      loadBioFeedbackSlugs(ctx),
       loadScanTotalsMap(ctx, [updated.id]),
       loadCrmQrAttribution(ctx, [updated.utm_campaign]),
     ]);
-    const bioFeedbackSlugs = isBioFeedback ? new Set([updated.target_slug]) : new Set<string>();
     return {
       item: toSummary(updated, orgSlug, bioFeedbackSlugs, scanTotals, crmAttr.byCampaign),
     };
