@@ -293,6 +293,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'exportTemplates',
       'documents',
       'accountRules',
+      'financeRules',
       'tt58Profile',
       'form01Tndn',
       'misaAmisPush',
