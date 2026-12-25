@@ -677,6 +677,9 @@ importers:
       '@ludy/payment-collection':
         specifier: workspace:*
         version: link:../../packages/payment-collection
+      '@ludy/payment-disbursement':
+        specifier: workspace:*
+        version: link:../../packages/payment-disbursement
       '@ludy/sign':
         specifier: workspace:*
         version: link:../../packages/sign
@@ -1292,6 +1295,8 @@ importers:
   packages/misa-amis: {}
 
   packages/payment-collection: {}
+
+  packages/payment-disbursement: {}
 
   packages/sign: {}
 

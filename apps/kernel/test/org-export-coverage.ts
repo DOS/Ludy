@@ -59,6 +59,8 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_finance.marketplace_hook': "a marketplace connection's push hook key (hash): a credential, definer-only",
   'ludy_finance.marketplace_hook_notice': "a raw marketplace push waiting for the worker (treated as personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only",
   'ludy_finance.bank_feed_webhook_notice': "a signed provider notice waiting for the worker (a raw body: personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only",
+  'ludy_finance.disbursement_webhook_hook': "a disbursement connection's webhook hook key (hash): a credential, definer-only (#12946)",
+  'ludy_finance.disbursement_webhook_notice': "a transient signed disbursement webhook notice waiting for worker verification, deleted on claim and by 10-minute sweep: machinery, definer-only (#12946)",
   'ludy_finance.payment_collection_webhook_notice': "a signed payment collection provider notice waiting for the worker (a raw body: personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only (#12908)",
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',

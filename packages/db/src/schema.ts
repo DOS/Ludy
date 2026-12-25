@@ -1089,6 +1089,64 @@ export type PaymentCollectionWebhookEventTable = Refine<
   },
   'legal_entity_id'
 >;
+export const DISBURSEMENT_PROVIDERS = ['disbursement_tingee', 'disbursement_sandbox'] as const;
+export type DisbursementProviderDb = (typeof DISBURSEMENT_PROVIDERS)[number];
+export const DISBURSEMENT_CURRENCIES = ['VND'] as const;
+export type DisbursementCurrency = (typeof DISBURSEMENT_CURRENCIES)[number];
+export const DISBURSEMENT_BATCH_STATUSES = [
+  'queued',
+  'submitting',
+  'submitted',
+  'partial',
+  'succeeded',
+  'failed',
+  'ambiguous',
+  'cancelled',
+] as const;
+export type DisbursementBatchStatus = (typeof DISBURSEMENT_BATCH_STATUSES)[number];
+export const DISBURSEMENT_ITEM_STATUSES = [
+  'queued',
+  'submitting',
+  'submitted',
+  'succeeded',
+  'failed',
+  'ambiguous',
+  'cancelled',
+] as const;
+export type DisbursementItemStatus = (typeof DISBURSEMENT_ITEM_STATUSES)[number];
+export const DISBURSEMENT_WEBHOOK_STATUSES = ['received', 'processed', 'ignored', 'failed'] as const;
+export type DisbursementWebhookStatus = (typeof DISBURSEMENT_WEBHOOK_STATUSES)[number];
+
+export type DisbursementLimitPolicyTable = G.FinanceDisbursementLimitPolicyTable;
+
+export type DisbursementBatchTable = Refine<
+  G.FinanceDisbursementBatchTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    provider: DisbursementProviderDb;
+    currency: Generated<DisbursementCurrency>;
+    status: Generated<DisbursementBatchStatus>;
+  },
+  'legal_entity_id'
+>;
+
+export type DisbursementBatchItemTable = Refine<
+  G.FinanceDisbursementBatchItemTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    status: Generated<DisbursementItemStatus>;
+  },
+  'legal_entity_id'
+>;
+
+export type DisbursementWebhookEventTable = Refine<
+  G.FinanceDisbursementWebhookEventTable,
+  {
+    provider: DisbursementProviderDb;
+    processing_status: Generated<DisbursementWebhookStatus>;
+  }
+>;
+
 export type StockCostingPolicyTable = Refine<
   G.FinanceStockCostingPolicyTable,
   { method: StockCostingMethod; legal_entity_id: LegalEntityColumn },
@@ -6104,6 +6162,10 @@ type Refined = Tables<{
   'ludy_finance.collection_setting': CollectionSettingTable;
   'ludy_finance.payment_collection_intent': PaymentCollectionIntentTable;
   'ludy_finance.payment_collection_webhook_event': PaymentCollectionWebhookEventTable;
+  'ludy_finance.disbursement_batch': DisbursementBatchTable;
+  'ludy_finance.disbursement_batch_item': DisbursementBatchItemTable;
+  'ludy_finance.disbursement_limit_policy': DisbursementLimitPolicyTable;
+  'ludy_finance.disbursement_webhook_event': DisbursementWebhookEventTable;
   'ludy_finance.payment_reminder_log': PaymentReminderLogTable;
   'ludy_finance.virtual_account_assignment': VirtualAccountAssignmentTable;
   'ludy_finance.stock_costing_policy': StockCostingPolicyTable;

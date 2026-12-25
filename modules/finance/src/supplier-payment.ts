@@ -99,6 +99,16 @@ async function refuseDuplicate(ctx: CommandContext, invoiceId: string): Promise<
     .where('status', 'in', ['approved', 'paid'])
     .executeTakeFirst();
   if (live) throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã có khoản chi được duyệt');
+  const inDisbursement = await ctx.trx
+    .selectFrom('ludy_finance.disbursement_batch_item')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('purchase_document_id', '=', invoiceId)
+    .where('status', 'in', ['queued', 'submitting', 'submitted', 'succeeded', 'ambiguous'])
+    .executeTakeFirst();
+  if (inDisbursement) {
+    throw new DomainError('SUPPLIER_PAYMENT_IN_DISBURSEMENT', 409, 'Hóa đơn này đang nằm trong một lô chi hộ tự động');
+  }
   const open = await ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select('id')
@@ -348,6 +358,16 @@ export const supplierPaymentCancel = defineCommand({
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
     const row = await loadPayment(ctx.trx, ctx.orgId, input.paymentId);
     if (row.status !== 'approved') throw new DomainError('SUPPLIER_PAYMENT_NOT_APPROVED', 409, 'Khoản chi này không còn ở trạng thái đã duyệt');
+    const inDisbursement = await ctx.trx
+      .selectFrom('ludy_finance.disbursement_batch_item')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('supplier_payment_id', '=', row.id)
+      .where('status', 'in', ['queued', 'submitting', 'submitted', 'succeeded', 'ambiguous'])
+      .executeTakeFirst();
+    if (inDisbursement) {
+      throw new DomainError('SUPPLIER_PAYMENT_IN_DISBURSEMENT', 409, 'Khoản chi này đang thuộc một lô chi hộ nên không thể hủy trực tiếp');
+    }
     await ctx.trx
       .updateTable('ludy_finance.supplier_payment')
       .set({ status: 'cancelled', cancelled_by: ctx.actor.userId, cancel_reason: input.reason })
