@@ -418,6 +418,8 @@ describe('auto-save status state machine and 4H-1 live marker event interop (#12
   it('encodes/decodes switcher selections and enforces zero em dashes or coworker chat wording in VI/EN copy', () => {
     const builtIn = getBuiltInPlaybooks('vi');
     expect(buildLiveSwitcherValue('customer', 'bant_discovery', builtIn)).toBe('playbook:bant_discovery');
+    // When the selected local checklist playbook has a different baseTemplate than the server template, show the server template.
+    expect(buildLiveSwitcherValue('general', 'bant_discovery', builtIn)).toBe('template:general');
     expect(buildLiveSwitcherValue('briefing', '', builtIn)).toBe('template:briefing');
     expect(buildLiveSwitcherValue('briefing', 'deleted-pb', builtIn)).toBe('template:briefing');
 
@@ -437,6 +439,13 @@ describe('auto-save status state machine and 4H-1 live marker event interop (#12
         locale: 'vi',
       }),
     ).toBe('Khám nhu cầu bán hàng (BANT) (Khách hàng)');
+    expect(
+      resolveActiveStructureLabel({
+        summaryTemplate: 'general',
+        activePlaybook: builtIn[0]!,
+        locale: 'vi',
+      }),
+    ).toBe('Tóm tắt chung');
 
     for (const locale of ['vi', 'en'] as const) {
       const copy = LIVE_PARALLEL_NOTES_COPY[locale];

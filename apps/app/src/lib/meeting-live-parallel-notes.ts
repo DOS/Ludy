@@ -830,8 +830,11 @@ export function buildLiveSwitcherValue(
   selectedPlaybookId: string,
   allPlaybooks: readonly MeetingPlaybook[],
 ): string {
-  if (selectedPlaybookId !== '' && allPlaybooks.some((pb) => pb.id === selectedPlaybookId)) {
-    return `playbook:${selectedPlaybookId}`;
+  if (selectedPlaybookId !== '') {
+    const found = allPlaybooks.find((pb) => pb.id === selectedPlaybookId) ?? null;
+    if (found !== null && found.baseTemplate === summaryTemplate) {
+      return `playbook:${found.id}`;
+    }
   }
   return `template:${summaryTemplate}`;
 }
@@ -867,7 +870,7 @@ export function resolveActiveStructureLabel(params: {
   readonly locale: PlaybookLocale;
 }): string {
   const copy = getLiveParallelNotesCopy(params.locale);
-  if (params.activePlaybook) {
+  if (params.activePlaybook && params.activePlaybook.baseTemplate === params.summaryTemplate) {
     return `${params.activePlaybook.title} (${copy.templateNames[params.activePlaybook.baseTemplate]})`;
   }
   return copy.templateNames[params.summaryTemplate];

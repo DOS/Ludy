@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Granola-style Live Parallel Notes UI components (#12746):
-// - useLiveTemplatePlaybookSync: shared single-flight controller for live template & 4E-2 playbook switching
-//   (meetings.setTemplate) across both LiveScratchpad header switcher and MeetingRecordPlaybookChecklist,
+// - useLiveTemplatePlaybookSync: single-flight controller for live template & 4E-2 playbook switching
+//   (meetings.setTemplate) in LiveScratchpad header switcher, keeping MeetingRecordPlaybookChecklist
+//   synchronized on switcher commits while preserving 4E-2's 0-RPC local checklist cue selection,
 //   with stale-scope/epoch guard, meetings.get cache invalidation, full rollback (including ticked cues),
 //   and sign-out eviction.
 // - MeetingLiveParallelNotesHeader: instant live template/playbook switcher + 1-click non-destructive heading insertion.
@@ -65,7 +66,6 @@ export interface LiveTemplatePlaybookSyncController {
   readonly switchError: string | null;
   readonly switchStatus: string;
   readonly switchBySwitcherValue: (rawValue: string) => void;
-  readonly switchByPlaybookId: (nextPlaybookId: string) => void;
 }
 
 export interface UseLiveTemplatePlaybookSyncParams {
@@ -80,9 +80,10 @@ export interface UseLiveTemplatePlaybookSyncParams {
 }
 
 /**
- * Shared single-flight controller for live template & 4E-2 playbook switching during recording.
- * Routes both `MeetingLiveParallelNotesHeader` and `MeetingRecordPlaybookChecklist` through one lock,
- * one `meetings.setTemplate` RPC path, stale-scope/epoch guard, cache invalidation, and clean rollback.
+ * Single-flight controller for live template & 4E-2 playbook switching during recording.
+ * Routes `MeetingLiveParallelNotesHeader` through one lock, one `meetings.setTemplate` RPC path,
+ * stale-scope/epoch guard, cache invalidation, and clean rollback while keeping
+ * `MeetingRecordPlaybookChecklist` synchronized on switcher commits.
  */
 export function useLiveTemplatePlaybookSync({
   orgSlug,
@@ -300,8 +301,8 @@ export function useLiveTemplatePlaybookSync({
           // so remounting or refetching never reverts a confirmed switch or wipes the selected playbook.
           await queryClient.cancelQueries({ queryKey: meetingQueryKey });
           if (activeOrgRef.current === requestOrgSlug && getCacheEpoch(queryClient) === requestCacheEpoch) {
-            queryClient.setQueryData(meetingQueryKey, (prev: Record<string, unknown> | undefined) =>
-              prev && typeof prev === 'object' ? { ...prev, summaryTemplate: nextTemplate } : prev,
+            queryClient.setQueryData(meetingQueryKey, (prev) =>
+              prev ? { ...prev, summaryTemplate: nextTemplate, minutesTemplate: null } : prev,
             );
             confirmLiveRecordingTemplateState(requestOrgSlug, requestUserId, requestMeetingId, optimisticToken);
             void queryClient.invalidateQueries({
@@ -369,38 +370,6 @@ export function useLiveTemplatePlaybookSync({
     runSwitch(parsed);
   };
 
-  const switchByPlaybookId = (nextPlaybookId: string) => {
-    if (inFlightRef.current) return;
-    if (nextPlaybookId === '') {
-      const cur = latestStateRef.current;
-      if (cur.selectedPlaybookId === '') return;
-      const emptyCues = new Set<number>();
-      onCommitRef.current({
-        summaryTemplate: cur.summaryTemplate,
-        selectedPlaybookId: '',
-        tickedCues: emptyCues,
-      });
-      if (meetingId !== null) {
-        setLiveRecordingPlaybookState(orgSlug, userId, meetingId, null);
-      }
-      setSwitchError(null);
-      setSwitchStatus('');
-      return;
-    }
-    let found = allPlaybooks.find((pb) => pb.id === nextPlaybookId) ?? null;
-    if (found === null && storageKey !== null) {
-      const freshCustom = readCustomMeetingPlaybooks(orgSlug, userId);
-      setCustomPlaybooks(freshCustom);
-      found = freshCustom.find((pb) => pb.id === nextPlaybookId) ?? null;
-    }
-    if (found === null) return;
-    runSwitch({
-      kind: 'playbook',
-      template: found.baseTemplate,
-      playbook: found,
-    });
-  };
-
   return {
     builtInPlaybooks,
     customPlaybooks,
@@ -410,7 +379,6 @@ export function useLiveTemplatePlaybookSync({
     switchError,
     switchStatus,
     switchBySwitcherValue,
-    switchByPlaybookId,
   };
 }
 
@@ -418,6 +386,8 @@ export interface MeetingLiveParallelNotesHeaderProps {
   readonly summaryTemplate: BuiltInSummaryTemplate;
   readonly selectedPlaybookId: string;
   readonly isServerCustomTemplate?: boolean | undefined;
+  readonly customTemplateName?: string | null | undefined;
+  readonly customTemplateHeadings?: readonly string[] | undefined;
   readonly sync: LiveTemplatePlaybookSyncController;
   readonly onBeforeSwitch?: (() => void) | undefined;
   readonly onInsertHeadings: (headings: readonly string[], activeLabel: string) => void;
@@ -428,6 +398,8 @@ export function MeetingLiveParallelNotesHeader({
   summaryTemplate,
   selectedPlaybookId,
   isServerCustomTemplate = false,
+  customTemplateName = null,
+  customTemplateHeadings = [],
   sync,
   onBeforeSwitch,
   onInsertHeadings,
@@ -438,26 +410,39 @@ export function MeetingLiveParallelNotesHeader({
   const copy = getLiveParallelNotesCopy(locale);
   const selectId = useId();
 
+  const matchingPlaybook =
+    sync.activePlaybook && sync.activePlaybook.baseTemplate === summaryTemplate
+      ? sync.activePlaybook
+      : null;
+  const customLabel =
+    typeof customTemplateName === 'string' && customTemplateName.trim() !== ''
+      ? customTemplateName.trim()
+      : copy.switcherOrgCustomOption;
   const switcherValue = isServerCustomTemplate
     ? 'custom'
     : buildLiveSwitcherValue(summaryTemplate, selectedPlaybookId, sync.allPlaybooks);
   const activeLabel = isServerCustomTemplate
-    ? copy.switcherOrgCustomOption
+    ? customLabel
     : resolveActiveStructureLabel({
         summaryTemplate,
-        activePlaybook: sync.activePlaybook,
+        activePlaybook: matchingPlaybook,
         locale,
       });
 
   const handleInsertClick = () => {
+    if (isServerCustomTemplate) {
+      onInsertHeadings(customTemplateHeadings, activeLabel);
+      return;
+    }
     const headings = resolveTargetHeadings({
       template: summaryTemplate,
-      playbook: sync.activePlaybook,
+      playbook: matchingPlaybook,
       locale,
       resolveSectionTitle: (template, key) => tm(`templates.sections.${template}.${key}` as never),
     });
     onInsertHeadings(headings, activeLabel);
   };
+  const insertDisabled = sync.isSwitching || (isServerCustomTemplate && customTemplateHeadings.length === 0);
 
   const liveAnnouncement =
     insertAnnouncement && insertAnnouncement.kind === 'status'
@@ -484,7 +469,7 @@ export function MeetingLiveParallelNotesHeader({
           >
             {isServerCustomTemplate && (
               <NativeSelectOption value="custom" disabled>
-                {copy.switcherOrgCustomOption}
+                {customLabel}
               </NativeSelectOption>
             )}
             {MEETING_SUMMARY_TEMPLATES.map((code) => (
@@ -510,7 +495,7 @@ export function MeetingLiveParallelNotesHeader({
           size="sm"
           variant="outline"
           className="min-h-11 shrink-0"
-          disabled={sync.isSwitching}
+          disabled={insertDisabled}
           aria-label={copy.insertHeadingsAria(activeLabel)}
           onClick={handleInsertClick}
           data-testid="scratchpad-insert-headings"
@@ -669,18 +654,24 @@ export interface MeetingLiveHandoffFooterProps {
   readonly summaryTemplate: BuiltInSummaryTemplate;
   readonly activePlaybook: MeetingPlaybook | null;
   readonly isServerCustomTemplate?: boolean | undefined;
+  readonly customTemplateName?: string | null | undefined;
 }
 
 export function MeetingLiveHandoffFooter({
   summaryTemplate,
   activePlaybook,
   isServerCustomTemplate = false,
+  customTemplateName = null,
 }: MeetingLiveHandoffFooterProps) {
   const locale = resolveLiveParallelNotesLocale(useLocale());
   const copy = getLiveParallelNotesCopy(locale);
 
+  const customLabel =
+    typeof customTemplateName === 'string' && customTemplateName.trim() !== ''
+      ? customTemplateName.trim()
+      : copy.switcherOrgCustomOption;
   const activeLabel = isServerCustomTemplate
-    ? copy.switcherOrgCustomOption
+    ? customLabel
     : resolveActiveStructureLabel({
         summaryTemplate,
         activePlaybook,

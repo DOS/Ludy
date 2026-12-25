@@ -245,7 +245,7 @@ function typeTextarea(node: FakeDomNode, nextValue: string): void {
 
 function selectValue(node: FakeDomNode | null | undefined, nextValue: string): void {
   if (!node) throw new Error('Expected select node');
-  valueSetter.call(node, nextValue);
+  // Keep FakeDomNode._value empty so React controlled option.selected updates stay reflected in node.value.
   for (const opt of node.querySelectorAll('option')) {
     opt.selected = opt.value === nextValue;
   }
@@ -672,7 +672,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     expect(container.textContent).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)\b/i);
   });
 
-  it('preserves live switched template across unmount/remount mid-recording and syncs MeetingRecordPlaybookChecklist through setTemplate', async () => {
+  it('preserves live switched template across unmount/remount mid-recording and keeps 4E-2 checklist local without extra RPCs', async () => {
     const pendingResolvers: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
     testState.setTemplateHandler = async (input) =>
       new Promise((resolve, reject) => {
@@ -691,30 +691,31 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     const checklistSelect = container.querySelector('[data-testid="record-live-playbook-select"]')!;
     const switcher = container.querySelector('[data-testid="scratchpad-template-switcher"]')!;
 
-    // 1. Selecting a playbook from MeetingRecordPlaybookChecklist routes through setTemplate + single-flight lock.
+    // 1. Selecting a playbook from MeetingRecordPlaybookChecklist stays client-local (0 RPCs, preserving 4E-2 contract),
+    // while header switcher stays truthful to the server template until explicitly switched.
     await act(async () => {
       selectValue(checklistSelect, 'bant_discovery');
     });
-    expect(testState.setTemplateCalls).toEqual([{ meetingId: MEETING_ID_A, summaryTemplate: 'customer' }]);
-    expect(switcher.disabled).toBe(true);
-    expect(switcher.value).toBe('playbook:bant_discovery');
+    expect(testState.setTemplateCalls).toEqual([]);
+    expect(checklistSelect.value).toBe('bant_discovery');
+    expect(switcher.value).toBe('template:general');
 
-    // Overlapping checklist selection while in flight is ignored.
+    // 2. Switching via header switcher calls setTemplate, syncs checklist, and rolls back both on failure.
     await act(async () => {
-      selectValue(checklistSelect, 'weekly_briefing');
+      selectValue(switcher, 'playbook:weekly_briefing');
     });
-    expect(testState.setTemplateCalls).toHaveLength(1);
-
-    // Reject first checklist switch -> rolls back both checklist and header switcher + displays error.
+    expect(testState.setTemplateCalls).toEqual([{ meetingId: MEETING_ID_A, summaryTemplate: 'briefing' }]);
+    expect(switcher.disabled).toBe(true);
+    expect(checklistSelect.value).toBe('weekly_briefing');
     await act(async () => {
-      pendingResolvers.shift()?.reject(new Error('Checklist RPC failed'));
+      pendingResolvers.shift()?.reject(new Error('Switcher RPC failed'));
       await Promise.resolve();
     });
-    await waitUntil(() => container.querySelector('[data-testid="scratchpad-template-error"]') !== null, 'checklist error shown');
+    await waitUntil(() => container.querySelector('[data-testid="scratchpad-template-error"]') !== null, 'switcher error shown');
     expect(switcher.value).toBe('template:general');
-    expect(checklistSelect.value).toBe('');
+    expect(checklistSelect.value).toBe('bant_discovery');
 
-    // 2. Switch to template:supplier, resolve, then unmount and remount mid-recording -> template persists cleanly.
+    // 3. Switch to template:supplier, resolve, then unmount and remount mid-recording -> template persists cleanly.
     await act(async () => {
       selectValue(switcher, 'template:supplier');
     });
@@ -876,13 +877,14 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
       'newly created custom playbook visible after recording starts',
     );
 
-    const checklistSelect = container.querySelector('[data-testid="record-live-playbook-select"]')!;
+    const headerSwitcher = container.querySelector('[data-testid="scratchpad-template-switcher"]')!;
     await act(async () => {
-      selectValue(checklistSelect, createdId);
+      selectValue(headerSwitcher, `playbook:${createdId}`);
       await Promise.resolve();
     });
     expect(testState.setTemplateCalls).toEqual([{ meetingId: MEETING_ID_A, summaryTemplate: 'customer' }]);
-    expect(container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value).toBe(`playbook:${createdId}`);
+    expect(headerSwitcher.value).toBe(`playbook:${createdId}`);
+    expect(container.querySelector('[data-testid="record-live-playbook-select"]')?.value).toBe(createdId);
 
     // 2. Recording ends (e.g. upload failure returns to idle), then next recording starts -> both template & playbook reset consistently.
     testState.phase = 'idle';
@@ -1002,6 +1004,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
       });
     };
     testState.setTemplateHandler = null;
+    testState.queryClient.removeQueries({ queryKey: ['meetings', 'get'] });
     await domHarness.teardownScopedDom();
     const seededMount = await mount(<MeetingRecordPage />, 'vi');
     await waitUntil(() => getCalls === 1, 'initial meetings.get cached as general');
@@ -1188,8 +1191,18 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     expect(container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value).toBe('template:briefing');
     expect(container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain('Giao ban');
 
-    // 2. Server-side org custom template ('custom') surfaces explicitly as "Mẫu của tổ chức" and clears any playbook.
-    testState.serverSummaryTemplate = 'custom';
+    // 2. Server-side org custom template ('custom') surfaces explicitly with its org name & inserts its sections.
+    testState.meetingsGetHandler = async () => ({
+      id: MEETING_ID_A,
+      summaryTemplate: 'custom',
+      minutesTemplate: {
+        name: 'Họp Ban Giám đốc',
+        sections: [
+          { key: 'kpi', title: 'Tổng kết KPI tháng', hint: 'KPI summary' },
+          { key: 'risks', title: 'Rủi ro cần xử lý', hint: 'Risks' },
+        ],
+      },
+    });
     testState.queryClient.clear();
     await domHarness.teardownScopedDom();
     const customMount = await mount(<MeetingRecordPage />, 'vi');
@@ -1198,7 +1211,13 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
       'org custom template reflected in switcher',
     );
     expect(customMount.container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain(
-      'Mẫu của tổ chức',
+      'Họp Ban Giám đốc',
     );
+    const customArea = customMount.container.querySelector('[data-testid="scratchpad-textarea"]')!;
+    await act(async () => {
+      clickNode(customMount.container.querySelector('[data-testid="scratchpad-insert-headings"]'));
+    });
+    expect(customArea.value).toContain('## Tổng kết KPI tháng\n- ');
+    expect(customArea.value).toContain('## Rủi ro cần xử lý\n- ');
   });
 });

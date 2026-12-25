@@ -241,6 +241,8 @@ function LiveScratchpad({
   summaryTemplate,
   selectedPlaybookId,
   isServerCustomTemplate,
+  customTemplateName,
+  customTemplateHeadings,
   templateSync,
   flushRef,
 }: {
@@ -249,6 +251,8 @@ function LiveScratchpad({
   summaryTemplate: BuiltInSummaryTemplate;
   selectedPlaybookId: string;
   isServerCustomTemplate: boolean;
+  customTemplateName: string | null;
+  customTemplateHeadings: readonly string[];
   templateSync: LiveTemplatePlaybookSyncController;
   flushRef: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
@@ -905,6 +909,8 @@ function LiveScratchpad({
           summaryTemplate={summaryTemplate}
           selectedPlaybookId={selectedPlaybookId}
           isServerCustomTemplate={isServerCustomTemplate}
+          customTemplateName={customTemplateName}
+          customTemplateHeadings={customTemplateHeadings}
           sync={templateSync}
           onBeforeSwitch={() => setInsertAnnouncement(null)}
           onInsertHeadings={(headings) => handleInsertHeadings(headings)}
@@ -1060,6 +1066,7 @@ function LiveScratchpad({
           summaryTemplate={summaryTemplate}
           activePlaybook={templateSync.activePlaybook}
           isServerCustomTemplate={isServerCustomTemplate}
+          customTemplateName={customTemplateName}
         />
       </CardContent>
     </Card>
@@ -1400,6 +1407,19 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     },
   });
   const isServerCustomTemplate = rawServerSummaryTemplate === 'custom' && !liveTemplateSync.isSwitching;
+  const serverCustomTemplateName =
+    isServerCustomTemplate && typeof activeMeetingQuery.data?.minutesTemplate?.name === 'string'
+      ? activeMeetingQuery.data.minutesTemplate.name
+      : null;
+  const serverCustomTemplateHeadings = useMemo(
+    () =>
+      isServerCustomTemplate && Array.isArray(activeMeetingQuery.data?.minutesTemplate?.sections)
+        ? activeMeetingQuery.data.minutesTemplate.sections
+            .map((section) => (typeof section?.title === 'string' ? section.title : ''))
+            .filter((title) => title.trim() !== '')
+        : [],
+    [activeMeetingQuery.data?.minutesTemplate?.sections, isServerCustomTemplate],
+  );
   const serverSummaryTemplate: BuiltInSummaryTemplate | null =
     rawServerSummaryTemplate !== null &&
     (MEETING_SUMMARY_TEMPLATES as readonly string[]).includes(rawServerSummaryTemplate)
@@ -1429,14 +1449,14 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
         setSummaryTemplate(serverSummaryTemplate);
         setLiveRecordingTemplateState(slug, userId, activeMeetingId, serverSummaryTemplate);
       }
-    }
-    if (
-      liveTemplateSync.activePlaybook !== null &&
-      liveTemplateSync.activePlaybook.baseTemplate !== serverSummaryTemplate
-    ) {
-      setSelectedPlaybookId('');
-      setTickedPlaybookCues(new Set());
-      setLiveRecordingPlaybookState(slug, userId, activeMeetingId, null);
+      if (
+        liveTemplateSync.activePlaybook !== null &&
+        liveTemplateSync.activePlaybook.baseTemplate !== serverSummaryTemplate
+      ) {
+        setSelectedPlaybookId('');
+        setTickedPlaybookCues(new Set());
+        setLiveRecordingPlaybookState(slug, userId, activeMeetingId, null);
+      }
     }
   }, [
     activeMeetingId,
@@ -2228,6 +2248,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
             summaryTemplate={summaryTemplate}
             selectedPlaybookId={selectedPlaybookId}
             isServerCustomTemplate={isServerCustomTemplate}
+            customTemplateName={serverCustomTemplateName}
+            customTemplateHeadings={serverCustomTemplateHeadings}
             templateSync={liveTemplateSync}
             flushRef={flushScratchpadRef}
           />
@@ -2237,7 +2259,17 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
             userId={userId}
             meetingTitle={cleanedTitle}
             selectedPlaybookId={selectedPlaybookId}
-            onSelectPlaybookId={liveTemplateSync.switchByPlaybookId}
+            onSelectPlaybookId={(nextId) => {
+              const empty = new Set<number>();
+              setSelectedPlaybookId(nextId);
+              setTickedPlaybookCues(empty);
+              setLiveRecordingPlaybookState(
+                slug,
+                userId,
+                activeMeetingId,
+                nextId === '' ? null : { playbookId: nextId, tickedCues: empty },
+              );
+            }}
             tickedCues={tickedPlaybookCues}
             onToggleCue={handleTogglePlaybookCue}
           />
