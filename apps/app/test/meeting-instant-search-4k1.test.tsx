@@ -1130,7 +1130,7 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
         await act(async () => {
           clickNode(seekBtn120);
         });
-        await view4a.render();
+        await view4a.render(<MeetingDetailPage />);
         await act(async () => {
           await flushMicrotasks();
         });
@@ -1164,7 +1164,7 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
           audio4b.currentTime = 42;
           clickNode(view4b.container.querySelector('[data-testid="mini-player-clip-exit"]'));
         });
-        await view4b.render();
+        await view4b.render(<MeetingDetailPage />);
         await act(async () => {
           await flushMicrotasks();
         });
@@ -1300,12 +1300,13 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
         search: '',
         hash: '',
       };
-      await view7.render();
+      await view7.render(<MeetingDetailPage />);
       await act(async () => {
-        await flushMicrotasks();
+        await flushMicrotasks(20);
       });
 
-      // M2 must NOT receive a stale "Đã tua đến 1:30" announcement and its audio must start at 0.
+      // M2 rendered and must NOT receive a stale "Đã tua đến 1:30" announcement and its audio must start at 0.
+      expect(view7.container.textContent).toContain('Cuộc họp B đã cache');
       expect(view7.container.querySelector('[data-testid="meeting-detail-cockpit-live"]')?.textContent ?? '').toBe('');
       const audioEl7b = view7.container.querySelector('audio')!;
       const { audio: audio7b } = attachFakeAudio(audioEl7b, 240);
