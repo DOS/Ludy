@@ -132,7 +132,7 @@ export function BooksHealthCard({
     enabled: entity.ready && orgMatchesSlug,
   });
 
-  if (orgMatchesSlug && query.isError) {
+  if ((org.isError && !org.data) || (orgMatchesSlug && query.isError)) {
     return (
       <Card className="mb-6 border-destructive/50 bg-destructive/10 p-4 text-destructive" role="alert">
         <div className="flex items-center gap-2">

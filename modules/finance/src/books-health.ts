@@ -18,7 +18,7 @@ import { orgLocale } from './book-currency.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { accountFor } from './domain/account-map.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
-import { monthBounds } from './domain/month-close.ts';
+import { monthBounds, monthOver } from './domain/month-close.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { financeMonthClose } from './month-close.ts';
 import { databaseToday } from './period-lock.ts';
@@ -38,6 +38,14 @@ const CRITICAL_RATIO_THRESHOLD = new Decimal('0.6');
 const GLOBAL_EXCLUDED_MONTH_CLOSE_KEYS = new Set(['proposals', 'bank', 'invoices', 'cash', 'vat', 'marketplace']);
 // Dedicated or separately-scored month-close keys excluded from Vietnam month_close_readiness scoring.
 const VN_EXCLUDED_MONTH_CLOSE_KEYS = new Set(['proposals', 'bank', 'invoices', 'cash']);
+// Period-end-only month-close keys that are not due until the calendar month has ended.
+const PERIOD_END_ONLY_CLOSE_KEYS = new Set(['lock', 'vat']);
+// Tax-risk hard-blocker codes already scored by dedicated continuous-close signals (avoid double deduction on VN).
+const DEDICATED_DRIFT_TAX_RISK_CODES = new Set([
+  'bank_112_balance_mismatch',
+  'negative_cash_111_days',
+  'bank_statement_balance_break',
+]);
 
 export interface BooksHealthRubricEntry {
   readonly key: BooksHealthItemKey;
@@ -124,6 +132,28 @@ export function countBankBalanceBreaks(
     else if (!check.matched) total += 1;
   }
   return total;
+}
+
+/** Counts Vietnam tax-risk hard blockers excluding drift codes already scored by dedicated signals. */
+export function countTaxRiskBlockers(
+  findings: readonly { hardBlocker: boolean; code: string }[],
+): number {
+  return findings.filter((f) => f.hardBlocker && !DEDICATED_DRIFT_TAX_RISK_CODES.has(f.code)).length;
+}
+
+/** Counts open month-close steps applicable to the org pack and whether the scored month has ended. */
+export function countMonthCloseReadiness(
+  items: readonly { key: string; count: number }[],
+  options: { isGlobal: boolean; isMonthOver: boolean },
+): number {
+  const excluded = options.isGlobal ? GLOBAL_EXCLUDED_MONTH_CLOSE_KEYS : VN_EXCLUDED_MONTH_CLOSE_KEYS;
+  let open = 0;
+  for (const item of items) {
+    if (excluded.has(item.key)) continue;
+    if (!options.isMonthOver && PERIOD_END_ONLY_CLOSE_KEYS.has(item.key)) continue;
+    if (item.count > 0) open += 1;
+  }
+  return open;
 }
 
 const PRIORITY_HINT_TEXT: Record<BooksHealthHintCode, { en: string; vi: string }> = {
@@ -308,28 +338,28 @@ export const financeBooksHealthSummary = defineQuery({
       ? await readGlobalSharedPeriodReads(ctx, legalEntityId, currentMonth)
       : await readSharedPeriodReads(ctx, legalEntityId, currentMonth);
 
-    // Tax risk blockers (Vietnam pack only; skipped on Global orgs).
+    // Tax risk blockers (Vietnam pack only; skipped on Global orgs; excludes bank/cash drift codes already scored separately).
     const taxRiskBlockers = isGlobal
       ? 0
-      : (await financeTaxRiskAuditPeriod(ctx, { legalEntityId, month: currentMonth }, shared)).findings.filter(
-          (f) => f.hardBlocker,
-        ).length;
+      : countTaxRiskBlockers(
+          (await financeTaxRiskAuditPeriod(ctx, { legalEntityId, month: currentMonth }, shared)).findings,
+        );
 
     // Month-close checklist reuses shared period reads with zero duplicate bank/cash/portal queries.
     const monthClose = await financeMonthClose(ctx, { legalEntityId, month: currentMonth }, shared);
 
     let pendingProposals = 0;
     let unmatchedBankLines = 0;
-    let monthCloseReadiness = 0;
-    const excludedCloseKeys = isGlobal ? GLOBAL_EXCLUDED_MONTH_CLOSE_KEYS : VN_EXCLUDED_MONTH_CLOSE_KEYS;
 
     for (const item of monthClose.items) {
       if (item.key === 'proposals') pendingProposals = item.count;
       else if (item.key === 'bank') unmatchedBankLines = item.count;
-      else if (!excludedCloseKeys.has(item.key)) {
-        if (item.count > 0) monthCloseReadiness += 1;
-      }
     }
+
+    const monthCloseReadiness = countMonthCloseReadiness(monthClose.items, {
+      isGlobal,
+      isMonthOver: monthOver(shared.bounds, shared.today),
+    });
 
     // Continuous-close drift signals from already-fetched shared period reads.
     const bankBalanceBreaks = countBankBalanceBreaks(shared.bankChecks);

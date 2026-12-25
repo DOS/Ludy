@@ -139,14 +139,14 @@ suite('finance.books_health.summary', () => {
     }
   });
 
-  it('returns graduated summary for new Vietnam org with 100-point rubric and recoverablePoints', async () => {
+  it('returns graduated summary for completed past month and 100/100 for future/in-progress month on Vietnam org', async () => {
     const result = (await rt.query(
       'finance.books_health.summary',
-      { month: '2026-10' },
+      { month: '2025-10' },
       { orgId: o.orgId, actor: asUser(o.owner) },
     )) as FinanceBooksHealthResult;
 
-    // New VN org has 2 open month-close items (vat, lock) -> round(14 * 2 / 5) = 6 -> score 94.
+    // Completed past month on VN org has 2 open month-close items (vat, lock) -> round(14 * 2 / 5) = 6 -> score 94.
     expect(result.score).toBe(94);
     expect(result.band).toBe('healthy');
     expect(result.localizationPack).toBe('vn');
@@ -154,7 +154,7 @@ suite('finance.books_health.summary', () => {
     expect(result.priorityHint.kind).toBe('deterministic');
     expect(result.priorityHint.topKey).toBe('month_close_readiness');
     expect(result.priorityHint.hintCode).toBe('month_close_readiness');
-    expect(result.month).toBe('2026-10');
+    expect(result.month).toBe('2025-10');
     expect(result.purchasePeriod).toBeNull();
     expect(result.items.reduce((sum, item) => sum + (item.maxWeight ?? 0), 0)).toBe(100);
     expect(result.items.reduce((sum, item) => sum + (item.recoverablePoints ?? 0), 0)).toBe(100 - result.score);
@@ -168,6 +168,16 @@ suite('finance.books_health.summary', () => {
       'overdue_doc_requests',
       'pending_proposals',
     ]);
+
+    // In-progress/future month: period-end lock & VAT return are not yet due, so clean org reaches 100/100.
+    const inProgress = (await rt.query(
+      'finance.books_health.summary',
+      { month: '2099-10' },
+      { orgId: o.orgId, actor: asUser(o.owner) },
+    )) as FinanceBooksHealthResult;
+    expect(inProgress.score).toBe(100);
+    expect(inProgress.band).toBe('healthy');
+    expect(inProgress.priorityHint.hintCode).toBe('healthy');
   });
 
   it('reads quarterly portal list for missing purchase invoices with graduated deduction', async () => {
@@ -223,17 +233,22 @@ suite('finance.books_health.summary', () => {
           [globalOrgId],
         )
       ).rows[0]!.id;
-      await root.query(`SELECT * FROM ludy_finance.configure_global_books($1::uuid, 'us_gaap', 12)`, [entityId]);
     } finally {
       await root.end();
     }
 
+    await rt.execute(
+      'finance.books.configure_global',
+      { legalEntityId: entityId, regime: 'us_gaap', fiscalYearEndMonth: 12 },
+      { actor: asUser(globalOwner), orgId: globalOrgId, idempotencyKey: randomUUID() },
+    );
+
     // Even if a GDT portal list exists in DB, Global pack must skip portalCheck and exclude VN-only signals.
-    await portalList(globalOrgId, '2026-10', 'purchase', ['G1', 'G2', 'G3']);
+    await portalList(globalOrgId, '2025-10', 'purchase', ['G1', 'G2', 'G3']);
 
     const clean = (await rt.query(
       'finance.books_health.summary',
-      { month: '2026-10', legalEntityId: entityId },
+      { month: '2025-10', legalEntityId: entityId },
       { orgId: globalOrgId, actor: asUser(globalOwner) },
     )) as FinanceBooksHealthResult;
 
@@ -249,14 +264,24 @@ suite('finance.books_health.summary', () => {
       'pending_proposals',
     ]);
     expect(clean.items.reduce((sum, item) => sum + (item.maxWeight ?? 0), 0)).toBe(100);
-    // Only 'lock' is open (VAT and marketplace are excluded on Global) -> count 1 -> round(20 * 1 / 5) = 4 -> score 96.
+    // Completed past month: only 'lock' is open (VAT and marketplace are excluded on Global) -> count 1 -> round(20 * 1 / 5) = 4 -> score 96.
     expect(clean.score).toBe(96);
     expect(clean.band).toBe('healthy');
     expect(clean.priorityHint.hintCode).toBe('month_close_readiness');
     expect(clean.priorityHint.text).toBe('Prioritize completing month-close steps.');
 
+    // In-progress/future month on clean Global org reaches full 100/100 with English healthy hint.
+    const cleanInProgress = (await rt.query(
+      'finance.books_health.summary',
+      { month: '2099-10', legalEntityId: entityId },
+      { orgId: globalOrgId, actor: asUser(globalOwner) },
+    )) as FinanceBooksHealthResult;
+    expect(cleanInProgress.score).toBe(100);
+    expect(cleanInProgress.band).toBe('healthy');
+    expect(cleanInProgress.priorityHint.text).toBe('All indicators are healthy.');
+
     // Seed 10 unmatched bank lines and 1 overdue document request -> score drops well below 70 (proving no 70 floor).
-    const bankLineIds = await seedBankLines(globalOrgId, entityId, '1010', '2026-10-15', 10);
+    const bankLineIds = await seedBankLines(globalOrgId, entityId, '1010', '2025-10-15', 10);
     await rt.execute(
       'finance.document_request.create',
       {
@@ -271,7 +296,7 @@ suite('finance.books_health.summary', () => {
 
     const degraded = (await rt.query(
       'finance.books_health.summary',
-      { month: '2026-10', legalEntityId: entityId },
+      { month: '2025-10', legalEntityId: entityId },
       { orgId: globalOrgId, actor: asUser(globalOwner) },
     )) as FinanceBooksHealthResult;
 

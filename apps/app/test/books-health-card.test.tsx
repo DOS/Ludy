@@ -317,6 +317,25 @@ describe('BooksHealthCard (#9672, #12640)', () => {
     });
     expect(mismatchHtml).toContain('data-testid="books-health-skeleton"');
     expect(mismatchHtml).not.toContain('45/100');
+
+    // When org.get fails with no cached data, render the error alert instead of staying stuck on skeleton.
+    cache.current.clear();
+    cache.current.getQueryCache().build(cache.current, { queryKey: ['org', 'get'] }).setState({
+      status: 'error',
+      error: new Error('network error'),
+      data: undefined,
+      fetchStatus: 'idle',
+    });
+    setActiveLocale('en');
+    const orgErrorHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <BooksHealthCard slug="acme-us" isGlobalPack />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(orgErrorHtml).toContain('role="alert"');
+    expect(orgErrorHtml).toContain('Failed to load books health.');
   });
 
   it('enforces 1:1 EN/VI i18n key and ICU placeholder parity for booksHealth.*', () => {
@@ -383,6 +402,7 @@ describe('BooksHealthCard expandable blocker checklist, WCAG 2.5.3, and scope re
       const container = document.createElement('div');
       document.body.appendChild(container);
       const root = createRoot(container);
+      dom.setMountedRoot(root);
 
       try {
         await act(async () => {
@@ -462,7 +482,8 @@ describe('BooksHealthCard expandable blocker checklist, WCAG 2.5.3, and scope re
         await act(async () => {
           root.unmount();
         });
-        container.remove();
+        dom.setMountedRoot(null);
+        if (container.parentNode) container.parentNode.removeChild(container);
       }
     }
   });

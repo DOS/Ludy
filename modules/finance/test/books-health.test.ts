@@ -6,6 +6,8 @@ import {
   computeBooksHealth,
   computeGraduatedDeduction,
   countBankBalanceBreaks,
+  countMonthCloseReadiness,
+  countTaxRiskBlockers,
 } from '../src/books-health.ts';
 
 describe('computeBooksHealth (Books Health 2.0)', () => {
@@ -251,5 +253,33 @@ describe('computeBooksHealth (Books Health 2.0)', () => {
         { matched: true, balanceBreakCount: 2 },
       ]),
     ).toBe(6);
+  });
+
+  it('excludes bank/cash drift codes from taxRiskBlockers so VN orgs are never double-deducted', () => {
+    expect(
+      countTaxRiskBlockers([
+        { hardBlocker: true, code: 'bank_112_balance_mismatch' },
+        { hardBlocker: true, code: 'negative_cash_111_days' },
+        { hardBlocker: true, code: 'bank_statement_balance_break' },
+        { hardBlocker: true, code: 'output_vat_3331_mismatch' },
+        { hardBlocker: false, code: 'unbooked_bank_lines' },
+      ]),
+    ).toBe(1);
+  });
+
+  it('defers period-end lock and vat close steps mid-month while counting them once the month is over', () => {
+    const items = [
+      { key: 'proposals', count: 2 },
+      { key: 'bank', count: 3 },
+      { key: 'cash', count: 1 },
+      { key: 'vat', count: 1 },
+      { key: 'lock', count: 1 },
+      { key: 'advances', count: 0 },
+      { key: 'marketplace', count: 1 },
+    ];
+    expect(countMonthCloseReadiness(items, { isGlobal: false, isMonthOver: false })).toBe(1); // marketplace only
+    expect(countMonthCloseReadiness(items, { isGlobal: false, isMonthOver: true })).toBe(3); // vat + lock + marketplace
+    expect(countMonthCloseReadiness(items, { isGlobal: true, isMonthOver: false })).toBe(0); // clean mid-month Global reaches 100
+    expect(countMonthCloseReadiness(items, { isGlobal: true, isMonthOver: true })).toBe(1); // lock only
   });
 });
