@@ -88,7 +88,7 @@ function railBadgeClass(layout: RailLayout, isDotOnly = false): string {
     );
   }
   return cn(
-    'absolute flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background',
+    'absolute flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background',
     layout === 'stacked' ? '-top-1 -right-1.5' : 'top-1.5 right-1.5',
   );
 }
@@ -121,7 +121,7 @@ function RailItemBody({
           {icon}
           {badge}
         </span>
-        <span className="w-full truncate text-center text-[11px] leading-[14px] font-medium tracking-[-0.01em]">
+        <span className="w-full truncate text-center text-xs leading-4 font-medium tracking-[-0.01em]">
           {label}
         </span>
       </>

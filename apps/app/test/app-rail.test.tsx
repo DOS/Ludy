@@ -190,7 +190,7 @@ describe('AppRail', () => {
 
     for (const label of ['Vy', 'apps.teamwork', 'apps.finance', 'settings', 'expandAppRailShort']) {
       expect(html, label).toMatch(
-        new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\btext-center\\b[^"]*text-\\[11px\\][^"]*">${label}</span>`),
+        new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\btext-center\\b[^"]*\\btext-xs\\b[^"]*tracking-\\[-0\\.01em\\][^"]*">${label}</span>`),
       );
     }
     // The badge anchors on the 32x32 icon tile (-top-1 -right-1.5), before the name, so it cannot cover the name.
