@@ -12,6 +12,7 @@ import {
   type BalanceConfirmationRow,
   type BalanceConfirmationStatus,
   type BalanceConfirmationTriageMatch,
+  type PartyBalanceConfirmation,
   type PartyBalanceConfirmationAccount,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -22,11 +23,19 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { balanceConfirmShareUrl } from '../lib/balance-confirm-link.ts';
 import { balanceSide } from '../lib/ledger.ts';
+import {
+  buildPartyStatementCsv,
+  downloadPartyStatementCsv,
+  partyStatementCsvFilename,
+  statementAccountCode,
+  summarizePartyStatement,
+} from '../lib/party-balance-confirmation-csv.ts';
 import { copyTextWithFallback } from '../lib/project-calendar-ics.ts';
 import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -295,6 +304,145 @@ export function BalanceConfirmationLyTriageCard({
   );
 }
 
+export interface PartyStatementPanelProps {
+  data: PartyBalanceConfirmation;
+  orgSlug?: string | undefined;
+  isGlobal: boolean;
+}
+
+// Reconciliation strip and CSV export of the loaded letter. The dialog keys it by scope and period, so the export
+// status never outlives the statement it was about.
+export function PartyStatementPanel({ data, orgSlug, isGlobal }: PartyStatementPanelProps) {
+  const t = useTranslations('balanceConfirmation');
+  const f = useFormat();
+  const [csvStatus, setCsvStatus] = useState<'idle' | 'done' | 'failed'>('idle');
+  const summary = summarizePartyStatement(data);
+  if (!summary) return <ErrorText>{t('statementUnreadable')}</ErrorText>;
+
+  const accountCode = statementAccountCode(data, isGlobal);
+  const money = (value: string) => f.money(value, data.currency);
+
+  const handleExport = () => {
+    let saved = false;
+    try {
+      const csv = buildPartyStatementCsv({
+        data,
+        accountCode,
+        labels: {
+          title: data.wording.title,
+          entity: isGlobal ? t('sideAGlobal') : t('sideA'),
+          counterparty: isGlobal ? t('sideBGlobal') : t('sideB'),
+          taxCode: isGlobal ? t('taxCodeGlobal') : t('taxCode'),
+          address: t('address'),
+          account: t('account'),
+          fromDate: t('fromDate'),
+          asOfDate: t('asOfDate'),
+          currency: t('csvCurrency'),
+          item: t('summaryItem'),
+          amount: t('summaryAmount'),
+          side: t('csvSide'),
+          debit: t('csvDebit'),
+          credit: t('csvCredit'),
+          openingBalance: t('statementOpening'),
+          periodDebit: t('periodDebit'),
+          periodCredit: t('periodCredit'),
+          netMovement: t('statementMovement'),
+          closingBalance: t('statementClosing'),
+          openInvoices: t('statementOpenInvoices'),
+          overdue: t('csvOverdue'),
+          unlinked: t('csvUnlinked'),
+          aging: t('csvAging'),
+          invoiceCount: t('csvInvoiceCount'),
+          invoice: t('colInvoice'),
+          invoiceDate: t('colDate'),
+          dueDate: t('colDueDate'),
+          dueDateEstimated: t('csvDueDateEstimated'),
+          total: t('colTotal'),
+          settled: t('colSettled'),
+          remaining: t('colRemaining'),
+          daysOverdue: t('csvDaysOverdue'),
+          yes: t('csvYes'),
+          no: t('csvNo'),
+          noOpenInvoices: t('noOpenInvoices'),
+          buckets: {
+            not_due: t('csvAgingNotDue'),
+            d1_30: t('csvAging1To30'),
+            d31_60: t('csvAging31To60'),
+            d61_90: t('csvAging61To90'),
+            d90_plus: t('csvAgingOver90'),
+          },
+        },
+      });
+      saved =
+        csv !== null &&
+        downloadPartyStatementCsv(
+          partyStatementCsvFilename({ orgSlug, partyName: data.party.name, accountCode, asOfDate: data.asOfDate }),
+          csv,
+        );
+    } catch {
+      saved = false;
+    }
+    setCsvStatus(saved ? 'done' : 'failed');
+  };
+
+  return (
+    <section className="space-y-3 print:hidden" aria-label={t('statementHeading')} data-testid="balance-confirmation-statement">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-foreground">{t('statementHeading')}</h3>
+        <Button
+          type="button"
+          variant="outline"
+          className="min-h-11"
+          aria-label={t('csvExportAria', { name: data.party.name })}
+          onClick={handleExport}
+          data-testid="balance-confirmation-export-csv"
+        >
+          {t('csvExport')}
+        </Button>
+      </div>
+      <StatStrip columns={4} className="grid-cols-1 gap-3 sm:grid-cols-2">
+        <StatCard
+          density="compact"
+          label={t('statementOpening')}
+          value={<SignedBalance value={summary.openingBalance} currency={data.currency} />}
+        />
+        <StatCard
+          density="compact"
+          label={t('statementMovement')}
+          value={<SignedBalance value={summary.netMovement} currency={data.currency} />}
+          hint={t('statementMovementHint', { debit: money(summary.periodDebit), credit: money(summary.periodCredit) })}
+        />
+        <StatCard
+          density="compact"
+          label={t('statementClosing')}
+          value={<SignedBalance value={summary.closingBalance} currency={data.currency} />}
+        />
+        <StatCard
+          density="compact"
+          label={t('statementOpenInvoices')}
+          value={money(summary.openInvoiceRemaining)}
+          hint={t('statementOpenInvoicesHint', {
+            count: String(summary.openInvoiceCount),
+            overdue: money(summary.overdueRemaining),
+          })}
+        />
+      </StatStrip>
+      <p
+        className={csvStatus === 'failed' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}
+        role="status"
+        aria-live="polite"
+        data-testid="balance-confirmation-csv-status"
+      >
+        {csvStatus === 'done'
+          ? t('csvExported', { from: f.date(data.fromDate), to: f.date(data.asOfDate) })
+          : csvStatus === 'failed'
+            ? t('csvExportFailed')
+            : ''}
+      </p>
+    </section>
+  );
+}
+
 export interface PartyBalanceConfirmationDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -327,12 +475,11 @@ export function PartyBalanceConfirmationDialog({
   const orgSlug = params?.slug;
   const org = useQuery({
     ...orpc.org.get.queryOptions(),
-    enabled: open && isGlobalPackProp === undefined,
+    enabled: open,
   });
-  // Fail-closed slug guard prevents stale cached org pack during cross-org switches.
-  const isGlobal =
-    isGlobalPackProp ??
-    (Boolean(orgSlug) && org.data?.slug === orgSlug && isGlobalPack(org.data));
+  // Fail-closed slug guard: until org.get answers for the route's org, no pack is assumed and no call is made.
+  const orgMatchesSlug = Boolean(orgSlug) && org.data?.slug === orgSlug;
+  const isGlobal = isGlobalPackProp ?? (orgMatchesSlug && isGlobalPack(org.data));
   const chosenEntity = useChosenEntity();
   const effectiveLegalEntityId = legalEntityId ?? chosenEntity.legalEntityId;
   const entityReady = legalEntityId !== undefined || chosenEntity.ready !== false;
@@ -367,6 +514,11 @@ export function PartyBalanceConfirmationDialog({
   const accountCodeRef = useRef(accountCode);
   accountCodeRef.current = accountCode;
   const pendingAccountSyncRef = useRef(false);
+  // An answer that arrives after the org, entity, party or account changed belongs to the earlier scope.
+  const scopeKey = [orgSlug ?? '', effectiveLegalEntityId ?? '', partyId, accountCode].join('|');
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const captureScope = () => ({ scope: scopeKeyRef.current });
 
   const clearCopyTimers = () => {
     if (copiedLinkTimerRef.current !== null) {
@@ -396,11 +548,11 @@ export function PartyBalanceConfirmationDialog({
         limit: 20,
       },
     }),
-    enabled: open && entityReady,
+    enabled: open && entityReady && orgMatchesSlug,
   });
 
   // Reset transient online-link, copy timers, statement preview, and confirm-dialog state cleanly whenever
-  // dialog opens/closes or the legal entity, party, or account changes (skip initial mount so initialActiveLink is preserved).
+  // dialog opens/closes or the org, legal entity, party, or account changes (skip initial mount so initialActiveLink is preserved).
   useEffect(() => {
     if (!didMountResetRef.current) {
       didMountResetRef.current = true;
@@ -414,7 +566,7 @@ export function PartyBalanceConfirmationDialog({
     setConfirmRotateRow(null);
     setConfirmRevokeRow(null);
     setConfirmCancelRow(null);
-  }, [open, partyId, effectiveLegalEntityId, accountCode]);
+  }, [open, orgSlug, partyId, effectiveLegalEntityId, accountCode]);
 
   useEffect(() => {
     if (!open) return;
@@ -428,14 +580,14 @@ export function PartyBalanceConfirmationDialog({
       pendingAccountSyncRef.current = true;
       setAccountCode(defaultAccountCode);
     }
-  }, [open, partyId, effectiveLegalEntityId, defaultAccountCode, defaultFromDate, defaultAsOfDate, fallback.fromDate, fallback.asOfDate]);
+  }, [open, orgSlug, partyId, effectiveLegalEntityId, defaultAccountCode, defaultFromDate, defaultAsOfDate, fallback.fromDate, fallback.asOfDate]);
 
   useEffect(() => {
     if (pendingAccountSyncRef.current) {
       pendingAccountSyncRef.current = false;
       return;
     }
-    if (!open || !entityReady) return;
+    if (!open || !entityReady || !orgMatchesSlug) return;
     const curFrom = fromDateRef.current;
     const curTo = asOfDateRef.current;
     if (curFrom > curTo) return;
@@ -446,7 +598,7 @@ export function PartyBalanceConfirmationDialog({
       asOfDate: curTo,
       ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
     });
-  }, [open, partyId, effectiveLegalEntityId, accountCode, entityReady, defaultAccountCode, defaultFromDate, defaultAsOfDate]);
+  }, [open, orgSlug, orgMatchesSlug, partyId, effectiveLegalEntityId, accountCode, entityReady, defaultAccountCode, defaultFromDate, defaultAsOfDate]);
 
   useEffect(() => {
     if (activeLink && activeLinkBannerRef.current) {
@@ -456,7 +608,15 @@ export function PartyBalanceConfirmationDialog({
   }, [activeLink]);
 
   const invalidRange = fromDate > asOfDate;
-  const data = load.data;
+  // The letter shows only for the scope it was asked for, also in the render before the reset effect runs.
+  const loadedFor = load.variables;
+  const data =
+    orgMatchesSlug &&
+    loadedFor?.partyId === partyId &&
+    loadedFor.accountCode === accountCode &&
+    loadedFor.legalEntityId === effectiveLegalEntityId
+      ? load.data
+      : undefined;
   // Once the server snapshot resolves the entity's effective books regime, let the queried account code
   // in wording.subtitle take precedence so a Global org on legacy TT133/TT99 books shows 131/331 rather than 1100/2000.
   const useIntlAccountLabels =
@@ -473,7 +633,10 @@ export function PartyBalanceConfirmationDialog({
         asOfDate: vars.asOfDate,
         ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
       }),
-    onSuccess: (res, vars) => {
+    onMutate: captureScope,
+    onSuccess: (res, vars, ctx) => {
+      void queryClient.invalidateQueries({ queryKey: orpc.financeBalanceConfirmations.list.key() });
+      if (ctx.scope !== scopeKeyRef.current) return;
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
       setActiveLink({
         requestId: res.id,
@@ -488,7 +651,6 @@ export function PartyBalanceConfirmationDialog({
       setCopiedLink(false);
       setCopiedMessage(false);
       toast(t('onlineLinkCreated'), 'success');
-      void queryClient.invalidateQueries({ queryKey: orpc.financeBalanceConfirmations.list.key() });
     },
     onError: (err) => {
       toast(`${t('onlineActionFailed')}: ${errorMessage(err)}`, 'error');
@@ -509,7 +671,10 @@ export function PartyBalanceConfirmationDialog({
 
   const rotateLinkMutation = useMutation({
     mutationFn: (row: BalanceConfirmationRow) => client.financeBalanceConfirmations.linkRotate({ requestId: row.id }),
-    onSuccess: (res, row) => {
+    onMutate: captureScope,
+    onSuccess: (res, row, ctx) => {
+      void queryClient.invalidateQueries({ queryKey: orpc.financeBalanceConfirmations.list.key() });
+      if (ctx.scope !== scopeKeyRef.current) return;
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
       setActiveLink({
         requestId: res.requestId,
@@ -525,7 +690,6 @@ export function PartyBalanceConfirmationDialog({
       setCopiedMessage(false);
       setConfirmRotateRow(null);
       toast(t('onlineLinkRotated'), 'success');
-      void queryClient.invalidateQueries({ queryKey: orpc.financeBalanceConfirmations.list.key() });
     },
     onError: (err) => {
       setConfirmRotateRow(null);
@@ -572,8 +736,10 @@ export function PartyBalanceConfirmationDialog({
     },
   });
 
+  const scopeReady = entityReady && orgMatchesSlug;
+
   const handleRefresh = () => {
-    if (invalidRange) return;
+    if (invalidRange || !scopeReady) return;
     load.mutate({
       partyId,
       accountCode,
@@ -593,7 +759,9 @@ export function PartyBalanceConfirmationDialog({
 
   const handleCopyLink = async () => {
     if (!activeLink) return;
+    const scope = scopeKeyRef.current;
     const ok = await copyTextWithFallback(activeLink.url);
+    if (scope !== scopeKeyRef.current) return;
     if (ok) {
       if (copiedLinkTimerRef.current !== null) clearTimeout(copiedLinkTimerRef.current);
       setCopiedLink(true);
@@ -608,7 +776,9 @@ export function PartyBalanceConfirmationDialog({
 
   const handleCopyMessage = async () => {
     if (!activeLink) return;
+    const scope = scopeKeyRef.current;
     const ok = await copyTextWithFallback(buildShareMessage(activeLink));
+    if (scope !== scopeKeyRef.current) return;
     if (ok) {
       if (copiedMessageTimerRef.current !== null) clearTimeout(copiedMessageTimerRef.current);
       setCopiedMessage(true);
@@ -702,7 +872,7 @@ export function PartyBalanceConfirmationDialog({
                   type="button"
                   variant="outline"
                   className="min-h-11"
-                  disabled={load.isPending || invalidRange}
+                  disabled={load.isPending || invalidRange || !scopeReady}
                   onClick={handleRefresh}
                 >
                   {t('refresh')}
@@ -720,7 +890,7 @@ export function PartyBalanceConfirmationDialog({
                 <Button
                   type="button"
                   className="min-h-11"
-                  disabled={createOnlineLink.isPending || invalidRange}
+                  disabled={createOnlineLink.isPending || invalidRange || !scopeReady}
                   onClick={() => createOnlineLink.mutate({ fromDate, asOfDate, direction: accountCode })}
                   data-testid="balance-confirmation-create-link"
                 >
@@ -970,11 +1140,21 @@ export function PartyBalanceConfirmationDialog({
             </p>
 
             {invalidRange && <ErrorText>{t('invalidDateRange')}</ErrorText>}
+            {!orgMatchesSlug && org.error && <ErrorText>{errorMessage(org.error)}</ErrorText>}
             {load.error && <ErrorText>{errorMessage(load.error)}</ErrorText>}
-            {load.isPending && (
+            {(load.isPending || (open && !orgMatchesSlug && !org.error)) && (
               <div className="py-4 print:hidden">
                 <RowsSkeleton rows={5} />
               </div>
+            )}
+
+            {data && !load.isPending && (
+              <PartyStatementPanel
+                key={`${scopeKey}|${data.fromDate}|${data.asOfDate}`}
+                data={data}
+                orgSlug={orgSlug}
+                isGlobal={isGlobal}
+              />
             )}
 
             {data && !load.isPending && (
