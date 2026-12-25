@@ -3,7 +3,7 @@
 // for Wave 22-2 Expense Budgets EOM Burn-Rate Pacing, Recurring Fixed-Expense Annual Rollup,
 // and Tenant Hardening (#12786).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -68,6 +68,28 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('../src/components/entity-switcher.tsx', () => ({
   useChosenEntity: () => ({ ready: true, legalEntityId: harness.legalEntityId }),
 }));
+
+// Inline stand-in for @ludy/ui Dialog in FakeDomNode (real Base UI Dialog portals to body and calls element.getRootNode).
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { cloneElement, createContext, createElement: h, isValidElement, useContext } = await import('react');
+  const DialogOpenContext = createContext(false);
+  return {
+    Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+      h(DialogOpenContext.Provider, { value: Boolean(open) }, children),
+    DialogTrigger: ({ render, children }: { render?: ReactElement; children?: ReactNode }) =>
+      isValidElement(render) ? cloneElement(render, {}, children) : h('span', null, children),
+    DialogContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const open = useContext(DialogOpenContext);
+      return open ? h('div', { role: 'dialog', 'data-testid': rest['data-testid'] }, children) : null;
+    },
+    DialogHeader: ({ children }: { children?: ReactNode }) => h('div', null, children),
+    DialogTitle: ({ children }: { children?: ReactNode }) => h('h2', null, children),
+    DialogDescription: ({ children }: { children?: ReactNode }) => h('p', null, children),
+    DialogFooter: ({ children }: { children?: ReactNode }) => h('div', null, children),
+    DialogClose: ({ render, children }: { render?: ReactElement; children?: ReactNode }) =>
+      isValidElement(render) ? cloneElement(render, {}, children) : h('button', { type: 'button' }, children),
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -800,10 +822,11 @@ describe('FinanceBudgetsPage tenant isolation, fail-closed orgMatchesSlug, and [
 
     const editBtnA = rootNode.querySelector('[data-testid="budget-edit-rent"]');
     expect(editBtnA).not.toBeNull();
-    // Open the edit dialog on org-a so we also verify editingRow resets on tenant switch.
+    // Open the edit dialog on org-a and assert it mounted so tenant switch verifies editingRow reset.
     await act(async () => {
       editBtnA!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
+    expect(rootNode.querySelector('[data-testid="budget-edit-dialog"]')).not.toBeNull();
 
     const overFilterBtn = rootNode.querySelector('[data-testid="budgets-filter-over"]');
     expect(overFilterBtn).not.toBeNull();
@@ -876,9 +899,8 @@ describe('FinanceBudgetsPage tenant isolation, fail-closed orgMatchesSlug, and [
       ],
       defaultMonthsUsed: ['2026-09', '2026-10', '2026-11'],
     };
-    harness.qc.clear();
-
     await act(async () => {
+      harness.qc.clear();
       root.render(renderPage());
     });
     await flushQueries();
