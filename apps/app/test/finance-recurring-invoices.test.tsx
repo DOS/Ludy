@@ -5,9 +5,9 @@
 // - Structural UX & safety checks (fail-closed orgMatchesSlug, [slug, legalEntityId] reset, zero coworker chat controls)
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, vi as vitestVi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-vitestVi.mock('../src/lib/api.ts', () => ({
+vi.mock('../src/lib/api.ts', () => ({
   client: {},
   errorMessage: (e: unknown) => String(e),
   orpc: {},
@@ -18,8 +18,8 @@ import {
   computeRecurringTemplatePreview,
   recurringCurrencyMinorUnits,
 } from '../src/components/finance/recurring-invoices-panel.tsx';
-import { en } from '../src/i18n/messages/en.ts';
-import { vi } from '../src/i18n/messages/vi.ts';
+import { en as enMessages } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
 function flatKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = [];
@@ -91,8 +91,8 @@ describe('RecurringInvoicesPanel (Wave 25-5)', () => {
   });
 
   it('maintains 1:1 en.ts and vi.ts i18n keys for salesInvoices.recurringPanel', () => {
-    const enPanel = (en.salesInvoices as Record<string, unknown>).recurringPanel as Record<string, unknown>;
-    const viPanel = (vi.salesInvoices as Record<string, unknown>).recurringPanel as Record<string, unknown>;
+    const enPanel = (enMessages.salesInvoices as Record<string, unknown>).recurringPanel as Record<string, unknown>;
+    const viPanel = (viMessages.salesInvoices as Record<string, unknown>).recurringPanel as Record<string, unknown>;
     expect(enPanel).toBeDefined();
     expect(viPanel).toBeDefined();
     expect(flatKeys(viPanel)).toEqual(flatKeys(enPanel));

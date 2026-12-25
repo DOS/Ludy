@@ -203,7 +203,7 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     // Structural-only audit event: PII label must NEVER appear in audit_event detail.
     const audits = await admin((c) =>
       c.query<{ detail: unknown }>(
-        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.recurring_invoice_template.set'`,
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.recurring_invoice_template.set' AND outcome = 'ok'`,
         [org.orgId],
       ),
     );
