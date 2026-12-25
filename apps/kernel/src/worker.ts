@@ -1264,6 +1264,8 @@ export interface WorkerDeps {
   aiPrice?: { inputPerMTok: string; outputPerMTok: string; audioPerMinute?: string; defaultMonthlyBudget?: string | null };
   // Server-side Billing snapshot port for AiMeter commercial cap and overage recording (#12738 Slice 1B).
   billingSnapshot?: BillingSnapshotPort | undefined;
+  // True when BILLING_ENTITLEMENTS_URL is configured (hosted commercial mode); skips deployment-default seeding sweep.
+  billingCommercial?: boolean | undefined;
   // Optional cache invalidator invoked after an org's overage batch is reported so Top-up balances refresh promptly.
   invalidateBilling?: ((orgId: string) => void) | undefined;
   // Optional signed HTTP overage batch reporter config (active ONLY when BILLING_USAGE_REPORT_URL is set).
@@ -1578,7 +1580,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.error(`[ai-budget] sweep: ${what} failed`, error instanceof Error ? error.message : error);
       }
     };
-    if (defaultAiBudget) {
+    if (defaultAiBudget && !deps.billingCommercial) {
       await attempt('gave the default budget to', async () => {
         const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_kernel.ai_budget_seed_due(${AI_BUDGET_SWEEP_LIMIT}::int)`.execute(deps.workerDb);
         for (const row of rows) await deps.runtime.execute('kernel.ai.budget.ensure_default', { monthlyLimit: defaultAiBudget }, { actor: system, orgId: row.org_id });

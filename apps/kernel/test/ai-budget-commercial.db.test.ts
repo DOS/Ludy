@@ -544,14 +544,27 @@ suite('open-core AiMeter commercial ceiling and overage reporting on PostgreSQL 
       await worker.execute('kernel.ai.budget.release', { reservationId: commRes.reservationId }, { actor: system, orgId: o.orgId });
     }
 
-    // Transition to unavailable -> reserve re-arms DEPLOYMENT_DEFAULT_SETTER (10.000000) and refuses (50 >= 10).
+    // Transition to transient unavailable -> does NOT flip hard_stop back on (so a restarted API process
+    // during an outage never breaks in-flight worker runs holding a valid stale snapshot).
     snapshots.set(o.orgId, { kind: 'unavailable', reason: 'outage' });
-    const unavailRes = await worker.execute<{ allowed: boolean; scope?: string }>(
+    const unavailRes = await worker.execute<{ allowed: boolean; reservationId?: string }>(
       'kernel.ai.budget.reserve',
       { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '5.000000' },
       { actor: system, orgId: o.orgId },
     );
-    expect(unavailRes).toMatchObject({ allowed: false, scope: 'org' });
+    expect(unavailRes.allowed).toBe(true);
+    if (unavailRes.reservationId) {
+      await worker.execute('kernel.ai.budget.release', { reservationId: unavailRes.reservationId }, { actor: system, orgId: o.orgId });
+    }
+
+    // Explicit transition back to self_host -> re-arms DEPLOYMENT_DEFAULT_SETTER (10.000000) and refuses (50 >= 10).
+    snapshots.set(o.orgId, { kind: 'self_host' });
+    const selfHostRes = await worker.execute<{ allowed: boolean; scope?: string }>(
+      'kernel.ai.budget.reserve',
+      { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '5.000000' },
+      { actor: system, orgId: o.orgId },
+    );
+    expect(selfHostRes).toMatchObject({ allowed: false, scope: 'org' });
 
     // Rollover protection: seed an unreported prior-period overage of 50 -> available Top-up (50 - 50 = 0),
     // so effectiveCommercialCeiling = 100 + 0 = 100 (50 spent + 50 projected = 100 >= 100 -> refused).

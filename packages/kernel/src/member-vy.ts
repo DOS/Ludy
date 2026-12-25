@@ -331,7 +331,8 @@ const buildMemberVyRunStart = (billingSnapshot?: BillingSnapshotPort) =>
         await assertVyModuleEnabled(ctx, 'notes');
       }
       // Resolve commercial billing snapshot strictly server-side BEFORE acquiring any row or advisory locks.
-      const commercialBudget = extractCommercialAiBudget(await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId));
+      const snapshot = await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId);
+      const commercialBudget = extractCommercialAiBudget(snapshot);
       // Serialize with kernel.member.remove (tenant_member FOR UPDATE) before acquiring note_vy / agent / ai_run locks so a removed member
       // can never start a run whose started_at lands after the removal audit row (#8686).
       const memberRow = await ctx.trx
@@ -361,8 +362,8 @@ const buildMemberVyRunStart = (billingSnapshot?: BillingSnapshotPort) =>
           throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
         }
       }
-      if (commercialBudget !== null) {
-        // Disarm any legacy deployment-default org hard_stop row so enter_member_vy_context never blocks paid orgs.
+      if (snapshot.kind === 'fresh' && commercialBudget !== null) {
+        // Disarm any legacy deployment-default org hard_stop row on a verified fresh commercial snapshot.
         await ctx.trx
           .updateTable('ludy_kernel.budget_policy')
           .set({ hard_stop: false, updated_at: sql<Date>`pg_catalog.now()` })
@@ -372,7 +373,7 @@ const buildMemberVyRunStart = (billingSnapshot?: BillingSnapshotPort) =>
           .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
           .where('hard_stop', '=', true)
           .execute();
-      } else {
+      } else if (snapshot.kind === 'self_host') {
         await ctx.trx
           .updateTable('ludy_kernel.budget_policy')
           .set({ hard_stop: true, updated_at: sql<Date>`pg_catalog.now()` })
@@ -519,7 +520,8 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
       }
       await assertVyModuleEnabled(ctx, feature.module);
       // Resolve commercial billing snapshot strictly server-side BEFORE acquiring any row locks.
-      const commercialBudget = extractCommercialAiBudget(await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId));
+      const dailySnapshot = await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId);
+      const commercialBudget = extractCommercialAiBudget(dailySnapshot);
       // Canonical lock order (#1943, lock-order.test.ts): lock tenant_member FOR SHARE BEFORE tenant FOR SHARE so concurrent member.remove/change_role
       // (tenant_member FOR UPDATE -> chief_accountant_keep_guard -> tenant FOR NO KEY UPDATE) cannot AB-BA deadlock.
       const memberRow = await ctx.trx
@@ -550,7 +552,7 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
       if (activeRows[0]?.active !== true) {
         throw new DomainError('VY_NOT_ALLOWED', 403, 'Thành viên chưa được phép làm việc với Vy');
       }
-      if (commercialBudget !== null) {
+      if (dailySnapshot.kind === 'fresh' && commercialBudget !== null) {
         await ctx.trx
           .updateTable('ludy_kernel.budget_policy')
           .set({ hard_stop: false, updated_at: sql<Date>`pg_catalog.now()` })
@@ -560,7 +562,7 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
           .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
           .where('hard_stop', '=', true)
           .execute();
-      } else {
+      } else if (dailySnapshot.kind === 'self_host') {
         await ctx.trx
           .updateTable('ludy_kernel.budget_policy')
           .set({ hard_stop: true, updated_at: sql<Date>`pg_catalog.now()` })
@@ -1054,7 +1056,8 @@ const buildMemberVyMeterReserve = (billingSnapshot?: BillingSnapshotPort) =>
       if (!(await mayUseVy(ctx))) throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
       const module = MEMBER_VY_FEATURES[input.feature].module;
       // Resolve commercial billing snapshot strictly server-side BEFORE acquiring lockAiBudgetOrg.
-      const commercialBudget = extractCommercialAiBudget(await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId));
+      const snapshot = await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId);
+      const commercialBudget = extractCommercialAiBudget(snapshot);
       // Acquire the per-org AI budget lock before locking the member_vy agent row and reading kill switches so pause/retire and budget checks serialize cleanly.
       await lockAiBudgetOrg(ctx.trx, ctx.orgId);
       const agent = await ctx.trx
@@ -1081,6 +1084,7 @@ const buildMemberVyMeterReserve = (billingSnapshot?: BillingSnapshotPort) =>
         projectedCost: projected,
         allowDefaultSeed: false,
         commercialBudget,
+        snapshotKind: snapshot.kind,
       });
       ctx.audit({
         feature: input.feature,

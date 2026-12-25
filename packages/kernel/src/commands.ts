@@ -36,7 +36,7 @@ import {
   type UserActor,
 } from '@ludy/kernel-runtime';
 import { acquireChannelLocksForStoredRow } from './advisory-lock.ts';
-import { agentCommands } from './agents.ts';
+import { buildAgentCommands } from './agents.ts';
 import { channelCommands } from './channels.ts';
 import { extensionCommands } from './extension.ts';
 import { mcpCommands } from './mcp.ts';
@@ -1453,7 +1453,6 @@ const otherKernelCommands = [
   resubmitProposal,
   revokeSession,
   ...offboardingCommands,
-  ...agentCommands,
   ...channelCommands,
   ...extensionCommands,
   ...mcpCommands,
@@ -1535,6 +1534,7 @@ export function buildKernelCommands(
       : createInvite,
     options.billingSnapshot ? inviteAcceptCommand({ billingSnapshot: options.billingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
+    ...buildAgentCommands({ billingSnapshot: options.billingSnapshot }),
     ...buildMemberVyCommands({ billingSnapshot: options.billingSnapshot }),
     ...buildAiBudgetCommands({ billingSnapshot: options.billingSnapshot }),
   ...zaloShareInfoCommands,

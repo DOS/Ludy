@@ -177,6 +177,7 @@ export async function reserveAiBudget(
     defaultMonthlyBudget?: string | undefined;
     allowDefaultSeed: boolean;
     commercialBudget?: CommercialAiBudget | null | undefined;
+    snapshotKind?: BillingSnapshotForAi["kind"] | undefined;
   },
 ): Promise<AiBudgetReserve> {
   const canonicalOrgId = await lockAiBudgetOrg(trx, params.orgId);
@@ -188,10 +189,11 @@ export async function reserveAiBudget(
     .execute();
 
   const commercial = params.commercialBudget ?? null;
+  const kind = params.snapshotKind ?? (commercial !== null ? "fresh" : "self_host");
 
-  if (commercial !== null) {
-    // Disarm any legacy deployment-default org hard_stop row so DB functions like ai_budget_exhausted()
-    // (enter_member_vy_context, enter_agent_context, agent_wakeups_due) never block a paid org on it.
+  if (kind === "fresh" && commercial !== null) {
+    // Disarm any legacy deployment-default org hard_stop row on a verified fresh commercial snapshot
+    // so DB functions like ai_budget_exhausted() never block a paid org on a stale deployment default.
     await trx
       .updateTable("ludy_kernel.budget_policy")
       .set({ hard_stop: false, updated_at: sql<Date>`pg_catalog.now()` })
@@ -201,9 +203,9 @@ export async function reserveAiBudget(
       .where("updated_by", "=", DEPLOYMENT_DEFAULT_SETTER)
       .where("hard_stop", "=", true)
       .execute();
-  } else {
-    // Re-arm any previously disarmed deployment-default org row when returning to self_host or unavailable
-    // so fail-open / self-host parity stays 100% identical to today.
+  } else if (kind === "self_host") {
+    // Re-arm only on explicit self_host (never on transient 'unavailable', so a restarted API process
+    // during an outage never flips hard_stop back on while the worker holds a valid stale snapshot).
     await trx
       .updateTable("ludy_kernel.budget_policy")
       .set({ hard_stop: true, updated_at: sql<Date>`pg_catalog.now()` })
@@ -602,9 +604,8 @@ const reserveCommand = (
       const scope = reservationScope(ctx, access);
       const agentId = access === "system" ? input.agentId : null;
       // Resolve commercial billing snapshot strictly server-side BEFORE acquiring lockAiBudgetOrg.
-      const commercialBudget = extractCommercialAiBudget(
-        await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId),
-      );
+      const snapshot = await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId);
+      const commercialBudget = extractCommercialAiBudget(snapshot);
       const result = await reserveAiBudget(ctx.trx, {
         orgId: ctx.orgId,
         module: input.module,
@@ -616,6 +617,7 @@ const reserveCommand = (
           access === "system" ? input.defaultMonthlyBudget : undefined,
         allowDefaultSeed: access === "system",
         commercialBudget,
+        snapshotKind: snapshot.kind,
       });
       ctx.audit({
         feature: input.feature,
