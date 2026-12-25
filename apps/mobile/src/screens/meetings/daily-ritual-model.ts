@@ -56,7 +56,7 @@ export interface MobileDailyRitualModel {
   readonly nextMeeting: MobileDailyRitualNextMeeting | null;
   readonly followUpCount: number;
   readonly followUpMeetingsCount: number;
-  readonly followUpSource: 'server' | 'offline-cache';
+  readonly followUpSource: 'server' | 'loaded' | 'offline-cache';
   readonly canOpenActionsTab: boolean;
 }
 
@@ -72,6 +72,7 @@ export interface MobileDailyRitualCopy {
   readonly viewBriefA11y: (title: string) => string;
   readonly pendingUploadBadge: string;
   readonly followUpPill: (count: number) => string;
+  readonly followUpLoadedPill: (count: number) => string;
   readonly followUpOfflinePill: (count: number) => string;
   readonly openActionsTab: string;
   readonly filterNeedsAction: string;
@@ -96,6 +97,7 @@ const MOBILE_DAILY_RITUAL_COPY: Readonly<Record<Locale, MobileDailyRitualCopy>> 
     viewBriefA11y: (title) => `Xem tóm tắt trước họp cho ${title}`,
     pendingUploadBadge: 'Đang chờ tải lên',
     followUpPill: (count) => `${count} việc sau họp đang mở`,
+    followUpLoadedPill: (count) => `${count}+ việc sau họp đang mở`,
     followUpOfflinePill: (count) => `${count} việc sau họp (trên máy)`,
     openActionsTab: 'Mở việc sau họp',
     filterNeedsAction: 'Lọc việc cần làm',
@@ -124,6 +126,7 @@ const MOBILE_DAILY_RITUAL_COPY: Readonly<Record<Locale, MobileDailyRitualCopy>> 
     viewBriefA11y: (title) => `View pre-meeting brief for ${title}`,
     pendingUploadBadge: 'Pending upload',
     followUpPill: (count) => `${count} open follow-up${count === 1 ? '' : 's'}`,
+    followUpLoadedPill: (count) => `${count}+ open follow-up${count === 1 ? '' : 's'}`,
     followUpOfflinePill: (count) => `${count} follow-up${count === 1 ? '' : 's'} (cached)`,
     openActionsTab: 'Open follow-ups',
     filterNeedsAction: 'Needs action',
@@ -374,7 +377,11 @@ export function buildMobileDailyRitual(
   const serverOpenTotal = clampNonNegativeInt(input.openActionsTotal);
   const useServerCount = !input.isOffline && serverOpenTotal !== null;
   const followUpCount = useServerCount ? serverOpenTotal : cachedFollowUpCount;
-  const followUpSource: 'server' | 'offline-cache' = useServerCount ? 'server' : 'offline-cache';
+  const followUpSource: 'server' | 'loaded' | 'offline-cache' = input.isOffline
+    ? 'offline-cache'
+    : useServerCount
+      ? 'server'
+      : 'loaded';
 
   const visible =
     todayRemainingUnrecordedCount > 0 || nextMeeting !== null || followUpCount > 0;

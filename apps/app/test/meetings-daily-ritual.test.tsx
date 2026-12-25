@@ -6,6 +6,7 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgendaEvent, BriefFacts, MeetingListItem, MeetingsTodayFacts } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
+import { vietnamDayForMs } from '../src/lib/meetings-hub-attention.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 // 2026-12-25 10:00:00 Vietnam time (UTC+7)
@@ -196,7 +197,7 @@ function makeRichBrief(): BriefFacts {
   };
 }
 
-function makeTodayFacts(): MeetingsTodayFacts {
+function makeTodayFacts(vnDay = '2026-12-25'): MeetingsTodayFacts {
   return {
     enabled: true,
     totalMinutes: 90,
@@ -205,8 +206,8 @@ function makeTodayFacts(): MeetingsTodayFacts {
         event: {
           id: AGENDA_1_ID,
           title: 'Hop bao gia Minh Anh',
-          startsAt: '2026-12-25T03:05:00.000Z',
-          endsAt: '2026-12-25T03:45:00.000Z',
+          startsAt: `${vnDay}T10:05:00+07:00`,
+          endsAt: `${vnDay}T10:45:00+07:00`,
           timeZone: 'Asia/Ho_Chi_Minh',
           joinUrl: 'https://meet.google.com/abc-defg-hij',
           invitees: 4,
@@ -218,8 +219,8 @@ function makeTodayFacts(): MeetingsTodayFacts {
         event: {
           id: AGENDA_2_ID,
           title: 'Daily standup',
-          startsAt: '2026-12-25T02:45:00.000Z',
-          endsAt: '2026-12-25T03:15:00.000Z',
+          startsAt: `${vnDay}T09:45:00+07:00`,
+          endsAt: `${vnDay}T10:15:00+07:00`,
           timeZone: 'Asia/Ho_Chi_Minh',
           joinUrl: null,
           invitees: 2,
@@ -353,7 +354,7 @@ describe('MeetingsPage Daily Ritual integration (#12634)', () => {
     mockState.fetchedRoutes.length = 0;
     mockState.meetings = [];
     mockState.totalOpen = 0;
-    mockState.todayFacts = makeTodayFacts();
+    mockState.todayFacts = makeTodayFacts(vietnamDayForMs(Date.now()));
     mockState.upcomingAgenda = {
       enabled: true,
       events: mockState.todayFacts.items.map((item) => item.event),

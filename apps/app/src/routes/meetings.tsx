@@ -1594,6 +1594,12 @@ export function MeetingsPage() {
             onToggleOpenActionsFilter={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
             onOpenTodayTab={() => handleTabChange('today')}
             onOpenActionsTab={() => handleTabChange('actions')}
+            onVietnamDayChange={() => {
+              void upcomingAgendaQuery.refetch();
+              if (todayAgendaQuery.isEnabled) {
+                void todayAgendaQuery.refetch();
+              }
+            }}
             canRecord={orgRole !== 'viewer'}
           />
 

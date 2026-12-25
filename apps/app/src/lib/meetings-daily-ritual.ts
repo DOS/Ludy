@@ -271,7 +271,7 @@ function sanitizeIsoDay(raw: unknown): string | null {
   // Convert valid ISO-8601 instants to their Vietnam (UTC+7) calendar day.
   if (cleaned.includes('T') || cleaned.includes('t')) {
     const ms = parseIsoMs(cleaned);
-    if (Number.isFinite(ms)) return vietnamDayOfMs(ms);
+    if (Number.isFinite(ms)) return vietnamDayForMs(ms);
   }
   return null;
 }
@@ -375,6 +375,7 @@ function collectTodayCandidates(
     const entries: CandidateTodayEntry[] = [];
     for (const item of todayFacts.items as readonly MeetingsTodayItem[]) {
       if (!item || typeof item !== 'object' || !item.event || typeof item.event !== 'object') continue;
+      if (!isAgendaEventToday(item.event, todayDay)) continue;
       entries.push({ event: item.event, brief: item.brief ?? null });
     }
     return { calendarEnabled: true, entries };

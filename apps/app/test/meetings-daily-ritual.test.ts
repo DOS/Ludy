@@ -189,6 +189,17 @@ describe('meetings-daily-ritual pure model (#12634)', () => {
           }),
           brief: makeEmptyBrief(),
         },
+        // Yesterday in Vietnam (UTC+7) - filtered out after midnight rollover
+        {
+          event: makeEvent({
+            id: '00000000-0000-4000-8000-00000000a099',
+            title: 'Stale yesterday sync',
+            startsAt: '2026-12-24T16:30:00.000Z',
+            endsAt: '2026-12-24T16:50:00.000Z',
+            meetingId: null,
+          }),
+          brief: makeEmptyBrief(),
+        },
       ],
     };
 

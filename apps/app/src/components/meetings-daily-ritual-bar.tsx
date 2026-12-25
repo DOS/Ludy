@@ -4,7 +4,7 @@
 // deterministic pre-meeting brief preview (0 extra RPCs, 100% AI-off), paired with the live
 // post-meeting follow-up queue pill, quick filter toggle, and 1-click jump to Actions tab.
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale } from 'use-intl';
 import {
   groupedAmount,
@@ -14,6 +14,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { useFormat } from '../i18n/provider.tsx';
+import { vietnamDayForMs } from '../lib/meetings-hub-attention.ts';
 import {
   buildMeetingsDailyRitual,
   getMeetingsDailyRitualCopy,
@@ -35,6 +36,7 @@ export interface MeetingsDailyRitualBarProps {
   readonly onToggleOpenActionsFilter: () => void;
   readonly onOpenTodayTab: () => void;
   readonly onOpenActionsTab: () => void;
+  readonly onVietnamDayChange?: (() => void) | undefined;
   readonly canRecord?: boolean | undefined;
   readonly nowMs?: number | undefined;
 }
@@ -55,6 +57,7 @@ export function MeetingsDailyRitualBar({
   onToggleOpenActionsFilter,
   onOpenTodayTab,
   onOpenActionsTab,
+  onVietnamDayChange,
   canRecord = true,
   nowMs,
 }: MeetingsDailyRitualBarProps) {
@@ -88,15 +91,26 @@ export function MeetingsDailyRitualBar({
   );
 
   const hasTodayItems = ritual.todayItems.length > 0;
+  const shouldTickClock = nowMs === undefined && (hasTodayItems || ritual.calendarEnabled === true);
+  const lastVnDayRef = useRef<string>(vietnamDayForMs(effectiveNowMs));
+  const onVietnamDayChangeRef = useRef(onVietnamDayChange);
+  onVietnamDayChangeRef.current = onVietnamDayChange;
   useEffect(() => {
-    if (nowMs !== undefined || !hasTodayItems) return;
+    if (!shouldTickClock) return;
+    lastVnDayRef.current = vietnamDayForMs(Date.now());
     const id = setInterval(() => {
-      setLiveNowMs(Date.now());
+      const nextMs = Date.now();
+      setLiveNowMs(nextMs);
+      const nextVnDay = vietnamDayForMs(nextMs);
+      if (nextVnDay !== lastVnDayRef.current) {
+        lastVnDayRef.current = nextVnDay;
+        onVietnamDayChangeRef.current?.();
+      }
     }, LIVE_STATUS_TICK_MS);
     return () => {
       clearInterval(id);
     };
-  }, [nowMs, hasTodayItems]);
+  }, [shouldTickClock]);
 
   if (!ritual.visible) {
     return null;

@@ -982,6 +982,25 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     return () => clearTimeout(timer);
   }, [upcomingEventsForExpiry]);
 
+  const hasLiveDailyRitualAgenda =
+    !isReadOnly &&
+    !listScopeBlocked &&
+    isActiveTab &&
+    subTab === 'meetings' &&
+    debouncedQuery === '' &&
+    !recordingOpen &&
+    !selectedMeetingId &&
+    ((todayQuery.data?.enabled === true && todayQuery.data.items.length > 0) ||
+      upcomingEventsForExpiry.length > 0);
+
+  useEffect(() => {
+    if (!hasLiveDailyRitualAgenda) return;
+    const timer = setInterval(() => {
+      setAgendaClockMs(Date.now());
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [hasLiveDailyRitualAgenda]);
+
   const prepQueryKey = useMemo(
     () => ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] as const,
     [serverUrl, orgSlug, userId],
@@ -1842,7 +1861,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                       label={
                         dailyRitual.followUpSource === 'offline-cache'
                           ? dailyRitualCopy.followUpOfflinePill(dailyRitual.followUpCount)
-                          : dailyRitualCopy.followUpPill(dailyRitual.followUpCount)
+                          : dailyRitual.followUpSource === 'loaded'
+                            ? dailyRitualCopy.followUpLoadedPill(dailyRitual.followUpCount)
+                            : dailyRitualCopy.followUpPill(dailyRitual.followUpCount)
                       }
                       tone="warn"
                     />

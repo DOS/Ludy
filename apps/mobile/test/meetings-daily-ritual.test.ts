@@ -236,6 +236,24 @@ describe('buildMobileDailyRitual (#12634)', () => {
     expect(pending.nextMeeting?.canRecordNow).toBe(false);
   });
 
+  it('uses loaded follow-up count with non-cached source when online before Actions tab loads', () => {
+    const onlineInitial = buildMobileDailyRitual({
+      today: makeTodayFacts(),
+      openActionsTotal: null,
+      displayedItems: [makeMeeting(MEETING_1, 3), makeMeeting(MEETING_2, 2)],
+      role: 'member',
+      isOffline: false,
+      isBlocked: false,
+      isRecordingActive: false,
+      nowMs: NOW_MS,
+    });
+
+    expect(onlineInitial.visible).toBe(true);
+    expect(onlineInitial.followUpCount).toBe(5);
+    expect(onlineInitial.followUpSource).toBe('loaded');
+    expect(onlineInitial.followUpMeetingsCount).toBe(2);
+  });
+
   it('falls back to sum of preserved cached item.openActionCount offline (#12602)', () => {
     const offline = buildMobileDailyRitual({
       today: makeTodayFacts(),
@@ -300,6 +318,7 @@ describe('buildMobileDailyRitual (#12634)', () => {
         copy.viewBriefA11y('Demo'),
         copy.pendingUploadBadge,
         copy.followUpPill(3),
+        copy.followUpLoadedPill(3),
         copy.followUpOfflinePill(3),
         copy.openActionsTab,
         copy.filterNeedsAction,
