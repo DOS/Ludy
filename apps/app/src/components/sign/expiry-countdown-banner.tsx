@@ -205,9 +205,13 @@ export function ExpiryCountdownBanner({
     [status, expiresAt, effectiveNowMs],
   );
 
-  // Clear stale confirmation if expiresAt changes externally to a value other than the expected extension target.
+  // Clear stale confirmation if status closes or expiresAt changes externally to a different deadline.
   useEffect(() => {
     if (!confirmation) return;
+    if (status !== 'sent' && status !== 'in_progress') {
+      setConfirmation(null);
+      return;
+    }
     const normalizedCurrent = expiresAt?.trim() || null;
     if (
       normalizedCurrent !== confirmation.previousExpiresAt &&
@@ -216,7 +220,12 @@ export function ExpiryCountdownBanner({
     ) {
       setConfirmation(null);
     }
-  }, [confirmation, expiresAt]);
+  }, [confirmation, expiresAt, status]);
+
+  // Clear stale extension error if expiresAt changes externally (e.g., via Custom date dialog or poll).
+  useEffect(() => {
+    setErrorText(null);
+  }, [expiresAt]);
 
   // Refresh the live clock every minute for active pending envelopes with a valid deadline
   // so pages opened > 72h before expiry automatically enter the countdown window.
@@ -276,8 +285,9 @@ export function ExpiryCountdownBanner({
     }
   };
 
-  // Show post-extension confirmation briefly even after the new deadline moves past the 72h window.
-  if (!countdown && confirmation) {
+  // Show post-extension confirmation briefly even after the new deadline moves past the 72h window
+  // (only while the envelope remains active).
+  if (!countdown && confirmation && (status === 'sent' || status === 'in_progress')) {
     const feedbackText = confirmation.newExpiresAt
       ? t('extendedFeedback', {
           days: String(confirmation.days),
@@ -475,7 +485,10 @@ export function ExpiryCountdownBanner({
                   variant="ghost"
                   className="min-h-11 w-full sm:w-auto"
                   disabled={isBusy}
-                  onClick={onOpenCustomExtend}
+                  onClick={() => {
+                    setErrorText(null);
+                    onOpenCustomExtend();
+                  }}
                   data-testid="expiry-countdown-custom-btn"
                 >
                   {t('customDeadlineButton')}

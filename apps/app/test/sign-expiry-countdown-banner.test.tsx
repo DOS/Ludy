@@ -233,23 +233,22 @@ describe('ExpiryCountdownBanner SSR & i18n parity', () => {
 });
 
 describe('ExpiryCountdownBanner mounted DOM interactions', () => {
-  const cleanups: Array<() => void> = [];
+  const domHarness = createScopedDomHarness();
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
-    while (cleanups.length > 0) {
-      cleanups.pop()?.();
-    }
+    await domHarness.teardownScopedDom();
   });
 
-  function mountBanner(props: ExpiryCountdownBannerProps, locale: 'vi' | 'en' = 'vi') {
-    const harness = createScopedDomHarness();
-    const container = harness.document.createElement('div');
-    harness.document.body.appendChild(container);
+  async function mountBanner(props: ExpiryCountdownBannerProps, locale: 'vi' | 'en' = 'vi') {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
-    const render = (nextProps: ExpiryCountdownBannerProps) => {
-      act(() => {
+    const render = async (nextProps: ExpiryCountdownBannerProps) => {
+      await act(async () => {
         root.render(
           <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
             <ExpiryCountdownBanner {...nextProps} />
@@ -258,24 +257,16 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
       });
     };
 
-    render(props);
-
-    cleanups.push(() => {
-      act(() => {
-        root.unmount();
-      });
-      harness.cleanup();
-    });
-
+    await render(props);
     return { container, render };
   }
 
-  it('ticks live clock across the 72-hour threshold when nowMs is omitted', () => {
+  it('ticks live clock across the 72-hour threshold when nowMs is omitted', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(BASE_NOW);
 
     const expiresJustOutsideWindow = isoAfter(SIGN_EXPIRY_COUNTDOWN_WINDOW_HOURS * HOUR_MS + 30_000);
-    const { container } = mountBanner(
+    const { container } = await mountBanner(
       makeDefaultProps({
         expiresAt: expiresJustOutsideWindow,
         nowMs: undefined,
@@ -285,7 +276,7 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
 
     expect(findByTestId(container, 'expiry-countdown-banner')).toBeNull();
 
-    act(() => {
+    await act(async () => {
       vi.advanceTimersByTime(60_000);
     });
 
@@ -293,7 +284,7 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
     expect(textOf(findByTestId(container, 'expiry-countdown-badge'))).toContain('Sắp hết hạn');
   });
 
-  it('keeps banner and live region mounted when expiresAt updates past 72h before mutateAsync resolves, then clears stale confirmation on external change', async () => {
+  it('keeps banner and live region mounted when expiresAt updates past 72h before mutateAsync resolves, then clears stale confirmation on external change or close', async () => {
     let resolveExtend: ((value: ExpiryCountdownExtendResult) => void) | null = null;
     const onExtendDays = vi.fn(
       () =>
@@ -303,7 +294,7 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
     );
 
     const initialProps = makeDefaultProps({ onExtendDays });
-    const { container, render } = mountBanner(initialProps, 'vi');
+    const { container, render } = await mountBanner(initialProps, 'vi');
 
     const btn7 = findByTestId(container, 'expiry-countdown-extend-7-btn');
     const btn14 = findByTestId(container, 'expiry-countdown-extend-14-btn');
@@ -311,7 +302,7 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
     expect(btn14).not.toBeNull();
 
     // First click starts request; second click while pending is ignored.
-    act(() => {
+    await act(async () => {
       clickNode(btn7);
       clickNode(btn14);
     });
@@ -320,7 +311,7 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
 
     // Simulate real React Query order: parent refetches expiresAt beyond 72h BEFORE mutateAsync resolves.
     const extendedIso = isoAfter((30 + 7 * 24) * HOUR_MS);
-    render({ ...initialProps, expiresAt: extendedIso });
+    await render({ ...initialProps, expiresAt: extendedIso });
 
     expect(findByTestId(container, 'expiry-countdown-banner')).not.toBeNull();
     expect(findByTestId(container, 'expiry-countdown-busy')).not.toBeNull();
@@ -335,8 +326,12 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
     expect(successNode).not.toBeNull();
     expect(textOf(successNode)).toContain('+7 ngày');
 
-    // If a custom deadline later moves expiresAt back inside 72h, stale confirmation clears automatically.
-    render({ ...initialProps, expiresAt: isoAfter(10 * HOUR_MS) });
+    // If the envelope closes (completed/voided/declined), confirmation hides immediately.
+    await render({ ...initialProps, status: 'completed', expiresAt: extendedIso });
+    expect(findByTestId(container, 'expiry-countdown-banner')).toBeNull();
+
+    // Re-opening on a new active deadline within 72h shows countdown without stale confirmation.
+    await render({ ...initialProps, status: 'sent', expiresAt: isoAfter(10 * HOUR_MS) });
     expect(findByTestId(container, 'expiry-countdown-success')).toBeNull();
     expect(findByTestId(container, 'expiry-countdown-remaining')).not.toBeNull();
   });
@@ -345,30 +340,32 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
     const extendedIso = isoAfter((30 + 7 * 24) * HOUR_MS);
     const onExtendDays = vi.fn(async () => ({ expiresAt: extendedIso }));
     const initialProps = makeDefaultProps({ onExtendDays });
-    const { container, render } = mountBanner(initialProps, 'vi');
+    const { container, render } = await mountBanner(initialProps, 'vi');
 
     await act(async () => {
       clickNode(findByTestId(container, 'expiry-countdown-extend-7-btn'));
       await Promise.resolve();
     });
 
-    render({ ...initialProps, expiresAt: extendedIso });
+    await render({ ...initialProps, expiresAt: extendedIso });
     expect(findByTestId(container, 'expiry-countdown-success')).not.toBeNull();
 
-    act(() => {
+    await act(async () => {
       clickNode(findByTestId(container, 'expiry-countdown-dismiss-btn'));
     });
     expect(findByTestId(container, 'expiry-countdown-banner')).toBeNull();
   });
 
-  it('maps SIGN_VERSION_CONFLICT and generic errors to localized destructive alert', async () => {
+  it('maps SIGN_VERSION_CONFLICT errors and clears error on custom-date open or external deadline change', async () => {
     const onExtendDays = vi.fn(async () => {
       const err = new Error('conflict') as Error & { code?: string };
       err.code = 'SIGN_VERSION_CONFLICT';
       throw err;
     });
+    const onOpenCustomExtend = vi.fn();
 
-    const { container } = mountBanner(makeDefaultProps({ onExtendDays }), 'en');
+    const initialProps = makeDefaultProps({ onExtendDays, onOpenCustomExtend });
+    const { container, render } = await mountBanner(initialProps, 'en');
     const btn14 = findByTestId(container, 'expiry-countdown-extend-14-btn');
 
     await act(async () => {
@@ -380,6 +377,23 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
     const errorNode = findByTestId(container, 'expiry-countdown-error');
     expect(errorNode).not.toBeNull();
     expect(textOf(errorNode)).toContain('updated elsewhere');
+
+    // Clicking Custom date clears stale error and opens dialog.
+    await act(async () => {
+      clickNode(findByTestId(container, 'expiry-countdown-custom-btn'));
+    });
+    expect(onOpenCustomExtend).toHaveBeenCalledTimes(1);
+    expect(findByTestId(container, 'expiry-countdown-error')).toBeNull();
+
+    // Trigger error again and verify external expiresAt change clears it too.
+    await act(async () => {
+      clickNode(findByTestId(container, 'expiry-countdown-extend-14-btn'));
+      await Promise.resolve();
+    });
+    expect(findByTestId(container, 'expiry-countdown-error')).not.toBeNull();
+
+    await render({ ...initialProps, expiresAt: isoAfter(18 * HOUR_MS) });
+    expect(findByTestId(container, 'expiry-countdown-error')).toBeNull();
   });
 
   it('pins async completion to org/envelope/session scope so late responses after switching scope are discarded', async () => {
@@ -392,15 +406,15 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
     );
 
     const propsA = makeDefaultProps({ orgSlug: 'org-a', envelopeId: 'env-a', sessionScopeKey: 'user-a', onExtendDays });
-    const { container, render } = mountBanner(propsA, 'vi');
+    const { container, render } = await mountBanner(propsA, 'vi');
 
-    act(() => {
+    await act(async () => {
       clickNode(findByTestId(container, 'expiry-countdown-extend-7-btn'));
     });
     expect(onExtendDays).toHaveBeenCalledTimes(1);
 
     // Switch org/envelope before the in-flight request settles.
-    render({ ...propsA, orgSlug: 'org-b', envelopeId: 'env-b', sessionScopeKey: 'user-b' });
+    await render({ ...propsA, orgSlug: 'org-b', envelopeId: 'env-b', sessionScopeKey: 'user-b' });
 
     await act(async () => {
       rejectExtend?.(new Error('stale org failure'));
