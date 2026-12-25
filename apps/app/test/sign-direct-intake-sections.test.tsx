@@ -266,6 +266,64 @@ describe('eSign Wave 53B Grouped Vietnam SME Intake Sections & Conditional Toggl
       expect(okIndividual.intakeValues?.company_name).toBeUndefined();
       expect(okIndividual.intakeValues?.tax_code).toBeUndefined();
     }
+
+    // Word merge template containing both branch variables (tax_code + cccd_number):
+    // hidden branch variable is omitted from mergeValues so the signer is never blocked.
+    const okDocx = validateDirectStartForm({
+      name: 'Trần Văn B',
+      email: 'b@example.com',
+      emailRequired: false,
+      mergeVariables: ['tax_code', 'cccd_number', 'bank_name'],
+      intakeSchema: CONDITIONAL_SCHEMA,
+      intakeValues: {
+        party_type: VIETNAM_PARTY_TYPE_OPTIONS[1],
+        cccd_number: '001090012345',
+        permanent_address: '45 Nguyễn Huệ, Q1',
+        bank_name: 'Vietcombank',
+        bank_account_number: '0123456789',
+        bank_account_holder: 'TRAN VAN B',
+        confirm_terms: 'true',
+      },
+    });
+    expect(okDocx.ok).toBe(true);
+    if (okDocx.ok) {
+      expect(okDocx.mergeValues).toEqual({
+        cccd_number: '001090012345',
+        bank_name: 'Vietcombank',
+      });
+      expect(okDocx.mergeValues?.tax_code).toBeUndefined();
+    }
+
+    // Checkbox controller defaults to 'false' when omitted; dropdown ignores restrictive maxLength.
+    const checkboxSchema: SignDirectIntakeField[] = [
+      { key: 'is_vat_exempt', label: 'Miễn VAT', type: 'checkbox', required: false },
+      {
+        key: 'vat_note',
+        label: 'Ghi chú VAT',
+        type: 'text',
+        required: true,
+        showWhen: { key: 'is_vat_exempt', equals: 'false' },
+      },
+      {
+        key: 'short_max_dropdown',
+        label: 'Ngân hàng',
+        type: 'dropdown',
+        required: true,
+        maxLength: 5,
+        options: ['Vietcombank', 'Techcombank'],
+      },
+    ];
+    const okCheckboxDefault = validateDirectStartForm({
+      name: 'Lê Thị D',
+      email: '',
+      emailRequired: false,
+      intakeSchema: checkboxSchema,
+      intakeValues: {
+        vat_note: 'Áp dụng VAT 10%',
+        short_max_dropdown: 'Vietcombank',
+      },
+    });
+    expect(okCheckboxDefault.ok).toBe(true);
   });
 
   it('renders grouped <fieldset>/<legend> section cards with live conditional hiding and min-h-11 targets', () => {

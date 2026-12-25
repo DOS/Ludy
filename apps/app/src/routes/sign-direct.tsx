@@ -255,6 +255,7 @@ export function validateDirectStartForm(input: {
 
   let normalizedIntakeValues: Record<string, string> | undefined;
   const intakeKeys = new Set<string>();
+  const hiddenIntakeKeys = new Set<string>();
   const mergeVarSet = new Set<string>(input.mergeVariables ?? []);
   if (input.intakeSchema && input.intakeSchema.length > 0) {
     const rawIntakeValues = input.intakeValues;
@@ -266,6 +267,7 @@ export function validateDirectStartForm(input: {
       intakeKeys.add(field.key);
       // Strictly ignore/strip hidden conditional fields so stale values never leak into envelopes.
       if (!isDirectIntakeFieldVisible(field, rawIntakeValues, schemaByKey)) {
+        hiddenIntakeKeys.add(field.key);
         continue;
       }
       const rawVal =
@@ -296,7 +298,7 @@ export function validateDirectStartForm(input: {
         }
         continue;
       }
-      if (val.length > maxLen) {
+      if (field.type !== 'dropdown' && val.length > maxLen) {
         return { ok: false, errorKey: 'intakeMaxLengthError', errorFieldKey: field.key };
       }
       if (field.type === 'tax_code' && !DIRECT_TAX_CODE_VAL_RE.test(val)) {
@@ -337,6 +339,10 @@ export function validateDirectStartForm(input: {
     const rawMergeValues = input.mergeValues;
     const normalizedMergeValues = Object.create(null) as Record<string, string>;
     for (const key of input.mergeVariables) {
+      if (hiddenIntakeKeys.has(key)) {
+        // Hidden conditional intake variable: omit from client payload; SQL fills '' server-side.
+        continue;
+      }
       const fromMerge =
         rawMergeValues && Object.hasOwn(rawMergeValues, key) ? rawMergeValues[key] : undefined;
       const fromIntake =
@@ -368,6 +374,9 @@ export function validateDirectStartForm(input: {
     const rawFieldValues = input.fieldValues;
     const normalizedFieldValues: SignDirectFieldValues = {};
     for (const field of input.formFields) {
+      if (field.fieldKey && hiddenIntakeKeys.has(field.fieldKey)) {
+        continue;
+      }
       const entry =
         rawFieldValues && Object.hasOwn(rawFieldValues, field.id) ? rawFieldValues[field.id] : undefined;
       if (field.fieldType === 'checkbox') {

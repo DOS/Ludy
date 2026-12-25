@@ -239,6 +239,8 @@ DECLARE
   v_intake_values jsonb := NULL;
   v_trimmed_intake jsonb := NULL;
   v_intake_types jsonb := NULL;
+  v_hidden_intake_keys text[] := ARRAY[]::text[];
+  v_hidden_merge_overrides jsonb := '{}'::jsonb;
   v_clean_intake_values jsonb := NULL;
   v_intake_key_count integer := 0;
   v_unknown_intake_count integer := 0;
@@ -657,6 +659,7 @@ BEGIN
 
       IF NOT v_is_visible THEN
         -- Strictly strip hidden conditional field values so stale data never leaks into envelopes.
+        v_hidden_intake_keys := pg_catalog.array_append(v_hidden_intake_keys, v_if_key);
         CONTINUE;
       END IF;
 
@@ -689,7 +692,7 @@ BEGIN
       END IF;
 
       IF v_ival IS NOT NULL THEN
-        IF pg_catalog.char_length(v_ival) > v_if_max_len THEN
+        IF v_if_type NOT IN ('dropdown', 'checkbox') AND pg_catalog.char_length(v_ival) > v_if_max_len THEN
           RETURN pg_catalog.jsonb_build_object(
             'status', 'error',
             'code', 'SIGN_INVALID_INTAKE_VALUE',
@@ -845,14 +848,27 @@ BEGIN
       END IF;
     END IF;
 
-    v_effective_merge_input := COALESCE(p_merge_values, '{}'::jsonb) || COALESCE(v_clean_intake_values, '{}'::jsonb);
+    IF pg_catalog.array_length(v_hidden_intake_keys, 1) IS NOT NULL THEN
+      SELECT COALESCE(pg_catalog.jsonb_object_agg(mv.k, ''::text), '{}'::jsonb)
+      INTO v_hidden_merge_overrides
+      FROM pg_catalog.jsonb_array_elements_text(v_tpl.merge_variables_json) mv(k)
+      WHERE mv.k = ANY(v_hidden_intake_keys);
+    END IF;
+
+    v_effective_merge_input :=
+      COALESCE(p_merge_values, '{}'::jsonb)
+      || COALESCE(v_clean_intake_values, '{}'::jsonb)
+      || v_hidden_merge_overrides;
 
     SELECT pg_catalog.count(*)::integer
     INTO v_missing_merge_count
     FROM pg_catalog.jsonb_array_elements_text(v_tpl.merge_variables_json) mv(k)
-    WHERE NOT (v_effective_merge_input ? mv.k)
-       OR pg_catalog.jsonb_typeof(v_effective_merge_input -> mv.k) <> 'string'
-       OR pg_catalog.length(pg_catalog.btrim(v_effective_merge_input ->> mv.k)) < 1;
+    WHERE NOT (mv.k = ANY(v_hidden_intake_keys))
+      AND (
+        NOT (v_effective_merge_input ? mv.k)
+        OR pg_catalog.jsonb_typeof(v_effective_merge_input -> mv.k) <> 'string'
+        OR pg_catalog.length(pg_catalog.btrim(v_effective_merge_input ->> mv.k)) < 1
+      );
 
     IF v_missing_merge_count > 0 THEN
       RETURN pg_catalog.jsonb_build_object(
@@ -933,6 +949,10 @@ BEGIN
           AND tf.field_type IN ('text', 'date', 'number', 'checkbox', 'dropdown', 'radio')
         ORDER BY tf.page_number ASC, tf.y_norm ASC, tf.x_norm ASC, tf.id ASC
       LOOP
+        IF v_tf.field_key IS NOT NULL AND v_tf.field_key = ANY(v_hidden_intake_keys) THEN
+          -- Hidden conditional intake branch: skip required check and strip any stale field value.
+          CONTINUE;
+        END IF;
         v_fv := p_field_values -> (v_tf.id::text);
         IF v_fv IS NOT NULL AND pg_catalog.jsonb_typeof(v_fv) <> 'object' THEN
           RETURN pg_catalog.jsonb_build_object(
@@ -1319,9 +1339,14 @@ BEGIN
         THEN ludy_sign.substitute_intake_placeholders(f.label, v_clean_intake_values, 200)
       ELSE f.label
     END,
-    f.required, false, f.font_size_pt, f.options_json,
+    CASE
+      WHEN f.field_key IS NOT NULL AND f.field_key = ANY(v_hidden_intake_keys) THEN false
+      ELSE f.required
+    END,
+    false, f.font_size_pt, f.options_json,
     f.condition_json, f.formula_json, f.validation_json,
     CASE
+      WHEN f.field_key IS NOT NULL AND f.field_key = ANY(v_hidden_intake_keys) THEN NULL
       WHEN v_clean_field_values IS NOT NULL
            AND f.field_type IN ('text', 'date', 'number', 'dropdown', 'radio')
            AND (v_clean_field_values ? (f.id::text))
@@ -1340,6 +1365,7 @@ BEGIN
       ELSE NULL
     END,
     CASE
+      WHEN f.field_key IS NOT NULL AND f.field_key = ANY(v_hidden_intake_keys) THEN NULL
       WHEN v_clean_field_values IS NOT NULL
            AND f.field_type = 'checkbox'
            AND (v_clean_field_values ? (f.id::text))

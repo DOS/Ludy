@@ -241,20 +241,50 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
 
   const addPresetGroup = (group: readonly SignDirectIntakeField[], mergeShowWhen = false) => {
     setFormError(null);
+    if (mergeShowWhen) {
+      const existingByKey = new Map(fields.map((item) => [item.key, item]));
+      const missingCount = group.filter((preset) => !existingByKey.has(preset.key)).length;
+      if (fields.length + missingCount > SIGN_DIRECT_INTAKE_MAX_FIELDS) {
+        setFormError(t('maxFieldsError'));
+        return;
+      }
+      const existingParty = existingByKey.get('party_type');
+      if (existingParty) {
+        const hasAllPartyOpts =
+          existingParty.type === 'dropdown' &&
+          !existingParty.showWhen &&
+          VIETNAM_PARTY_TYPE_OPTIONS.every((opt) => existingParty.options?.includes(opt));
+        if (!hasAllPartyOpts) {
+          setFormError(t('duplicateKeyError'));
+          return;
+        }
+      }
+    }
+
     setFields((prev) => {
       const next = prev.map(cloneIntakeField);
       const indexByKey = new Map<string, number>();
-      next.forEach((item, idx) => indexByKey.set(item.key, idx));
+      const referencedKeys = new Set<string>();
+      next.forEach((item, idx) => {
+        indexByKey.set(item.key, idx);
+        if (item.showWhen?.key) {
+          referencedKeys.add(item.showWhen.key);
+        }
+      });
 
       for (const preset of group) {
         const existingIdx = indexByKey.get(preset.key);
         if (existingIdx !== undefined) {
           if (mergeShowWhen) {
             const current = next[existingIdx]!;
+            const canAttachShowWhen =
+              preset.showWhen &&
+              indexByKey.has(preset.showWhen.key) &&
+              !referencedKeys.has(current.key);
             next[existingIdx] = cloneIntakeField({
               ...current,
               ...(preset.section ? { section: preset.section } : {}),
-              ...(preset.showWhen ? { showWhen: preset.showWhen } : {}),
+              ...(canAttachShowWhen ? { showWhen: preset.showWhen } : {}),
             });
           }
           continue;
@@ -315,9 +345,11 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
 
     const parsedMax = Number.parseInt(newMaxLength.trim(), 10);
     const maxLength =
-      Number.isFinite(parsedMax) && parsedMax >= 1 && parsedMax <= SIGN_DIRECT_INTAKE_MAX_LENGTH
-        ? parsedMax
-        : SIGN_DIRECT_INTAKE_DEFAULT_MAX_LENGTH;
+      newType === 'dropdown' || newType === 'checkbox'
+        ? undefined
+        : Number.isFinite(parsedMax) && parsedMax >= 1 && parsedMax <= SIGN_DIRECT_INTAKE_MAX_LENGTH
+          ? parsedMax
+          : SIGN_DIRECT_INTAKE_DEFAULT_MAX_LENGTH;
 
     setFields((prev) => [
       ...prev,
@@ -326,7 +358,7 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
         label: cleanLabel,
         type: newType,
         required: newRequired,
-        maxLength,
+        ...(maxLength !== undefined ? { maxLength } : {}),
         ...(cleanSection ? { section: cleanSection } : {}),
         ...(parsedOptions ? { options: parsedOptions } : {}),
         ...(parsedShowWhen ? { showWhen: parsedShowWhen } : {}),
@@ -786,22 +818,24 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
               />
             </div>
           ) : null}
-          <div className="space-y-1">
-            <Label htmlFor="direct-intake-new-maxlen" className="text-xs">
-              {t('maxLengthLabel')}
-            </Label>
-            <Input
-              id="direct-intake-new-maxlen"
-              type="number"
-              min={1}
-              max={SIGN_DIRECT_INTAKE_MAX_LENGTH}
-              value={newMaxLength}
-              disabled={pending}
-              onChange={(e) => setNewMaxLength(e.target.value)}
-              className="min-h-11 text-xs sm:min-h-9"
-              data-testid="sign-tpl-intake-maxlen-input"
-            />
-          </div>
+          {newType !== 'dropdown' && newType !== 'checkbox' ? (
+            <div className="space-y-1">
+              <Label htmlFor="direct-intake-new-maxlen" className="text-xs">
+                {t('maxLengthLabel')}
+              </Label>
+              <Input
+                id="direct-intake-new-maxlen"
+                type="number"
+                min={1}
+                max={SIGN_DIRECT_INTAKE_MAX_LENGTH}
+                value={newMaxLength}
+                disabled={pending}
+                onChange={(e) => setNewMaxLength(e.target.value)}
+                className="min-h-11 text-xs sm:min-h-9"
+                data-testid="sign-tpl-intake-maxlen-input"
+              />
+            </div>
+          ) : null}
           {unconditionalControllers.length > 0 ? (
             <div className="space-y-1">
               <Label htmlFor="direct-intake-new-sw-key" className="text-xs">

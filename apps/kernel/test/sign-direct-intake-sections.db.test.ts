@@ -189,7 +189,7 @@ suite('eSign Wave 53B Direct Link Intake Sections & Conditional showWhen on Post
             wNorm: 0.3,
             hNorm: 0.05,
             label: 'MST',
-            required: false,
+            required: true,
           },
           {
             roleKey: 'customer',
@@ -201,6 +201,18 @@ suite('eSign Wave 53B Direct Link Intake Sections & Conditional showWhen on Post
             wNorm: 0.3,
             hNorm: 0.05,
             label: 'CCCD',
+            required: true,
+          },
+          {
+            roleKey: 'customer',
+            fieldKey: 'extra_note',
+            fieldType: 'text',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.3,
+            wNorm: 0.4,
+            hNorm: 0.05,
+            label: 'Ghi chú',
             required: false,
           },
         ],
@@ -417,8 +429,14 @@ suite('eSign Wave 53B Direct Link Intake Sections & Conditional showWhen on Post
       ),
     ).rejects.toThrow(DomainError);
 
-    // Valid Individual submission with STALE hidden B2B values sent by a crafted client:
-    // server must accept (hidden B2B fields are not required) AND strip stale B2B values!
+    const extraNoteFieldId =
+      view.status === 'ok' && view.view.state === 'ready'
+        ? view.view.formFields?.find((f) => f.fieldKey === 'extra_note')?.id
+        : undefined;
+    expect(extraNoteFieldId).toBeTruthy();
+
+    // Valid Individual submission with STALE hidden B2B values AND non-empty fieldValues:
+    // server must accept (hidden required B2B tax_code field is downgraded to required=false) AND strip stale B2B values!
     const started = await runSignDirectStart(
       runtime,
       billing,
@@ -426,6 +444,9 @@ suite('eSign Wave 53B Direct Link Intake Sections & Conditional showWhen on Post
         token: enabled.token,
         name: 'Nguyễn Thị C',
         email: 'c@example.com',
+        fieldValues: {
+          [extraNoteFieldId!]: { valueText: 'Ký cá nhân' },
+        },
         intakeValues: {
           party_type: 'Cá nhân (CCCD)',
           company_name: 'Stale Leaked Company',
@@ -446,7 +467,7 @@ suite('eSign Wave 53B Direct Link Intake Sections & Conditional showWhen on Post
         subject: string | null;
         directIntakeValues?: Record<string, string> | null;
       };
-      fields: Array<{ fieldKey: string | null; valueText: string | null }>;
+      fields: Array<{ fieldKey: string | null; required: boolean; valueText: string | null }>;
     }>(
       'sign.envelope.get',
       { envelopeId: started.result.envelopeId },
@@ -465,8 +486,13 @@ suite('eSign Wave 53B Direct Link Intake Sections & Conditional showWhen on Post
     expect(detail.envelope.directIntakeValues?.company_name).toBeUndefined();
     expect(detail.envelope.directIntakeValues?.tax_code).toBeUndefined();
 
-    // Tax code field must NOT be populated from stripped hidden value, while cccd_number IS populated.
-    expect(detail.fields.find((f) => f.fieldKey === 'tax_code')?.valueText).toBeNull();
-    expect(detail.fields.find((f) => f.fieldKey === 'cccd_number')?.valueText).toBe('001090012345');
+    // Hidden required tax_code field must be downgraded to required=false with valueText=null; visible cccd_number is populated.
+    const taxField = detail.fields.find((f) => f.fieldKey === 'tax_code');
+    expect(taxField?.required).toBe(false);
+    expect(taxField?.valueText).toBeNull();
+    const cccdField = detail.fields.find((f) => f.fieldKey === 'cccd_number');
+    expect(cccdField?.required).toBe(true);
+    expect(cccdField?.valueText).toBe('001090012345');
+    expect(detail.fields.find((f) => f.fieldKey === 'extra_note')?.valueText).toBe('Ký cá nhân');
   });
 });
