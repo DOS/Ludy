@@ -445,9 +445,26 @@ suite('External Collaborator (CTV / KOC) Affiliate Commissions Security Invarian
     expect(mcpSerialized).not.toContain(NOTE_CANARY);
     expect(mcpSerialized).not.toContain(HANDOFF_CANARY);
 
+    // Wake ignores the still-open current month and only surfaces closed past months with positive net payable.
+    const wakeOpenMonth = await rt.query<EngageWakeAffiliateSettlements>('crm.wake.affiliates', {}, { actor: mcpActor, orgId: orgA.orgId });
+    expect(wakeOpenMonth.due).toEqual([]);
+
+    const year = Number.parseInt(month.slice(0, 4), 10);
+    const mNum = Number.parseInt(month.slice(5, 7), 10);
+    const prevMonth =
+      mNum === 1 ? `${String(year - 1).padStart(4, '0')}-12` : `${String(year).padStart(4, '0')}-${String(mNum - 1).padStart(2, '0')}`;
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.affiliate_commission_ledger
+           (org_id, affiliate_partner_id, statement_month, entry_kind, amount, currency, order_net_base, rate_kind, rate_value, note, actor_user_id)
+         VALUES ($1::uuid, $2::uuid, $3, 'accrual', 150000.0000, 'VND', 1500000.0000, 'percent', 10.0000, 'Closed prior month accrual for wake test', $4::uuid)`,
+        [orgA.orgId, partnerA.id, prevMonth, orgA.owner],
+      ),
+    );
     const wakeRead = await rt.query<EngageWakeAffiliateSettlements>('crm.wake.affiliates', {}, { actor: mcpActor, orgId: orgA.orgId });
     expect(wakeRead.due).toHaveLength(1);
     expect(wakeRead.due[0]?.affiliatePartnerId).toBe(partnerA.id);
+    expect(wakeRead.due[0]?.periodStart).toBe(`${prevMonth}-01`);
     expect(JSON.stringify(wakeRead)).not.toContain(orgA.ctvEmail);
     expect(JSON.stringify(wakeRead)).not.toContain('CTV_HUB_A');
 

@@ -321,6 +321,24 @@ async function findNextUnsettledMonth(ctx: DbReader, partnerId: string, startMon
   return month;
 }
 
+async function resolveAdjustmentMonth(
+  ctx: DbReader,
+  partnerId: string,
+  preferredMonth: string,
+  fallbackMonth: string,
+): Promise<string> {
+  const preferredSettled = await ctx.trx
+    .selectFrom('ludy_crm.affiliate_commission_ledger')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('affiliate_partner_id', '=', partnerId)
+    .where('statement_month', '=', preferredMonth)
+    .where('entry_kind', '=', 'settlement')
+    .executeTakeFirst();
+  if (!preferredSettled) return preferredMonth;
+  return findNextUnsettledMonth(ctx, partnerId, fallbackMonth);
+}
+
 interface PartnerRowRaw {
   id: string;
   party_id: string;
@@ -663,7 +681,7 @@ export async function clawbackAffiliateCommissionForReturnInTrx(
 ): Promise<AffiliateLedgerEntryView | null> {
   const accrual = await ctx.trx
     .selectFrom('ludy_crm.affiliate_commission_ledger')
-    .select(['id', 'affiliate_partner_id', 'amount', 'order_net_base', 'rate_kind', 'rate_value'])
+    .select(['id', 'affiliate_partner_id', 'statement_month', 'amount', 'order_net_base', 'rate_kind', 'rate_value'])
     .where('org_id', '=', ctx.orgId)
     .where('sales_order_id', '=', params.salesOrderId)
     .where('entry_kind', '=', 'accrual')
@@ -747,7 +765,7 @@ export async function clawbackAffiliateCommissionForReturnInTrx(
 
   const proportionalNetBase = money(accrual.order_net_base ?? '0').times(orderRatio).toDecimalPlaces(0);
   const baseMonth = currentVietnamMonth(ctx.now.getTime());
-  const statementMonth = await findNextUnsettledMonth(ctx, accrual.affiliate_partner_id, baseMonth);
+  const statementMonth = await resolveAdjustmentMonth(ctx, accrual.affiliate_partner_id, accrual.statement_month, baseMonth);
 
   const inserted = await ctx.trx
     .insertInto('ludy_crm.affiliate_commission_ledger')
@@ -793,7 +811,7 @@ export async function reverseAffiliateClawbackForReturnInTrx(
 
   const accrual = await ctx.trx
     .selectFrom('ludy_crm.affiliate_commission_ledger')
-    .select(['id', 'affiliate_partner_id', 'order_net_base', 'rate_kind', 'rate_value'])
+    .select(['id', 'affiliate_partner_id', 'statement_month', 'order_net_base', 'rate_kind', 'rate_value'])
     .where('org_id', '=', ctx.orgId)
     .where('sales_order_id', '=', params.salesOrderId)
     .where('entry_kind', '=', 'accrual')
@@ -808,7 +826,12 @@ export async function reverseAffiliateClawbackForReturnInTrx(
     .forUpdate()
     .executeTakeFirst();
 
-  const { rows: claimNetRows } = await sql<{ net_claim_clawback: string; last_clawback_id: string | null; last_net_base: string | null }>`
+  const { rows: claimNetRows } = await sql<{
+    net_claim_clawback: string;
+    last_clawback_id: string | null;
+    last_clawback_month: string | null;
+    last_net_base: string | null;
+  }>`
     SELECT
       COALESCE(pg_catalog.sum(amount) FILTER (WHERE entry_kind IN ('clawback', 'clawback_reversal')), 0)::text AS net_claim_clawback,
       (
@@ -819,6 +842,14 @@ export async function reverseAffiliateClawbackForReturnInTrx(
         ORDER BY l2.created_at DESC, l2.id DESC
         LIMIT 1
       ) AS last_clawback_id,
+      (
+        SELECT l2.statement_month FROM ludy_crm.affiliate_commission_ledger l2
+        WHERE l2.org_id = ${ctx.orgId}::uuid
+          AND l2.order_return_claim_id = ${params.claimId}::uuid
+          AND l2.entry_kind = 'clawback'
+        ORDER BY l2.created_at DESC, l2.id DESC
+        LIMIT 1
+      ) AS last_clawback_month,
       (
         SELECT l2.order_net_base::text FROM ludy_crm.affiliate_commission_ledger l2
         WHERE l2.org_id = ${ctx.orgId}::uuid
@@ -839,7 +870,8 @@ export async function reverseAffiliateClawbackForReturnInTrx(
   if (restoreAmt.lessThanOrEqualTo(0)) return null;
 
   const baseMonth = currentVietnamMonth(ctx.now.getTime());
-  const statementMonth = await findNextUnsettledMonth(ctx, accrual.affiliate_partner_id, baseMonth);
+  const preferredMonth = claimNetRows[0]?.last_clawback_month ?? accrual.statement_month;
+  const statementMonth = await resolveAdjustmentMonth(ctx, accrual.affiliate_partner_id, preferredMonth, baseMonth);
 
   const inserted = await ctx.trx
     .insertInto('ludy_crm.affiliate_commission_ledger')
@@ -873,7 +905,7 @@ export async function clawbackAffiliateCommissionForOrderCancelInTrx(
 ): Promise<AffiliateLedgerEntryView | null> {
   const accrual = await ctx.trx
     .selectFrom('ludy_crm.affiliate_commission_ledger')
-    .select(['id', 'affiliate_partner_id', 'amount', 'order_net_base', 'rate_kind', 'rate_value'])
+    .select(['id', 'affiliate_partner_id', 'statement_month', 'amount', 'order_net_base', 'rate_kind', 'rate_value'])
     .where('org_id', '=', ctx.orgId)
     .where('sales_order_id', '=', params.salesOrderId)
     .where('entry_kind', '=', 'accrual')
@@ -899,7 +931,7 @@ export async function clawbackAffiliateCommissionForOrderCancelInTrx(
   if (remaining.lessThanOrEqualTo(0)) return null;
 
   const baseMonth = currentVietnamMonth(ctx.now.getTime());
-  const statementMonth = await findNextUnsettledMonth(ctx, accrual.affiliate_partner_id, baseMonth);
+  const statementMonth = await resolveAdjustmentMonth(ctx, accrual.affiliate_partner_id, accrual.statement_month, baseMonth);
 
   const inserted = await ctx.trx
     .insertInto('ludy_crm.affiliate_commission_ledger')
@@ -1059,7 +1091,7 @@ export const affiliatePartnerUpdate = defineCommand({
     const userId = requireUserActor(ctx.actor);
     const existing = await ctx.trx
       .selectFrom('ludy_crm.affiliate_partner')
-      .select(['id', 'party_id', 'code_norm', 'erased_at'])
+      .select(['id', 'party_id', 'code_norm', 'campaign_qr_code', 'erased_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.affiliatePartnerId)
       .forUpdate()
@@ -1082,6 +1114,31 @@ export const affiliatePartnerUpdate = defineCommand({
 
     if (input.campaignQrCode) {
       await ensureAndBindCampaignQr(ctx, userId, input.campaignQrCode, existing.code_norm);
+    }
+    if (
+      input.campaignQrCode !== undefined &&
+      existing.campaign_qr_code !== null &&
+      input.campaignQrCode !== existing.campaign_qr_code
+    ) {
+      const oldQr = await ctx.trx
+        .selectFrom('ludy_social.campaign_qr')
+        .select(['id', 'affiliate_code'])
+        .where('org_id', '=', ctx.orgId)
+        .where('code', '=', existing.campaign_qr_code)
+        .forUpdate()
+        .executeTakeFirst();
+      if (oldQr && oldQr.affiliate_code === existing.code_norm) {
+        await ctx.trx
+          .updateTable('ludy_social.campaign_qr')
+          .set({
+            affiliate_code: null,
+            updated_by: userId,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', oldQr.id)
+          .execute();
+      }
     }
 
     await ctx.trx
@@ -2202,12 +2259,6 @@ export const crmWakeAffiliates = defineQuery({
   handler: async (ctx): Promise<EngageWakeAffiliateSettlements> => {
     requireCompanyMcp(ctx.actor);
     const curMonth = currentVietnamMonth();
-    const year = Number.parseInt(curMonth.slice(0, 4), 10);
-    const monthNum = Number.parseInt(curMonth.slice(5, 7), 10);
-    const prevMonth =
-      monthNum === 1
-        ? `${String(year - 1).padStart(4, '0')}-12`
-        : `${String(year).padStart(4, '0')}-${String(monthNum - 1).padStart(2, '0')}`;
 
     const { rows } = await sql<{
       affiliate_partner_id: string;
@@ -2231,7 +2282,7 @@ export const crmWakeAffiliates = defineQuery({
         ON pk.org_id = p.org_id AND pk.id = COALESCE(p.duplicate_of, p.id) AND pk.erased_at IS NULL
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND ap.erased_at IS NULL
-        AND l.statement_month IN (${prevMonth}, ${curMonth})
+        AND l.statement_month < ${curMonth}
       GROUP BY ap.id, pk.id, l.statement_month
       HAVING NOT COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false)
          AND COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind <> 'settlement'), 0) > 0
@@ -2240,17 +2291,17 @@ export const crmWakeAffiliates = defineQuery({
     `.execute(ctx.trx);
 
     const uniquePartnerIds = [...new Set(rows.map((r) => r.affiliate_partner_id))];
-    const [carryPrev, carryCur] = await Promise.all([
-      loadPriorCarryForwardByPartner(ctx, uniquePartnerIds, prevMonth),
-      loadPriorCarryForwardByPartner(ctx, uniquePartnerIds, curMonth),
-    ]);
+    const distinctMonths = [...new Set(rows.map((r) => r.statement_month))];
+    const carryByMonth = new Map<string, Map<string, CarryForwardResult>>();
+    await Promise.all(
+      distinctMonths.map(async (m) => {
+        carryByMonth.set(m, await loadPriorCarryForwardByPartner(ctx, uniquePartnerIds, m));
+      }),
+    );
 
     const due: EngageWakeAffiliateSettlements['due'] = [];
     for (const r of rows) {
-      const carry =
-        r.statement_month === prevMonth
-          ? (carryPrev.get(r.affiliate_partner_id)?.carryForwardDeficit ?? money('0'))
-          : (carryCur.get(r.affiliate_partner_id)?.carryForwardDeficit ?? money('0'));
+      const carry = carryByMonth.get(r.statement_month)?.get(r.affiliate_partner_id)?.carryForwardDeficit ?? money('0');
       const adjustedNet = money(r.net_payable).plus(carry);
       if (adjustedNet.lessThanOrEqualTo(0)) continue;
       due.push({

@@ -610,6 +610,79 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     expect(listedPausedOnly.partners).toHaveLength(1);
     expect(listedPausedOnly.activeCount).toBe(1);
     expect(listedPausedOnly.pausedCount).toBe(1);
+
+    // 11. Cross-month return on an UNSETTLED accrual month posts clawback to that accrual month so settling it is blocked!
+    const year = Number.parseInt(month.slice(0, 4), 10);
+    const mNum = Number.parseInt(month.slice(5, 7), 10);
+    const prevMonth =
+      mNum === 1 ? `${String(year - 1).padStart(4, '0')}-12` : `${String(year).padStart(4, '0')}-${String(mNum - 1).padStart(2, '0')}`;
+    const crossOrder = await createDirectOrder(orgId, owner, buyerPartyId, {
+      unitPrice: '1000000',
+      quantity: '1',
+      vatRate: '0%',
+    });
+    await rt.execute(
+      'crm.affiliate.attribute_order',
+      { salesOrderId: crossOrder.id, affiliatePartnerId: ctv2.id },
+      { actor, orgId },
+    );
+    const crossOrderAfterAttr = await rt.query<SalesOrder>('crm.sales_order.get', { orderId: crossOrder.id }, { actor, orgId });
+    await rt.execute(
+      'crm.sales_order.confirm_payment',
+      { orderId: crossOrder.id, version: crossOrderAfterAttr.version, mode: 'manual' },
+      { actor, orgId },
+    );
+    await rt.execute('crm.sales_order.deliver', { orderId: crossOrder.id, lineNo: 1, quantity: '1' }, { actor, orgId });
+    // Move the unsettled accrual back to prevMonth (month M) so the return happens in month M+1 (`month`).
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `UPDATE ludy_crm.affiliate_commission_ledger
+         SET statement_month = $1
+         WHERE org_id = $2::uuid AND sales_order_id = $3::uuid AND entry_kind = 'accrual'`,
+        [prevMonth, orgId, crossOrder.id],
+      );
+      await c.query('COMMIT');
+    });
+    const crossClaim = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      {
+        salesOrderId: crossOrder.id,
+        lineNo: 1,
+        claimType: 'return',
+        quantity: '1',
+        reason: 'Hoan hang thang sau truoc khi chot ky thang truoc',
+        evidenceNote: null,
+      },
+      { actor, orgId },
+    );
+    await rt.execute(
+      'crm.order_return_claim.decide',
+      { claimId: crossClaim.id, status: 'approved_refund_pending', resolutionNote: 'Duyet hoan hang thang sau' },
+      { actor, orgId },
+    );
+    // Settling prevMonth MUST fail with AFFILIATE_NOTHING_TO_SETTLE (422) because the clawback offset prevMonth to 0!
+    const prevStmt = await rt.query<AffiliateMonthlyStatementResult>(
+      'crm.affiliate.monthly_statement',
+      { statementMonth: prevMonth, affiliatePartnerId: ctv2.id },
+      { actor, orgId },
+    );
+    expect(prevStmt.rows[0]?.accruedVnd).toBe('50000');
+    expect(prevStmt.rows[0]?.clawbackVnd).toBe('-50000');
+    expect(prevStmt.rows[0]?.netPayableVnd).toBe('0');
+    await expect(
+      rt.execute(
+        'crm.affiliate.settle_month',
+        {
+          affiliatePartnerId: ctv2.id,
+          statementMonth: prevMonth,
+          expectedNetPayableVnd: '50000',
+          payoutRef: 'VCB-CROSS-MONTH-BLOCK',
+        },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'AFFILIATE_NOTHING_TO_SETTLE', status: 422 });
   });
 
   it('redirects /q/<code> with ?ctv=<code>, attributes landing-page checkout orders, ignores paused/self-purchase silently, and runs Uy/Dy AI-on + AI-off + stale settlement guard', async () => {
@@ -720,12 +793,14 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     );
     const unboundTarget = await campaignQrTarget(rt, unboundQr.item.code, 'Mozilla/5.0');
     expect(unboundTarget).toContain('ctv=CTV_QR_01');
-    // Re-bind back to qr.item.code for remaining assertions.
+    // Re-bind back to qr.item.code for remaining assertions; verify unboundQr was cleanly unlinked!
     await rt.execute(
       'crm.affiliate.partner_update',
       { affiliatePartnerId: partner.id, campaignQrCode: qr.item.code },
       { actor, orgId },
     );
+    const unlinkedTarget = await campaignQrTarget(rt, unboundQr.item.code, 'Mozilla/5.0');
+    expect(unlinkedTarget).not.toContain('ctv=CTV_QR_01');
 
     // Campaign QR resolves to /p/<slug>?...&ctv=CTV_QR_01
     const redirectTarget = await campaignQrTarget(rt, qr.item.code, 'Mozilla/5.0');
