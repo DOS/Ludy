@@ -152,42 +152,76 @@ suite('Open Banking & Tingee VA reconciliation proposals (#13002)', () => {
       date: string;
       total: string;
       currency: string;
+      baseCurrency?: string;
       entityId?: string;
-      postArAccount?: string;
-      postRevenueAccount?: string;
+      arAccount?: string;
+      revenueAccount?: string;
     },
   ): Promise<string> {
+    if (!adminPool) throw new Error('adminPool not initialized');
     const entityId = opts.entityId ?? org.entity;
-    const rows = await adminQuery<{ id: string }>(
-      `INSERT INTO ludy_finance.purchase_document
-         (org_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, $3, $4, $5::date, $6, $7::numeric, 0, $7::numeric, 'sale', $8::uuid)
-       RETURNING id`,
-      [org.orgId, opts.partyId, opts.series, opts.number, opts.date, opts.currency, opts.total, entityId],
-    );
-    const docId = rows[0]?.id;
-    if (!docId) throw new Error('failed to insert purchase_document');
+    const baseCurrency = (opts.baseCurrency ?? 'USD').toUpperCase();
+    const isForeign = opts.currency.toUpperCase() !== baseCurrency;
+    const arAccount = opts.arAccount ?? '1100';
+    const revenueAccount = opts.revenueAccount ?? '4000';
 
-    if (opts.postArAccount && opts.postRevenueAccount) {
-      const jeRows = await adminQuery<{ id: string }>(
+    const client = await adminPool.connect();
+    try {
+      await client.query('BEGIN');
+      const docRes = await client.query<{ id: string }>(
+        `INSERT INTO ludy_finance.purchase_document
+           (org_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total,
+            exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+            direction, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5::date, $6, $7::numeric, 0, $7::numeric,
+                 $8::numeric, $9, $10::numeric, $11::numeric, $12::numeric,
+                 'sale', $13::uuid)
+         RETURNING id`,
+        [
+          org.orgId,
+          opts.partyId,
+          opts.series,
+          opts.number,
+          opts.date,
+          opts.currency,
+          opts.total,
+          isForeign ? '1' : null,
+          isForeign ? 'entered' : null,
+          isForeign ? opts.total : null,
+          isForeign ? '0' : null,
+          isForeign ? opts.total : null,
+          entityId,
+        ],
+      );
+      const docId = docRes.rows[0]?.id;
+      if (!docId) throw new Error('failed to insert purchase_document');
+
+      const jeRes = await client.query<{ id: string }>(
         `INSERT INTO ludy_finance.journal_entry
            (org_id, legal_entity_id, entry_date, source_type, source_id, description)
          VALUES ($1::uuid, $2::uuid, $3::date, 'finance.purchase_document', $4::uuid, $5)
          RETURNING id`,
         [org.orgId, entityId, opts.date, docId, `Sale ${opts.number}`],
       );
-      const entryId = jeRows[0]?.id;
+      const entryId = jeRes.rows[0]?.id;
       if (!entryId) throw new Error('failed to insert journal_entry');
-      await adminQuery(
+
+      await client.query(
         `INSERT INTO ludy_finance.journal_line
            (org_id, legal_entity_id, entry_id, line_no, account_code, debit, credit, party_id)
          VALUES
            ($1::uuid, $2::uuid, $3::uuid, 1, $4, $5::numeric, 0, $6::uuid),
            ($1::uuid, $2::uuid, $3::uuid, 2, $7, 0, $5::numeric, NULL)`,
-        [org.orgId, entityId, entryId, opts.postArAccount, opts.total, opts.partyId, opts.postRevenueAccount],
+        [org.orgId, entityId, entryId, arAccount, opts.total, opts.partyId, revenueAccount],
       );
+      await client.query('COMMIT');
+      return docId;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
-    return docId;
   }
 
   beforeAll(async () => {
@@ -306,7 +340,7 @@ suite('Open Banking & Tingee VA reconciliation proposals (#13002)', () => {
 
     // 1. Wise invoice reference + exact USD amount match (refuses EUR invoice!)
     const wiseLineId = await seedBankLine(usOrg, {
-      bankAccount: '1020',
+      bankAccount: '1010',
       date: '2026-12-03',
       description: 'WISE TRANSFER INV-2026-0042',
       amount: '1250.50',
@@ -334,7 +368,7 @@ suite('Open Banking & Tingee VA reconciliation proposals (#13002)', () => {
       currency: 'USD',
     });
     const plaidLineInWindow = await seedBankLine(usOrg, {
-      bankAccount: '1020',
+      bankAccount: '1010',
       date: '2026-12-14',
       description: 'PLAID ACH CREDIT ACME CLOUD SERVICES',
       amount: '499.99',
@@ -361,11 +395,11 @@ suite('Open Banking & Tingee VA reconciliation proposals (#13002)', () => {
       date: '2026-12-01',
       total: '1000.00',
       currency: 'USD',
-      postArAccount: '1100',
-      postRevenueAccount: '4000',
+      arAccount: '1100',
+      revenueAccount: '4000',
     });
     const stripeLineId = await seedBankLine(usOrg, {
-      bankAccount: '1020',
+      bankAccount: '1010',
       date: '2026-12-04',
       description: 'STRIPE PAYOUT ACME CLOUD SERVICES',
       reference: 'po_1AbCdEf99',
@@ -379,7 +413,7 @@ suite('Open Banking & Tingee VA reconciliation proposals (#13002)', () => {
 
     const feeCandidates = await rt.query<BankFeeSettlementCandidates>(
       'finance.bank.fee_settlement_candidates',
-      { bankAccount: '1020', period: '2026-12', legalEntityId: usOrg.entity },
+      { bankAccount: '1010', period: '2026-12', legalEntityId: usOrg.entity },
       { actor: asUser(usOrg.member), orgId: usOrg.orgId },
     );
     const stripeCand = feeCandidates.candidates.find(

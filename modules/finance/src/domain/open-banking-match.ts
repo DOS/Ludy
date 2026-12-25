@@ -448,7 +448,7 @@ export function matchOpenBankingLine(input: {
       const invTotal = parseDecimalSafe(inv.total);
       if (!invTotal || !invTotal.equals(lineAbs)) continue;
       const daysApart = Math.abs(daysBetweenIsoDates(inv.date, input.line.date));
-      if (daysApart > dateWindowDays) continue;
+      if (!Number.isFinite(daysApart) || daysApart > dateWindowDays) continue;
       if (!matchesPartyName(party.name, haystackWords, haystackCompact)) continue;
       matchedPartyIds.add(inv.partyId);
       rawWindowHits.push({ inv, daysApart });
