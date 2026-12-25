@@ -64,7 +64,7 @@ const SAMPLE_SIGNERS: readonly SignSignerRecord[] = [
     id: 'sig-a',
     routingOrder: 1,
     signerRole: 'signer',
-    roleLabel: 'Bên A (MST 0100109106)',
+    roleLabel: 'Bên A (MST 0100109107)',
     name: 'Nguyễn Văn An',
     email: 'an@example.com',
     phone: '0901111111',
@@ -79,7 +79,7 @@ const SAMPLE_SIGNERS: readonly SignSignerRecord[] = [
     roleLabel: 'Bên B (MST 0312345678)',
     name: 'Trần Thị Cũ',
     email: 'cu@example.com',
-    phone: '0909999999',
+    phone: '0909999998',
     deliveryMode: 'email',
     requireEmailOtp: false,
     status: 'signed',
@@ -151,21 +151,21 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
     expect(buildFreshCounterpartyRoleLabel('Bên B (MST 0312345678)', '')).toBe('Bên B');
     expect(buildFreshCounterpartyRoleLabel('Bên B - MST: 0312345678', '')).toBe('Bên B');
     expect(buildFreshCounterpartyRoleLabel('Bên B (Mã số thuế 0312345678)', '')).toBe('Bên B');
-    expect(buildFreshCounterpartyRoleLabel('Bên B (MST 079090001234)', '0123456787')).toBe(
-      'Bên B (MST 0123456787)',
+    expect(buildFreshCounterpartyRoleLabel('Bên B (MST 079090001234)', '0123456789')).toBe(
+      'Bên B (MST 0123456789)',
     );
-    expect(buildFreshCounterpartyRoleLabel('Bên B - MST: 0312 345 678', '0123456787')).toBe(
-      'Bên B (MST 0123456787)',
+    expect(buildFreshCounterpartyRoleLabel('Bên B - MST: 0312 345 678', '0123456789')).toBe(
+      'Bên B (MST 0123456789)',
     );
-    expect(buildFreshCounterpartyRoleLabel('Bên B (MST: 0312345678-001)', '0123456787')).toBe(
-      'Bên B (MST 0123456787)',
+    expect(buildFreshCounterpartyRoleLabel('Bên B (MST: 0312345678-001)', '0123456789')).toBe(
+      'Bên B (MST 0123456789)',
     );
     expect(buildFreshCounterpartyRoleLabel('MST: 0312345678', '')).toBeUndefined();
     expect(buildFreshCounterpartyRoleLabel('MST 0312345678', '')).toBeUndefined();
-    expect(buildFreshCounterpartyRoleLabel('Bên B (MST 0312345678)', '0123456787-001')).toBe(
-      'Bên B (MST 0123456787-001)',
+    expect(buildFreshCounterpartyRoleLabel('Bên B (MST 0312345678)', '0123456789-001')).toBe(
+      'Bên B (MST 0123456789-001)',
     );
-    expect(buildFreshCounterpartyRoleLabel(null, '0123456787')).toBe('MST 0123456787');
+    expect(buildFreshCounterpartyRoleLabel(null, '0123456789')).toBe('MST 0123456789');
   });
 
   it('neutralizes template tags and em dashes in fresh default titles', () => {
@@ -213,13 +213,13 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
         name: 'Lê Minh Mới',
         email: 'moi@example.com',
         phone: '0902222222',
-        mst: '0123456787001',
+        mst: '0123456789001',
         deliveryMode: 'email',
       },
       { requireCounterparty: true },
     );
     expect(validBranch.valid).toBe(true);
-    expect(validBranch.normalizedMst).toBe('0123456787-001');
+    expect(validBranch.normalizedMst).toBe('0123456789-001');
     expect(validBranch.phoneError).toBeNull();
 
     const shortPhone = validateCloneCounterpartyForm(
@@ -329,7 +329,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
         name: 'Lê Minh Mới',
         email: 'moi@example.com',
         phone: '0902222222',
-        mst: '0123456787-001',
+        mst: '0123456789-001',
         deliveryMode: 'email',
       },
       pinnedOrgSlug: 'org-a',
@@ -362,7 +362,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
         envelopeId: 'env-new',
         routingOrder: 2,
         signerRole: 'signer',
-        roleLabel: 'Bên B (MST 0123456787-001)',
+        roleLabel: 'Bên B (MST 0123456789-001)',
         name: 'Lê Minh Mới',
         email: 'moi@example.com',
         phone: '0902222222',
