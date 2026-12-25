@@ -261,12 +261,21 @@ test('Wave 42B Slice 2 E2E: punch list, site photo verification, handover open-c
 
   // 9) Transition punch item #1: open -> in_progress -> ready_for_verify -> verified
   await page.getByTestId('punch-handover-tab-punch').click();
-  for (const targetStatus of ['in_progress', 'ready_for_verify', 'verified'] as const) {
-    await page.getByTestId(`punch-transition-btn-${targetStatus}`).click();
+  const transitionSteps: ReadonlyArray<{
+    status: 'in_progress' | 'ready_for_verify' | 'verified';
+    label: string;
+  }> = [
+    { status: 'in_progress', label: 'Đang xử lý' },
+    { status: 'ready_for_verify', label: 'Chờ nghiệm thu' },
+    { status: 'verified', label: 'Đã nghiệm thu' },
+  ];
+  for (const step of transitionSteps) {
+    await page.getByTestId(`punch-transition-btn-${step.status}`).click();
     const transDialog = page.getByTestId('punch-transition-dialog');
     await waitOpacitySettled(transDialog);
     await transDialog.getByTestId('punch-transition-submit').click();
     await expect(transDialog).toBeHidden();
+    await expect(page.getByTestId('punch-detail-status')).toContainText(step.label);
   }
   await expect(page.getByTestId('punch-kpi-open-critical')).toContainText('0');
   await expect(page.getByTestId('punch-kpi-verified')).toContainText('1');

@@ -48,6 +48,11 @@ export function PortalPunchHandoverSection({
   const openTotal = hasReadiness
     ? punchReadiness.openCritical + punchReadiness.openMajor + punchReadiness.openMinor
     : 0;
+  // portal_link_open_v2 counts ready_for_verify inside openCritical/openMajor/openMinor;
+  // subtract readyForVerify here so the Open card does not double-count items awaiting verification.
+  const openOrInProgress = hasReadiness
+    ? Math.max(0, openTotal - punchReadiness.readyForVerify)
+    : 0;
 
   return (
     <section
@@ -99,7 +104,7 @@ export function PortalPunchHandoverSection({
                   className="mt-1 text-base font-semibold tabular-nums text-foreground"
                   data-testid="portal-punch-readiness-open"
                 >
-                  {openTotal}
+                  {openOrInProgress}
                 </p>
               </div>
               <div className="rounded-lg border border-border bg-muted/30 p-2.5">
@@ -134,6 +139,14 @@ export function PortalPunchHandoverSection({
                 </p>
               </div>
             </div>
+            {punchReadiness.waived > 0 && (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="portal-punch-readiness-waived"
+              >
+                {t('waivedNote', { count: punchReadiness.waived })}
+              </p>
+            )}
           </CardContent>
         </Card>
       )}

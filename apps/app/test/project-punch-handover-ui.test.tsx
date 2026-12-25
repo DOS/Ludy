@@ -123,7 +123,11 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (fullPath === 'projects.handovers.markReady') {
                   rpcState.markReadyCalls.push(input);
                   return {
-                    handover: sampleHandover({ status: 'ready', openCriticalAcknowledged: Boolean(input.acknowledgeOpenCritical) }),
+                    handover: sampleHandover({
+                      id: String(input.handoverId ?? HANDOVER_1_ID),
+                      status: 'ready',
+                      openCriticalAcknowledged: Boolean(input.acknowledgeOpenCritical),
+                    }),
                     punchSummary: sampleSummary(),
                   };
                 }
@@ -131,6 +135,7 @@ vi.mock('../src/lib/api.ts', async () => {
                   rpcState.signCalls.push(input);
                   return {
                     handover: sampleHandover({
+                      id: String(input.handoverId ?? HANDOVER_1_ID),
                       status: 'signed',
                       signedByClientName: String(input.signedByClientName ?? 'Khách hàng'),
                       signedAt: '2026-12-25T05:00:00.000Z',
@@ -141,7 +146,10 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (fullPath === 'projects.punchItems.transition') {
                   rpcState.transitionCalls.push(input);
                   return {
-                    item: samplePunchItem({ status: input.status as ProjectPunchItemView['status'] }),
+                    item: samplePunchItem({
+                      id: String(input.punchItemId ?? PUNCH_1_ID),
+                      status: input.status as ProjectPunchItemView['status'],
+                    }),
                     summary: sampleSummary(),
                   };
                 }
@@ -503,19 +511,131 @@ describe('ProjectPunchHandoverPanel interactive handover gates & immutability', 
     expect(findByTestId(container, 'handover-delete-btn')).toBeNull();
     expect(findByTestId(container, 'handover-sign-btn')).toBeNull();
   });
+
+  it('keeps an open punch transition dialog locked to the originally opened item ID even if selection shifts', async () => {
+    const itemA = samplePunchItem({
+      id: PUNCH_1_ID,
+      code: 'PL-001',
+      title: 'Hạng mục A',
+      status: 'ready_for_verify',
+      updatedAt: '2026-12-25T01:00:00.000Z',
+    });
+    const itemB = samplePunchItem({
+      id: '01900000-0000-7000-8000-000000042b19',
+      code: 'PL-002',
+      title: 'Hạng mục B',
+      status: 'ready_for_verify',
+      updatedAt: '2026-12-25T02:00:00.000Z',
+    });
+
+    const { container } = await mountPanel({
+      initialPunchListData: samplePunchList([itemA, itemB]),
+      initialPunchDetailData: { item: itemA, photos: [], canEdit: true, canManage: true },
+    });
+
+    // Open transition dialog for itemA
+    const verifyBtn = findByTestId(container, 'punch-transition-btn-verified')!;
+    await act(async () => {
+      verifyBtn.click();
+    });
+    expect(findByTestId(container, 'punch-transition-dialog')).not.toBeNull();
+
+    // Switch active selection in the list to itemB while the dialog stays open
+    const itemBBtn = findByTestId(container, `punch-list-item-${itemB.id}`)!;
+    await act(async () => {
+      itemBBtn.click();
+    });
+
+    // Submit the open transition dialog: MUST still target itemA with itemA's snapshot updatedAt
+    const transForm = findByTestId(container, 'punch-transition-dialog')!.findFirst(
+      (n) => n.tagName === 'FORM',
+    )!;
+    await act(async () => {
+      transForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    expect(rpcState.transitionCalls).toHaveLength(1);
+    expect(rpcState.transitionCalls[0]).toMatchObject({
+      punchItemId: itemA.id,
+      expectedUpdatedAt: itemA.updatedAt,
+      status: 'verified',
+    });
+  });
+
+  it('allows unlinking an unavailable eSign envelope during sign-off when project becomes private', async () => {
+    const linkedEnvelopeId = '01900000-0000-7000-8000-000000042b99';
+    const readyHandover = sampleHandover({
+      id: HANDOVER_1_ID,
+      status: 'ready',
+      clientName: 'Công ty Minh An',
+      signEnvelopeId: linkedEnvelopeId,
+    });
+    const voidedHandover = sampleHandover({
+      id: '01900000-0000-7000-8000-000000042b38',
+      handoverNumber: 'HO-009',
+      status: 'voided',
+    });
+
+    const { container } = await mountPanel({
+      projectVisibility: 'private',
+      signAppEnabled: true,
+      initialPunchListData: samplePunchList([], sampleSummary({ openCriticalCount: 0, readyForHandover: true })),
+      initialHandoverListData: sampleHandoverList(
+        [readyHandover, voidedHandover],
+        sampleSummary({ openCriticalCount: 0, readyForHandover: true }),
+      ),
+    });
+
+    // Switch to Handovers tab
+    await act(async () => {
+      findByTestId(container, 'punch-handover-tab-handovers')!.click();
+    });
+
+    // Voided handover must not render empty action bar
+    await act(async () => {
+      findByTestId(container, `handover-list-item-${voidedHandover.id}`)!.click();
+    });
+    expect(findByTestId(container, 'handover-action-bar')).toBeNull();
+
+    // Switch back to readyHandover and open Sign-Off dialog
+    await act(async () => {
+      findByTestId(container, `handover-list-item-${readyHandover.id}`)!.click();
+    });
+    await act(async () => {
+      findByTestId(container, 'handover-sign-btn')!.click();
+    });
+
+    // Unavailable envelope notice & explicit unlink button must appear
+    expect(findByTestId(container, 'handover-sign-unavailable-envelope')).not.toBeNull();
+    const unlinkBtn = findByTestId(container, 'handover-sign-unlink-envelope-btn')!;
+    await act(async () => {
+      unlinkBtn.click();
+    });
+
+    const signForm = findByTestId(container, 'handover-sign-dialog')!.findFirst(
+      (n) => n.tagName === 'FORM',
+    )!;
+    await act(async () => {
+      signForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    expect(rpcState.signCalls).toHaveLength(1);
+    expect(rpcState.signCalls[0]).toMatchObject({
+      handoverId: readyHandover.id,
+      signEnvelopeId: null,
+    });
+  });
 });
 
 describe('PortalPunchHandoverSection public read-only rendering', () => {
   it('renders aggregate punchReadiness and ready/signed handovers with zero internal leaks', () => {
     const locale = activeLocale();
     const readiness: ProjectPortalPublicPunchReadiness = {
-      total: 8,
+      total: 9,
       openCritical: 0,
       openMajor: 1,
       openMinor: 1,
       readyForVerify: 1,
       verified: 5,
-      waived: 0,
+      waived: 1,
     };
     const handovers: ProjectPortalPublicHandover[] = [
       {
@@ -540,6 +660,9 @@ describe('PortalPunchHandoverSection public read-only rendering', () => {
 
     expect(html).toContain('data-testid="client-portal-punch-handover-section"');
     expect(html).toContain('data-testid="portal-punch-readiness-card"');
+    // openTotal (2) - readyForVerify (1) = 1 (no double-counting readyForVerify)
+    expect(html).toContain('data-testid="portal-punch-readiness-open">1<');
+    expect(html).toContain('data-testid="portal-punch-readiness-waived"');
     expect(html).toContain('HO-001');
     expect(html).toContain('Nguyễn Minh Anh');
     expect(html).toContain('Công ty Minh An');

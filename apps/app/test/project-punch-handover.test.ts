@@ -314,6 +314,19 @@ describe('project-punch-handover photo validation & HTTP paths', () => {
         doApiFetch: unsafeDownloadFetch,
       }),
     ).rejects.toThrow('UNSUPPORTED_FILE_TYPE');
+
+    // Missing Content-Type must fail closed
+    const missingMimeFetch = vi.fn(async () =>
+      new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+      }),
+    );
+    await expect(
+      fetchProjectPunchPhotoBlob({
+        photoId: PHOTO_ID,
+        doApiFetch: missingMimeFetch,
+      }),
+    ).rejects.toThrow('UNSUPPORTED_FILE_TYPE');
   });
 });
 

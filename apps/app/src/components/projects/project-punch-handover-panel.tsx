@@ -21,6 +21,7 @@ import {
   PROJECT_HANDOVER_TITLE_MAX,
   PROJECT_PUNCH_ITEM_CODE_MAX,
   PROJECT_PUNCH_ITEM_DESCRIPTION_MAX,
+  PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX,
   PROJECT_PUNCH_ITEM_LOCATION_MAX,
   PROJECT_PUNCH_ITEM_PHOTO_CAPTION_MAX,
   PROJECT_PUNCH_ITEM_PHOTO_KINDS_CONTRACT,
@@ -31,11 +32,13 @@ import {
   PROJECT_PUNCH_ITEM_TITLE_MAX,
   vietnamToday,
   type ProjectHandoverListResult,
+  type ProjectHandoverMutateResult,
   type ProjectHandoverStatusContract,
   type ProjectHandoverView,
   type ProjectMemberView,
   type ProjectPunchItemDetail,
   type ProjectPunchItemListResult,
+  type ProjectPunchItemMutateResult,
   type ProjectPunchItemPhotoItem,
   type ProjectPunchItemPhotoKindContract,
   type ProjectPunchItemSeverityContract,
@@ -236,7 +239,7 @@ interface PunchItemFormDialogProps {
   subcontracts: readonly Pick<ProjectSubcontractItem, 'id' | 'code' | 'title'>[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSaved: (item: ProjectPunchItemView, isNew: boolean) => void;
+  onSaved: (res: ProjectPunchItemMutateResult, isNew: boolean) => void;
   onReloadLatest: () => void;
 }
 
@@ -347,7 +350,7 @@ function PunchItemFormDialog({
     orpc.projects.punchItems.create.mutationOptions({
       onSuccess: (res) => {
         toast(t('toasts.punchCreated', { code: res.item.code }), 'success');
-        onSaved(res.item, true);
+        onSaved(res, true);
         onOpenChange(false);
       },
       onError: (err) => {
@@ -364,7 +367,7 @@ function PunchItemFormDialog({
     orpc.projects.punchItems.update.mutationOptions({
       onSuccess: (res) => {
         toast(t('toasts.punchUpdated', { code: res.item.code }), 'success');
-        onSaved(res.item, false);
+        onSaved(res, false);
         onOpenChange(false);
       },
       onError: (err) => {
@@ -686,7 +689,7 @@ interface PunchTransitionDialogProps {
   targetStatus: ProjectPunchItemStatusContract | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onTransitioned: (item: ProjectPunchItemView) => void;
+  onTransitioned: (res: ProjectPunchItemMutateResult) => void;
   onReloadLatest: () => void;
 }
 
@@ -706,13 +709,32 @@ function PunchTransitionDialog({
   const [resolutionNote, setResolutionNote] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
+  const [expectedUpdatedAt, setExpectedUpdatedAt] = useState('');
+  const [waitingReload, setWaitingReload] = useState(false);
+  const [snapshotUpdatedAt, setSnapshotUpdatedAt] = useState('');
+  const initKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initKeyRef.current = null;
+      setWaitingReload(false);
+      return;
+    }
+    const entityKey = `${item?.id ?? 'none'}:${targetStatus ?? 'none'}`;
+    const currentUpdatedAt = item?.updatedAt ?? '';
+    const shouldInit =
+      initKeyRef.current !== entityKey ||
+      (waitingReload && currentUpdatedAt !== '' && currentUpdatedAt !== snapshotUpdatedAt);
+    if (!shouldInit) return;
+
+    initKeyRef.current = entityKey;
+    setWaitingReload(false);
+    setExpectedUpdatedAt(currentUpdatedAt);
+    setSnapshotUpdatedAt(currentUpdatedAt);
     setResolutionNote(item?.resolutionNote ?? '');
     setErrorText(null);
     setStaleConflict(false);
-  }, [open, item?.id, item?.resolutionNote, targetStatus]);
+  }, [open, item, targetStatus, waitingReload, snapshotUpdatedAt]);
 
   const mutation = useMutation(
     orpc.projects.punchItems.transition.mutationOptions({
@@ -724,7 +746,7 @@ function PunchTransitionDialog({
           }),
           'success',
         );
-        onTransitioned(res.item);
+        onTransitioned(res);
         onOpenChange(false);
       },
       onError: (err) => {
@@ -746,7 +768,7 @@ function PunchTransitionDialog({
     mutation.mutate({
       projectId,
       punchItemId: item.id,
-      expectedUpdatedAt: item.updatedAt,
+      expectedUpdatedAt: expectedUpdatedAt || item.updatedAt,
       status: targetStatus,
       resolutionNote: resolutionNote.trim(),
       idempotencyKey: crypto.randomUUID(),
@@ -783,9 +805,12 @@ function PunchTransitionDialog({
                   size="sm"
                   className="min-h-11"
                   onClick={() => {
+                    setWaitingReload(true);
                     onReloadLatest();
-                    onOpenChange(false);
+                    setStaleConflict(false);
+                    setErrorText(null);
                   }}
+                  data-testid="punch-transition-reload-btn"
                 >
                   {t('actions.refreshLatest')}
                 </Button>
@@ -845,7 +870,7 @@ interface HandoverFormDialogProps {
   esignEnvelopes: readonly SignEnvelopeBySourceItem[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSaved: (handover: ProjectHandoverView, isNew: boolean) => void;
+  onSaved: (res: ProjectHandoverMutateResult, isNew: boolean) => void;
   onReloadLatest: () => void;
 }
 
@@ -879,22 +904,46 @@ function HandoverFormDialog({
   const [clientContact, setClientContact] = useState('');
   const [scopeSummary, setScopeSummary] = useState('');
   const [signEnvelopeId, setSignEnvelopeId] = useState('');
+  const [clearUnavailableEnvelope, setClearUnavailableEnvelope] = useState(false);
   const [portalVisible, setPortalVisible] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState('');
+  const [waitingReload, setWaitingReload] = useState(false);
+  const [snapshotUpdatedAt, setSnapshotUpdatedAt] = useState('');
 
   const initKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       initKeyRef.current = null;
+      setWaitingReload(false);
       return;
     }
-    const entityKey = `${mode}:${handover?.id ?? 'new'}:${handover?.updatedAt ?? ''}`;
-    if (initKeyRef.current === entityKey) return;
+    const entityKey = `${mode}:${handover?.id ?? 'new'}`;
+    const currentUpdatedAt = handover?.updatedAt ?? '';
+    const shouldInit =
+      initKeyRef.current !== entityKey ||
+      (waitingReload && currentUpdatedAt !== '' && currentUpdatedAt !== snapshotUpdatedAt);
+    if (!shouldInit) return;
+
+    if (
+      mode === 'edit' &&
+      handover &&
+      waitingReload &&
+      (handover.status === 'signed' || handover.status === 'voided')
+    ) {
+      setWaitingReload(false);
+      toast(t('errors.handoverSignedImmutable'), 'error');
+      onOpenChange(false);
+      return;
+    }
+
     initKeyRef.current = entityKey;
-    setExpectedUpdatedAt(handover?.updatedAt ?? '');
+    setWaitingReload(false);
+    setExpectedUpdatedAt(currentUpdatedAt);
+    setSnapshotUpdatedAt(currentUpdatedAt);
+    setClearUnavailableEnvelope(false);
 
     if (mode === 'edit' && handover) {
       setTitle(handover.title);
@@ -917,7 +966,7 @@ function HandoverFormDialog({
     }
     setFormError(null);
     setStaleConflict(false);
-  }, [open, mode, handover]);
+  }, [open, mode, handover, waitingReload, snapshotUpdatedAt, onOpenChange, t]);
 
   const selectableEnvelopes = useMemo(
     () =>
@@ -925,11 +974,24 @@ function HandoverFormDialog({
     [esignEnvelopes],
   );
 
+  const missingLinkedEnvelopeOption = useMemo(() => {
+    const trimmed = signEnvelopeId.trim();
+    if (!trimmed) return null;
+    if (selectableEnvelopes.some((env) => env.envelopeId === trimmed)) return null;
+    const known = esignEnvelopes.find((env) => env.envelopeId === trimmed);
+    return {
+      envelopeId: trimmed,
+      label: known
+        ? t('handoverForm.linkedEnvelopeCurrent', { label: known.title, status: known.status })
+        : t('handoverForm.linkedEnvelopeUnavailable', { id: trimmed.slice(0, 8) }),
+    };
+  }, [signEnvelopeId, selectableEnvelopes, esignEnvelopes, t]);
+
   const createMutation = useMutation(
     orpc.projects.handovers.create.mutationOptions({
       onSuccess: (res) => {
         toast(t('toasts.handoverCreated', { number: res.handover.handoverNumber }), 'success');
-        onSaved(res.handover, true);
+        onSaved(res, true);
         onOpenChange(false);
       },
       onError: (err) => {
@@ -950,7 +1012,7 @@ function HandoverFormDialog({
     orpc.projects.handovers.update.mutationOptions({
       onSuccess: (res) => {
         toast(t('toasts.handoverUpdated', { number: res.handover.handoverNumber }), 'success');
-        onSaved(res.handover, false);
+        onSaved(res, false);
         onOpenChange(false);
       },
       onError: (err) => {
@@ -996,7 +1058,11 @@ function HandoverFormDialog({
     }
 
     const trimmedNumber = handoverNumber.trim();
-    const resolvedEnvelopeId = canLinkEsign ? signEnvelopeId.trim() || null : undefined;
+    const resolvedEnvelopeId = canLinkEsign
+      ? signEnvelopeId.trim() || null
+      : clearUnavailableEnvelope
+        ? null
+        : undefined;
 
     if (mode === 'create') {
       createMutation.mutate({
@@ -1058,9 +1124,12 @@ function HandoverFormDialog({
                   size="sm"
                   className="min-h-11"
                   onClick={() => {
+                    setWaitingReload(true);
                     onReloadLatest();
-                    onOpenChange(false);
+                    setStaleConflict(false);
+                    setFormError(null);
                   }}
+                  data-testid="handover-form-reload-btn"
                 >
                   {t('actions.refreshLatest')}
                 </Button>
@@ -1155,10 +1224,10 @@ function HandoverFormDialog({
             />
           </div>
 
-          {canLinkEsign && (
+          {canLinkEsign ? (
             <div className="space-y-1.5">
               <Label htmlFor={signEnvelopeIdField}>{t('handoverForm.signEnvelopeLabel')}</Label>
-              {selectableEnvelopes.length > 0 ? (
+              {selectableEnvelopes.length > 0 || missingLinkedEnvelopeOption ? (
                 <NativeSelect
                   id={signEnvelopeIdField}
                   value={signEnvelopeId}
@@ -1169,6 +1238,11 @@ function HandoverFormDialog({
                   <NativeSelectOption value="">
                     {t('handoverForm.noSignEnvelope')}
                   </NativeSelectOption>
+                  {missingLinkedEnvelopeOption && (
+                    <NativeSelectOption value={missingLinkedEnvelopeOption.envelopeId}>
+                      {missingLinkedEnvelopeOption.label}
+                    </NativeSelectOption>
+                  )}
                   {selectableEnvelopes.map((env) => (
                     <NativeSelectOption key={env.envelopeId} value={env.envelopeId}>
                       {`${env.title} (${env.status})`}
@@ -1187,7 +1261,35 @@ function HandoverFormDialog({
               )}
               <p className="text-xs text-muted-foreground">{t('handoverForm.signEnvelopeHint')}</p>
             </div>
-          )}
+          ) : handover?.signEnvelopeId ? (
+            <div
+              className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"
+              data-testid="handover-form-unavailable-envelope"
+            >
+              <p className="text-xs text-muted-foreground">
+                {clearUnavailableEnvelope
+                  ? t('handoverForm.unlinkedPendingHint')
+                  : t('handoverForm.unlinkUnavailableNotice', {
+                      id: handover.signEnvelopeId.slice(0, 8),
+                    })}
+              </p>
+              {!clearUnavailableEnvelope && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => {
+                    setSignEnvelopeId('');
+                    setClearUnavailableEnvelope(true);
+                  }}
+                  data-testid="handover-form-unlink-envelope-btn"
+                >
+                  {t('handoverForm.unlinkEnvelopeAction')}
+                </Button>
+              )}
+            </div>
+          ) : null}
 
           <div className="flex min-h-11 items-start gap-2.5 rounded-lg border border-border bg-muted/30 p-3">
             <Checkbox
@@ -1241,7 +1343,7 @@ interface HandoverMarkReadyDialogProps {
   punchSummary: ProjectPunchListSummary;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onUpdated: (handover: ProjectHandoverView) => void;
+  onUpdated: (res: ProjectHandoverMutateResult) => void;
   onReloadLatest: () => void;
 }
 
@@ -1263,23 +1365,38 @@ function HandoverMarkReadyDialog({
   const [portalVisible, setPortalVisible] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
+  const [expectedUpdatedAt, setExpectedUpdatedAt] = useState('');
+  const initKeyRef = useRef<string | null>(null);
 
   const needsAck = requiresOpenCriticalAck(punchSummary);
 
   useEffect(() => {
-    if (!open) return;
-    // Always unchecked by default so a human explicitly confirms open-critical override.
-    setAcknowledgeOpenCritical(false);
+    if (!open) {
+      initKeyRef.current = null;
+      return;
+    }
+    const entityKey = handover?.id ?? 'none';
+    if (initKeyRef.current === entityKey) return;
+    initKeyRef.current = entityKey;
+    setExpectedUpdatedAt(handover?.updatedAt ?? '');
     setPortalVisible(handover?.portalVisible ?? false);
+    setAcknowledgeOpenCritical(false);
     setErrorText(null);
     setStaleConflict(false);
-  }, [open, handover?.id, handover?.portalVisible, punchSummary.openCriticalCount]);
+  }, [open, handover]);
+
+  // Always reset open-critical confirmation whenever open critical count changes
+  // without clobbering the user's portalVisible choice or error state.
+  useEffect(() => {
+    if (!open) return;
+    setAcknowledgeOpenCritical(false);
+  }, [open, punchSummary.openCriticalCount]);
 
   const mutation = useMutation(
     orpc.projects.handovers.markReady.mutationOptions({
       onSuccess: (res) => {
         toast(t('toasts.handoverMarkedReady', { number: res.handover.handoverNumber }), 'success');
-        onUpdated(res.handover);
+        onUpdated(res);
         onOpenChange(false);
       },
       onError: (err) => {
@@ -1310,7 +1427,7 @@ function HandoverMarkReadyDialog({
     mutation.mutate({
       projectId,
       handoverId: handover.id,
-      expectedUpdatedAt: handover.updatedAt,
+      expectedUpdatedAt: expectedUpdatedAt || handover.updatedAt,
       acknowledgeOpenCritical: needsAck ? acknowledgeOpenCritical : false,
       portalVisible,
       idempotencyKey: crypto.randomUUID(),
@@ -1446,7 +1563,7 @@ interface HandoverSignDialogProps {
   esignEnvelopes: readonly SignEnvelopeBySourceItem[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSigned: (handover: ProjectHandoverView) => void;
+  onSigned: (res: ProjectHandoverMutateResult) => void;
   onReloadLatest: () => void;
 }
 
@@ -1470,10 +1587,13 @@ function HandoverSignDialog({
 
   const [signedByClientName, setSignedByClientName] = useState('');
   const [signEnvelopeId, setSignEnvelopeId] = useState('');
+  const [clearUnavailableEnvelope, setClearUnavailableEnvelope] = useState(false);
   const [portalVisible, setPortalVisible] = useState(false);
   const [acknowledgeOpenCritical, setAcknowledgeOpenCritical] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
+  const [expectedUpdatedAt, setExpectedUpdatedAt] = useState('');
+  const initKeyRef = useRef<string | null>(null);
 
   const needsAck = requiresOpenCriticalAck(punchSummary);
 
@@ -1482,22 +1602,50 @@ function HandoverSignDialog({
     [esignEnvelopes],
   );
 
+  const missingCompletedEnvelopeOption = useMemo(() => {
+    const trimmed = signEnvelopeId.trim();
+    if (!trimmed) return null;
+    if (completedEnvelopes.some((env) => env.envelopeId === trimmed)) return null;
+    const known = esignEnvelopes.find((env) => env.envelopeId === trimmed);
+    return {
+      envelopeId: trimmed,
+      label: known
+        ? t('handoverForm.linkedEnvelopeCurrent', { label: known.title, status: known.status })
+        : t('handoverForm.linkedEnvelopeUnavailable', { id: trimmed.slice(0, 8) }),
+    };
+  }, [signEnvelopeId, completedEnvelopes, esignEnvelopes, t]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initKeyRef.current = null;
+      return;
+    }
+    const entityKey = handover?.id ?? 'none';
+    if (initKeyRef.current === entityKey) return;
+    initKeyRef.current = entityKey;
+    setExpectedUpdatedAt(handover?.updatedAt ?? '');
     setSignedByClientName(handover?.clientName ?? '');
     setSignEnvelopeId(handover?.signEnvelopeId ?? '');
+    setClearUnavailableEnvelope(false);
     setPortalVisible(handover?.portalVisible ?? false);
     // Fresh unchecked-by-default human confirmation on every open.
     setAcknowledgeOpenCritical(false);
     setErrorText(null);
     setStaleConflict(false);
-  }, [open, handover?.id, handover?.clientName, handover?.signEnvelopeId, handover?.portalVisible]);
+  }, [open, handover]);
+
+  // Reset only the critical-defect acknowledgement if openCriticalCount changes
+  // while the sign dialog stays open, preserving the typed signer name.
+  useEffect(() => {
+    if (!open) return;
+    setAcknowledgeOpenCritical(false);
+  }, [open, punchSummary.openCriticalCount]);
 
   const mutation = useMutation(
     orpc.projects.handovers.sign.mutationOptions({
       onSuccess: (res) => {
         toast(t('toasts.handoverSigned', { number: res.handover.handoverNumber }), 'success');
-        onSigned(res.handover);
+        onSigned(res);
         onOpenChange(false);
       },
       onError: (err) => {
@@ -1536,12 +1684,16 @@ function HandoverSignDialog({
       return;
     }
 
-    const resolvedEnvelope = canLinkEsign ? signEnvelopeId.trim() || null : undefined;
+    const resolvedEnvelope = canLinkEsign
+      ? signEnvelopeId.trim() || null
+      : clearUnavailableEnvelope
+        ? null
+        : undefined;
 
     mutation.mutate({
       projectId,
       handoverId: handover.id,
-      expectedUpdatedAt: handover.updatedAt,
+      expectedUpdatedAt: expectedUpdatedAt || handover.updatedAt,
       signedByClientName: trimmedSigner,
       ...(resolvedEnvelope !== undefined ? { signEnvelopeId: resolvedEnvelope } : {}),
       acknowledgeOpenCritical: needsAck ? acknowledgeOpenCritical : false,
@@ -1606,10 +1758,10 @@ function HandoverSignDialog({
             />
           </div>
 
-          {canLinkEsign && (
+          {canLinkEsign ? (
             <div className="space-y-1.5">
               <Label htmlFor={envelopeIdField}>{t('signDialog.signEnvelopeLabel')}</Label>
-              {completedEnvelopes.length > 0 ? (
+              {completedEnvelopes.length > 0 || missingCompletedEnvelopeOption ? (
                 <NativeSelect
                   id={envelopeIdField}
                   value={signEnvelopeId}
@@ -1620,6 +1772,11 @@ function HandoverSignDialog({
                   <NativeSelectOption value="">
                     {t('handoverForm.noSignEnvelope')}
                   </NativeSelectOption>
+                  {missingCompletedEnvelopeOption && (
+                    <NativeSelectOption value={missingCompletedEnvelopeOption.envelopeId}>
+                      {missingCompletedEnvelopeOption.label}
+                    </NativeSelectOption>
+                  )}
                   {completedEnvelopes.map((env) => (
                     <NativeSelectOption key={env.envelopeId} value={env.envelopeId}>
                       {env.title}
@@ -1638,7 +1795,35 @@ function HandoverSignDialog({
               )}
               <p className="text-xs text-muted-foreground">{t('signDialog.signEnvelopeHint')}</p>
             </div>
-          )}
+          ) : handover?.signEnvelopeId ? (
+            <div
+              className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"
+              data-testid="handover-sign-unavailable-envelope"
+            >
+              <p className="text-xs text-muted-foreground">
+                {clearUnavailableEnvelope
+                  ? t('handoverForm.unlinkedPendingHint')
+                  : t('handoverForm.unlinkUnavailableNotice', {
+                      id: handover.signEnvelopeId.slice(0, 8),
+                    })}
+              </p>
+              {!clearUnavailableEnvelope && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => {
+                    setSignEnvelopeId('');
+                    setClearUnavailableEnvelope(true);
+                  }}
+                  data-testid="handover-sign-unlink-envelope-btn"
+                >
+                  {t('handoverForm.unlinkEnvelopeAction')}
+                </Button>
+              )}
+            </div>
+          ) : null}
 
           {needsAck && (
             <div
@@ -1773,19 +1958,26 @@ export function ProjectPunchHandoverPanel({
   const pendingSelectPunchIdRef = useRef<string | null>(null);
   const pendingSelectHandoverIdRef = useRef<string | null>(null);
 
-  // Dialog states
+  // Dialog states (capture target entities by ID on open so background refetches
+  // never silently retarget an open dialog to a different punch item or handover)
   const [punchFormOpen, setPunchFormOpen] = useState(false);
   const [punchFormMode, setPunchFormMode] = useState<'create' | 'edit'>('create');
-  const [transitionTarget, setTransitionTarget] = useState<ProjectPunchItemStatusContract | null>(null);
+  const [punchFormTarget, setPunchFormTarget] = useState<ProjectPunchItemView | null>(null);
+  const [transitionDialog, setTransitionDialog] = useState<{
+    item: ProjectPunchItemView;
+    targetStatus: ProjectPunchItemStatusContract;
+  } | null>(null);
   const [deletePunchTarget, setDeletePunchTarget] = useState<ProjectPunchItemView | null>(null);
   const [deletePunchError, setDeletePunchError] = useState<string | null>(null);
 
   const [handoverFormOpen, setHandoverFormOpen] = useState(false);
   const [handoverFormMode, setHandoverFormMode] = useState<'create' | 'edit'>('create');
+  const [handoverFormTarget, setHandoverFormTarget] = useState<ProjectHandoverView | null>(null);
   const [markReadyTarget, setMarkReadyTarget] = useState<ProjectHandoverView | null>(null);
   const [signTarget, setSignTarget] = useState<ProjectHandoverView | null>(null);
   const [voidTarget, setVoidTarget] = useState<ProjectHandoverView | null>(null);
   const [voidError, setVoidError] = useState<string | null>(null);
+  const [voidStaleConflict, setVoidStaleConflict] = useState(false);
   const [deleteHandoverTarget, setDeleteHandoverTarget] = useState<ProjectHandoverView | null>(null);
   const [deleteHandoverError, setDeleteHandoverError] = useState<string | null>(null);
 
@@ -1849,13 +2041,19 @@ export function ProjectPunchHandoverPanel({
     setPhotoBlobMap({});
     setSelectedPunchId(initialPunchDetailData?.item.id ?? initialPunchListData?.items[0]?.id ?? '');
     setSelectedHandoverId(initialHandoverListData?.items[0]?.id ?? '');
+    setCachedUnfilteredPhotoCount(
+      initialPunchListData ? countTotalPunchPhotos(initialPunchListData.items) : 0,
+    );
     setPunchFormOpen(false);
-    setTransitionTarget(null);
+    setPunchFormTarget(null);
+    setTransitionDialog(null);
     setDeletePunchTarget(null);
     setHandoverFormOpen(false);
+    setHandoverFormTarget(null);
     setMarkReadyTarget(null);
     setSignTarget(null);
     setVoidTarget(null);
+    setVoidStaleConflict(false);
     setDeleteHandoverTarget(null);
     setLightboxPhotoId(null);
     pendingSelectPunchIdRef.current = null;
@@ -2054,6 +2252,68 @@ export function ProjectPunchHandoverPanel({
     [handoverItems, selectedHandoverId],
   );
 
+  // Resolve fresh snapshots strictly by matching entity ID for open dialogs
+  // (so background refetches refresh updatedAt after stale conflicts without ever swapping items).
+  const resolvedPunchFormItem = useMemo(() => {
+    if (punchFormMode !== 'edit' || !punchFormTarget) return null;
+    if (punchDetailQuery.data?.item.id === punchFormTarget.id) {
+      return punchDetailQuery.data.item;
+    }
+    return rawPunchItems.find((item) => item.id === punchFormTarget.id) ?? punchFormTarget;
+  }, [punchFormMode, punchFormTarget, punchDetailQuery.data, rawPunchItems]);
+
+  const resolvedTransitionItem = useMemo(() => {
+    if (!transitionDialog) return null;
+    const targetId = transitionDialog.item.id;
+    if (punchDetailQuery.data?.item.id === targetId) {
+      return punchDetailQuery.data.item;
+    }
+    return rawPunchItems.find((item) => item.id === targetId) ?? transitionDialog.item;
+  }, [transitionDialog, punchDetailQuery.data, rawPunchItems]);
+
+  const resolvedHandoverFormItem = useMemo(() => {
+    if (handoverFormMode !== 'edit' || !handoverFormTarget) return null;
+    return handoverItems.find((h) => h.id === handoverFormTarget.id) ?? handoverFormTarget;
+  }, [handoverFormMode, handoverFormTarget, handoverItems]);
+
+  const resolvedVoidTarget = useMemo(() => {
+    if (!voidTarget) return null;
+    return handoverItems.find((h) => h.id === voidTarget.id) ?? voidTarget;
+  }, [voidTarget, handoverItems]);
+
+  // If a dialog's target punch item was deleted on the server (unfiltered list settled without it), close cleanly.
+  useEffect(() => {
+    if (hasActiveServerPunchFilters || punchListQuery.data === undefined || punchListQuery.isFetching) {
+      return;
+    }
+    if (punchSummary.total > rawPunchItems.length) return;
+    if (
+      punchFormOpen &&
+      punchFormMode === 'edit' &&
+      punchFormTarget &&
+      !rawPunchItems.some((item) => item.id === punchFormTarget.id)
+    ) {
+      setPunchFormOpen(false);
+      setPunchFormTarget(null);
+    }
+    if (
+      transitionDialog &&
+      !rawPunchItems.some((item) => item.id === transitionDialog.item.id)
+    ) {
+      setTransitionDialog(null);
+    }
+  }, [
+    hasActiveServerPunchFilters,
+    punchListQuery.data,
+    punchListQuery.isFetching,
+    punchSummary.total,
+    rawPunchItems,
+    punchFormOpen,
+    punchFormMode,
+    punchFormTarget,
+    transitionDialog,
+  ]);
+
   // Reset per-item photo transient state when switching selected punch item
   useEffect(() => {
     setPhotoKindFilter('all');
@@ -2153,6 +2413,57 @@ export function ProjectPunchHandoverPanel({
     void queryClient.invalidateQueries({ queryKey: orpc.projects.handovers.get.key() });
   }, [queryClient]);
 
+  // Synchronously patch active React Query caches with fresh server item/summary snapshots
+  // so rapid back-to-back mutations (e.g., open -> in_progress -> ready_for_verify) immediately
+  // carry the new updatedAt instead of racing with async invalidation.
+  const patchPunchMutationInCache = useCallback(
+    (res: ProjectPunchItemMutateResult) => {
+      const listOpts = orpc.projects.punchItems.list.queryOptions({ input: punchListInput });
+      queryClient.setQueryData<ProjectPunchItemListResult | undefined>(
+        listOpts.queryKey,
+        (prev) => {
+          if (!prev) return prev;
+          const exists = prev.items.some((item) => item.id === res.item.id);
+          const nextItems = exists
+            ? prev.items.map((item) => (item.id === res.item.id ? res.item : item))
+            : [res.item, ...prev.items];
+          return { ...prev, items: nextItems, summary: res.summary };
+        },
+      );
+      const detailOpts = orpc.projects.punchItems.get.queryOptions({
+        input: { projectId, punchItemId: res.item.id },
+      });
+      queryClient.setQueryData<ProjectPunchItemDetail | undefined>(
+        detailOpts.queryKey,
+        (prev) => (prev ? { ...prev, item: res.item } : prev),
+      );
+      const hoListOpts = orpc.projects.handovers.list.queryOptions({ input: handoverListInput });
+      queryClient.setQueryData<ProjectHandoverListResult | undefined>(
+        hoListOpts.queryKey,
+        (prev) => (prev ? { ...prev, punchSummary: res.summary } : prev),
+      );
+    },
+    [queryClient, punchListInput, handoverListInput, projectId],
+  );
+
+  const patchHandoverMutationInCache = useCallback(
+    (res: ProjectHandoverMutateResult) => {
+      const hoListOpts = orpc.projects.handovers.list.queryOptions({ input: handoverListInput });
+      queryClient.setQueryData<ProjectHandoverListResult | undefined>(
+        hoListOpts.queryKey,
+        (prev) => {
+          if (!prev) return prev;
+          const exists = prev.items.some((h) => h.id === res.handover.id);
+          const nextItems = exists
+            ? prev.items.map((h) => (h.id === res.handover.id ? res.handover : h))
+            : [res.handover, ...prev.items];
+          return { ...prev, items: nextItems, punchSummary: res.punchSummary };
+        },
+      );
+    },
+    [queryClient, handoverListInput],
+  );
+
   // Delete Punch Item mutation
   const deletePunchMutation = useMutation(
     orpc.projects.punchItems.delete.mutationOptions({
@@ -2188,6 +2499,9 @@ export function ProjectPunchHandoverPanel({
           delete next[res.photoId];
           return next;
         });
+        if (hasActiveServerPunchFilters) {
+          setCachedUnfilteredPhotoCount((prev) => Math.max(0, prev - 1));
+        }
         toast(t('toasts.photoDeleted'), 'success');
         reloadAll();
       },
@@ -2201,6 +2515,7 @@ export function ProjectPunchHandoverPanel({
   const quickPortalToggleMutation = useMutation(
     orpc.projects.handovers.update.mutationOptions({
       onSuccess: (res) => {
+        patchHandoverMutationInCache(res);
         toast(
           res.handover.portalVisible
             ? t('toasts.portalShown')
@@ -2220,15 +2535,21 @@ export function ProjectPunchHandoverPanel({
   const voidHandoverMutation = useMutation(
     orpc.projects.handovers.void.mutationOptions({
       onSuccess: (res) => {
+        patchHandoverMutationInCache(res);
         setVoidTarget(null);
         setVoidError(null);
+        setVoidStaleConflict(false);
         toast(t('toasts.handoverVoided', { number: res.handover.handoverNumber }), 'success');
         reloadAll();
       },
       onError: (err) => {
-        setVoidError(
-          isHandoverStaleError(err) ? t('errors.handoverStale') : errorMessage(err),
-        );
+        if (isHandoverStaleError(err)) {
+          setVoidStaleConflict(true);
+          setVoidError(t('errors.handoverStale'));
+          return;
+        }
+        setVoidStaleConflict(false);
+        setVoidError(errorMessage(err));
       },
     }),
   );
@@ -2293,6 +2614,9 @@ export function ProjectPunchHandoverPanel({
       setUploadFile(null);
       setUploadCaption('');
       if (fileInputRef.current) fileInputRef.current.value = '';
+      if (hasActiveServerPunchFilters) {
+        setCachedUnfilteredPhotoCount((prev) => prev + 1);
+      }
       toast(t('toasts.photoUploaded'), 'success');
       reloadAll();
     } catch (err) {
@@ -2375,6 +2699,16 @@ export function ProjectPunchHandoverPanel({
   const displayPhotoTotal = hasActiveServerPunchFilters
     ? cachedUnfilteredPhotoCount
     : countTotalPunchPhotos(rawPunchItems);
+  const isPunchListTruncated = hasActiveServerPunchFilters
+    ? rawPunchItems.length >= PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX
+    : punchSummary.total > rawPunchItems.length;
+
+  const punchTabId = useId();
+  const handoversTabId = useId();
+  const punchPanelId = useId();
+  const handoversPanelId = useId();
+  const punchTabBtnRef = useRef<HTMLButtonElement | null>(null);
+  const handoversTabBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const searchInputId = useId();
   const locationFilterId = useId();
@@ -2426,6 +2760,7 @@ export function ProjectPunchHandoverPanel({
               onClick={() => {
                 setActiveWorkspace('punch');
                 setPunchFormMode('create');
+                setPunchFormTarget(null);
                 setPunchFormOpen(true);
               }}
               data-testid="punch-create-btn"
@@ -2443,6 +2778,7 @@ export function ProjectPunchHandoverPanel({
               onClick={() => {
                 setActiveWorkspace('handovers');
                 setHandoverFormMode('create');
+                setHandoverFormTarget(null);
                 setHandoverFormOpen(true);
               }}
               data-testid="handover-create-btn"
@@ -2563,6 +2899,11 @@ export function ProjectPunchHandoverPanel({
             >
               {displayPhotoTotal}
             </p>
+            {isPunchListTruncated && (
+              <p className="text-xs text-muted-foreground">
+                {t('kpi.photosLoadedHint', { count: rawPunchItems.length })}
+              </p>
+            )}
           </CardContent>
         </Card>
       </section>
@@ -2574,13 +2915,24 @@ export function ProjectPunchHandoverPanel({
         className="flex flex-wrap items-center gap-2 border-b border-border pb-3"
       >
         <Button
+          ref={punchTabBtnRef}
+          id={punchTabId}
           type="button"
           role="tab"
           aria-selected={activeWorkspace === 'punch'}
+          aria-controls={punchPanelId}
+          tabIndex={activeWorkspace === 'punch' ? 0 : -1}
           variant={activeWorkspace === 'punch' ? 'default' : 'outline'}
           size="sm"
           className="min-h-11 gap-2"
           onClick={() => setActiveWorkspace('punch')}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              setActiveWorkspace('handovers');
+              handoversTabBtnRef.current?.focus();
+            }
+          }}
           data-testid="punch-handover-tab-punch"
         >
           <ProjectIcon name="checklist" />
@@ -2591,13 +2943,24 @@ export function ProjectPunchHandoverPanel({
         </Button>
 
         <Button
+          ref={handoversTabBtnRef}
+          id={handoversTabId}
           type="button"
           role="tab"
           aria-selected={activeWorkspace === 'handovers'}
+          aria-controls={handoversPanelId}
+          tabIndex={activeWorkspace === 'handovers' ? 0 : -1}
           variant={activeWorkspace === 'handovers' ? 'default' : 'outline'}
           size="sm"
           className="min-h-11 gap-2"
           onClick={() => setActiveWorkspace('handovers')}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              setActiveWorkspace('punch');
+              punchTabBtnRef.current?.focus();
+            }
+          }}
           data-testid="punch-handover-tab-handovers"
         >
           <ProjectIcon name="file" />
@@ -2616,8 +2979,9 @@ export function ProjectPunchHandoverPanel({
       {/* ================================================================= */}
       {activeWorkspace === 'punch' && (
         <section
+          id={punchPanelId}
           role="tabpanel"
-          aria-label={t('workspaceTabs.punchList')}
+          aria-labelledby={punchTabId}
           className="space-y-4"
           data-testid="punch-workspace-panel"
         >
@@ -2762,6 +3126,22 @@ export function ProjectPunchHandoverPanel({
                   </Button>
                 </div>
               )}
+
+              {isPunchListTruncated && (
+                <Alert data-testid="punch-list-truncated-notice">
+                  <AlertDescription className="text-xs">
+                    {hasActiveServerPunchFilters
+                      ? t('filters.truncatedFilteredNotice', {
+                          limit: PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX,
+                        })
+                      : t('filters.truncatedNotice', {
+                          loaded: rawPunchItems.length,
+                          total: punchSummary.total,
+                          limit: PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX,
+                        })}
+                  </AlertDescription>
+                </Alert>
+              )}
             </CardContent>
           </Card>
 
@@ -2867,6 +3247,7 @@ export function ProjectPunchHandoverPanel({
                               className="min-h-11 gap-1.5"
                               onClick={() => {
                                 setPunchFormMode('edit');
+                                setPunchFormTarget(activePunchItem);
                                 setPunchFormOpen(true);
                               }}
                               data-testid="punch-edit-btn"
@@ -2928,7 +3309,12 @@ export function ProjectPunchHandoverPanel({
                                       : 'outline'
                                 }
                                 className="min-h-11"
-                                onClick={() => setTransitionTarget(nextStatus)}
+                                onClick={() =>
+                                  setTransitionDialog({
+                                    item: activePunchItem,
+                                    targetStatus: nextStatus,
+                                  })
+                                }
                                 data-testid={`punch-transition-btn-${nextStatus}`}
                               >
                                 {t(`transitionLabels.${nextStatus}`)}
@@ -3266,7 +3652,7 @@ export function ProjectPunchHandoverPanel({
                                           type="button"
                                           variant="outline"
                                           size="sm"
-                                          className="min-h-11 text-destructive hover:text-destructive"
+                                          className="min-h-11 min-w-11 text-destructive hover:text-destructive"
                                           onClick={() => setConfirmDeletePhotoId(photo.id)}
                                           data-testid={`punch-photo-delete-btn-${photo.id}`}
                                         >
@@ -3295,12 +3681,13 @@ export function ProjectPunchHandoverPanel({
       {/* ================================================================= */}
       {activeWorkspace === 'handovers' && (
         <section
+          id={handoversPanelId}
           role="tabpanel"
-          aria-label={t('workspaceTabs.handovers')}
+          aria-labelledby={handoversTabId}
           className="space-y-4"
           data-testid="handovers-workspace-panel"
         >
-          {!canManage && (
+          {!effectiveCanManage && !isArchived && (
             <Alert data-testid="handovers-manager-only-notice">
               <AlertDescription className="text-xs">
                 {t('handover.managerOnlyNotice')}
@@ -3453,7 +3840,9 @@ export function ProjectPunchHandoverPanel({
                       )}
 
                       {/* Manager Action Bar */}
-                      {effectiveCanManage && !isHandoverSignedImmutable(activeHandover) && (
+                      {effectiveCanManage &&
+                        (activeHandover.status === 'draft' ||
+                          activeHandover.status === 'ready') && (
                         <div
                           className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 p-3"
                           data-testid="handover-action-bar"
@@ -3492,6 +3881,7 @@ export function ProjectPunchHandoverPanel({
                               className="min-h-11 gap-1.5"
                               onClick={() => {
                                 setHandoverFormMode('edit');
+                                setHandoverFormTarget(activeHandover);
                                 setHandoverFormOpen(true);
                               }}
                               data-testid="handover-edit-btn"
@@ -3533,6 +3923,7 @@ export function ProjectPunchHandoverPanel({
                               className="min-h-11 text-destructive hover:text-destructive"
                               onClick={() => {
                                 setVoidError(null);
+                                setVoidStaleConflict(false);
                                 setVoidTarget(activeHandover);
                               }}
                               data-testid="handover-void-btn"
@@ -3621,17 +4012,21 @@ export function ProjectPunchHandoverPanel({
       <PunchItemFormDialog
         mode={punchFormMode}
         projectId={projectId}
-        item={punchFormMode === 'edit' ? activePunchItem : null}
+        item={resolvedPunchFormItem}
         canManageActive={effectiveCanManage}
         projectStatus={projectStatus}
         tasks={tasks}
         members={members}
         subcontracts={subcontracts}
         open={punchFormOpen}
-        onOpenChange={setPunchFormOpen}
-        onSaved={(saved, isNew) => {
-          if (isNew) pendingSelectPunchIdRef.current = saved.id;
-          setSelectedPunchId(saved.id);
+        onOpenChange={(nextOpen) => {
+          setPunchFormOpen(nextOpen);
+          if (!nextOpen) setPunchFormTarget(null);
+        }}
+        onSaved={(res, isNew) => {
+          if (isNew) pendingSelectPunchIdRef.current = res.item.id;
+          patchPunchMutationInCache(res);
+          setSelectedPunchId(res.item.id);
           reloadAll();
         }}
         onReloadLatest={reloadAll}
@@ -3639,14 +4034,15 @@ export function ProjectPunchHandoverPanel({
 
       <PunchTransitionDialog
         projectId={projectId}
-        item={activePunchItem}
-        targetStatus={transitionTarget}
-        open={transitionTarget !== null}
+        item={resolvedTransitionItem}
+        targetStatus={transitionDialog?.targetStatus ?? null}
+        open={transitionDialog !== null}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) setTransitionTarget(null);
+          if (!nextOpen) setTransitionDialog(null);
         }}
-        onTransitioned={(updated) => {
-          setSelectedPunchId(updated.id);
+        onTransitioned={(res) => {
+          patchPunchMutationInCache(res);
+          setSelectedPunchId(res.item.id);
           reloadAll();
         }}
         onReloadLatest={reloadAll}
@@ -3771,14 +4167,18 @@ export function ProjectPunchHandoverPanel({
       <HandoverFormDialog
         mode={handoverFormMode}
         projectId={projectId}
-        handover={handoverFormMode === 'edit' ? activeHandover : null}
+        handover={resolvedHandoverFormItem}
         canLinkEsign={canLinkEsign}
         esignEnvelopes={esignEnvelopes}
         open={handoverFormOpen}
-        onOpenChange={setHandoverFormOpen}
-        onSaved={(saved, isNew) => {
-          if (isNew) pendingSelectHandoverIdRef.current = saved.id;
-          setSelectedHandoverId(saved.id);
+        onOpenChange={(nextOpen) => {
+          setHandoverFormOpen(nextOpen);
+          if (!nextOpen) setHandoverFormTarget(null);
+        }}
+        onSaved={(res, isNew) => {
+          if (isNew) pendingSelectHandoverIdRef.current = res.handover.id;
+          patchHandoverMutationInCache(res);
+          setSelectedHandoverId(res.handover.id);
           reloadAll();
         }}
         onReloadLatest={reloadAll}
@@ -3792,8 +4192,9 @@ export function ProjectPunchHandoverPanel({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setMarkReadyTarget(null);
         }}
-        onUpdated={(updated) => {
-          setSelectedHandoverId(updated.id);
+        onUpdated={(res) => {
+          patchHandoverMutationInCache(res);
+          setSelectedHandoverId(res.handover.id);
           reloadAll();
         }}
         onReloadLatest={reloadAll}
@@ -3809,8 +4210,9 @@ export function ProjectPunchHandoverPanel({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setSignTarget(null);
         }}
-        onSigned={(signed) => {
-          setSelectedHandoverId(signed.id);
+        onSigned={(res) => {
+          patchHandoverMutationInCache(res);
+          setSelectedHandoverId(res.handover.id);
           reloadAll();
         }}
         onReloadLatest={reloadAll}
@@ -3818,11 +4220,12 @@ export function ProjectPunchHandoverPanel({
 
       {/* Void Handover Dialog */}
       <Dialog
-        open={voidTarget !== null}
+        open={resolvedVoidTarget !== null}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) {
             setVoidTarget(null);
             setVoidError(null);
+            setVoidStaleConflict(false);
           }
         }}
       >
@@ -3833,20 +4236,46 @@ export function ProjectPunchHandoverPanel({
         >
           <DialogHeader>
             <DialogTitle>
-              {t('voidHandoverDialog.title', { number: voidTarget?.handoverNumber ?? '' })}
+              {t('voidHandoverDialog.title', { number: resolvedVoidTarget?.handoverNumber ?? '' })}
             </DialogTitle>
             <DialogDescription>
-              {t('voidHandoverDialog.description', { title: voidTarget?.title ?? '' })}
+              {t('voidHandoverDialog.description', { title: resolvedVoidTarget?.title ?? '' })}
             </DialogDescription>
           </DialogHeader>
-          {voidError && <ErrorText>{voidError}</ErrorText>}
+          {voidStaleConflict ? (
+            <Alert variant="destructive" data-testid="handover-void-stale-alert">
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span>{voidError}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => {
+                    reloadAll();
+                    setVoidStaleConflict(false);
+                    setVoidError(null);
+                  }}
+                  data-testid="handover-void-reload-btn"
+                >
+                  {t('actions.refreshLatest')}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : voidError ? (
+            <ErrorText>{voidError}</ErrorText>
+          ) : null}
           <DialogFooter className="gap-2">
             <Button
               type="button"
               variant="outline"
               className="min-h-11"
               disabled={voidHandoverMutation.isPending}
-              onClick={() => setVoidTarget(null)}
+              onClick={() => {
+                setVoidTarget(null);
+                setVoidError(null);
+                setVoidStaleConflict(false);
+              }}
             >
               {tc('cancel')}
             </Button>
@@ -3854,13 +4283,13 @@ export function ProjectPunchHandoverPanel({
               type="button"
               variant="destructive"
               className="min-h-11"
-              disabled={voidHandoverMutation.isPending || !voidTarget}
+              disabled={voidHandoverMutation.isPending || !resolvedVoidTarget}
               onClick={() => {
-                if (!voidTarget) return;
+                if (!resolvedVoidTarget) return;
                 voidHandoverMutation.mutate({
                   projectId,
-                  handoverId: voidTarget.id,
-                  expectedUpdatedAt: voidTarget.updatedAt,
+                  handoverId: resolvedVoidTarget.id,
+                  expectedUpdatedAt: resolvedVoidTarget.updatedAt,
                   idempotencyKey: crypto.randomUUID(),
                 });
               }}

@@ -40004,6 +40004,7 @@ export const en = {
             readyForVerify: 'Ready to verify',
             verified: 'Verified',
           },
+          waivedNote: 'Waived: {count} item(s).',
           handoverStatus: {
             ready: 'Ready for sign-off',
             signed: 'Signed & accepted',
@@ -42711,6 +42712,7 @@ export const en = {
         verifiedWaived: 'Verified',
         waivedHint: '{count} waived',
         photos: 'Verification photos',
+        photosLoadedHint: 'across {count} loaded items',
       },
       workspaceTabs: {
         ariaLabel: 'Switch between Punch List and Client Handovers',
@@ -42720,6 +42722,8 @@ export const en = {
       filters: {
         searchLabel: 'Search',
         searchPlaceholder: 'Code, title, or location...',
+        truncatedNotice: 'Showing {loaded} of {total} most recent items (limit {limit}). Narrow results with status, severity, subcontract, assignee, or search filters.',
+        truncatedFilteredNotice: 'Results reached the {limit}-item limit. Narrow server filters further to inspect older items.',
         locationLabel: 'Location / area',
         locationPlaceholder: 'e.g. Level 2, Lobby...',
         statusLabel: 'Status',
@@ -42875,6 +42879,11 @@ export const en = {
         noSignEnvelope: 'No eSign envelope linked',
         signEnvelopePlaceholder: 'Project acceptance eSign envelope UUID (optional)',
         signEnvelopeHint: 'Must belong to a project acceptance eSign envelope for this project.',
+        linkedEnvelopeCurrent: 'Currently linked: {label} ({status})',
+        linkedEnvelopeUnavailable: 'Currently linked ({id}) - unavailable',
+        unlinkUnavailableNotice: 'This handover links eSign envelope ({id}), but eSign linking is unavailable for this project. Unlink it if you need to save or record manual sign-off.',
+        unlinkEnvelopeAction: 'Unlink eSign envelope',
+        unlinkedPendingHint: 'Linked eSign envelope will be cleared on submit.',
         portalVisibleLabel: 'Show on Client Portal',
         portalVisibleHint: 'When Ready or Signed, clients see only aggregate punch readiness and handover summary (no internal snags, photos, or contact info).',
       },

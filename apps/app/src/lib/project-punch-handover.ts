@@ -4,6 +4,7 @@
 // guards, optimistic-concurrency error helpers, and open-critical handover gate utilities
 // for Project Punch List, Site Photo Verification & Client Handover Studio.
 import {
+  PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX,
   PROJECT_PUNCH_ITEM_PHOTO_ALLOWED_MIMES,
   PROJECT_PUNCH_ITEM_PHOTO_CAPTION_MAX,
   PROJECT_PUNCH_ITEM_PHOTO_MAX_BYTES,
@@ -47,9 +48,9 @@ import {
   type ProjectPunchListSummaryResult,
   type ProjectStatus,
 } from '@ludy/kernel-contract';
-import { apiErrorFromResponse } from './errors.ts';
+import { apiErrorFromResponse, retryWhileBusy } from './errors.ts';
 
-export const PROJECT_PUNCH_ITEM_DEFAULT_LIMIT = 50;
+export const PROJECT_PUNCH_ITEM_DEFAULT_LIMIT = PROJECT_PUNCH_ITEM_LIST_LIMIT_MAX;
 export const PROJECT_HANDOVER_DEFAULT_LIMIT = 20;
 
 export const PROJECT_PUNCH_ITEM_PHOTO_ALLOWED_EXTENSIONS = [
@@ -273,6 +274,9 @@ export function allowedPunchTransitionsForRole(
   );
 }
 
+// Web UI intentionally restricts punch item deletion to project managers (the server
+// additionally permits creator self-delete of non-critical, non-waived items when all
+// attached photos also belong to them).
 export function canDeletePunchItem(
   item: Pick<ProjectPunchItemView, 'status'>,
   opts: { canManage: boolean; projectStatus: ProjectStatus },
@@ -485,17 +489,20 @@ export async function uploadProjectPunchPhoto(input: {
   }
 
   const fetchImpl = await resolveApiFetch(input.doApiFetch);
-  const response = await fetchImpl(
-    projectPunchPhotoUploadPath(input.projectId, input.punchItemId),
-    {
-      method: 'POST',
-      body: form,
-      ...(input.orgSlug === undefined ? {} : { orgSlug: input.orgSlug }),
-    },
-  );
-  if (!response.ok) {
-    throw await apiErrorFromResponse(response);
-  }
+  const response = await retryWhileBusy(async () => {
+    const res = await fetchImpl(
+      projectPunchPhotoUploadPath(input.projectId, input.punchItemId),
+      {
+        method: 'POST',
+        body: form,
+        ...(input.orgSlug === undefined ? {} : { orgSlug: input.orgSlug }),
+      },
+    );
+    if (!res.ok) {
+      throw await apiErrorFromResponse(res);
+    }
+    return res;
+  });
   const json: unknown = await response.json();
   return zProjectPunchItemPhotoMutateResult.parse(json);
 }
@@ -520,7 +527,7 @@ export async function fetchProjectPunchPhotoBlob(input: {
     throw await apiErrorFromResponse(response);
   }
   const headerMime = normalizeMime(response.headers.get('content-type'));
-  if (headerMime && (BLOCKED_MIME_SET.has(headerMime) || !isSafePunchPhotoMime(headerMime))) {
+  if (!headerMime || BLOCKED_MIME_SET.has(headerMime) || !isSafePunchPhotoMime(headerMime)) {
     throw new Error('UNSUPPORTED_FILE_TYPE');
   }
   const blob = await response.blob();

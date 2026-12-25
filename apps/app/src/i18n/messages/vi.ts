@@ -40036,6 +40036,7 @@ export const vi = {
             readyForVerify: 'Chờ nghiệm thu',
             verified: 'Đã nghiệm thu',
           },
+          waivedNote: 'Đã miễn trừ: {count} hạng mục.',
           handoverStatus: {
             ready: 'Sẵn sàng ký bàn giao',
             signed: 'Đã ký bàn giao',
@@ -42743,6 +42744,7 @@ export const vi = {
         verifiedWaived: 'Đã nghiệm thu',
         waivedHint: '{count} miễn trừ',
         photos: 'Ảnh xác minh',
+        photosLoadedHint: 'trong {count} mục đã tải',
       },
       workspaceTabs: {
         ariaLabel: 'Chuyển giữa danh sách lỗi và biên bản bàn giao',
@@ -42752,6 +42754,8 @@ export const vi = {
       filters: {
         searchLabel: 'Tìm kiếm',
         searchPlaceholder: 'Mã lỗi, tiêu đề hoặc vị trí...',
+        truncatedNotice: 'Đang hiển thị {loaded}/{total} hạng mục mới nhất (giới hạn {limit}). Hãy thu hẹp bằng bộ lọc trạng thái, mức độ, gói thầu phụ, người phụ trách hoặc tìm kiếm.',
+        truncatedFilteredNotice: 'Kết quả đạt giới hạn {limit} hạng mục mới nhất. Hãy thu hẹp thêm bộ lọc máy chủ để xem các mục cũ hơn.',
         locationLabel: 'Vị trí / khu vực',
         locationPlaceholder: 'Ví dụ: Tầng 2, phòng khách...',
         statusLabel: 'Trạng thái lỗi',
@@ -42907,6 +42911,11 @@ export const vi = {
         noSignEnvelope: 'Không gắn hồ sơ eSign',
         signEnvelopePlaceholder: 'UUID hồ sơ eSign nghiệm thu dự án (tùy chọn)',
         signEnvelopeHint: 'Chỉ liên kết được hồ sơ eSign thuộc loại nghiệm thu của chính dự án này.',
+        linkedEnvelopeCurrent: 'Đang gắn: {label} ({status})',
+        linkedEnvelopeUnavailable: 'Hồ sơ đang gắn ({id}) - không khả dụng',
+        unlinkUnavailableNotice: 'Biên bản đang gắn hồ sơ eSign ({id}), nhưng eSign hiện không khả dụng với dự án này. Hãy gỡ liên kết nếu cần lưu hoặc ký thủ công.',
+        unlinkEnvelopeAction: 'Gỡ liên kết hồ sơ eSign',
+        unlinkedPendingHint: 'Sẽ gỡ liên kết hồ sơ eSign khi xác nhận.',
         portalVisibleLabel: 'Hiển thị trên Cổng khách hàng',
         portalVisibleHint: 'Khi biên bản ở trạng thái Sẵn sàng hoặc Đã ký, khách hàng chỉ thấy thông tin bàn giao tổng hợp (không lộ lỗi nội bộ, ảnh hay thông tin liên hệ).',
       },
