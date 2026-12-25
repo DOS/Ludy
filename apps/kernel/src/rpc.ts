@@ -8878,6 +8878,39 @@ export function createRpcHandler(
               }
             }
 
+            // Resolve canonical landing page URL (newly created in step 1 or already linked to this campaign)
+            // so both social post drafts and the email CTA button carry the tagged campaign landing link.
+            const existingLpPath =
+              campaign.items.find(
+                (it) =>
+                  it.assetKind === 'landing_page' &&
+                  typeof it.slugOrCode === 'string' &&
+                  it.slugOrCode.startsWith('/p/'),
+              )?.slugOrCode ?? null;
+            const lpPath = createdLandingPageSlug ? `/p/${createdLandingPageSlug}` : existingLpPath;
+            const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
+            let landingPageUrl: string | null = null;
+            if (lpPath && /^https?:\/\//i.test(rawOrigin)) {
+              try {
+                const parsed = new URL(`${rawOrigin}${lpPath}`);
+                if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                  landingPageUrl = parsed.toString();
+                }
+              } catch {
+                landingPageUrl = null;
+              }
+            }
+            let socialPostLinkUrl: string | null = null;
+            if (landingPageUrl) {
+              try {
+                const tagged = new URL(landingPageUrl);
+                tagged.searchParams.set('utm_campaign', campaign.utmCampaign);
+                socialPostLinkUrl = tagged.toString().slice(0, 2048);
+              } catch {
+                socialPostLinkUrl = null;
+              }
+            }
+
             // 2. Social Post drafts (up to 3 posts, strictly draft status awaiting human approval).
             if (!willCreatePosts) {
               skippedReasons.push('Chưa chọn kênh mạng xã hội; đã bỏ qua tạo bài đăng nháp.');
@@ -8887,6 +8920,7 @@ export function createRpcHandler(
                 const postPayload = {
                   title: postDraft.title.slice(0, 500),
                   body: postDraft.body.slice(0, 100_000),
+                  ...(socialPostLinkUrl ? { linkUrl: socialPostLinkUrl } : {}),
                   channels: channelIds.map((connectionId) => ({ connectionId })),
                   origin: isAiOrigin ? 'ai' : 'human',
                   ...(isAiOrigin ? { aiAssisted: true as const } : {}),
@@ -8923,26 +8957,6 @@ export function createRpcHandler(
               skippedReasons.push('Chưa chọn chủ đề hoặc nhóm nhận email; đã bỏ qua tạo email chiến dịch nháp.');
             } else {
               try {
-                const existingLpPath =
-                  campaign.items.find(
-                    (it) =>
-                      it.assetKind === 'landing_page' &&
-                      typeof it.slugOrCode === 'string' &&
-                      it.slugOrCode.startsWith('/p/'),
-                  )?.slugOrCode ?? null;
-                const lpPath = createdLandingPageSlug ? `/p/${createdLandingPageSlug}` : existingLpPath;
-                const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
-                let landingPageUrl: string | null = null;
-                if (lpPath && /^https?:\/\//i.test(rawOrigin)) {
-                  try {
-                    const parsed = new URL(`${rawOrigin}${lpPath}`);
-                    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-                      landingPageUrl = parsed.toString();
-                    }
-                  } catch {
-                    landingPageUrl = null;
-                  }
-                }
                 const emailBlocks: Array<
                   | { type: 'heading'; level: 2; text: string }
                   | { type: 'text'; text: string; promotional: true }

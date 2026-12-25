@@ -304,6 +304,7 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
     const emailTopicId = randomUUID();
     const emailAudienceId = randomUUID();
     const emailCampId = randomUUID();
+    const emailSentCampId = randomUUID();
     const adAccountId = randomUUID();
     const adDraftId = randomUUID();
     await withAdmin(async (c) => {
@@ -336,9 +337,10 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
         [orgA.orgId, emailAudienceId, orgA.owner],
       );
       await c.query(
-        `INSERT INTO ludy_email.campaign (org_id, id, name, topic_id, audience_id, subject, preheader, blocks, content_hash, status, utm_enabled, utm_campaign, total_recipients, open_count, created_by)
-         VALUES ($1, $2, 'Email Nháp Mật 10.10', $3, $4, 'Chủ đề mật', 'Mở đầu', '[{"type":"text","text":"Nội dung"}]'::jsonb, 'h-inv', 'draft', true, 'sale_10_10_hoa_a', 120, 45, $5)`,
-        [orgA.orgId, emailCampId, emailTopicId, emailAudienceId, orgA.owner],
+        `INSERT INTO ludy_email.campaign (org_id, id, name, topic_id, audience_id, subject, preheader, blocks, content_hash, status, sent_at, utm_enabled, utm_campaign, total_recipients, open_count, created_by)
+         VALUES ($1, $2, 'Email Nháp Mật 10.10', $3, $4, 'Chủ đề mật', 'Mở đầu', '[{"type":"text","text":"Nội dung"}]'::jsonb, 'h-inv-draft', 'draft', NULL, true, 'sale_10_10_hoa_a', 999, 500, $5),
+                ($1, $6, 'Email Đã Gửi Mật 10.10', $3, $4, 'Chủ đề đã gửi mật', 'Mở đầu', '[{"type":"text","text":"Nội dung"}]'::jsonb, 'h-inv-sent', 'sent', now(), true, 'sale_10_10_hoa_a', 120, 45, $5)`,
+        [orgA.orgId, emailCampId, emailTopicId, emailAudienceId, orgA.owner, emailSentCampId],
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, currency, backfill_from, created_by)

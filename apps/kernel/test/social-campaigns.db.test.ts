@@ -234,8 +234,8 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
         [orgId, emailAudienceId, owner],
       );
       await c.query(
-        `INSERT INTO ludy_email.campaign (org_id, id, name, topic_id, audience_id, subject, preheader, blocks, content_hash, status, utm_enabled, utm_campaign, total_recipients, open_count, created_by)
-         VALUES ($1, $2, 'Email mở bán 10.10', $3, $4, 'Ưu đãi 10.10', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h1', 'sent', true, 'sale_10_10_2026', 200, 75, $5)`,
+        `INSERT INTO ludy_email.campaign (org_id, id, name, topic_id, audience_id, subject, preheader, blocks, content_hash, status, sent_at, utm_enabled, utm_campaign, total_recipients, open_count, created_by)
+         VALUES ($1, $2, 'Email mở bán 10.10', $3, $4, 'Ưu đãi 10.10', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h1', 'sent', '2026-03-05T09:00:00+07:00', true, 'sale_10_10_2026', 200, 75, $5)`,
         [orgId, emailCampaignId, emailTopicId, emailAudienceId, owner],
       );
       await c.query(
@@ -581,8 +581,8 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       { id: longRun.id },
       { actor, orgId },
     );
-    expect(longDetail.roi.periodFrom).toBe(twoDaysAgo);
-    expect(longDetail.roi.periodTo).toBe(today);
+    expect(longDetail.roi.fromDay).toBe(twoDaysAgo);
+    expect(longDetail.roi.toDay).toBe(today);
     expect(longDetail.roi.qrScans).toBe(19);
     expect(longDetail.roi.leads).toBe(1);
     expect(longDetail.roi.confirmedOrders).toBe(1);
@@ -595,7 +595,7 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       { campaignId: longRun.id, language: 'vi' },
       { actor, orgId },
     );
-    expect(briefSource.roi.periodTo).toBe(today);
+    expect(briefSource.roi.toDay).toBe(today);
     expect(briefSource.roi.qrScans).toBe(19);
     expect(briefSource.roi.confirmedOrders).toBe(1);
 
@@ -604,8 +604,8 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       { id: retro.id },
       { actor, orgId },
     );
-    expect(retroDetail.roi.periodTo).toBe(fifteenDaysAgo);
-    expect(retroDetail.roi.periodFrom).toBe(shiftIsoDay(fifteenDaysAgo, -29));
+    expect(retroDetail.roi.toDay).toBe(fifteenDaysAgo);
+    expect(retroDetail.roi.fromDay).toBe(shiftIsoDay(fifteenDaysAgo, -29));
     expect(retroDetail.roi.qrScans).toBe(12);
     expect(retroDetail.roi.confirmedOrders).toBe(1);
     expect(retroDetail.roi.revenueByCurrency).toEqual([{ currency: 'VND', amount: '900000', count: 1 }]);
@@ -842,13 +842,17 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       const lpSlug = lpRow.rows[0]?.slug;
       expect(lpSlug).toBeTruthy();
 
-      const postRows = await c.query<{ origin: string; status: string }>(
-        `SELECT origin, status FROM ludy_social.post WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      const postRows = await c.query<{ origin: string; status: string; link_url: string | null }>(
+        `SELECT origin, status, link_url FROM ludy_social.post WHERE org_id = $1 AND id = ANY($2::uuid[])`,
         [orgId, saveHumanRes.body.createdSocialPostIds],
       );
       expect(postRows.rows).toHaveLength(3);
       for (const r of postRows.rows) {
-        expect(r).toEqual({ origin: 'human', status: 'draft' });
+        expect(r).toEqual({
+          origin: 'human',
+          status: 'draft',
+          link_url: `https://campaigns.ludy.test/p/${lpSlug}?utm_campaign=${campHuman.utmCampaign}`,
+        });
       }
 
       const emailRow = await c.query<{ ai_drafted: boolean; status: string; blocks: Array<Record<string, unknown>> }>(

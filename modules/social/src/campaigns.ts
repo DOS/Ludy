@@ -392,7 +392,7 @@ async function loadAssetCountsMap(
 
 async function queryEmailWorkspace(
   ctx: Pick<QueryContext, 'installed' | 'query'>,
-  input: { ids: string[]; utmCampaign?: string; includePicker?: boolean },
+  input: { ids: string[]; utmCampaign?: string; fromDay?: string; toDay?: string; includePicker?: boolean },
 ): Promise<{ available: boolean; data: EmailWorkspaceSummary }> {
   const empty: EmailWorkspaceSummary = {
     campaigns: [],
@@ -655,7 +655,7 @@ async function loadCampaignDetail(
         )
       GROUP BY q.id
     `.execute(ctx.trx),
-    queryEmailWorkspace(ctx, { ids: emailCampaignIds, utmCampaign: canonicalUtm }),
+    queryEmailWorkspace(ctx, { ids: emailCampaignIds, utmCampaign: canonicalUtm, fromDay, toDay }),
     queryAdsWorkspace(ctx, { ids: adsCampaignIds, utmCampaign: canonicalUtm, fromDay, toDay }),
     queryCrmWorkspace(ctx, {
       utmCampaign: canonicalUtm,
@@ -691,6 +691,7 @@ async function loadCampaignDetail(
   let unapprovedAdsDrafts = 0;
   let unpublishedLandingPages = 0;
   let inactivePromoCodes = 0;
+  let inactiveCampaignQrs = 0;
   let scheduleMismatchCount = 0;
   let utmMismatchCount = 0;
 
@@ -1024,6 +1025,8 @@ async function loadCampaignDetail(
       const detectedUtm = qr.utm_campaign.trim().toLowerCase();
       const utmMatches = detectedUtm === canonicalUtm;
       if (!utmMatches) utmMismatchCount += 1;
+      const qrNeedsAttention = qr.status !== 'active';
+      if (qrNeedsAttention) inactiveCampaignQrs += 1;
       const scans = scansByQrId.get(qr.id) ?? 0;
       return {
         id: raw.id,
@@ -1037,7 +1040,7 @@ async function loadCampaignDetail(
         endsAt: null,
         utmCampaign: detectedUtm,
         utmMatches,
-        needsApproval: qr.status !== 'active',
+        needsApproval: qrNeedsAttention,
         scheduleMismatch: false,
         missing: false,
         slugOrCode: `/q/${qr.code}`,
@@ -1170,6 +1173,15 @@ async function loadCampaignDetail(
       count: inactivePromoCodes,
       label: `${inactivePromoCodes} mã giảm giá chưa kích hoạt`,
       detail: 'Kiểm tra trạng thái mã giảm giá trước giờ mở bán để khách áp dụng được.',
+    });
+  }
+  if (inactiveCampaignQrs > 0) {
+    checklist.push({
+      key: 'inactive_campaign_qr',
+      severity: 'warning',
+      count: inactiveCampaignQrs,
+      label: `${inactiveCampaignQrs} mã QR chiến dịch chưa kích hoạt`,
+      detail: 'Kích hoạt lại hoặc thay mã QR đang hoạt động để khách quét mở đúng trang chiến dịch.',
     });
   }
   if (scheduleMismatchCount > 0) {

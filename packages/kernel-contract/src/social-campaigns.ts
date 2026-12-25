@@ -273,6 +273,7 @@ export const zMarketingCampaignChecklistItem = z.strictObject({
     'unpublished_landing_page',
     'missing_promo_code',
     'inactive_promo_code',
+    'inactive_campaign_qr',
     'schedule_mismatch',
     'utm_mismatch',
     'no_assets_linked',

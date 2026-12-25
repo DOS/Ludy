@@ -4671,6 +4671,8 @@ export const emailCampaignWorkspaceSummary = defineQuery({
   input: z.strictObject({
     ids: z.array(zId).max(100).default([]),
     utmCampaign: z.string().trim().max(80).optional(),
+    fromDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    toDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     includePicker: z.boolean().optional(),
   }),
   access: ALL_ROLES,
@@ -4731,8 +4733,17 @@ export const emailCampaignWorkspaceSummary = defineQuery({
             .limit(200)
             .execute();
 
+    const windowStartMs = input.fromDay ? Date.parse(`${input.fromDay}T00:00:00+07:00`) : null;
+    const windowEndMs = input.toDay ? Date.parse(`${input.toDay}T23:59:59.999+07:00`) : null;
+
     const computeTotals = (
-      rows: ReadonlyArray<{ id: string; total_recipients: number; open_count: number }>,
+      rows: ReadonlyArray<{
+        id: string;
+        status: string;
+        sent_at: Date | null;
+        total_recipients: number;
+        open_count: number;
+      }>,
     ): { recipients: number; opens: number } => {
       const seen = new Set<string>();
       let recipients = 0;
@@ -4740,6 +4751,13 @@ export const emailCampaignWorkspaceSummary = defineQuery({
       for (const r of rows) {
         if (seen.has(r.id)) continue;
         seen.add(r.id);
+        // Only count sent/sending campaigns in ROI totals (never unsent drafts/scheduled/cancelled).
+        if (r.status !== 'sent' && r.status !== 'sending') continue;
+        if (windowStartMs !== null && windowEndMs !== null) {
+          if (!r.sent_at) continue;
+          const ts = r.sent_at.getTime();
+          if (ts < windowStartMs || ts > windowEndMs) continue;
+        }
         recipients += r.total_recipients;
         opens += r.open_count;
       }
