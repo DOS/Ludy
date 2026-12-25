@@ -1675,7 +1675,7 @@ export const en = {
     retry: 'Retry',
     loadingLabel: 'Loading mutual debt offset candidates',
     empty: 'No counterparties currently have both open {arAccount} receivables and {apAccount} payables to offset.',
-    truncatedNotice: 'Showing the first {count} counterparties. Export CSV or filter by legal entity for full reconciliation.',
+    truncatedNotice: 'Showing only the first {count} counterparties. KPI totals and CSV export cover these {count} rows.',
     statusSummary: '{count} counterparties eligible for {arAccount}/{apAccount} offset.',
     exportCsv: 'Export CSV',
     exportCsvAria: '{label} ({count} counterparties)',

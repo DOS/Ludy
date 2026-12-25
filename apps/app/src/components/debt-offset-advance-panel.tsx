@@ -133,6 +133,9 @@ export function DebtOffsetAdvancePanel({
   activeScopeRef.current = scopeKey;
   const orgMatchesSlugRef = useRef(orgMatchesSlug);
   orgMatchesSlugRef.current = orgMatchesSlug;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const proposeSeqRef = useRef(0);
 
   const [seenScopeKey, setSeenScopeKey] = useState(scopeKey);
   const [selectedCandidate, setSelectedCandidate] = useState<DebtOffsetCandidate | null>(null);
@@ -144,6 +147,7 @@ export function DebtOffsetAdvancePanel({
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   if (seenScopeKey !== scopeKey) {
+    proposeSeqRef.current += 1;
     setSeenScopeKey(scopeKey);
     setSelectedCandidate(null);
     setAmountDraft({ text: '', locale });
@@ -166,14 +170,15 @@ export function DebtOffsetAdvancePanel({
   const { reset: resetPropose } = proposeMutation;
 
   useEffect(() => {
+    proposeSeqRef.current += 1;
     resetPropose();
     if (!orgMatchesSlug) {
       setSelectedCandidate(null);
-      setAmountDraft({ text: '', locale });
+      setAmountDraft({ text: '', locale: localeRef.current });
       setVoucherOpen(null);
       setLiveAnnouncement('');
     }
-  }, [slug, legalEntityId, orgMatchesSlug, resetPropose, locale]);
+  }, [slug, legalEntityId, orgMatchesSlug, resetPropose]);
 
   useEffect(() => {
     setAmountDraft((prev) => {
@@ -202,6 +207,7 @@ export function DebtOffsetAdvancePanel({
 
   const openCandidateDialog = (candidate: DebtOffsetCandidate) => {
     if (!orgMatchesSlug) return;
+    proposeSeqRef.current += 1;
     resetPropose();
     setSelectedCandidate(candidate);
     setAmountDraft({
@@ -211,6 +217,7 @@ export function DebtOffsetAdvancePanel({
   };
 
   const closeCandidateDialog = () => {
+    proposeSeqRef.current += 1;
     setSelectedCandidate(null);
     setAmountDraft({ text: '', locale });
     resetPropose();
@@ -227,6 +234,8 @@ export function DebtOffsetAdvancePanel({
   const handleProposeSubmit = () => {
     if (!orgMatchesSlug || !activeCandidate || !amountValidation || !amountValidation.ok) return;
     const submittedScope = scopeKey;
+    const submitSeq = proposeSeqRef.current + 1;
+    proposeSeqRef.current = submitSeq;
     proposeMutation.mutate(
       {
         partyId: activeCandidate.partyId,
@@ -236,13 +245,25 @@ export function DebtOffsetAdvancePanel({
       },
       {
         onSuccess: (proposal) => {
-          if (activeScopeRef.current !== submittedScope || !orgMatchesSlugRef.current) return;
+          if (
+            proposeSeqRef.current !== submitSeq ||
+            activeScopeRef.current !== submittedScope ||
+            !orgMatchesSlugRef.current
+          ) {
+            return;
+          }
           setVoucherOpen({ copy: toJournalCopy(proposal) });
           setSelectedCandidate(null);
-          setAmountDraft({ text: '', locale });
+          setAmountDraft({ text: '', locale: localeRef.current });
         },
         onError: (err) => {
-          if (activeScopeRef.current !== submittedScope || !orgMatchesSlugRef.current) return;
+          if (
+            proposeSeqRef.current !== submitSeq ||
+            activeScopeRef.current !== submittedScope ||
+            !orgMatchesSlugRef.current
+          ) {
+            return;
+          }
           const message = errorMessage(err);
           toast(message || t('dialog.proposeError'), 'error');
         },
@@ -251,7 +272,7 @@ export function DebtOffsetAdvancePanel({
   };
 
   const handleExportCsv = () => {
-    if (!orgMatchesSlug || !scopedData || scopedData.candidates.length === 0) return;
+    if (!canExportCsv || !scopedData) return;
     const labels: DebtOffsetCsvLabels = {
       headers: {
         asOf: t('csv.headers.asOf'),
@@ -310,8 +331,15 @@ export function DebtOffsetAdvancePanel({
     }
   }, [activeCandidate, amountValidation, bookCurrency, locale, minorUnits, t]);
 
-  const isLoading = orgMismatchedSlug || (Boolean(ready) && orgMatchesSlug && debtQuery.isLoading);
-  const canExportCsv = orgMatchesSlug && Boolean(scopedData) && candidates.length > 0;
+  const needsRegimeLookup = effectiveIsGlobal && regimeProp === undefined;
+  const regimeResolved = !needsRegimeLookup || booksEffectiveQuery.data !== undefined;
+  const regimeError = orgMatchesSlug && needsRegimeLookup && booksEffectiveQuery.isError;
+  const isLoading =
+    orgMismatchedSlug ||
+    (Boolean(ready) &&
+      (orgQuery.isLoading ||
+        (orgMatchesSlug && (debtQuery.isLoading || (needsRegimeLookup && booksEffectiveQuery.isLoading)))));
+  const canExportCsv = orgMatchesSlug && regimeResolved && Boolean(scopedData) && candidates.length > 0;
   const exportLabel = t('exportCsv');
   const proposeLabel = t('row.propose');
   const useMaxLabel = t('dialog.useMax');
@@ -371,13 +399,16 @@ export function DebtOffsetAdvancePanel({
               : '')}
         </p>
 
-        {orgMatchesSlug && debtQuery.isError ? (
+        {orgMatchesSlug && (debtQuery.isError || regimeError) ? (
           <div className="flex flex-col items-start gap-2" data-testid="debt-offset-error">
-            <p className="text-sm text-destructive">{t('loadError')}</p>
+            <p role="alert" className="text-sm text-destructive">{t('loadError')}</p>
             <Button
               type="button"
               variant="outline"
-              onClick={() => void debtQuery.refetch()}
+              onClick={() => {
+                if (debtQuery.isError) void debtQuery.refetch();
+                if (regimeError) void booksEffectiveQuery.refetch();
+              }}
               className="min-h-11"
               data-testid="debt-offset-retry"
             >

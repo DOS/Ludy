@@ -6,7 +6,6 @@
 // - Fail-closed orgMatchesSlug guard and [slug, legalEntityId] state reset
 // - WCAG 2.5.3 verbatim visible-text prefix in EN/VI, >=44px (min-h-11) controls, 1:1 i18n parity, AI-off & zero-chat guardrails.
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -441,6 +440,7 @@ describe('debt-offset-csv pure helpers (#12785)', () => {
 
   it('sanitizes download filenames and defers URL.revokeObjectURL cleanup', async () => {
     expect(sanitizeDebtOffsetCsvFilename('../evil/\u200Bfile.csv')).toBe('evil-file.csv');
+    expect(sanitizeDebtOffsetCsvFilename('con.csv')).toBe('_con.csv');
     expect(
       debtOffsetCsvFilename({ orgSlug: 'Acme Global', asOf: '2026-12-25', currency: 'USD' }),
     ).toBe('acme-global-debt-offset-candidates-usd-2026-12-25.csv');
@@ -519,7 +519,7 @@ describe('i18n parity and source guardrails (#12785)', () => {
 
   it('keeps debt-offset-advance-panel.tsx free of untyped casts, hardcoded VN copy, coworker chat UI, and DOS branding', () => {
     const src = readFileSync(
-      resolve(process.cwd(), 'apps/app/src/components/debt-offset-advance-panel.tsx'),
+      new URL('../src/components/debt-offset-advance-panel.tsx', import.meta.url),
       'utf8',
     );
     expect(src).not.toContain('orpc as any');

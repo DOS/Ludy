@@ -290,10 +290,7 @@ function parseTypedDecimalString(
     return { ok: true, plain: cleanWhole, fractionLength: 0 };
   }
   const significantFraction = rawFraction.replace(/0+$/, '');
-  if (rawFraction.length > minor && significantFraction.length > minor) {
-    return { ok: false, reason: 'too_many_decimals', maxDecimals: minor };
-  }
-  // Also reject explicit trailing excess digits beyond minor units (e.g. "10.000" for 2dp USD)
+  // Reject explicit excess decimal digits beyond minor units (e.g. "10.000" for 2dp USD)
   // so client validation matches backend assertBookAmount strictly with zero silent rounding.
   if (rawFraction.length > minor) {
     return { ok: false, reason: 'too_many_decimals', maxDecimals: minor };
@@ -497,7 +494,7 @@ export function sanitizeDebtOffsetCsvFilename(
   const cleaned = sanitizeDownloadFilename(rawFilename);
   const withoutExt = cleaned.replace(/\.csv$/i, '');
   const base = sanitizeDebtOffsetFilenameSegment(withoutExt, fallbackBase, 120);
-  return `${base}.csv`;
+  return sanitizeDownloadFilename(`${base}.csv`);
 }
 
 export function debtOffsetCsvFilename(options: {
@@ -533,6 +530,7 @@ export function downloadDebtOffsetCsv(filename: string, csvContent: string): voi
     anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = safeFilename;
+    anchor.rel = 'noopener noreferrer';
     anchor.style.display = 'none';
     document.body.appendChild(anchor);
     anchor.click();
