@@ -126,7 +126,11 @@ function makeRenewal(
   status: SignObligationRenewalListItem['obligation']['status'] = 'confirmed',
 ): SignObligationRenewalListItem {
   return {
-    envelope,
+    envelope: {
+      ...envelope,
+      sourceKind: envelope.sourceKind as SignObligationRenewalListItem['envelope']['sourceKind'],
+      createdBy: envelope.createdBy ?? 'user-owner',
+    },
     obligation: {
       id: `obl-${envelope.id}`,
       orgId: '01900000-0000-7000-8000-000000000501',
