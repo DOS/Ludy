@@ -368,8 +368,10 @@ function LiveScratchpad({
         });
         const nextDraft = computePostSaveDraft(draftRef.current);
         draftRef.current = nextDraft;
-        setDraft(computePostSaveDraft);
-        setLastLocalSavedAt(serverUpdatedAt);
+        if (mountedRef.current) {
+          setDraft(computePostSaveDraft);
+          setLastLocalSavedAt(serverUpdatedAt);
+        }
         const effText = nextDraft?.text ?? serverBody;
         const effBasedOn = nextDraft ? nextDraft.basedOn : serverUpdatedAt;
         return { text: effText, basedOn: effBasedOn, dirty: nextDraft !== null && nextDraft.text.trim() !== serverBody.trim() };
@@ -412,7 +414,7 @@ function LiveScratchpad({
         updatedAt: serverUpdatedAt,
       });
     }
-    if (latestServerStamp !== null) {
+    if (latestServerStamp !== null && mountedRef.current) {
       setLastLocalSavedAt(latestServerStamp);
     }
 
@@ -428,7 +430,9 @@ function LiveScratchpad({
         if (preview.staleConflict) {
           needsInvalidate = true;
         } else if (preview.exceeded) {
-          setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
+          if (mountedRef.current) {
+            setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
+          }
         } else {
           computedDraft = { text: preview.text, basedOn: preview.basedOn };
         }
@@ -436,22 +440,24 @@ function LiveScratchpad({
     }
     draftRef.current = computedDraft;
 
-    setDraft((currentDraft) => {
-      let nextDraft = computePostSaveDraft(currentDraft);
-      if (nextDraft === null) return null;
-      for (const detail of markers) {
-        const merged = applyLiveMarkerAppendedEvent({
-          currentText: nextDraft.text,
-          currentBasedOn: nextDraft.basedOn,
-          detail,
-          maxCodePoints: NOTES_BODY_MAX,
-        });
-        if (!merged.exceeded && !merged.staleConflict) {
-          nextDraft = { text: merged.text, basedOn: merged.basedOn };
+    if (mountedRef.current) {
+      setDraft((currentDraft) => {
+        let nextDraft = computePostSaveDraft(currentDraft);
+        if (nextDraft === null) return null;
+        for (const detail of markers) {
+          const merged = applyLiveMarkerAppendedEvent({
+            currentText: nextDraft.text,
+            currentBasedOn: nextDraft.basedOn,
+            detail,
+            maxCodePoints: NOTES_BODY_MAX,
+          });
+          if (!merged.exceeded && !merged.staleConflict) {
+            nextDraft = { text: merged.text, basedOn: merged.basedOn };
+          }
         }
-      }
-      return nextDraft;
-    });
+        return nextDraft;
+      });
+    }
 
     if (needsInvalidate) {
       void queryClient.invalidateQueries({ queryKey: notesQueryKey });
@@ -604,13 +610,10 @@ function LiveScratchpad({
         const pending = inFlightPromiseRef.current;
         const settled = await pending.promise;
         if (settled !== null) {
-          if (mountedRef.current) {
-            settledMerged = applySettledSaveAndMarkersRef.current(settled);
-            if (!settledMerged.dirty) {
-              queuedSaveRef.current = false;
-              return true;
-            }
-          } else if (latestRef.current.text.trim() === pending.body) {
+          // Always reconcile settled stamp and queued 4H-1 markers even when Stop or navigation already unmounted
+          // this component, so the final notesSave carries the latest text and basedOn without NOTES_STALE.
+          settledMerged = applySettledSaveAndMarkersRef.current(settled);
+          if (!settledMerged.dirty) {
             queuedSaveRef.current = false;
             return true;
           }
@@ -618,7 +621,7 @@ function LiveScratchpad({
           return false;
         }
       }
-      if (pendingMarkersRef.current.length > 0 && mountedRef.current) {
+      if (pendingMarkersRef.current.length > 0) {
         settledMerged = applyQueuedMarkersRef.current(pendingMarkersRef.current.splice(0));
       }
       clearDebounce();
@@ -663,24 +666,19 @@ function LiveScratchpad({
       try {
         const done = await req;
         clearEntry();
-        // Still on screen (Stop or Live Ask flushed while the scratchpad stays up): apply settled state and any
-        // 4H-1 markers queued while this flush was in flight so the next save never hits a false NOTES_STALE.
+        // Always reconcile settled state and any 4H-1 markers queued during this flush (skipping React state
+        // setters automatically when unmounted).
+        applySettledSaveAndMarkersRef.current({
+          saveId,
+          rawText,
+          bodyToSave,
+          saved: done.saved,
+          updatedAt: done.updatedAt,
+        });
         if (mountedRef.current) {
-          applySettledSaveAndMarkersRef.current({
-            saveId,
-            rawText,
-            bodyToSave,
-            saved: done.saved,
-            updatedAt: done.updatedAt,
-          });
           setFlushError(null);
           saveResetRef.current();
           setSavedNotice(true);
-        } else {
-          queryClient.setQueryData(
-            orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
-            { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
-          );
         }
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });

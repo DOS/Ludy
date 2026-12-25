@@ -307,39 +307,42 @@ export function useLiveTemplatePlaybookSync({
             void queryClient.invalidateQueries({
               queryKey: orpc.meetings.get.key({ input: { meetingId: requestMeetingId } }),
             });
+          } else {
+            // Token guard ensures we only clear our own pending entry even if cache epoch changed (e.g. org switch).
+            confirmLiveRecordingTemplateState(requestOrgSlug, requestUserId, requestMeetingId, optimisticToken);
           }
+        } else {
+          // Always settle our own optimistic entry by token so returning from another org never leaves isSwitching stuck.
+          confirmLiveRecordingTemplateState(requestOrgSlug, requestUserId, requestMeetingId, optimisticToken);
         }
         if (!mountedRef.current || activeScopeRef.current !== requestScope || scopeEpochRef.current !== requestEpoch) {
           return;
         }
         setSwitchStatus(copy.switcherSwitched(nextLabel));
       } catch (err) {
-        // Always roll back both module-level template and playbook persistence atomically BEFORE notifying
-        // subscribers if this request's optimistic write is still active and the session cache epoch matches,
-        // even if the user navigated away and remounted before the request failed.
-        if (getCacheEpoch(queryClient) === requestCacheEpoch) {
-          rollbackLiveRecordingTemplateState(
-            requestOrgSlug,
-            requestUserId,
-            requestMeetingId,
-            optimisticToken,
-            previous.summaryTemplate,
-            () => {
-              const currentStoredPlaybookId =
-                getLiveRecordingPlaybookState(requestOrgSlug, requestUserId, requestMeetingId)?.playbookId ?? '';
-              if (currentStoredPlaybookId === nextPlaybookId) {
-                setLiveRecordingPlaybookState(
-                  requestOrgSlug,
-                  requestUserId,
-                  requestMeetingId,
-                  previous.selectedPlaybookId === ''
-                    ? null
-                    : { playbookId: previous.selectedPlaybookId, tickedCues: previousCues },
-                );
-              }
-            },
-          );
-        }
+        // Always roll back both module-level template and playbook persistence atomically by token BEFORE notifying
+        // subscribers (even across unmount or temporary org switches; sign-out clears the entry so token mismatch no-ops).
+        rollbackLiveRecordingTemplateState(
+          requestOrgSlug,
+          requestUserId,
+          requestMeetingId,
+          optimisticToken,
+          previous.summaryTemplate,
+          () => {
+            const currentStoredPlaybookId =
+              getLiveRecordingPlaybookState(requestOrgSlug, requestUserId, requestMeetingId)?.playbookId ?? '';
+            if (currentStoredPlaybookId === nextPlaybookId) {
+              setLiveRecordingPlaybookState(
+                requestOrgSlug,
+                requestUserId,
+                requestMeetingId,
+                previous.selectedPlaybookId === ''
+                  ? null
+                  : { playbookId: previous.selectedPlaybookId, tickedCues: previousCues },
+              );
+            }
+          },
+        );
         if (!mountedRef.current || activeScopeRef.current !== requestScope || scopeEpochRef.current !== requestEpoch) {
           return;
         }

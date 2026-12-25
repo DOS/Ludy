@@ -1052,7 +1052,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
   it('hydrates server summaryTemplate, queues overlapping 4H-1 marker with previousUpdatedAt until save settles, and inserts localized EN built-in headings', async () => {
     // 1. Server hydration via meetings.get (e.g. left during starting or changed template on meeting page) + EN built-in headings.
     testState.serverSummaryTemplate = 'briefing';
-    const { container } = await mount(<MeetingRecordPage />, 'en');
+    const { container, rerender } = await mount(<MeetingRecordPage />, 'en');
     await waitUntil(
       () => container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value === 'template:briefing',
       'hydrated briefing from meetings.get',
@@ -1065,7 +1065,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     expect(area.value).toContain('## Problems and blockers\n- ');
 
     // 2. Concurrent 4H-1 marker event carrying previousUpdatedAt === T1 arrives while T0 -> T1 save is in flight
-    // AND user continues typing -> queued until save settles, then merged cleanly against T1 -> T2 (zero NOTES_STALE).
+    // AND Stop transitions phase -> 'uploading' (unmounting LiveScratchpad as in production) BEFORE the slow save settles!
     let resolveSlowSave: (() => void) | null = null;
     testState.saveHandler = async (input) =>
       new Promise((resolve) => {
@@ -1085,7 +1085,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     await waitUntil(() => resolveSlowSave !== null, 'slow save in flight');
 
     // User keeps typing locally while T0 -> T1 save is in flight, marker arrives with previousUpdatedAt = T1,
-    // AND Stop is pressed WHILE both the save and marker are still pending!
+    // AND Stop transitions phase to 'uploading' (unmounting LiveScratchpad) while both save and marker are still pending!
     const stopBtn = container.querySelectorAll('button').find((b) => b.textContent.includes('Stop and upload'))!;
     await act(async () => {
       typeTextarea(area, 'Live note draft\nUnsaved local line');
@@ -1095,21 +1095,67 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
         previousUpdatedAt: '2026-12-25T05:30:00.000Z',
         updatedAt: '2026-12-25T05:31:00.000Z',
       });
-      // Press Stop BEFORE resolving the slow T0 -> T1 save!
       testState.saveHandler = null;
       clickNode(stopBtn);
     });
+    // Transition phase -> 'uploading' so LiveScratchpad unmounts before T0 -> T1 save resolves (matching production Stop).
+    testState.phase = 'uploading';
+    await rerender(<MeetingRecordPage />, 'en');
+    expect(container.querySelector('[data-testid="record-scratchpad"]')).toBeNull();
 
-    // Now T0 -> T1 save settles -> flush drains queued marker against T1 -> T2 and sends follow-up save with T2!
+    // Now T0 -> T1 save settles while unmounted -> flush still drains queued marker against T1 -> T2 and sends T2!
     await act(async () => {
       resolveSlowSave?.();
       await Promise.resolve();
     });
-    await waitUntil(() => testState.saveCalls.length === 2, 'Stop flush sent follow-up save with rebased T2');
+    await waitUntil(() => testState.saveCalls.length === 2, 'unmounted Stop flush sent follow-up save with rebased T2');
     expect(testState.saveCalls[1]).toEqual({
       meetingId: MEETING_ID_A,
       body: 'Live note draft\nUnsaved local line\n[02:30] [Decision] Approve annual plan',
       basedOn: '2026-12-25T05:31:00.000Z',
+    });
+
+    // 3. Variant without marker: navigate away (full page unmount) while an autosave is in flight after typing more
+    // -> final unmount flush carries full text and settled T1 stamp (zero NOTES_STALE data loss).
+    testState.phase = 'recording';
+    testState.meetingId = MEETING_ID_B;
+    testState.notesBody = '';
+    testState.notesUpdatedAt = null;
+    testState.saveCalls = [];
+    let resolveSlowSaveNoMarker: (() => void) | null = null;
+    testState.saveHandler = async (input) =>
+      new Promise((resolve) => {
+        resolveSlowSaveNoMarker = () => {
+          testState.notesBody = input.body;
+          testState.notesUpdatedAt = '2026-12-25T05:35:00.000Z';
+          resolve({ meetingId: input.meetingId, saved: true, updatedAt: '2026-12-25T05:35:00.000Z' });
+        };
+      });
+    await domHarness.teardownScopedDom();
+    const leaveMount = await mount(<MeetingRecordPage />, 'en');
+    const leaveArea = leaveMount.container.querySelector('[data-testid="scratchpad-textarea"]')!;
+    await act(async () => {
+      typeTextarea(leaveArea, 'First paragraph');
+    });
+    await act(async () => {
+      clickNode(leaveMount.container.querySelector('[data-testid="scratchpad-save"]'));
+    });
+    await waitUntil(() => resolveSlowSaveNoMarker !== null, 'slow save without marker in flight');
+    await act(async () => {
+      typeTextarea(leaveArea, 'First paragraph\nTyped right before leaving');
+    });
+    testState.saveHandler = null;
+    // Unmount entire page before the in-flight save settles.
+    await domHarness.teardownScopedDom();
+    await act(async () => {
+      resolveSlowSaveNoMarker?.();
+      await Promise.resolve();
+    });
+    await waitUntil(() => testState.saveCalls.length === 2, 'unmount flush sent follow-up save with settled T1');
+    expect(testState.saveCalls[1]).toEqual({
+      meetingId: MEETING_ID_B,
+      body: 'First paragraph\nTyped right before leaving',
+      basedOn: '2026-12-25T05:35:00.000Z',
     });
   });
 
