@@ -217,6 +217,18 @@ export function classifyLiveNoteSendError(error: unknown): ErrorClassification {
     }
     return { kind: 'terminal_item', code: 'FAILED' };
   }
+  if (error instanceof Error) {
+    const rec = error as unknown as Record<string, unknown>;
+    const rawStatus = Object.hasOwn(rec, 'status') ? rec.status : undefined;
+    const rawRetryAfter = Object.hasOwn(rec, 'retryAfterMs') ? rec.retryAfterMs : undefined;
+    if (rawStatus === 429 || (typeof rawStatus === 'number' && rawStatus >= 500)) {
+      const retryAfterMs =
+        typeof rawRetryAfter === 'number' && Number.isFinite(rawRetryAfter) && rawRetryAfter > 0
+          ? Math.min(MAX_RETRY_AFTER_CLAMP_MS, Math.max(MIN_RETRY_AFTER_CLAMP_MS, Math.round(rawRetryAfter)))
+          : undefined;
+      return retryAfterMs !== undefined ? { kind: 'retryable', retryAfterMs } : { kind: 'retryable' };
+    }
+  }
   return { kind: 'retryable' };
 }
 
@@ -234,15 +246,16 @@ function composeAttemptSignal(
   timeoutMs: number,
 ): { signal: AbortSignal; cleanup: () => void } {
   const controller = new AbortController();
-  const onParentAbort = () => {
-    clearTimeout(timer);
-    controller.abort(parentSignal?.reason ?? new DOMException('Aborted', 'AbortError'));
-  };
   if (parentSignal?.aborted) {
     controller.abort(parentSignal.reason ?? new DOMException('Aborted', 'AbortError'));
     return { signal: controller.signal, cleanup: () => undefined };
   }
-  const timer = setTimeout(() => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onParentAbort = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    controller.abort(parentSignal?.reason ?? new DOMException('Aborted', 'AbortError'));
+  };
+  timer = setTimeout(() => {
     parentSignal?.removeEventListener('abort', onParentAbort);
     controller.abort(new DOMException('Timeout', 'TimeoutError'));
   }, Math.max(100, timeoutMs));
@@ -250,7 +263,7 @@ function composeAttemptSignal(
   return {
     signal: controller.signal,
     cleanup: () => {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       parentSignal?.removeEventListener('abort', onParentAbort);
     },
   };
@@ -562,11 +575,12 @@ export function createLiveNoteQueue(deps: LiveNoteQueueDeps): LiveNoteQueueContr
           }
           const waitMs = Math.min(FLUSH_RETRY_DELAY_MS, leftMs - 50);
           await new Promise<void>((resolve) => {
+            let t: ReturnType<typeof setTimeout> | undefined;
             const onAbort = () => {
-              clearTimeout(t);
+              if (t !== undefined) clearTimeout(t);
               resolve();
             };
-            const t = setTimeout(() => {
+            t = setTimeout(() => {
               flushOptions.signal.removeEventListener('abort', onAbort);
               resolve();
             }, Math.max(10, waitMs));

@@ -249,12 +249,15 @@ export function mountFloatingBarInTab(config: FloatingBarConfig): boolean {
   let collapsed = false;
   let unmounted = false;
 
+  // Matches LIVE_NOTE_ELAPSED_MAX; kept inline because chrome.scripting.executeScript serializes this function with zero outer refs.
+  const MAX_ELAPSED_SECONDS = 3_599_999;
+
   const currentElapsedMs = (): number => {
     if (paused || resumedAt === null) return bankedElapsedMs;
     return bankedElapsedMs + Math.max(0, Date.now() - resumedAt);
   };
 
-  const currentElapsedSeconds = (): number => Math.min(3_599_999, Math.max(0, Math.floor(currentElapsedMs() / 1000)));
+  const currentElapsedSeconds = (): number => Math.min(MAX_ELAPSED_SECONDS, Math.max(0, Math.floor(currentElapsedMs() / 1000)));
 
   const formatTimer = (ms: number): string => {
     const total = Math.max(0, Math.floor(ms / 1000));
@@ -548,22 +551,49 @@ export function mountFloatingBarInTab(config: FloatingBarConfig): boolean {
 
   const noteSaveBtn = makeControlBtn(config.labels.noteSave, config.labels.noteSave, 'note-save', '#2563eb', '#ffffff');
 
+  let noteSubmitting = false;
+
   const submitQuickNote = (): void => {
-    if (unmounted) return;
+    if (unmounted || noteSubmitting) return;
     const text = noteInput.value.trim();
     if (!text) return;
     const elapsedSeconds = currentElapsedSeconds();
-    noteInput.value = '';
-    void sendRuntimeMessage({ type: 'floating-bar:note', text, elapsedSeconds }).then(applyReplySync);
+    noteSubmitting = true;
+    noteSaveBtn.disabled = true;
+    void sendRuntimeMessage({ type: 'floating-bar:note', text, elapsedSeconds })
+      .then((reply) => {
+        if (unmounted) return;
+        applyReplySync(reply);
+        if (reply && typeof reply === 'object' && (reply as { ok?: unknown }).ok === true) {
+          if (noteInput.value.trim() === text) {
+            noteInput.value = '';
+          }
+        }
+      })
+      .finally(() => {
+        noteSubmitting = false;
+        if (!unmounted) {
+          noteSaveBtn.disabled = false;
+        }
+      });
   };
 
+  const stopBubble = (ev: Event): void => {
+    if (typeof ev.stopPropagation === 'function') {
+      ev.stopPropagation();
+    }
+  };
   noteInput.addEventListener('keydown', (ev: KeyboardEvent) => {
+    stopBubble(ev);
     if (ev.isComposing || ev.keyCode === 229) return;
     if (ev.key === 'Enter') {
       ev.preventDefault();
       submitQuickNote();
     }
   });
+  noteInput.addEventListener('keyup', stopBubble);
+  noteInput.addEventListener('keypress', stopBubble);
+  noteInput.addEventListener('input', stopBubble);
   noteSaveBtn.addEventListener('click', submitQuickNote);
   noteRow.append(noteInput, noteSaveBtn);
 
@@ -633,18 +663,19 @@ export function mountFloatingBarInTab(config: FloatingBarConfig): boolean {
     collapseBtn.title = nextLabel;
   });
 
-  // Drag support via Pointer Events, clamped within viewport.
+  // Drag support via Pointer Events, clamped within viewport; cache bar dimensions on pointerdown to avoid layout thrashing.
   let dragging = false;
   let dragOffsetX = 0;
   let dragOffsetY = 0;
+  let dragWidth = 320;
+  let dragHeight = 80;
 
   const onPointerMove = (ev: PointerEvent): void => {
     if (!dragging || unmounted) return;
     const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 720;
-    const rect = typeof host.getBoundingClientRect === 'function' ? host.getBoundingClientRect() : { width: 320, height: 80 };
-    const maxLeft = Math.max(8, vw - Math.max(120, rect.width) - 8);
-    const maxTop = Math.max(8, vh - Math.max(40, rect.height) - 8);
+    const maxLeft = Math.max(8, vw - Math.max(120, dragWidth) - 8);
+    const maxTop = Math.max(8, vh - Math.max(40, dragHeight) - 8);
     const nextLeft = Math.min(maxLeft, Math.max(8, Math.round(ev.clientX - dragOffsetX)));
     const nextTop = Math.min(maxTop, Math.max(8, Math.round(ev.clientY - dragOffsetY)));
     host.style.setProperty('left', `${nextLeft}px`);
@@ -663,9 +694,14 @@ export function mountFloatingBarInTab(config: FloatingBarConfig): boolean {
     if (unmounted) return;
     dragging = true;
     dragHandle.style.setProperty('cursor', 'grabbing');
-    const rect = typeof host.getBoundingClientRect === 'function' ? host.getBoundingClientRect() : { left: 0, top: 0 };
+    const rect =
+      typeof host.getBoundingClientRect === 'function'
+        ? host.getBoundingClientRect()
+        : { left: 0, top: 0, width: 320, height: 80 };
     dragOffsetX = ev.clientX - rect.left;
     dragOffsetY = ev.clientY - rect.top;
+    dragWidth = Number.isFinite(rect.width) && rect.width > 0 ? rect.width : 320;
+    dragHeight = Number.isFinite(rect.height) && rect.height > 0 ? rect.height : 80;
     if (typeof dragHandle.setPointerCapture === 'function') {
       try {
         dragHandle.setPointerCapture(ev.pointerId);

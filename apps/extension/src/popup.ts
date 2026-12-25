@@ -45,6 +45,7 @@ import {
   formatSessionLiveNotesForCopy,
   LIVE_NOTE_QUICK_TAGS,
   LIVE_NOTE_TEXT_MAX,
+  LIVE_NOTES_SESSION_KEY,
   loadSessionLiveNotes,
   momentTagLabel,
   resolveMomentShortcutTag,
@@ -1060,6 +1061,7 @@ function recordingBanner(
         liveNoteShortcutCleanup();
         liveNoteShortcutCleanup = null;
       }
+      const cleanups: Array<() => void> = [];
       if (typeof document?.addEventListener === 'function') {
         const onPopupKeyDown = (ev: KeyboardEvent) => {
           if (!noteInput.isConnected || liveNoteBusy || stopping || pauseBusy) return;
@@ -1069,22 +1071,58 @@ function recordingBanner(
           activateTag(matched.id);
         };
         document.addEventListener('keydown', onPopupKeyDown);
-        liveNoteShortcutCleanup = () => {
+        cleanups.push(() => {
           document.removeEventListener?.('keydown', onPopupKeyDown);
-        };
+        });
       }
       const sessionArea = chrome.storage?.session;
+      const syncFromSessionQueue = (raw: unknown): void => {
+        if (!noteInput.isConnected || liveNotesMeetingId !== recording.meetingId) return;
+        const persisted = readPersistedLiveNoteQueue(raw);
+        if (persisted && persisted.meetingId.toLowerCase() === recording.meetingId.toLowerCase()) {
+          syncQueueBadge(persisted.items.length);
+        } else {
+          syncQueueBadge(0);
+        }
+      };
       if (sessionArea && typeof sessionArea.get === 'function') {
         void Promise.resolve(sessionArea.get(LIVE_NOTE_QUEUE_SESSION_KEY))
           .then((bag) => {
-            if (!noteInput.isConnected || liveNotesMeetingId !== recording.meetingId) return;
             const raw = bag && typeof bag === 'object' ? (bag as Record<string, unknown>)[LIVE_NOTE_QUEUE_SESSION_KEY] : undefined;
-            const persisted = readPersistedLiveNoteQueue(raw);
-            if (persisted && persisted.meetingId.toLowerCase() === recording.meetingId.toLowerCase()) {
-              syncQueueBadge(persisted.items.length);
-            }
+            if (raw !== undefined) syncFromSessionQueue(raw);
           })
           .catch(() => undefined);
+      }
+      const storageOnChanged = chrome.storage?.onChanged;
+      if (storageOnChanged && typeof storageOnChanged.addListener === 'function') {
+        const onSessionChanged = (
+          changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,
+          areaName: string,
+        ) => {
+          if (areaName !== 'session' || !noteInput.isConnected || liveNotesMeetingId !== recording.meetingId) return;
+          if (Object.hasOwn(changes, LIVE_NOTE_QUEUE_SESSION_KEY)) {
+            syncFromSessionQueue(changes[LIVE_NOTE_QUEUE_SESSION_KEY]?.newValue);
+          }
+          if (Object.hasOwn(changes, LIVE_NOTES_SESSION_KEY) && sessionArea) {
+            void loadSessionLiveNotes(sessionArea, recording.meetingId)
+              .then((entries) => {
+                if (!noteInput.isConnected || liveNotesMeetingId !== recording.meetingId) return;
+                liveNotesEntries = entries;
+                renderLiveNoteList(listEl, liveNotesEntries);
+                syncNotesHeader(liveNotesEntries);
+              })
+              .catch(() => undefined);
+          }
+        };
+        storageOnChanged.addListener(onSessionChanged);
+        cleanups.push(() => {
+          storageOnChanged.removeListener?.(onSessionChanged);
+        });
+      }
+      if (cleanups.length > 0) {
+        liveNoteShortcutCleanup = () => {
+          for (const fn of cleanups) fn();
+        };
       }
     });
 
@@ -1140,11 +1178,14 @@ function recordingBanner(
     clearInterval(ticker);
     ticker = undefined;
     if (isPaused) return;
-    const id = setInterval(() => {
-      if (!clock.isConnected) clearInterval(id);
-      else updateClock();
+    ticker = setInterval(() => {
+      if (!clock.isConnected) {
+        clearInterval(ticker);
+        ticker = undefined;
+      } else {
+        updateClock();
+      }
     }, 1000);
-    ticker = id;
   });
   const label =
     scopeMatch === 'same'

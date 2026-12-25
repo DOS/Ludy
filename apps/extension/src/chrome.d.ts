@@ -47,6 +47,7 @@ declare namespace chrome {
     const session: Area;
     const onChanged: {
       addListener(listener: (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void): void;
+      removeListener(listener: (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void): void;
     };
   }
   namespace identity {

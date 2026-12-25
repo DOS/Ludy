@@ -1319,8 +1319,11 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       expect(importantChip.disabled).toBe(true);
       expect(pricingChip.disabled).toBe(true);
       pricingChip.click();
-      expect(appendedPayloads).toHaveLength(1);
-      expect(deferredAppend.resolve).not.toBeNull();
+      await vi.waitFor(() => {
+        expect(appendedPayloads).toHaveLength(1);
+        expect(deferredAppend.resolve).not.toBeNull();
+      });
+      expect(importantChip.disabled).toBe(true);
       deferredAppend.resolve?.();
       await settle();
 

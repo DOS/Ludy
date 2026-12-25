@@ -48,7 +48,7 @@ import {
   type StartRequest,
   type StopReply,
 } from './messages.ts';
-import { createClient, LudyError } from './api.ts';
+import { createClient, LudyError, parseRetryAfterMs, type FetchLike } from './api.ts';
 import { formatClock } from '@ludy/meeting-recorder';
 import { ENGLISH, T } from './strings.ts';
 import { detectActiveMeetingTab, meetingPlatformLabel } from './meeting-detect.ts';
@@ -285,6 +285,7 @@ const activeRecordings = new Map<string, RecordingState>();
 const terminalQueues = new Map<string, Promise<void>>();
 let inFlightStartScope: RecordingScope | null = null;
 let activeRecordingTabId: number | null = null;
+let floatingBarMountGen = 0;
 const START_NETWORK_TIMEOUT_MS = 3_000;
 
 function extensionLang(): LiveNoteQuickTagLang {
@@ -347,14 +348,19 @@ async function syncActiveFloatingBar(
 async function mountActiveFloatingBar(recording: RecordingState, tabUrlHint?: string): Promise<void> {
   const tabId = recording.tabId ?? activeRecordingTabId;
   if (tabId === null || tabId === undefined) return;
+  const gen = floatingBarMountGen;
+  const isStale = (): boolean =>
+    gen !== floatingBarMountGen || stopInFlight !== null || stoppedRecordingIds.has(recording.meetingId);
+  if (isStale()) return;
   let tabUrl: string | undefined = tabUrlHint;
   if (typeof chrome.tabs?.get === 'function') {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (!tab) return;
+    if (!tab || isStale()) return;
     tabUrl = typeof tab.url === 'string' ? tab.url : undefined;
   }
-  if (!tabUrl) return;
+  if (!tabUrl || isStale()) return;
   const status = await liveNoteQueue.getStatus(recording.meetingId);
+  if (isStale()) return;
   const config = buildFloatingBarConfig({
     recording,
     lang: extensionLang(),
@@ -362,10 +368,15 @@ async function mountActiveFloatingBar(recording: RecordingState, tabUrlHint?: st
     pendingCount: status.pendingCount,
     syncState: status.syncState,
   });
-  await mountFloatingBarIfPermitted(tabId, tabUrl, config, floatingBarApis());
+  const apis = floatingBarApis();
+  const mounted = await mountFloatingBarIfPermitted(tabId, tabUrl, config, apis);
+  if (mounted && isStale()) {
+    await unmountFloatingBarFromTab(tabId, apis).catch(() => undefined);
+  }
 }
 
 async function unmountActiveFloatingBar(tabIdOverride?: number): Promise<void> {
+  floatingBarMountGen += 1;
   const targets = new Set<number>();
   const override = validTabId(tabIdOverride);
   if (override !== undefined) targets.add(override);
@@ -383,6 +394,19 @@ async function unmountActiveFloatingBar(tabIdOverride?: number): Promise<void> {
   await Promise.all([...targets].map((id) => unmountFloatingBarFromTab(id, apis).catch(() => undefined)));
 }
 
+const singleAttemptLiveNoteFetch: FetchLike = async (input, init) => {
+  const res = await fetch(input, init);
+  if (res.status === 429 || res.status === 503) {
+    const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
+    await res.body?.cancel?.().catch(() => undefined);
+    const err = new Error(`HTTP ${res.status}`) as Error & { status: number; retryAfterMs?: number };
+    err.status = res.status;
+    if (retryAfterMs !== undefined) err.retryAfterMs = retryAfterMs;
+    throw err;
+  }
+  return res;
+};
+
 const liveNoteQueue = createLiveNoteQueue({
   getSessionArea: () => chrome.storage?.session,
   sendNote: async (scope, input, options) => {
@@ -396,7 +420,9 @@ const liveNoteQueue = createLiveNoteQueue({
     ) {
       throw new LudyError('NOT_SIGNED_IN', 401, 'Session changed');
     }
-    return createClient(state.apiAddress, account.token).appendMeetingNote(input, options);
+    // Single retry layer: singleAttemptLiveNoteFetch surfaces 429/503 + Retry-After directly to liveNoteQueue
+    // without api.ts retryWhileBusy sleeping across the per-attempt abort window.
+    return createClient(state.apiAddress, account.token, singleAttemptLiveNoteFetch).appendMeetingNote(input, options);
   },
   isScopeStillActive: async (meetingId, scope) => {
     if (stoppedRecordingIds.has(meetingId)) return false;

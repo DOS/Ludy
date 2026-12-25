@@ -174,11 +174,12 @@ function makeFakeTabDom() {
       if (idx !== -1) list.splice(idx, 1);
     },
   });
+  let nextSendMessageReply: unknown = { ok: true, status: 'saved', pendingCount: 0 };
   vi.stubGlobal('chrome', {
     runtime: {
       sendMessage: async (msg: unknown) => {
         sentMessages.push(msg);
-        return { ok: true, status: 'saved', pendingCount: 0 };
+        return nextSendMessageReply;
       },
       onMessage: {
         addListener(cb: (msg: unknown) => void) {
@@ -216,6 +217,9 @@ function makeFakeTabDom() {
     },
     emitRuntimeMessage(msg: unknown) {
       for (const cb of Array.from(runtimeListeners)) cb(msg);
+    },
+    setNextReply(reply: unknown) {
+      nextSendMessageReply = reply;
     },
   };
 }
@@ -355,14 +359,25 @@ describe('floating-bar Closed Shadow DOM, CSP resilience, controls, and shortcut
     });
     expect(dom.sentMessages).toHaveLength(2);
 
-    // Quick-note Enter ignores IME composition and submits on real Enter.
+    // Quick-note Enter ignores IME composition, submits on real Enter, clears only on ok, and preserves draft on error.
     const input = byRole('note-input');
     input.value = 'Gửi hợp đồng hôm nay';
     input.dispatch('keydown', { key: 'Enter', isComposing: true, keyCode: 229, preventDefault: () => undefined });
     expect(dom.sentMessages).toHaveLength(2);
     input.dispatch('keydown', { key: 'Enter', isComposing: false, keyCode: 13, preventDefault: () => undefined });
     expect(dom.sentMessages[2]).toMatchObject({ type: 'floating-bar:note', text: 'Gửi hợp đồng hôm nay' });
-    expect(input.value).toBe('');
+    await vi.waitFor(() => {
+      expect(input.value).toBe('');
+    });
+
+    dom.setNextReply({ ok: false, code: 'QUEUE_FULL', pendingCount: 50 });
+    input.value = 'Bản nháp không bị mất';
+    input.dispatch('keydown', { key: 'Enter', isComposing: false, keyCode: 13, preventDefault: () => undefined });
+    await vi.waitFor(() => {
+      expect(byRole('sync').textContent).toBe('Chờ gửi (50)');
+    });
+    expect(input.value).toBe('Bản nháp không bị mất');
+    dom.setNextReply({ ok: true, status: 'saved', pendingCount: 0 });
 
     // Collapse / expand toggle.
     const collapseBtn = byRole('collapse');
@@ -424,9 +439,11 @@ describe('floating-bar Closed Shadow DOM, CSP resilience, controls, and shortcut
 
   it('gracefully skips mounting with zero console errors when scripting or pinned host permission is missing', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const executeScript = vi.fn<NonNullable<FloatingBarHostApis['scripting']>['executeScript']>(async () => [
-      { result: true as never },
-    ]);
+    const executeScriptCalls: unknown[] = [];
+    const executeScript: NonNullable<FloatingBarHostApis['scripting']>['executeScript'] = async (injection) => {
+      executeScriptCalls.push(injection);
+      return [{ result: true as never }];
+    };
     const config = buildFloatingBarConfig({
       recording: { startedAt: Date.now(), elapsedMs: 0, paused: false },
       lang: 'en',
@@ -440,7 +457,7 @@ describe('floating-bar Closed Shadow DOM, CSP resilience, controls, and shortcut
       scripting: { executeScript },
     });
     expect(deniedScripting).toBe(false);
-    expect(executeScript).not.toHaveBeenCalled();
+    expect(executeScriptCalls).toHaveLength(0);
 
     // Missing host origin permission -> returns false, never calls executeScript.
     const deniedOrigin = await mountFloatingBarIfPermitted(10, 'https://meet.google.com/abc-defg-hij', config, {
@@ -448,7 +465,7 @@ describe('floating-bar Closed Shadow DOM, CSP resilience, controls, and shortcut
       scripting: { executeScript },
     });
     expect(deniedOrigin).toBe(false);
-    expect(executeScript).not.toHaveBeenCalled();
+    expect(executeScriptCalls).toHaveLength(0);
 
     // Non-call URL -> returns false.
     const nonCall = await mountFloatingBarIfPermitted(10, 'https://example.com/blog', config, {
@@ -456,7 +473,7 @@ describe('floating-bar Closed Shadow DOM, CSP resilience, controls, and shortcut
       scripting: { executeScript },
     });
     expect(nonCall).toBe(false);
-    expect(executeScript).not.toHaveBeenCalled();
+    expect(executeScriptCalls).toHaveLength(0);
 
     // Permitted Zoom tab -> injects cleanly.
     const allowedZoom = await mountFloatingBarIfPermitted(10, 'https://us05web.zoom.us/wc/123456789/join', config, {
@@ -464,7 +481,7 @@ describe('floating-bar Closed Shadow DOM, CSP resilience, controls, and shortcut
       scripting: { executeScript },
     });
     expect(allowedZoom).toBe(true);
-    expect(executeScript).toHaveBeenCalledTimes(1);
+    expect(executeScriptCalls).toHaveLength(1);
     expect(errorSpy).not.toHaveBeenCalled();
   });
 });
@@ -512,9 +529,9 @@ describe('background.ts floating-bar trust boundary, pre-stop flush, and cleanup
     let onMessageListener:
       | ((raw: unknown, sender: unknown, respond: (res?: unknown) => void) => boolean | undefined)
       | null = null;
-    let onStorageChanged:
-      | ((changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void)
-      | null = null;
+    const storageChangedListeners: Array<
+      (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void
+    > = [];
 
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (url.endsWith('/api/config')) {
@@ -640,8 +657,9 @@ describe('background.ts floating-bar trust boundary, pre-stop flush, and cleanup
         },
         onChanged: {
           addListener(cb: (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void) {
-            onStorageChanged = cb;
+            storageChangedListeners.push(cb);
           },
+          removeListener() {},
         },
       },
     });
@@ -727,15 +745,17 @@ describe('background.ts floating-bar trust boundary, pre-stop flush, and cleanup
 
     // 7. Org switch storage event also wipes session queue and unmounts cleanly.
     sessionData[LIVE_NOTE_QUEUE_SESSION_KEY] = { meetingId: MEETING_ID, orgId: 'org-1', address: 'https://api.ludy.vn', tokenId: 'tok-1', items: [] };
-    onStorageChanged?.(
-      {
-        'ludy-extension-state': {
-          oldValue: localData['ludy-extension-state'],
-          newValue: { ...(localData['ludy-extension-state'] as Record<string, unknown>), activeOrg: 'org-2' },
+    for (const listener of storageChangedListeners) {
+      listener(
+        {
+          'ludy-extension-state': {
+            oldValue: localData['ludy-extension-state'],
+            newValue: { ...(localData['ludy-extension-state'] as Record<string, unknown>), activeOrg: 'org-2' },
+          },
         },
-      },
-      'local',
-    );
+        'local',
+      );
+    }
     await vi.waitFor(() => {
       expect(sessionData[LIVE_NOTE_QUEUE_SESSION_KEY]).toBeUndefined();
     });
