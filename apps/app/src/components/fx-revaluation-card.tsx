@@ -494,9 +494,9 @@ export function FxRevaluationCard({
     customAsOf === null &&
     askedOverride === null &&
     (isGlobalOrg ? booksEffective.isError && !hasBooksFy && taxProfile.isError && !hasTaxFy : taxProfile.isError && !hasTaxFy);
-  // Keep automatic reads gated strictly on fySettled or a submitted askedOverride; typing a manual date unlocks Work out without triggering a premature Dec 31 read.
+  // Keep automatic reads gated strictly on fySettled or a submitted askedOverride; typing a manual date or acknowledging a failed FYE lookup unlocks Work out without triggering a premature Dec 31 read.
   const readReady = fySettled || askedOverride !== null;
-  const canSubmit = fySettled || customAsOf !== null || askedOverride !== null;
+  const canSubmit = fySettled || fyFailed || customAsOf !== null || askedOverride !== null;
 
   const defaultDate = defaultFxDate(today, resolvedFyEndMonth);
   const asOf = customAsOf ?? defaultDate;
@@ -737,7 +737,7 @@ export function FxRevaluationCard({
                 if (next.has(id)) next.delete(id);
                 else next.add(id);
                 setExcluded(next);
-                setCustomAsOf(asked.asOf);
+                setCustomAsOf((prev) => prev ?? asked.asOf);
                 setVoucherOpen(null);
                 setExportedRowCount(null);
                 // Only the list of invoices left out changes: the rest of the last ask stays, so a half-typed row or rate is neither sent nor lost.
