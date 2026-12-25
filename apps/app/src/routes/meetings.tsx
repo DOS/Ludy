@@ -58,6 +58,7 @@ import { HrMinutesAttachSwitchCard } from '../components/hr-minutes-attach-switc
 import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
 import { MeetingsDailyRitualBar } from '../components/meetings-daily-ritual-bar.tsx';
+import { MeetingCompilationExportDialog, type MeetingCompilationScope } from '../components/meeting-compilation-export-dialog.tsx';
 import { MeetingsHubAttentionBar } from '../components/meetings-hub-attention-bar.tsx';
 import { MeetingHubSmartViewsBar } from '../components/meeting-hub-smart-views-bar.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
@@ -1063,7 +1064,8 @@ export function MeetingsPage() {
   }, [askDeepLinkActive, askDeepLinkSeq, activeTab, activeTool, modalOpen, settingsOpen, askStatusResolved]);
 
   // The week's meeting load (#4770) is for an owner or an admin: no button, no panel and no read for anyone else.
-  const orgRole = useQuery(orpc.org.get.queryOptions()).data?.role;
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+  const orgRole = orgQuery.data?.role;
   const currentUserId = useQuery(orpc.me.get.queryOptions()).data?.userId ?? null;
   const canSeeLoad = orgRole === 'owner' || orgRole === 'admin';
   const canCompileReel = orgRole === 'owner' || orgRole === 'admin' || orgRole === 'member';
@@ -1399,6 +1401,59 @@ export function MeetingsPage() {
     }
   };
 
+  const compilationScope = useMemo<MeetingCompilationScope>(() => {
+    if (filter.partyId !== '') {
+      return {
+        kind: 'party',
+        targetId: filter.partyId,
+        targetName: entityChoices.parties.find((c) => c.id === filter.partyId)?.name,
+      };
+    }
+    if (filter.dealId !== '') {
+      return {
+        kind: 'deal',
+        targetId: filter.dealId,
+        targetName: entityChoices.deals.find((c) => c.id === filter.dealId)?.name,
+      };
+    }
+    if (filter.projectId !== '') {
+      return {
+        kind: 'project',
+        targetId: filter.projectId,
+        targetName: entityChoices.projects.find((c) => c.id === filter.projectId)?.name,
+      };
+    }
+    return {
+      kind: 'hub',
+      targetName: filter.label !== '' ? filter.label : filter.search.trim() !== '' ? filter.search.trim() : undefined,
+    };
+  }, [filter.partyId, filter.dealId, filter.projectId, filter.label, filter.search, entityChoices]);
+
+  const compilationCandidateMeetings = useMemo(() => {
+    if (meetingsQuery.data === undefined && entityMatches === undefined) return undefined;
+    if (filter.dateRange === 'all') return filteredMeetings;
+    const undated = filterAndSortMeetings(
+      listedMeetings,
+      { ...filter, dateRange: 'all' },
+      sort,
+      labelsByMeeting,
+      entityMatchIds,
+      { currentUserId },
+    );
+    return filterMeetingsBySmartChip(undated, activeChip, { currentUserId });
+  }, [
+    meetingsQuery.data,
+    entityMatches,
+    filter,
+    filteredMeetings,
+    listedMeetings,
+    sort,
+    labelsByMeeting,
+    entityMatchIds,
+    currentUserId,
+    activeChip,
+  ]);
+
   return (
     <div className="meetings-page-root space-y-6">
       <div className="meetings-page-header">
@@ -1406,7 +1461,7 @@ export function MeetingsPage() {
           title={t('title')}
           subtitle={t('subtitle')}
           actions={
-            <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:flex-nowrap">
+            <div className="flex flex-wrap items-center gap-2 lg:shrink-0 2xl:flex-nowrap">
               <Button
                 type="button"
                 variant="outline"
@@ -1433,6 +1488,21 @@ export function MeetingsPage() {
                 >
                   {getTeamInsightsCopy(locale).entryButton}
                 </Link>
+              )}
+              {canCompileReel && (
+                <MeetingCompilationExportDialog
+                  slug={slug}
+                  orgId={orgQuery.data?.orgId}
+                  orgName={orgQuery.data?.name}
+                  orgRole={orgRole}
+                  orgMembers={orgQuery.data?.members}
+                  scope={compilationScope}
+                  initialDateRange={filter.dateRange}
+                  meetings={compilationCandidateMeetings}
+                  buttonVariant="outline"
+                  buttonClassName="max-md:min-h-11"
+                  testId="meetings-open-compilation-export"
+                />
               )}
               <Link to="/$slug/meetings/record" params={{ slug }} className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}>
                 {t('record.open')}

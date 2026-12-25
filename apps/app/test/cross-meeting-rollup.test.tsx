@@ -944,4 +944,40 @@ describe('<CrossMeetingRollup /> mounted DOM & integration (#12686)', () => {
     );
     expect(mReassigned.container.textContent).not.toContain('Anh An');
   });
+
+  it('renders the Compilation Export Pack trigger in CrossMeetingRollup (including archived projects) with zero eager RPCs (#12819)', async () => {
+    state.openListImpl = async () => ({
+      rows: [makeActionRow({ id: 'exp-1', title: 'Gửi hợp đồng' })],
+      hasMore: false,
+      totalOpen: 1,
+      overdueCount: 0,
+      partyOptions: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+
+    const { container } = await mount(
+      <CrossMeetingRollup
+        slug="acme"
+        orgId="org-acme"
+        orgRole="member"
+        kind="project"
+        targetId={PROJECT_1}
+        projectName="Dự án kho miền Nam"
+        canRecordNew={false}
+        meetings={[{ meetingId: MEETING_NEW, title: 'Họp chốt giai đoạn', startedAt: '2026-12-20T03:00:00.000Z', openItems: 1 }]}
+      />,
+    );
+
+    // Follow-up CTA is hidden on archived projects, while Compilation Export trigger remains available (read-only export).
+    expect(container.querySelector('[data-testid="cross-meeting-record-followup"]')).toBeNull();
+    const exportBtn = container.querySelector('[data-testid="cross-meeting-export-trigger"]');
+    expect(exportBtn).not.toBeNull();
+    expect(exportBtn?.textContent).toContain('Xuất hồ sơ tổng hợp');
+    expect(exportBtn?.getAttribute('class') ?? '').toContain('max-md:min-h-11');
+
+    // Zero eager compilation RPCs (results.get, highlight.listReel, notesGet, minutesLink.list) on initial mount!
+    const routes = state.rpcCalls.map((c) => c.route).sort();
+    expect(routes).toEqual(['meetings.actionItems.openList', 'meetings.decisions.list']);
+  });
 });

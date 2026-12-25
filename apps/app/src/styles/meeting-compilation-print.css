@@ -1,0 +1,328 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* A4 print layout and light-mode paper styling for Multi-Meeting Compilation Export Pack (#12819). */
+
+@page meeting-compilation-a4 {
+  size: A4;
+  margin: 16mm 14mm 18mm 14mm;
+}
+
+.mc-pdf-standalone-body {
+  font-family: 'Be Vietnam Pro', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: CanvasText;
+  background-color: Canvas;
+  margin: 0;
+  padding: 20px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color-scheme: light;
+}
+
+.mc-pdf-hint {
+  max-width: 210mm;
+  margin: 0 auto 14px;
+  border: 1px dashed color-mix(in srgb, currentColor 32%, transparent);
+  background-color: color-mix(in srgb, currentColor 3%, Canvas);
+  color: color-mix(in srgb, CanvasText 82%, Canvas);
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.mc-pdf-sheet {
+  position: relative;
+  font-family: 'Be Vietnam Pro', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color-scheme: light;
+  background-color: Canvas;
+  color: CanvasText;
+  max-width: 210mm;
+  margin: 0 auto;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 8px;
+  padding: 24px 28px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  box-shadow: 0 1px 3px color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.mc-pdf-cover {
+  border-bottom: 2px solid currentColor;
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+}
+
+.mc-pdf-cover-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.mc-pdf-org {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: CanvasText;
+  margin: 0;
+}
+
+.mc-pdf-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.mc-pdf-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  color: color-mix(in srgb, CanvasText 84%, Canvas);
+  background-color: color-mix(in srgb, currentColor 4%, Canvas);
+}
+
+.mc-pdf-doc-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: CanvasText;
+}
+
+.mc-pdf-scope-title {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: color-mix(in srgb, CanvasText 90%, Canvas);
+  overflow-wrap: anywhere;
+}
+
+.mc-pdf-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 6px 14px;
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  background-color: color-mix(in srgb, currentColor 3%, Canvas);
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 6px;
+  font-size: 12px;
+  color: CanvasText;
+}
+
+.mc-pdf-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 8px;
+  margin: 14px 0 16px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.mc-pdf-kpi {
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background-color: color-mix(in srgb, currentColor 3%, Canvas);
+}
+
+.mc-pdf-kpi-value {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: CanvasText;
+}
+
+.mc-pdf-kpi-label {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: color-mix(in srgb, CanvasText 72%, Canvas);
+}
+
+.mc-pdf-notice {
+  border: 1px dashed color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  background-color: color-mix(in srgb, currentColor 3%, Canvas);
+  color: color-mix(in srgb, CanvasText 84%, Canvas);
+  font-size: 12px;
+}
+
+.mc-pdf-section {
+  margin-bottom: 18px;
+}
+
+.mc-pdf-section-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: CanvasText;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  padding-bottom: 4px;
+  margin: 0 0 10px;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.mc-pdf-meeting-card {
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.mc-pdf-meeting-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.mc-pdf-meeting-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: CanvasText;
+  overflow-wrap: anywhere;
+}
+
+.mc-pdf-meeting-date {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, CanvasText 72%, Canvas);
+}
+
+.mc-pdf-subsection-title {
+  margin: 6px 0 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: color-mix(in srgb, CanvasText 90%, Canvas);
+}
+
+.mc-pdf-paragraph {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mc-pdf-muted {
+  margin: 0;
+  color: color-mix(in srgb, CanvasText 68%, Canvas);
+  font-style: italic;
+}
+
+.mc-pdf-decisions {
+  margin: 0;
+  padding-left: 20px;
+  list-style-type: disc;
+}
+
+.mc-pdf-decisions li {
+  margin-bottom: 6px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+  overflow-wrap: anywhere;
+}
+
+.mc-pdf-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+
+.mc-pdf-table thead {
+  display: table-header-group;
+}
+
+.mc-pdf-table th,
+.mc-pdf-table td {
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: CanvasText;
+}
+
+.mc-pdf-table thead th {
+  background-color: color-mix(in srgb, currentColor 6%, Canvas);
+  font-weight: 700;
+  color: CanvasText;
+}
+
+.mc-pdf-table tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.mc-pdf-col-no {
+  width: 42px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-pdf-col-owner {
+  width: 18%;
+}
+
+.mc-pdf-col-due {
+  width: 15%;
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-pdf-col-meeting {
+  width: 22%;
+}
+
+.mc-pdf-col-time {
+  width: 15%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-pdf-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  font-size: 11px;
+  color: color-mix(in srgb, CanvasText 68%, Canvas);
+}
+
+@media print {
+  .mc-pdf-standalone-body {
+    background-color: Canvas !important;
+    padding: 0 !important;
+  }
+
+  .mc-pdf-no-print {
+    display: none !important;
+  }
+
+  .mc-pdf-sheet {
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    max-width: none !important;
+    page: meeting-compilation-a4;
+  }
+}

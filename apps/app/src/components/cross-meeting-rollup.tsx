@@ -34,6 +34,7 @@ import {
 import { formatSafeDate, resolveLinkedMeetingsSlug } from '../lib/linked-meetings-utils.ts';
 import { installedModules, subscribeOrgModules } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { MeetingCompilationExportDialog } from './meeting-compilation-export-dialog.tsx';
 
 // Keep refetchOnWindowFocus off for sensitive audited reads while refreshing within 60s across navigations.
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
@@ -318,17 +319,31 @@ export function CrossMeetingRollup({
           )}
         </div>
 
-        {showRecordCta && recordSearch !== null && (
-          <Link
-            to="/$slug/meetings/record"
-            params={{ slug: cleanSlug }}
-            search={recordSearch}
-            className={buttonVariants({ variant: 'default', size: 'sm', className: PHONE_TARGET })}
-            data-testid="cross-meeting-record-followup"
-          >
-            {copy.recordFollowUp}
-          </Link>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <MeetingCompilationExportDialog
+            slug={cleanSlug}
+            orgId={cleanOrgId}
+            orgRole={orgRole}
+            orgMembers={orgMembers}
+            scope={{ kind, targetId: cleanTargetId, targetName: projectName }}
+            meetings={meetings}
+            now={now}
+            buttonVariant="outline"
+            buttonSize="sm"
+            testId="cross-meeting-export-trigger"
+          />
+          {showRecordCta && recordSearch !== null && (
+            <Link
+              to="/$slug/meetings/record"
+              params={{ slug: cleanSlug }}
+              search={recordSearch}
+              className={buttonVariants({ variant: 'default', size: 'sm', className: PHONE_TARGET })}
+              data-testid="cross-meeting-record-followup"
+            >
+              {copy.recordFollowUp}
+            </Link>
+          )}
+        </div>
       </div>
 
       {metrics.isStalled && stalledMessage !== null && (
