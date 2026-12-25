@@ -15521,7 +15521,6 @@ export const en = {
       bankPartyRulesLabel: 'Search learned bank party rules',
       bankPartyRulesPlaceholder: 'Search party, masked account, voucher, or approver',
       clear: 'Clear search',
-      clearAccountRulesAria: 'Clear search for learned account rules',
       clearBankAccountRulesAria: 'Clear search for learned bank account rules',
       clearBankPartyRulesAria: 'Clear search for learned bank party rules',
       shown: 'Showing {shown} of {total}',

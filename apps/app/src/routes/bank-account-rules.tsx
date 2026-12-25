@@ -135,7 +135,7 @@ export function BankAccountRulesCard({ canManage, embedded = false }: { canManag
   }, [scopeSlug, scopeEntityId]);
 
   const orgLoadError = !orgMatchesSlug && slug !== undefined && org.error ? org.error : null;
-  const loading = (!orgMatchesSlug && !orgLoadError) || rules.isPending;
+  const loading = orgLoadError ? false : !orgMatchesSlug || rules.isPending;
   const loadError = orgLoadError ?? (orgMatchesSlug ? rules.error : null);
   const scopedRules = orgMatchesSlug ? rules.data : undefined;
   const filteredRules = scopedRules ? filterBankAccountRulesBySearch(scopedRules, effectiveSearchQuery) : [];
@@ -196,7 +196,9 @@ export function BankAccountRulesCard({ canManage, embedded = false }: { canManag
         <p className="sr-only" role="status" aria-live="polite" data-testid="bank-account-rules-live-status">
           {effectiveExportedCount !== null
             ? `${t('title')}: ${filteredRules.length}/${scopedRules.length}. ${tf('csv.exportedStatus', { count: effectiveExportedCount })}`
-            : `${t('title')}: ${t('count', { count: scopedRules.length })}`}
+            : hasSearch
+              ? `${t('title')}: ${filteredRules.length}/${scopedRules.length}`
+              : `${t('title')}: ${t('count', { count: scopedRules.length })}`}
         </p>
       )}
       {loading ? (

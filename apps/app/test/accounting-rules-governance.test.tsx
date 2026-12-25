@@ -292,6 +292,7 @@ describe('accounting-rules-csv pure helpers (#12830)', () => {
     expect(resolveOrgMatchesSlug({ slug: '' }, 'acme')).toEqual({ slug: undefined, orgMatchesSlug: false });
     expect(resolveOrgMatchesSlug({ slug: undefined }, 'acme')).toEqual({ slug: undefined, orgMatchesSlug: false });
     expect(resolveOrgMatchesSlug({}, 'acme')).toEqual({ slug: undefined, orgMatchesSlug: false });
+    expect(resolveOrgMatchesSlug({}, undefined)).toEqual({ slug: undefined, orgMatchesSlug: false });
     expect(resolveOrgMatchesSlug(undefined, 'acme')).toEqual({ slug: undefined, orgMatchesSlug: false });
     expect(resolveOrgMatchesSlug(undefined, undefined)).toEqual({ slug: undefined, orgMatchesSlug: true });
   });
@@ -434,7 +435,7 @@ describe('accounting-rules-csv pure helpers (#12830)', () => {
     expect(bankPartyCsv).not.toContain('UNMASKED-BANK-LINE');
   });
 
-  it('sanitizes audit CSV filenames and performs Blob download with deferred revokeObjectURL', () => {
+  it('sanitizes audit CSV filenames and performs Blob download with deferred revokeObjectURL', async () => {
     expect(sanitizeAccountingRulesCsvFilename('../../\u202EAcme / Rules?.csv')).toBe('acme-rules.csv');
     expect(accountRulesAuditCsvFilename({ orgSlug: 'Acme VN', entityName: 'Công ty An', date: '2026-12-25' })).toBe(
       'acme-vn-cong-ty-an-account-rules-audit-2026-12-25.csv',
@@ -482,7 +483,7 @@ describe('accounting-rules-csv pure helpers (#12830)', () => {
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
       vi.useRealTimers();
-      void harness.teardownScopedDom();
+      await harness.teardownScopedDom();
     }
   });
 });
@@ -583,6 +584,14 @@ describe('Mounted UI tenant hardening, entity COA scoping, live search, and CSV 
     expect(container.querySelector('[data-testid="bank-party-rules-export-csv"]')).toBeNull();
     expect(container.querySelector('[data-testid="account-rules-skeleton"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="bank-account-rules-skeleton"]')).not.toBeNull();
+
+    // Also verify BankPartyRulesCard when expanded via #bank-party-rules fails closed on org mismatch.
+    await domHarness.teardownScopedDom();
+    state.hash = '#bank-party-rules';
+    const partyMount = await mountNode(<BankPartyRulesCard canManage />, 'en');
+    expect(partyMount.container.textContent).not.toContain('Công ty Điện lực Miền Nam');
+    expect(partyMount.container.querySelector('[data-testid="bank-party-rules-export-csv"]')).toBeNull();
+    expect(partyMount.container.querySelector('[data-testid="bank-party-rules-skeleton"]')).not.toBeNull();
   });
 
   it('passes active legalEntityId into orpc.accounts.list in AddKeywordRuleDialog for Global COA', async () => {
@@ -602,8 +611,18 @@ describe('Mounted UI tenant hardening, entity COA scoping, live search, and CSV 
           (call.input as { legalEntityId?: string }).legalEntityId === ENTITY_US,
       ),
     ).toBe(true);
+    // Purchase direction on Global COA shows 5xxx expense/COGS and excludes 4xxx revenue.
     expect(container.textContent).toContain('5100 · Software Subscriptions');
+    expect(container.textContent).not.toContain('4000 · Operating Revenue');
     expect(container.textContent).not.toContain('6422 · Chi phí quản lý doanh nghiệp');
+
+    // Switching to Sale direction on Global COA shows 4xxx revenue and excludes 5xxx expense.
+    const dirSelect = container.querySelector('[data-testid="account-rule-direction-select"]')!;
+    await act(async () => {
+      setSelectValue(dirSelect, 'sale');
+    });
+    expect(container.textContent).toContain('4000 · Operating Revenue');
+    expect(container.textContent).not.toContain('5100 · Software Subscriptions');
   });
 
   it('resets filters, search, and open AddKeywordRuleDialog cleanly on [slug, entity.legalEntityId] switch', async () => {
@@ -662,6 +681,37 @@ describe('Mounted UI tenant hardening, entity COA scoping, live search, and CSV 
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector('[data-testid="bank-account-rules-search"]')?.value).toBe('');
     expect(container.querySelector('ul')?.querySelectorAll('li')).toHaveLength(2);
+
+    // Repeat the same search + inline confirm reset check for BankPartyRulesCard.
+    await domHarness.teardownScopedDom();
+    state.hash = '#bank-party-rules';
+    const partyMount = await mountNode(<BankPartyRulesCard canManage />, 'en');
+    await waitUntil(
+      () => partyMount.container.querySelector('[data-testid="bank-party-rules-search"]') !== null,
+      'bank party rules mounted',
+    );
+    const partySearch = partyMount.container.querySelector('[data-testid="bank-party-rules-search"]')!;
+    await act(async () => {
+      setInputValue(partySearch, '4455');
+    });
+    expect(partyMount.container.querySelector('ul')?.querySelectorAll('li')).toHaveLength(1);
+    const partyRemove = partyMount.container.querySelector('button[aria-label="Remove the rule matching Công ty Điện lực Miền Nam"]')!;
+    await act(async () => {
+      clickNode(partyRemove);
+    });
+    expect(partyMount.container.querySelector('[role="alert"]')).not.toBeNull();
+
+    state.routeParams = { slug: 'acme-vn' };
+    state.org = { slug: 'acme-vn', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' };
+    state.qc.setQueryData(['org', 'get', null], state.org);
+    await partyMount.rerender(<BankPartyRulesCard canManage />);
+    await waitUntil(
+      () => partyMount.container.querySelector('[data-testid="bank-party-rules-search"]') !== null,
+      'bank party rules after slug switch',
+    );
+    expect(partyMount.container.querySelector('[role="alert"]')).toBeNull();
+    expect(partyMount.container.querySelector('[data-testid="bank-party-rules-search"]')?.value).toBe('');
+    expect(partyMount.container.querySelector('ul')?.querySelectorAll('li')).toHaveLength(2);
   });
 
   it('reads live search synchronously at CSV click time and exports formula-safe privacy-safe CSV on all 3 cards', async () => {
@@ -738,6 +788,51 @@ describe('Mounted UI tenant hardening, entity COA scoping, live search, and CSV 
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
+
+    // Exercise BankAccountRulesCard live synchronous search + CSV click export as well.
+    await domHarness.teardownScopedDom();
+    state.hash = '#bank-account-rules';
+    const bankAccountMount = await mountNode(<BankAccountRulesCard canManage={false} />, 'en');
+    await waitUntil(
+      () => bankAccountMount.container.querySelector('[data-testid="bank-account-rules-export-csv"]') !== null,
+      'bank account CSV button rendered',
+    );
+    const origCreateEl2 = document.createElement.bind(document);
+    const baBlobs: Blob[] = [];
+    const baFilenames: string[] = [];
+    const createSpy2 = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const node = origCreateEl2(tag) as unknown as FakeDomNode & { download?: string; click?: () => void };
+      if (tag.toLowerCase() === 'a') {
+        node.click = () => {
+          baFilenames.push(node.download ?? '');
+        };
+      }
+      return node as unknown as HTMLElement;
+    }) as typeof document.createElement);
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      baBlobs.push(blob as Blob);
+      return `blob:ba-test-${baBlobs.length}`;
+    });
+    URL.revokeObjectURL = vi.fn();
+    try {
+      const baSearch = bankAccountMount.container.querySelector('[data-testid="bank-account-rules-search"]')!;
+      fakeValueSetter.call(baSearch, '6425');
+      const baCsvBtn = bankAccountMount.container.querySelector('[data-testid="bank-account-rules-export-csv"]')!;
+      await act(async () => {
+        clickNode(baCsvBtn);
+      });
+      expect(baBlobs).toHaveLength(1);
+      expect(baFilenames[0]).toContain('bank-account-rules-audit.csv');
+      const baCsvText = await baBlobs[0]!.text();
+      expect(baCsvText.startsWith(ACCOUNTING_RULES_CSV_UTF8_BOM)).toBe(true);
+      expect(baCsvText).toContain('"6425"');
+      expect(baCsvText).toContain('"\'+Phí chuyển khoản"');
+      expect(baCsvText).not.toContain('"635"');
+    } finally {
+      createSpy2.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
   });
 
   it('enforces WCAG 2.5.3 verbatim visible-text prefix, >=44px targets, tabular-nums, EN/VI parity, and Vy-only / AGPL guardrails', () => {
@@ -751,7 +846,6 @@ describe('Mounted UI tenant hardening, entity COA scoping, live search, and CSV 
       expect(msgs.csv.exportAccountRulesAria.startsWith(msgs.csv.export)).toBe(true);
       expect(msgs.csv.exportBankAccountRulesAria.startsWith(msgs.csv.export)).toBe(true);
       expect(msgs.csv.exportBankPartyRulesAria.startsWith(msgs.csv.export)).toBe(true);
-      expect(msgs.search.clearAccountRulesAria.startsWith(msgs.search.clear)).toBe(true);
       expect(msgs.search.clearBankAccountRulesAria.startsWith(msgs.search.clear)).toBe(true);
       expect(msgs.search.clearBankPartyRulesAria.startsWith(msgs.search.clear)).toBe(true);
       expect(JSON.stringify(msgs)).not.toContain('—');

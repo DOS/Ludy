@@ -15550,7 +15550,6 @@ export const vi = {
       bankPartyRulesLabel: 'Tìm quy tắc khớp dòng sao kê đã học',
       bankPartyRulesPlaceholder: 'Tìm đối tác, số tài khoản che bớt, chứng từ hoặc người duyệt',
       clear: 'Xóa tìm kiếm',
-      clearAccountRulesAria: 'Xóa tìm kiếm quy tắc định khoản đã học',
       clearBankAccountRulesAria: 'Xóa tìm kiếm quy tắc tài khoản dòng sao kê đã học',
       clearBankPartyRulesAria: 'Xóa tìm kiếm quy tắc khớp dòng sao kê đã học',
       shown: 'Đang hiển thị {shown}/{total}',

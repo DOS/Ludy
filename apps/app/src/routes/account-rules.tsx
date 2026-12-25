@@ -20,7 +20,7 @@ import { FormDialog } from '../components/form-dialog.tsx';
 import { DuplicateHint } from '../components/form-panel.tsx';
 import { ErrorText, Field, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
+import { accountLabel, detectChartStyle, pickableAccounts } from '../lib/accounts.ts';
 import { ACCOUNT_RULE_EVERY_VENDOR, filterPartyChoices, filterRulesByDirection, filterRulesByVendor, ruleVendorOptions } from '../lib/account-rules.ts';
 import {
   accountRulesAuditCsvFilename,
@@ -98,7 +98,7 @@ function VendorPicker({
     ...orpc.parties.pick.queryOptions({ input: { all: true, ...(selected ? { include: [selected.id] } : {}) } }),
     enabled,
   });
-  const serverCapped = initialParties.data?.truncated === true;
+  const serverCapped = enabled && initialParties.data?.truncated === true;
   const searchText = selected ? '' : query;
   const trimmedSearch = searchText.trim().slice(0, 100);
   const debouncedSearch = useDebounced(trimmedSearch, 250);
@@ -106,17 +106,21 @@ function VendorPicker({
     ...orpc.parties.pick.queryOptions({ input: { q: debouncedSearch, all: true } }),
     enabled: enabled && serverCapped && debouncedSearch !== '',
   });
-  const searchSettling = serverCapped && trimmedSearch !== '' && debouncedSearch !== trimmedSearch;
+  const searchSettling = enabled && serverCapped && trimmedSearch !== '' && debouncedSearch !== trimmedSearch;
   const partySource = (() => {
+    if (!enabled) return [];
     const initial = initialParties.data?.items ?? [];
     const extra = serverCapped && debouncedSearch !== '' ? (searchedParties.data?.items ?? []) : [];
     if (extra.length === 0) return initial;
     const seen = new Set(extra.map((p) => p.id));
     return [...extra, ...initial.filter((p) => !seen.has(p.id))];
   })();
-  const serverTruncated = (serverCapped && debouncedSearch !== '' ? searchedParties.data?.truncated : initialParties.data?.truncated) === true;
-  const partiesPending = initialParties.isPending || searchSettling || (serverCapped && debouncedSearch !== '' && searchedParties.isPending);
-  const partiesError = initialParties.error ?? (serverCapped && debouncedSearch !== '' ? searchedParties.error : null);
+  const serverTruncated =
+    enabled &&
+    (serverCapped && debouncedSearch !== '' ? searchedParties.data?.truncated : initialParties.data?.truncated) === true;
+  const partiesPending =
+    enabled && (initialParties.isPending || searchSettling || (serverCapped && debouncedSearch !== '' && searchedParties.isPending));
+  const partiesError = enabled ? (initialParties.error ?? (serverCapped && debouncedSearch !== '' ? searchedParties.error : null)) : null;
   const matched = filterPartyChoices(partySource, searchText);
   const showEveryVendorOption = searchText.trim() === '' || fold(copy.all).includes(fold(searchText.trim()));
   const options: VendorOption[] = [
@@ -323,11 +327,13 @@ export function AddKeywordRuleDialog({
   // A keyword rule is learned for the entity chosen in the shell (#1280); scope accounts.list to that entity so Global/multi-entity COA matches.
   const entity = useChosenEntity();
   const accounts = useQuery({
-    ...orpc.accounts.list.queryOptions(
-      entity.legalEntityId ? { input: { legalEntityId: entity.legalEntityId } } : undefined,
-    ),
+    ...(entity.legalEntityId
+      ? orpc.accounts.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } })
+      : orpc.accounts.list.queryOptions()),
     enabled: entity.ready && orgMatchesSlug,
   });
+  const chartStyle = detectChartStyle(accounts.data ?? []);
+  const chartRegime = chartStyle === 'global' ? 'us_gaap' : undefined;
   const [direction, setDirection] = useState<DocumentDirection>('purchase');
   const [keyword, setKeyword] = useState('');
   const [selectedVendor, setSelectedVendor] = useState<SelectedVendor | null>(null);
@@ -365,7 +371,7 @@ export function AddKeywordRuleDialog({
   function handleDirectionChange(next: DocumentDirection) {
     setDirection(next);
     setVendorError(null);
-    if (accountCode && isRevenueAccount(accountCode) !== (next === 'sale')) {
+    if (accountCode && isRevenueAccount(accountCode, chartRegime) !== (next === 'sale')) {
       setAccountCode('');
     }
   }
@@ -452,7 +458,12 @@ export function AddKeywordRuleDialog({
           <NativeSelect {...control} required className="max-md:min-h-11" value={accountCode} onChange={(e) => setAccountCode(e.target.value)}>
             <NativeSelectOption value="">{t('pickAccount')}</NativeSelectOption>
             {/* Purchase rules allow expense/asset/inventory accounts; sales rules allow revenue accounts (#430, #1452). */}
-            {(orgMatchesSlug ? pickableAccounts(accounts.data ?? [], null, direction) : []).map((a) => (
+            {(!orgMatchesSlug
+              ? []
+              : chartStyle === 'global'
+                ? (accounts.data ?? []).filter((a) => a.active && isRevenueAccount(a.code, chartRegime) === (direction === 'sale'))
+                : pickableAccounts(accounts.data ?? [], null, direction)
+            ).map((a) => (
               <NativeSelectOption key={a.code} value={a.code}>
                 {accountLabel(a)}
               </NativeSelectOption>
@@ -595,7 +606,7 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
   }, [scopeSlug, scopeEntityId]);
 
   const orgLoadError = !orgMatchesSlug && slug !== undefined && org.error ? org.error : null;
-  const loading = (!orgMatchesSlug && !orgLoadError) || rules.isPending;
+  const loading = orgLoadError ? false : !orgMatchesSlug || rules.isPending;
   const loadError = orgLoadError ?? (orgMatchesSlug ? rules.error : null);
   const allRules = orgMatchesSlug ? (rules.data ?? []) : [];
   const hasPurchase = allRules.some((r) => r.direction !== 'sale');
@@ -834,6 +845,7 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
       )}
       {effectiveCanManage && effectiveAdding && (
         <AddKeywordRuleDialog
+          key={scopeKey}
           rules={allRules}
           onCreated={(createdVendorPartyId, createdDirection) => {
             if (effectiveDirectionFilter !== '' && effectiveDirectionFilter !== createdDirection) setDirectionFilter('');

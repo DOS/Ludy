@@ -143,7 +143,7 @@ export function BankPartyRulesCard({ canManage, embedded = false }: { canManage:
     kind === 'account' ? tf('csv.kinds.bankPartyAccount') : tf('csv.kinds.bankPartyText');
 
   const orgLoadError = !orgMatchesSlug && slug !== undefined && org.error ? org.error : null;
-  const loading = (!orgMatchesSlug && !orgLoadError) || rules.isPending;
+  const loading = orgLoadError ? false : !orgMatchesSlug || rules.isPending;
   const loadError = orgLoadError ?? (orgMatchesSlug ? rules.error : null);
   const scopedRules = orgMatchesSlug ? rules.data : undefined;
   const filteredRules = scopedRules ? filterBankPartyRulesBySearch(scopedRules, effectiveSearchQuery, { kindLabel }) : [];
@@ -204,7 +204,9 @@ export function BankPartyRulesCard({ canManage, embedded = false }: { canManage:
         <p className="sr-only" role="status" aria-live="polite" data-testid="bank-party-rules-live-status">
           {effectiveExportedCount !== null
             ? `${t('title')}: ${filteredRules.length}/${scopedRules.length}. ${tf('csv.exportedStatus', { count: effectiveExportedCount })}`
-            : `${t('title')}: ${t('count', { count: scopedRules.length })}`}
+            : hasSearch
+              ? `${t('title')}: ${filteredRules.length}/${scopedRules.length}`
+              : `${t('title')}: ${t('count', { count: scopedRules.length })}`}
         </p>
       )}
       {loading ? (

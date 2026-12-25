@@ -30,14 +30,14 @@ export function resolveOrgMatchesSlug(
   params: { slug?: unknown } | undefined,
   orgSlug: string | undefined,
 ): { slug: string | undefined; orgMatchesSlug: boolean } {
-  const hasSlugParam = params !== undefined && Object.prototype.hasOwnProperty.call(params, 'slug');
   const slug =
     typeof params?.slug === 'string' && params.slug.trim().length > 0 ? params.slug.trim() : undefined;
   const normalizedOrgSlug =
     typeof orgSlug === 'string' && orgSlug.trim().length > 0 ? orgSlug.trim() : undefined;
-  const orgMatchesSlug = hasSlugParam
-    ? slug !== undefined && normalizedOrgSlug === slug
-    : normalizedOrgSlug === undefined;
+  const orgMatchesSlug =
+    params !== undefined
+      ? slug !== undefined && normalizedOrgSlug === slug
+      : normalizedOrgSlug === undefined;
   return { slug, orgMatchesSlug };
 }
 
@@ -168,10 +168,11 @@ export function filterBankPartyRulesBySearch(
   const tokens = tokenizeSearchQuery(query);
   if (tokens.length === 0) return [...rules];
   return rules.filter((rule) => {
+    const maskedAccount = rule.kind === 'account' ? (rule.accountMask ?? '') : '';
     const haystack = fold(
       [
         rule.party.name,
-        rule.accountMask ?? '',
+        maskedAccount,
         rule.kind,
         options?.kindLabel?.(rule.kind) ?? '',
         rule.confirmedBy ?? '',
