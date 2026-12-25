@@ -4968,6 +4968,13 @@ export const en = {
     colStatus: 'Status',
     typeStandard: 'Standard',
     typeCustom: 'Custom',
+    summaryLabel: 'Chart of accounts summary',
+    summaryActive: 'Active: {count}',
+    summaryCustom: 'Custom: {count}',
+    summaryInactive: 'Inactive: {count}',
+    chartStyleVn: 'Vietnam chart',
+    chartStyleGlobal: 'Global chart',
+    csvExported: 'Exported {count} accounts to CSV.',
   },
   misaGoods: {
     title: 'MISA item and warehouse codes',
