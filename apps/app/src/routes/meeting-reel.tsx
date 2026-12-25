@@ -100,6 +100,8 @@ export function MeetingReelPage() {
   );
 
   const [scopeKind, setScopeKind] = useState<HighlightLibraryScopeKind>(() => search.targetKind ?? 'all');
+  const latestSearchRef = useRef<MeetingReelSearch>(search);
+  latestSearchRef.current = search;
   const searchTargetKindRef = useRef(search.targetKind);
   searchTargetKindRef.current = search.targetKind;
   const [includePrivateMarkers, setIncludePrivateMarkers] = useState<boolean>(false);
@@ -322,7 +324,11 @@ export function MeetingReelPage() {
   const updateSearch = useCallback(
     (patch: Partial<MeetingReelSearch>) => {
       if (!slug) return;
-      const next = parseMeetingReelSearch({ ...search, ...patch } as Record<string, unknown>);
+      const next = parseMeetingReelSearch({
+        ...latestSearchRef.current,
+        ...patch,
+      } as Record<string, unknown>);
+      latestSearchRef.current = next;
       void navigate({
         to: '/$slug/meetings/reel',
         params: { slug },
@@ -331,7 +337,7 @@ export function MeetingReelPage() {
         resetScroll: false,
       });
     },
-    [slug, search, navigate],
+    [slug, navigate],
   );
 
   const handleMineToggle = useCallback(

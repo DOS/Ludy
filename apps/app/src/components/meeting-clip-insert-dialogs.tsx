@@ -7,7 +7,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { QUOTE_TEXT_MAX, type Quote, type QuoteSummary } from '@ludy/kernel-contract';
+import {
+  QUOTE_TEXT_MAX,
+  type Deal,
+  type DealCursor,
+  type Quote,
+  type QuoteSummary,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -79,6 +85,10 @@ export function InsertClipToQuoteDialog({
     () => clip?.links.find((l) => l.kind === 'deal') ?? null,
     [clip],
   );
+  const linkedParty = useMemo(
+    () => clip?.links.find((l) => l.kind === 'party') ?? null,
+    [clip],
+  );
   const scrubbedCitation = useMemo(
     () => (clip ? formatScrubbedClipCitation(clip, locale) : ''),
     [clip, locale],
@@ -90,13 +100,26 @@ export function InsertClipToQuoteDialog({
   const [notesDoesNotFit, setNotesDoesNotFit] = useState<boolean>(false);
   const [savedQuote, setSavedQuote] = useState<Quote | null>(null);
   const [fallbackCopyState, setFallbackCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [dealCursor, setDealCursor] = useState<DealCursor | null>(null);
+  const [accumulatedDeals, setAccumulatedDeals] = useState<Deal[]>([]);
+  const fallbackCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initializedQuoteKeyRef = useRef<string>('');
   const selectedQuoteIdRef = useRef<string>('');
   selectedQuoteIdRef.current = selectedQuoteId;
   const openRef = useRef<boolean>(open);
   openRef.current = open;
 
+  useEffect(() => {
+    return () => {
+      if (fallbackCopyTimerRef.current !== null) {
+        clearTimeout(fallbackCopyTimerRef.current);
+        fallbackCopyTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // Reset dialog selection whenever the target clip or open state changes.
+  // Pre-select ONLY the clip's explicitly linked deal; never auto-select an arbitrary deal of another customer.
   useEffect(() => {
     if (!open || !clip) return;
     setSelectedDealId(linkedDeal?.id ?? '');
@@ -105,36 +128,67 @@ export function InsertClipToQuoteDialog({
     setNotesDoesNotFit(false);
     setSavedQuote(null);
     setFallbackCopyState('idle');
+    setDealCursor(null);
+    setAccumulatedDeals([]);
     initializedQuoteKeyRef.current = '';
   }, [open, clip, linkedDeal?.id]);
 
   const queriesActive = open && clip !== null && crmEnabled && canWrite;
 
+  const dealsListInput = useMemo(
+    () => ({
+      limit: 50,
+      ...(linkedParty ? { partyId: linkedParty.id } : {}),
+      ...(dealCursor ? { cursor: dealCursor } : {}),
+    }),
+    [linkedParty, dealCursor],
+  );
+
   const dealsQuery = useQuery({
-    ...orpc.crm.deals.list.queryOptions({ input: { limit: 50 } }),
+    ...orpc.crm.deals.list.queryOptions({ input: dealsListInput }),
     ...SENSITIVE_DIALOG_QUERY_POLICY,
     enabled: queriesActive,
   });
 
+  useEffect(() => {
+    const items = dealsQuery.data?.items;
+    if (!queriesActive || !items || items.length === 0) return;
+    setAccumulatedDeals((prev) => {
+      if (dealCursor === null) return items;
+      const seen = new Set(prev.map((d) => d.id.toLowerCase()));
+      const next = [...prev];
+      for (const item of items) {
+        if (!seen.has(item.id.toLowerCase())) {
+          seen.add(item.id.toLowerCase());
+          next.push(item);
+        }
+      }
+      return next;
+    });
+  }, [queriesActive, dealsQuery.data?.items, dealCursor]);
+
   const dealOptions = useMemo(() => {
-    const map = new Map<string, { id: string; title: string }>();
+    const map = new Map<string, { id: string; title: string; partyName?: string | undefined }>();
     if (linkedDeal) {
-      map.set(linkedDeal.id.toLowerCase(), { id: linkedDeal.id, title: linkedDeal.name });
+      map.set(linkedDeal.id.toLowerCase(), {
+        id: linkedDeal.id,
+        title: linkedDeal.name,
+        partyName: linkedParty?.name,
+      });
     }
-    for (const deal of dealsQuery.data?.items ?? []) {
+    for (const deal of accumulatedDeals) {
       const key = deal.id.toLowerCase();
       if (!map.has(key)) {
-        map.set(key, { id: deal.id, title: deal.title });
+        map.set(key, { id: deal.id, title: deal.title, partyName: deal.partyName });
+      } else {
+        const existing = map.get(key)!;
+        if (!existing.partyName && deal.partyName) {
+          map.set(key, { ...existing, partyName: deal.partyName });
+        }
       }
     }
     return [...map.values()];
-  }, [linkedDeal, dealsQuery.data?.items]);
-
-  // Auto-select the first readable deal if the clip had no linked deal yet.
-  useEffect(() => {
-    if (!queriesActive || selectedDealId !== '' || dealOptions.length === 0) return;
-    setSelectedDealId(dealOptions[0]!.id);
-  }, [queriesActive, selectedDealId, dealOptions]);
+  }, [linkedDeal, linkedParty?.name, accumulatedDeals]);
 
   const byDealQuery = useQuery({
     ...orpc.crm.quotes.byDeal.queryOptions({ input: { dealId: selectedDealId } }),
@@ -206,6 +260,10 @@ export function InsertClipToQuoteDialog({
 
   const handleFallbackCopy = () => {
     if (!scrubbedCitation) return;
+    if (fallbackCopyTimerRef.current !== null) {
+      clearTimeout(fallbackCopyTimerRef.current);
+      fallbackCopyTimerRef.current = null;
+    }
     void (async () => {
       let ok = false;
       try {
@@ -215,6 +273,12 @@ export function InsertClipToQuoteDialog({
         ok = false;
       }
       setFallbackCopyState(ok ? 'copied' : 'failed');
+      if (ok) {
+        fallbackCopyTimerRef.current = setTimeout(() => {
+          setFallbackCopyState('idle');
+          fallbackCopyTimerRef.current = null;
+        }, 2500);
+      }
     })();
   };
 
@@ -305,10 +369,40 @@ export function InsertClipToQuoteDialog({
                   <option value="">{copy.quoteDealPlaceholder}</option>
                   {dealOptions.map((d) => (
                     <option key={d.id} value={d.id}>
-                      {d.title}
+                      {d.partyName && d.partyName.trim() !== ''
+                        ? `${d.title} (${d.partyName})`
+                        : d.title}
                     </option>
                   ))}
                 </NativeSelect>
+                {dealsQuery.error && (
+                  <div className="flex flex-wrap items-center justify-between gap-2" data-testid="quote-insert-deals-error">
+                    <ErrorText>{errorMessage(dealsQuery.error)}</ErrorText>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => void dealsQuery.refetch()}
+                      data-testid="quote-insert-deals-retry"
+                    >
+                      {copy.quoteRetryDeals}
+                    </Button>
+                  </div>
+                )}
+                {dealsQuery.data?.next && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className={PHONE_TARGET}
+                    disabled={dealsQuery.isFetching || saveMutation.isPending}
+                    onClick={() => setDealCursor(dealsQuery.data?.next ?? null)}
+                    data-testid="quote-insert-load-more-deals"
+                  >
+                    {dealsQuery.isFetching ? copy.quoteLoadingMoreDeals : copy.quoteLoadMoreDeals}
+                  </Button>
+                )}
               </div>
 
               {selectedDealId !== '' && byDealQuery.isLoading ? (
@@ -539,6 +633,19 @@ export function InsertClipToQuoteDialog({
           )}
         </div>
 
+        <span className="sr-only" role="status" aria-live="polite" data-testid="quote-insert-copy-status">
+          {fallbackCopyState === 'copied'
+            ? copy.copiedCitationLive
+            : fallbackCopyState === 'failed'
+              ? copy.copyCitationFailedLive
+              : ''}
+        </span>
+        {fallbackCopyState === 'failed' && (
+          <p className="text-xs text-destructive" role="alert" data-testid="quote-insert-copy-error">
+            {copy.copyCitationFailedLive}
+          </p>
+        )}
+
         <DialogFooter>
           <Button
             type="button"
@@ -590,6 +697,8 @@ export function InsertClipToEmailDraftDialog({
   const [clientSafe, setClientSafe] = useState<boolean>(true);
   const [subject, setSubject] = useState<string>('');
   const [body, setBody] = useState<string>('');
+  const [draftDirty, setDraftDirty] = useState<boolean>(false);
+  const [pendingClientSafe, setPendingClientSafe] = useState<boolean | null>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -606,6 +715,8 @@ export function InsertClipToEmailDraftDialog({
   useEffect(() => {
     if (!open || !clip) return;
     setClientSafe(true);
+    setDraftDirty(false);
+    setPendingClientSafe(null);
     const initial = buildClipEmailDraft({
       clip,
       locale,
@@ -618,8 +729,10 @@ export function InsertClipToEmailDraftDialog({
     setCopyState('idle');
   }, [open, clip, locale, slug, origin]);
 
-  const handleToggleClientSafe = (nextChecked: boolean) => {
+  const applyClientSafeMode = (nextChecked: boolean) => {
     setClientSafe(nextChecked);
+    setPendingClientSafe(null);
+    setDraftDirty(false);
     if (!clip) return;
     const regenerated = buildClipEmailDraft({
       clip,
@@ -631,6 +744,14 @@ export function InsertClipToEmailDraftDialog({
     setSubject(regenerated.subject);
     setBody(regenerated.body);
     setCopyState('idle');
+  };
+
+  const handleToggleClientSafe = (nextChecked: boolean) => {
+    if (draftDirty) {
+      setPendingClientSafe(nextChecked);
+      return;
+    }
+    applyClientSafeMode(nextChecked);
   };
 
   const mailto = useMemo(
@@ -702,6 +823,38 @@ export function InsertClipToEmailDraftDialog({
             />
           </div>
 
+          {pendingClientSafe !== null && (
+            <div
+              role="alert"
+              className="space-y-2 rounded-md border border-warning/60 bg-warning/10 p-3 text-xs text-foreground"
+              data-testid="email-insert-mode-confirm"
+            >
+              <p>{copy.emailModeSwitchConfirm}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  className={PHONE_TARGET}
+                  onClick={() => applyClientSafeMode(pendingClientSafe)}
+                  data-testid="email-insert-mode-confirm-apply"
+                >
+                  {copy.emailModeSwitchApply}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  onClick={() => setPendingClientSafe(null)}
+                  data-testid="email-insert-mode-confirm-keep"
+                >
+                  {copy.emailModeSwitchKeep}
+                </Button>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label htmlFor={subjectId} className="text-xs font-medium text-foreground">
               {copy.emailSubjectLabel}
@@ -710,7 +863,10 @@ export function InsertClipToEmailDraftDialog({
               id={subjectId}
               value={subject}
               maxLength={EMAIL_DRAFT_SUBJECT_MAX}
-              onChange={(e) => setSubject(e.target.value)}
+              onChange={(e) => {
+                setSubject(e.target.value);
+                setDraftDirty(true);
+              }}
               data-testid="email-insert-subject"
             />
           </div>
@@ -724,7 +880,10 @@ export function InsertClipToEmailDraftDialog({
               rows={7}
               maxLength={EMAIL_DRAFT_BODY_MAX}
               value={body}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={(e) => {
+                setBody(e.target.value);
+                setDraftDirty(true);
+              }}
               data-testid="email-insert-body"
             />
             {mailto.truncated && (

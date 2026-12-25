@@ -71,6 +71,7 @@ const state = vi.hoisted(() => ({
   meetingsListCalls: 0,
   notesGetCalls: [] as string[],
   crmDealsListCalls: 0,
+  crmDealsListInputs: [] as unknown[],
   crmQuotesByDealCalls: [] as string[],
   crmQuotesGetCalls: [] as string[],
   crmQuotesSavePayloads: [] as unknown[],
@@ -78,7 +79,7 @@ const state = vi.hoisted(() => ({
   reelData: { items: [], truncated: false } as HighlightReel,
   meetingsData: [] as MeetingListItem[],
   notesByMeeting: {} as Record<string, string>,
-  dealsListData: [] as Array<{ id: string; title: string }>,
+  dealsListData: [] as Array<{ id: string; title: string; partyId?: string; partyName?: string }>,
   quotesByDealData: {} as Record<string, QuoteSummary[]>,
   quotesGetData: {} as Record<string, Quote>,
   meError: null as Error | null,
@@ -153,6 +154,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (route === 'crm.deals.list') {
                   state.crmDealsListCalls += 1;
+                  state.crmDealsListInputs.push(opts?.input);
                   return { items: state.dealsListData, next: null };
                 }
                 if (route === 'crm.contacts.list') {
@@ -839,6 +841,7 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     state.meetingsListCalls = 0;
     state.notesGetCalls = [];
     state.crmDealsListCalls = 0;
+    state.crmDealsListInputs = [];
     state.crmQuotesByDealCalls = [];
     state.crmQuotesGetCalls = [];
     state.crmQuotesSavePayloads = [];
@@ -1456,6 +1459,75 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     expect(state.crmQuotesSavePayloads).toHaveLength(1);
     expect((state.crmQuotesSavePayloads[0] as { quoteId: string }).quoteId).toBe(quoteA.id);
     expect(findByTestId(mounted.container, 'quote-insert-saved-status')).not.toBeNull();
+
+    mounted.unmount();
+  });
+
+  it('InsertClipToQuoteDialog never auto-selects an unlinked deal, filters deals by linked party, shows partyName, and renders no Save button until a deal is explicitly picked', async () => {
+    const otherDealId = DEAL_2;
+    state.dealsListData = [
+      {
+        id: otherDealId,
+        partyId: PARTY_1,
+        partyName: 'Công ty Minh Phát',
+        title: 'Gói triển khai Q1',
+      },
+    ];
+    state.quotesByDealData = {
+      [otherDealId]: [makeDraftQuote({ dealId: otherDealId })],
+    };
+    state.quotesGetData = {
+      [QUOTE_DRAFT_1]: makeDraftQuote({ dealId: otherDealId }),
+    };
+
+    const unlinkedDealClip: HighlightLibraryClip = {
+      id: HL_2,
+      source: 'highlight',
+      kind: 'highlight',
+      isPrivate: false,
+      highlightId: HL_2,
+      meetingId: MEETING_1,
+      meetingTitle: 'Họp trao đổi khách hàng Minh Phát',
+      meetingStartedAt: '2026-12-20T03:00:00.000Z',
+      startSeconds: 30,
+      endSeconds: 45,
+      clipEndSeconds: 50,
+      speakerLabel: 'Anh Nam',
+      quote: 'Cần thêm gói hỗ trợ triển khai.',
+      captionPreview: null,
+      mine: true,
+      markedBy: null,
+      hasAudio: true,
+      hasVideo: false,
+      // Party linked, NO deal linked!
+      links: [{ kind: 'party', id: PARTY_1, name: 'Công ty Minh Phát' }],
+    };
+
+    const mounted = mount(
+      <InsertClipToQuoteDialog
+        open
+        onOpenChange={() => undefined}
+        clip={unlinkedDealClip}
+        slug="acme"
+        locale="vi"
+        crmEnabled
+        canWrite
+      />,
+    );
+    await flushMicrotasks();
+
+    // Scoped crm.deals.list by clip's linked partyId.
+    expect(state.crmDealsListInputs).toHaveLength(1);
+    expect((state.crmDealsListInputs[0] as { partyId?: string } | undefined)?.partyId).toBe(PARTY_1);
+
+    // Must NOT auto-select dealOptions[0], must NOT load quotes, and must NOT render a Save button.
+    const dealSelect = findByTestId(mounted.container, 'quote-insert-deal-select')!;
+    expect(dealSelect.value).toBe('');
+    expect(dealSelect.textContent).toContain('Gói triển khai Q1 (Công ty Minh Phát)');
+    expect(state.crmQuotesByDealCalls).toHaveLength(0);
+    expect(state.crmQuotesGetCalls).toHaveLength(0);
+    expect(findByTestId(mounted.container, 'quote-insert-save-btn')).toBeNull();
+    expect(findByTestId(mounted.container, 'quote-insert-no-deal')).not.toBeNull();
 
     mounted.unmount();
   });

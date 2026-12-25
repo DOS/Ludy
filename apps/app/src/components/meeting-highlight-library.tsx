@@ -36,6 +36,7 @@ import {
   parseReelMeetingIds,
   resolveReelLocale,
   resolveReelMediaKind,
+  sanitizeReelQueryParam,
   type MeetingReelClipKindFilter,
   type MeetingReelDateRange,
   type MeetingReelSearch,
@@ -138,7 +139,7 @@ export function MeetingHighlightLibrary({
   }, []);
 
   // Keep local draft synced when URL search.q changes externally (e.g. reset filters or browser navigation),
-  // skipping echoes of our own debounced commit so continued typing is never overwritten.
+  // comparing canonical sanitized values so echoes of our own debounced commit never overwrite continued typing.
   useEffect(() => {
     const incoming = search.q ?? '';
     if (lastCommittedQueryRef.current !== null && incoming === lastCommittedQueryRef.current) {
@@ -146,7 +147,7 @@ export function MeetingHighlightLibrary({
       return;
     }
     lastCommittedQueryRef.current = null;
-    setQueryDraft((prev) => (prev.trim() === incoming ? prev : incoming));
+    setQueryDraft((prev) => ((sanitizeReelQueryParam(prev) ?? '') === incoming ? prev : incoming));
   }, [search.q]);
 
   const commitQueryDraft = useCallback(
@@ -155,11 +156,11 @@ export function MeetingHighlightLibrary({
         clearTimeout(queryTimerRef.current);
         queryTimerRef.current = null;
       }
-      const trimmed = raw.trim();
+      const canonical = sanitizeReelQueryParam(raw) ?? '';
       const current = search.q ?? '';
-      if (trimmed === current) return;
-      lastCommittedQueryRef.current = trimmed;
-      onUpdateSearch({ q: trimmed === '' ? undefined : trimmed });
+      if (canonical === current) return;
+      lastCommittedQueryRef.current = canonical;
+      onUpdateSearch({ q: canonical === '' ? undefined : canonical });
     },
     [search.q, onUpdateSearch],
   );

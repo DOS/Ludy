@@ -198,6 +198,9 @@ export interface HighlightLibraryCopy {
   readonly quoteOpenDealLink: string;
   readonly quoteOpenListLink: string;
   readonly quoteRetryRefresh: string;
+  readonly quoteLoadMoreDeals: string;
+  readonly quoteLoadingMoreDeals: string;
+  readonly quoteRetryDeals: string;
   readonly quoteCrmOffTitle: string;
   readonly quoteCrmOffDesc: string;
   readonly quoteNoDraftTitle: string;
@@ -212,6 +215,9 @@ export interface HighlightLibraryCopy {
   readonly emailClientSafeLabel: string;
   readonly emailClientSafeHintOn: string;
   readonly emailClientSafeHintOff: string;
+  readonly emailModeSwitchConfirm: string;
+  readonly emailModeSwitchApply: string;
+  readonly emailModeSwitchKeep: string;
   readonly emailSubjectLabel: string;
   readonly emailBodyLabel: string;
   readonly emailManualSendNotice: string;
@@ -313,6 +319,9 @@ export const HIGHLIGHT_LIBRARY_COPY: Readonly<Record<HighlightLibraryLocale, Hig
       quoteOpenDealLink: 'Mở tab Báo giá của cơ hội',
       quoteOpenListLink: 'Mở danh sách Báo giá',
       quoteRetryRefresh: 'Tải lại phiên bản mới nhất',
+      quoteLoadMoreDeals: 'Tải thêm cơ hội',
+      quoteLoadingMoreDeals: 'Đang tải thêm...',
+      quoteRetryDeals: 'Thử lại',
       quoteCrmOffTitle: 'Chưa bật ứng dụng Bán hàng (CRM)',
       quoteCrmOffDesc:
         'Bạn vẫn có thể sao chép trích dẫn đã làm sạch bên dưới để dán vào báo giá của mình.',
@@ -333,6 +342,10 @@ export const HIGHLIGHT_LIBRARY_COPY: Readonly<Record<HighlightLibraryLocale, Hig
         'Đang ẩn email, số điện thoại, mã nội bộ, đường dẫn nội bộ và vé phát video.',
       emailClientSafeHintOff:
         'Chế độ đồng nghiệp nội bộ: kèm liên kết cuộc họp nội bộ an toàn (không chứa mã xác thực).',
+      emailModeSwitchConfirm:
+        'Đổi chế độ sẽ tạo lại tiêu đề và nội dung từ trích dẫn, thay thế phần bạn vừa chỉnh sửa.',
+      emailModeSwitchApply: 'Áp dụng mẫu mới',
+      emailModeSwitchKeep: 'Giữ nội dung đang sửa',
       emailSubjectLabel: 'Tiêu đề email',
       emailBodyLabel: 'Nội dung bản nháp email',
       emailManualSendNotice:
@@ -433,6 +446,9 @@ export const HIGHLIGHT_LIBRARY_COPY: Readonly<Record<HighlightLibraryLocale, Hig
       quoteOpenDealLink: 'Open deal Quotes tab',
       quoteOpenListLink: 'Open Quotes list',
       quoteRetryRefresh: 'Reload latest version',
+      quoteLoadMoreDeals: 'Load more deals',
+      quoteLoadingMoreDeals: 'Loading more...',
+      quoteRetryDeals: 'Retry',
       quoteCrmOffTitle: 'CRM app is not enabled',
       quoteCrmOffDesc:
         'You can still copy the scrubbed citation below and paste it into your quote.',
@@ -453,6 +469,10 @@ export const HIGHLIGHT_LIBRARY_COPY: Readonly<Record<HighlightLibraryLocale, Hig
         'Removes emails, phone numbers, internal UUIDs, internal URLs, and media tickets.',
       emailClientSafeHintOff:
         'Internal teammate mode: appends a clean authenticated meeting link without auth tickets.',
+      emailModeSwitchConfirm:
+        'Switching mode regenerates the subject and body from the clip, replacing your current edits.',
+      emailModeSwitchApply: 'Apply new template',
+      emailModeSwitchKeep: 'Keep my edits',
       emailSubjectLabel: 'Email subject',
       emailBodyLabel: 'Email draft body',
       emailManualSendNotice:

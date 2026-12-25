@@ -251,7 +251,7 @@ function isReelDateRange(raw: unknown): raw is Exclude<MeetingReelDateRange, 'al
   );
 }
 
-function sanitizeReelQueryParam(raw: unknown): string | null {
+export function sanitizeReelQueryParam(raw: unknown): string | null {
   const asString =
     typeof raw === 'string'
       ? raw
