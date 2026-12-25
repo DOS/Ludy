@@ -8,7 +8,9 @@ import {
   applyLiveMarkerAppendedEvent,
   applyQuickNoteFormat,
   buildLiveSwitcherValue,
+  clearLiveRecordingTemplateState,
   formatAutoSaveClock,
+  getLiveRecordingTemplateState,
   mergeTemplateHeadings,
   normalizeHeadingKey,
   parseLiveMarkerAppendedDetail,
@@ -18,6 +20,7 @@ import {
   resolveTargetHeadings,
   sanitizeLiveNoteHeading,
   sanitizeLiveNoteLine,
+  setLiveRecordingTemplateState,
 } from '../src/lib/meeting-live-parallel-notes.ts';
 import { getBuiltInPlaybooks } from '../src/lib/meeting-playbooks.ts';
 import { countCodePoints } from '../src/lib/meeting-record-workbench.ts';
@@ -274,6 +277,7 @@ describe('auto-save status state machine and 4H-1 live marker event interop (#12
       basedOn: '2026-12-25T05:15:00.000Z',
       appended: true,
       exceeded: false,
+      staleConflict: false,
     });
 
     // Duplicate line is not appended twice, yet basedOn still rebases cleanly.
@@ -287,6 +291,7 @@ describe('auto-save status state machine and 4H-1 live marker event interop (#12
       basedOn: '2026-12-25T05:16:00.000Z',
       appended: false,
       exceeded: false,
+      staleConflict: false,
     });
 
     // Exceeding NOTES_BODY_MAX refuses truncation AND preserves prior basedOn so NOTES_STALE protection stays intact.
@@ -301,7 +306,58 @@ describe('auto-save status state machine and 4H-1 live marker event interop (#12
       basedOn: '2026-12-25T05:10:00.000Z',
       appended: false,
       exceeded: true,
+      staleConflict: false,
     });
+
+    // When previousUpdatedAt is supplied and mismatches currentBasedOn, refuse to rebase over another tab's edit.
+    const withPrev = parseLiveMarkerAppendedDetail({
+      meetingId: 'm-12746',
+      line: '[03:00] [Hành động] Gửi báo giá',
+      updatedAt: '2026-12-25T05:18:00.000Z',
+      previousUpdatedAt: '2026-12-25T05:17:00.000Z',
+    });
+    expect(withPrev?.previousUpdatedAt).toBe('2026-12-25T05:17:00.000Z');
+    const conflict = applyLiveMarkerAppendedEvent({
+      currentText: 'Ghi chú local',
+      currentBasedOn: '2026-12-25T05:10:00.000Z',
+      detail: withPrev!,
+    });
+    expect(conflict).toEqual({
+      text: 'Ghi chú local',
+      basedOn: '2026-12-25T05:10:00.000Z',
+      appended: false,
+      exceeded: false,
+      staleConflict: true,
+    });
+    const matched = applyLiveMarkerAppendedEvent({
+      currentText: 'Ghi chú local',
+      currentBasedOn: '2026-12-25T05:17:00.000Z',
+      detail: withPrev!,
+    });
+    expect(matched).toEqual({
+      text: 'Ghi chú local\n[03:00] [Hành động] Gửi báo giá',
+      basedOn: '2026-12-25T05:18:00.000Z',
+      appended: true,
+      exceeded: false,
+      staleConflict: false,
+    });
+  });
+
+  it('scopes in-memory live recording template persistence by (orgSlug, userId, meetingId) and clears cleanly', () => {
+    clearLiveRecordingTemplateState();
+    expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBeNull();
+
+    setLiveRecordingTemplateState('acme', 'user-1', 'm-1', 'supplier');
+    expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBe('supplier');
+    expect(getLiveRecordingTemplateState('other-org', 'user-1', 'm-1')).toBeNull();
+    expect(getLiveRecordingTemplateState('acme', 'user-2', 'm-1')).toBeNull();
+    expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-2')).toBeNull();
+
+    setLiveRecordingTemplateState('acme', 'user-1', 'm-1', 'general');
+    expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBe('general');
+
+    clearLiveRecordingTemplateState();
+    expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBeNull();
   });
 
   it('encodes/decodes switcher selections and enforces zero em dashes or coworker chat wording in VI/EN copy', () => {

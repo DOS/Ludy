@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Granola-style Live Parallel Notes UI components (#12746):
-// - MeetingLiveParallelNotesHeader: instant live template & 4E-2 playbook switcher (meetings.setTemplate)
-//   with single-flight lock, stale-scope/epoch guard, cache invalidation, rollback on error, and 1-click
-//   non-destructive heading insertion.
+// - useLiveTemplatePlaybookSync: shared single-flight controller for live template & 4E-2 playbook switching
+//   (meetings.setTemplate) across both LiveScratchpad header switcher and MeetingRecordPlaybookChecklist,
+//   with stale-scope/epoch guard, meetings.get cache invalidation, full rollback (including ticked cues),
+//   and sign-out eviction.
+// - MeetingLiveParallelNotesHeader: instant live template/playbook switcher + 1-click non-destructive heading insertion.
 // - MeetingLiveNotesToolbar: 44px quick formatting toolbar (- [ ] , - , ## ).
 // - MeetingLiveAutoSaveStatus: deterministic auto-save status pill with 1-click Retry on error.
 // - MeetingLiveHandoffFooter: AI-off-safe stop-to-summary handoff indicator.
@@ -20,13 +22,16 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import {
   buildLiveSwitcherValue,
+  clearLiveRecordingTemplateState,
   formatAutoSaveClock,
   getLiveParallelNotesCopy,
   parseLiveSwitcherValue,
   resolveActiveStructureLabel,
   resolveLiveParallelNotesLocale,
   resolveTargetHeadings,
+  setLiveRecordingTemplateState,
   type AutoSaveStatusKind,
+  type LiveSwitcherSelection,
   type QuickFormatAction,
 } from '../lib/meeting-live-parallel-notes.ts';
 import {
@@ -40,34 +45,50 @@ import {
 } from '../lib/meeting-playbooks.ts';
 import { ErrorText } from './ui.tsx';
 
-export interface MeetingLiveParallelNotesHeaderProps {
-  readonly orgSlug: string;
-  readonly userId: string | null;
-  readonly meetingId: string;
+export interface LiveTemplatePlaybookCommit {
   readonly summaryTemplate: BuiltInSummaryTemplate;
   readonly selectedPlaybookId: string;
-  readonly onSyncSelection: (next: {
-    readonly summaryTemplate: BuiltInSummaryTemplate;
-    readonly selectedPlaybookId: string;
-    readonly tickedCues?: ReadonlySet<number> | undefined;
-  }) => void;
-  readonly onInsertHeadings: (headings: readonly string[], activeLabel: string) => void;
-  readonly insertAnnouncement?: { readonly kind: 'status' | 'error'; readonly text: string } | null | undefined;
+  readonly tickedCues?: ReadonlySet<number> | undefined;
 }
 
-export function MeetingLiveParallelNotesHeader({
+export interface LiveTemplatePlaybookSyncController {
+  readonly builtInPlaybooks: readonly MeetingPlaybook[];
+  readonly customPlaybooks: readonly MeetingPlaybook[];
+  readonly allPlaybooks: readonly MeetingPlaybook[];
+  readonly activePlaybook: MeetingPlaybook | null;
+  readonly isSwitching: boolean;
+  readonly switchError: string | null;
+  readonly switchStatus: string;
+  readonly switchBySwitcherValue: (rawValue: string) => void;
+  readonly switchByPlaybookId: (nextPlaybookId: string) => void;
+}
+
+export interface UseLiveTemplatePlaybookSyncParams {
+  readonly orgSlug: string;
+  readonly userId: string | null;
+  readonly meetingId: string | null;
+  readonly summaryTemplate: BuiltInSummaryTemplate;
+  readonly selectedPlaybookId: string;
+  readonly tickedPlaybookCues: ReadonlySet<number>;
+  readonly onCommitSelection: (next: LiveTemplatePlaybookCommit) => void;
+}
+
+/**
+ * Shared single-flight controller for live template & 4E-2 playbook switching during recording.
+ * Routes both `MeetingLiveParallelNotesHeader` and `MeetingRecordPlaybookChecklist` through one lock,
+ * one `meetings.setTemplate` RPC path, stale-scope/epoch guard, cache invalidation, and clean rollback.
+ */
+export function useLiveTemplatePlaybookSync({
   orgSlug,
   userId,
   meetingId,
   summaryTemplate,
   selectedPlaybookId,
-  onSyncSelection,
-  onInsertHeadings,
-  insertAnnouncement,
-}: MeetingLiveParallelNotesHeaderProps) {
+  tickedPlaybookCues,
+  onCommitSelection,
+}: UseLiveTemplatePlaybookSyncParams): LiveTemplatePlaybookSyncController {
   const locale = resolveLiveParallelNotesLocale(useLocale());
   const copy = getLiveParallelNotesCopy(locale);
-  const selectId = useId();
 
   const storageKey = useMemo(() => buildMeetingPlaybooksStorageKey(orgSlug, userId), [orgSlug, userId]);
   const [trackedStorageKey, setTrackedStorageKey] = useState<string | null>(storageKey);
@@ -80,7 +101,7 @@ export function MeetingLiveParallelNotesHeader({
     setCustomPlaybooks(storageKey !== null ? readCustomMeetingPlaybooks(orgSlug, userId) : []);
   }
 
-  const scopeKey = `${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const scopeKey = `${orgSlug}:${userId ?? ''}:${meetingId ?? ''}`;
   const mountedRef = useRef(true);
   const activeScopeRef = useRef(scopeKey);
   activeScopeRef.current = scopeKey;
@@ -94,10 +115,10 @@ export function MeetingLiveParallelNotesHeader({
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [switchStatus, setSwitchStatus] = useState<string>('');
 
-  const onSyncSelectionRef = useRef(onSyncSelection);
-  onSyncSelectionRef.current = onSyncSelection;
-  const latestSelectionRef = useRef({ summaryTemplate, selectedPlaybookId });
-  latestSelectionRef.current = { summaryTemplate, selectedPlaybookId };
+  const onCommitRef = useRef(onCommitSelection);
+  onCommitRef.current = onCommitSelection;
+  const latestStateRef = useRef({ summaryTemplate, selectedPlaybookId, tickedPlaybookCues });
+  latestStateRef.current = { summaryTemplate, selectedPlaybookId, tickedPlaybookCues };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -118,20 +139,20 @@ export function MeetingLiveParallelNotesHeader({
     setSwitchStatus('');
   }, [scopeKey]);
 
-  // Clear in-memory custom playbooks immediately on sign-out, invalidate any in-flight switch, and drop stale custom selection.
   useEffect(
     () =>
       subscribeMeetingPlaybooksSignOut(
         () => {
           scopeEpochRef.current += 1;
           inFlightRef.current = false;
+          clearLiveRecordingTemplateState();
           setIsSwitching(false);
           setSwitchError(null);
           setSwitchStatus('');
           setCustomPlaybooks([]);
-          const cur = latestSelectionRef.current;
+          const cur = latestStateRef.current;
           if (cur.selectedPlaybookId !== '') {
-            onSyncSelectionRef.current({
+            onCommitRef.current({
               summaryTemplate: cur.summaryTemplate,
               selectedPlaybookId: '',
               tickedCues: new Set<number>(),
@@ -156,29 +177,34 @@ export function MeetingLiveParallelNotesHeader({
     [allPlaybooks, selectedPlaybookId],
   );
 
-  const switcherValue = buildLiveSwitcherValue(summaryTemplate, selectedPlaybookId, allPlaybooks);
-  const activeLabel = resolveActiveStructureLabel({ summaryTemplate, activePlaybook, locale });
+  const runSwitch = (selection: LiveSwitcherSelection) => {
+    if (meetingId === null || inFlightRef.current) return;
 
-  const handleSwitcherChange = (rawValue: string) => {
-    if (inFlightRef.current) return;
-    const parsed = parseLiveSwitcherValue(rawValue, allPlaybooks);
-    if (parsed === null) return;
-
-    const nextTemplate = parsed.template;
-    const nextPlaybookId = parsed.playbook ? parsed.playbook.id : '';
-    const previous = { summaryTemplate, selectedPlaybookId };
+    const nextTemplate = selection.template;
+    const nextPlaybookId = selection.playbook ? selection.playbook.id : '';
+    const cur = latestStateRef.current;
+    const previous = {
+      summaryTemplate: cur.summaryTemplate,
+      selectedPlaybookId: cur.selectedPlaybookId,
+      tickedCues: new Set(cur.tickedPlaybookCues),
+    };
     if (nextTemplate === previous.summaryTemplate && nextPlaybookId === previous.selectedPlaybookId) {
       return;
     }
 
     const requestScope = scopeKey;
     const requestOrgSlug = orgSlug;
+    const requestMeetingId = meetingId;
     const requestEpoch = scopeEpochRef.current;
     const requestCacheEpoch = getCacheEpoch(queryClient);
-    const previousLiveState = getLiveRecordingPlaybookState(orgSlug, userId, meetingId);
+    const previousLivePlaybook = getLiveRecordingPlaybookState(orgSlug, userId, requestMeetingId);
+    const previousCues =
+      previousLivePlaybook?.playbookId === previous.selectedPlaybookId && previousLivePlaybook.tickedCues.size > 0
+        ? new Set(previousLivePlaybook.tickedCues)
+        : previous.tickedCues;
     const nextLabel = resolveActiveStructureLabel({
       summaryTemplate: nextTemplate,
-      activePlaybook: parsed.playbook,
+      activePlaybook: selection.playbook,
       locale,
     });
 
@@ -187,24 +213,30 @@ export function MeetingLiveParallelNotesHeader({
     setSwitchError(null);
     setSwitchStatus(copy.switcherUpdating);
 
-    // Sync local recording state and live playbook store optimistically; roll back cleanly on failure.
-    onSyncSelection({ summaryTemplate: nextTemplate, selectedPlaybookId: nextPlaybookId });
+    // Sync local recording state and live template/playbook persistence optimistically; roll back cleanly on failure.
+    const emptyCues = new Set<number>();
+    onCommitRef.current({
+      summaryTemplate: nextTemplate,
+      selectedPlaybookId: nextPlaybookId,
+      tickedCues: emptyCues,
+    });
+    setLiveRecordingTemplateState(orgSlug, userId, requestMeetingId, nextTemplate);
     setLiveRecordingPlaybookState(
       orgSlug,
       userId,
-      meetingId,
-      nextPlaybookId === '' ? null : { playbookId: nextPlaybookId, tickedCues: new Set<number>() },
+      requestMeetingId,
+      nextPlaybookId === '' ? null : { playbookId: nextPlaybookId, tickedCues: emptyCues },
     );
 
     void (async () => {
       try {
         await orpc.meetings.setTemplate.call({
-          meetingId,
+          meetingId: requestMeetingId,
           summaryTemplate: nextTemplate,
         });
         if (activeOrgRef.current === requestOrgSlug && getCacheEpoch(queryClient) === requestCacheEpoch) {
           void queryClient.invalidateQueries({
-            queryKey: orpc.meetings.get.key({ input: { meetingId } }),
+            queryKey: orpc.meetings.get.key({ input: { meetingId: requestMeetingId } }),
           });
         }
         if (!mountedRef.current || activeScopeRef.current !== requestScope || scopeEpochRef.current !== requestEpoch) {
@@ -215,26 +247,19 @@ export function MeetingLiveParallelNotesHeader({
         if (!mountedRef.current || activeScopeRef.current !== requestScope || scopeEpochRef.current !== requestEpoch) {
           return;
         }
-        // Clean rollback of both parent selection (including ticked cues) and live playbook persistence.
-        const restoredCues =
-          previousLiveState?.playbookId === previous.selectedPlaybookId
-            ? new Set(previousLiveState.tickedCues)
-            : new Set<number>();
-        onSyncSelectionRef.current({
+        onCommitRef.current({
           summaryTemplate: previous.summaryTemplate,
           selectedPlaybookId: previous.selectedPlaybookId,
-          tickedCues: restoredCues,
+          tickedCues: previousCues,
         });
+        setLiveRecordingTemplateState(orgSlug, userId, requestMeetingId, previous.summaryTemplate);
         setLiveRecordingPlaybookState(
           orgSlug,
           userId,
-          meetingId,
+          requestMeetingId,
           previous.selectedPlaybookId === ''
             ? null
-            : {
-                playbookId: previous.selectedPlaybookId,
-                tickedCues: restoredCues,
-              },
+            : { playbookId: previous.selectedPlaybookId, tickedCues: previousCues },
         );
         setSwitchStatus('');
         setSwitchError(`${copy.switcherFailedPrefix} ${errorMessage(err)}`);
@@ -247,10 +272,85 @@ export function MeetingLiveParallelNotesHeader({
     })();
   };
 
+  const switchBySwitcherValue = (rawValue: string) => {
+    if (inFlightRef.current) return;
+    const parsed = parseLiveSwitcherValue(rawValue, allPlaybooks);
+    if (parsed === null) return;
+    runSwitch(parsed);
+  };
+
+  const switchByPlaybookId = (nextPlaybookId: string) => {
+    if (inFlightRef.current) return;
+    if (nextPlaybookId === '') {
+      const cur = latestStateRef.current;
+      if (cur.selectedPlaybookId === '') return;
+      const emptyCues = new Set<number>();
+      onCommitRef.current({
+        summaryTemplate: cur.summaryTemplate,
+        selectedPlaybookId: '',
+        tickedCues: emptyCues,
+      });
+      if (meetingId !== null) {
+        setLiveRecordingPlaybookState(orgSlug, userId, meetingId, null);
+      }
+      setSwitchError(null);
+      setSwitchStatus('');
+      return;
+    }
+    const found = allPlaybooks.find((pb) => pb.id === nextPlaybookId) ?? null;
+    if (found === null) return;
+    runSwitch({
+      kind: 'playbook',
+      template: found.baseTemplate,
+      playbook: found,
+    });
+  };
+
+  return {
+    builtInPlaybooks,
+    customPlaybooks,
+    allPlaybooks,
+    activePlaybook,
+    isSwitching,
+    switchError,
+    switchStatus,
+    switchBySwitcherValue,
+    switchByPlaybookId,
+  };
+}
+
+export interface MeetingLiveParallelNotesHeaderProps {
+  readonly summaryTemplate: BuiltInSummaryTemplate;
+  readonly selectedPlaybookId: string;
+  readonly sync: LiveTemplatePlaybookSyncController;
+  readonly onBeforeSwitch?: (() => void) | undefined;
+  readonly onInsertHeadings: (headings: readonly string[], activeLabel: string) => void;
+  readonly insertAnnouncement?: { readonly kind: 'status' | 'error'; readonly text: string } | null | undefined;
+}
+
+export function MeetingLiveParallelNotesHeader({
+  summaryTemplate,
+  selectedPlaybookId,
+  sync,
+  onBeforeSwitch,
+  onInsertHeadings,
+  insertAnnouncement,
+}: MeetingLiveParallelNotesHeaderProps) {
+  const locale = resolveLiveParallelNotesLocale(useLocale());
+  const copy = getLiveParallelNotesCopy(locale);
+  const selectId = useId();
+
+  const switcherValue = buildLiveSwitcherValue(summaryTemplate, selectedPlaybookId, sync.allPlaybooks);
+  const activeLabel = resolveActiveStructureLabel({
+    summaryTemplate,
+    activePlaybook: sync.activePlaybook,
+    locale,
+  });
+
   const handleInsertClick = () => {
     const headings = resolveTargetHeadings({
       template: summaryTemplate,
-      playbook: activePlaybook,
+      playbook: sync.activePlaybook,
       locale,
     });
     onInsertHeadings(headings, activeLabel);
@@ -259,7 +359,7 @@ export function MeetingLiveParallelNotesHeader({
   const liveAnnouncement =
     insertAnnouncement && insertAnnouncement.kind === 'status'
       ? insertAnnouncement.text
-      : switchStatus;
+      : sync.switchStatus;
 
   return (
     <div className="space-y-2 pt-2" data-testid="scratchpad-parallel-header">
@@ -272,8 +372,11 @@ export function MeetingLiveParallelNotesHeader({
             id={selectId}
             className="w-full min-w-0 max-md:min-h-11"
             value={switcherValue}
-            disabled={isSwitching}
-            onChange={(e) => handleSwitcherChange(e.target.value)}
+            disabled={sync.isSwitching}
+            onChange={(e) => {
+              onBeforeSwitch?.();
+              sync.switchBySwitcherValue(e.target.value);
+            }}
             data-testid="scratchpad-template-switcher"
           >
             {MEETING_SUMMARY_TEMPLATES.map((code) => (
@@ -281,12 +384,12 @@ export function MeetingLiveParallelNotesHeader({
                 {`${copy.switcherTemplatePrefix}: ${copy.templateNames[code]}`}
               </NativeSelectOption>
             ))}
-            {builtInPlaybooks.map((pb) => (
+            {sync.builtInPlaybooks.map((pb) => (
               <NativeSelectOption key={`playbook:${pb.id}`} value={`playbook:${pb.id}`}>
                 {`${copy.switcherBuiltInPrefix}: ${pb.title}`}
               </NativeSelectOption>
             ))}
-            {customPlaybooks.map((pb) => (
+            {sync.customPlaybooks.map((pb) => (
               <NativeSelectOption key={`playbook:${pb.id}`} value={`playbook:${pb.id}`}>
                 {`${copy.switcherCustomPrefix}: ${pb.title}`}
               </NativeSelectOption>
@@ -299,7 +402,7 @@ export function MeetingLiveParallelNotesHeader({
           size="sm"
           variant="outline"
           className="min-h-11 shrink-0"
-          disabled={isSwitching}
+          disabled={sync.isSwitching}
           aria-label={copy.insertHeadingsAria(activeLabel)}
           onClick={handleInsertClick}
           data-testid="scratchpad-insert-headings"
@@ -322,9 +425,9 @@ export function MeetingLiveParallelNotesHeader({
           <ErrorText>{insertAnnouncement.text}</ErrorText>
         </div>
       )}
-      {switchError && (
+      {sync.switchError && (
         <div data-testid="scratchpad-template-error">
-          <ErrorText>{switchError}</ErrorText>
+          <ErrorText>{sync.switchError}</ErrorText>
         </div>
       )}
     </div>
@@ -455,52 +558,16 @@ export function MeetingLiveAutoSaveStatus({
 }
 
 export interface MeetingLiveHandoffFooterProps {
-  readonly orgSlug: string;
-  readonly userId: string | null;
   readonly summaryTemplate: BuiltInSummaryTemplate;
-  readonly selectedPlaybookId: string;
+  readonly activePlaybook: MeetingPlaybook | null;
 }
 
 export function MeetingLiveHandoffFooter({
-  orgSlug,
-  userId,
   summaryTemplate,
-  selectedPlaybookId,
+  activePlaybook,
 }: MeetingLiveHandoffFooterProps) {
   const locale = resolveLiveParallelNotesLocale(useLocale());
   const copy = getLiveParallelNotesCopy(locale);
-  const storageKey = useMemo(() => buildMeetingPlaybooksStorageKey(orgSlug, userId), [orgSlug, userId]);
-  const [trackedStorageKey, setTrackedStorageKey] = useState<string | null>(storageKey);
-  const [customPlaybooks, setCustomPlaybooks] = useState<readonly MeetingPlaybook[]>(() =>
-    storageKey !== null ? readCustomMeetingPlaybooks(orgSlug, userId) : [],
-  );
-
-  if (trackedStorageKey !== storageKey) {
-    setTrackedStorageKey(storageKey);
-    setCustomPlaybooks(storageKey !== null ? readCustomMeetingPlaybooks(orgSlug, userId) : []);
-  }
-
-  useEffect(
-    () =>
-      subscribeMeetingPlaybooksSignOut(
-        () => {
-          setCustomPlaybooks([]);
-        },
-        {
-          loadSubscriber: () =>
-            import('../lib/ceremony-boot.ts').then((mod) => mod.subscribeCeremonySignedOut),
-        },
-      ),
-    [],
-  );
-
-  const activePlaybook = useMemo(() => {
-    if (selectedPlaybookId === '') return null;
-    const builtIn = getBuiltInPlaybooks(locale);
-    const foundBuiltIn = builtIn.find((pb) => pb.id === selectedPlaybookId);
-    if (foundBuiltIn) return foundBuiltIn;
-    return customPlaybooks.find((pb) => pb.id === selectedPlaybookId) ?? null;
-  }, [locale, customPlaybooks, selectedPlaybookId]);
 
   const activeLabel = resolveActiveStructureLabel({
     summaryTemplate,

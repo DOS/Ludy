@@ -9,7 +9,10 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NOTES_BODY_MAX, type BuiltInSummaryTemplate } from '@ludy/kernel-contract';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
-import { MEETING_LIVE_MARKER_APPENDED_EVENT } from '../src/lib/meeting-live-parallel-notes.ts';
+import {
+  MEETING_LIVE_MARKER_APPENDED_EVENT,
+  clearLiveRecordingTemplateState,
+} from '../src/lib/meeting-live-parallel-notes.ts';
 import {
   clearAllMeetingPlaybooks,
   saveCustomMeetingPlaybook,
@@ -272,6 +275,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
       writable: true,
     });
     clearAllMeetingPlaybooks(memStorage);
+    clearLiveRecordingTemplateState();
 
     testState.queryClient.clear();
     testState.slug = 'acme';
@@ -292,6 +296,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
 
   afterEach(async () => {
     clearAllMeetingPlaybooks();
+    clearLiveRecordingTemplateState();
     setActiveLocale('vi');
     await domHarness.teardownScopedDom();
     if (originalLocalStorageDescriptor) {
@@ -655,5 +660,150 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
 
     // Vy-only policy: no coworker chat buttons anywhere.
     expect(container.textContent).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)\b/i);
+  });
+
+  it('preserves live switched template across unmount/remount mid-recording and syncs MeetingRecordPlaybookChecklist through setTemplate', async () => {
+    const pendingResolvers: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+    testState.setTemplateHandler = async (input) =>
+      new Promise((resolve, reject) => {
+        pendingResolvers.push({
+          resolve: () => resolve(input),
+          reject,
+        });
+      });
+
+    const { container } = await mount(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () => container.querySelector('[data-testid="record-live-playbook-select"]') !== null,
+      'checklist select mounted',
+    );
+
+    const checklistSelect = container.querySelector('[data-testid="record-live-playbook-select"]')!;
+    const switcher = container.querySelector('[data-testid="scratchpad-template-switcher"]')!;
+
+    // 1. Selecting a playbook from MeetingRecordPlaybookChecklist routes through setTemplate + single-flight lock.
+    await act(async () => {
+      selectValue(checklistSelect, 'bant_discovery');
+    });
+    expect(testState.setTemplateCalls).toEqual([{ meetingId: MEETING_ID_A, summaryTemplate: 'customer' }]);
+    expect(switcher.disabled).toBe(true);
+    expect(switcher.value).toBe('playbook:bant_discovery');
+
+    // Overlapping checklist selection while in flight is ignored.
+    await act(async () => {
+      selectValue(checklistSelect, 'weekly_briefing');
+    });
+    expect(testState.setTemplateCalls).toHaveLength(1);
+
+    // Reject first checklist switch -> rolls back both checklist and header switcher + displays error.
+    await act(async () => {
+      pendingResolvers.shift()?.reject(new Error('Checklist RPC failed'));
+      await Promise.resolve();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="scratchpad-template-error"]') !== null, 'checklist error shown');
+    expect(switcher.value).toBe('template:general');
+    expect(checklistSelect.value).toBe('');
+
+    // 2. Switch to template:supplier, resolve, then unmount and remount mid-recording -> template persists cleanly.
+    await act(async () => {
+      selectValue(switcher, 'template:supplier');
+    });
+    expect(testState.setTemplateCalls).toHaveLength(2);
+    expect(testState.setTemplateCalls[1]).toEqual({ meetingId: MEETING_ID_A, summaryTemplate: 'supplier' });
+    await act(async () => {
+      pendingResolvers.shift()?.resolve();
+      await Promise.resolve();
+    });
+    await waitUntil(() => !switcher.disabled, 'supplier switch resolved');
+
+    await domHarness.teardownScopedDom();
+    const remounted = await mount(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () => remounted.container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value === 'template:supplier',
+      'supplier template restored after remount',
+    );
+    expect(remounted.container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain(
+      'Nhà cung cấp',
+    );
+  });
+
+  it('reconciles auto-save status pill across Stop flush recovery, flush failure + Retry, and flush NOTES_STALE reload', async () => {
+    let mode: 'fail-net' | 'ok' | 'fail-stale' = 'fail-net';
+    testState.saveHandler = async (input) => {
+      if (mode === 'fail-net') {
+        throw new Error('Temporary offline');
+      }
+      if (mode === 'fail-stale') {
+        const err = new Error('Stale notes') as Error & { code?: string };
+        err.code = 'NOTES_STALE';
+        throw err;
+      }
+      testState.notesBody = input.body;
+      testState.notesUpdatedAt = '2026-12-25T05:25:00.000Z';
+      return { meetingId: input.meetingId, saved: input.body !== '', updatedAt: testState.notesUpdatedAt };
+    };
+
+    const { container } = await mount(<MeetingRecordPage />, 'vi');
+    const area = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+    const stopBtn = container.querySelectorAll('button').find((b) => b.textContent.includes('Dừng và tải lên'))!;
+
+    // 1. Autosave fails -> pill is error; then Stop flush succeeds -> clears save.error and transitions pill to saved.
+    await act(async () => {
+      typeTextarea(area, 'Ghi chú cần lưu');
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="scratchpad-save"]'));
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-autosave-status"]')?.getAttribute('data-status') === 'error',
+      'error pill after manual save fail',
+    );
+
+    mode = 'ok';
+    await act(async () => {
+      clickNode(stopBtn);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-autosave-status"]')?.getAttribute('data-status') === 'saved',
+      'saved pill after Stop flush succeeds',
+    );
+    expect(container.querySelector('[data-testid="scratchpad-autosave-retry"]')).toBeNull();
+
+    // 2. Stop flush fails with network error -> pill shows error + Retry button recovers cleanly.
+    mode = 'fail-net';
+    await act(async () => {
+      typeTextarea(area, 'Ghi chú lần 2');
+    });
+    await act(async () => {
+      clickNode(stopBtn);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-autosave-status"]')?.getAttribute('data-status') === 'error',
+      'error pill after Stop flush failure',
+    );
+    expect(container.querySelector('[data-testid="scratchpad-autosave-retry"]')).not.toBeNull();
+
+    mode = 'ok';
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="scratchpad-autosave-retry"]'));
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-autosave-status"]')?.getAttribute('data-status') === 'saved',
+      'saved pill after retry',
+    );
+
+    // 3. Stop flush fails with NOTES_STALE -> pill shows stale + reload button appears.
+    mode = 'fail-stale';
+    await act(async () => {
+      typeTextarea(area, 'Ghi chú xung đột');
+    });
+    await act(async () => {
+      clickNode(stopBtn);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-autosave-status"]')?.getAttribute('data-status') === 'stale',
+      'stale pill after Stop flush NOTES_STALE',
+    );
+    expect(container.querySelector('[data-testid="scratchpad-reload-latest"]')).not.toBeNull();
   });
 });

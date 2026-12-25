@@ -39,6 +39,8 @@ import {
   MeetingLiveHandoffFooter,
   MeetingLiveNotesToolbar,
   MeetingLiveParallelNotesHeader,
+  useLiveTemplatePlaybookSync,
+  type LiveTemplatePlaybookSyncController,
 } from '../components/meeting-live-parallel-notes.tsx';
 import {
   MeetingLiveAudioWatchdog,
@@ -49,7 +51,7 @@ import {
   MeetingRecordPlaybookChecklist,
   MeetingRecordPlaybookPicker,
 } from '../components/meeting-playbook-studio.tsx';
-import { editNotes, notesSaveInput, withinNotesLimit, type NotesDraft } from '../components/meeting-notes.tsx';
+import { editNotes, hasErrorCode, notesSaveInput, withinNotesLimit, type NotesDraft } from '../components/meeting-notes.tsx';
 import { MeetingSeries } from '../components/meeting-series.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
@@ -69,11 +71,14 @@ import {
   MEETING_LIVE_MARKER_APPENDED_EVENT,
   applyLiveMarkerAppendedEvent,
   applyQuickNoteFormat,
+  clearLiveRecordingTemplateState,
   getLiveParallelNotesCopy,
+  getLiveRecordingTemplateState,
   mergeTemplateHeadings,
   parseLiveMarkerAppendedDetail,
   resolveAutoSaveStatus,
   resolveLiveParallelNotesLocale,
+  setLiveRecordingTemplateState,
   type QuickFormatAction,
 } from '../lib/meeting-live-parallel-notes.ts';
 import {
@@ -230,26 +235,18 @@ function RecordPrepContext({
 }
 
 function LiveScratchpad({
-  orgSlug,
-  userId,
   meetingId,
   elapsedMs,
   summaryTemplate,
   selectedPlaybookId,
-  onSyncTemplatePlaybook,
+  templateSync,
   flushRef,
 }: {
-  orgSlug: string;
-  userId: string | null;
   meetingId: string;
   elapsedMs: number;
   summaryTemplate: BuiltInSummaryTemplate;
   selectedPlaybookId: string;
-  onSyncTemplatePlaybook: (next: {
-    readonly summaryTemplate: BuiltInSummaryTemplate;
-    readonly selectedPlaybookId: string;
-    readonly tickedCues?: ReadonlySet<number> | undefined;
-  }) => void;
+  templateSync: LiveTemplatePlaybookSyncController;
   flushRef: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
   const t = useTranslations('meetings');
@@ -267,6 +264,7 @@ function LiveScratchpad({
   const [savedNotice, setSavedNotice] = useState(false);
   const [lastLocalSavedAt, setLastLocalSavedAt] = useState<string | null>(null);
   const [flushing, setFlushing] = useState(false);
+  const [flushError, setFlushError] = useState<unknown>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [flushTick, setFlushTick] = useState(0);
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -292,7 +290,19 @@ function LiveScratchpad({
       copyTimerRef.current = null;
     }
     setCopyState('idle');
+    setFlushError(null);
+    setLastLocalSavedAt(null);
+    setInsertAnnouncement(null);
   }, [meetingId]);
+
+  const prevStructureKeyRef = useRef(`${summaryTemplate}:${selectedPlaybookId}`);
+  useEffect(() => {
+    const nextKey = `${summaryTemplate}:${selectedPlaybookId}`;
+    if (prevStructureKeyRef.current !== nextKey) {
+      prevStructureKeyRef.current = nextKey;
+      setInsertAnnouncement(null);
+    }
+  }, [summaryTemplate, selectedPlaybookId]);
 
   useEffect(() => {
     copyMountedRef.current = true;
@@ -351,13 +361,17 @@ function LiveScratchpad({
         return null;
       });
       setLastLocalSavedAt(done.updatedAt);
+      setFlushError(null);
       setSavedNotice(true);
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
     },
   });
 
-  const stale = (save.error as { code?: string } | null)?.code === 'NOTES_STALE';
+  const saveResetRef = useRef(save.reset);
+  saveResetRef.current = save.reset;
+  const activeSaveError = flushError ?? save.error ?? null;
+  const stale = hasErrorCode(activeSaveError, 'NOTES_STALE');
   const latestRef = useRef({ text, basedOn, dirty, stale, isPending: save.isPending });
   latestRef.current = { text, basedOn, dirty, stale, isPending: save.isPending };
 
@@ -377,6 +391,7 @@ function LiveScratchpad({
       return;
     }
     queuedSaveRef.current = false;
+    setFlushError(null);
     save.mutate(
       { rawText: cur.text, body: cur.text.trim(), basedOn: cur.basedOn },
       {
@@ -456,7 +471,10 @@ function LiveScratchpad({
       );
       entry = { body: bodyToSave, promise: tracked };
       inFlightPromiseRef.current = entry;
-      if (mountedRef.current) setFlushing(true);
+      if (mountedRef.current) {
+        setFlushError(null);
+        setFlushing(true);
+      }
       try {
         const done = await req;
         queryClient.setQueryData(
@@ -466,6 +484,8 @@ function LiveScratchpad({
         // Still on screen (Stop or Live Ask flushed while the scratchpad stays up): the draft now builds on the stamp just saved,
         // or is cleared when unchanged, so the next save does not hit a false NOTES_STALE.
         if (mountedRef.current) {
+          setFlushError(null);
+          saveResetRef.current();
           setLastLocalSavedAt(done.updatedAt);
           setSavedNotice(true);
           setDraft((d) => {
@@ -477,7 +497,10 @@ function LiveScratchpad({
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
         return true;
-      } catch {
+      } catch (err) {
+        if (mountedRef.current) {
+          setFlushError(err);
+        }
         return false;
       } finally {
         clearEntry();
@@ -525,7 +548,9 @@ function LiveScratchpad({
           detail,
           maxCodePoints: NOTES_BODY_MAX,
         });
-        if (!serverMerged.exceeded) {
+        if (serverMerged.staleConflict) {
+          void queryClient.invalidateQueries({ queryKey: notesQueryKey });
+        } else if (!serverMerged.exceeded) {
           queryClient.setQueryData(notesQueryKey, {
             meetingId,
             body: serverMerged.text,
@@ -543,7 +568,9 @@ function LiveScratchpad({
           detail,
           maxCodePoints: NOTES_BODY_MAX,
         });
-        if (preview.exceeded) {
+        if (preview.staleConflict) {
+          void queryClient.invalidateQueries({ queryKey: notesQueryKey });
+        } else if (preview.exceeded) {
           setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
         }
       }
@@ -555,7 +582,7 @@ function LiveScratchpad({
           detail,
           maxCodePoints: NOTES_BODY_MAX,
         });
-        if (merged.exceeded) {
+        if (merged.exceeded || merged.staleConflict) {
           return currentDraft;
         }
         return { text: merged.text, basedOn: merged.basedOn };
@@ -691,7 +718,7 @@ function LiveScratchpad({
   const autoSaveStatus = resolveAutoSaveStatus({
     isSaving: save.isPending || flushing,
     isStale: stale,
-    hasError: Boolean(save.error && !stale),
+    hasError: Boolean(activeSaveError && !stale),
     isDirty: dirty,
     lastSavedAt: effectiveLastSavedAt,
     hasSavedNotice: savedNotice,
@@ -721,15 +748,10 @@ function LiveScratchpad({
           {t('record.scratchpad.private')}
         </CardDescription>
         <MeetingLiveParallelNotesHeader
-          orgSlug={orgSlug}
-          userId={userId}
-          meetingId={meetingId}
           summaryTemplate={summaryTemplate}
           selectedPlaybookId={selectedPlaybookId}
-          onSyncSelection={(next) => {
-            setInsertAnnouncement(null);
-            onSyncTemplatePlaybook(next);
-          }}
+          sync={templateSync}
+          onBeforeSwitch={() => setInsertAnnouncement(null)}
           onInsertHeadings={(headings) => handleInsertHeadings(headings)}
           insertAnnouncement={insertAnnouncement}
         />
@@ -784,7 +806,7 @@ function LiveScratchpad({
           </span>
         </div>
         {limitError && <ErrorText>{limitError}</ErrorText>}
-        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+        {activeSaveError && <ErrorText>{errorMessage(activeSaveError)}</ErrorText>}
         {stale && (
           <Button
             type="button"
@@ -794,6 +816,7 @@ function LiveScratchpad({
             onClick={() => {
               setDraft(null);
               setLastLocalSavedAt(null);
+              setFlushError(null);
               save.reset();
               void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
               areaRef.current?.focus?.();
@@ -871,17 +894,15 @@ function LiveScratchpad({
           >
             {copyAnnouncement}
           </span>
-          {savedNotice && !dirty && !save.isPending && !save.error && (
+          {savedNotice && !dirty && !save.isPending && !flushing && !activeSaveError && (
             <span role="status" className="text-xs text-muted-foreground" data-testid="scratchpad-saved">
               {t('record.scratchpad.saved')}
             </span>
           )}
         </div>
         <MeetingLiveHandoffFooter
-          orgSlug={orgSlug}
-          userId={userId}
           summaryTemplate={summaryTemplate}
-          selectedPlaybookId={selectedPlaybookId}
+          activePlaybook={templateSync.activePlaybook}
         />
       </CardContent>
     </Card>
@@ -903,6 +924,9 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const initialLivePlaybook = activeMeetingId
     ? getLiveRecordingPlaybookState(slug, userId, activeMeetingId)
     : null;
+  const initialLiveTemplate = activeMeetingId
+    ? getLiveRecordingTemplateState(slug, userId, activeMeetingId)
+    : null;
   // A booking opens this screen with its title, contact and calendar event (L1, #2587); project, customer, and deal pages can also prefill context targets (#8913).
   const prefill = useSearch({ strict: false }) as RecordPrefill;
   const urlAgendaId = prefill.agendaId?.trim() || undefined;
@@ -913,14 +937,14 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const activeAgendaId = urlAgendaId ?? selectedAgenda?.id;
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
-  // The minutes template (A4, #3162): the general summary unless the recorder picks another; changeable later on the meeting's page.
-  const [summaryTemplate, setSummaryTemplate] = useState<BuiltInSummaryTemplate>('general');
+  // The minutes template (A4, #3162): the general summary unless the recorder picks another; changeable live or later on the meeting's page.
+  const [summaryTemplate, setSummaryTemplate] = useState<BuiltInSummaryTemplate>(() => initialLiveTemplate ?? 'general');
   const [selectedPlaybookId, setSelectedPlaybookId] = useState<string>(() => initialLivePlaybook?.playbookId ?? '');
   const [tickedPlaybookCues, setTickedPlaybookCues] = useState<ReadonlySet<number>>(
     () => initialLivePlaybook?.tickedCues ?? new Set(),
   );
   const hydratedLiveKeyRef = useRef<string | null>(
-    initialLivePlaybook && userId && activeMeetingId ? `${slug}:${userId}:${activeMeetingId}` : null,
+    (initialLivePlaybook || initialLiveTemplate) && userId && activeMeetingId ? `${slug}:${userId}:${activeMeetingId}` : null,
   );
   const [context, setContext] = useState<MeetingContextValue>(() => ({
     projectId: normalizePrefillId(prefill.projectId),
@@ -996,7 +1020,9 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     setUploadVideoFile(null);
     setFormError(null);
     clearLiveRecordingPlaybookState();
+    clearLiveRecordingTemplateState();
     hydratedLiveKeyRef.current = null;
+    setSummaryTemplate('general');
     setSelectedPlaybookId('');
     setTickedPlaybookCues(new Set());
     // Project, customer and deal ids picked in the org left do not exist in this one.
@@ -1137,23 +1163,30 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       prevActiveMeetingIdRef.current = activeMeetingId;
       if (prev !== null) {
         clearLiveRecordingPlaybookState();
+        clearLiveRecordingTemplateState();
         hydratedLiveKeyRef.current = null;
         if (activeMeetingId !== null) {
           const stored = getLiveRecordingPlaybookState(slug, userId, activeMeetingId);
+          const storedTemplate = getLiveRecordingTemplateState(slug, userId, activeMeetingId);
+          setSummaryTemplate(storedTemplate ?? 'general');
           setSelectedPlaybookId(stored?.playbookId ?? '');
           setTickedPlaybookCues(stored?.tickedCues ?? new Set());
         } else {
+          setSummaryTemplate('general');
           setTickedPlaybookCues(new Set());
         }
         return;
       }
       const empty = new Set<number>();
       setTickedPlaybookCues(empty);
-      if (activeMeetingId !== null && selectedPlaybookId !== '') {
-        setLiveRecordingPlaybookState(slug, userId, activeMeetingId, {
-          playbookId: selectedPlaybookId,
-          tickedCues: empty,
-        });
+      if (activeMeetingId !== null) {
+        setLiveRecordingTemplateState(slug, userId, activeMeetingId, summaryTemplate);
+        if (selectedPlaybookId !== '') {
+          setLiveRecordingPlaybookState(slug, userId, activeMeetingId, {
+            playbookId: selectedPlaybookId,
+            tickedCues: empty,
+          });
+        }
         if (userId) hydratedLiveKeyRef.current = `${slug}:${userId}:${activeMeetingId}`;
       }
       return;
@@ -1162,6 +1195,12 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       const liveKey = `${slug}:${userId}:${activeMeetingId}`;
       if (hydratedLiveKeyRef.current !== liveKey) {
         hydratedLiveKeyRef.current = liveKey;
+        const storedTemplate = getLiveRecordingTemplateState(slug, userId, activeMeetingId);
+        if (storedTemplate !== null) {
+          setSummaryTemplate(storedTemplate);
+        } else {
+          setLiveRecordingTemplateState(slug, userId, activeMeetingId, summaryTemplate);
+        }
         const stored = getLiveRecordingPlaybookState(slug, userId, activeMeetingId);
         if (stored && selectedPlaybookId === '' && tickedPlaybookCues.size === 0) {
           setSelectedPlaybookId(stored.playbookId);
@@ -1174,7 +1213,23 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
         }
       }
     }
-  }, [activeMeetingId, slug, userId, selectedPlaybookId, tickedPlaybookCues]);
+  }, [activeMeetingId, slug, userId, summaryTemplate, selectedPlaybookId, tickedPlaybookCues]);
+  const liveTemplateSync = useLiveTemplatePlaybookSync({
+    orgSlug: slug,
+    userId,
+    meetingId: activeMeetingId,
+    summaryTemplate,
+    selectedPlaybookId,
+    tickedPlaybookCues,
+    onCommitSelection: ({ summaryTemplate: nextTemplate, selectedPlaybookId: nextPlaybookId, tickedCues: nextTickedCues }) => {
+      setSummaryTemplate(nextTemplate);
+      const nextCues = nextTickedCues ? new Set(nextTickedCues) : new Set<number>();
+      if (nextPlaybookId !== selectedPlaybookId || nextTickedCues !== undefined) {
+        setSelectedPlaybookId(nextPlaybookId);
+        setTickedPlaybookCues(nextCues);
+      }
+    },
+  });
   const flushScratchpadRef = useRef<(() => Promise<boolean>) | null>(null);
 
   const store = useMemo<ChunkStore | null>(() => {
@@ -1933,26 +1988,11 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
         <div className="space-y-4">
           <LiveScratchpad
             key={activeMeetingId}
-            orgSlug={slug}
-            userId={userId}
             meetingId={activeMeetingId}
             elapsedMs={elapsed}
             summaryTemplate={summaryTemplate}
             selectedPlaybookId={selectedPlaybookId}
-            onSyncTemplatePlaybook={({ summaryTemplate: nextTemplate, selectedPlaybookId: nextPlaybookId, tickedCues: nextTickedCues }) => {
-              setSummaryTemplate(nextTemplate);
-              const nextCues = nextTickedCues ? new Set(nextTickedCues) : new Set<number>();
-              if (nextPlaybookId !== selectedPlaybookId || nextTickedCues !== undefined) {
-                setSelectedPlaybookId(nextPlaybookId);
-                setTickedPlaybookCues(nextCues);
-                setLiveRecordingPlaybookState(
-                  slug,
-                  userId,
-                  activeMeetingId,
-                  nextPlaybookId === '' ? null : { playbookId: nextPlaybookId, tickedCues: nextCues },
-                );
-              }
-            }}
+            templateSync={liveTemplateSync}
             flushRef={flushScratchpadRef}
           />
           <MeetingRecordPlaybookChecklist
@@ -1961,19 +2001,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
             userId={userId}
             meetingTitle={cleanedTitle}
             selectedPlaybookId={selectedPlaybookId}
-            onSelectPlaybookId={(nextId) => {
-              const empty = new Set<number>();
-              setSelectedPlaybookId(nextId);
-              setTickedPlaybookCues(empty);
-              if (activeMeetingId !== null) {
-                setLiveRecordingPlaybookState(
-                  slug,
-                  userId,
-                  activeMeetingId,
-                  nextId === '' ? null : { playbookId: nextId, tickedCues: empty },
-                );
-              }
-            }}
+            onSelectPlaybookId={liveTemplateSync.switchByPlaybookId}
             tickedCues={tickedPlaybookCues}
             onToggleCue={handleTogglePlaybookCue}
           />

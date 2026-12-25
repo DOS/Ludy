@@ -10,8 +10,10 @@ import {
   type BuiltInSummaryTemplate,
 } from '@ludy/kernel-contract';
 import {
+  buildMeetingPlaybooksStorageKey,
   getMeetingPlaybooksCopy,
   resolvePlaybookLocale,
+  sanitizePlaybookScopeSegment,
   type MeetingPlaybook,
   type PlaybookLocale,
 } from './meeting-playbooks.ts';
@@ -29,6 +31,7 @@ export interface MeetingLiveMarkerAppendedDetail {
   readonly meetingId: string;
   readonly line: string;
   readonly updatedAt: string | null;
+  readonly previousUpdatedAt?: string | null | undefined;
 }
 
 export interface ApplyLiveMarkerResult {
@@ -36,6 +39,7 @@ export interface ApplyLiveMarkerResult {
   readonly basedOn: string | null;
   readonly appended: boolean;
   readonly exceeded: boolean;
+  readonly staleConflict: boolean;
 }
 
 export type MergeHeadingsResult =
@@ -531,12 +535,20 @@ export function parseLiveMarkerAppendedDetail(raw: unknown): MeetingLiveMarkerAp
     typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim() !== ''
       ? rawUpdatedAt.trim()
       : null;
+  if (Object.hasOwn(record, 'previousUpdatedAt')) {
+    const rawPrev = record.previousUpdatedAt;
+    const previousUpdatedAt =
+      typeof rawPrev === 'string' && rawPrev.trim() !== '' ? rawPrev.trim() : null;
+    return { meetingId, line, updatedAt, previousUpdatedAt };
+  }
   return { meetingId, line, updatedAt };
 }
 
 /**
  * Cleanly appends a 4H-1 live marker line if not already present and rebases `basedOn` to `detail.updatedAt`
- * so subsequent scratchpad autosaves do not hit false `NOTES_STALE`. Refuses silently truncating past `maxCodePoints`
+ * so subsequent scratchpad autosaves do not hit false `NOTES_STALE`.
+ * When `detail.previousUpdatedAt` is supplied and differs from `currentBasedOn`, refuses to rebase over an
+ * unseen concurrent edit and flags `staleConflict: true`. Refuses silently truncating past `maxCodePoints`
  * and preserves the prior `basedOn` when length limit prevents appending.
  */
 export function applyLiveMarkerAppendedEvent(params: {
@@ -550,18 +562,30 @@ export function applyLiveMarkerAppendedEvent(params: {
     typeof params.maxCodePoints === 'number' && Number.isFinite(params.maxCodePoints)
       ? Math.max(0, Math.floor(params.maxCodePoints))
       : NOTES_BODY_MAX;
+  if (
+    params.detail.previousUpdatedAt !== undefined &&
+    params.detail.previousUpdatedAt !== params.currentBasedOn
+  ) {
+    return {
+      text: safeText,
+      basedOn: params.currentBasedOn,
+      appended: false,
+      exceeded: false,
+      staleConflict: true,
+    };
+  }
   const cleanLine = sanitizeLiveNoteLine(params.detail.line);
   const rebasedStamp = params.detail.updatedAt ?? params.currentBasedOn;
 
   if (cleanLine === '') {
-    return { text: safeText, basedOn: rebasedStamp, appended: false, exceeded: false };
+    return { text: safeText, basedOn: rebasedStamp, appended: false, exceeded: false, staleConflict: false };
   }
 
   // O(n) check whether this exact marker line is already present.
   if (safeText !== '') {
     for (const existing of safeText.split(/\r?\n/)) {
       if (sanitizeLiveNoteLine(existing) === cleanLine) {
-        return { text: safeText, basedOn: rebasedStamp, appended: false, exceeded: false };
+        return { text: safeText, basedOn: rebasedStamp, appended: false, exceeded: false, staleConflict: false };
       }
     }
   }
@@ -573,10 +597,73 @@ export function applyLiveMarkerAppendedEvent(params: {
 
   if (countCodePoints(next) > safeMax) {
     // Keep prior basedOn so server-side NOTES_STALE protection stays intact when local append could not fit.
-    return { text: safeText, basedOn: params.currentBasedOn, appended: false, exceeded: true };
+    return { text: safeText, basedOn: params.currentBasedOn, appended: false, exceeded: true, staleConflict: false };
   }
 
-  return { text: next, basedOn: rebasedStamp, appended: true, exceeded: false };
+  return { text: next, basedOn: rebasedStamp, appended: true, exceeded: false, staleConflict: false };
+}
+
+interface LiveRecordingTemplateEntry {
+  readonly scopeKey: string;
+  readonly template: BuiltInSummaryTemplate;
+}
+
+let liveRecordingTemplateEntry: LiveRecordingTemplateEntry | null = null;
+
+function buildLiveRecordingTemplateScopeKey(
+  orgSlug: unknown,
+  userId: unknown,
+  meetingId: unknown,
+): string | null {
+  const baseKey = buildMeetingPlaybooksStorageKey(orgSlug, userId);
+  const safeMeetingId = sanitizePlaybookScopeSegment(meetingId);
+  if (baseKey === null || safeMeetingId === '') return null;
+  return `${baseKey}:${safeMeetingId}`;
+}
+
+/**
+ * Reads in-memory live recording template state scoped to `(orgSlug, userId, meetingId)` so navigating
+ * away from `/$slug/meetings/record` and returning mid-recording preserves the active minutes template.
+ */
+export function getLiveRecordingTemplateState(
+  orgSlug: unknown,
+  userId: unknown,
+  meetingId: unknown,
+): BuiltInSummaryTemplate | null {
+  const key = buildLiveRecordingTemplateScopeKey(orgSlug, userId, meetingId);
+  if (key === null || liveRecordingTemplateEntry === null || liveRecordingTemplateEntry.scopeKey !== key) {
+    return null;
+  }
+  return liveRecordingTemplateEntry.template;
+}
+
+/** Saves or clears in-memory live recording template state for `(orgSlug, userId, meetingId)`. */
+export function setLiveRecordingTemplateState(
+  orgSlug: unknown,
+  userId: unknown,
+  meetingId: unknown,
+  template: BuiltInSummaryTemplate | null,
+): void {
+  const key = buildLiveRecordingTemplateScopeKey(orgSlug, userId, meetingId);
+  if (
+    key === null ||
+    template === null ||
+    !(MEETING_SUMMARY_TEMPLATES as readonly string[]).includes(template)
+  ) {
+    if (key === null || liveRecordingTemplateEntry?.scopeKey === key) {
+      liveRecordingTemplateEntry = null;
+    }
+    return;
+  }
+  liveRecordingTemplateEntry = {
+    scopeKey: key,
+    template,
+  };
+}
+
+/** Clears the in-memory live recording template state (called on meeting change, org switch, and sign-out). */
+export function clearLiveRecordingTemplateState(): void {
+  liveRecordingTemplateEntry = null;
 }
 
 /** Encodes the active template/playbook pair into a `<NativeSelect>` option value. */
