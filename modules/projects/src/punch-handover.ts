@@ -123,8 +123,15 @@ function assertExpectedUpdatedAt(
 ): void {
   if (expected === undefined) return;
   if (toIso(actual) !== expected) {
+    if (code === 'PROJECT_PUNCH_ITEM_STALE') {
+      throw new DomainError(
+        'PROJECT_PUNCH_ITEM_STALE',
+        409,
+        'Dữ liệu vừa được cập nhật bởi người khác, vui lòng tải lại trước khi lưu',
+      );
+    }
     throw new DomainError(
-      code,
+      'PROJECT_HANDOVER_STALE',
       409,
       'Dữ liệu vừa được cập nhật bởi người khác, vui lòng tải lại trước khi lưu',
     );
@@ -182,7 +189,7 @@ async function validateOptionalSignEnvelope(
       envelopeId: signEnvelopeId,
     });
   } catch (err) {
-    if (err instanceof DomainError && err.httpStatus === 404) {
+    if (err instanceof DomainError && err.status === 404) {
       throw new DomainError(
         'PROJECT_HANDOVER_SIGN_ENVELOPE_NOT_FOUND',
         404,
@@ -566,7 +573,7 @@ export async function loadProjectPunchListSummary(
   trx: Trx,
   orgId: string,
   projectId: string,
-  now: Date,
+  now: Date = new Date(),
 ): Promise<ProjectPunchListSummary> {
   const todayVn = todayVietnamDate(now);
   const { rows } = await sql<{
@@ -686,7 +693,7 @@ export const projectPunchItemList = defineQuery({
         .orderBy('id', 'desc')
         .limit(input.limit)
         .execute() as Promise<RawPunchItemRow[]>,
-      loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id, ctx.now),
+      loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id),
     ]);
 
     const items = await hydratePunchItemsBatch(ctx.trx, ctx.orgId, project.id, rows);
@@ -824,7 +831,7 @@ export const projectPunchListSummary = defineQuery({
   handler: async (ctx, input): Promise<ProjectPunchListSummaryResult> => {
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
-    const summary = await loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id, ctx.now);
+    const summary = await loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id);
     return {
       summary,
       canManage: canManageProject(ctx.role, userId, project.owner_user_id) && project.status !== 'archived',
@@ -1530,7 +1537,7 @@ export const projectHandoverList = defineQuery({
         .orderBy('id', 'desc')
         .limit(input.limit)
         .execute() as Promise<RawHandoverRow[]>,
-      loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id, ctx.now),
+      loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id),
     ]);
 
     const profiles = await memberProfilesMap(
@@ -1562,7 +1569,7 @@ export const projectHandoverGet = defineQuery({
         .where('project_id', '=', project.id)
         .where('id', '=', input.handoverId)
         .executeTakeFirst() as Promise<RawHandoverRow | undefined>,
-      loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id, ctx.now),
+      loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id),
     ]);
     if (!row) throw handoverNotFound();
 

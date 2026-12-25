@@ -120,7 +120,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
   const stubSignEnvelopeGet = defineQuery({
     name: 'sign.envelope.get',
     input: z.strictObject({ envelopeId: z.string().uuid() }),
-    access: { roles: ['owner', 'admin', 'member', 'viewer'] },
+    access: ['owner', 'admin', 'member', 'viewer'],
     handler: async (ctx, input) => {
       const env = mockSignEnvelopes.get(`${ctx.orgId}:${input.envelopeId}`);
       if (!env) throw new DomainError('NOT_FOUND', 404, 'Envelope not found');
@@ -883,6 +883,28 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       sourceId: privateProject.projectId,
     });
 
+    // Unknown or cross-org signEnvelopeId MUST reject with PROJECT_HANDOVER_SIGN_ENVELOPE_NOT_FOUND
+    // (maps DomainError with status === 404 from sign.envelope.get).
+    const unknownEnvId = randomUUID();
+    const otherOrgEnvId = randomUUID();
+    mockSignEnvelopes.set(`${otherOrgId}:${otherOrgEnvId}`, {
+      id: otherOrgEnvId,
+      status: 'completed',
+      sourceKind: 'project_acceptance',
+      sourceId: project.projectId,
+    });
+    for (const missingEnvId of [unknownEnvId, otherOrgEnvId]) {
+      await expectErrorCode(
+        exec(orgId, owner.userId, 'projects.handover.create', {
+          projectId: project.projectId,
+          title: 'Unknown or cross-org eSign handover',
+          handoverDate: '2026-12-26',
+          signEnvelopeId: missingEnvId,
+        }),
+        'PROJECT_HANDOVER_SIGN_ENVELOPE_NOT_FOUND',
+      );
+    }
+
     // Wrong sourceKind, another project's envelope, and declined/voided/expired envelopes are all rejected at link time.
     for (const badEnvId of [
       wrongKindEnvId,
@@ -1108,10 +1130,10 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       {
         projectId: project.projectId,
         label: 'Client Handover Portal',
-        expiryDays: 30,
+        expiresInDays: 30,
       },
     );
-    const rawToken = portalLink.path.split('#')[1]!;
+    const rawToken = portalLink.token;
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');
 
     const { rows: portalRows } = await sql<{ page: unknown }>`
