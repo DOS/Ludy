@@ -10,6 +10,7 @@
 //   (global AI kill switch, org/crm/social kill switches, conversation_setting.auto_draft, and AI budget meter),
 //   and returns strictly zero-PII numeric aggregates plus deterministic VI/EN fallback parity for Uy's monthly brief.
 import { sql } from 'kysely';
+import { z } from 'zod';
 import {
   ATTRIBUTION_REPORT_MAX_ROWS,
   ATTRIBUTION_SOURCE_KINDS,
@@ -29,6 +30,9 @@ import {
   type AttributionModel,
   type AttributionReport,
   type AttributionSourceKind,
+  type CampaignQrOfflineAttribution,
+  type CampaignQrOfflineAttributionCampaign,
+  type CampaignQrPlacement,
   type PublicUtmFields,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -72,6 +76,7 @@ export interface AttributionBriefSourceOutput {
   hasConnectedAds: boolean;
   totals: AttributionReport['totals'];
   topRows: AttributionBriefAggregateRow[];
+  offlineQr?: CampaignQrOfflineAttribution;
   allowedFigures: string[];
   deterministicSummary: string;
   deterministicTakeaways: string[];
@@ -1452,6 +1457,129 @@ export async function loadAttributionReport(
   const rows = allRows.length > ATTRIBUTION_REPORT_MAX_ROWS ? allRows.slice(0, ATTRIBUTION_REPORT_MAX_ROWS) : allRows;
   const referralRoi = await computeReferralRoiSummaryInTrx(ctx, input.days);
 
+  // Optional offline QR studio scan & campaign-to-revenue attribution rollup (#12630, Wave H4):
+  // crosses module boundary strictly via ctx.query('social.campaign_qr.attribution_summary') with zero cross-schema SQL.
+  let socialQrSummary: {
+    activeCodes: number;
+    totalScans: number;
+    byCampaign: Array<{ utmCampaign: string; name: string; placement: CampaignQrPlacement; scans: number }>;
+  } | null = null;
+  if (ctx.installed('social')) {
+    try {
+      const qrRes = await ctx.query<{
+        activeCodes: number;
+        totalScans: number;
+        byCampaign: Array<{ utmCampaign: string; name: string; placement: CampaignQrPlacement; scans: number }>;
+      }>('social.campaign_qr.attribution_summary', { fromDay, toDay });
+      if (qrRes.status === 'ok') {
+        socialQrSummary = qrRes.value;
+      }
+    } catch (error: unknown) {
+      if (!(error instanceof DomainError && (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED'))) {
+        throw error;
+      }
+    }
+  }
+
+  let qrLeads = 0;
+  let qrDeals = 0;
+  let qrWonDeals = 0;
+  const qrRevenueMap = new Map<string, { revenue: DecimalValue; wonDeals: number }>();
+  const qrByCampaign = new Map<
+    string,
+    {
+      utmCampaign: string;
+      leads: number;
+      wonDeals: number;
+      revenueMap: Map<string, { revenue: DecimalValue; wonDeals: number }>;
+    }
+  >();
+
+  for (const row of allRows) {
+    if ((row.utmSource ?? '').toLowerCase() !== 'qr' || (row.utmMedium ?? '').toLowerCase() !== 'offline') {
+      continue;
+    }
+    qrLeads += row.leads;
+    qrDeals += row.deals;
+    qrWonDeals += row.wonDeals;
+    for (const rev of row.revenueByCurrency) {
+      addCurrencyMap(qrRevenueMap, rev.currency, rev.revenue, rev.wonDeals);
+    }
+    const campKey = (row.utmCampaign ?? '').trim().toLowerCase();
+    if (campKey) {
+      let entry = qrByCampaign.get(campKey);
+      if (!entry) {
+        entry = {
+          utmCampaign: row.utmCampaign ?? campKey,
+          leads: 0,
+          wonDeals: 0,
+          revenueMap: new Map(),
+        };
+        qrByCampaign.set(campKey, entry);
+      }
+      entry.leads += row.leads;
+      entry.wonDeals += row.wonDeals;
+      for (const rev of row.revenueByCurrency) {
+        addCurrencyMap(entry.revenueMap, rev.currency, rev.revenue, rev.wonDeals);
+      }
+    }
+  }
+
+  const qrActiveCodes = socialQrSummary?.activeCodes ?? 0;
+  const qrTotalScans = socialQrSummary?.totalScans ?? 0;
+  const hasOfflineQr = qrActiveCodes > 0 || qrTotalScans > 0 || qrLeads > 0 || qrDeals > 0 || qrRevenueMap.size > 0;
+  let offlineQr: CampaignQrOfflineAttribution | undefined;
+  if (hasOfflineQr) {
+    const mergedCampaigns = new Map<string, CampaignQrOfflineAttributionCampaign>();
+    for (const item of socialQrSummary?.byCampaign ?? []) {
+      const key = item.utmCampaign.toLowerCase();
+      const crm = qrByCampaign.get(key);
+      mergedCampaigns.set(key, {
+        utmCampaign: item.utmCampaign,
+        name: item.name,
+        placement: item.placement,
+        scans: item.scans,
+        leads: crm?.leads ?? 0,
+        wonDeals: crm?.wonDeals ?? 0,
+        revenueByCurrency: crm ? sortRevenueByCurrency(crm.revenueMap) : [],
+      });
+    }
+    for (const [key, crm] of qrByCampaign.entries()) {
+      if (mergedCampaigns.has(key)) continue;
+      mergedCampaigns.set(key, {
+        utmCampaign: crm.utmCampaign,
+        name: crm.utmCampaign,
+        placement: 'other',
+        scans: 0,
+        leads: crm.leads,
+        wonDeals: crm.wonDeals,
+        revenueByCurrency: sortRevenueByCurrency(crm.revenueMap),
+      });
+    }
+    const topCampaigns = [...mergedCampaigns.values()]
+      .sort((a, b) => {
+        const revA = a.revenueByCurrency.length > 0 ? 1 : 0;
+        const revB = b.revenueByCurrency.length > 0 ? 1 : 0;
+        if (revB !== revA) return revB - revA;
+        if (b.wonDeals !== a.wonDeals) return b.wonDeals - a.wonDeals;
+        if (b.leads !== a.leads) return b.leads - a.leads;
+        if (b.scans !== a.scans) return b.scans - a.scans;
+        return a.utmCampaign < b.utmCampaign ? -1 : a.utmCampaign > b.utmCampaign ? 1 : 0;
+      })
+      .slice(0, 5);
+
+    offlineQr = {
+      activeCodes: qrActiveCodes,
+      totalScans: qrTotalScans,
+      leads: qrLeads,
+      deals: qrDeals,
+      wonDeals: qrWonDeals,
+      scanToLeadPct: safeConversionPct(qrLeads, qrTotalScans),
+      revenueByCurrency: sortRevenueByCurrency(qrRevenueMap),
+      topCampaigns,
+    };
+  }
+
   return {
     days: input.days,
     model: input.model,
@@ -1468,6 +1596,7 @@ export async function loadAttributionReport(
     },
     rows,
     referralRoi,
+    ...(offlineQr ? { offlineQr } : {}),
     truncated,
   };
 }
@@ -1533,6 +1662,18 @@ export function buildDeterministicAttributionBrief(
     report.rows.length === 0 ||
     (report.totals.leads === 0 && report.totals.deals === 0 && report.totals.revenueByCurrency.length === 0)
   ) {
+    if (report.offlineQr && report.offlineQr.totalScans > 0) {
+      return {
+        summary: isEn
+          ? `Over the last ${report.days} days (${modelLabel}), offline QR codes recorded ${report.offlineQr.totalScans} scans across ${report.offlineQr.activeCodes} active codes with 0 attributed leads so far.`
+          : `Trong ${report.days} ngày qua (mô hình ${modelLabel}), mã QR ngoại tuyến ghi nhận ${report.offlineQr.totalScans} lượt quét trên ${report.offlineQr.activeCodes} mã đang bật nhưng chưa có khách hàng tiềm năng để lại thông tin.`,
+        takeaways: [
+          isEn
+            ? 'Review the landing page headline or booking form linked to your printed QR cards so more offline scanners complete submission.'
+            : 'Kiểm tra lại tiêu đề trang đích hoặc biểu mẫu đặt lịch gắn với thẻ QR để tăng tỷ lệ khách quét để lại thông tin.',
+        ],
+      };
+    }
     return {
       summary: isEn
         ? `No attributed leads or deals were recorded in the last ${report.days} days (${modelLabel}).`
@@ -1569,6 +1710,15 @@ export function buildDeterministicAttributionBrief(
       isEn
         ? `Conversion bottleneck: ${label} brought ${leaky.leads} leads and ${leaky.deals} deals with 0 won deals so far.`
         : `Điểm nghẽn chuyển đổi: ${label} mang về ${leaky.leads} khách tiềm năng và ${leaky.deals} cơ hội nhưng chưa chốt đơn nào.`,
+    );
+  }
+
+  if (report.offlineQr && (report.offlineQr.totalScans > 0 || report.offlineQr.leads > 0)) {
+    const qrRevText = formatRevenueParts(report.offlineQr.revenueByCurrency, language);
+    takeaways.push(
+      isEn
+        ? `Offline QR campaigns drove ${report.offlineQr.totalScans} scans, ${report.offlineQr.leads} leads (${report.offlineQr.scanToLeadPct}% scan-to-lead), ${report.offlineQr.wonDeals} won deals, and ${qrRevText}.`
+        : `Chiến dịch QR ngoại tuyến mang về ${report.offlineQr.totalScans} lượt quét, ${report.offlineQr.leads} khách tiềm năng (${report.offlineQr.scanToLeadPct}% tỷ lệ quét thành khách), ${report.offlineQr.wonDeals} đơn chốt và ${qrRevText}.`,
     );
   }
 
@@ -1624,6 +1774,27 @@ export function collectAttributionAllowedFigures(report: AttributionReport): str
       add(r.roas);
     }
   }
+  if (report.offlineQr) {
+    add(report.offlineQr.activeCodes);
+    add(report.offlineQr.totalScans);
+    add(report.offlineQr.leads);
+    add(report.offlineQr.deals);
+    add(report.offlineQr.wonDeals);
+    add(report.offlineQr.scanToLeadPct);
+    for (const rev of report.offlineQr.revenueByCurrency) {
+      add(rev.revenue);
+      add(rev.wonDeals);
+    }
+    for (const c of report.offlineQr.topCampaigns) {
+      add(c.scans);
+      add(c.leads);
+      add(c.wonDeals);
+      for (const rev of c.revenueByCurrency) {
+        add(rev.revenue);
+        add(rev.wonDeals);
+      }
+    }
+  }
   return [...out].sort();
 }
 
@@ -1676,6 +1847,7 @@ export const crmAttributionBriefSource = defineQuery({
       hasConnectedAds: report.hasConnectedAds,
       totals: report.totals,
       topRows: report.rows.slice(0, 15),
+      ...(report.offlineQr ? { offlineQr: report.offlineQr } : {}),
       allowedFigures: collectAttributionAllowedFigures(report),
       deterministicSummary: det.summary,
       deterministicTakeaways: det.takeaways,
@@ -1683,5 +1855,127 @@ export const crmAttributionBriefSource = defineQuery({
   },
 });
 
+export const crmAttributionQrCampaigns = defineQuery({
+  name: 'crm.attribution.qr_campaigns',
+  input: z.strictObject({}),
+  access: ALL,
+  handler: async (
+    ctx,
+  ): Promise<{
+    byCampaign: Record<
+      string,
+      {
+        leads: number;
+        deals: number;
+        wonDeals: number;
+        revenueByCurrency: AttributionCurrencyRevenue[];
+      }
+    >;
+  }> => {
+    const [leadRes, dealRes, revRes] = await Promise.all([
+      sql<{ utm_campaign: string; leads: number }>`
+        WITH qr_touches AS (
+          SELECT DISTINCT ON (coalesce(p.duplicate_of, p.id), pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)))
+            coalesce(p.duplicate_of, p.id) AS canonical_party_id,
+            pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)) AS utm_campaign
+          FROM ludy_crm.attribution_touch t
+          JOIN ludy_kernel.party p
+            ON p.org_id = t.org_id
+           AND p.id = t.party_id
+          WHERE t.org_id = ${ctx.orgId}::uuid
+            AND t.deal_id IS NULL
+            AND t.touch_role = 'first'
+            AND pg_catalog.lower(coalesce(t.utm_source, '')) = 'qr'
+            AND pg_catalog.lower(coalesce(t.utm_medium, '')) = 'offline'
+            AND t.utm_campaign IS NOT NULL
+            AND pg_catalog.btrim(t.utm_campaign) <> ''
+        )
+        SELECT utm_campaign, pg_catalog.count(*)::int AS leads
+        FROM qr_touches
+        GROUP BY utm_campaign
+        LIMIT 500
+      `.execute(ctx.trx),
+      sql<{ utm_campaign: string; deals: number; won_deals: number }>`
+        SELECT
+          pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)) AS utm_campaign,
+          pg_catalog.count(DISTINCT d.id)::int AS deals,
+          pg_catalog.count(DISTINCT CASE WHEN s.kind = 'won' THEN d.id END)::int AS won_deals
+        FROM ludy_crm.deal d
+        JOIN ludy_crm.pipeline_stage s
+          ON s.org_id = d.org_id
+         AND s.id = d.stage_id
+        JOIN ludy_crm.attribution_touch t
+          ON t.org_id = d.org_id
+         AND t.deal_id = d.id
+         AND t.touch_role = 'first'
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND pg_catalog.lower(coalesce(t.utm_source, '')) = 'qr'
+          AND pg_catalog.lower(coalesce(t.utm_medium, '')) = 'offline'
+          AND t.utm_campaign IS NOT NULL
+          AND pg_catalog.btrim(t.utm_campaign) <> ''
+        GROUP BY pg_catalog.lower(pg_catalog.btrim(t.utm_campaign))
+        LIMIT 500
+      `.execute(ctx.trx),
+      sql<{ utm_campaign: string; currency: string; revenue: string; won_deals: number }>`
+        SELECT
+          pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)) AS utm_campaign,
+          so.currency,
+          coalesce(pg_catalog.sum(so.total), 0)::text AS revenue,
+          pg_catalog.count(DISTINCT so.deal_id)::int AS won_deals
+        FROM ludy_crm.sales_order so
+        JOIN ludy_crm.attribution_touch t
+          ON t.org_id = so.org_id
+         AND t.deal_id = so.deal_id
+         AND t.touch_role = 'first'
+        WHERE so.org_id = ${ctx.orgId}::uuid
+          AND so.status = 'confirmed'
+          AND so.deal_id IS NOT NULL
+          AND pg_catalog.lower(coalesce(t.utm_source, '')) = 'qr'
+          AND pg_catalog.lower(coalesce(t.utm_medium, '')) = 'offline'
+          AND t.utm_campaign IS NOT NULL
+          AND pg_catalog.btrim(t.utm_campaign) <> ''
+        GROUP BY pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)), so.currency
+        LIMIT 500
+      `.execute(ctx.trx),
+    ]);
+
+    const map = new Map<
+      string,
+      { leads: number; deals: number; wonDeals: number; revenueMap: Map<string, { revenue: DecimalValue; wonDeals: number }> }
+    >();
+    const ensure = (key: string) => {
+      let item = map.get(key);
+      if (!item) {
+        item = { leads: 0, deals: 0, wonDeals: 0, revenueMap: new Map() };
+        map.set(key, item);
+      }
+      return item;
+    };
+    for (const r of leadRes.rows) ensure(r.utm_campaign).leads = r.leads;
+    for (const r of dealRes.rows) {
+      const item = ensure(r.utm_campaign);
+      item.deals = r.deals;
+      item.wonDeals = r.won_deals;
+    }
+    for (const r of revRes.rows) {
+      addCurrencyMap(ensure(r.utm_campaign).revenueMap, r.currency, r.revenue, r.won_deals);
+    }
+
+    const byCampaign: Record<
+      string,
+      { leads: number; deals: number; wonDeals: number; revenueByCurrency: AttributionCurrencyRevenue[] }
+    > = {};
+    for (const [key, entry] of map.entries()) {
+      byCampaign[key] = {
+        leads: entry.leads,
+        deals: entry.deals,
+        wonDeals: entry.wonDeals,
+        revenueByCurrency: sortRevenueByCurrency(entry.revenueMap),
+      };
+    }
+    return { byCampaign };
+  },
+});
+
 export const attributionCommands = [crmAttributionRecord, crmAttributionRecordFromConversation];
-export const attributionQueries = [crmAttributionReport, crmAttributionBriefSource];
+export const attributionQueries = [crmAttributionReport, crmAttributionBriefSource, crmAttributionQrCampaigns];

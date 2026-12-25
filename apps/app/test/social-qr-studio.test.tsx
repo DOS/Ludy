@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Offline-to-Online Campaign QR Studio helpers, local QR SVG/PNG rendering,
+// printable A6/table-tent HTML sanitization, i18n coverage, and Vy-only coworker rule (#12630, Wave H4).
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import {
+  buildDeterministicCampaignQrCopy,
+  normalizeCampaignQrUtm,
+} from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import {
+  buildCampaignQrCardPrintHtml,
+  buildCampaignQrPngBytes,
+  buildCampaignQrSvgMarkup,
+  campaignQrPublicUrl,
+} from '../src/lib/social-campaign-qr.ts';
+
+describe('Campaign QR Studio helpers and printable cards (#12630)', () => {
+  it('builds canonical /q/<code> public URLs and strips unsafe characters', () => {
+    expect(campaignQrPublicUrl('AbC12345', 'https://app.ludy.vn/')).toBe('https://app.ludy.vn/q/AbC12345');
+    expect(campaignQrPublicUrl('AbC-123_45?x=1', 'https://app.ludy.vn')).toBe('https://app.ludy.vn/q/AbC12345x1');
+  });
+
+  it('normalizes Vietnamese campaign names to safe lowercase utm_campaign slugs', () => {
+    expect(normalizeCampaignQrUtm('Standee Quầy Khai Trương Đợt 1')).toBe('standee-quay-khai-truong-dot-1');
+    expect(normalizeCampaignQrUtm('   !!!   ')).toBeNull();
+  });
+
+  it('renders local QR SVG and PNG with zero third-party URLs', () => {
+    const url = 'https://app.ludy.vn/q/QrTest1234';
+    const svg = buildCampaignQrSvgMarkup(url, 512);
+    expect(svg).toBeTruthy();
+    expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
+    expect(svg).toContain('width="512" height="512"');
+    expect(svg).not.toContain('chart.googleapis.com');
+    expect(svg).not.toContain('qrserver.com');
+    expect(svg).not.toContain('<script');
+
+    const png = buildCampaignQrPngBytes(url, 6);
+    expect(png).not.toBeNull();
+    // Standard PNG magic header: 89 50 4E 47 0D 0A 1A 0A
+    expect(Array.from(png!.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  });
+
+  it('generates self-contained escaped @media print HTML for A6 and table-tent cards with zero scripts or external requests', () => {
+    const a6 = buildCampaignQrCardPrintHtml({
+      brandName: 'Tiệm Bánh <script>alert(1)</script>',
+      campaignName: 'Thẻ cảm ơn Tết',
+      placementLabel: 'Thẻ cảm ơn trong hộp hàng',
+      headline: 'Cảm ơn "bạn" đã đặt hàng!',
+      ctaText: 'Quét mã <b>ngay</b>',
+      publicUrl: 'https://app.ludy.vn/q/PackQr2026#secret-should-strip',
+      format: 'a6',
+      locale: 'vi',
+    });
+    expect(a6).toContain('@page { size: A6 portrait;');
+    expect(a6).toContain('@media print');
+    expect(a6).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(a6).toContain('&quot;bạn&quot;');
+    expect(a6).toContain('&lt;b&gt;ngay&lt;/b&gt;');
+    expect(a6).not.toContain('<script');
+    expect(a6).not.toContain('secret-should-strip');
+    expect(a6).toContain('https://app.ludy.vn/q/PackQr2026');
+
+    const tent = buildCampaignQrCardPrintHtml({
+      brandName: 'Acme Coffee',
+      campaignName: 'Counter Standee',
+      placementLabel: 'Counter standee',
+      headline: 'Scan at the counter for offers',
+      ctaText: 'Open phone camera to scan',
+      publicUrl: 'https://app.ludy.vn/q/TentQr2026',
+      format: 'table_tent',
+      locale: 'en',
+    });
+    expect(tent).toContain('@page { size: A5 portrait;');
+    expect(tent).toContain('Fold along this line for counter table-tent');
+    expect(tent).not.toContain('<script');
+  });
+
+  it('provides deterministic AI-off print copy across all placements', () => {
+    expect(
+      buildDeterministicCampaignQrCopy({ placement: 'counter_standee', targetKind: 'landing_page', language: 'vi' })
+        .headline.length,
+    ).toBeGreaterThan(5);
+    expect(
+      buildDeterministicCampaignQrCopy({ placement: 'packaging_card', targetKind: 'feedback', language: 'en' })
+        .ctaText.length,
+    ).toBeGreaterThan(5);
+  });
+
+  it('defines complete Vietnamese and English i18n keys and keeps zero coworker chat buttons', () => {
+    expect(viMessages.nav.engageSidebar.socialQrStudio).toBeTruthy();
+    expect(en.nav.engageSidebar.socialQrStudio).toBeTruthy();
+    expect(viMessages.nav.socialQrStudio).toBeTruthy();
+    expect(en.nav.socialQrStudio).toBeTruthy();
+    expect(viMessages.aiMeter.features.social_campaign_qr_copy_draft).toBeTruthy();
+    expect(en.aiMeter.features.social_campaign_qr_copy_draft).toBeTruthy();
+    expect(viMessages.reports.attribution.offlineQr.title).toBeTruthy();
+    expect(en.reports.attribution.offlineQr.title).toBeTruthy();
+    expect(viMessages.social.qrStudio.pageTitle).toBeTruthy();
+    expect(en.social.qrStudio.pageTitle).toBeTruthy();
+
+    // Vy-only chat rule: zero "Hỏi Uy" or "Ask Uy" buttons in QR Studio UI.
+    const routeSource = readFileSync(new URL('../src/routes/social-qr-studio.tsx', import.meta.url), 'utf8');
+    expect(routeSource).not.toMatch(/Hỏi\s+Uy|Ask\s+Uy/i);
+    expect(JSON.stringify(viMessages.social.qrStudio)).not.toMatch(/Hỏi\s+\{marketing\}|Hỏi\s+Uy/i);
+    expect(JSON.stringify(en.social.qrStudio)).not.toMatch(/Ask\s+\{marketing\}|Ask\s+Uy/i);
+  });
+});

@@ -248,6 +248,9 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(mktHtml).toContain('data-testid="sidebar-engage-social-landingPages"');
     expect(mktHtml).toContain('href="/acme/social/landing-pages"');
     expect(mktHtml).toContain('>Trang đích</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-qrStudio"');
+    expect(mktHtml).toContain('href="/acme/social/qr-studio"');
+    expect(mktHtml).toContain('>QR chiến dịch</span>');
     expect(mktHtml).toContain('data-testid="sidebar-engage-social-feeds"');
     expect(mktHtml).toContain('href="/acme/social/feeds"');
     expect(mktHtml).toContain('>Nguồn tin</span>');
@@ -308,6 +311,7 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(activeEngageSocialItem('/acme/social/channels')).toBe('channels');
     expect(activeEngageSocialItem('/acme/social/ideas')).toBe('ideas');
     expect(activeEngageSocialItem('/acme/social/bio')).toBe('bio');
+    expect(activeEngageSocialItem('/acme/social/qr-studio')).toBe('qrStudio');
     expect(activeEngageSocialItem('/acme/social/feeds')).toBe('feeds');
     expect(activeEngageSocialItem('/acme/social/inbox')).toBeNull();
 
@@ -414,6 +418,7 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(enMktHtml).toContain('>Connected channels</span>');
     expect(enMktHtml).toContain('>Ideas</span>');
     expect(enMktHtml).toContain('>Bio page</span>');
+    expect(enMktHtml).toContain('>Campaign QR</span>');
     expect(enMktHtml).toContain('>Feeds</span>');
     expect(enMktHtml).toContain('>Email Marketing</span>');
     expect(enMktHtml).toContain('>Campaigns</span>');

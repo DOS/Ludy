@@ -139,6 +139,8 @@ import {
   type DraftResult,
   type EmailWriter,
   type EmailWriterBlock,
+  type CampaignQrCopyAiDraftCheckResult,
+  type CampaignQrCopyAiDraftInput,
   type LandingCatalogCopyAiDraftCheckResult,
   type LandingCatalogCopyAiDraftInput,
   type LandingPageAiDraftCheckResult,
@@ -164,6 +166,7 @@ import {
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
 import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
+  buildDeterministicCampaignQrCopy,
   type LandingPageDetail,
   type SocialListeningSource,
 } from '@ludy/kernel-contract';
@@ -976,6 +979,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
     // Uy's grounded offer & FAQ copy draft for landing page mini-catalog (#12504, Wave G1).
     draftLandingCatalogCopy?: (input: LandingCatalogCopyAiDraftInput) => Promise<LandingCatalogCopyAiDraftCheckResult>;
+    // Uy's placement-matched print-card headline & CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4).
+    draftCampaignQrCopy?: (input: CampaignQrCopyAiDraftInput) => Promise<CampaignQrCopyAiDraftCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
     // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
@@ -8407,6 +8412,67 @@ export function createRpcHandler(
               throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới dùng được gợi ý đánh giá nổi bật');
             }
             return suggestTestimonialsForLandingPage(runtime, crmFeedbackCoworker, orgId, actor, input);
+          }),
+        ),
+      },
+      campaignQr: {
+        list: os.social.campaignQr.list.handler(socialQuery('social.campaign_qr.list')),
+        get: os.social.campaignQr.get.handler(socialQuery('social.campaign_qr.get')),
+        targets: os.social.campaignQr.targets.handler(socialQuery('social.campaign_qr.targets')),
+        create: os.social.campaignQr.create.handler(socialCommand('social.campaign_qr.create')),
+        update: os.social.campaignQr.update.handler(socialCommand('social.campaign_qr.update')),
+        archive: os.social.campaignQr.archive.handler(socialCommand('social.campaign_qr.archive')),
+        draftCopy: os.social.campaignQr.draftCopy.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới dùng được gợi ý nội dung thẻ QR bằng AI');
+            }
+            const fallback = buildDeterministicCampaignQrCopy({
+              placement: input.placement,
+              targetKind: input.targetKind,
+              name: input.name,
+              language: input.language,
+            });
+            if (!socialWriter?.draftCampaignQrCopy) {
+              return { state: 'off' as const, draft: null, fallback };
+            }
+            const status = await runtime.query<{
+              aiStopped: boolean;
+              aiBudgetSpent: boolean;
+              brandVoice: { description: string; useWords: string[]; avoidWords: string[] } | null;
+            }>('social.campaign_qr.ai_status', {}, { actor, orgId });
+            if (status.aiStopped) return { state: 'paused' as const, draft: null, fallback };
+            if (status.aiBudgetSpent) return { state: 'budget' as const, draft: null, fallback };
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, draft: null, fallback };
+            }
+            try {
+              const res = await socialWriter.draftCampaignQrCopy({
+                placement: input.placement,
+                targetKind: input.targetKind,
+                name: input.name,
+                offerHint: input.offerHint ?? null,
+                language: input.language,
+                brandVoice: status.brandVoice,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, draft: null, fallback };
+              }
+              return { state: 'ok' as const, draft: res.draft, fallback };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, draft: null, fallback };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[social-ai] campaign QR copy draft failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, draft: null, fallback };
+            } finally {
+              ticket.release();
+            }
           }),
         ),
       },

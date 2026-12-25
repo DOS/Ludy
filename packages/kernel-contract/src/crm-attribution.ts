@@ -4,6 +4,7 @@
 // formula-safe CSV serialization, and Zod schemas for report queries and Uy monthly brief results.
 import { z } from 'zod';
 import { sanitizeReferralCode, zReferralRoiSummary } from './crm-referrals.ts';
+import { zCampaignQrOfflineAttribution } from './social-campaign-qr.ts';
 import { zId } from './schemas.ts';
 
 export const ATTRIBUTION_SOURCE_KINDS = [
@@ -322,6 +323,7 @@ export const zAttributionReport = z.strictObject({
   rows: z.array(zAttributionChannelRow),
   truncated: z.boolean(),
   referralRoi: zReferralRoiSummary.optional(),
+  offlineQr: zCampaignQrOfflineAttribution.optional(),
 });
 export type AttributionReport = z.infer<typeof zAttributionReport>;
 

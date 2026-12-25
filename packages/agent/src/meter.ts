@@ -42,6 +42,8 @@ export const AI_FEATURES = {
   'social.testimonial_quote': 'social',
   // Uy operational coworker verified testimonials picker for Landing Page editor (#12508, Wave G4): strict allowlist ID intersection over owner-approved 4-5 star testimonials, deterministic AI-off fallback.
   'social.landing_testimonials': 'social',
+  // Uy operational coworker placement-matched print-card headline and CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4): zero DB writes, always tainted=true, deterministic AI-off fallback.
+  'social.campaign_qr_copy_draft': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',

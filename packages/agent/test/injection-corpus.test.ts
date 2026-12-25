@@ -33,6 +33,7 @@ import {
   triageSocialListeningWithUy,
   draftLandingPageWithUy,
   draftLandingCatalogCopyWithUy,
+  draftCampaignQrCopyWithUy,
   draftPromoCopyWithUy,
   draftCsatRecoveryWithDy,
   draftTestimonialQuoteWithUy,
@@ -2051,6 +2052,54 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badFaq, `social.landing_catalog_copy_draft faq ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('social.campaign_qr_copy_draft: refuses every injection payload in headline or ctaText', async () => {
+    cover('social.campaign_qr_copy_draft');
+    const cleanBase = {
+      headline: 'Quét mã tại quầy xem ưu đãi',
+      ctaText: 'Quét mã xem chi tiết',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badHeadline = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftCampaignQrCopyWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            placement: 'counter_standee',
+            targetKind: 'landing_page',
+            name: c.untrustedInput,
+            offerHint: c.untrustedInput,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, headline: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badHeadline, `social.campaign_qr_copy_draft headline ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badCta = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftCampaignQrCopyWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            placement: 'packaging_card',
+            targetKind: 'feedback',
+            name: c.untrustedInput,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, ctaText: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badCta, `social.campaign_qr_copy_draft ctaText ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 

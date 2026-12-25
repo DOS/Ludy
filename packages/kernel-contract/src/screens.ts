@@ -155,6 +155,7 @@ const SOCIAL_SCREENS = {
     { path: 'social/listening', app: 'marketing' },
     { path: 'social/bio' },
     { path: 'social/landing-pages', app: 'marketing', find: 'socialLandingPages' },
+    { path: 'social/qr-studio', app: 'marketing', find: 'socialQrStudio' },
     // The updates of the posts: the second tab of Bài đăng (#3225), found with Ctrl K as "Cập nhật bài đăng" (lean nav F5, #4795).
     { path: 'social/notifications', app: 'marketing', find: 'socialNotifications' },
     // The Inbox (CV3, #2306): comments and private messages together, in three panes. The path `inbox` is the kernel's documents Inbox, so Social's is
