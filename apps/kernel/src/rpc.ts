@@ -6736,7 +6736,7 @@ export function createRpcHandler(
         decide: os.crm.orderReturns.decide.handler(crmCommand('crm.order_return_claim.decide')),
         close: os.crm.orderReturns.close.handler(crmCommand('crm.order_return_claim.close')),
         createReplacementDraft: os.crm.orderReturns.createReplacementDraft.handler(
-          crmCommand('crm.order_return_claim.create_replacement_draft'),
+          crmOptionalKeyCommand('crm.order_return_claim.create_replacement_draft'),
         ),
         draftTriage: os.crm.orderReturns.draftTriage.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => draftTriageForOrderReturn(runtime, crmOrderReturnCoworker, orgId, actor, input)),

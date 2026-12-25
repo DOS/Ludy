@@ -754,15 +754,10 @@ function OrderDocumentView({ token }: { token: string | null }) {
         {/* Returns, Exchanges & Digital Warranty Claims (#12631, Wave H5) */}
         {isConfirmed && (() => {
           const existingClaims = doc.returnClaims ?? [];
-          const openLineNos = new Set(
-            existingClaims
-              .filter((c) => c.status === 'submitted' || c.status === 'reviewing')
-              .map((c) => c.lineNo),
-          );
           const deliveredLines = items.filter(
             (l) => l.deliveredQuantity !== null && !/^0+(?:\.0+)?$/.test(l.deliveredQuantity),
           );
-          const eligibleLines = deliveredLines.filter((l) => !openLineNos.has(l.lineNo));
+          const eligibleLines = deliveredLines.filter((l) => !l.hasOpenClaim);
           if (deliveredLines.length === 0 && existingClaims.length === 0) return null;
 
           const activeLine =

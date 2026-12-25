@@ -27,7 +27,6 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ProposalSurface } from '../components/proposal-surface.tsx';
 import { Empty, ErrorText, LoadError, PageHeader, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -239,8 +238,8 @@ function ClaimRowCard({
       {/* Action bar */}
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {canEdit && (
-          <AiActionButton
-            aiModule="crm"
+          <Button
+            type="button"
             variant="outline"
             size="sm"
             className={PHONE_TARGET}
@@ -249,7 +248,7 @@ function ClaimRowCard({
             data-testid="order-return-triage-btn"
           >
             {t('draftTriageButton')}
-          </AiActionButton>
+          </Button>
         )}
 
         {canEdit && item.status !== 'closed' && (

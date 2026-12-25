@@ -53,8 +53,8 @@ describe('Wave H5 Order Returns, Exchanges & Warranty UI & i18n (#12631)', () =>
     expect(en.quotes.ordersWorkspace.returnsQueueButton).toBeTruthy();
     expect(viMessages.quotes.editor.warrantyMonths).toBeTruthy();
     expect(en.quotes.editor.warrantyMonths).toBeTruthy();
-    expect(viMessages.quotes.directOrder.lineWarrantyLabel).toBeTruthy();
-    expect(en.quotes.directOrder.lineWarrantyLabel).toBeTruthy();
+    expect(viMessages.quotes.chatOrder.lineWarrantyLabel).toBeTruthy();
+    expect(en.quotes.chatOrder.lineWarrantyLabel).toBeTruthy();
 
     const newErrorCodes = [
       'CLAIM_QUANTITY_EXCEEDS_DELIVERED',
