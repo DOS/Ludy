@@ -72,7 +72,9 @@ import {
   inviteCreateCommand,
   revokeInvite,
   type InviteLimits,
+  type SeatCeilingSnapshot,
   type SeatCeilingSnapshotReader,
+  type SeatCeilingSnapshotResult,
 } from './invites.ts';
 import { mailCommands, queueContactMail, queueMemberMail } from './mail.ts';
 import { mailReplyStopCommands } from './mail-reply-stop.ts';
@@ -106,7 +108,12 @@ import { dropMemberCalendarConnections } from './calendar-connections.ts';
 import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS, REQUESTABLE, preparedCoAuthors, preparedEntity, resubmitProposal, zPreparedProposal } from './proposal-resubmit.ts';
-import { buildAiBudgetCommands, type BillingSnapshotPort } from './ai-budget.ts';
+import {
+  buildAiBudgetCommands,
+  type BillingSnapshotForAi,
+  type BillingSnapshotPort,
+  type CommercialAiBudget,
+} from './ai-budget.ts';
 import { DEFAULT_UPLOAD_BYTES_PER_DAY, admitUpload, admitUploadCommand, assertUploadCapNotReached, usageCommands } from './usage-limits.ts';
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
@@ -1499,6 +1506,54 @@ const otherKernelCommands = [
 // options.uploadBeginLimits the presigned upload grant rate (default DEFAULT_UPLOAD_BEGIN_LIMITS), options.inviteLimits
 // the invite mails one address may get from all orgs (default DEFAULT_INVITE_LIMITS), options.messageIdDomain the
 // right-hand side of the Message-ID of the mail the kernel records (default DEFAULT_MESSAGE_ID_DOMAIN).
+type KernelBillingSnapshotResult =
+  | { readonly kind: 'self_host' }
+  | {
+      readonly kind: 'fresh';
+      readonly snapshot: {
+        readonly quotas?: SeatCeilingSnapshot['quotas'];
+        readonly aiBudget?: CommercialAiBudget;
+      };
+      readonly fetchedAt?: number;
+    }
+  | {
+      readonly kind: 'stale';
+      readonly snapshot: {
+        readonly quotas?: SeatCeilingSnapshot['quotas'];
+        readonly aiBudget?: CommercialAiBudget;
+      };
+      readonly fetchedAt?: number;
+    }
+  | { readonly kind: 'unavailable'; readonly reason?: string };
+
+type KernelBillingSnapshotPort = (orgId: string) => Promise<KernelBillingSnapshotResult>;
+
+function toSeatSnapshotReader(port: KernelBillingSnapshotPort | undefined): SeatCeilingSnapshotReader | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<SeatCeilingSnapshotResult> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return { kind: 'unavailable' };
+    if (!res.snapshot.quotas) return { kind: 'unavailable' };
+    return { kind: res.kind, snapshot: { quotas: res.snapshot.quotas } };
+  };
+}
+
+function toAiSnapshotPort(port: KernelBillingSnapshotPort | undefined): BillingSnapshotPort | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<BillingSnapshotForAi> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
+    if (!res.snapshot.aiBudget) return { kind: 'unavailable' };
+    return {
+      kind: res.kind,
+      snapshot: { aiBudget: res.snapshot.aiBudget },
+      ...(res.fetchedAt !== undefined ? { fetchedAt: res.fetchedAt } : {}),
+    };
+  };
+}
+
 export function buildKernelCommands(
   options: {
     orgCreateLimits?: OrgCreateLimits;
@@ -1514,29 +1569,29 @@ export function buildKernelCommands(
     appBusy?: Readonly<Record<string, AppBusyProbe>>;
     // Deployment modules and org entitlements for effective module checks (kernel.member.home_layout.save).
     apps?: HomeLayoutAppsOptions;
-    // Server-side billing snapshot reader for commercial quota hooks (seat ceiling in invites, #12738).
-    billingSnapshot?: SeatCeilingSnapshotReader | undefined;
+    // Server-side billing snapshot reader for commercial quota hooks (seat ceiling in invites + AiMeter cap/overage, #12738).
+    billingSnapshot?: KernelBillingSnapshotPort | undefined;
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
-    // Server-side Billing snapshot port for commercial AI budget caps and overage recording (#12738 Slice 1B).
-    billingSnapshot?: BillingSnapshotPort | undefined;
   } = {},
 ): CommandDef<any, any>[] {
+  const seatBillingSnapshot = toSeatSnapshotReader(options.billingSnapshot);
+  const aiBillingSnapshot = toAiSnapshotPort(options.billingSnapshot);
   return [
     options.orgCreateLimits || options.shippedModules
       ? orgCreateCommand(options.orgCreateLimits, options.shippedModules ? { shipped: options.shippedModules } : {})
       : createOrgCommand,
-    options.inviteLimits || options.messageIdDomain || options.billingSnapshot
+    options.inviteLimits || options.messageIdDomain || seatBillingSnapshot
       ? inviteCreateCommand(options.inviteLimits, {
           messageIdDomain: options.messageIdDomain,
-          billingSnapshot: options.billingSnapshot,
+          billingSnapshot: seatBillingSnapshot,
         })
       : createInvite,
-    options.billingSnapshot ? inviteAcceptCommand({ billingSnapshot: options.billingSnapshot }) : acceptInvite,
+    seatBillingSnapshot ? inviteAcceptCommand({ billingSnapshot: seatBillingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
-    ...buildAgentCommands({ billingSnapshot: options.billingSnapshot }),
-    ...buildMemberVyCommands({ billingSnapshot: options.billingSnapshot }),
-    ...buildAiBudgetCommands({ billingSnapshot: options.billingSnapshot }),
+    ...buildAgentCommands({ billingSnapshot: aiBillingSnapshot }),
+    ...buildMemberVyCommands({ billingSnapshot: aiBillingSnapshot }),
+    ...buildAiBudgetCommands({ billingSnapshot: aiBillingSnapshot }),
   ...zaloShareInfoCommands,
     ...(options.youtubeOrgDailyBudget !== undefined ? buildConversationCommands({ youtubeOrgDailyBudget: options.youtubeOrgDailyBudget }) : conversationCommands),
     ...taxLookupCommands,
