@@ -457,8 +457,12 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved')).toBe(true);
     const hasAffiliateSettlementNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved');
     const hasLifecycleReminderProposal = registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved');
+    const hasDisbursementBatchApproveProposal = registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch');
     expect(approveAudit[0]?.detail.policy_version).toBe(
-      50 + Number(hasAffiliateSettlementNoticeProposal) + Number(hasLifecycleReminderProposal),
+      50 +
+        Number(hasAffiliateSettlementNoticeProposal) +
+        Number(hasLifecycleReminderProposal) +
+        Number(hasDisbursementBatchApproveProposal),
     );
 
     // Second approval is refused and never runs again.
