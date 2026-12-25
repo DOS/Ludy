@@ -351,12 +351,12 @@ describe('Chart of Accounts hardening helpers (#12878)', () => {
       orgMatchesSlug: false,
     });
     // Pending org.get in browser runtime fails closed.
-    expect(resolveChartOrgMatch({ routeSlug: 'acme', loadedOrgSlug: undefined, orgFetchStatus: 'idle', isBrowser: true })).toEqual({
+    expect(resolveChartOrgMatch({ routeSlug: 'acme', loadedOrgSlug: undefined, hasOrgData: false, isBrowser: true })).toEqual({
       slug: 'acme',
       orgMatchesSlug: false,
     });
-    // Active fetch even in non-browser fails closed.
-    expect(resolveChartOrgMatch({ routeSlug: 'acme', loadedOrgSlug: undefined, orgFetchStatus: 'fetching', isBrowser: false })).toEqual({
+    // Resolved org.data with missing/blank slug fails closed even outside browser.
+    expect(resolveChartOrgMatch({ routeSlug: 'acme', loadedOrgSlug: undefined, hasOrgData: true, isBrowser: false })).toEqual({
       slug: 'acme',
       orgMatchesSlug: false,
     });
@@ -371,11 +371,11 @@ describe('Chart of Accounts hardening helpers (#12878)', () => {
       orgMatchesSlug: false,
     });
     // Isolated non-browser SSR unit test without seeded org.get stays compatible.
-    expect(resolveChartOrgMatch({ routeSlug: 'acme', loadedOrgSlug: undefined, orgFetchStatus: 'idle', isBrowser: false })).toEqual({
+    expect(resolveChartOrgMatch({ routeSlug: 'acme', loadedOrgSlug: undefined, hasOrgData: false, isBrowser: false })).toEqual({
       slug: 'acme',
       orgMatchesSlug: true,
     });
-    expect(resolveChartOrgMatch({ routeSlug: undefined, propSlug: 'acme-global', loadedOrgSlug: undefined, orgFetchStatus: 'idle', isBrowser: false })).toEqual({
+    expect(resolveChartOrgMatch({ routeSlug: undefined, propSlug: 'acme-global', loadedOrgSlug: undefined, hasOrgData: false, isBrowser: false })).toEqual({
       slug: 'acme-global',
       orgMatchesSlug: true,
     });
@@ -744,9 +744,10 @@ describe('ChartOfAccountsCard mounted hardening UI (#12878)', () => {
       expect(container.querySelector('[data-testid="coa-filter-asset"]')?.getAttribute('aria-pressed')).toBe('true');
       expect(container.querySelector('[data-testid="coa-toggle-inactive"]')?.getAttribute('aria-pressed')).toBe('true');
 
-      // Mutate DOM input synchronously right before CSV click (verifying live DOM search read).
+      // Mutate DOM input synchronously right before CSV click to a disjoint code ('111' vs React state 'vietcombank')
+      // so this assertion fails unless handleExportCsv reads searchInputRef.current.value synchronously on click.
       const liveInput = container.querySelector('[data-testid="coa-search-input"]')!;
-      fakeValueSetter.call(liveInput, '1121.VCB');
+      fakeValueSetter.call(liveInput, '111');
       await act(async () => {
         clickNode(container.querySelector('[data-testid="coa-export-csv"]')!);
       });
@@ -758,7 +759,7 @@ describe('ChartOfAccountsCard mounted hardening UI (#12878)', () => {
       const csvLines = csvText.slice(1).split('\r\n').filter(Boolean);
       expect(csvLines[0]).toBe('code,name,class,chartStyle,parentCode,rootCode,type,status');
       expect(csvLines).toHaveLength(2);
-      expect(csvLines[1]).toBe('1121.VCB,Vietcombank VND,asset,vn,112,112,custom,active');
+      expect(csvLines[1]).toBe('111,Tiền mặt,asset,vn,,111,standard,active');
       expect(container.querySelector('[data-testid="coa-live-status"]')?.textContent).toBe('Exported 1 accounts to CSV.');
 
       // 2. Switch legalEntityId -> synchronously resets adding, query, filter, showInactive, and CSV live status.
@@ -793,10 +794,22 @@ describe('ChartOfAccountsCard mounted hardening UI (#12878)', () => {
     }
   });
 
-  it('blocks AddSubAccountDialog submission when orgMatchesSlug is false', async () => {
+  it('blocks AddSubAccountDialog submission when orgMatchesSlug is false even with valid form inputs', async () => {
     const { container } = await mountNode(
       <AddSubAccountDialog accounts={VN_TT133_CHART} orgMatchesSlug={false} onClose={() => undefined} />,
     );
+    const inputs = container.querySelectorAll('input');
+    const select = container.querySelector('select')!;
+    expect(inputs.length).toBeGreaterThanOrEqual(2);
+    // Populate valid name, parent account, and unique sub-account code so orgMatchesSlug=false is the sole guard.
+    await act(async () => {
+      setInputValue(inputs[0]!, 'Techcombank VND');
+      for (const opt of select.options) {
+        opt.selected = opt.value === '112';
+      }
+      select.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      setInputValue(inputs[1]!, '1121.TCB');
+    });
     const submitBtn = container.querySelector('[data-testid="mock-dialog-submit"]')!;
     expect(submitBtn.disabled).toBe(true);
     const form = container.querySelector('[data-testid="mock-add-subaccount-dialog"]')!;

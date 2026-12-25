@@ -239,10 +239,11 @@ export function ChartOfAccountsCard({
     routeSlug: params?.slug,
     propSlug: orgSlug,
     loadedOrgSlug: org.data?.slug,
+    hasOrgData: org.data !== undefined,
     orgError: org.error,
-    orgFetchStatus: org.fetchStatus,
   });
   const entity = useChosenEntity();
+  const browserReady = orgMatchesSlug && entity.ready;
   const effectiveIsGlobal = orgMatchesSlug && org.data ? isGlobalPack(org.data) : Boolean(isGlobal);
   const effectiveCanManage = canManage && orgMatchesSlug;
   const todayYmd = chartEffectiveToday({ isGlobal: effectiveIsGlobal });
@@ -259,10 +260,10 @@ export function ChartOfAccountsCard({
   );
   const browserAccountsQuery = useQuery({
     ...orpc.accounts.list.queryOptions({ input: browserInput }),
-    enabled: entity.ready && orgMatchesSlug,
+    enabled: browserReady,
   });
   const allAccounts = orgMatchesSlug ? (accounts.data ?? EMPTY_ACCOUNTS) : EMPTY_ACCOUNTS;
-  const browserAccounts = orgMatchesSlug ? (browserAccountsQuery.data ?? EMPTY_ACCOUNTS) : EMPTY_ACCOUNTS;
+  const browserAccounts = browserReady ? (browserAccountsQuery.data ?? EMPTY_ACCOUNTS) : EMPTY_ACCOUNTS;
   const own = subAccounts(allAccounts);
   const [adding, setAdding] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(defaultBrowserOpen);
@@ -349,7 +350,7 @@ export function ChartOfAccountsCard({
     if (searchInputRef.current) searchInputRef.current.value = '';
   };
   const handleExportCsv = () => {
-    if (!orgMatchesSlug || browserAccountsQuery.isPending || browserAccountsQuery.error) return;
+    if (!browserReady || browserAccountsQuery.isPending || browserAccountsQuery.error) return;
     // Read live search input synchronously on click so CSV matches the exact filter on screen.
     const liveQuery = browserOpen && searchInputRef.current ? searchInputRef.current.value : effectiveQuery;
     const liveExported = browserOpen
@@ -389,7 +390,7 @@ export function ChartOfAccountsCard({
             >
               {browserOpen
                 ? t('browseClose')
-                : browserAccountsQuery.data
+                : browserReady && browserAccountsQuery.data
                   ? t('browseOpen', { count: String(browserAccounts.length) })
                   : t('browseOpenLoading')}
             </Button>
@@ -398,7 +399,7 @@ export function ChartOfAccountsCard({
               variant="outline"
               size="sm"
               className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-              disabled={!orgMatchesSlug || browserAccountsQuery.isPending || Boolean(browserAccountsQuery.error) || exportedAccounts.length === 0}
+              disabled={!browserReady || browserAccountsQuery.isPending || Boolean(browserAccountsQuery.error) || exportedAccounts.length === 0}
               aria-label={t('exportCsvLabel', { count: String(exportedAccounts.length) })}
               onClick={handleExportCsv}
               data-testid="coa-export-csv"
@@ -425,7 +426,7 @@ export function ChartOfAccountsCard({
         />
       ) : (
         <>
-          {browserAccountsQuery.data && !browserAccountsQuery.error && (
+          {browserReady && browserAccountsQuery.data && !browserAccountsQuery.error && (
             <div
               className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
               role="group"
@@ -481,7 +482,7 @@ export function ChartOfAccountsCard({
                     isFetching={browserAccountsQuery.isFetching}
                   />
                 </div>
-              ) : browserAccountsQuery.isPending ? (
+              ) : !browserReady || browserAccountsQuery.isPending ? (
                 // Search bar, class filter pills, and 6-column COA table near the heights they load into.
                 <div className="accounting-shimmer space-y-3" data-testid="coa-browser-skeleton">
                   <div className="flex flex-wrap items-center gap-2">

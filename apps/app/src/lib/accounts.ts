@@ -47,8 +47,8 @@ export interface ResolveChartOrgMatchInput {
   routeSlug?: unknown;
   propSlug?: string | undefined;
   loadedOrgSlug?: string | undefined;
+  hasOrgData?: boolean | undefined;
   orgError?: unknown;
-  orgFetchStatus?: 'fetching' | 'paused' | 'idle' | undefined;
   isBrowser?: boolean | undefined;
 }
 
@@ -62,10 +62,11 @@ const normalizeSlug = (value: unknown): string | undefined =>
 
 /**
  * Resolves the active tenant slug and fail-closed `orgMatchesSlug` guard for ChartOfAccountsCard.
- * - Fails closed if route slug and prop slug disagree, if `org.get` errored, or if loaded `org.data.slug` mismatches.
- * - Fails closed if detached (no route/prop slug) while `org.data.slug` is loaded.
- * - In browser/mounted runtime (`isBrowser` or active fetch), fails closed until `org.get` resolves with a matching slug.
- * - Preserves isolated non-browser SSR unit tests that pre-seed `accounts.list` without seeding `org.get`.
+ * - Fails closed if route slug and prop slug disagree, if `org.get` errored, or if loaded `org.data` mismatches or lacks a slug.
+ * - Fails closed if detached (no route/prop slug) while `org.data` is loaded.
+ * - In browser/mounted runtime (`isBrowser === true`), always fails closed until `org.get` resolves with a matching slug.
+ * - Preserves isolated non-browser SSR unit tests (`isBrowser === false`, `org.data === undefined`, no error) that
+ *   pre-seed `accounts.list` without seeding `org.get`.
  */
 export function resolveChartOrgMatch(input: ResolveChartOrgMatchInput): ChartOrgMatch {
   const routeSlug = normalizeSlug(input.routeSlug);
@@ -82,9 +83,11 @@ export function resolveChartOrgMatch(input: ResolveChartOrgMatchInput): ChartOrg
   if (loadedOrgSlug !== undefined) {
     return { slug, orgMatchesSlug: slug !== undefined && loadedOrgSlug === slug };
   }
+  if (input.hasOrgData) {
+    return { slug, orgMatchesSlug: false };
+  }
   const isBrowser = input.isBrowser ?? typeof window !== 'undefined';
-  const isIdle = (input.orgFetchStatus ?? 'idle') === 'idle';
-  if (isBrowser || !isIdle) {
+  if (isBrowser) {
     return { slug, orgMatchesSlug: false };
   }
   return { slug, orgMatchesSlug: true };
