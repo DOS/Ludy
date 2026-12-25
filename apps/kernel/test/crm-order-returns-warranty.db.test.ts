@@ -194,7 +194,7 @@ suite('Sales Order Returns, Exchanges & Warranty Claims product flows (#12631)',
     // Public orderView reflects the newly submitted claim.
     const pubOrderAfter = await orderView(rt, { token: orderLink1.token });
     expect(pubOrderAfter?.returnClaims).toHaveLength(1);
-    expect(pubOrderAfter?.returnClaims[0]?.status).toBe('submitted');
+    expect(pubOrderAfter?.returnClaims?.[0]?.status).toBe('submitted');
 
     // 3. Customer Hub (/-/customer#<token>) exposes warrantyLines & XOR-masked returnClaimTargetRef and accepts inline claim on order2.
     const portalLink = await rt.execute<CustomerPortalLinkCreated>(
@@ -208,8 +208,8 @@ suite('Sales Order Returns, Exchanges & Warranty Claims product flows (#12631)',
     expect(hubOrder2).toBeDefined();
     expect(hubOrder2?.returnClaimTargetRef).toMatch(/^[0-9a-f]{32}$/);
     expect(hubOrder2?.warrantyLines).toHaveLength(1);
-    expect(hubOrder2?.warrantyLines[0]?.warrantyStatus).toBe('active');
-    expect(hubOrder2?.warrantyLines[0]?.hasOpenClaim).toBe(false);
+    expect(hubOrder2?.warrantyLines?.[0]?.warrantyStatus).toBe('active');
+    expect(hubOrder2?.warrantyLines?.[0]?.hasOpenClaim).toBe(false);
 
     const submit2 = await customerPortalReturnClaimSubmit(rt, {
       token: portalLink.token,
@@ -506,7 +506,7 @@ suite('Sales Order Returns, Exchanges & Warranty Claims product flows (#12631)',
       {},
       { actor: asUser(owner), orgId },
     );
-    expect(wakeFacts.ordersUnpaid.some((row) => row.orderId === repl.replacementOrderId)).toBe(false);
+    expect((wakeFacts.ordersUnpaid ?? []).some((row) => row.orderId === repl.replacementOrderId)).toBe(false);
 
     // 11. Undelivering a line with an active return/exchange claim is refused with ORDER_LINE_HAS_RETURN_CLAIM.
     await expect(

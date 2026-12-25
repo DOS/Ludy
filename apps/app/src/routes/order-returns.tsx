@@ -4,7 +4,7 @@
 // - 100% functional with AI off: inspect warranty validity badges, view 30-day SKU defect spikes, decide claims,
 //   create 1-click 0-VND replacement Sales Order drafts (pending_confirmation), and close claims.
 // - Optional Dy coworker (human approves every decision & reply; NEVER auto-posts refunds to Finance ledger;
-//   ZERO coworker chat drawers or "Hỏi Dy" buttons; Vy remains the sole conversational interface).
+//   ZERO coworker chat drawers or direct coworker Q&A buttons; Vy remains the sole conversational interface).
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
@@ -28,6 +28,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from '../components/ai-action-button.tsx';
+import { ProposalSurface } from '../components/proposal-surface.tsx';
 import { Empty, ErrorText, LoadError, PageHeader, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -239,7 +240,7 @@ function ClaimRowCard({
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {canEdit && (
           <AiActionButton
-            module="crm"
+            aiModule="crm"
             variant="outline"
             size="sm"
             className={PHONE_TARGET}
@@ -356,8 +357,9 @@ function ClaimRowCard({
 
       {/* Dy triage & R2 reply proposal panel */}
       {triageDraft && (
-        <div
-          className="space-y-3 rounded-lg border border-border bg-muted/25 p-3.5"
+        <ProposalSurface
+          proposed={triageDraft.tainted}
+          className="space-y-3 p-3.5"
           data-testid="order-return-triage-panel"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -416,14 +418,14 @@ function ClaimRowCard({
               <Link
                 to="/$slug/social/inbox"
                 params={{ slug: orgSlug }}
-                search={{ thread: triageDraft.conversationId }}
+                search={{ c: triageDraft.conversationId }}
                 className={`${buttonVariants({ variant: 'outline', size: 'sm' })} ${PHONE_TARGET}`}
               >
                 {t('openInboxThread')}
               </Link>
             )}
           </div>
-        </div>
+        </ProposalSurface>
       )}
     </Card>
   );
@@ -437,7 +439,7 @@ export function OrderReturnsPage() {
   const [claimType, setClaimType] = useState<ClaimTypeFilter>('all');
 
   const meQuery = useQuery(orpc.me.get.queryOptions({}));
-  const role = meQuery.data?.role;
+  const role = meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? 'viewer';
   const canEdit = role === 'owner' || role === 'admin' || role === 'member';
 
   const listQuery = useInfiniteQuery({
@@ -574,9 +576,9 @@ export function OrderReturnsPage() {
       {listQuery.isLoading ? (
         <TableSkeleton />
       ) : listQuery.isError ? (
-        <LoadError error={listQuery.error} retry={() => void listQuery.refetch()} />
+        <LoadError error={listQuery.error} refetch={() => void listQuery.refetch()} isFetching={listQuery.isFetching} />
       ) : items.length === 0 ? (
-        <Empty title={t('emptyTitle')} body={t('emptyBody')} />
+        <Empty title={t('emptyTitle')} hint={t('emptyBody')} />
       ) : (
         <div className="space-y-3">
           {items.map((item) => (

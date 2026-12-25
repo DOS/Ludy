@@ -47,12 +47,12 @@ describe('Wave H5 Order Returns, Exchanges & Warranty UI & i18n (#12631)', () =>
     expect(collectLeafKeys(viMessages.customerPortal.returns)).toEqual(collectLeafKeys(en.customerPortal.returns));
     expect(viMessages.nav.orderReturns).toBeTruthy();
     expect(en.nav.orderReturns).toBeTruthy();
-    expect(viMessages.conversations.wake.readFaults.crm_wake_order_return_claims).toBeTruthy();
-    expect(en.conversations.wake.readFaults.crm_wake_order_return_claims).toBeTruthy();
+    expect(viMessages.conversations.wake.readFaultsRead.crm_wake_order_return_claims).toBeTruthy();
+    expect(en.conversations.wake.readFaultsRead.crm_wake_order_return_claims).toBeTruthy();
     expect(viMessages.quotes.ordersWorkspace.returnsQueueButton).toBeTruthy();
     expect(en.quotes.ordersWorkspace.returnsQueueButton).toBeTruthy();
-    expect(viMessages.quotes.editor.warrantyMonthsLabel).toBeTruthy();
-    expect(en.quotes.editor.warrantyMonthsLabel).toBeTruthy();
+    expect(viMessages.quotes.editor.warrantyMonths).toBeTruthy();
+    expect(en.quotes.editor.warrantyMonths).toBeTruthy();
     expect(viMessages.quotes.directOrder.lineWarrantyLabel).toBeTruthy();
     expect(en.quotes.directOrder.lineWarrantyLabel).toBeTruthy();
 

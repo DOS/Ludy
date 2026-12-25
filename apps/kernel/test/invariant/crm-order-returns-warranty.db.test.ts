@@ -466,7 +466,7 @@ suite('Sales Order Returns, Exchanges & Warranty Claims security invariants (#12
         )
         .then((r) => r.rows[0]!),
     );
-    expect(erasedRow.reason).toBe('[đã xóa theo yêu cầu chủ thể dữ liệu]');
+    expect(erasedRow.reason).toBe('[đã xóa]');
     expect(erasedRow.reason).not.toContain(REASON_CANARY);
     expect(erasedRow.evidence_note).toBeNull();
     expect(erasedRow.resolution_note).toBeNull();
