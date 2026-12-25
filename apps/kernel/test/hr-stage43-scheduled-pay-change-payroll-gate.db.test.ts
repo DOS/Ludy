@@ -3,10 +3,14 @@
 // 1. VN org: unapplied due scheduled pay change (effective_on <= YYYY-MM-01) blocks hr.payroll.run.approve
 //    with 409 HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE, surfaces in hr.payroll.guided.state & brief; after
 //    hr.job_pay_change.apply_due + hr.payroll.run.recalculate, approval succeeds on the new wage.
-// 2. Non-blocking boundaries: job-only (title_change) scheduled change effective YYYY-MM-01, pay change
-//    effective day 02 of month M (affects M+1), and ended employee's leftover scheduled pay change do NOT
-//    falsely block month M; the day-02 pay change DOES block month M+1.
-// 3. Global Mode (USD): same deterministic approval gate + guided blocker parity with zero VN leakage.
+// 2. Non-blocking boundaries & mid-month leaver: job-only (title_change) scheduled change effective YYYY-MM-01,
+//    pay change effective day 02 of month M (affects M+1), and prior-month ended employee do NOT falsely block
+//    month M; day-02 pay change DOES block month M+1; a mid-month leaver (endedOn mid-M) with a raise effective
+//    day 01 of M DOES block month M, applies cleanly via apply_due, and approves on the new wage.
+// 3. eSign early-sync parity: a future-dated raise + deferred title change whose linked addendum already synced
+//    payroll_employment (contract_addendum.synced_employment_id IS NOT NULL) stays status='scheduled' for the
+//    deferred title, pays the new wage immediately, and does NOT falsely block payroll approval.
+// 4. Global Mode (USD): same deterministic approval gate + guided blocker parity with zero VN leakage.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -15,6 +19,8 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
+  HrAddendumEsignSyncResult,
+  HrAddendumPdfResult,
   HrJobPayChangeApplyDueResult,
   HrJobPayChangeView,
   HrPayrollGuidedBriefResult,
@@ -28,12 +34,17 @@ import {
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
+  contentGeneration,
+  fileKey,
   parseVaultKey,
+  sha256Hex,
+  type BlobStore,
   type UserActor,
 } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import { signCommands, signQueries } from '@ludy/mod-sign';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -64,6 +75,35 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
+function makeMemoryBlobStore(): BlobStore {
+  const map = new Map<string, Uint8Array>();
+  return {
+    put: async (key, bytes) => {
+      map.set(key, bytes);
+      return contentGeneration(sha256Hex(bytes));
+    },
+    get: async (key) => {
+      const got = map.get(key);
+      if (!got) throw new Error(`missing blob ${key}`);
+      return got;
+    },
+    delete: async (key) => {
+      map.delete(key);
+    },
+  };
+}
+
+/** Runs `work` with `Date` pinned to 10:00 Vietnam time (`Asia/Ho_Chi_Minh`) on `dateIso`. */
+async function withVietnamDate<T>(dateIso: string, work: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(`${dateIso}T03:00:00Z`));
+  try {
+    return await work();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () => {
   const dbName = `ludy_test_hr12651_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
@@ -71,6 +111,7 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
   let adminPool: pg.Pool;
   let appPool: pg.Pool;
   let rt: Runtime;
+  const store = makeMemoryBlobStore();
 
   const root = parseVaultKey(randomBytes(32).toString('base64'));
   const subjectVault = new SubjectVault(
@@ -109,8 +150,13 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
       readAuditKey: randomBytes(32),
       stepUp: 'required',
     }).register({
-      commands: [...kernelCommands, ...hrCommands, ...financeCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries, ...financeQueries],
+      commands: [...kernelCommands, ...hrCommands, ...financeCommands, ...signCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...hrQueries,
+        ...financeQueries,
+        ...signQueries,
+      ],
     });
   }, 120_000);
 
@@ -173,6 +219,55 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
       exec,
       query,
     };
+  }
+
+  async function ingestAddendumPdfAndCreateEnvelope(
+    o: Awaited<ReturnType<typeof setupOrg>>,
+    actorId: string,
+    addendumId: string,
+  ): Promise<{ fileId: string; envelopeId: string }> {
+    const pdf = await o.query<HrAddendumPdfResult>(actorId, 'hr.addendum.pdf', {
+      addendumId,
+      includeSignTags: true,
+    });
+    const pdfBytes = Buffer.from(pdf.pdfBase64, 'base64');
+    const storageKey = fileKey(o.orgId, pdf.sha256);
+    const generation = await store.put(storageKey, new Uint8Array(pdfBytes), 'application/pdf');
+    const { fileId } = await o.exec<{ fileId: string }>(actorId, 'kernel.file.ingest', {
+      filename: pdf.filename,
+      contentType: 'application/pdf',
+      sizeBytes: pdfBytes.byteLength,
+      sha256: pdf.sha256,
+      storageKey,
+      generation,
+      source: 'sign_document',
+    });
+    const env = await o.exec<{ envelopeId: string }>(actorId, 'sign.envelope.create', {
+      title: `Addendum ${addendumId.slice(0, 8)}`,
+      sourceKind: 'hr_contract',
+      sourceId: addendumId,
+      sourceFileId: fileId,
+      routingMode: 'sequential',
+    });
+    return { fileId, envelopeId: env.envelopeId };
+  }
+
+  async function markEnvelopeCompleted(orgId: string, envelopeId: string, sealedFileId: string): Promise<void> {
+    const c = await adminPool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `UPDATE ludy_sign.envelope
+            SET status = 'completed',
+                sealed_file_id = $2
+          WHERE org_id = $1 AND id = $3`,
+        [orgId, sealedFileId, envelopeId],
+      );
+      await c.query('COMMIT');
+    } finally {
+      c.release();
+    }
   }
 
   it('blocks VN payroll approval when a due scheduled pay change is unapplied, and approves on the new wage after apply_due + recalculate', async () => {
@@ -255,11 +350,13 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
       status: 409,
     });
 
-    // Human applies due scheduled changes, then recalculates the draft payroll run
-    const applied = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
-      asOfDate: '2030-08-01',
-      employeeId,
-    });
+    // Human applies due scheduled changes on/after effective date, then recalculates the draft payroll run
+    const applied = await withVietnamDate('2030-08-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-08-01',
+        employeeId,
+      }),
+    );
     expect(applied.appliedCount).toBe(1);
 
     await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.recalculate', {
@@ -293,7 +390,7 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
     expect(money(approvedSheet.lines[0]?.figures?.gross ?? '0').equals('20000000')).toBe(true);
   }, 60_000);
 
-  it('does not falsely block on job-only changes, day-02 pay changes in month M, or ended employees; day-02 pay change blocks month M+1', async () => {
+  it('handles non-blocking boundaries (job-only, day-02, prior leaver) and blocks + applies raises for mid-month leavers', async () => {
     const o = await setupOrg('vn-boundaries');
 
     const empA = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
@@ -309,7 +406,7 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
     });
     const empB = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
-      displayName: 'Le Boundary Ended',
+      displayName: 'Le Prior Leaver',
       employment: {
         effectiveFrom: '2026-01-01',
         contractType: 'indefinite',
@@ -317,8 +414,19 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
         region: 'I',
       },
     });
+    const empC = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Pham MidMonth Leaver',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '15000000',
+        region: 'I',
+      },
+    });
     const empAId = empA.employeeId as string;
     const empBId = empB.employeeId as string;
+    const empCId = empC.employeeId as string;
 
     // 1. Job-only (title_change, no pay columns) effective 2030-09-01 -> must NOT block 2030-09
     const titleChange = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
@@ -344,41 +452,110 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
     });
     expect(day02Scheduled.status).toBe('scheduled');
 
-    // 3. Pay change for employee B effective 2030-09-01, then employee B ends on 2030-08-15 -> must NOT block 2030-09
-    const endedEmpRaise = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+    // 3. Prior-month leaver: raise effective 2030-09-01, employee B left on 2030-08-15 -> must NOT block 2030-09
+    const priorLeaverRaise = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
       employeeId: empBId,
       changeKind: 'raise',
       effectiveOn: '2030-09-01',
       newBaseWage: '17000000',
     });
-    const endedEmpScheduled = await o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', {
-      changeId: endedEmpRaise.id,
+    const priorLeaverScheduled = await o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', {
+      changeId: priorLeaverRaise.id,
     });
-    expect(endedEmpScheduled.status).toBe('scheduled');
+    expect(priorLeaverScheduled.status).toBe('scheduled');
     await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.end', {
       employeeId: empBId,
       endedOn: '2030-08-15',
     });
 
-    // Month 2030-09 must have 0 due scheduled pay changes and approve cleanly
+    // 4. Mid-month leaver: raise effective 2030-09-01, employee C ends on 2030-09-20 -> MUST block 2030-09!
+    const midLeaverRaise = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+      employeeId: empCId,
+      changeKind: 'raise',
+      effectiveOn: '2030-09-01',
+      newBaseWage: '20000000',
+    });
+    const midLeaverScheduled = await o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', {
+      changeId: midLeaverRaise.id,
+    });
+    expect(midLeaverScheduled.status).toBe('scheduled');
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.end', {
+      employeeId: empCId,
+      endedOn: '2030-09-20',
+    });
+
+    // Month 2030-09 MUST report exactly 1 due scheduled pay change (empC only; empA job-only/day-02 and empB prior leaver excluded)
     const sepRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       month: '2030-09',
       legalEntityId: o.legalEntityId,
     });
-    const sepState = await o.query<HrPayrollGuidedStateResult>(
+    const sepBlockedState = await o.query<HrPayrollGuidedStateResult>(
       o.owner,
       'hr.payroll.guided.state',
       { runId: sepRun.runId },
     );
-    expect(sepState.inputs.sources.scheduledPayChangesDue).toBe(0);
-    expect(sepState.inputs.run.obstacles).not.toContain('scheduled_pay_changes_due');
+    expect(sepBlockedState.inputs.sources.scheduledPayChangesDue).toBe(1);
+    expect(sepBlockedState.inputs.run.obstacles).toContain('scheduled_pay_changes_due');
 
-    const sepSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+    const sepBeforeSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
       runId: sepRun.runId,
     });
+    const empCGrossBefore = sepBeforeSheet.lines.find((l) => l.employeeId === empCId)?.figures?.gross ?? '0';
+    expect(money(empCGrossBefore).equals('15000000')).toBe(true);
+
+    await expect(
+      o.exec(o.owner, 'hr.payroll.run.approve', {
+        runId: sepRun.runId,
+        fingerprint: sepBeforeSheet.fingerprint,
+        acceptFlags: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE',
+      status: 409,
+    });
+
+    // apply_due accepts mid-month leaver (effective_on 2030-09-01 <= ended_on 2030-09-20)
+    // and continues rejecting prior-month leaver (effective_on 2030-09-01 > ended_on 2030-08-15)
+    const applyMidLeaver = await withVietnamDate('2030-09-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-09-01',
+        employeeId: empCId,
+      }),
+    );
+    expect(applyMidLeaver.appliedCount).toBe(1);
+
+    await expect(
+      withVietnamDate('2030-09-01', () =>
+        o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+          asOfDate: '2030-09-01',
+          changeId: priorLeaverRaise.id,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: 'HR_EMPLOYEE_ENDED',
+      status: 409,
+    });
+
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.recalculate', {
+      runId: sepRun.runId,
+    });
+    const sepClearedState = await o.query<HrPayrollGuidedStateResult>(
+      o.owner,
+      'hr.payroll.guided.state',
+      { runId: sepRun.runId },
+    );
+    expect(sepClearedState.inputs.sources.scheduledPayChangesDue).toBe(0);
+    expect(sepClearedState.inputs.run.obstacles).not.toContain('scheduled_pay_changes_due');
+
+    const sepAfterSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: sepRun.runId,
+    });
+    const empCGrossAfter = sepAfterSheet.lines.find((l) => l.employeeId === empCId)?.figures?.gross ?? '0';
+    expect(money(empCGrossAfter).equals('20000000')).toBe(true);
+
     await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.approve', {
       runId: sepRun.runId,
-      fingerprint: sepSheet.fingerprint,
+      fingerprint: sepAfterSheet.fingerprint,
       acceptFlags: true,
     });
 
@@ -407,6 +584,84 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
     ).rejects.toMatchObject({
       code: 'HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE',
       status: 409,
+    });
+  }, 60_000);
+
+  it('does not falsely block payroll when a scheduled raise + title change already synced its pay terms via eSign addendum', async () => {
+    const o = await setupOrg('vn-esign-synced');
+
+    const emp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Vo Minh Synced',
+      jobTitle: 'Specialist',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '15000000',
+        region: 'I',
+      },
+    });
+    const employeeId = emp.employeeId as string;
+
+    // Promotion with BOTH pay raise and deferred job title + linked addendum draft
+    const promo = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+      employeeId,
+      changeKind: 'promotion',
+      effectiveOn: '2030-08-01',
+      newJobTitle: 'Team Lead',
+      newBaseWage: '21000000',
+      createAddendumDraft: true,
+      addendumNumber: 'PL-12651-SYNC',
+    });
+    const addendumId = promo.contractAddendumId as string;
+    expect(addendumId).toBeTruthy();
+
+    const approved = await o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', {
+      changeId: promo.id,
+    });
+    expect(approved.status).toBe('scheduled');
+
+    // Complete eSign before effectiveOn -> addendum syncs payroll_employment early while lifecycle row stays 'scheduled'
+    await o.exec(o.owner, 'hr.addendum.issue', { addendumId });
+    const env = await ingestAddendumPdfAndCreateEnvelope(o, o.owner, addendumId);
+    await o.exec(o.owner, 'hr.addendum.esign.link', {
+      addendumId,
+      signEnvelopeId: env.envelopeId,
+    });
+    await markEnvelopeCompleted(o.orgId, env.envelopeId, env.fileId);
+    const sync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
+      addendumId,
+    });
+    expect(sync.syncedCount).toBe(1);
+    expect(sync.items[0]?.syncedEmploymentId).toBeTruthy();
+
+    // Confirm lifecycle row is still 'scheduled' (pending deferred title mutation)
+    const { rows: changeRows } = await adminPool.query<{ status: string }>(
+      `SELECT status FROM ludy_hr.employee_lifecycle_change WHERE org_id = $1 AND id = $2`,
+      [o.orgId, promo.id],
+    );
+    expect(changeRows[0]?.status).toBe('scheduled');
+
+    // Open draft payroll for 2030-08 -> already pays new wage (21,000,000) and MUST NOT block approval
+    const run = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
+      month: '2030-08',
+      legalEntityId: o.legalEntityId,
+    });
+    const state = await o.query<HrPayrollGuidedStateResult>(o.owner, 'hr.payroll.guided.state', {
+      runId: run.runId,
+    });
+    expect(state.inputs.sources.scheduledPayChangesDue).toBe(0);
+    expect(state.inputs.run.obstacles).not.toContain('scheduled_pay_changes_due');
+
+    const sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: run.runId,
+    });
+    expect(money(sheet.lines[0]?.figures?.gross ?? '0').equals('21000000')).toBe(true);
+
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.approve', {
+      runId: run.runId,
+      fingerprint: sheet.fingerprint,
+      acceptFlags: true,
     });
   }, 60_000);
 
@@ -474,10 +729,12 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
       status: 409,
     });
 
-    const applied = await us.exec<HrJobPayChangeApplyDueResult>(us.admin, 'hr.job_pay_change.apply_due', {
-      asOfDate: '2030-08-01',
-      employeeId,
-    });
+    const applied = await withVietnamDate('2030-08-01', () =>
+      us.exec<HrJobPayChangeApplyDueResult>(us.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-08-01',
+        employeeId,
+      }),
+    );
     expect(applied.appliedCount).toBe(1);
 
     await us.exec<HrRunWritten>(us.owner, 'hr.payroll.run.recalculate', {

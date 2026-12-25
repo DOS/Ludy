@@ -526,6 +526,9 @@ export async function loadDueScheduledPayChangesForMonth(
     .innerJoin('ludy_hr.payroll_employee as e', (j) =>
       j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
     )
+    .leftJoin('ludy_hr.contract_addendum as a', (j) =>
+      j.onRef('a.org_id', '=', 'c.org_id').onRef('a.id', '=', 'c.contract_addendum_id'),
+    )
     .select([
       'c.employee_id',
       'c.previous_pay_basis',
@@ -541,9 +544,15 @@ export async function loadDueScheduledPayChangesForMonth(
     .where('c.legal_entity_id', '=', legalEntityId)
     .where('c.status', '=', 'scheduled')
     .where('c.effective_on', '<=', start)
+    .where('c.applied_employment_id', 'is', null)
+    .where('a.synced_employment_id', 'is', null)
     .where('e.erased_at', 'is', null)
-    .where('e.status', '=', 'active')
-    .where((eb) => eb.or([eb('e.ended_on', 'is', null), eb('e.ended_on', '>=', start)]))
+    .where((eb) =>
+      eb.or([
+        eb('e.ended_on', 'is', null),
+        eb.and([eb('e.ended_on', '>=', start), sql<boolean>`c.effective_on <= e.ended_on`]),
+      ]),
+    )
     .where(legalEntityScopeSql('c.legal_entity_id'))
     .execute();
 
