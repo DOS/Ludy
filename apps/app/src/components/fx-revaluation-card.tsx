@@ -482,16 +482,21 @@ export function FxRevaluationCard({
     taxProfileMonth: orgMatchesSlug ? taxProfile.data?.fiscalYearEndMonth : undefined,
     regime: isGlobalOrg ? booksEffective.data?.regime : undefined,
   });
+  const hasBooksFy = isGlobalOrg && booksEffective.data !== undefined;
+  const hasTaxFy = orgMatchesSlug && taxProfile.data !== undefined;
   // Wait for FYE metadata to settle before sending an automatic default-date FX read so non-December Global entities never fire a stale Dec 31 request or diverge mid-session.
   const fySettled =
     fiscalYearEndMonth !== undefined ||
-    (isGlobalOrg ? booksEffective.isSuccess || (!booksEffective.isPending && taxProfile.isSuccess) : taxProfile.isSuccess);
+    (isGlobalOrg ? hasBooksFy || (!booksEffective.isPending && hasTaxFy) : hasTaxFy);
   const fyFailed =
     orgMatchesSlug &&
     fiscalYearEndMonth === undefined &&
     customAsOf === null &&
-    (isGlobalOrg ? booksEffective.isError && taxProfile.isError : taxProfile.isError);
-  const fyReady = fySettled || customAsOf !== null || askedOverride !== null;
+    askedOverride === null &&
+    (isGlobalOrg ? booksEffective.isError && !hasBooksFy && taxProfile.isError && !hasTaxFy : taxProfile.isError && !hasTaxFy);
+  // Keep automatic reads gated strictly on fySettled or a submitted askedOverride; typing a manual date unlocks Work out without triggering a premature Dec 31 read.
+  const readReady = fySettled || askedOverride !== null;
+  const canSubmit = fySettled || customAsOf !== null || askedOverride !== null;
 
   const defaultDate = defaultFxDate(today, resolvedFyEndMonth);
   const asOf = customAsOf ?? defaultDate;
@@ -508,11 +513,11 @@ export function FxRevaluationCard({
   const { items, invalid: badRows } = fxItemsOf(drafts, bookCurrency);
   const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
   const inputsValid = dateOk && badRates.length === 0 && badRows.length === 0;
-  const canAsk = orgMatchesSlug && inputsValid && fyReady;
+  const canAsk = orgMatchesSlug && inputsValid && canSubmit;
   const input = { ...asked, ...(legalEntityId ? { legalEntityId } : {}) };
   const read = useQuery({
     ...orpc.financeFxRevaluation.get.queryOptions({ input }),
-    enabled: ready && orgMatchesSlug && fyReady,
+    enabled: ready && orgMatchesSlug && readReady,
     retry: false,
   });
   const scopedData = orgMismatch ? undefined : read.data;
@@ -547,7 +552,7 @@ export function FxRevaluationCard({
   };
 
   const ask = () => {
-    if (!orgMatchesSlug || !fyReady) return;
+    if (!orgMatchesSlug || !canSubmit) return;
     setCustomAsOf(asOf);
     setVoucherOpen(null);
     setExportedRowCount(null);
@@ -727,7 +732,7 @@ export function FxRevaluationCard({
               summary={exposureSummary}
               excluded={excluded}
               onToggle={(id) => {
-                if (!orgMatchesSlug || !fyReady) return;
+                if (!orgMatchesSlug || !readReady) return;
                 const next = new Set(excluded);
                 if (next.has(id)) next.delete(id);
                 else next.add(id);
@@ -768,7 +773,7 @@ export function FxRevaluationCard({
                     disabled={!voucherResult.ok}
                     aria-describedby={voucherResult.ok ? undefined : 'fx-voucher-block'}
                     onClick={() => {
-                      if (!voucherResult.ok || !orgMatchesSlug || !fyReady) return;
+                      if (!voucherResult.ok || !orgMatchesSlug || !readReady) return;
                       setVoucherOpen((prev) => ({ seq: (prev?.seq ?? 0) + 1, copy: fxVoucherToJournalCopy(voucherResult.voucher, t('voucher.note')) }));
                     }}
                     data-testid="fx-propose-button"

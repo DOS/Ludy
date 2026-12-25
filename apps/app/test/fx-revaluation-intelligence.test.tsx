@@ -1271,6 +1271,33 @@ describe('FxRevaluationCard UI, FYE defaults, tenant switch, WCAG 2.5.3, and i18
 
       expect(testState.fxRequests).toEqual([]);
       expect(findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-fye-error')).not.toBeNull();
+
+      // Typing a manual date clears the error and unlocks Work out WITHOUT firing a premature Dec 31 read
+      const manualDateInput = findNode(rootNode, (n) => n.attributes.get('id') === 'fx-date');
+      expect(manualDateInput).not.toBeNull();
+      const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+      await act(async () => {
+        if (manualDateInput) {
+          fakeValueSetter.call(manualDateInput, '31/03/2026');
+          manualDateInput.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+        }
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      expect(testState.fxRequests).toEqual([]);
+
+      // Pressing Work out fires exactly one FX read with the manually chosen 2026-03-31 reporting date
+      const workOutBtn = findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-work-out');
+      expect(workOutBtn).not.toBeNull();
+      await act(async () => {
+        workOutBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      expect(testState.fxRequests).toHaveLength(1);
+      expect(testState.fxRequests[0]!.asOf).toBe('2026-03-31');
     } finally {
       await act(async () => {
         root.unmount();
