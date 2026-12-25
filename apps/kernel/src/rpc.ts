@@ -17484,6 +17484,43 @@ export function createRpcHandler(
           projectsCommand('projects.material_receipt.apply_proposal'),
         ),
       },
+      punchItems: {
+        list: os.projects.punchItems.list.handler(projectsQuery('projects.punch_item.list')),
+        get: os.projects.punchItems.get.handler(projectsQuery('projects.punch_item.get')),
+        summary: os.projects.punchItems.summary.handler(
+          projectsQuery('projects.punch_item.summary'),
+        ),
+        create: os.projects.punchItems.create.handler(
+          projectsCommand('projects.punch_item.create'),
+        ),
+        update: os.projects.punchItems.update.handler(
+          projectsCommand('projects.punch_item.update'),
+        ),
+        transition: os.projects.punchItems.transition.handler(
+          projectsCommand('projects.punch_item.transition'),
+        ),
+        delete: os.projects.punchItems.delete.handler(
+          projectsCommand('projects.punch_item.delete'),
+        ),
+        attachPhoto: os.projects.punchItems.attachPhoto.handler(
+          projectsCommand('projects.punch_item.photo_attach'),
+        ),
+        deletePhoto: os.projects.punchItems.deletePhoto.handler(
+          projectsCommand('projects.punch_item.photo_delete'),
+        ),
+      },
+      handovers: {
+        list: os.projects.handovers.list.handler(projectsQuery('projects.handover.list')),
+        get: os.projects.handovers.get.handler(projectsQuery('projects.handover.get')),
+        create: os.projects.handovers.create.handler(projectsCommand('projects.handover.create')),
+        update: os.projects.handovers.update.handler(projectsCommand('projects.handover.update')),
+        markReady: os.projects.handovers.markReady.handler(
+          projectsCommand('projects.handover.mark_ready'),
+        ),
+        sign: os.projects.handovers.sign.handler(projectsCommand('projects.handover.sign')),
+        void: os.projects.handovers.void.handler(projectsCommand('projects.handover.void')),
+        delete: os.projects.handovers.delete.handler(projectsCommand('projects.handover.delete')),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
