@@ -138,8 +138,7 @@ BEGIN
       WHERE e.coworker_key IN ('gm', 'finance', 'sales', 'marketing')
         AND (
           (e.external_agent_id IS NOT NULL AND (e.status = 'disabled' OR t.status = 'offboarding'))
-          OR (e.status = 'disabled' AND e.removal_pending)
-          OR (t.status = 'offboarding' AND e.external_agent_id IS NULL AND (e.status = 'active' OR e.removal_pending))
+          OR (e.external_agent_id IS NULL AND e.removal_pending AND (e.status = 'disabled' OR t.status = 'offboarding'))
         )
     ) d
     LEFT JOIN ludy_kernel.coworker_provision_retry r ON r.org_id = d.org_id AND r.coworker_key = d.coworker_key
