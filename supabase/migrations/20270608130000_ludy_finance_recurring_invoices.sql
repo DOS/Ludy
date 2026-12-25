@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS ludy_finance.recurring_invoice_generation (
 
 CREATE UNIQUE INDEX IF NOT EXISTS recurring_invoice_generation_template_period_uq
   ON ludy_finance.recurring_invoice_generation (org_id, template_id, period_ym)
-  WHERE template_id IS NOT NULL;
+  WHERE template_id IS NOT NULL AND einvoice_draft_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS recurring_invoice_generation_entity_period_idx ON ludy_finance.recurring_invoice_generation (org_id, legal_entity_id, period_ym);
 CREATE INDEX IF NOT EXISTS recurring_invoice_generation_entity_idx ON ludy_finance.recurring_invoice_generation (legal_entity_id, org_id);
 CREATE INDEX IF NOT EXISTS recurring_invoice_generation_draft_idx ON ludy_finance.recurring_invoice_generation (org_id, einvoice_draft_id) WHERE einvoice_draft_id IS NOT NULL;

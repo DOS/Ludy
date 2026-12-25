@@ -331,12 +331,17 @@ export function RecurringInvoicesPanel({
 
   const vatOptions = isGlobalOrg ? INTL_VAT_RATES : VN_VAT_RATES;
   const currencyOptions = useMemo(() => {
-    const code = defaultCurrency.toUpperCase();
-    const list: string[] = [...SUPPORTED_CURRENCIES];
-    if (code && !list.includes(code)) list.unshift(code);
+    const code = (defaultCurrency.trim().toUpperCase() || 'VND');
+    if (!isGlobalOrg) {
+      return [code];
+    }
+    const list: string[] = [code];
+    for (const c of SUPPORTED_CURRENCIES) {
+      if (!list.includes(c)) list.push(c);
+    }
     if (form.currency && !list.includes(form.currency)) list.unshift(form.currency);
     return list;
-  }, [defaultCurrency, form.currency]);
+  }, [defaultCurrency, form.currency, isGlobalOrg]);
 
   const openCreateForm = () => {
     setForm(blankTemplateForm(defaultCurrency, isGlobalOrg));
@@ -428,19 +433,30 @@ export function RecurringInvoicesPanel({
         <div className="border-b px-4 py-3" role="status" aria-live="polite" data-testid="recurring-invoices-generate-result">
           <Alert>
             <AlertDescription>
-              {t('generateSummary', {
-                created: generateResult.created.length,
-                skipped: generateResult.skipped.length,
-                failed: generateResult.failed.length,
-              })}
+              <div>
+                {t('generateSummary', {
+                  created: generateResult.created.length,
+                  skipped: generateResult.skipped.length,
+                  failed: generateResult.failed.length,
+                })}
+              </div>
+              {generateResult.failed.length > 0 && (
+                <ul className="mt-1 list-disc pl-4 text-xs">
+                  {generateResult.failed.map((item) => (
+                    <li key={item.templateId}>{item.message}</li>
+                  ))}
+                </ul>
+              )}
             </AlertDescription>
           </Alert>
         </div>
       )}
 
-      {generateMutation.error && (
+      {(generateMutation.error || toggleActiveMutation.error || removeMutation.error) && (
         <div className="border-b px-4 py-2">
-          <ErrorText>{errorMessage(generateMutation.error)}</ErrorText>
+          {generateMutation.error && <ErrorText>{errorMessage(generateMutation.error)}</ErrorText>}
+          {toggleActiveMutation.error && <ErrorText>{errorMessage(toggleActiveMutation.error)}</ErrorText>}
+          {removeMutation.error && <ErrorText>{errorMessage(removeMutation.error)}</ErrorText>}
         </div>
       )}
 
@@ -766,7 +782,7 @@ export function RecurringInvoicesPanel({
                         {t('actions.openDraft')}
                       </Button>
                     )}
-                    {canGenerate && tpl.active && tpl.generationStatus === 'not_generated' && (
+                    {canGenerate && tpl.active && tpl.dueInPeriod && tpl.generationStatus === 'not_generated' && (
                       <Button
                         type="button"
                         variant="outline"

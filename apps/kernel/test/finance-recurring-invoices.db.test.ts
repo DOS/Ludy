@@ -68,23 +68,30 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     viewer: string;
     entity: string;
     partyId: string;
+    personPartyId: string;
   };
 
-  async function makeOrg(): Promise<Org> {
+  async function makeOrg(baseCurrency = 'VND'): Promise<Org> {
     const owner = await identity('owner');
     const { orgId } = await createOrg(rt, asUser(owner), `Cong ty Hoa don Dinh ky ${randomUUID().slice(0, 6)}`);
     const adminUser = await identity('admin');
     const member = await identity('member');
     const viewer = await identity('viewer');
     const partyId = randomUUID();
+    const personPartyId = randomUUID();
     await admin(async (c) => {
+      if (baseCurrency !== 'VND') {
+        await c.query('UPDATE ludy_kernel.tenant SET base_currency = $2 WHERE org_id = $1', [orgId, baseCurrency]);
+      }
       await c.query(
         "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')",
         [orgId, adminUser, member, viewer],
       );
       await c.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email) VALUES ($1, $2, 'organization', 'Khach hang A', '0312345678', 'billing@khachhang-a.test')`,
-        [orgId, partyId],
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email) VALUES
+          ($1, $2, 'organization', 'Khach hang A', '0312345678', 'billing@khachhang-a.test'),
+          ($1, $3, 'person', 'Nguyen Van B', NULL, 'person-b@khachhang.test')`,
+        [orgId, partyId, personPartyId],
       );
     });
     const entity = await admin(
@@ -92,7 +99,7 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
         (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))
           .rows[0]?.id as string,
     );
-    return { orgId, owner, adminUser, member, viewer, entity, partyId };
+    return { orgId, owner, adminUser, member, viewer, entity, partyId, personPartyId };
   }
 
   beforeAll(async () => {
@@ -143,7 +150,23 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
       ),
     ).rejects.toMatchObject({ status: 403 });
 
-    // Owner creates VND monthly template + USD quarterly template.
+    // VN org rejects foreign currency template that cannot be issued under VN e-invoice rules.
+    await expect(
+      rt.execute(
+        'finance.recurring_invoice_template.set',
+        {
+          partyId: org.partyId,
+          label: 'Foreign USD template in VND org',
+          frequency: 'monthly',
+          dayOfMonth: 5,
+          currency: 'USD',
+          lines: [{ description: 'SaaS seat', quantity: '1', unitPrice: '49.95', vatRate: '0%' }],
+        },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'UNSUPPORTED_CURRENCY' });
+
+    // Owner creates VND monthly template.
     const vndSaved = await rt.execute<FinanceRecurringInvoiceTemplateSaved>(
       'finance.recurring_invoice_template.set',
       {
@@ -160,34 +183,17 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     expect(vndSaved.id).toBeTruthy();
     expect(vndSaved.legalEntityId).toBe(org.entity);
 
-    const usdSaved = await rt.execute<FinanceRecurringInvoiceTemplateSaved>(
-      'finance.recurring_invoice_template.set',
-      {
-        partyId: org.partyId,
-        label: 'Quarterly SaaS Subscription',
-        frequency: 'quarterly',
-        dayOfMonth: 15,
-        currency: 'USD',
-        autoPaymentLink: false,
-        lines: [{ description: 'SaaS seat', quantity: '3', unitPrice: '49.95', vatRate: '0%' }],
-      },
-      { actor: asUser(org.adminUser), orgId: org.orgId },
-    );
-
     // Viewer can list templates and see clamped invoiceDate + exact decimal.js totals.
     const listed = await rt.query<FinanceRecurringInvoiceTemplatesList>(
       'finance.recurring_invoice_templates.list',
       { month: '2026-02' },
       { actor: asUser(org.viewer), orgId: org.orgId },
     );
-    expect(listed.templates).toHaveLength(2);
-    const vndRow = listed.templates.find((item) => item.id === vndSaved.id);
-    const usdRow = listed.templates.find((item) => item.id === usdSaved.id);
+    expect(listed.templates).toHaveLength(1);
+    const vndRow = listed.templates[0];
     expect(vndRow?.total).toBe('5500000');
     expect(vndRow?.invoiceDate).toBe('2026-02-28');
     expect(vndRow?.dueInPeriod).toBe(true);
-    expect(usdRow?.total).toBe('149.85');
-    expect(usdRow?.dueInPeriod).toBe(false);
 
     // Structural-only audit event: PII label must NEVER appear in audit_event payload.
     const audits = await admin((c) =>
@@ -196,14 +202,48 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
         [org.orgId],
       ),
     );
-    expect(audits.rows.length).toBe(2);
+    expect(audits.rows.length).toBe(1);
     expect(JSON.stringify(audits.rows)).not.toContain('Nguyen Van Secret');
+
+    // Global USD org supports USD quarterly template with decimal.js fractional rounding and off-quarter skip.
+    const usdOrg = await makeOrg('USD');
+    const usdSaved = await rt.execute<FinanceRecurringInvoiceTemplateSaved>(
+      'finance.recurring_invoice_template.set',
+      {
+        partyId: usdOrg.partyId,
+        label: 'Quarterly SaaS Subscription',
+        frequency: 'quarterly',
+        dayOfMonth: 15,
+        currency: 'USD',
+        autoPaymentLink: false,
+        lines: [{ description: 'SaaS seat', quantity: '3', unitPrice: '49.95', vatRate: '0%' }],
+      },
+      { actor: asUser(usdOrg.adminUser), orgId: usdOrg.orgId },
+    );
+    const usdList = await rt.query<FinanceRecurringInvoiceTemplatesList>(
+      'finance.recurring_invoice_templates.list',
+      { month: '2026-02' },
+      { actor: asUser(usdOrg.viewer), orgId: usdOrg.orgId },
+    );
+    expect(usdList.templates[0]?.total).toBe('149.85');
+    expect(usdList.templates[0]?.dueInPeriod).toBe(false);
+
+    // Explicit templateIds in an off-quarter month is still skipped with not_due_in_period.
+    const offQuarterRun = await rt.execute<FinanceRecurringInvoiceGenerateDraftsResult>(
+      'finance.recurring_invoice.generate_drafts',
+      { month: '2026-02', templateIds: [usdSaved.id] },
+      { actor: asUser(usdOrg.member), orgId: usdOrg.orgId },
+    );
+    expect(offQuarterRun.created).toHaveLength(0);
+    expect(offQuarterRun.skipped).toEqual([
+      { templateId: usdSaved.id, reason: 'not_due_in_period', einvoiceDraftId: null },
+    ]);
 
     // Remove works for admin.
     const removed = await rt.execute<FinanceRecurringInvoiceTemplateRemoved>(
       'finance.recurring_invoice_template.remove',
       { id: usdSaved.id },
-      { actor: asUser(org.adminUser), orgId: org.orgId },
+      { actor: asUser(usdOrg.adminUser), orgId: usdOrg.orgId },
     );
     expect(removed.id).toBe(usdSaved.id);
   });
@@ -284,5 +324,56 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     expect(secondRun.skipped).toEqual([
       { templateId: tplA.id, reason: 'already_generated', einvoiceDraftId: createdItem.einvoiceDraftId },
     ]);
+
+    // Deleting the generated draft allows regenerating for the same period while keeping generation table append-only.
+    await admin((c) =>
+      c.query('DELETE FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [
+        orgA.orgId,
+        createdItem.einvoiceDraftId,
+      ]),
+    );
+    const listAfterDelete = await rt.query<FinanceRecurringInvoiceTemplatesList>(
+      'finance.recurring_invoice_templates.list',
+      { month: '2026-04' },
+      { actor: asUser(orgA.viewer), orgId: orgA.orgId },
+    );
+    expect(listAfterDelete.templates[0]?.generationStatus).toBe('not_generated');
+    expect(listAfterDelete.templates[0]?.einvoiceDraftId).toBeNull();
+
+    const regenRun = await rt.execute<FinanceRecurringInvoiceGenerateDraftsResult>(
+      'finance.recurring_invoice.generate_drafts',
+      { month: '2026-04' },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(regenRun.created).toHaveLength(1);
+    expect(regenRun.created[0]?.einvoiceDraftId).not.toBe(createdItem.einvoiceDraftId);
+
+    // Person party maps to buyer_kind = 'individual'.
+    const personTpl = await rt.execute<FinanceRecurringInvoiceTemplateSaved>(
+      'finance.recurring_invoice_template.set',
+      {
+        partyId: orgA.personPartyId,
+        label: 'Personal Retainer',
+        frequency: 'monthly',
+        dayOfMonth: 12,
+        currency: 'VND',
+        autoPaymentLink: false,
+        lines: [{ description: 'Tu van ca nhan', quantity: '1', unitPrice: '2000000', vatRate: '0%' }],
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const personRun = await rt.execute<FinanceRecurringInvoiceGenerateDraftsResult>(
+      'finance.recurring_invoice.generate_drafts',
+      { month: '2026-05', templateIds: [personTpl.id] },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(personRun.created).toHaveLength(1);
+    const personDraft = await admin((c) =>
+      c.query<{ buyer_kind: string }>('SELECT buyer_kind FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [
+        orgA.orgId,
+        personRun.created[0]!.einvoiceDraftId,
+      ]),
+    );
+    expect(personDraft.rows[0]?.buyer_kind).toBe('individual');
   });
 });

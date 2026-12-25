@@ -40,6 +40,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { orgBookCurrency } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import {
   clampDayToMonth,
@@ -72,6 +73,7 @@ const LINE_ERROR_MESSAGES: Record<RecurringInvoiceLineError, string> = {
   QUANTITY_INVALID: 'Số lượng trên dòng hóa đơn phải lớn hơn 0',
   PRICE_INVALID: 'Đơn giá trên dòng hóa đơn không hợp lệ',
   VAT_RATE_INVALID: 'Thuế suất GTGT trên dòng hóa đơn không hợp lệ',
+  CURRENCY_UNSUPPORTED: 'Mã tiền tệ của mẫu hóa đơn chưa được hỗ trợ',
   TOTAL_TOO_LARGE: 'Tổng số tiền của hóa đơn vượt quá giới hạn cho phép',
 };
 
@@ -224,6 +226,7 @@ export const financeRecurringInvoiceTemplatesListQuery = defineQuery({
         WHERE g.org_id = t.org_id
           AND g.template_id = t.id
           AND g.period_ym = ${input.month}
+          AND g.einvoice_draft_id IS NOT NULL
         ORDER BY g.created_at DESC, g.id DESC
         LIMIT 1
       ) latest ON true
@@ -291,7 +294,16 @@ export const financeRecurringInvoiceTemplateSetCommand = defineCommand({
       throw new DomainError('PARTY_NOT_FOUND', 422, 'Không tìm thấy khách hàng đã chọn; hãy chọn lại');
     }
 
-    const currency = input.currency.toUpperCase();
+    const bookCurrency = await orgBookCurrency(ctx);
+    const currency = input.currency.trim().toUpperCase();
+    if (currency !== bookCurrency) {
+      throw new DomainError(
+        'UNSUPPORTED_CURRENCY',
+        422,
+        `Mẫu hóa đơn định kỳ chỉ hỗ trợ đồng tiền hạch toán ${bookCurrency}`,
+        { currency, bookCurrency },
+      );
+    }
     const { normalized, computed } = assertValidLines(input.lines, currency);
     const linesJson = JSON.stringify(normalized);
 
@@ -430,6 +442,7 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
   ): Promise<FinanceRecurringInvoiceGenerateDraftsResult> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const bookCurrency = await orgBookCurrency(ctx);
     await lockGeneration(ctx, entity, input.month);
 
     let templatesQuery = ctx.trx
@@ -461,6 +474,7 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
         .where('legal_entity_id', '=', entity)
         .where('period_ym', '=', input.month)
         .where('template_id', 'in', templateIds)
+        .where('einvoice_draft_id', 'is not', null)
         .execute();
 
       for (const row of existingRows) {
@@ -487,8 +501,16 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
         skipped.push({ templateId: template.id, reason: 'inactive', einvoiceDraftId: null });
         continue;
       }
-      if (!requestedIds && !isDueInPeriod(input.month, template.frequency)) {
+      if (!isDueInPeriod(input.month, template.frequency)) {
         skipped.push({ templateId: template.id, reason: 'not_due_in_period', einvoiceDraftId: null });
+        continue;
+      }
+      if (template.currency.toUpperCase() !== bookCurrency) {
+        failed.push({
+          templateId: template.id,
+          code: 'UNSUPPORTED_CURRENCY',
+          message: `Mẫu hóa đơn định kỳ chỉ hỗ trợ đồng tiền hạch toán ${bookCurrency}`,
+        });
         continue;
       }
 
@@ -514,7 +536,7 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
         continue;
       }
 
-      const buyerKind = party.kind === 'individual' ? 'individual' : 'business';
+      const buyerKind = party.kind === 'person' ? 'individual' : 'business';
       const draftId = randomUUID();
       const { computed } = lineCalc;
 

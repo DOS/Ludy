@@ -8,7 +8,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { Decimal, money, normalizeVatRate, ratePercent } from '@ludy/l10n-vn';
 import type { ComputedDraft, ComputedLine } from './einvoice-draft.ts';
-import { canonical, minorUnits } from './money.ts';
+import { CURRENCY_MINOR_UNITS, canonical, minorUnits } from './money.ts';
 
 const MAX_TOTAL_EXCLUSIVE = new Decimal('1e15');
 const QUARTER_START_MONTHS = new Set([1, 4, 7, 10]);
@@ -58,6 +58,7 @@ export type RecurringInvoiceLineError =
   | 'QUANTITY_INVALID'
   | 'PRICE_INVALID'
   | 'VAT_RATE_INVALID'
+  | 'CURRENCY_UNSUPPORTED'
   | 'TOTAL_TOO_LARGE';
 
 /**
@@ -79,7 +80,15 @@ export function computeRecurringInvoiceLines(
       error: 'EMPTY',
     };
   }
-  const scale = minorUnits(currency.trim().toUpperCase());
+  const normalizedCurrency = currency.trim().toUpperCase();
+  if (!(normalizedCurrency in CURRENCY_MINOR_UNITS)) {
+    return {
+      normalized: [],
+      computed: { lines: [], subtotal: '0', vatAmount: '0', total: '0' },
+      error: 'CURRENCY_UNSUPPORTED',
+    };
+  }
+  const scale = minorUnits(normalizedCurrency);
   const normalized: RecurringInvoiceLineInput[] = [];
   const computedLines: ComputedLine[] = [];
   let subtotal = money(0);
