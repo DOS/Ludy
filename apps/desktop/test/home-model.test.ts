@@ -530,3 +530,111 @@ describe('home-model prep summary/copy parity and defensive array guards (#10616
     expect(src).not.toContain('\u2014');
   });
 });
+
+describe('home-model active-meeting quick-start card (#12818)', () => {
+  it('sanitizes detectedMeeting when signed in and idle, and omits it when signed out, recording, or malformed', () => {
+    const idleView = buildHomeViewState(signedInSpec(), {
+      detectedMeeting: {
+        key: 'browser:google meet\u202E',
+        pid: 4242,
+        appName: 'Google\u2028Meet',
+        label: 'Google Meet: Họp\u202E khách hàng\u0007',
+        activeCall: true,
+      },
+    });
+    expect(idleView.detectedMeeting).toEqual({
+      key: 'browser:google meet',
+      pid: 4242,
+      appName: 'Google Meet',
+      label: 'Google Meet: Họp khách hàng',
+      activeCall: true,
+    });
+
+    // Signed-out state always wipes detectedMeeting.
+    const signedOutSpec = describeTray(baseModel({ auth: { kind: 'signed-out' } }));
+    const signedOutView = buildHomeViewState(signedOutSpec, {
+      detectedMeeting: {
+        key: 'zoom:zoom',
+        pid: 100,
+        appName: 'Zoom',
+        label: 'Zoom: Zoom Meeting',
+        activeCall: true,
+      },
+    });
+    expect(signedOutView.detectedMeeting).toBeUndefined();
+
+    // Active recording (!canRecord) omits detectedMeeting so the Home card never appears mid-call.
+    const recordingSpec = describeTray(
+      baseModel({
+        auth: { kind: 'signed-in', orgSlug: 'dos', online: true, persisted: true },
+        capture: {
+          enabled: true,
+          reconnectNeeded: false,
+          agendaEnabled: true,
+          phase: 'recording',
+          meetingTitle: 'Đang ghi',
+          elapsedMs: 12_000,
+          detectedApp: null,
+          warning: null,
+        },
+      }),
+    );
+    const recordingView = buildHomeViewState(recordingSpec, {
+      detectedMeeting: {
+        key: 'zoom:zoom',
+        pid: 100,
+        appName: 'Zoom',
+        label: 'Zoom: Zoom Meeting',
+        activeCall: true,
+      },
+    });
+    expect(recordingView.detectedMeeting).toBeUndefined();
+
+    // Invalid PID or throwing getters fail closed and omit detectedMeeting cleanly.
+    const badPidView = buildHomeViewState(signedInSpec(), {
+      detectedMeeting: {
+        key: 'zoom:zoom',
+        pid: -5,
+        appName: 'Zoom',
+        label: 'Zoom',
+        activeCall: true,
+      },
+    });
+    expect(badPidView.detectedMeeting).toBeUndefined();
+
+    const throwingPid = { key: 'zoom:zoom', appName: 'Zoom', label: 'Zoom', activeCall: true } as unknown as {
+      key: string;
+      pid: number;
+      appName: string;
+      label: string;
+      activeCall: boolean;
+    };
+    Object.defineProperty(throwingPid, 'pid', {
+      get() {
+        throw new Error('pid boom');
+      },
+    });
+    expect(buildHomeViewState(signedInSpec(), { detectedMeeting: throwingPid }).detectedMeeting).toBeUndefined();
+
+    // A throwing label getter falls back cleanly to appName without crashing.
+    const throwingLabel = { key: 'zoom:zoom', pid: 101, appName: 'Zoom', activeCall: false } as unknown as {
+      key: string;
+      pid: number;
+      appName: string;
+      label: string;
+      activeCall: boolean;
+    };
+    Object.defineProperty(throwingLabel, 'label', {
+      get() {
+        throw new Error('label boom');
+      },
+    });
+    expect(buildHomeViewState(signedInSpec(), { detectedMeeting: throwingLabel }).detectedMeeting).toEqual({
+      key: 'zoom:zoom',
+      pid: 101,
+      appName: 'Zoom',
+      label: 'Zoom',
+      activeCall: false,
+    });
+  });
+});

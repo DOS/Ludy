@@ -27,11 +27,15 @@ import {
   type SignFieldType,
 } from '../../lib/sign-fields.ts';
 import {
-  duplicateFieldWithinBounds,
   matchStudioFieldShortcut,
   type StudioAlignAxis,
   type StudioNudgeDirection,
 } from '../../features/sign/studio-field-geometry.ts';
+import {
+  canCopyFieldToNextPage,
+  copyStudioFieldToNextPage,
+  duplicateStudioFieldOnSamePage,
+} from '../../features/sign/studio-field-duplicate.ts';
 import {
   applyStudioAlignmentAction,
   computeStudioFieldBoxUpdates,
@@ -688,6 +692,7 @@ export interface SignPrepareStudioProps {
   onUpdateFieldBox: (fieldId: string, box: NormalizedBox) => void;
   onCommitFieldBox?: (fieldId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => void;
   onDuplicateField?: (fieldId: string, nextBox: NormalizedBox) => void;
+  onCopyFieldToNextPage?: (fieldId: string, targetPage: number, nextBox: NormalizedBox) => void;
   onBatchUpdateFieldBoxes?: (
     updates: readonly { readonly fieldId: string; readonly box: NormalizedBox }[],
   ) => void;
@@ -842,6 +847,7 @@ export function SignPrepareStudio({
   onUpdateFieldBox,
   onCommitFieldBox,
   onDuplicateField,
+  onCopyFieldToNextPage,
   onBatchUpdateFieldBoxes,
   onBatchDeleteFields,
   onDeleteField,
@@ -935,6 +941,7 @@ export function SignPrepareStudio({
   );
   const canAlign = activeSelectedFields.length >= 2;
   const canDuplicate = Boolean(selectedField && activeSelectedFields.length === 1);
+  const canCopyToNextPage = Boolean(canDuplicate && canCopyFieldToNextPage(selectedField, pageCount));
   const showSelectionBar = Boolean(selectedField && selectedField.pageNumber === pageNumber);
 
   const textFieldsOnDoc = useMemo(
@@ -1021,25 +1028,64 @@ export function SignPrepareStudio({
 
   const handleDuplicateSelected = useCallback(() => {
     if (!selectedField || activeSelectedFields.length !== 1) return;
-    const duplicated = duplicateFieldWithinBounds(selectedField);
+    const existingIds = new Set(fields.map((field) => field.localId));
+    const duplicated = duplicateStudioFieldOnSamePage(selectedField, existingIds);
     const nextBox = clampFieldBox(duplicated);
     pendingFocusFieldChangeRef.current = true;
     if (onDuplicateField) {
       onDuplicateField(selectedField.localId, nextBox);
     } else {
       onAddField(
-        selectedField.fieldType,
+        duplicated.fieldType,
         {
-          pageNumber: selectedField.pageNumber,
+          pageNumber: duplicated.pageNumber,
           xCenterNorm: nextBox.xNorm + nextBox.wNorm / 2,
           yCenterNorm: nextBox.yNorm + nextBox.hNorm / 2,
         },
-        selectedField.label ?? undefined,
+        duplicated.label ?? undefined,
       );
     }
     setExtraSelectedFieldIds([]);
     setAnnouncement(tStudio('selectionBar.announceDuplicated'));
-  }, [activeSelectedFields.length, onAddField, onDuplicateField, selectedField, tStudio]);
+  }, [activeSelectedFields.length, fields, onAddField, onDuplicateField, selectedField, tStudio]);
+
+  const handleCopySelectedToNextPage = useCallback(() => {
+    if (!selectedField || activeSelectedFields.length !== 1) return;
+    const existingIds = new Set(fields.map((field) => field.localId));
+    const copied = copyStudioFieldToNextPage(selectedField, pageCount, existingIds);
+    if (!copied) return;
+    const nextBox = clampFieldBox(copied);
+    pendingFocusFieldChangeRef.current = true;
+    if (onCopyFieldToNextPage) {
+      onCopyFieldToNextPage(selectedField.localId, copied.pageNumber, nextBox);
+    } else {
+      onAddField(
+        copied.fieldType,
+        {
+          pageNumber: copied.pageNumber,
+          xCenterNorm: nextBox.xNorm + nextBox.wNorm / 2,
+          yCenterNorm: nextBox.yNorm + nextBox.hNorm / 2,
+        },
+        copied.label ?? undefined,
+      );
+    }
+    onPageChange(copied.pageNumber);
+    setExtraSelectedFieldIds([]);
+    setAnnouncement(
+      tStudio('selectionBar.announceCopiedToNextPage', {
+        page: String(copied.pageNumber),
+      }),
+    );
+  }, [
+    activeSelectedFields.length,
+    fields,
+    onAddField,
+    onCopyFieldToNextPage,
+    onPageChange,
+    pageCount,
+    selectedField,
+    tStudio,
+  ]);
 
   const handleDeleteSelected = useCallback(() => {
     if (activeSelectedFields.length === 0) return;
@@ -1937,11 +1983,13 @@ export function SignPrepareStudio({
               samePageCount={samePageFields.length}
               canAlign={canAlign}
               canDuplicate={canDuplicate}
+              canCopyToNextPage={canCopyToNextPage}
               onSelectAllOnPage={handleSelectAllOnPage}
               onAlignLeft={() => handleAlignSelected('left')}
               onAlignTop={() => handleAlignSelected('top')}
               onMatchWidth={handleMatchWidthSelected}
               onDuplicate={handleDuplicateSelected}
+              onCopyToNextPage={handleCopySelectedToNextPage}
               onDelete={handleDeleteSelected}
               shortcutsOpen={shortcutsPopoverOpen}
               onShortcutsOpenChange={setShortcutsPopoverOpen}
