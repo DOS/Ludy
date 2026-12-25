@@ -10,14 +10,14 @@ import { isConfidentialSignSourceKind } from '../../lib/sign-zalo-handoff.ts';
 
 type DecimalValue = InstanceType<typeof Decimal>;
 
-export const EXPIRY_ALERT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+const EXPIRY_ALERT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 export const EXPIRY_ALERT_BUCKETS = ['urgent_30', 'upcoming_60', 'plan_90'] as const;
 
 export type ExpiryAlertBucketKey = (typeof EXPIRY_ALERT_BUCKETS)[number];
 export type ExpiryAlertBucketFilter = 'all' | ExpiryAlertBucketKey;
 export type ExpiryAlertDigestLocale = 'vi' | 'en';
 
-export interface ExpiryAlertCurrencyTotal {
+interface ExpiryAlertCurrencyTotal {
   readonly currency: string;
   readonly total: string;
 }
@@ -39,7 +39,7 @@ export interface ExpiryAlertDigestItem {
   readonly overdueObligationCount: number;
 }
 
-export interface ExpiryAlertBucketSummary {
+interface ExpiryAlertBucketSummary {
   readonly bucket: ExpiryAlertBucketKey;
   readonly maxDays: 30 | 60 | 90;
   readonly items: readonly ExpiryAlertDigestItem[];
@@ -50,7 +50,7 @@ export interface ExpiryAlertBucketSummary {
   readonly shareableTotalsByCurrency: readonly ExpiryAlertCurrencyTotal[];
 }
 
-export interface ExpiryAlertDigest {
+interface ExpiryAlertDigest {
   readonly todayYmd: string;
   readonly timeZone: typeof EXPIRY_ALERT_TIME_ZONE;
   readonly items: readonly ExpiryAlertDigestItem[];
@@ -64,12 +64,12 @@ export interface ExpiryAlertDigest {
   readonly shareableTotalsByCurrency: readonly ExpiryAlertCurrencyTotal[];
 }
 
-export interface BuildExpiryAlertDigestOptions {
+interface BuildExpiryAlertDigestOptions {
   readonly todayYmd?: string | null | undefined;
   readonly now?: Date | undefined;
 }
 
-export interface FormatExpiryAlertDigestTextOptions {
+interface FormatExpiryAlertDigestTextOptions {
   readonly locale: ExpiryAlertDigestLocale;
   readonly bucket?: ExpiryAlertBucketFilter | undefined;
   readonly includeConfidential?: boolean | undefined;
@@ -188,7 +188,7 @@ function canonicalAmount(dec: DecimalValue, currency: string): string {
 }
 
 /** Sums contract values per currency via Decimal (VND first, then alphabetical). Blank amounts are skipped. */
-export function sumExpiryItemsByCurrency(
+function sumExpiryItemsByCurrency(
   items: readonly ExpiryAlertDigestItem[],
 ): ExpiryAlertCurrencyTotal[] {
   const totals = new Map<string, DecimalValue>();

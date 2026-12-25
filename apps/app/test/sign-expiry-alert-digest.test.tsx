@@ -55,8 +55,15 @@ vitest.mock('@tanstack/react-router', () => ({
     ),
 }));
 
+vitest.mock('../src/lib/api.ts', () => ({
+  errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+  getCurrentOrg: () => 'demo-org',
+  orpc: {},
+}));
+
+import { ExpiryAlertDigestDrawer } from '../src/components/sign/expiry-alert-digest-drawer.tsx';
+import { SignRenewalCalendar } from '../src/components/sign/sign-renewal-calendar.tsx';
 import {
-  ExpiryAlertDigestDrawer,
   buildExpiryAlertDigest,
   buildExpiryAlertDigestText,
   classifyExpiryAlertBucket,
@@ -64,8 +71,7 @@ import {
   formatExpiryYmdDisplay,
   resolveIctTodayYmd,
   sanitizeExpiryDigestText,
-} from '../src/components/sign/expiry-alert-digest-drawer.tsx';
-import { SignRenewalCalendar } from '../src/components/sign/sign-renewal-calendar.tsx';
+} from '../src/features/sign/expiry-alert-digest.ts';
 
 const TODAY_ICT = '2026-12-25';
 

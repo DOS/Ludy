@@ -36,30 +36,7 @@ import { formatOverdueMoney } from '../../lib/sign-overdue-followup.ts';
 import { toast } from '../../lib/toast.ts';
 import { RenewalQuickActions } from './renewal-quick-actions.tsx';
 
-export {
-  EXPIRY_ALERT_BUCKETS,
-  EXPIRY_ALERT_TIME_ZONE,
-  buildExpiryAlertDigest,
-  buildExpiryAlertDigestText,
-  classifyExpiryAlertBucket,
-  diffIctYmdDays,
-  formatExpiryCurrencyTotals,
-  formatExpiryYmdDisplay,
-  resolveIctTodayYmd,
-  sanitizeExpiryDigestText,
-  sumExpiryItemsByCurrency,
-  type BuildExpiryAlertDigestOptions,
-  type ExpiryAlertBucketFilter,
-  type ExpiryAlertBucketKey,
-  type ExpiryAlertBucketSummary,
-  type ExpiryAlertCurrencyTotal,
-  type ExpiryAlertDigest,
-  type ExpiryAlertDigestItem,
-  type ExpiryAlertDigestLocale,
-  type FormatExpiryAlertDigestTextOptions,
-} from '../../features/sign/expiry-alert-digest.ts';
-
-export interface ExpiryAlertDigestDrawerProps {
+interface ExpiryAlertDigestDrawerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly renewals?: readonly SignObligationRenewalListItem[] | null | undefined;
