@@ -76,13 +76,14 @@ import {
   type CachedTodayChecklistSnapshot,
 } from './today-checklist-cache.ts';
 import {
+  computeLiveOpenActionsOverdueCount,
   getTodayChecklistCopy,
   isActionRowMine,
-  isActionRowOptimisticallyDone,
   mergeRetainedCompletedRows,
   nextOptimisticTaskStatusMap,
   reconcileOptimisticCompletedAfterFetch,
   revertOptimisticTaskStatusMap,
+  isActionRowOptimisticallyDone,
   type MobileActionTaskToggleStatus,
   type OptimisticTaskStatusMap,
   type RetainedCompletedRowsMap,
@@ -848,6 +849,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const actingItemRef = useRef<string | null>(null);
   const actingSeqRef = useRef(0);
   const confirmedDroppedRef = useRef<ReadonlySet<string>>(new Set());
+  const lastToggleAtMsRef = useRef(0);
   const focusSeqRef = useRef(0);
   const focusBusyRef = useRef(false);
   const shareSeqRef = useRef(0);
@@ -1025,9 +1027,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     });
   }, [serverUrl, orgSlug, userId, wipeViewLocalState]);
 
-  // Clear stale on-demand focus picks whenever query filters change so picks never outlive their filter scope.
+  // Clear stale on-demand focus picks and retained completed rows whenever query filters change so neither outlives its filter scope.
   useEffect(() => {
     resetFocusState();
+    setRetainedCompletedRows((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    confirmedDroppedRef.current = new Set();
   }, [ownerScope, overdueOnly, debouncedQuery, selectedPartyId, selectedDealId, selectedProjectId, resetFocusState]);
 
   function isActiveBoundSession(): boolean {
@@ -1543,6 +1547,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       if (isSameTenantEpoch(activeScope, startEpoch)) {
         resetFocusState();
         setAcceptedTaskIds((prev) => ({ ...prev, [row.id]: outcome.taskId }));
+        lastToggleAtMsRef.current = Date.now();
         const nextDropped = new Set(confirmedDroppedRef.current);
         nextDropped.delete(row.id);
         confirmedDroppedRef.current = nextDropped;
@@ -1551,13 +1556,6 @@ export function OpenActionsView(props: OpenActionsViewProps) {
             ...prev,
             [row.id]: { ...rowWithTaskId, assigned: true, taskId: outcome.taskId },
           }));
-        } else {
-          setRetainedCompletedRows((prev) => {
-            if (!Object.hasOwn(prev, row.id)) return prev;
-            const next = { ...prev };
-            delete next[row.id];
-            return next;
-          });
         }
         setItemFeedback((prev) => ({
           ...prev,
@@ -1761,7 +1759,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     [actionsQuery.data],
   );
   useEffect(() => {
-    if (!actionsQuery.data) return;
+    if (!actionsQuery.data || actionsQuery.isFetching) return;
+    if (actionsQuery.dataUpdatedAt < lastToggleAtMsRef.current) return;
     const reconciled = reconcileOptimisticCompletedAfterFetch({
       optimisticMap: optimisticStatuses,
       retainedMap: retainedCompletedRows,
@@ -1776,7 +1775,14 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     if (reconciled.retainedMap !== retainedCompletedRows) {
       setRetainedCompletedRows(reconciled.retainedMap);
     }
-  }, [actionsQuery.data, mergedRows, optimisticStatuses, retainedCompletedRows]);
+  }, [
+    actionsQuery.data,
+    actionsQuery.dataUpdatedAt,
+    actionsQuery.isFetching,
+    mergedRows,
+    optimisticStatuses,
+    retainedCompletedRows,
+  ]);
   const offlineFilteredRows = useMemo(() => {
     if (!hasOfflineCachedChecklist || !cachedChecklist) return [];
     const queryLower = debouncedQuery.trim().toLowerCase();
@@ -1820,15 +1826,13 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       return cachedChecklist.openActions.filter((r) => r.overdue).length;
     }
     if (!firstPageResult) return 0;
-    const baseOverdue = clampOpenActionsCount(firstPageResult.overdueCount);
-    let completedOverdueDelta = 0;
-    for (const row of visibleRows) {
-      if (row.overdue && isActionRowOptimisticallyDone(row, optimisticStatuses)) {
-        completedOverdueDelta += 1;
-      }
-    }
-    return Math.max(0, baseOverdue - completedOverdueDelta);
-  }, [hasOfflineCachedChecklist, cachedChecklist, firstPageResult, visibleRows, optimisticStatuses]);
+    return computeLiveOpenActionsOverdueCount({
+      serverOverdueCount: clampOpenActionsCount(firstPageResult.overdueCount),
+      fetchedRows: mergedRows,
+      dismissedIds,
+      optimisticMap: optimisticStatuses,
+    });
+  }, [hasOfflineCachedChecklist, cachedChecklist, firstPageResult, mergedRows, dismissedIds, optimisticStatuses]);
 
   const unassignedGroupLabel = t('meetings.openActions.unassignedGroupLabel');
   const listEntries = useMemo<OpenActionsListEntry[]>(

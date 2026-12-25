@@ -44,6 +44,8 @@ export interface CachedTodayChecklistSnapshot {
   orgSlug: string;
   userId: string;
   savedAt: number;
+  todaySavedAt: number | null;
+  openActionsSavedAt: number | null;
   today: MeetingsTodayFacts | null;
   openActions: OpenActionItemRow[];
   totalOpen: number;
@@ -458,12 +460,27 @@ function sanitizeSnapshot(
   const openActions = sanitizeOpenActionsList(input.openActions);
   const today = input.today ? sanitizeTodayFacts(input.today) : null;
   const overdueInRows = openActions.filter((r) => r.overdue).length;
+  const savedAt = Number.isFinite(input.savedAt) ? input.savedAt : Date.now();
+  const todaySavedAt =
+    today !== null
+      ? typeof input.todaySavedAt === 'number' && Number.isFinite(input.todaySavedAt)
+        ? input.todaySavedAt
+        : savedAt
+      : null;
+  const openActionsSavedAt =
+    typeof input.openActionsSavedAt === 'number' && Number.isFinite(input.openActionsSavedAt)
+      ? input.openActionsSavedAt
+      : openActions.length > 0
+        ? savedAt
+        : null;
   return {
     v: CACHE_VERSION,
     serverUrl: input.serverUrl.trim(),
     orgSlug: input.orgSlug.trim(),
     userId: input.userId.trim(),
-    savedAt: Number.isFinite(input.savedAt) ? input.savedAt : Date.now(),
+    savedAt,
+    todaySavedAt,
+    openActionsSavedAt,
     today,
     openActions,
     totalOpen: Math.max(openActions.length, clampNonNegInt(input.totalOpen)),
@@ -489,6 +506,18 @@ function parseSnapshotBody(raw: unknown): CachedTodayChecklistSnapshot | null {
     orgSlug: raw.orgSlug,
     userId: raw.userId,
     savedAt: raw.savedAt,
+    todaySavedAt:
+      typeof raw.todaySavedAt === 'number' && Number.isFinite(raw.todaySavedAt)
+        ? raw.todaySavedAt
+        : raw.today
+          ? raw.savedAt
+          : null,
+    openActionsSavedAt:
+      typeof raw.openActionsSavedAt === 'number' && Number.isFinite(raw.openActionsSavedAt)
+        ? raw.openActionsSavedAt
+        : raw.openActions.length > 0
+          ? raw.savedAt
+          : null,
     today: raw.today === null || raw.today === undefined ? null : (raw.today as MeetingsTodayFacts),
     openActions: raw.openActions as OpenActionItemRow[],
     totalOpen: clampNonNegInt(raw.totalOpen),
@@ -667,7 +696,29 @@ export function createTodayChecklistCache(store: KeyValue): TodayChecklistCache 
         await clearUnlocked();
         return null;
       }
-      return snapshot;
+
+      const todayExpired =
+        snapshot.today === null ||
+        snapshot.todaySavedAt === null ||
+        Math.abs(nowMs - snapshot.todaySavedAt) >= TODAY_CHECKLIST_CACHE_TTL_MS;
+      const openActionsExpired =
+        snapshot.openActionsSavedAt === null ||
+        Math.abs(nowMs - snapshot.openActionsSavedAt) >= TODAY_CHECKLIST_CACHE_TTL_MS;
+
+      if (todayExpired && openActionsExpired) {
+        await clearUnlocked();
+        return null;
+      }
+
+      return {
+        ...snapshot,
+        today: todayExpired ? null : snapshot.today,
+        todaySavedAt: todayExpired ? null : snapshot.todaySavedAt,
+        openActions: openActionsExpired ? [] : snapshot.openActions,
+        openActionsSavedAt: openActionsExpired ? null : snapshot.openActionsSavedAt,
+        totalOpen: openActionsExpired ? 0 : snapshot.totalOpen,
+        overdueCount: openActionsExpired ? 0 : snapshot.overdueCount,
+      };
     } catch {
       return null;
     }
@@ -794,6 +845,8 @@ export function createTodayChecklistCache(store: KeyValue): TodayChecklistCache 
             orgSlug: params.orgSlug,
             userId,
             savedAt: params.savedAt,
+            todaySavedAt: params.savedAt,
+            openActionsSavedAt: existing?.openActionsSavedAt ?? null,
             today: params.today,
             openActions: existing?.openActions ?? [],
             totalOpen: existing?.totalOpen ?? 0,
@@ -828,6 +881,8 @@ export function createTodayChecklistCache(store: KeyValue): TodayChecklistCache 
             orgSlug: params.orgSlug,
             userId,
             savedAt: params.savedAt,
+            todaySavedAt: existing?.todaySavedAt ?? null,
+            openActionsSavedAt: params.savedAt,
             today: existing?.today ?? null,
             openActions: [...params.rows],
             totalOpen: params.totalOpen,

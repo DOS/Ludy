@@ -28,6 +28,7 @@ import {
   applyOptimisticTaskStatus,
   buildTodayChecklistMeetings,
   buildTodayMeetingCarryoverSummary,
+  computeLiveOpenActionsOverdueCount,
   countTodayChecklistBadges,
   extractRowTaskId,
   filterTodayChecklistRows,
@@ -515,7 +516,43 @@ describe('Quick filters, live badge counters, and optimistic Complete/Reopen tra
     expect(retainedEntry?.canToggleComplete).toBe(true);
     expect(retainedEntry?.resolvedTaskId).toBe(TASK_1);
 
-    // 2. Later, task is reopened on another device and reappears in openList -> stale done cleared!
+    // 2. While Reopening (`todo`), retained row stays visible until server refetch returns it.
+    const reopeningOpt = nextOptimisticTaskStatusMap(step1.optimisticMap, ITEM_1, 'todo');
+    const mergedDuringReopen = mergeRetainedCompletedRows(
+      refetchedWithoutItem1,
+      step1.retainedMap,
+      reopeningOpt,
+    );
+    expect(mergedDuringReopen.map((r) => r.id)).toEqual([ITEM_2, ITEM_1]);
+
+    // 3. When >= 5 open rows exist and limit = 5, completing a row keeps it visible for 1-tap Reopen!
+    const sevenRows = Array.from({ length: 7 }, (_, idx) =>
+      makeActionRow({
+        id: `00000000-0000-4000-8000-00000000e00${idx + 1}`,
+        overdue: false,
+        whenDate: `2026-12-2${idx + 1}`,
+      }),
+    );
+    const doneFirst = nextOptimisticTaskStatusMap({}, sevenRows[0]!.id, 'done');
+    const limited = filterTodayChecklistRows(
+      applyOptimisticTaskStatus(sevenRows, { optimisticMap: doneFirst }),
+      'all',
+      USER_A,
+      5,
+    );
+    expect(limited).toHaveLength(6); // 5 open + 1 completed retained
+    expect(limited.some((item) => item.row.id === sevenRows[0]!.id && item.isCompleted)).toBe(true);
+
+    // 4. Overdue badge count does NOT double-subtract after server refetch drops completed row.
+    expect(
+      computeLiveOpenActionsOverdueCount({
+        serverOverdueCount: 2,
+        fetchedRows: [remainingRow], // completedRow already excluded by server
+        optimisticMap: step1.optimisticMap,
+      }),
+    ).toBe(2);
+
+    // 5. Later, task is reopened on another device and reappears in openList -> stale done cleared!
     const step2 = reconcileOptimisticCompletedAfterFetch({
       optimisticMap: step1.optimisticMap,
       retainedMap: step1.retainedMap,
@@ -801,6 +838,36 @@ describe('createTodayChecklistCache & bindTodayChecklistCacheSessionWipe', () =>
         now: NOW_MS + 1000 + TODAY_CHECKLIST_CACHE_TTL_MS,
       }),
     ).toBeNull();
+
+    // Independent section TTL: refreshing today on day 6 does NOT renew openActions past day 7.
+    const day6 = NOW_MS + 6 * 24 * 60 * 60 * 1000;
+    const day8 = NOW_MS + 8 * 24 * 60 * 60 * 1000;
+    await cache.upsertOpenActions({
+      serverUrl: SERVER_A,
+      orgSlug: 'acme',
+      userId: USER_A,
+      savedAt: NOW_MS,
+      rows: [makeActionRow()],
+      totalOpen: 1,
+      overdueCount: 1,
+    });
+    await cache.upsertToday({
+      serverUrl: SERVER_A,
+      orgSlug: 'acme',
+      userId: USER_A,
+      savedAt: day6,
+      today: {
+        enabled: true,
+        totalMinutes: 30,
+        moreEvents: false,
+        briefsFor: null,
+        items: [makeTodayItem()],
+      },
+    });
+    const onDay8 = await cache.load(SERVER_A, 'acme', USER_A, { now: day8 });
+    expect(onDay8?.today?.items).toHaveLength(1);
+    expect(onDay8?.openActions).toHaveLength(0);
+    expect(onDay8?.totalOpen).toBe(0);
   });
 
   it('bounds max 20 today events and max 50 open action items', async () => {

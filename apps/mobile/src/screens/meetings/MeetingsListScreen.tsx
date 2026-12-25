@@ -460,6 +460,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const checklistActionSeqRef = useRef(0);
   const checklistActionBusyRef = useRef(false);
   const checklistConfirmedDroppedRef = useRef<ReadonlySet<string>>(new Set());
+  const checklistLastToggleAtMsRef = useRef(0);
   const joinChecklistSeqRef = useRef(0);
   const joiningChecklistRef = useRef(false);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
@@ -1074,8 +1075,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   }, [qc, openActionsPreviewQueryKey, isReadOnly, listScopeBlocked]);
 
   const fetchedChecklistPreviewRows = openActionsPreviewQuery?.data?.result?.rows ?? null;
+  const fetchedChecklistPreviewUpdatedAt = openActionsPreviewQuery?.dataUpdatedAt ?? 0;
+  const fetchedChecklistPreviewIsFetching = openActionsPreviewQuery?.isFetching === true;
   useEffect(() => {
-    if (!fetchedChecklistPreviewRows) return;
+    if (!fetchedChecklistPreviewRows || fetchedChecklistPreviewIsFetching) return;
+    if (fetchedChecklistPreviewUpdatedAt < checklistLastToggleAtMsRef.current) return;
     const reconciled = reconcileOptimisticCompletedAfterFetch({
       optimisticMap: checklistOptimisticStatus,
       retainedMap: checklistRetainedCompleted,
@@ -1090,7 +1094,13 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     if (reconciled.retainedMap !== checklistRetainedCompleted) {
       setChecklistRetainedCompleted(reconciled.retainedMap);
     }
-  }, [fetchedChecklistPreviewRows, checklistOptimisticStatus, checklistRetainedCompleted]);
+  }, [
+    fetchedChecklistPreviewRows,
+    fetchedChecklistPreviewUpdatedAt,
+    fetchedChecklistPreviewIsFetching,
+    checklistOptimisticStatus,
+    checklistRetainedCompleted,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1792,24 +1802,15 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         ...prev,
         [row.id]: { taskId: outcome.taskId },
       }));
+      checklistLastToggleAtMsRef.current = Date.now();
+      const nextDropped = new Set(checklistConfirmedDroppedRef.current);
+      nextDropped.delete(row.id);
+      checklistConfirmedDroppedRef.current = nextDropped;
       if (nextStatus === 'done') {
-        const nextDropped = new Set(checklistConfirmedDroppedRef.current);
-        nextDropped.delete(row.id);
-        checklistConfirmedDroppedRef.current = nextDropped;
         setChecklistRetainedCompleted((prev) => ({
           ...prev,
           [row.id]: { ...rowWithKnownTaskId, assigned: true, taskId: outcome.taskId },
         }));
-      } else {
-        const nextDropped = new Set(checklistConfirmedDroppedRef.current);
-        nextDropped.delete(row.id);
-        checklistConfirmedDroppedRef.current = nextDropped;
-        setChecklistRetainedCompleted((prev) => {
-          if (!Object.prototype.hasOwnProperty.call(prev, row.id)) return prev;
-          const next = { ...prev };
-          delete next[row.id];
-          return next;
-        });
       }
       setChecklistFeedbackByItem((prev) => ({
         ...prev,
@@ -1913,6 +1914,13 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           ...prev,
           [row.id]: { tone: 'danger', text: msg },
         }));
+        if (
+          outcome.reason === 'already-accepted' ||
+          outcome.reason === 'already-dismissed' ||
+          outcome.reason === 'stale'
+        ) {
+          invalidateChecklistQueries(row.meetingId);
+        }
         return;
       }
 

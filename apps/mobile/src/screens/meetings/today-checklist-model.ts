@@ -599,13 +599,13 @@ export type RetainedCompletedRowsMap = Readonly<
 >;
 
 /**
- * Merges server open action rows with locally completed rows retained so users can 1-tap Reopen
- * even after the server's openList refetch excludes completed tasks.
+ * Merges server open action rows with locally retained rows so users can 1-tap Reopen
+ * (and keep seeing the row during "Reopening..." until the refetch restores it from server).
  */
 export function mergeRetainedCompletedRows(
   serverRows: readonly OpenActionItemRow[],
   retainedMap?: RetainedCompletedRowsMap | null,
-  optimisticMap?: OptimisticTaskStatusMap | null,
+  _optimisticMap?: OptimisticTaskStatusMap | null,
 ): OpenActionItemRow[] {
   const out: OpenActionItemRow[] = [];
   const seen = new Set<string>();
@@ -617,10 +617,10 @@ export function mergeRetainedCompletedRows(
     seen.add(row.id);
     out.push(row);
   }
-  if (!retainedMap || !optimisticMap) return out;
+  if (!retainedMap) return out;
   for (const id of Object.keys(retainedMap)) {
     if (seen.has(id)) continue;
-    if (!Object.hasOwn(optimisticMap, id) || optimisticMap[id] !== 'done') continue;
+    if (!Object.hasOwn(retainedMap, id)) continue;
     const retained = retainedMap[id];
     if (!retained || typeof retained !== 'object') continue;
     seen.add(id);
@@ -630,10 +630,12 @@ export function mergeRetainedCompletedRows(
 }
 
 /**
- * Reconciles optimistic `done` entries against a fresh server fetch:
+ * Reconciles optimistic status and retained rows against a fresh server fetch:
  * - When a locally completed row disappears from openList, marks its ID as confirmed-dropped.
  * - When a confirmed-dropped row reappears in a later openList fetch (e.g. reopened elsewhere),
  *   clears its stale local `done` flag and retained copy so server truth takes over immediately.
+ * - When a locally reopened (`todo`) retained row reappears in openList, cleans up its retained copy
+ *   and optimistic override cleanly.
  */
 export function reconcileOptimisticCompletedAfterFetch(input: {
   optimisticMap: OptimisticTaskStatusMap;
@@ -646,10 +648,11 @@ export function reconcileOptimisticCompletedAfterFetch(input: {
   confirmedDroppedIds: ReadonlySet<string>;
   changed: boolean;
 } {
-  const doneIds = Object.keys(input.optimisticMap).filter(
-    (id) => Object.hasOwn(input.optimisticMap, id) && input.optimisticMap[id] === 'done',
-  );
-  if (doneIds.length === 0) {
+  const trackedIds = new Set<string>([
+    ...Object.keys(input.optimisticMap),
+    ...Object.keys(input.retainedMap),
+  ]);
+  if (trackedIds.size === 0) {
     return {
       optimisticMap: input.optimisticMap,
       retainedMap: input.retainedMap,
@@ -669,23 +672,43 @@ export function reconcileOptimisticCompletedAfterFetch(input: {
   let nextRetained: Record<string, OpenActionItemRow & { taskId?: string | null }> | null = null;
   let nextDropped: Set<string> | null = null;
 
-  for (const id of doneIds) {
-    if (!fetchedIds.has(id)) {
-      if (!input.confirmedDroppedIds.has(id)) {
+  for (const id of trackedIds) {
+    const status = Object.hasOwn(input.optimisticMap, id) ? input.optimisticMap[id] : undefined;
+    if (status === 'done') {
+      if (!fetchedIds.has(id)) {
+        if (!input.confirmedDroppedIds.has(id)) {
+          nextDropped ??= new Set(input.confirmedDroppedIds);
+          nextDropped.add(id);
+        }
+        continue;
+      }
+      if (input.confirmedDroppedIds.has(id)) {
+        nextOptimistic ??= { ...input.optimisticMap };
+        delete nextOptimistic[id];
+        if (Object.hasOwn(input.retainedMap, id)) {
+          nextRetained ??= { ...input.retainedMap };
+          delete nextRetained[id];
+        }
         nextDropped ??= new Set(input.confirmedDroppedIds);
-        nextDropped.add(id);
+        nextDropped.delete(id);
       }
       continue;
     }
-    if (input.confirmedDroppedIds.has(id)) {
-      nextOptimistic ??= { ...input.optimisticMap };
-      delete nextOptimistic[id];
+
+    // Reopened (`todo`) or stale retained entry that is now back in server rows: clean up.
+    if (fetchedIds.has(id)) {
       if (Object.hasOwn(input.retainedMap, id)) {
         nextRetained ??= { ...input.retainedMap };
         delete nextRetained[id];
       }
-      nextDropped ??= new Set(input.confirmedDroppedIds);
-      nextDropped.delete(id);
+      if (status === 'todo') {
+        nextOptimistic ??= { ...input.optimisticMap };
+        delete nextOptimistic[id];
+      }
+      if (input.confirmedDroppedIds.has(id)) {
+        nextDropped ??= new Set(input.confirmedDroppedIds);
+        nextDropped.delete(id);
+      }
     }
   }
 
@@ -696,6 +719,34 @@ export function reconcileOptimisticCompletedAfterFetch(input: {
     confirmedDroppedIds: nextDropped ?? input.confirmedDroppedIds,
     changed,
   };
+}
+
+/**
+ * Computes the live overdue badge count for OpenActionsView without double-subtracting
+ * completed rows that the server refetch has already excluded from `serverOverdueCount`.
+ */
+export function computeLiveOpenActionsOverdueCount(input: {
+  serverOverdueCount: number;
+  fetchedRows: readonly OpenActionItemRow[];
+  dismissedIds?: Readonly<Record<string, boolean>> | null;
+  optimisticMap?: OptimisticTaskStatusMap | null;
+}): number {
+  const baseOverdue =
+    typeof input.serverOverdueCount === 'number' &&
+    Number.isFinite(input.serverOverdueCount) &&
+    input.serverOverdueCount > 0
+      ? Math.floor(input.serverOverdueCount)
+      : 0;
+  let completedOverdueDelta = 0;
+  for (const row of input.fetchedRows) {
+    if (input.dismissedIds && Object.hasOwn(input.dismissedIds, row.id) && input.dismissedIds[row.id]) {
+      continue;
+    }
+    if (row.overdue && isActionRowOptimisticallyDone(row, input.optimisticMap)) {
+      completedOverdueDelta += 1;
+    }
+  }
+  return Math.max(0, baseOverdue - completedOverdueDelta);
 }
 
 /** Extracts an optional UUID `taskId` from an OpenActionItemRow (forward-compatible with 4J-2). */
@@ -867,7 +918,8 @@ function compareChecklistActionRows(a: TodayChecklistActionRow, b: TodayChecklis
 
 /**
  * Applies quick filter (`mine | overdue | all`) and deterministic priority ordering.
- * Keeps optimistically completed items visible within their matching tab so users can 1-tap Reopen.
+ * Applies `limit` to open rows only and appends locally completed rows so tapping Complete
+ * when >= `limit` open rows exist never hides the "Completing...", "Done", or "Reopen" controls.
  */
 export function filterTodayChecklistRows(
   items: readonly TodayChecklistActionRow[],
@@ -875,21 +927,31 @@ export function filterTodayChecklistRows(
   userId: string | null | undefined,
   limit?: number,
 ): TodayChecklistActionRow[] {
-  const filtered = items.filter((item) => {
-    if (filter === 'mine') {
-      return isActionRowMine(item.row, userId);
-    }
-    if (filter === 'overdue') {
-      return item.effectiveOverdue || (item.isCompleted && item.row.overdue === true);
-    }
-    return true;
-  });
+  const openFiltered: TodayChecklistActionRow[] = [];
+  const completedFiltered: TodayChecklistActionRow[] = [];
 
-  const sorted = [...filtered].sort(compareChecklistActionRows);
-  if (typeof limit === 'number' && Number.isInteger(limit) && limit >= 0) {
-    return sorted.slice(0, limit);
+  for (const item of items) {
+    const matches =
+      filter === 'mine'
+        ? isActionRowMine(item.row, userId)
+        : filter === 'overdue'
+          ? item.effectiveOverdue || (item.isCompleted && item.row.overdue === true)
+          : true;
+    if (!matches) continue;
+    if (item.isCompleted) {
+      completedFiltered.push(item);
+    } else {
+      openFiltered.push(item);
+    }
   }
-  return sorted;
+
+  openFiltered.sort(compareChecklistActionRows);
+  completedFiltered.sort(compareChecklistActionRows);
+
+  if (typeof limit === 'number' && Number.isInteger(limit) && limit >= 0) {
+    return [...openFiltered.slice(0, limit), ...completedFiltered];
+  }
+  return [...openFiltered, ...completedFiltered];
 }
 
 /** Formats an action item due date safely on Hermes for display in checklist rows. */
