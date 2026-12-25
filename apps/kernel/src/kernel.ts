@@ -496,7 +496,6 @@ export function moduleDefinitions(
             entitlementsReader: homeLayoutEntitlementsReader,
           },
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
-          publicOrigin: config.PUBLIC_URL,
         }),
       };
     },

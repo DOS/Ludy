@@ -318,19 +318,13 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     }
 
     // (a) Context SELECT matrix: user, system, and whole-org mcp_company SELECT allowed vs
-    // member_vy, entity-scoped mcp_member, and org-chart agent SELECT = 0 rows on all 4 tables.
+    // whole-org mcp_member (owner & plain member), non-whole-org mcp_company, mcp_company_draft,
+    // member_briefing, member_vy, and org-chart agent SELECT = 0 rows on all 4 tables.
     const companyGrant = await org1.createGrant(ENGAGE_SCOPES, 'company', org1.owner);
     await withAdmin(async (c) => {
       await c.query('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [org1.orgId]);
-      const le = (
-        await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at LIMIT 1', [org1.orgId])
-      ).rows[0]!;
-      await c.query(
-        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
-         VALUES ($1, $2, 'external_accountant', $3, $4)`,
-        [org1.orgId, org1.member, le.id, org1.owner],
-      );
     });
+    const ownerMemberGrant = await org1.createGrant(['ludy.read'], 'member', org1.owner);
     const memberGrant = await org1.createGrant(['ludy.read'], 'member', org1.member);
 
     // Prepare org-chart agent + run and member_vy agent + run for org1.
@@ -401,14 +395,101 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
       await appClient.query('ROLLBACK');
 
       await appClient.query('BEGIN READ ONLY');
+      await appClient.query('SELECT ludy_kernel.enter_mcp_member_context($1::uuid, $2::uuid)', [org1.orgId, ownerMemberGrant]);
+      for (const table of COMMENT_TABLES) {
+        const rows = (await appClient.query(`SELECT id FROM ${table}`)).rows;
+        expect(rows, `whole-org owner mcp_member SELECT on ${table}`).toHaveLength(0);
+      }
+      await appClient.query('ROLLBACK');
+
+      await appClient.query('BEGIN READ ONLY');
       await appClient.query('SELECT ludy_kernel.enter_mcp_member_context($1::uuid, $2::uuid)', [org1.orgId, memberGrant]);
       for (const table of COMMENT_TABLES) {
         const rows = (await appClient.query(`SELECT id FROM ${table}`)).rows;
-        expect(rows, `mcp_member SELECT on ${table}`).toHaveLength(0);
+        expect(rows, `whole-org member mcp_member SELECT on ${table}`).toHaveLength(0);
       }
       await appClient.query('ROLLBACK');
     } finally {
       appClient.release();
+    }
+
+    // Non-whole-org mcp_company, whole-org mcp_company_draft, and whole-org member_briefing all read 0 rows on all 4 tables.
+    const deniedSealedContexts: ReadonlyArray<{ label: string; ctx: Record<string, unknown> }> = [
+      {
+        label: 'non-whole-org mcp_company',
+        ctx: {
+          v: 1,
+          org: org1.orgId,
+          actor: 'agent',
+          user: null,
+          role: 'owner',
+          agent: companyGrant,
+          run: null,
+          position: null,
+          module: 'kernel',
+          max_risk: 'R0',
+          tainted: true,
+          le_scope: ['11111111-1111-4111-8111-111111111111'],
+          flags: [],
+          kind: 'mcp_company',
+          grantor: org1.owner,
+        },
+      },
+      {
+        label: 'whole-org mcp_company_draft',
+        ctx: {
+          v: 1,
+          org: org1.orgId,
+          actor: 'agent',
+          user: null,
+          role: 'owner',
+          agent: companyGrant,
+          run: null,
+          position: null,
+          module: 'kernel',
+          max_risk: 'R1',
+          tainted: true,
+          le_scope: ['*'],
+          flags: [],
+          kind: 'mcp_company_draft',
+          grantor: org1.owner,
+        },
+      },
+      {
+        label: 'whole-org member_briefing',
+        ctx: {
+          v: 1,
+          org: org1.orgId,
+          actor: 'agent',
+          user: null,
+          role: 'owner',
+          agent: randomUUID(),
+          run: null,
+          position: null,
+          module: 'kernel',
+          max_risk: 'R0',
+          tainted: true,
+          le_scope: ['*'],
+          flags: [],
+          kind: 'member_briefing',
+          member: org1.owner,
+        },
+      },
+    ];
+    for (const { label, ctx } of deniedSealedContexts) {
+      await withAdmin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SELECT ludy_kernel.ctx_write($1::jsonb)', [JSON.stringify(ctx)]);
+          await c.query('SET LOCAL ROLE ludy_tenant');
+          for (const table of COMMENT_TABLES) {
+            const rows = (await c.query(`SELECT id FROM ${table}`)).rows;
+            expect(rows, `${label} SELECT on ${table}`).toHaveLength(0);
+          }
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
     }
 
     const workerAgentClient = await workerPool.connect();
@@ -898,9 +979,9 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     }
 
     const outboxes = await withAdmin(async (c) =>
-      (await c.query<{ event_type: string; payload: Record<string, unknown> }>(
-        `SELECT event_type, payload FROM ludy_kernel.outbox_event
-         WHERE org_id = $1 AND event_type IN ('kernel.conversation.hide_queued', 'kernel.conversation.reply_queued')`,
+      (await c.query<{ type: string; payload: Record<string, unknown> }>(
+        `SELECT type, payload FROM ludy_kernel.outbox_event
+         WHERE org_id = $1 AND type IN ('kernel.conversation.hide_queued', 'kernel.conversation.reply_queued')`,
         [o.orgId],
       )).rows,
     );

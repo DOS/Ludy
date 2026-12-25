@@ -143,7 +143,7 @@ function renderCard(locale: 'vi' | 'en' = 'vi'): string {
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
-        <ConversationCommentAutomationCard />
+        <ConversationCommentAutomationCard orgSlug="demo-org" />
       </IntlProvider>
     </QueryClientProvider>,
   );

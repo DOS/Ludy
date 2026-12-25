@@ -733,6 +733,7 @@ export async function isCommentContactOptedOut(
       .select(['id', 'external_user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('party_id', '=', partyId)
+      .limit(100)
       .execute();
     for (const row of partyIdentities) {
       identityIds.add(row.id);
@@ -2288,9 +2289,15 @@ async function recordCommentOptOutInTx(
     RETURNING id`.execute(ctx.trx);
 
   const recorded = res.rows.length > 0;
+  const optOutKind =
+    input.reason === 'stop_request'
+      ? 'stop_request'
+      : input.reason === 'recipient_unavailable'
+        ? 'recipient_unavailable'
+        : 'manual';
   ctx.audit({
     channel_connection_id: input.channelConnectionId,
-    opt_out_reason: input.reason,
+    opt_out_reason: optOutKind,
     recorded,
   });
   return { recorded };
