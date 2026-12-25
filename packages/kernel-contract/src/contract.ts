@@ -20,6 +20,7 @@ export { AI_DRAFT_IMAGES_MAX, AI_IMAGE_MAX_BYTES } from './contract-social.ts';
 export type ContractRouter = {
   financeDocumentRequests: typeof financeContractParts.documentRequests;
   financeBalanceConfirmations: typeof financeContractParts.balanceConfirmations;
+  financePeriodReview: typeof financeContractParts.periodReview;
   me: typeof coreContractParts.me;
   today: typeof coreContractParts.today;
   overview: typeof coreContractParts.overview;
@@ -165,6 +166,7 @@ export const contract: ContractRouter = {
   search: inboxContractParts.search,
   financeDocumentRequests: financeContractParts.documentRequests,
   financeBalanceConfirmations: financeContractParts.balanceConfirmations,
+  financePeriodReview: financeContractParts.periodReview,
   adInvoicePosting: financeContractParts.adInvoicePosting,
   journalVoucher: financeContractParts.journalVoucher,
   journal: financeContractParts.journal,

@@ -69,6 +69,7 @@ import {
   isDecree441FindingCode,
 } from '../components/finance/decree-441-checklist-dialog.tsx';
 import { PartnerDiscoveryBanner } from '../components/finance/partner-discovery-banner.tsx';
+import { ExternalAccountantReviewHub } from '../components/finance/external-accountant-review-hub.tsx';
 import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
@@ -2227,7 +2228,7 @@ export function TaxFilingReceiptsPanel({
 const INTL_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 type IntlMonthNum = (typeof INTL_MONTHS)[number];
 
-export const INTL_MONTH_END_TABS = ['checklist', 'carry_forward', 'dossier'] as const;
+export const INTL_MONTH_END_TABS = ['checklist', 'carry_forward', 'dossier', 'period_review'] as const;
 export type IntlMonthEndTab = (typeof INTL_MONTH_END_TABS)[number];
 
 export function resolveIntlMonthEndTab(searchStr?: string, hashStr?: string): IntlMonthEndTab {
@@ -2472,7 +2473,9 @@ export function InternationalMonthEndHubView({
                     ? 'intl.tabs.checklist'
                     : tab === 'carry_forward'
                       ? 'intl.tabs.carryForward'
-                      : 'intl.tabs.dossier';
+                      : tab === 'dossier'
+                        ? 'intl.tabs.dossier'
+                        : 'intl.tabs.periodReview';
                 return (
                   <TabsTrigger
                     key={tab}
@@ -2736,6 +2739,24 @@ export function InternationalMonthEndHubView({
                 month={month}
                 legalEntityId={legalEntityId}
                 ready={ready && currentTab === 'dossier'}
+              />
+            )}
+          </TabsContent>
+
+          <TabsContent
+            id="intl-month-end-tabpanel-period_review"
+            value="period_review"
+            className="accounting-entry-reveal"
+            aria-labelledby="intl-month-end-tab-period_review"
+            data-testid="intl-month-end-tabpanel-period_review"
+          >
+            {currentTab === 'period_review' && (
+              <ExternalAccountantReviewHub
+                slug={slug}
+                month={month}
+                legalEntityId={legalEntityId}
+                ready={ready && currentTab === 'period_review'}
+                orgMatchesSlug={true}
               />
             )}
           </TabsContent>
@@ -3310,7 +3331,8 @@ export function MonthEndHubView({
             next === 'cross_audit' ||
             next === 'managerial_pnl' ||
             next === 'receipts' ||
-            next === 'dossier'
+            next === 'dossier' ||
+            next === 'period_review'
           ) {
             setActiveTab(next);
           }
@@ -3333,7 +3355,9 @@ export function MonthEndHubView({
                       ? 'tabs.managerialPnl'
                       : tab === 'receipts'
                         ? 'tabs.receipts'
-                        : 'tabs.dossier';
+                        : tab === 'dossier'
+                          ? 'tabs.dossier'
+                          : 'tabs.periodReview';
               return (
                 <TabsTrigger
                   key={tab}
@@ -3563,6 +3587,25 @@ export function MonthEndHubView({
               month={month}
               legalEntityId={entity.legalEntityId}
               ready={entity.ready}
+            />
+          )}
+        </TabsContent>
+
+        <TabsContent
+          id="month-end-tabpanel-period_review"
+          value="period_review"
+          className="accounting-entry-reveal"
+          aria-labelledby="month-end-tab-period_review"
+          data-testid="month-end-tabpanel-period_review"
+        >
+          {activeTab === 'period_review' && (
+            <ExternalAccountantReviewHub
+              slug={slug}
+              month={month}
+              legalEntityId={entity.legalEntityId}
+              ready={entity.ready && activeTab === 'period_review'}
+              orgMatchesSlug={orgMatchesSlug}
+              onSelectCrossAudit={() => setActiveTab('cross_audit')}
             />
           )}
         </TabsContent>

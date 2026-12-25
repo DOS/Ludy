@@ -10213,6 +10213,23 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.ad_invoice.posting_status', input, { actor, orgId })),
       ),
     },
+    financePeriodReview: {
+      summary: os.financePeriodReview.summary.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.period_review.summary', input, { actor, orgId })),
+      ),
+      queryCreate: os.financePeriodReview.queryCreate.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.query_create', input, { actor, orgId })),
+      ),
+      queryReply: os.financePeriodReview.queryReply.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.query_reply', input, { actor, orgId })),
+      ),
+      queryResolve: os.financePeriodReview.queryResolve.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.query_resolve', input, { actor, orgId })),
+      ),
+      signoffSet: os.financePeriodReview.signoffSet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.signoff_set', input, { actor, orgId })),
+      ),
+    },
     financeDocumentRequests: {
       create: os.financeDocumentRequests.create.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.create', input, { actor, orgId })),

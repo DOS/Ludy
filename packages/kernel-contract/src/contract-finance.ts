@@ -14,6 +14,16 @@ import {
 import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 import {
+  zPeriodReviewQueryCreateInput,
+  zPeriodReviewQueryReplyInput,
+  zPeriodReviewQueryResolveInput,
+  zPeriodReviewQueryRow,
+  zPeriodReviewSignoffSetInput,
+  zPeriodReviewSignoffView,
+  zPeriodReviewSummaryInput,
+  zPeriodReviewSummaryOut,
+} from './period-review.ts';
+import {
   zAdvanceRequestCancelInput,
   zAdvanceRequestCreateInput,
   zAdvanceRequestGetInput,
@@ -747,6 +757,13 @@ import {
 } from './finance-balance-confirmation.ts';
 
 export const financeContractParts = {
+  periodReview: {
+    summary: oc.input(zPeriodReviewSummaryInput).output(zPeriodReviewSummaryOut),
+    queryCreate: oc.input(zPeriodReviewQueryCreateInput).output(zPeriodReviewQueryRow),
+    queryReply: oc.input(zPeriodReviewQueryReplyInput).output(zPeriodReviewQueryRow),
+    queryResolve: oc.input(zPeriodReviewQueryResolveInput).output(zPeriodReviewQueryRow),
+    signoffSet: oc.input(zPeriodReviewSignoffSetInput).output(zPeriodReviewSignoffView),
+  },
   documentRequests: {
     create: oc.input(zDocumentRequestCreateInput).output(zDocumentRequestCreateResult),
     cancel: oc.input(zDocumentRequestCancelInput).output(z.object({ success: z.boolean() })),
