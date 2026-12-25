@@ -39,12 +39,12 @@ const SAMPLE_ENVELOPES: readonly SearchableSignEnvelope[] = [
     certificateCode: 'CERT-KT-001',
     folderName: 'Khách hàng chiến lược',
     counterpartyName: 'Công ty TNHH Đồng Tâm',
-    counterpartyEmail: 'ketoan@dongtam.vn',
+    counterpartyEmail: 'ketoan@dongtam.example.com',
     counterpartyTaxCode: '0312345678',
     recipients: [
       {
         displayName: 'Nguyễn Đắc Minh',
-        email: 'minh.nguyen@dongtam.vn',
+        email: 'minh.nguyen@dongtam.example.com',
         roleLabel: 'Giám đốc (MST 0312345678)',
       },
     ],
@@ -56,12 +56,12 @@ const SAMPLE_ENVELOPES: readonly SearchableSignEnvelope[] = [
     certificateCode: 'CERT-VP-014',
     folderName: 'Hợp đồng thuê',
     counterpartyName: 'Công ty Cổ phần Địa Ốc Sài Gòn - Chi nhánh Hà Nội',
-    counterpartyEmail: 'billing@saigonland.vn',
+    counterpartyEmail: 'billing@saigonland.example.com',
     counterpartyMst: '0312.345.678-001',
     recipients: [
       {
         displayName: 'Trần Thị Phương',
-        email: 'phuong.tran@saigonland.vn',
+        email: 'phuong.tran@saigonland.example.com',
         roleLabel: 'Kế toán trưởng',
       },
     ],
@@ -75,7 +75,7 @@ const SAMPLE_ENVELOPES: readonly SearchableSignEnvelope[] = [
     recipients: [
       {
         displayName: 'Lê Quốc Đại',
-        email: 'dai.le@ludy.vn',
+        email: 'dai.le@example.com',
         roleLabel: 'Kỹ sư phần mềm',
       },
     ],
@@ -87,7 +87,7 @@ const SAMPLE_ENVELOPES: readonly SearchableSignEnvelope[] = [
     recipients: [
       {
         displayName: 'Phạm Hoàng Bảo',
-        email: 'bao.pham@partner.co',
+        email: 'bao.pham@partner.example.com',
       },
     ],
   },
@@ -186,8 +186,8 @@ describe('Wave 49A (#12810): filterEnvelopesByMstSearch', () => {
   it('matches contract codes, certificate codes, and counterparty emails', () => {
     expect(filterEnvelopesByMstSearch(SAMPLE_ENVELOPES, 'HD-2026-001').map((e) => e.id)).toEqual(['env-1']);
     expect(filterEnvelopesByMstSearch(SAMPLE_ENVELOPES, 'cert-vp-014').map((e) => e.id)).toEqual(['env-2']);
-    expect(filterEnvelopesByMstSearch(SAMPLE_ENVELOPES, 'billing@saigonland.vn').map((e) => e.id)).toEqual(['env-2']);
-    expect(filterEnvelopesByMstSearch(SAMPLE_ENVELOPES, 'dai.le@ludy.vn').map((e) => e.id)).toEqual(['env-3']);
+    expect(filterEnvelopesByMstSearch(SAMPLE_ENVELOPES, 'billing@saigonland.example.com').map((e) => e.id)).toEqual(['env-2']);
+    expect(filterEnvelopesByMstSearch(SAMPLE_ENVELOPES, 'dai.le@example.com').map((e) => e.id)).toEqual(['env-3']);
   });
 
   it('matches 10-digit enterprise MST across parent and branch envelopes ignoring separators', () => {
