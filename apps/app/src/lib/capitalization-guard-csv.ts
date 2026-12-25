@@ -236,12 +236,42 @@ export function compareCapitalizationCandidates(
 
 /**
  * Returns a deterministically sorted copy of the capitalization candidates.
+ * Pre-parses monetary strings once via decimal.js (O(N) Schwartzian transform).
  */
 export function sortCapitalizationCandidates(
   candidates: readonly CapitalizationGuardCandidate[],
   sortOrder: CapitalizationGuardSortOrder,
 ): readonly CapitalizationGuardCandidate[] {
-  return [...candidates].sort((a, b) => compareCapitalizationCandidates(a, b, sortOrder));
+  const mapped = candidates.map((candidate) => ({
+    candidate,
+    amount: parseCapitalizationDecimal(candidate.netAmount) ?? new Decimal(0),
+  }));
+  mapped.sort((a, b) => {
+    if (sortOrder === 'exposure_desc') {
+      const amountDiff = b.amount.comparedTo(a.amount);
+      if (amountDiff !== 0) return amountDiff;
+      const sevDiff = severityRank(a.candidate.severity) - severityRank(b.candidate.severity);
+      if (sevDiff !== 0) return sevDiff;
+      const dateDiff = b.candidate.entryDate.localeCompare(a.candidate.entryDate);
+      if (dateDiff !== 0) return dateDiff;
+      return a.candidate.candidateKey.localeCompare(b.candidate.candidateKey);
+    }
+
+    if (sortOrder === 'entry_date_desc') {
+      const dateDiff = b.candidate.entryDate.localeCompare(a.candidate.entryDate);
+      if (dateDiff !== 0) return dateDiff;
+      const amountDiff = b.amount.comparedTo(a.amount);
+      if (amountDiff !== 0) return amountDiff;
+      return a.candidate.candidateKey.localeCompare(b.candidate.candidateKey);
+    }
+
+    const dateDiff = a.candidate.entryDate.localeCompare(b.candidate.entryDate);
+    if (dateDiff !== 0) return dateDiff;
+    const amountDiff = b.amount.comparedTo(a.amount);
+    if (amountDiff !== 0) return amountDiff;
+    return a.candidate.candidateKey.localeCompare(b.candidate.candidateKey);
+  });
+  return mapped.map((item) => item.candidate);
 }
 
 /**
@@ -353,7 +383,9 @@ export function escapeCapitalizationCsvCell(raw: string | null | undefined): str
 }
 
 /**
- * Formats a monetary decimal string to the organization's ISO 4217 minor units via decimal.js.
+ * Formats a monetary decimal string to at least the organization's ISO 4217 minor units via decimal.js,
+ * while preserving extra sub-unit ledger decimals (e.g. VND 42500000.40) so exported rows always tie out
+ * exactly to the filtered and report subtotals without rounding drift.
  * Non-numeric or formula-like values fall back to formula-neutralized RFC 4180 escaping.
  */
 export function formatCapitalizationCsvMoneyCell(
@@ -367,11 +399,12 @@ export function formatCapitalizationCsvMoneyCell(
   if (!dec) {
     return escapeCapitalizationCsvCell(raw);
   }
-  const safeScale = Number.isInteger(minorUnits) && minorUnits >= 0 ? minorUnits : 0;
-  const rounded = dec.toDecimalPlaces(safeScale, Decimal.ROUND_HALF_UP);
-  const formatted = rounded.isZero()
-    ? new Decimal(0).toFixed(safeScale)
-    : rounded.toFixed(safeScale);
+  const minScale = Number.isInteger(minorUnits) && minorUnits >= 0 ? minorUnits : 0;
+  if (dec.isZero()) {
+    return new Decimal(0).toFixed(minScale);
+  }
+  const exactScale = Math.max(minScale, dec.decimalPlaces());
+  const formatted = dec.toFixed(exactScale);
   return SAFE_SIGNED_DECIMAL_RE.test(formatted) ? formatted : escapeCapitalizationCsvCell(raw);
 }
 

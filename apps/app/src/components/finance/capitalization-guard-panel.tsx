@@ -738,7 +738,7 @@ export function CapitalizationGuardPanel({
             count: String(liveCandidates.length),
           }),
           totalReportRisk: t('csv.summaryRows.totalReportRisk', {
-            count: String(report.candidates.length),
+            count: String(report.summary.totalCandidates),
           }),
           truncatedWarning: report.summary.truncated
             ? t('csv.summaryRows.truncatedWarning', { count: String(report.candidates.length) })

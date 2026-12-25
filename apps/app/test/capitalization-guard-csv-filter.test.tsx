@@ -173,6 +173,11 @@ function setSelectValue(node: FakeDomNode, value: string): void {
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
+function getSelectedOptionValue(selectNode: FakeDomNode): string {
+  const selectedOption = selectNode.options.find((opt) => opt.selected);
+  return selectedOption ? selectedOption.value : selectNode.value;
+}
+
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
@@ -374,6 +379,13 @@ function makeGlobalReport(
       netAmount: '3250.75',
       kind: 'tscd_candidate',
       severity: 'high',
+      classification: {
+        verdict: 'tscd_211_213',
+        usefulLifeMonths: 36,
+        confidence: 'medium',
+        reason: 'Suggested fixed asset capitalization (1500/1600, indicative 36 months) per accounting policy.',
+        source: 'deterministic',
+      },
       reclassificationProposal: {
         ...makeCandidate({ netAmount: '3250.75' }).reclassificationProposal,
         suggestedAssetAccount: '1500',
@@ -585,6 +597,17 @@ describe('capitalization-guard-csv pure search, decimal.js sort, risk totals, an
     expect(exactSum.filteredRiskTotal).toBe('3000.3');
     expect(formatCapitalizationCsvMoneyCell(exactSum.filteredRiskTotal, 2)).toBe('3000.30');
     expect(formatCapitalizationCsvMoneyCell('750.5', 3)).toBe('750.500');
+
+    // Sub-unit VND ledger precision tie-out: two 42500000.40 rows preserve exact decimals and sum to 85000000.8.
+    expect(formatCapitalizationCsvMoneyCell('42500000.40', 0)).toBe('42500000.4');
+    const subUnitA = makeCandidate({ candidateKey: `${ENTRY_1}:1`, netAmount: '42500000.40' });
+    const subUnitB = makeCandidate({ candidateKey: `${ENTRY_2}:2`, netAmount: '42500000.40' });
+    const subUnitTotals = computeCapitalizationFilteredRiskTotals({
+      allCandidates: [subUnitA, subUnitB],
+      visibleCandidates: [subUnitA, subUnitB],
+      bookCurrency: 'VND',
+    });
+    expect(formatCapitalizationCsvMoneyCell(subUnitTotals.filteredRiskTotal, 0)).toBe('85000000.8');
   });
 
   it('neutralizes spreadsheet formula triggers (=, +, -, @, tab, CR, LF, whitespace, invisible Unicode) and builds UTF-8 BOM RFC 4180 CRLF CSV', () => {
@@ -849,7 +872,7 @@ describe('CapitalizationGuardPanel interactive DOM search, sort, synchronous CSV
 
     await renderWithProps({ slug: 'demo', period: '2026-11' });
     expect(findByTestId(container, 'cap-guard-search-input')!.value).toBe('');
-    expect(findByTestId(container, 'cap-guard-sort-select')!.value).toBe('exposure_desc');
+    expect(getSelectedOptionValue(findByTestId(container, 'cap-guard-sort-select')!)).toBe('exposure_desc');
     expect(findByTestId(container, 'cap-guard-csv-status')!.textContent).toBe('');
     expect(getRenderedRowIds()).toEqual([
       `cap-guard-row-${ENTRY_3}:3`,
@@ -873,7 +896,7 @@ describe('CapitalizationGuardPanel interactive DOM search, sort, synchronous CSV
     await flushDom();
     await renderWithProps({ slug: 'demo', fullYear: '2025' });
     expect(findByTestId(container, 'cap-guard-search-input')!.value).toBe('');
-    expect(findByTestId(container, 'cap-guard-sort-select')!.value).toBe('exposure_desc');
+    expect(getSelectedOptionValue(findByTestId(container, 'cap-guard-sort-select')!)).toBe('exposure_desc');
 
     // Scope reset: switching org slug resets search/sort/status cleanly too.
     await act(async () => setInputValue(findByTestId(container, 'cap-guard-search-input')!, 'cnc'));
@@ -882,7 +905,7 @@ describe('CapitalizationGuardPanel interactive DOM search, sort, synchronous CSV
     state.qc.setQueryData(['org', 'get'], state.org);
     await renderWithProps({ slug: 'demo-2', fullYear: '2025' });
     expect(findByTestId(container, 'cap-guard-search-input')!.value).toBe('');
-    expect(findByTestId(container, 'cap-guard-sort-select')!.value).toBe('exposure_desc');
+    expect(getSelectedOptionValue(findByTestId(container, 'cap-guard-sort-select')!)).toBe('exposure_desc');
     expect(findByTestId(container, 'cap-guard-csv-status')!.textContent).toBe('');
 
     // Download failure gracefully surfaces exportFailedStatus instead of throwing.
