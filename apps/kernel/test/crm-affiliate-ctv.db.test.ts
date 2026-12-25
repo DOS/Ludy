@@ -683,6 +683,32 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
         { actor, orgId },
       ),
     ).rejects.toMatchObject({ code: 'AFFILIATE_NOTHING_TO_SETTLE', status: 422 });
+
+    // 12. Customer Hub recentMonths carries forward prior unsettled deficit on ANY past unsettled month, matching staff statement!
+    const twoMonthsAgoYear = mNum <= 2 ? year - 1 : year;
+    const twoMonthsAgoNum = mNum <= 2 ? mNum + 10 : mNum - 2;
+    const twoMonthsAgo = `${String(twoMonthsAgoYear).padStart(4, '0')}-${String(twoMonthsAgoNum).padStart(2, '0')}`;
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.affiliate_commission_ledger
+           (org_id, affiliate_partner_id, statement_month, entry_kind, amount, currency, order_net_base, rate_kind, rate_value, note, actor_user_id)
+         VALUES
+           ($1::uuid, $2::uuid, $3, 'clawback', -100000.0000, 'VND', 1000000.0000, 'percent', 10.0000, 'Past unsettled deficit month M-2', $5::uuid),
+           ($1::uuid, $2::uuid, $4, 'accrual', 200000.0000, 'VND', 2000000.0000, 'percent', 10.0000, 'Past unsettled accrual month M-1', $5::uuid)`,
+        [orgId, ctv1.id, twoMonthsAgo, prevMonth, owner],
+      ),
+    );
+    const staffPrevStmt = await rt.query<AffiliateMonthlyStatementResult>(
+      'crm.affiliate.monthly_statement',
+      { statementMonth: prevMonth, affiliatePartnerId: ctv1.id },
+      { actor, orgId },
+    );
+    const hubWithPastCarry = await customerPortalView(rt, { token: hubLink.token });
+    const portalPrevMonth = hubWithPastCarry?.affiliate?.recentMonths.find((m) => m.month === prevMonth);
+    expect(staffPrevStmt.rows[0]?.clawbackVnd).toBe('-100000');
+    expect(staffPrevStmt.rows[0]?.netPayableVnd).toBe('100000');
+    expect(portalPrevMonth?.clawback).toBe('-100000');
+    expect(portalPrevMonth?.netPayable).toBe('100000');
   });
 
   it('redirects /q/<code> with ?ctv=<code>, attributes landing-page checkout orders, ignores paused/self-purchase silently, and runs Uy/Dy AI-on + AI-off + stale settlement guard', async () => {
@@ -867,6 +893,14 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
 
     // Uy promo-kit draft & Dy settlement notice draft: AI-off deterministic fallback works 100%!
     const aiOff = affiliateAi(null, new DraftBudget());
+    // Generic promo-kit (no partner selected) MUST NOT embed top partner's ?ctv= code!
+    const promoGenericOff = await draftAffiliatePromoKit(rt, aiOff, orgId, actor, {
+      statementMonth: month,
+      locale: 'vi',
+    });
+    expect(promoGenericOff.sharePath).toBe(`/p/${slug}`);
+    expect(promoGenericOff.caption).not.toContain('?ctv=');
+
     const promoOff = await draftAffiliatePromoKit(rt, aiOff, orgId, actor, {
       statementMonth: month,
       affiliatePartnerId: partner.id,
@@ -956,11 +990,39 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
         subject: settleOn.subject,
         body: settleOn.body,
         expectedNetPayableVnd: settleOn.netPayableVnd,
+        expectedSettled: settleOn.settled,
       },
       { actor, orgId },
     );
     expect(sent.queuedTo).toBe('qr-ai-ctv1@affiliates.test');
     expect(sent.netPayableVnd).toBe('80000');
+
+    // Settling the month flips settled from false -> true, so an older draft carrying expectedSettled: false is rejected as STALE!
+    await rt.execute(
+      'crm.affiliate.settle_month',
+      {
+        affiliatePartnerId: partner.id,
+        statementMonth: month,
+        expectedNetPayableVnd: '80000',
+        payoutRef: 'VCB-QR-SETTLE-01',
+      },
+      { actor, orgId },
+    );
+    await expect(
+      rt.execute(
+        'crm.affiliate.send_settlement_notice',
+        {
+          affiliatePartnerId: partner.id,
+          statementMonth: month,
+          locale: 'vi',
+          subject: settleOn.subject,
+          body: settleOn.body,
+          expectedNetPayableVnd: settleOn.netPayableVnd,
+          expectedSettled: false,
+        },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'AFFILIATE_STATEMENT_STALE', status: 409 });
 
     // Engaging global AI kill switch blocks model calls (0 additional reader calls).
     await admin((c) => c.query(`SELECT ludy_kernel.global_kill_switch_set('ai', true, 'test-12847', 'test')`));

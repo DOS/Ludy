@@ -2132,6 +2132,7 @@
         "affiliatePartnerId",
         "body",
         "expectedNetPayableVnd",
+        "expectedSettled",
         "locale",
         "statementMonth",
         "subject"
@@ -2140,7 +2141,7 @@
         "affiliatePartnerId",
         "statementMonth"
       ],
-      "inputSchemaSha256": "e3193f51d57929cbc04e59a2622af5a8bda9501fe767ca891afb44bb1bc05f85",
+      "inputSchemaSha256": "79cd6b88ed813f491b7f66d3a4956b98ec215b9fa73b41cf4b2572015f63dad5",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {

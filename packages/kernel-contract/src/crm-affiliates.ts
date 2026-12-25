@@ -427,6 +427,7 @@ export const zAffiliateSendSettlementNoticeInput = z.strictObject({
   subject: z.string().trim().min(1).max(160).refine(noNul, 'no NUL character').optional(),
   body: z.string().trim().min(1).max(2000).refine(noNul, 'no NUL character').optional(),
   expectedNetPayableVnd: zSignedDecimal.optional(),
+  expectedSettled: z.boolean().optional(),
 });
 export type AffiliateSendSettlementNoticeInput = z.infer<typeof zAffiliateSendSettlementNoticeInput>;
 

@@ -1546,13 +1546,13 @@ export const affiliateSendSettlementNotice = defineCommand({
       throw new DomainError('AFFILIATE_STATEMENT_EMPTY', 422, `Không có phát sinh hoa hồng nào trong kỳ ${input.statementMonth}`);
     }
     if (
-      input.expectedNetPayableVnd !== undefined &&
-      !money(row.netPayableVnd).equals(money(input.expectedNetPayableVnd))
+      (input.expectedNetPayableVnd !== undefined && !money(row.netPayableVnd).equals(money(input.expectedNetPayableVnd))) ||
+      (input.expectedSettled !== undefined && row.settled !== input.expectedSettled)
     ) {
       throw new DomainError(
         'AFFILIATE_STATEMENT_STALE',
         409,
-        `Số tiền thực nhận kỳ ${input.statementMonth} đã thay đổi; vui lòng tải lại bảng kê trước khi gửi email`,
+        `Số liệu hoặc trạng thái đối soát kỳ ${input.statementMonth} đã thay đổi; vui lòng tải lại bảng kê trước khi gửi email`,
       );
     }
 
@@ -2091,9 +2091,7 @@ export const affiliatePromoKitDraftSource = defineQuery({
       netPayableVnd: r.netPayableVnd,
     }));
 
-    const sharePath =
-      selectedPartner?.sharePath ??
-      (fallbackSlug && topPartners[0] ? `/p/${fallbackSlug}?ctv=${topPartners[0].code}` : fallbackSlug ? `/p/${fallbackSlug}` : null);
+    const sharePath = selectedPartner?.sharePath ?? (fallbackSlug ? `/p/${fallbackSlug}` : null);
 
     return {
       orgName: tenant.name.trim() || 'Shop',

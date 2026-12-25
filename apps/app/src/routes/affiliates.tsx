@@ -383,6 +383,7 @@ export function AffiliatesPage() {
         statementMonth: noticeRow.statementMonth,
         locale,
         expectedNetPayableVnd: noticeDraft.netPayableVnd,
+        expectedSettled: noticeDraft.settled,
         ...(noticeSubject.trim() !== '' ? { subject: noticeSubject.trim() } : {}),
         ...(noticeBody.trim() !== '' ? { body: noticeBody.trim() } : {}),
       });
@@ -1529,7 +1530,14 @@ export function AffiliatesPage() {
                 </div>
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-muted-foreground">{t('promoDialog.captionLabel')}</p>
-                  <p className="whitespace-pre-wrap text-foreground">{promoDraft.caption}</p>
+                  <p className="whitespace-pre-wrap text-foreground">
+                    {promoDraft.sharePath && promoDraft.sharePath.startsWith('/')
+                      ? promoDraft.caption.replaceAll(
+                          promoDraft.sharePath,
+                          `${window.location.origin}${promoDraft.sharePath}`,
+                        )
+                      : promoDraft.caption}
+                  </p>
                 </div>
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-muted-foreground">{t('promoDialog.ctaLabel')}</p>
@@ -1541,7 +1549,14 @@ export function AffiliatesPage() {
                   variant="outline"
                   className={PHONE_TARGET}
                   onClick={async () => {
-                    const combined = `${promoDraft.headline}\n\n${promoDraft.caption}\n\n${promoDraft.ctaText}`;
+                    const resolvedCaption =
+                      promoDraft.sharePath && promoDraft.sharePath.startsWith('/')
+                        ? promoDraft.caption.replaceAll(
+                            promoDraft.sharePath,
+                            `${window.location.origin}${promoDraft.sharePath}`,
+                          )
+                        : promoDraft.caption;
+                    const combined = `${promoDraft.headline}\n\n${resolvedCaption}\n\n${promoDraft.ctaText}`;
                     const ok = await copyTextToClipboard(combined);
                     toast(ok ? t('toast.promoCopied') : t('toast.copyFailed'), ok ? 'success' : 'error');
                   }}

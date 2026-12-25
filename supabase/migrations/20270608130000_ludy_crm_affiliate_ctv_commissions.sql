@@ -1305,6 +1305,8 @@ DECLARE
   v_aff_life_net numeric(20,4) := 0;
   v_aff_life_settled numeric(20,4) := 0;
   v_aff_carry_deficit numeric(20,4) := 0;
+  v_aff_month_carry numeric(20,4) := 0;
+  v_aff_cur_carry numeric(20,4) := 0;
   v_aff_m_rec record;
   v_aff_months jsonb := '[]'::jsonb;
 BEGIN
@@ -2353,24 +2355,41 @@ BEGIN
     WHERE l.org_id = v_link.org_id
       AND l.affiliate_partner_id = v_aff.id;
 
-    -- Carry forward prior unsettled negative balances (< current month) when current month is not yet settled.
+    -- Walk full partner history chronologically so EVERY unsettled month (including past unsettled months in recentMonths)
+    -- carries forward prior unsettled deficits identically to modules/crm/src/affiliates.ts computeCarryForwardFromHistory.
     v_aff_carry_deficit := 0;
-    IF NOT v_aff_cur_settled THEN
-      FOR v_aff_m_rec IN
-        SELECT
-          l.statement_month,
-          COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind <> 'settlement'), 0)::numeric(20,4) AS m_net,
-          COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false) AS m_settled
-        FROM ludy_crm.affiliate_commission_ledger l
-        WHERE l.org_id = v_link.org_id
-          AND l.affiliate_partner_id = v_aff.id
-          AND l.statement_month < v_aff_month
-        GROUP BY l.statement_month
-        ORDER BY l.statement_month ASC
-      LOOP
-        IF v_aff_m_rec.m_settled THEN
-          CONTINUE;
-        END IF;
+    v_aff_cur_carry := 0;
+    v_aff_months := '[]'::jsonb;
+    FOR v_aff_m_rec IN
+      SELECT
+        l.statement_month,
+        pg_catalog.count(*) FILTER (WHERE l.entry_kind = 'accrual')::int AS order_count,
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'accrual'), 0)::numeric(20,4) AS accrued,
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('clawback', 'clawback_reversal', 'carry_forward_in', 'carry_forward_out')), 0)::numeric(20,4) AS clawback,
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind <> 'settlement'), 0)::numeric(20,4) AS m_net,
+        COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false) AS m_settled,
+        pg_catalog.max(l.created_at) FILTER (WHERE l.entry_kind = 'settlement') AS settled_at
+      FROM ludy_crm.affiliate_commission_ledger l
+      WHERE l.org_id = v_link.org_id
+        AND l.affiliate_partner_id = v_aff.id
+      GROUP BY l.statement_month
+      ORDER BY l.statement_month ASC
+    LOOP
+      v_aff_month_carry := CASE WHEN v_aff_m_rec.m_settled THEN 0 ELSE v_aff_carry_deficit END;
+
+      v_aff_months := v_aff_months || pg_catalog.jsonb_build_array(
+        pg_catalog.jsonb_build_object(
+          'month', v_aff_m_rec.statement_month,
+          'orderCount', v_aff_m_rec.order_count,
+          'accrued', pg_catalog.trim_scale(v_aff_m_rec.accrued)::text,
+          'clawback', pg_catalog.trim_scale(v_aff_m_rec.clawback + v_aff_month_carry)::text,
+          'netPayable', pg_catalog.trim_scale(v_aff_m_rec.accrued + v_aff_m_rec.clawback + v_aff_month_carry)::text,
+          'settled', v_aff_m_rec.m_settled,
+          'settledAt', CASE WHEN v_aff_m_rec.settled_at IS NOT NULL THEN pg_catalog.to_char(v_aff_m_rec.settled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE NULL END
+        )
+      );
+
+      IF NOT v_aff_m_rec.m_settled THEN
         IF v_aff_carry_deficit < 0 THEN
           IF v_aff_carry_deficit + v_aff_m_rec.m_net >= 0 THEN
             v_aff_carry_deficit := 0;
@@ -2380,46 +2399,30 @@ BEGIN
         ELSIF v_aff_m_rec.m_net < 0 THEN
           v_aff_carry_deficit := v_aff_m_rec.m_net;
         END IF;
-      END LOOP;
-    END IF;
+      END IF;
 
-    v_aff_cur_clawback := v_aff_cur_clawback + v_aff_carry_deficit;
+      IF v_aff_m_rec.statement_month < v_aff_month THEN
+        v_aff_cur_carry := v_aff_carry_deficit;
+      END IF;
+    END LOOP;
+
+    IF v_aff_cur_settled THEN
+      v_aff_cur_carry := 0;
+    END IF;
+    v_aff_cur_clawback := v_aff_cur_clawback + v_aff_cur_carry;
     v_aff_cur_net := v_aff_cur_accrued + v_aff_cur_clawback;
 
     SELECT COALESCE(
-      pg_catalog.jsonb_agg(
-        pg_catalog.jsonb_build_object(
-          'month', m.statement_month,
-          'orderCount', m.order_count,
-          'accrued', pg_catalog.trim_scale(m.accrued)::text,
-          'clawback', pg_catalog.trim_scale(
-            m.clawback + CASE WHEN NOT m.settled AND m.statement_month = v_aff_month THEN v_aff_carry_deficit ELSE 0 END
-          )::text,
-          'netPayable', pg_catalog.trim_scale(
-            m.accrued + m.clawback + CASE WHEN NOT m.settled AND m.statement_month = v_aff_month THEN v_aff_carry_deficit ELSE 0 END
-          )::text,
-          'settled', m.settled,
-          'settledAt', CASE WHEN m.settled_at IS NOT NULL THEN pg_catalog.to_char(m.settled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE NULL END
-        ) ORDER BY m.statement_month DESC
-      ),
+      pg_catalog.jsonb_agg(e.elem ORDER BY e.elem->>'month' DESC),
       '[]'::jsonb
     )
     INTO v_aff_months
     FROM (
-      SELECT
-        l.statement_month,
-        pg_catalog.count(*) FILTER (WHERE l.entry_kind = 'accrual')::int AS order_count,
-        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'accrual'), 0)::numeric(20,4) AS accrued,
-        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('clawback', 'clawback_reversal', 'carry_forward_in', 'carry_forward_out')), 0)::numeric(20,4) AS clawback,
-        COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false) AS settled,
-        pg_catalog.max(l.created_at) FILTER (WHERE l.entry_kind = 'settlement') AS settled_at
-      FROM ludy_crm.affiliate_commission_ledger l
-      WHERE l.org_id = v_link.org_id
-        AND l.affiliate_partner_id = v_aff.id
-      GROUP BY l.statement_month
-      ORDER BY l.statement_month DESC
+      SELECT elem
+      FROM pg_catalog.jsonb_array_elements(v_aff_months) AS elem
+      ORDER BY elem->>'month' DESC
       LIMIT 6
-    ) m;
+    ) e;
 
     v_affiliate := pg_catalog.jsonb_build_object(
       'code', v_aff.code_norm,
