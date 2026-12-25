@@ -18,6 +18,7 @@ import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { AgendaAttach } from '../components/meeting-agenda.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
+import { MeetingContextBridge } from '../components/meeting-context-bridge.tsx';
 import { MeetingEcosystemHub } from '../components/meeting-ecosystem-hub.tsx';
 import { MeetingSmartShareCard } from '../components/meeting-smart-share-card.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
@@ -1122,6 +1123,7 @@ export function MeetingDetailPage() {
   const [jump, setJump] = useState<TranscriptFocus | undefined>(undefined);
   const [externalSeek, setExternalSeek] = useState<{ second: number; token: number } | undefined>(undefined);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
+  const [contextSuggestDismissed, setContextSuggestDismissed] = useState(false);
   const [followupGroup, setFollowupGroup] = useState<'all' | 'analysis' | 'history'>('all');
   const hubJumpTokenRef = useRef(0);
   const [hubJumpRequest, setHubJumpRequest] = useState<MeetingResultsJumpRequest | undefined>(undefined);
@@ -1150,6 +1152,7 @@ export function MeetingDetailPage() {
     setJump(undefined);
     setExternalSeek(undefined);
     setRoadmapSignalOpen(false);
+    setContextSuggestDismissed(false);
     setFollowupGroup('all');
     setHubJumpRequest(undefined);
     setQuickShareOpenTab(null);
@@ -1877,6 +1880,21 @@ export function MeetingDetailPage() {
               </p>
             )}
           </div>
+
+          {activeTab === 'summary' && (
+            <MeetingContextBridge
+              key={`context-bridge-${slug}-${id}`}
+              slug={slug}
+              meetingId={meeting.id}
+              meetingTitle={meeting.title}
+              isRecorder={meeting.isRecorder}
+              orgRole={orgQuery.data?.role}
+              orgId={orgQuery.data?.orgId ?? ''}
+              results={resultsData}
+              suggestDismissed={contextSuggestDismissed}
+              onDismissSuggest={() => setContextSuggestDismissed(true)}
+            />
+          )}
 
           {/* Next to the header, so the owner sees it right after the confirm dialog closes; its code field takes the focus. */}
           {activeOwnerDeleteError && isStepUpRequired(activeOwnerDeleteError) && pendingOwnerDeleteId?.toLowerCase() === normalizedRouteId && (

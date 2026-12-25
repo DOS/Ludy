@@ -392,6 +392,42 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       });
       expect(dueToday.risk).toBe('none');
     });
+
+    it('localizes suggestedTaskTitle via input.locale or optional second locale param, defaulting to vi (#12494)', () => {
+      const baseInput = {
+        deal: makeDeal({ updatedAt: '2026-12-20T03:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Q1 ERP Demo',
+            startedAt: '2026-12-20T03:00:00.000Z',
+            openItems: 0,
+          },
+        ],
+        now: NOW,
+      };
+
+      const defaultVi = evaluateDealMeetingRisk(baseInput);
+      expect(defaultVi.suggestedTaskTitle).toBe('Theo sát sau cuộc họp: Q1 ERP Demo');
+
+      const fromInputEn = evaluateDealMeetingRisk({ ...baseInput, locale: 'en' });
+      expect(fromInputEn.suggestedTaskTitle).toBe('Follow up after meeting: Q1 ERP Demo');
+
+      const fromParamEn = evaluateDealMeetingRisk(baseInput, 'en');
+      expect(fromParamEn.suggestedTaskTitle).toBe('Follow up after meeting: Q1 ERP Demo');
+
+      const paramOverridesInput = evaluateDealMeetingRisk({ ...baseInput, locale: 'vi' }, 'en');
+      expect(paramOverridesInput.suggestedTaskTitle).toBe('Follow up after meeting: Q1 ERP Demo');
+
+      const emptyTitleEn = evaluateDealMeetingRisk(
+        {
+          ...baseInput,
+          meetings: [{ meetingId: MEETING_ID, title: '   ', startedAt: '2026-12-20T03:00:00.000Z', openItems: 0 }],
+        },
+        'en',
+      );
+      expect(emptyTitleEn.suggestedTaskTitle).toBe('Follow up after meeting');
+    });
   });
 
   describe('parseMeetingMoneyAmount (@ludy/l10n-vn Decimal safety)', () => {
