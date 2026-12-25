@@ -50217,6 +50217,7 @@ export const vi = {
         readyBadge: 'Sẵn sàng chạy',
         warningsBadge: 'Cần rà soát ({count})',
         unapprovedBadge: '{count} mục chưa duyệt',
+        allPassed: 'Tất cả mục rà soát trước khi chạy đều đã đạt.',
         status: {
           ok: 'Đạt',
           warning: 'Cần sửa',
@@ -50331,6 +50332,7 @@ export const vi = {
       },
       validation: {
         nameRequired: 'Vui lòng nhập tên chiến dịch',
+        utmInvalid: 'Mã utm_campaign chỉ gồm chữ thường, số, gạch ngang hoặc gạch dưới và không chứa 7 chữ số liền nhau',
         assetRequired: 'Vui lòng chọn nội dung cần gắn',
         selectCampaign: 'Vui lòng chọn chiến dịch trước',
         kitRequired: 'Hãy soạn bộ bản nháp trước khi lưu',

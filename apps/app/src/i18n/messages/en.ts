@@ -50184,6 +50184,7 @@ export const en = {
         readyBadge: 'Ready to launch',
         warningsBadge: 'Needs review ({count})',
         unapprovedBadge: '{count} awaiting approval',
+        allPassed: 'All pre-launch readiness checks passed.',
         status: {
           ok: 'Ready',
           warning: 'Action needed',
@@ -50298,6 +50299,7 @@ export const en = {
       },
       validation: {
         nameRequired: 'Enter a campaign name',
+        utmInvalid: 'utm_campaign must use lowercase letters, digits, hyphens, or underscores with no 7+ consecutive digits',
         assetRequired: 'Choose an asset to link',
         selectCampaign: 'Select a campaign first',
         kitRequired: 'Draft a starter kit before saving',

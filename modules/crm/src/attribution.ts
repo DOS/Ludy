@@ -2247,7 +2247,7 @@ export const crmCampaignWorkspaceRoi = defineQuery({
       };
     }
 
-    const [leadRes, bookingRes, dealRes, orderRes, promoRows, pickerRows] = await Promise.all([
+    const [leadRes, bookingRes, dealRes, orderRes, promoRows, pickerRows, promoRedemptionRes] = await Promise.all([
       utm
         ? sql<{ leads: number }>`
             SELECT pg_catalog.count(DISTINCT coalesce(p.duplicate_of, p.id))::int AS leads
@@ -2258,8 +2258,8 @@ export const crmCampaignWorkspaceRoi = defineQuery({
             WHERE t.org_id = ${ctx.orgId}::uuid
               AND t.deal_id IS NULL
               AND pg_catalog.lower(t.utm_campaign) = ${utm}
-              AND (t.touched_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${input.fromDay}::date
-              AND (t.touched_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${input.toDay}::date
+              AND t.touched_at >= (${input.fromDay}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND t.touched_at < ((${input.toDay}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
           `.execute(ctx.trx)
         : Promise.resolve({ rows: [{ leads: 0 }] }),
       utm
@@ -2273,8 +2273,8 @@ export const crmCampaignWorkspaceRoi = defineQuery({
               WHERE t.org_id = ${ctx.orgId}::uuid
                 AND t.deal_id IS NULL
                 AND pg_catalog.lower(t.utm_campaign) = ${utm}
-                AND (t.touched_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${input.fromDay}::date
-                AND (t.touched_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${input.toDay}::date
+                AND t.touched_at >= (${input.fromDay}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+                AND t.touched_at < ((${input.toDay}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
             )
             SELECT pg_catalog.count(DISTINCT b.id)::int AS bookings
             FROM ludy_crm.booking b
@@ -2283,8 +2283,8 @@ export const crmCampaignWorkspaceRoi = defineQuery({
              AND p.id = b.party_id
             WHERE b.org_id = ${ctx.orgId}::uuid
               AND b.status NOT IN ('cancelled', 'refused')
-              AND (b.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${input.fromDay}::date
-              AND (b.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${input.toDay}::date
+              AND b.created_at >= (${input.fromDay}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND b.created_at < ((${input.toDay}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
               AND (
                 pg_catalog.lower(coalesce(b.attribution ->> 'utmCampaign', '')) = ${utm}
                 OR pg_catalog.lower(coalesce(b.attribution -> 'last' ->> 'utmCampaign', '')) = ${utm}
@@ -2312,8 +2312,8 @@ export const crmCampaignWorkspaceRoi = defineQuery({
              AND t.deal_id = d.id
             WHERE d.org_id = ${ctx.orgId}::uuid
               AND pg_catalog.lower(t.utm_campaign) = ${utm}
-              AND (d.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${input.fromDay}::date
-              AND (d.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${input.toDay}::date
+              AND d.created_at >= (${input.fromDay}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND d.created_at < ((${input.toDay}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
           `.execute(ctx.trx)
         : Promise.resolve({ rows: [{ deals: 0, won_deals: 0 }] }),
       sql<{ currency: string; revenue: string; order_count: number }>`
@@ -2355,6 +2355,17 @@ export const crmCampaignWorkspaceRoi = defineQuery({
       `.execute(ctx.trx),
       promoPromise,
       pickerPromoPromise,
+      promoIds.length > 0
+        ? sql<{ cnt: number }>`
+            SELECT pg_catalog.count(*)::int AS cnt
+            FROM ludy_crm.promo_redemption pr
+            WHERE pr.org_id = ${ctx.orgId}::uuid
+              AND pr.promo_code_id = ANY(${promoIds}::uuid[])
+              AND pr.status = 'applied'
+              AND pr.applied_at >= (${input.fromDay}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND pr.applied_at < ((${input.toDay}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+          `.execute(ctx.trx)
+        : Promise.resolve({ rows: [{ cnt: 0 }] }),
     ]);
 
     const revenueMap = new Map<string, { amount: DecimalValue; count: number }>();
@@ -2377,7 +2388,7 @@ export const crmCampaignWorkspaceRoi = defineQuery({
       }));
 
     const mappedPromos = promoRows.map(mapPromo);
-    const promoRedemptions = mappedPromos.reduce((acc, p) => acc + p.redemptionCount, 0);
+    const promoRedemptions = promoRedemptionRes.rows[0]?.cnt ?? 0;
 
     return {
       leads: leadRes.rows[0]?.leads ?? 0,

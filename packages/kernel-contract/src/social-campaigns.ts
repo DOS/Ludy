@@ -59,7 +59,7 @@ export const MARKETING_CAMPAIGN_UTM_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 export const MARKETING_CAMPAIGN_LONG_DIGIT_RUN_RE = /\d{7,}/;
 export const MARKETING_CAMPAIGN_MAX_ACTIVE = 100;
 export const MARKETING_CAMPAIGN_MAX_ITEMS = 100;
-export const MARKETING_CAMPAIGN_CURRENCY_RE = /^[A-Z]{3,8}$/;
+export const MARKETING_CAMPAIGN_CURRENCY_RE = /^[A-Z]{3}$/;
 export const MARKETING_CAMPAIGN_MONEY_RE = /^\d{1,16}(?:\.\d{1,4})?$/;
 
 export interface MarketingCampaignPresetMeta {
@@ -216,8 +216,8 @@ export function normalizeMarketingCampaignUtm(raw: string): string | null {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase()
+    .replace(/\d{7,}/g, '')
     .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/\d{7,}/g, (run) => run.replace(/(\d{4})(?=\d)/g, '$1-'))
     .replace(/^-+|-+$/g, '')
     .replace(/-{2,}/g, '-')
     .slice(0, 80)
@@ -375,7 +375,7 @@ export const zMarketingCampaignCreateInput = z.strictObject({
   name: zSafeText(1, 160),
   occasionPreset: z.enum(MARKETING_CAMPAIGN_PRESETS).nullable().optional(),
   utmCampaign: zMarketingCampaignUtm.optional(),
-  goalSummary: zSafeText(0, 600).nullable().optional(),
+  goalSummary: zSafeText(0, 500).nullable().optional(),
   startsAt: z.iso.datetime({ offset: true }).nullable().optional(),
   endsAt: z.iso.datetime({ offset: true }).nullable().optional(),
   budgetAmount: z.string().trim().regex(MARKETING_CAMPAIGN_MONEY_RE, 'invalid budget amount').nullable().optional(),
@@ -389,7 +389,7 @@ export const zMarketingCampaignUpdateInput = z.strictObject({
   name: zSafeText(1, 160).optional(),
   occasionPreset: z.enum(MARKETING_CAMPAIGN_PRESETS).nullable().optional(),
   utmCampaign: zMarketingCampaignUtm.optional(),
-  goalSummary: zSafeText(0, 600).nullable().optional(),
+  goalSummary: zSafeText(0, 500).nullable().optional(),
   startsAt: z.iso.datetime({ offset: true }).nullable().optional(),
   endsAt: z.iso.datetime({ offset: true }).nullable().optional(),
   budgetAmount: z.string().trim().regex(MARKETING_CAMPAIGN_MONEY_RE, 'invalid budget amount').nullable().optional(),
@@ -533,6 +533,12 @@ export const zMarketingCampaignRoiBriefOutput = z.strictObject({
 });
 export type MarketingCampaignRoiBriefOutput = z.infer<typeof zMarketingCampaignRoiBriefOutput>;
 
+function clampKitText(value: string, max: number, fallback: string): string {
+  const trimmed = value.replaceAll('\0', '').trim();
+  const clamped = trimmed.length > max ? trimmed.slice(0, max).trim() : trimmed;
+  return clamped.length > 0 ? clamped : fallback.slice(0, max);
+}
+
 /**
  * Deterministic multi-channel starter campaign kit for 100% AI-off parity.
  */
@@ -546,49 +552,69 @@ export function buildDeterministicCampaignKit(params: {
 }): Omit<MarketingCampaignKitDraftContent, 'tainted'> {
   const meta = getMarketingCampaignPresetMeta(params.occasionPreset);
   const isEn = params.language === 'en';
-  const name = params.campaignName.trim() || (isEn ? meta.labelEn : meta.labelVi);
-  const goal = (params.goalSummary ?? '').trim() || (isEn ? meta.defaultGoalEn : meta.defaultGoalVi);
-  const offer = (params.offerHint ?? '').trim();
+  const name = clampKitText(params.campaignName, 110, isEn ? meta.labelEn : meta.labelVi);
+  const goal = clampKitText(params.goalSummary ?? '', 260, isEn ? meta.defaultGoalEn : meta.defaultGoalVi);
+  const offer = clampKitText(params.offerHint ?? '', 120, '');
   const codeSuffix = params.utmCampaign.replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 6) || '10';
   const suggestedCode = `${meta.promoPrefix}${codeSuffix}`.slice(0, 16);
 
   if (isEn) {
     return {
       landingPage: {
-        title: `${name} - Official Offer Page`,
-        headline: name,
-        subheadline: offer || goal,
-        offerTitle: `Featured offer for ${name}`,
-        offerHighlight: offer || 'Limited-time campaign perks',
+        title: clampKitText(`${name} - Official Offer Page`, 140, meta.labelEn),
+        headline: clampKitText(name, 180, meta.labelEn),
+        subheadline: clampKitText(offer || goal, 280, meta.defaultGoalEn),
+        offerTitle: clampKitText(`Featured offer for ${name}`, 140, meta.labelEn),
+        offerHighlight: clampKitText(offer || 'Limited-time campaign perks', 120, 'Limited-time campaign perks'),
         ctaLabel: 'Claim offer now',
       },
       socialPosts: [
         {
           angle: 'Teaser',
-          title: `Coming soon: ${name}`,
-          body: `${name} is about to begin. ${goal}. Leave a comment or visit our offer page to reserve early perks.`,
+          title: clampKitText(`Coming soon: ${name}`, 140, 'Coming soon'),
+          body: clampKitText(
+            `${name} is about to begin. ${goal}. Leave a comment or visit our offer page to reserve early perks.`,
+            2000,
+            meta.defaultGoalEn,
+          ),
         },
         {
           angle: 'Launch',
-          title: `${name} is live`,
-          body: `${name} is officially open! ${offer || goal}. Visit our campaign page to book or place your order today.`,
+          title: clampKitText(`${name} is live`, 140, 'Campaign live'),
+          body: clampKitText(
+            `${name} is officially open! ${offer || goal}. Visit our campaign page to book or place your order today.`,
+            2000,
+            meta.defaultGoalEn,
+          ),
         },
         {
           angle: 'Last call',
-          title: `Final hours for ${name}`,
-          body: `Final reminder for ${name}. Use the campaign offer before the window closes and secure your spot today.`,
+          title: clampKitText(`Final hours for ${name}`, 140, 'Final hours'),
+          body: clampKitText(
+            `Final reminder for ${name}. Use the campaign offer before the window closes and secure your spot today.`,
+            2000,
+            meta.defaultGoalEn,
+          ),
         },
       ],
       email: {
-        name: `${name} - Launch Email`,
-        subject: `${name}: your seasonal offer is ready`,
-        preheader: offer || goal,
-        bodyParagraph: `Hello,\n\nWe are launching ${name}. ${offer || goal}.\n\nClick the button below to view full details, book an appointment, or apply your campaign offer before the campaign ends.`,
+        name: clampKitText(`${name} - Launch Email`, 140, 'Launch Email'),
+        subject: clampKitText(`${name}: your seasonal offer is ready`, 160, meta.labelEn),
+        preheader: clampKitText(offer || goal, 180, meta.defaultGoalEn),
+        bodyParagraph: clampKitText(
+          `Hello,\n\nWe are launching ${name}. ${offer || goal}.\n\nClick the button below to view full details, book an appointment, or apply your campaign offer before the campaign ends.`,
+          2000,
+          meta.defaultGoalEn,
+        ),
         ctaLabel: 'View campaign offer',
       },
       promoSuggestion: {
         suggestedCode,
-        discountSummary: offer || 'Suggested 10% off or fixed seasonal discount',
+        discountSummary: clampKitText(
+          offer || 'Suggested 10% off or fixed seasonal discount',
+          160,
+          'Suggested 10% off or fixed seasonal discount',
+        ),
         note: 'Create and activate this promo code manually in CRM Promo Codes after owner review.',
       },
     };
@@ -596,40 +622,64 @@ export function buildDeterministicCampaignKit(params: {
 
   return {
     landingPage: {
-      title: `${name} - Trang ưu đãi chính thức`,
-      headline: name,
-      subheadline: offer || goal,
-      offerTitle: `Ưu đãi nổi bật dịp ${name}`,
-      offerHighlight: offer || 'Ưu đãi giới hạn trong thời gian chiến dịch',
+      title: clampKitText(`${name} - Trang ưu đãi chính thức`, 140, meta.labelVi),
+      headline: clampKitText(name, 180, meta.labelVi),
+      subheadline: clampKitText(offer || goal, 280, meta.defaultGoalVi),
+      offerTitle: clampKitText(`Ưu đãi nổi bật dịp ${name}`, 140, meta.labelVi),
+      offerHighlight: clampKitText(
+        offer || 'Ưu đãi giới hạn trong thời gian chiến dịch',
+        120,
+        'Ưu đãi giới hạn trong thời gian chiến dịch',
+      ),
       ctaLabel: 'Nhận ưu đãi ngay',
     },
     socialPosts: [
       {
         angle: 'Khởi động (Teaser)',
-        title: `Sắp diễn ra: ${name}`,
-        body: `${name} sắp chính thức mở ưu đãi. ${goal}. Theo dõi trang và đăng ký sớm tại trang đích để không bỏ lỡ quyền lợi đợt này.`,
+        title: clampKitText(`Sắp diễn ra: ${name}`, 140, 'Sắp diễn ra'),
+        body: clampKitText(
+          `${name} sắp chính thức mở ưu đãi. ${goal}. Theo dõi trang và đăng ký sớm tại trang đích để không bỏ lỡ quyền lợi đợt này.`,
+          2000,
+          meta.defaultGoalVi,
+        ),
       },
       {
         angle: 'Mở bán chính thức',
-        title: `${name} đã bắt đầu`,
-        body: `${name} đã chính thức mở bán! ${offer || goal}. Nhấn vào đường dẫn trang đích để đặt lịch hoặc đặt đơn nhanh với ưu đãi chiến dịch.`,
+        title: clampKitText(`${name} đã bắt đầu`, 140, 'Đã mở bán'),
+        body: clampKitText(
+          `${name} đã chính thức mở bán! ${offer || goal}. Nhấn vào đường dẫn trang đích để đặt lịch hoặc đặt đơn nhanh với ưu đãi chiến dịch.`,
+          2000,
+          meta.defaultGoalVi,
+        ),
       },
       {
         angle: 'Nhắc hạn cuối',
-        title: `Sắp kết thúc: ${name}`,
-        body: `Chỉ còn thời gian ngắn cho ${name}. Hoàn tất đơn hàng hoặc đặt lịch ngay hôm nay để giữ trọn ưu đãi trước khi đóng chương trình.`,
+        title: clampKitText(`Sắp kết thúc: ${name}`, 140, 'Sắp kết thúc'),
+        body: clampKitText(
+          `Chỉ còn thời gian ngắn cho ${name}. Hoàn tất đơn hàng hoặc đặt lịch ngay hôm nay để giữ trọn ưu đãi trước khi đóng chương trình.`,
+          2000,
+          meta.defaultGoalVi,
+        ),
       },
     ],
     email: {
-      name: `${name} - Email mở chiến dịch`,
-      subject: `${name}: ưu đãi đặc biệt dành cho bạn`,
-      preheader: offer || goal,
-      bodyParagraph: `Xin chào,\n\nChúng tôi chính thức khởi động chiến dịch ${name}. ${offer || goal}.\n\nMời bạn bấm vào nút bên dưới để xem chi tiết ưu đãi, đặt lịch hoặc đặt hàng trực tiếp trong thời gian diễn ra chương trình.`,
+      name: clampKitText(`${name} - Email mở chiến dịch`, 140, 'Email mở chiến dịch'),
+      subject: clampKitText(`${name}: ưu đãi đặc biệt dành cho bạn`, 160, meta.labelVi),
+      preheader: clampKitText(offer || goal, 180, meta.defaultGoalVi),
+      bodyParagraph: clampKitText(
+        `Xin chào,\n\nChúng tôi chính thức khởi động chiến dịch ${name}. ${offer || goal}.\n\nMời bạn bấm vào nút bên dưới để xem chi tiết ưu đãi, đặt lịch hoặc đặt hàng trực tiếp trong thời gian diễn ra chương trình.`,
+        2000,
+        meta.defaultGoalVi,
+      ),
       ctaLabel: 'Xem ưu đãi ngay',
     },
     promoSuggestion: {
       suggestedCode,
-      discountSummary: offer || 'Gợi ý giảm 10% hoặc giảm trực tiếp theo giá trị đơn tối thiểu',
+      discountSummary: clampKitText(
+        offer || 'Gợi ý giảm 10% hoặc giảm trực tiếp theo giá trị đơn tối thiểu',
+        160,
+        'Gợi ý giảm 10% hoặc giảm trực tiếp theo giá trị đơn tối thiểu',
+      ),
       note: 'Tạo và kích hoạt mã ưu đãi thủ công trong mục Mã giảm giá CRM sau khi chủ doanh nghiệp duyệt.',
     },
   };

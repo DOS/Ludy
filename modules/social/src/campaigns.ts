@@ -55,6 +55,7 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const MAX_ROI_WINDOW_DAYS = 365;
+const ACTIVE_UTM_UNIQUE_INDEX = 'marketing_campaign_org_utm_active_uq';
 export const MCP_CAMPAIGNS_DEFAULT = 25;
 export const MCP_CAMPAIGNS_MAX = 50;
 
@@ -713,8 +714,9 @@ async function loadCampaignDetail(
         extractUtmCampaignFromUrl(post.link_url),
         ...variants.map((v) => extractUtmCampaignFromSettings(v.settings) ?? extractUtmCampaignFromUrl(v.link_url)),
       ].filter((u): u is string => Boolean(u));
-      const detectedUtm = utms[0] ?? null;
-      const utmMatches = detectedUtm === null || detectedUtm === canonicalUtm;
+      const mismatchedUtm = utms.find((u) => u !== canonicalUtm);
+      const utmMatches = mismatchedUtm === undefined;
+      const detectedUtm = mismatchedUtm ?? utms[0] ?? null;
       if (!utmMatches) utmMismatchCount += 1;
 
       const fallbackTitle = (post.title ?? '').trim() || plainLine(post.body, 80) || 'Bài đăng mạng xã hội';
@@ -1462,7 +1464,7 @@ export const marketingCampaignCreate = defineCommand({
         .executeTakeFirstOrThrow();
     } catch (error: unknown) {
       const err = error as { code?: string; constraint?: string };
-      if (err.code === '23505' && err.constraint === 'marketing_campaign_org_active_utm_uq') {
+      if (err.code === '23505' && err.constraint === ACTIVE_UTM_UNIQUE_INDEX) {
         throw new DomainError(
           'CAMPAIGN_UTM_TAKEN',
           409,
@@ -1497,6 +1499,7 @@ export const marketingCampaignUpdate = defineCommand({
       .select([...CAMPAIGN_COLS])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forUpdate()
       .executeTakeFirst();
 
     if (!existing) {
@@ -1548,7 +1551,7 @@ export const marketingCampaignUpdate = defineCommand({
         .executeTakeFirstOrThrow();
     } catch (error: unknown) {
       const err = error as { code?: string; constraint?: string };
-      if (err.code === '23505' && err.constraint === 'marketing_campaign_org_active_utm_uq') {
+      if (err.code === '23505' && err.constraint === ACTIVE_UTM_UNIQUE_INDEX) {
         throw new DomainError(
           'CAMPAIGN_UTM_TAKEN',
           409,
@@ -1583,6 +1586,7 @@ export const marketingCampaignArchive = defineCommand({
       .select([...CAMPAIGN_COLS])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forUpdate()
       .executeTakeFirst();
 
     if (!existing) {
@@ -1623,7 +1627,7 @@ export const marketingCampaignArchive = defineCommand({
         .executeTakeFirstOrThrow();
     } catch (error: unknown) {
       const err = error as { code?: string; constraint?: string };
-      if (err.code === '23505' && err.constraint === 'marketing_campaign_org_active_utm_uq') {
+      if (err.code === '23505' && err.constraint === ACTIVE_UTM_UNIQUE_INDEX) {
         throw new DomainError(
           'CAMPAIGN_UTM_TAKEN',
           409,
@@ -1650,9 +1654,10 @@ export const marketingCampaignLinkItem = defineCommand({
     const userId = userOf(ctx.actor);
     const campaign = await ctx.trx
       .selectFrom('ludy_social.marketing_campaign')
-      .select(['id', 'status'])
+      .select(['id', 'status', 'utm_campaign', 'starts_at', 'ends_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.campaignId)
+      .forUpdate()
       .executeTakeFirst();
     if (!campaign) {
       throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch này');
@@ -1707,12 +1712,127 @@ export const marketingCampaignLinkItem = defineCommand({
       assetId: inserted.asset_id,
     });
 
-    const detail = await loadCampaignDetail(ctx, campaign.id, ctx.now);
-    const resolved = detail.items.find((i) => i.id === inserted.id);
-    if (!resolved) {
-      throw new DomainError('CAMPAIGN_ITEM_NOT_FOUND', 500, 'Không đọc được tài sản vừa gắn');
+    // Return lightweight resolved item without running full cross-module ROI aggregation inside the write lock.
+    const canonicalUtm = campaign.utm_campaign.trim().toLowerCase();
+    let title = inserted.asset_label ?? 'Tài sản chiến dịch';
+    let status = 'linked';
+    let slugOrCode: string | null = null;
+    let detectedUtm: string | null = null;
+    let needsApproval = false;
+    let scheduledAt: string | null = null;
+    let startsAt: string | null = null;
+    let endsAt: string | null = null;
+
+    if (inserted.asset_kind === 'social_post') {
+      const post = await ctx.trx
+        .selectFrom('ludy_social.post')
+        .select(['title', 'body', 'status', 'scheduled_at', 'link_url'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', inserted.asset_id)
+        .executeTakeFirst();
+      if (post) {
+        title = inserted.asset_label ?? ((post.title ?? '').trim() || plainLine(post.body, 80) || 'Bài đăng MXH');
+        status = post.status;
+        scheduledAt = post.scheduled_at ? post.scheduled_at.toISOString() : null;
+        detectedUtm = extractUtmCampaignFromUrl(post.link_url);
+        needsApproval = post.status === 'draft';
+      }
+    } else if (inserted.asset_kind === 'landing_page') {
+      const lp = await ctx.trx
+        .selectFrom('ludy_social.landing_page')
+        .select(['slug', 'title', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', inserted.asset_id)
+        .executeTakeFirst();
+      if (lp) {
+        title = inserted.asset_label ?? lp.title;
+        status = lp.status;
+        slugOrCode = `/p/${lp.slug}`;
+        needsApproval = lp.status !== 'published';
+      }
+    } else if (inserted.asset_kind === 'campaign_qr') {
+      const qr = await ctx.trx
+        .selectFrom('ludy_social.campaign_qr')
+        .select(['code', 'name', 'status', 'utm_campaign'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', inserted.asset_id)
+        .executeTakeFirst();
+      if (qr) {
+        title = inserted.asset_label ?? qr.name;
+        status = qr.status;
+        slugOrCode = `/q/${qr.code}`;
+        detectedUtm = qr.utm_campaign.trim().toLowerCase();
+        needsApproval = qr.status !== 'active';
+      }
+    } else if (inserted.asset_kind === 'email_campaign') {
+      const res = await queryEmailWorkspace(ctx, { ids: [inserted.asset_id] });
+      const email = res.data.campaigns.find((c) => c.id === inserted.asset_id);
+      if (email) {
+        title = inserted.asset_label ?? email.name;
+        status = email.status;
+        scheduledAt = email.scheduledAt ?? email.sentAt;
+        detectedUtm = email.utmCampaign ? email.utmCampaign.trim().toLowerCase() : null;
+        needsApproval = email.status === 'draft' || email.status === 'in_review';
+      }
+    } else if (inserted.asset_kind === 'ads_campaign') {
+      const today = vietnamToday(ctx.now);
+      const res = await queryAdsWorkspace(ctx, { ids: [inserted.asset_id], fromDay: today, toDay: today });
+      const draft = res.data.drafts.find((d) => d.id === inserted.asset_id);
+      if (draft) {
+        title = inserted.asset_label ?? draft.name;
+        status = draft.launchState ?? draft.status;
+        startsAt = draft.startOn;
+        endsAt = draft.endOn;
+        detectedUtm = extractUtmCampaignFromUrl(draft.linkUrl);
+        needsApproval = draft.status === 'draft' || draft.status === 'pending_approval';
+      }
+    } else if (inserted.asset_kind === 'promo_code') {
+      const today = vietnamToday(ctx.now);
+      const res = await queryCrmWorkspace(ctx, {
+        landingPageIds: [],
+        promoCodeIds: [inserted.asset_id],
+        fromDay: today,
+        toDay: today,
+      });
+      const promo = res.data.promoCodes.find((p) => p.id === inserted.asset_id);
+      if (promo) {
+        title = inserted.asset_label ?? `${promo.code} - ${promo.name}`;
+        status = promo.status;
+        slugOrCode = promo.code;
+        startsAt = promo.startsAt;
+        endsAt = promo.expiresAt;
+        needsApproval = promo.status !== 'active';
+      }
     }
-    return { item: resolved };
+
+    const utmMatches = detectedUtm === null || detectedUtm === canonicalUtm;
+    const scheduleMismatch =
+      inserted.asset_kind === 'ads_campaign'
+        ? isDateSpanOutsideCampaignWindow(startsAt, endsAt, campaign.starts_at, campaign.ends_at)
+        : isOutsideCampaignWindow(scheduledAt ?? startsAt, campaign.starts_at, campaign.ends_at) ||
+          isOutsideCampaignWindow(endsAt, campaign.starts_at, campaign.ends_at);
+
+    return {
+      item: {
+        id: inserted.id,
+        assetKind: inserted.asset_kind,
+        assetId: inserted.asset_id,
+        assetLabel: inserted.asset_label,
+        title,
+        status,
+        scheduledAt,
+        startsAt,
+        endsAt,
+        utmCampaign: detectedUtm,
+        utmMatches,
+        needsApproval,
+        scheduleMismatch,
+        missing: false,
+        slugOrCode,
+        metricSummary: null,
+        createdAt: inserted.created_at.toISOString(),
+      },
+    };
   },
 });
 
@@ -1757,6 +1877,7 @@ export const marketingCampaignAiStatus = defineQuery({
   ): Promise<{
     campaignId: string;
     campaignName: string;
+    status: SocialMarketingCampaignStatus;
     utmCampaign: string;
     occasionPreset: SocialMarketingCampaignPreset | null;
     goalSummary: string | null;
@@ -1771,7 +1892,7 @@ export const marketingCampaignAiStatus = defineQuery({
     const [campaign, aiGateRes, voice] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_social.marketing_campaign')
-        .select(['id', 'name', 'utm_campaign', 'occasion_preset', 'goal_summary'])
+        .select(['id', 'name', 'status', 'utm_campaign', 'occasion_preset', 'goal_summary'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.campaignId)
         .executeTakeFirst(),
@@ -1812,6 +1933,7 @@ export const marketingCampaignAiStatus = defineQuery({
     return {
       campaignId: campaign.id,
       campaignName: campaign.name,
+      status: campaign.status,
       utmCampaign: campaign.utm_campaign,
       occasionPreset: campaign.occasion_preset,
       goalSummary: campaign.goal_summary,

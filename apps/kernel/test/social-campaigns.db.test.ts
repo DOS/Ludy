@@ -215,10 +215,12 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
         [orgId, adAccountId, legalEntityId, channelId, owner],
       );
       // Seed ad spend in VND and USD (two currencies to assert strict per-currency grouping)
+      // plus a longer-slug prefix-collision row that MUST NOT be claimed by 'sale_10_10_2027'.
       await c.query(
         `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, legal_entity_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks)
          VALUES ($1, $2, $3, 'campaign', 'camp_vnd_1', 'Meta sale_10_10_2027', '2027-10-05', 'VND', '1000000', '5000', '120'),
-                ($1, $2, $3, 'campaign', 'camp_usd_1', 'Meta sale_10_10_2027 USD', '2027-10-06', 'USD', '50.00', '1000', '30')`,
+                ($1, $2, $3, 'campaign', 'camp_usd_1', 'Meta sale_10_10_2027 USD', '2027-10-06', 'USD', '50.00', '1000', '30'),
+                ($1, $2, $3, 'campaign', 'camp_prefix_collision', 'Meta sale_10_10_2027_extended', '2027-10-06', 'VND', '9999999', '9000', '200')`,
         [orgId, adAccountId, legalEntityId],
       );
     });
@@ -270,7 +272,7 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       if (!issuerEntityId) throw new Error('missing default legal entity');
 
       await c.query(
-        `INSERT INTO ludy_social.campaign_qr_scan_daily (org_id, qr_id, day, scan_count)
+        `INSERT INTO ludy_social.campaign_qr_scan_daily (org_id, campaign_qr_id, scan_date, scan_count)
          VALUES ($1, $2, '2027-10-05', 33)`,
         [orgId, qr.item.id],
       );
@@ -286,8 +288,8 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
         [orgId, orderVndId, partyId, issuerEntityId, dealId, lp.id, promoId, owner, orderUsdId],
       );
       await c.query(
-        `INSERT INTO ludy_crm.promo_redemption (org_id, id, promo_code_id, target_kind, sales_order_id, party_id, currency, order_subtotal, discount_amount, status, applied_by)
-         VALUES ($1, $2, $3, 'sales_order', $4, $5, 'VND', '4000000', '400000', 'applied', $6)`,
+        `INSERT INTO ludy_crm.promo_redemption (org_id, id, promo_code_id, target_kind, sales_order_id, party_id, currency, order_subtotal, discount_amount, status, applied_by, applied_at)
+         VALUES ($1, $2, $3, 'sales_order', $4, $5, 'VND', '4000000', '400000', 'applied', $6, '2027-10-06T12:00:00+07:00')`,
         [orgId, randomUUID(), promoId, orderVndId, partyId, owner],
       );
     });

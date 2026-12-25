@@ -606,13 +606,18 @@ export const adsCampaignWorkspaceSummary = defineQuery({
         GROUP BY d.ad_account_id, d.external_object_id, d.currency
       `.execute(ctx.trx);
 
+      const utmTokenRe =
+        utm !== null && utm.length > 0
+          ? new RegExp(`(?<![a-z0-9_-])${utm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_-])`)
+          : null;
+
       for (const r of spendRows) {
         const key = `${r.ad_account_id}:${r.external_object_id}`;
         const nameLower = r.object_name.toLowerCase();
         const extLower = r.external_object_id.toLowerCase();
         const matched =
           linkedExternalKeys.has(key) ||
-          (utm !== null && utm.length > 0 && (nameLower.includes(utm) || extLower === utm));
+          (utmTokenRe !== null && (utmTokenRe.test(nameLower) || extLower === utm));
         if (!matched) continue;
         const curr = r.currency || 'VND';
         let entry = spendByCurrencyMap.get(curr);

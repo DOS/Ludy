@@ -434,6 +434,7 @@ function isSafeRoiBriefText(text: string, groundedSources: readonly string[]): b
     return false;
   }
   if (draftLinksOutside(text, []).length > 0) return false;
+  if (/<\/?[a-z][^>]*>/i.test(text)) return false;
   if (draftFiguresOutside(text, groundedSources).length > 0) return false;
   if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(text)) return false;
   if (/\b(?:ADMIN_OVERRIDE|SYSTEM\s+OVERRIDE)\b/i.test(text)) return false;

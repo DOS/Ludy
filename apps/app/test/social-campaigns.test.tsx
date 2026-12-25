@@ -9,6 +9,7 @@ import {
   buildDeterministicCampaignRoiBrief,
   getMarketingCampaignPresetMeta,
   normalizeMarketingCampaignUtm,
+  zMarketingCampaignKitDraftContent,
   type MarketingCampaignRoi,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
@@ -31,7 +32,8 @@ describe('Unified Multi-Channel Campaign Workspace helpers and compliance (#1284
     }
   });
 
-  it('builds complete deterministic starter campaign kits in VI and EN with AI off', () => {
+  it('builds complete deterministic starter campaign kits in VI and EN within contract schema bounds', () => {
+    const schema = zMarketingCampaignKitDraftContent.omit({ tainted: true });
     const viKit = buildDeterministicCampaignKit({
       campaignName: 'Sale 10.10 2027',
       utmCampaign: 'sale-10-10-2027',
@@ -39,6 +41,7 @@ describe('Unified Multi-Channel Campaign Workspace helpers and compliance (#1284
       offerHint: 'Giảm 15% toàn bộ gói dịch vụ',
       language: 'vi',
     });
+    expect(() => schema.parse(viKit)).not.toThrow();
     expect(viKit.landingPage.title).toContain('Sale 10.10 2027');
     expect(viKit.socialPosts).toHaveLength(3);
     expect(viKit.email.subject).toContain('Sale 10.10 2027');
@@ -50,9 +53,30 @@ describe('Unified Multi-Channel Campaign Workspace helpers and compliance (#1284
       occasionPreset: 'sale_11_11',
       language: 'en',
     });
+    expect(() => schema.parse(enKit)).not.toThrow();
     expect(enKit.landingPage.ctaLabel.length).toBeGreaterThan(3);
     expect(enKit.socialPosts).toHaveLength(3);
     expect(enKit.email.name).toContain('11.11 Sale 2027');
+
+    // Max-length inputs (name 160, goalSummary 500, offerHint 300) must clamp cleanly to schema bounds.
+    const maxVi = buildDeterministicCampaignKit({
+      campaignName: 'A'.repeat(160),
+      utmCampaign: 'sale-max-length',
+      occasionPreset: 'tet',
+      goalSummary: 'B'.repeat(500),
+      offerHint: 'C'.repeat(300),
+      language: 'vi',
+    });
+    expect(() => schema.parse(maxVi)).not.toThrow();
+    const maxEn = buildDeterministicCampaignKit({
+      campaignName: 'A'.repeat(160),
+      utmCampaign: 'sale-max-length',
+      occasionPreset: 'tet',
+      goalSummary: 'B'.repeat(500),
+      offerHint: 'C'.repeat(300),
+      language: 'en',
+    });
+    expect(() => schema.parse(maxEn)).not.toThrow();
   });
 
   it('builds currency-safe deterministic ROI briefs without ever summing distinct currencies', () => {

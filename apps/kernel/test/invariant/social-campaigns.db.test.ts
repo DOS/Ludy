@@ -145,8 +145,8 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
     const { orgId } = await createOrg(rt, asUser(owner), name);
     await withAdmin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.membership (org_id, user_id, role, status)
-         VALUES ($1, $2, 'viewer', 'active')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'viewer')`,
         [orgId, viewer],
       );
     });
@@ -339,7 +339,7 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
     // AI kill switch check & deterministic fallback parity
     await withAdmin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, activated_by)
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
          VALUES ($1::uuid, 'module', 'social', 'test stop', $2::uuid)`,
         [orgA.orgId, orgA.owner],
       );

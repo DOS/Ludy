@@ -17,7 +17,7 @@ import {
   type TbSupportingRollForwardOut,
   type WebChatWidgetView,
 } from '@ludy/kernel-contract';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import { ResponseHeadersPlugin } from '@orpc/server/plugins';
@@ -8683,6 +8683,7 @@ export function createRpcHandler(
             const status = await runtime.query<{
               campaignId: string;
               campaignName: string;
+              status: 'draft' | 'ready' | 'active' | 'completed' | 'archived';
               utmCampaign: string;
               occasionPreset: MarketingCampaignPreset | null;
               goalSummary: string | null;
@@ -8691,6 +8692,9 @@ export function createRpcHandler(
               aiBudgetSpent: boolean;
               brandVoice: { description: string; useWords: string[]; avoidWords: string[] } | null;
             }>('social.campaign.ai_status', { campaignId: input.campaignId }, { actor, orgId });
+            if (status.status === 'archived') {
+              throw new DomainError('CAMPAIGN_ARCHIVED', 409, 'Chiến dịch đã lưu trữ không thể soạn thêm bộ bản nháp');
+            }
             const fallback = buildDeterministicCampaignKit({
               campaignName: status.campaignName,
               utmCampaign: status.utmCampaign,
@@ -8760,6 +8764,11 @@ export function createRpcHandler(
             let createdEmailCampaignId: string | null = null;
             const skippedReasons: string[] = [];
 
+            // Separate per-step payload hashes so retries with identical payloads are idempotent
+            // and changing downstream selections never causes IDEMPOTENCY_MISMATCH on earlier steps.
+            const hashPayload = (payload: unknown): string =>
+              createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
+
             // 1. Landing Page draft (strictly draft status, never auto-published).
             if (input.createLandingPage) {
               if (role !== 'owner' && role !== 'admin') {
@@ -8768,35 +8777,43 @@ export function createRpcHandler(
                 const rawBase = campaign.utmCampaign
                   .toLowerCase()
                   .replace(/[^a-z0-9-]+/g, '-')
+                  .replace(/-{2,}/g, '-')
                   .replace(/^-+|-+$/g, '')
-                  .slice(0, 48);
-                const cleanBase = (rawBase.length >= 3 ? rawBase : `cd-${rawBase || 'campaign'}`).replace(/-+$/, '');
+                  .slice(0, 48)
+                  .replace(/-+$/g, '');
+                const cleanBase = rawBase.length >= 3 ? rawBase : `cd-${rawBase || 'campaign'}`;
+                const lpPayloadBase = {
+                  title: input.kit.landingPage.title.slice(0, 120),
+                  headline: input.kit.landingPage.headline.slice(0, 160),
+                  subheadline: input.kit.landingPage.subheadline.slice(0, 400),
+                  offerTitle: input.kit.landingPage.offerTitle.slice(0, 120),
+                  offerHighlight: input.kit.landingPage.offerHighlight.slice(0, 120),
+                  ctaLabel: input.kit.landingPage.ctaLabel.slice(0, 60),
+                  allowPromoCode: true,
+                  sourceTag: campaign.utmCampaign.slice(0, 80),
+                  tainted: input.originAi,
+                };
+                const lpHash = hashPayload({ campaignId: campaign.id, lpPayloadBase });
                 let createdPage: LandingPageDetail | null = null;
                 for (let attempt = 0; attempt < 3; attempt += 1) {
+                  const suffix = hashPayload({ lpHash, attempt }).slice(0, 6);
                   const candidateSlug =
                     attempt === 0
                       ? cleanBase
-                      : `${cleanBase.slice(0, 50)}-${randomBytes(3).toString('hex')}`;
+                      : `${cleanBase.slice(0, 50).replace(/-+$/g, '')}-${suffix}`;
                   try {
                     createdPage = await runtime.execute<LandingPageDetail>(
                       'social.landing_page.create',
-                      {
-                        slug: candidateSlug,
-                        title: input.kit.landingPage.title.slice(0, 120),
-                        headline: input.kit.landingPage.headline.slice(0, 160),
-                        subheadline: input.kit.landingPage.subheadline.slice(0, 400),
-                        offerTitle: input.kit.landingPage.offerTitle.slice(0, 120),
-                        offerHighlight: input.kit.landingPage.offerHighlight.slice(0, 120),
-                        ctaLabel: input.kit.landingPage.ctaLabel.slice(0, 60),
-                        allowPromoCode: true,
-                        sourceTag: campaign.utmCampaign.slice(0, 80),
-                        tainted: input.originAi,
-                      },
-                      { actor, orgId },
+                      { slug: candidateSlug, ...lpPayloadBase },
+                      { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${lpHash}:lp:${attempt}` },
                     );
                     break;
                   } catch (error: unknown) {
-                    if (error instanceof DomainError && error.code === 'LANDING_PAGE_SLUG_TAKEN' && attempt < 2) {
+                    if (
+                      error instanceof DomainError &&
+                      (error.code === 'LANDING_PAGE_SLUG_TAKEN' || error.code === 'LANDING_PAGE_SLUG_RESERVED') &&
+                      attempt < 2
+                    ) {
                       continue;
                     }
                     throw error;
@@ -8804,38 +8821,49 @@ export function createRpcHandler(
                 }
                 if (createdPage) {
                   createdLandingPageId = createdPage.id;
-                  await runtime.execute(
-                    'social.campaign.link_item',
-                    { campaignId: campaign.id, assetKind: 'landing_page', assetId: createdPage.id },
-                    { actor, orgId },
-                  );
+                  try {
+                    await runtime.execute(
+                      'social.campaign.link_item',
+                      { campaignId: campaign.id, assetKind: 'landing_page', assetId: createdPage.id },
+                      { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${lpHash}:lp-link:${createdPage.id}` },
+                    );
+                  } catch (error: unknown) {
+                    if (!(error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED')) throw error;
+                  }
                 }
               }
             }
 
             // 2. Social Post drafts (up to 3 posts, strictly draft status awaiting human approval).
-            const channelIds = [...new Set(input.socialChannelIds ?? [])];
+            const channelIds = [...new Set(input.socialChannelIds ?? [])].sort();
             if (channelIds.length === 0) {
               skippedReasons.push('Chưa chọn kênh mạng xã hội; đã bỏ qua tạo bài đăng nháp.');
             } else {
-              for (const postDraft of input.kit.socialPosts) {
+              for (let postIndex = 0; postIndex < input.kit.socialPosts.length; postIndex += 1) {
+                const postDraft = input.kit.socialPosts[postIndex]!;
+                const postPayload = {
+                  title: postDraft.title.slice(0, 500),
+                  body: postDraft.body.slice(0, 100_000),
+                  channels: channelIds.map((connectionId) => ({ connectionId })),
+                  origin: input.originAi ? 'ai' : 'human',
+                  ...(input.originAi ? { aiAssisted: true as const } : {}),
+                };
+                const postHash = hashPayload({ campaignId: campaign.id, postIndex, postPayload });
                 const createdPost = await runtime.execute<{ postId: string }>(
                   'social.post.create',
-                  {
-                    title: postDraft.title.slice(0, 500),
-                    body: postDraft.body.slice(0, 100_000),
-                    channels: channelIds.map((connectionId) => ({ connectionId })),
-                    origin: input.originAi ? 'ai' : 'human',
-                    ...(input.originAi ? { aiAssisted: true as const } : {}),
-                  },
-                  { actor, orgId },
+                  postPayload,
+                  { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post:${postIndex}` },
                 );
                 createdSocialPostIds.push(createdPost.postId);
-                await runtime.execute(
-                  'social.campaign.link_item',
-                  { campaignId: campaign.id, assetKind: 'social_post', assetId: createdPost.postId },
-                  { actor, orgId },
-                );
+                try {
+                  await runtime.execute(
+                    'social.campaign.link_item',
+                    { campaignId: campaign.id, assetKind: 'social_post', assetId: createdPost.postId },
+                    { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post-link:${createdPost.postId}` },
+                  );
+                } catch (error: unknown) {
+                  if (!(error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED')) throw error;
+                }
               }
             }
 
@@ -8844,30 +8872,36 @@ export function createRpcHandler(
               skippedReasons.push('Chưa chọn chủ đề hoặc nhóm nhận email; đã bỏ qua tạo email chiến dịch nháp.');
             } else {
               try {
+                const emailPayload = {
+                  name: input.kit.email.name.slice(0, 120),
+                  topicId: input.emailTopicId,
+                  audienceId: input.emailAudienceId,
+                  subject: input.kit.email.subject.slice(0, 240),
+                  preheader: input.kit.email.preheader.slice(0, 240),
+                  blocks: [
+                    { type: 'heading', level: 2, text: input.kit.email.subject.slice(0, 500) },
+                    { type: 'text', text: input.kit.email.bodyParagraph.slice(0, 5000), promotional: true },
+                  ],
+                  aiDrafted: input.originAi,
+                  utmEnabled: true,
+                  utmCampaign: campaign.utmCampaign.slice(0, 80),
+                };
+                const emailHash = hashPayload({ campaignId: campaign.id, emailPayload });
                 const createdEmail = await runtime.execute<{ id: string }>(
                   'email.campaign.create',
-                  {
-                    name: input.kit.email.name.slice(0, 120),
-                    topicId: input.emailTopicId,
-                    audienceId: input.emailAudienceId,
-                    subject: input.kit.email.subject.slice(0, 240),
-                    preheader: input.kit.email.preheader.slice(0, 240),
-                    blocks: [
-                      { type: 'heading', level: 2, text: input.kit.email.subject.slice(0, 500) },
-                      { type: 'text', text: input.kit.email.bodyParagraph.slice(0, 5000), promotional: true },
-                    ],
-                    aiDrafted: input.originAi,
-                    utmEnabled: true,
-                    utmCampaign: campaign.utmCampaign.slice(0, 80),
-                  },
-                  { actor, orgId },
+                  emailPayload,
+                  { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${emailHash}:email` },
                 );
                 createdEmailCampaignId = createdEmail.id;
-                await runtime.execute(
-                  'social.campaign.link_item',
-                  { campaignId: campaign.id, assetKind: 'email_campaign', assetId: createdEmail.id },
-                  { actor, orgId },
-                );
+                try {
+                  await runtime.execute(
+                    'social.campaign.link_item',
+                    { campaignId: campaign.id, assetKind: 'email_campaign', assetId: createdEmail.id },
+                    { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${emailHash}:email-link:${createdEmail.id}` },
+                  );
+                } catch (error: unknown) {
+                  if (!(error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED')) throw error;
+                }
               } catch (error: unknown) {
                 if (
                   error instanceof DomainError &&

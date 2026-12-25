@@ -12,12 +12,15 @@ import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   MARKETING_CAMPAIGN_ASSET_KINDS,
+  MARKETING_CAMPAIGN_LONG_DIGIT_RUN_RE,
   MARKETING_CAMPAIGN_MAX_ACTIVE,
   MARKETING_CAMPAIGN_OCCASION_PRESETS,
   MARKETING_CAMPAIGN_STATUSES,
+  MARKETING_CAMPAIGN_UTM_RE,
   buildDeterministicCampaignKit,
   getMarketingCampaignPresetMeta,
   normalizeMarketingCampaignUtm,
+  vietnamDayOf,
   type MarketingCampaignAiState,
   type MarketingCampaignAssetKind,
   type MarketingCampaignDetail,
@@ -105,7 +108,10 @@ function emptyCampaignForm(): CampaignFormDraft {
 
 function isoToDayInput(iso: string | null | undefined): string {
   if (!iso) return '';
-  return iso.slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return vietnamDayOf(parsed);
 }
 
 function dayToStartIso(day: string): string | null {
@@ -231,6 +237,10 @@ export function SocialCampaignsPage() {
   };
 
   const resetCampaignScopedOutputs = () => {
+    setKitOfferHint('');
+    setSelectedChannelIds([]);
+    setSelectedEmailTopicId('');
+    setSelectedEmailAudienceId('');
     setKitResult(null);
     setSaveKitOutcome(null);
     setRoiBriefResult(null);
@@ -270,8 +280,9 @@ export function SocialCampaignsPage() {
   };
 
   const effectiveUtmPreview = useMemo(() => {
-    const raw = form.utmCampaign.trim() || form.name.trim();
-    return normalizeMarketingCampaignUtm(raw) ?? 'campaign';
+    const explicit = form.utmCampaign.trim().toLowerCase();
+    if (explicit) return explicit;
+    return normalizeMarketingCampaignUtm(form.name.trim()) ?? 'campaign';
   }, [form.utmCampaign, form.name]);
 
   const saveCampaignMutation = useMutation({
@@ -279,13 +290,18 @@ export function SocialCampaignsPage() {
       const name = form.name.trim();
       if (!name) throw new Error(t('validation.nameRequired'));
       const budgetTrim = form.budgetAmount.trim();
-      const normalizedUtm = form.utmCampaign.trim()
-        ? (normalizeMarketingCampaignUtm(form.utmCampaign) ?? undefined)
-        : undefined;
+      const explicitUtm = form.utmCampaign.trim().toLowerCase();
+      if (
+        explicitUtm &&
+        (!MARKETING_CAMPAIGN_UTM_RE.test(explicitUtm) ||
+          MARKETING_CAMPAIGN_LONG_DIGIT_RUN_RE.test(explicitUtm))
+      ) {
+        throw new Error(t('validation.utmInvalid'));
+      }
       const payloadCommon = {
         name,
         occasionPreset: form.occasionPreset || null,
-        utmCampaign: normalizedUtm,
+        utmCampaign: explicitUtm || undefined,
         status: form.status,
         startsAt: dayToStartIso(form.startsOn),
         endsAt: dayToEndIso(form.endsOn),
@@ -743,16 +759,18 @@ export function SocialCampaignsPage() {
                           ))}
                         </NativeSelect>
                       )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="min-h-11 md:min-h-9"
-                        onClick={() => openEditDialog(detail)}
-                        data-testid="campaign-edit-button"
-                      >
-                        {t('detail.editButton')}
-                      </Button>
+                      {detail.status !== 'archived' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11 md:min-h-9"
+                          onClick={() => openEditDialog(detail)}
+                          data-testid="campaign-edit-button"
+                        >
+                          {t('detail.editButton')}
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"
@@ -826,31 +844,37 @@ export function SocialCampaignsPage() {
                     </Badge>
                   </div>
                 </div>
-                <ul className="space-y-2">
-                  {detail.checklist.map((item) => (
-                    <li
-                      key={item.key}
-                      className="flex flex-col gap-1 rounded-lg border border-border bg-background/60 p-3 sm:flex-row sm:items-center sm:justify-between"
-                      data-testid={`checklist-item-${item.key}`}
-                    >
-                      <div className="space-y-0.5">
-                        <div className="text-sm font-medium text-foreground">{item.label}</div>
-                        <div className="text-xs text-muted-foreground">{item.detail}</div>
-                      </div>
-                      <Badge
-                        variant={
-                          item.severity === 'ok'
-                            ? 'default'
-                            : item.severity === 'warning'
-                              ? 'destructive'
-                              : 'outline'
-                        }
+                {detail.checklist.length === 0 ? (
+                  <p className="rounded-lg border border-border bg-muted/30 p-3 text-sm text-muted-foreground">
+                    {t('checklist.allPassed')}
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {detail.checklist.map((item) => (
+                      <li
+                        key={item.key}
+                        className="flex flex-col gap-1 rounded-lg border border-border bg-background/60 p-3 sm:flex-row sm:items-center sm:justify-between"
+                        data-testid={`checklist-item-${item.key}`}
                       >
-                        {t(`checklist.status.${item.severity}`)}
-                      </Badge>
-                    </li>
-                  ))}
-                </ul>
+                        <div className="space-y-0.5">
+                          <div className="text-sm font-medium text-foreground">{item.label}</div>
+                          <div className="text-xs text-muted-foreground">{item.detail}</div>
+                        </div>
+                        <Badge
+                          variant={
+                            item.severity === 'ok'
+                              ? 'default'
+                              : item.severity === 'warning'
+                                ? 'destructive'
+                                : 'outline'
+                          }
+                        >
+                          {t(`checklist.status.${item.severity}`)}
+                        </Badge>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </Card>
 
               {/* 3. Combined Multi-Channel ROI Board (Strictly Grouped by Currency) */}
@@ -1372,6 +1396,7 @@ export function SocialCampaignsPage() {
               <Textarea
                 id="campaign-form-goal"
                 rows={3}
+                maxLength={500}
                 value={form.goalSummary}
                 onChange={(e) => setForm((prev) => ({ ...prev, goalSummary: e.target.value }))}
                 placeholder={t('form.goalPlaceholder')}
@@ -1567,7 +1592,12 @@ export function SocialCampaignsPage() {
             <Button
               type="button"
               className="min-h-11 md:min-h-9"
-              disabled={saveKitMutation.isPending}
+              disabled={
+                saveKitMutation.isPending ||
+                (!(canCreateLandingPage && saveLandingPage) &&
+                  selectedChannelIds.length === 0 &&
+                  !(selectedEmailTopicId && selectedEmailAudienceId))
+              }
               onClick={() => saveKitMutation.mutate()}
               data-testid="campaign-kit-save-confirm"
             >
