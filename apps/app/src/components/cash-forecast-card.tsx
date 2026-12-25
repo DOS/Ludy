@@ -31,9 +31,15 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { CashForecastItems } from './cash-forecast-items.tsx';
 import { CashForecastLine } from './cash-forecast-line.tsx';
+import { CashForecastScenarioPanel } from './cash-forecast-scenario-panel.tsx';
 import { LoadError, MoneyText } from './ui.tsx';
 import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import {
+  DEFAULT_SCENARIO_INPUTS,
+  projectCashForecastScenario,
+  type ScenarioInputs,
+} from '../lib/cash-forecast-scenario.ts';
 import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 
@@ -556,6 +562,23 @@ export function CashForecastView({
   const showTaxSection = !isGlobalOrg && (data.taxEstimates.length > 0 || !includeTaxEstimates);
   const showProjectInflowsSection = projectsAppEnabled || data.projectInflows !== undefined;
   const recurringExpenses = data.recurringExpenses ?? [];
+  const scenarioScopeKey = `${slug ?? ''}:${data.legalEntityId}`;
+  const [scenarioState, setScenarioState] = useState<{ scopeKey: string; inputs: ScenarioInputs }>(() => ({
+    scopeKey: scenarioScopeKey,
+    inputs: { ...DEFAULT_SCENARIO_INPUTS },
+  }));
+  const scenarioInputs =
+    scenarioState.scopeKey === scenarioScopeKey ? scenarioState.inputs : DEFAULT_SCENARIO_INPUTS;
+  const scenarioProjection = useMemo(
+    () => projectCashForecastScenario(data, scenarioInputs, bookCurrency),
+    [data, scenarioInputs, bookCurrency],
+  );
+  const handleScenarioInputsChange = (next: ScenarioInputs): void => {
+    setScenarioState({ scopeKey: scenarioScopeKey, inputs: next });
+  };
+  const handleScenarioReset = (): void => {
+    setScenarioState({ scopeKey: scenarioScopeKey, inputs: { ...DEFAULT_SCENARIO_INPUTS } });
+  };
   return (
     <section aria-labelledby="cash-forecast-title" className="mt-8" data-testid="cash-forecast">
       <div className="flex items-center gap-1.5">
@@ -578,7 +601,12 @@ export function CashForecastView({
           </p>
         )}
         {data.cashDipAlert && <CashDipBanner alert={data.cashDipAlert} slug={slug} isGlobalOrg={isGlobalOrg} currency={bookCurrency} />}
-        <CashForecastLine data={data} />
+        <CashForecastLine
+          data={data}
+          currency={bookCurrency}
+          scenarioSeries={scenarioProjection.active ? scenarioProjection.series : undefined}
+          scenarioLow={scenarioProjection.active ? scenarioProjection.low : undefined}
+        />
         <div className="mt-4">
           <Table>
             <caption className="sr-only">{t('table.caption')}</caption>
@@ -611,6 +639,17 @@ export function CashForecastView({
             </TableBody>
           </Table>
         </div>
+        <CashForecastScenarioPanel
+          key={scenarioScopeKey}
+          data={data}
+          currency={bookCurrency}
+          orgSlug={orgMatchesSlug ? slug : undefined}
+          inputs={scenarioInputs}
+          projection={scenarioProjection}
+          active={scenarioProjection.active}
+          onChangeInputs={handleScenarioInputsChange}
+          onReset={handleScenarioReset}
+        />
         <Explanation
           legalEntityId={data.legalEntityId}
           version={explainVersion}
