@@ -52700,6 +52700,7 @@ export const en = {
       HR_LIFECYCLE_CHANGE_NOT_FOUND: 'This job or pay change request was not found',
       HR_LIFECYCLE_CHANGE_NOT_PENDING: 'Only pending job or pay change requests can be approved or rejected',
       HR_LIFECYCLE_CHANGE_NO_DELTA: 'A job or pay change must modify at least one job or compensation field',
+      HR_LIFECYCLE_CHANGE_PROBATION_PAY_BASIS_CONFLICT: 'Cannot switch pay basis during active probation while a probation wage is set; convert probation first or create a new contract',
       HR_LIFECYCLE_CHANGE_RATE_REQUIRED: 'A positive rate is required for the selected pay basis',
       HR_LIFECYCLE_CHANGE_TERMINAL: 'Applied, cancelled, or rejected change requests cannot be cancelled',
       HR_MANAGER_CROSS_ENTITY: 'The direct manager must belong to the same legal entity as the employee',

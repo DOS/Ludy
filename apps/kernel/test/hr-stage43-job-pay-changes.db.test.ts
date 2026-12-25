@@ -1660,6 +1660,7 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
       employeeId: empEsignId,
       changeKind: 'pay_adjustment',
       effectiveOn: '2030-07-30',
+      newJobTitle: 'Chuyên viên Nhân sự Cao cấp',
       newBaseWage: '21000000',
       createAddendumDraft: true,
     });
