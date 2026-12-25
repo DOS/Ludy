@@ -216,6 +216,9 @@ const PENDING_TABLES = new Set<string>([
   // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.customer_feedback graduated to active RLS checks.
   // #12507 (Wave G3, graduated from Step 0 #12529): ludy_crm.customer_referral_code, ludy_crm.referral_conversion, and ludy_crm.referral_program graduated to active RLS checks.
   // #12509 (Wave G5, graduated from Step 0 #12527): ludy_crm.item_bundle, ludy_crm.item_bundle_line, ludy_crm.price_list, and ludy_crm.price_list_item graduated to active RLS checks.
+  // #12628 (Wave H2, Step 0): group classes, workshops, and capacity-capped event registrations with waitlist. Land before their tables.
+  'ludy_crm.group_session',
+  'ludy_crm.group_session_registration',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -3069,6 +3072,77 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #1314: a booking page's event type, hosted by a member; slugs are unique per org.
   'ludy_crm.event_type': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), slug: `rls-${tag()}`, title: 'RLS matrix event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } }),
+  },
+  // #12628 (Wave H2, Step 0): scheduled multi-seat group class or workshop session tied to a booking event type (org_id, PRIMARY KEY (org_id, id), composite FKs, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.group_session': {
+    make: (o) => {
+      const eventType = randomUUID();
+      const start = new Date(Date.UTC(2031, 6, 1) + 3_600_000 * calendarHour++);
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.event_type',
+            values: { org_id: o.id, id: eventType, slug: `rls-gs-${tag()}`, title: 'RLS group event type', duration_min: 60, host_user_id: o.owner, created_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          event_type_id: eventType,
+          host_user_id: o.owner,
+          title: 'RLS group session',
+          starts_at: start.toISOString(),
+          ends_at: new Date(start.getTime() + 3_600_000).toISOString(),
+          max_attendees: 10,
+          waitlist_enabled: true,
+          status: 'scheduled',
+          created_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'title = title' },
+  },
+  // #12628 (Wave H2, Step 0): attendee seat or waitlist registration for a scheduled group session (org_id, PRIMARY KEY (org_id, id), composite FKs, NUMERIC deposit_amount, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.group_session_registration': {
+    make: (o) => {
+      const eventType = randomUUID();
+      const sessionId = randomUUID();
+      const start = new Date(Date.UTC(2031, 7, 1) + 3_600_000 * calendarHour++);
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.event_type',
+            values: { org_id: o.id, id: eventType, slug: `rls-gsr-${tag()}`, title: 'RLS group reg event type', duration_min: 60, host_user_id: o.owner, created_by: o.owner },
+          },
+          {
+            table: 'ludy_crm.group_session',
+            values: {
+              org_id: o.id,
+              id: sessionId,
+              event_type_id: eventType,
+              host_user_id: o.owner,
+              title: 'RLS group reg session',
+              starts_at: start.toISOString(),
+              ends_at: new Date(start.getTime() + 3_600_000).toISOString(),
+              max_attendees: 10,
+              waitlist_enabled: true,
+              status: 'scheduled',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          session_id: sessionId,
+          visitor_name: 'RLS group visitor',
+          email: `group-visitor-${tag()}@rls.example`,
+          status: 'confirmed',
+          source: 'public',
+        },
+      };
+    },
+    update: { set: 'status = status' },
   },
   // A contact import in progress (#2229): a staged batch made by a member (the file is read in the browser and never stored). Tenant roles read and
   // write it whole; the import commands are the only writers.
