@@ -52,7 +52,7 @@ const { executeAddendumCreation } = await import('../src/components/sign/addendu
 const {
   WAVE43E_ONBOARDING_STARTERS,
   buildOnboardingStarterDraftVariables,
-  isUnmodifiedSystemStarterTemplate,
+  buildOnboardingStarterFieldsFromDetectedTags,
   sendOnboardingEnvelopeWithInspectRetry,
   sendOnboardingStarterDocument,
   verifyOnboardingStarterDraftVariables,
@@ -159,33 +159,34 @@ describe('Batch 98 P1 #1: Cross-org addendum PDF upload scope fencing (#12657, R
     const uploadPdf = vi.fn();
     const createFollowupEnvelope = vi.fn();
 
-    const sessionResult = await executeAddendumCreation({
-      parentEnvelopeId: 'env-parent-a',
-      parentTitle: 'Org A Master Contract',
-      title: 'Addendum 01',
-      addendumNumber: '01',
-      effectiveDate: '2026-12-25',
-      newExpiryDate: null,
-      contractValue: null,
-      currency: 'VND',
-      pdfClauses: baseClauses,
-      coverMessage: '',
-      copySigners: true,
-      pinnedOrgSlug: 'org-a',
-      requestGen: 2,
-      getActiveOrg: () => 'org-a',
-      getOpenGen: () => 2,
-      isMounted: () => true,
-      readSessionId: async () => sessionId,
-      renderFollowupPdf: vi.fn().mockImplementation(async () => {
-        sessionId = 'sess-2';
-        return { filename: 'addendum-01.pdf', pdfBase64: makeMinimalPdfBase64('Addendum') };
+    await expect(
+      executeAddendumCreation({
+        parentEnvelopeId: 'env-parent-a',
+        parentTitle: 'Org A Master Contract',
+        title: 'Addendum 01',
+        addendumNumber: '01',
+        effectiveDate: '2026-12-25',
+        newExpiryDate: null,
+        contractValue: null,
+        currency: 'VND',
+        pdfClauses: baseClauses,
+        coverMessage: '',
+        copySigners: true,
+        pinnedOrgSlug: 'org-a',
+        requestGen: 2,
+        getActiveOrg: () => 'org-a',
+        getOpenGen: () => 2,
+        isMounted: () => true,
+        readSessionId: async () => sessionId,
+        renderFollowupPdf: vi.fn().mockImplementation(async () => {
+          sessionId = 'sess-2';
+          return { filename: 'addendum-01.pdf', pdfBase64: makeMinimalPdfBase64('Addendum') };
+        }),
+        uploadPdf,
+        createFollowupEnvelope,
       }),
-      uploadPdf,
-      createFollowupEnvelope,
-    });
+    ).rejects.toThrow('SIGN_SESSION_MISMATCH');
 
-    expect(sessionResult).toEqual({ cancelled: true });
     expect(uploadPdf).not.toHaveBeenCalled();
     expect(createFollowupEnvelope).not.toHaveBeenCalled();
 
@@ -549,76 +550,90 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
     );
   });
 
-  it('distinguishes unmodified system-installed starter templates from customized templates across all 5 Wave 43E kinds', () => {
-    const serverRoleLabelsByKind: Partial<Record<string, readonly [string, string]>> = {
-      internal_employee_nda: ['BÊN A (Công ty / Employer)', 'BÊN B (Nhân sự cam kết / Employee)'],
-      employee_asset_handover: ['BÊN A (Bên giao tài sản / Company)', 'BÊN B (Bên nhận tài sản / Employee)'],
-      company_handbook_ack: ['BÊN A (Công ty / Employer)', 'BÊN B (Nhân viên xác nhận / Employee)'],
-      internal_advance_request: ['BÊN A (Người phê duyệt / Company Approver)', 'BÊN B (Người đề nghị / Employee)'],
-      internal_signing_auth: [
-        'BÊN A (Người ủy quyền / Legal Representative)',
-        'BÊN B (Nhân sự được ủy quyền / Authorized Employee)',
-      ],
-    };
+  it('places onboarding starter fields directly on detected PDF anchor tags when inspection completes', async () => {
+    const detectedTags = [
+      {
+        pageNumber: 1,
+        fieldType: 'signature' as const,
+        roleKey: 'r1',
+        required: true,
+        label: 'Chữ ký Bên A',
+        xNorm: 0.12,
+        yNorm: 0.61,
+        wNorm: 0.28,
+        hNorm: 0.06,
+      },
+      {
+        pageNumber: 1,
+        fieldType: 'signature' as const,
+        roleKey: 'r2',
+        required: true,
+        label: 'Chữ ký Bên B',
+        xNorm: 0.56,
+        yNorm: 0.61,
+        wNorm: 0.28,
+        hNorm: 0.06,
+      },
+    ];
 
-    for (const starter of WAVE43E_ONBOARDING_STARTERS) {
-      const pair = serverRoleLabelsByKind[starter.kind];
-      expect(pair).toBeDefined();
-      const [partyARole, partyBRole] = pair!;
-      const systemStarterDetail = {
-        template: {
-          routingMode: 'parallel',
-          allowDelegation: false,
-          subject: null,
-          message: null,
-          expiresInHours: null,
-          sourceDocxFileId: null,
-          mergeVariables: [],
-          shareSummaryWithSigners: false,
-          sharedSummary: null,
+    const mapped = buildOnboardingStarterFieldsFromDetectedTags(
+      detectedTags,
+      { partyASignerId: 's-a', partyBSignerId: 's-b' },
+      1,
+      true,
+    );
+    expect(mapped).toHaveLength(2);
+    expect(mapped[0]).toMatchObject({ signerId: 's-a', xNorm: 0.12, yNorm: 0.61, fieldType: 'signature' });
+    expect(mapped[1]).toMatchObject({ signerId: 's-b', xNorm: 0.56, yNorm: 0.61, fieldType: 'signature' });
+
+    const setFields = vi.fn().mockResolvedValue({ version: 5 });
+    const onEnvelopeCreated = vi.fn();
+    const res = await sendOnboardingStarterDocument({
+      starterKind: 'internal_employee_nda',
+      envelopeTitle: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - NDA',
+      packetCode: 'ONB-261225-ABCD',
+      hire: { name: 'Nguyễn Minh Khôi', email: 'khoi@example.com', phone: null },
+      companyRep: { name: 'Lê Thu Hà', email: 'ha@example.com', phone: null },
+      companyRepName: 'Lê Thu Hà',
+      companyName: 'Công ty TNHH Bình An',
+      deliveryMode: 'email',
+      locale: 'vi',
+      targetSlug: 'acme',
+      expectedSessionId: 'sess-1',
+      isScopeCurrent: () => true,
+      renderStarterContractPdf: vi.fn().mockResolvedValue({
+        filename: 'nda.pdf',
+        pdfBase64: makeMinimalPdfBase64('Nguyen Minh Khoi'),
+        pageCount: 1,
+      }),
+      uploadPdf: vi.fn().mockResolvedValue({ fileId: 'file-1' }),
+      createEnvelope: vi.fn().mockResolvedValue({ envelopeId: 'env-tag-1', version: 1 }),
+      addSigner: vi
+        .fn()
+        .mockResolvedValueOnce({ signerId: 's-a', version: 2 })
+        .mockResolvedValueOnce({ signerId: 's-b', version: 3 }),
+      getEnvelope: vi.fn().mockResolvedValue({
+        envelope: {
+          inspectStatus: 'passed',
+          detectedTags,
         },
-        documents: [{ id: 'doc-1' }],
-        approvers: [],
-        roles: [
-          { roleKey: 'r1', roleLabel: partyARole, signerRole: 'signer', deliveryMode: 'link', requireEmailOtp: false },
-          { roleKey: 'r2', roleLabel: partyBRole, signerRole: 'signer', deliveryMode: 'link', requireEmailOtp: false },
-        ],
-        fields: [{}, {}, {}, {}, {}, {}],
-      };
-      expect(isUnmodifiedSystemStarterTemplate(systemStarterDetail, starter.kind)).toBe(true);
+      }),
+      inspectPollDelayMs: 0,
+      setFields,
+      onEnvelopeCreated,
+    });
 
-      // Customized templates (approvers, OTP, expiry, subject, or custom roles) must NOT be replaced.
-      expect(
-        isUnmodifiedSystemStarterTemplate(
-          { ...systemStarterDetail, approvers: [{ id: 'apr-1' }] },
-          starter.kind,
-        ),
-      ).toBe(false);
-      expect(
-        isUnmodifiedSystemStarterTemplate(
-          {
-            ...systemStarterDetail,
-            roles: [
-              systemStarterDetail.roles[0]!,
-              { ...systemStarterDetail.roles[1]!, requireEmailOtp: true },
-            ],
-          },
-          starter.kind,
-        ),
-      ).toBe(false);
-      expect(
-        isUnmodifiedSystemStarterTemplate(
-          { ...systemStarterDetail, template: { ...systemStarterDetail.template, subject: 'Custom subject' } },
-          starter.kind,
-        ),
-      ).toBe(false);
-      expect(
-        isUnmodifiedSystemStarterTemplate(
-          { ...systemStarterDetail, template: { ...systemStarterDetail.template, expiresInHours: 48 } },
-          starter.kind,
-        ),
-      ).toBe(false);
-    }
+    expect(res).toEqual({ cancelled: false, envelopeId: 'env-tag-1', version: 5 });
+    expect(onEnvelopeCreated).toHaveBeenCalledWith('env-tag-1');
+    expect(setFields).toHaveBeenCalledWith(
+      'env-tag-1',
+      expect.arrayContaining([
+        expect.objectContaining({ signerId: 's-a', yNorm: 0.61 }),
+        expect.objectContaining({ signerId: 's-b', yNorm: 0.61 }),
+      ]),
+      'acme',
+      'sess-1',
+    );
   });
 
   it('never prints the employee name as company representative when companyRepName is blank', async () => {

@@ -468,18 +468,23 @@ export async function executeAddendumCreation(
 
   const pinnedSessionId = await input.readSessionId();
 
-  const isScopeCurrent = async (): Promise<boolean> => {
+  const verifyScopeBeforeWrite = async (): Promise<boolean> => {
     if (!isSyncScopeCurrent()) return false;
+    let liveSessionId: string | null;
     try {
-      const liveSessionId = await input.readSessionId();
-      if (liveSessionId !== pinnedSessionId) return false;
-    } catch {
-      return false;
+      liveSessionId = await input.readSessionId();
+    } catch (err) {
+      if (!isSyncScopeCurrent()) return false;
+      throw err instanceof SignSessionUnverifiedError ? err : new SignSessionUnverifiedError();
     }
-    return isSyncScopeCurrent();
+    if (!isSyncScopeCurrent()) return false;
+    if (liveSessionId !== pinnedSessionId) {
+      throw new SignSessionMismatchError();
+    }
+    return true;
   };
 
-  if (!(await isScopeCurrent())) {
+  if (!(await verifyScopeBeforeWrite())) {
     return { cancelled: true };
   }
 
@@ -526,7 +531,7 @@ export async function executeAddendumCreation(
   }
 
   // Fence before uploadSignPdf so a mid-flight org/session switch or dialog close never uploads cross-org.
-  if (!(await isScopeCurrent())) {
+  if (!(await verifyScopeBeforeWrite())) {
     return { cancelled: true };
   }
 
@@ -545,7 +550,7 @@ export async function executeAddendumCreation(
   }
 
   // Fence before envelope creation so a mid-upload org/session switch never writes an envelope in another org.
-  if (!(await isScopeCurrent())) {
+  if (!(await verifyScopeBeforeWrite())) {
     return { cancelled: true };
   }
 
@@ -915,13 +920,10 @@ export function AddendumComposer({
     },
     onSuccess: async (result, vars) => {
       if (result.cancelled) return;
-      if (
-        !mountedRef.current ||
-        vars.requestGen !== openGenRef.current ||
-        (getCurrentOrg() ?? null) !== vars.pinnedOrgSlug
-      ) {
+      if ((getCurrentOrg() ?? null) !== vars.pinnedOrgSlug) {
         return;
       }
+      // Envelope already exists in pinnedOrgSlug: always invalidate queries and show toast even if dialog closed.
       await queryClient.invalidateQueries({ queryKey: ['sign'] });
       toast(t('createdToast'), 'success');
       if (
