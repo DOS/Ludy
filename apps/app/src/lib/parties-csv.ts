@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure, decimal-safe balance/hygiene filters, loaded totals, and formula-safe UTF-8 BOM RFC-4180 CRLF
-// CSV export helpers for Customers (AR) and Vendors (AP) directories (#12205).
-// All monetary math uses decimal.js (@ludy/l10n-vn Decimal) with zero JS floating-point arithmetic.
-import type { Customer, Party } from '@ludy/kernel-contract';
+// Pure, decimal-safe balance/hygiene filters, deterministic exposure sorting, live-query CSV sync guards,
+// loaded totals, and formula-safe UTF-8 BOM RFC-4180 CRLF CSV export helpers for Customers (AR) and Vendors (AP) (#12205, #12831).
+// All monetary math and sorting use decimal.js (@ludy/l10n-vn Decimal) and CURRENCY_MINOR_UNITS with zero JS float arithmetic.
+import {
+  CURRENCY_MINOR_UNITS,
+  type Customer,
+  type Party,
+  type PartyBalanceConfirmationAccount,
+} from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { sanitizeDownloadFilename } from './save-file.ts';
 
@@ -20,8 +25,25 @@ const BLOB_REVOKE_DELAY_MS = 10_000;
 export const CUSTOMER_BALANCE_FILTERS = ['all', 'open_receivable'] as const;
 export type CustomerBalanceFilter = (typeof CUSTOMER_BALANCE_FILTERS)[number];
 
+export const CUSTOMER_SORT_OPTIONS = ['name_asc', 'receivable_desc', 'last_invoice_desc'] as const;
+export type CustomerSortOption = (typeof CUSTOMER_SORT_OPTIONS)[number];
+
 export const VENDOR_HYGIENE_FILTERS = ['all', 'missing_tax_code', 'missing_default_account'] as const;
 export type VendorHygieneFilter = (typeof VENDOR_HYGIENE_FILTERS)[number];
+
+export const VENDOR_SORT_OPTIONS = ['name_asc', 'documents_desc', 'missing_tax_code_first'] as const;
+export type VendorSortOption = (typeof VENDOR_SORT_OPTIONS)[number];
+
+export type PartyControlAccountCode = '131' | '331' | '1100' | '2000';
+
+export interface PartyCsvExportSyncState {
+  orgMatchesSlug: boolean;
+  isPending: boolean;
+  isPlaceholderData: boolean;
+  liveQuery: string;
+  deferredQuery: string;
+  rowCount: number;
+}
 
 export interface CustomersLoadedSummary {
   totalCount: number;
@@ -101,6 +123,169 @@ function normalizeDecimalToString(dec: InstanceType<typeof Decimal>): string {
   if (dec.isZero()) return '0';
   const fixed = dec.toFixed();
   return NEGATIVE_ZERO_RE.test(fixed) ? '0' : fixed;
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_PARTY_SEARCH_LENGTH = 100;
+
+export function partiesCurrencyMinorUnits(currency: string | null | undefined): number {
+  const code = (currency ?? '').trim().toUpperCase();
+  if (code.length === 0) return 0;
+  return Object.hasOwn(CURRENCY_MINOR_UNITS, code)
+    ? CURRENCY_MINOR_UNITS[code as keyof typeof CURRENCY_MINOR_UNITS]
+    : 2;
+}
+
+/**
+ * Returns the canonical AR/AP control account code for the active localization pack:
+ * Vietnam (TT133/TT99) uses 131 (AR) / 331 (AP); Global (IFRS/US/UK GAAP) uses 1100 (AR) / 2000 (AP).
+ */
+export function canonicalPartyControlAccount(
+  side: 'customer' | 'vendor',
+  isGlobal: boolean,
+): PartyControlAccountCode {
+  if (side === 'customer') return isGlobal ? '1100' : '131';
+  return isGlobal ? '2000' : '331';
+}
+
+/**
+ * Maps a regime-aware AR/AP control account code (131/1100 or 331/2000) to the kernel contract's
+ * PartyBalanceConfirmationAccount direction enum ('131' | '331'). The backend resolves the legal
+ * entity's effective books regime (1100/2000 for Global) and PartyBalanceConfirmationDialog displays
+ * 1100/2000 labels when isGlobalPack={true} is passed.
+ */
+export function toBalanceConfirmationAccountDirection(
+  accountCode: PartyControlAccountCode,
+): PartyBalanceConfirmationAccount {
+  return accountCode === '131' || accountCode === '1100' ? '131' : '331';
+}
+
+export function normalizePartySearchQuery(raw: string | null | undefined): string {
+  return (raw ?? '').trim().slice(0, MAX_PARTY_SEARCH_LENGTH);
+}
+
+/**
+ * Returns true when the live search input has not yet synchronized through useDeferredValue
+ * or when keepPreviousData placeholder rows from a prior query are still displayed.
+ */
+export function isPartyQuerySyncPending(
+  liveQuery: string,
+  deferredQuery: string,
+  isPlaceholderData: boolean,
+): boolean {
+  return normalizePartySearchQuery(liveQuery) !== normalizePartySearchQuery(deferredQuery) || isPlaceholderData;
+}
+
+/**
+ * Fail-closed gate for CSV export: requires a verified org slug match, synchronized live query
+ * (no useDeferredValue lag or stale placeholder rows), non-pending query state, and >= 1 row.
+ */
+export function canExportPartiesCsv(state: PartyCsvExportSyncState): boolean {
+  if (!state.orgMatchesSlug) return false;
+  if (state.isPending) return false;
+  if (state.rowCount <= 0) return false;
+  return !isPartyQuerySyncPending(state.liveQuery, state.deferredQuery, state.isPlaceholderData);
+}
+
+function foldPartySortName(raw: string): string {
+  return raw
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function comparePartyIdentity(
+  a: Pick<Customer | Party, 'name' | 'id'>,
+  b: Pick<Customer | Party, 'name' | 'id'>,
+): number {
+  const normA = foldPartySortName(a.name);
+  const normB = foldPartySortName(b.name);
+  if (normA < normB) return -1;
+  if (normA > normB) return 1;
+  if (a.name < b.name) return -1;
+  if (a.name > b.name) return 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function compareIsoDateDesc(a: string | null | undefined, b: string | null | undefined): number {
+  const validA = a !== null && a !== undefined && ISO_DATE_RE.test(a) ? a : null;
+  const validB = b !== null && b !== undefined && ISO_DATE_RE.test(b) ? b : null;
+  if (validA !== null && validB !== null) {
+    if (validB > validA) return 1;
+    if (validB < validA) return -1;
+    return 0;
+  }
+  if (validA !== null) return -1;
+  if (validB !== null) return 1;
+  return 0;
+}
+
+function compareReceivableDesc(a: string | null | undefined, b: string | null | undefined): number {
+  const decA = parseStrictDecimal(a);
+  const decB = parseStrictDecimal(b);
+  if (decA !== null && decB !== null) {
+    return decB.comparedTo(decA);
+  }
+  if (decA !== null) return -1;
+  if (decB !== null) return 1;
+  return 0;
+}
+
+function sanitizeDocumentCount(count: number): number {
+  return Number.isInteger(count) && count >= 0 ? count : 0;
+}
+
+/**
+ * Deterministically sorts loaded AR customers using exact decimal.js comparison (never JS Number for amounts).
+ */
+export function sortCustomers(
+  rows: readonly Customer[],
+  sortBy: CustomerSortOption,
+): Customer[] {
+  return [...rows].sort((a, b) => {
+    if (sortBy === 'receivable_desc') {
+      const byExposure = compareReceivableDesc(a.receivable, b.receivable);
+      if (byExposure !== 0) return byExposure;
+      const byDate = compareIsoDateDesc(a.lastInvoiceDate, b.lastInvoiceDate);
+      if (byDate !== 0) return byDate;
+      return comparePartyIdentity(a, b);
+    }
+    if (sortBy === 'last_invoice_desc') {
+      const byDate = compareIsoDateDesc(a.lastInvoiceDate, b.lastInvoiceDate);
+      if (byDate !== 0) return byDate;
+      const byExposure = compareReceivableDesc(a.receivable, b.receivable);
+      if (byExposure !== 0) return byExposure;
+      return comparePartyIdentity(a, b);
+    }
+    return comparePartyIdentity(a, b);
+  });
+}
+
+/**
+ * Deterministically sorts loaded AP vendors by document volume, missing Tax ID hygiene, or Name A-Z.
+ */
+export function sortVendors(
+  rows: readonly Party[],
+  sortBy: VendorSortOption,
+): Party[] {
+  return [...rows].sort((a, b) => {
+    if (sortBy === 'documents_desc') {
+      const diff = sanitizeDocumentCount(b.documentCount) - sanitizeDocumentCount(a.documentCount);
+      if (diff !== 0) return diff;
+      return comparePartyIdentity(a, b);
+    }
+    if (sortBy === 'missing_tax_code_first') {
+      const missA = isVendorMissingTaxCode(a) ? 0 : 1;
+      const missB = isVendorMissingTaxCode(b) ? 0 : 1;
+      if (missA !== missB) return missA - missB;
+      const diff = sanitizeDocumentCount(b.documentCount) - sanitizeDocumentCount(a.documentCount);
+      if (diff !== 0) return diff;
+      return comparePartyIdentity(a, b);
+    }
+    return comparePartyIdentity(a, b);
+  });
 }
 
 export function isCustomerOpenReceivable(customer: Pick<Customer, 'receivable'>): boolean {

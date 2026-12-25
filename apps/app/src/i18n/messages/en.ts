@@ -4255,6 +4255,12 @@ export const en = {
       noMatchMoreHint: 'Load more customers or switch back to All to check the rest.',
       reset: 'Show all loaded customers',
     },
+    sort: {
+      label: 'Sort customers',
+      nameAsc: 'Name (A-Z)',
+      receivableDesc: 'Highest receivable exposure',
+      lastInvoiceDesc: 'Latest invoice',
+    },
     csv: {
       exportButton: 'Export CSV',
       exportAria: 'Export CSV of loaded customers',
@@ -4600,6 +4606,13 @@ export const en = {
       noMatch: 'No loaded vendor matches this filter',
       noMatchMoreHint: 'Load more vendors or switch back to All to check the rest.',
       reset: 'Show all loaded vendors',
+    },
+    sort: {
+      label: 'Sort vendors',
+      nameAsc: 'Name (A-Z)',
+      documentsDesc: 'Most documents',
+      missingTaxCodeFirst: 'Missing tax code first',
+      missingTaxIdFirst: 'Missing Tax ID first',
     },
     csv: {
       exportButton: 'Export CSV',

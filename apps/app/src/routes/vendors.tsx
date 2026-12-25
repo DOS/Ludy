@@ -1,5 +1,5 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { isGlobalPack, type Party, type VendorCursor } from '@ludy/kernel-contract';
@@ -23,13 +23,20 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { nextVendorCursor } from '../lib/parties.ts';
 import {
   VENDOR_HYGIENE_FILTERS,
+  VENDOR_SORT_OPTIONS,
   buildVendorsCsv,
+  canExportPartiesCsv,
+  canonicalPartyControlAccount,
   downloadPartiesCsv,
   filterVendors,
+  normalizePartySearchQuery,
+  sortVendors,
   summarizeLoadedVendors,
+  toBalanceConfirmationAccountDirection,
   todayExportIsoDate,
   vendorsCsvFilename,
   type VendorHygieneFilter,
+  type VendorSortOption,
 } from '../lib/parties-csv.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -119,8 +126,10 @@ function VendorRow({
   canManage,
   canEdit,
   isOwner,
+  legalEntityId,
   taxCodeLabel,
   defaultAccountLabel,
+  isGlobalOrg,
 }: {
   vendor: Party;
   others: readonly Party[];
@@ -129,8 +138,10 @@ function VendorRow({
   canManage: boolean;
   canEdit: boolean;
   isOwner: boolean;
+  legalEntityId?: string | undefined;
   taxCodeLabel: string;
   defaultAccountLabel: string;
+  isGlobalOrg: boolean;
 }) {
   const t = useTranslations('vendors');
   const tc = useTranslations('balanceConfirmation');
@@ -141,6 +152,17 @@ function VendorRow({
   const [notesOpen, setNotesOpen] = useState(false);
   const [bankOpen, setBankOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  useEffect(() => {
+    if (!canEdit) {
+      setEditing(false);
+      setNotesOpen(false);
+      setConfirmOpen(false);
+    }
+    if (!canManage) {
+      setBankOpen(false);
+    }
+  }, [canEdit, canManage]);
+  const controlAccountCode = canonicalPartyControlAccount('vendor', isGlobalOrg);
   return (
     <>
       <TableRow>
@@ -189,16 +211,18 @@ function VendorRow({
           </TableCell>
         )}
       </TableRow>
-      {confirmOpen && (
+      {canEdit && confirmOpen && (
         <PartyBalanceConfirmationDialog
           open={confirmOpen}
           onOpenChange={setConfirmOpen}
           partyId={vendor.id}
           partyName={vendor.name}
-          defaultAccountCode="331"
+          legalEntityId={legalEntityId}
+          defaultAccountCode={toBalanceConfirmationAccountDirection(controlAccountCode)}
+          isGlobalPack={isGlobalOrg}
         />
       )}
-      {editing && (
+      {canEdit && editing && (
         <TableRow>
           <TableCell colSpan={columns} className="py-3">
             <div className="accounting-panel-reveal">
@@ -221,7 +245,7 @@ function VendorRow({
           </TableCell>
         </TableRow>
       )}
-      {notesOpen && (
+      {canEdit && notesOpen && (
         <TableRow>
           <TableCell colSpan={columns} className="py-3">
             <div className="accounting-panel-reveal">
@@ -235,29 +259,60 @@ function VendorRow({
 }
 
 export function VendorsPage() {
+  const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
-  const prevEntityRef = useRef(entity.legalEntityId);
+  const scopeKey = `${slug ?? ''}:${entity.legalEntityId ?? ''}`;
+  const prevScopeRef = useRef(scopeKey);
   useEffect(() => {
-    if (prevEntityRef.current !== entity.legalEntityId) {
-      prevEntityRef.current = entity.legalEntityId;
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
       void queryClient.resetQueries?.({ queryKey: orpc.parties.vendors.key() });
     }
-  }, [entity.legalEntityId]);
-  return <VendorsPageBody key={entity.legalEntityId ?? ''} legalEntityId={entity.legalEntityId} />;
+  }, [scopeKey]);
+  return (
+    <VendorsPageBody
+      key={scopeKey}
+      slug={slug}
+      legalEntityId={entity.legalEntityId}
+      entityReady={entity.ready}
+    />
+  );
 }
 
-function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined }) {
+function VendorsPageBody({
+  slug,
+  legalEntityId,
+  entityReady,
+}: {
+  slug: string;
+  legalEntityId: string | undefined;
+  entityReady: boolean;
+}) {
   const t = useTranslations('vendors');
   const f = useFormat();
+  const sortSelectId = useId();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   // ?q= from a link (a party found by the command palette, #673) starts the filter.
   const search: { q?: string } = useSearch({ strict: false });
   const [q, setQ] = useState(search.q ?? '');
   const [hygieneFilter, setHygieneFilter] = useState<VendorHygieneFilter>('all');
+  const [sortBy, setSortBy] = useState<VendorSortOption>('name_asc');
   useEffect(() => {
     setQ(search.q ?? '');
   }, [search.q]);
-  const { slug } = useParams({ strict: false }) as { slug: string };
-  const term = useDeferredValue(q.trim().slice(0, 100));
+  useEffect(() => {
+    setHygieneFilter('all');
+    setSortBy('name_asc');
+  }, [slug, legalEntityId]);
+  const liveQuery = normalizePartySearchQuery(q);
+  const term = useDeferredValue(liveQuery);
+  const org = useQuery(orpc.org.get.queryOptions());
+  // Fail-closed tenant isolation: prior org roles, pack, and queries never leak across slug switches (#12831).
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const canManage = orgMatchesSlug && (org.data?.role === 'owner' || org.data?.role === 'admin');
+  const canEdit = canManage || (orgMatchesSlug && org.data?.role === 'member');
+  const isOwner = orgMatchesSlug && org.data?.role === 'owner';
   const vendors = useInfiniteQuery({
     ...orpc.parties.vendors.infiniteOptions({
       input: (after: VendorCursor | undefined) => ({ ...(term ? { q: term } : {}), ...(after ? { after } : {}) }),
@@ -265,12 +320,17 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
       getNextPageParam: nextVendorCursor,
       placeholderData: keepPreviousData,
     }),
+    enabled: entityReady && orgMatchesSlug,
   });
-  const rows = useMemo(() => vendors.data?.pages.flatMap((p) => p.items) ?? [], [vendors.data]);
+  const rows = useMemo(
+    () => (orgMatchesSlug ? (vendors.data?.pages.flatMap((p) => p.items) ?? []) : []),
+    [orgMatchesSlug, vendors.data],
+  );
   const summary = useMemo(() => summarizeLoadedVendors(rows, hygieneFilter), [rows, hygieneFilter]);
   const filteredRows = useMemo(() => filterVendors(rows, hygieneFilter), [rows, hygieneFilter]);
+  const sortedRows = useMemo(() => sortVendors(filteredRows, sortBy), [filteredRows, sortBy]);
   // Retain loaded vendor names across search filtering and pagination so SupplierPaymentsPanel never drops known names (#10782).
-  // VendorsPage keys VendorsPageBody by legalEntityId, so this lookup resets cleanly on legal entity switch.
+  // VendorsPage keys VendorsPageBody by [slug, legalEntityId], so this lookup resets cleanly on tenant or legal entity switch.
   const [knownVendorNames, setKnownVendorNames] = useState<ReadonlyMap<string, string>>(() => new Map());
   useEffect(() => {
     if (rows.length === 0) return;
@@ -294,25 +354,38 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
     for (const v of rows) merged.set(v.id, v.name);
     return merged;
   }, [knownVendorNames, rows]);
-  const accounts = useQuery(orpc.accounts.list.queryOptions());
-  const org = useQuery(orpc.org.get.queryOptions());
-  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
-  const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
-  const canEdit = canManage || org.data?.role === 'member';
-  const isOwner = org.data?.role === 'owner';
+  const accounts = useQuery({
+    ...(legalEntityId
+      ? orpc.accounts.list.queryOptions({ input: { legalEntityId } })
+      : orpc.accounts.list.queryOptions()),
+    enabled: entityReady && orgMatchesSlug,
+  });
+  const accountRows = useMemo(
+    () => (orgMatchesSlug ? (accounts.data ?? []) : []),
+    [orgMatchesSlug, accounts.data],
+  );
 
   const searchLabel = isGlobalOrg ? t('global.search') : t('search');
   const taxCodeLabel = isGlobalOrg ? t('global.taxCode') : t('columns.taxCode');
   const defaultAccountLabel = isGlobalOrg ? t('global.defaultAccount') : t('columns.defaultAccount');
   const head = [t('columns.name'), taxCodeLabel, t('columns.address'), t('columns.documents'), defaultAccountLabel, ...(canEdit ? [''] : [])];
+  const showSkeleton = vendors.isPending || (!orgMatchesSlug && !vendors.error);
+  const exportReady = canExportPartiesCsv({
+    orgMatchesSlug,
+    isPending: showSkeleton,
+    isPlaceholderData: Boolean(vendors.isPlaceholderData),
+    liveQuery,
+    deferredQuery: term,
+    rowCount: sortedRows.length,
+  });
 
   const accountByCode = useMemo(() => {
     const map = new Map<string, ChartAccount>();
-    for (const acc of accounts.data ?? []) {
+    for (const acc of accountRows) {
       map.set(acc.code, acc);
     }
     return map;
-  }, [accounts.data]);
+  }, [accountRows]);
 
   const filterCounts: Record<VendorHygieneFilter, number> = {
     all: summary.totalCount,
@@ -349,12 +422,32 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
               missingAccountCount: summary.missingDefaultAccountCount,
             });
 
+  const sortLabelOf = (choice: VendorSortOption): string => {
+    if (choice === 'documents_desc') return t('sort.documentsDesc');
+    if (choice === 'missing_tax_code_first') {
+      return isGlobalOrg ? t('sort.missingTaxIdFirst') : t('sort.missingTaxCodeFirst');
+    }
+    return t('sort.nameAsc');
+  };
+
   const handleExportCsv = () => {
-    if (filteredRows.length === 0 || Boolean(vendors.isPlaceholderData)) return;
+    const syncLiveQuery = normalizePartySearchQuery(searchInputRef.current?.value ?? q);
+    if (
+      !canExportPartiesCsv({
+        orgMatchesSlug,
+        isPending: showSkeleton,
+        isPlaceholderData: Boolean(vendors.isPlaceholderData),
+        liveQuery: syncLiveQuery,
+        deferredQuery: term,
+        rowCount: sortedRows.length,
+      })
+    ) {
+      return;
+    }
     try {
       const hasMore = Boolean(vendors.hasNextPage);
       const csv = buildVendorsCsv({
-        rows: filteredRows,
+        rows: sortedRows,
         hasNextPage: hasMore,
         labels: {
           headers: {
@@ -379,8 +472,8 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
       if (downloadPartiesCsv(vendorsCsvFilename(hygieneFilter, todayExportIsoDate(), slug), csv)) {
         toast(
           hasMore
-            ? t('csv.exportedTruncated', { count: filteredRows.length })
-            : t('csv.exported', { count: filteredRows.length }),
+            ? t('csv.exportedTruncated', { count: sortedRows.length })
+            : t('csv.exported', { count: sortedRows.length }),
           'success',
         );
       }
@@ -398,7 +491,7 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
           <div className="w-full max-w-sm">
-            <Input type="search" placeholder={searchLabel} aria-label={searchLabel} value={q} maxLength={100} className="max-md:min-h-11 pointer-coarse:min-h-11" onChange={(e) => setQ(e.target.value)} />
+            <Input type="search" placeholder={searchLabel} aria-label={searchLabel} value={q} ref={searchInputRef} maxLength={100} className="max-md:min-h-11 pointer-coarse:min-h-11" onChange={(e) => setQ(e.target.value)} />
           </div>
           <div
             className="flex flex-wrap items-center gap-1.5"
@@ -434,21 +527,42 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
             })}
           </div>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-          disabled={vendors.isPending || Boolean(vendors.isPlaceholderData) || filteredRows.length === 0}
-          aria-label={t('csv.exportAria')}
-          onClick={handleExportCsv}
-          data-testid="vendors-export-csv"
-        >
-          {t('csv.exportButton')}
-        </Button>
+        <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+          <div className="min-w-0 flex-1 sm:w-56 sm:flex-none">
+            <label htmlFor={sortSelectId} className="sr-only">
+              {t('sort.label')}
+            </label>
+            <NativeSelect
+              id={sortSelectId}
+              className="w-full min-w-0 max-md:min-h-11 pointer-coarse:min-h-11"
+              value={sortBy}
+              aria-label={t('sort.label')}
+              onChange={(e) => setSortBy(e.target.value as VendorSortOption)}
+              data-testid="vendors-sort-select"
+            >
+              {VENDOR_SORT_OPTIONS.map((choice) => (
+                <NativeSelectOption key={choice} value={choice}>
+                  {sortLabelOf(choice)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+            disabled={!exportReady}
+            aria-label={t('csv.exportAria')}
+            onClick={handleExportCsv}
+            data-testid="vendors-export-csv"
+          >
+            {t('csv.exportButton')}
+          </Button>
+        </div>
       </div>
       <p className="sr-only" role="status" aria-live="polite" data-testid="vendors-live-status">
-        {!vendors.isPending && !vendors.error && rows.length === 0
+        {!showSkeleton && !vendors.error && rows.length === 0
           ? isGlobalOrg
             ? t('filters.summaryAllGlobal', { count: 0, missingTaxCount: 0, missingAccountCount: 0 })
             : t('filters.summaryAll', { count: 0, missingTaxCount: 0, missingAccountCount: 0 })
@@ -465,7 +579,7 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
           </p>
         </div>
       )}
-      {vendors.isPending ? (
+      {showSkeleton ? (
         <div aria-busy="true" className="accounting-shimmer" data-testid="vendors-skeleton">
           <TableSkeleton columns={head.length} />
         </div>
@@ -498,7 +612,7 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
         </div>
       ) : (
         <div className="accounting-entry-reveal">
-          {filteredRows.length === 0 ? (
+          {sortedRows.length === 0 ? (
             <div className="accounting-panel-reveal">
               <Empty
                 compact
@@ -521,18 +635,20 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
           ) : (
             <div className="accounting-table-region accounting-stacked-cv">
               <DataTable head={head} stacked>
-                {filteredRows.map((v) => (
+                {sortedRows.map((v) => (
                   <VendorRow
                     key={v.id}
                     vendor={v}
                     others={rows}
-                    accounts={accounts.data ?? []}
+                    accounts={accountRows}
                     columns={head.length}
                     canManage={canManage}
                     canEdit={canEdit}
                     isOwner={isOwner}
+                    legalEntityId={legalEntityId}
                     taxCodeLabel={taxCodeLabel}
                     defaultAccountLabel={defaultAccountLabel}
+                    isGlobalOrg={isGlobalOrg}
                   />
                 ))}
               </DataTable>

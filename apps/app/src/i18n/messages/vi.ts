@@ -4284,6 +4284,12 @@ export const vi = {
       noMatchMoreHint: 'Bấm Xem thêm để tải tiếp hoặc chuyển về Tất cả.',
       reset: 'Hiện tất cả khách hàng đã tải',
     },
+    sort: {
+      label: 'Sắp xếp khách hàng',
+      nameAsc: 'Tên (A-Z)',
+      receivableDesc: 'Công nợ phải thu cao nhất',
+      lastInvoiceDesc: 'Hóa đơn gần nhất',
+    },
     csv: {
       exportButton: 'Xuất CSV',
       exportAria: 'Xuất CSV danh sách khách hàng đã tải',
@@ -4629,6 +4635,13 @@ export const vi = {
       noMatch: 'Không có nhà cung cấp đã tải nào khớp bộ lọc',
       noMatchMoreHint: 'Bấm Xem thêm để tải tiếp hoặc chuyển về Tất cả.',
       reset: 'Hiện tất cả nhà cung cấp đã tải',
+    },
+    sort: {
+      label: 'Sắp xếp nhà cung cấp',
+      nameAsc: 'Tên (A-Z)',
+      documentsDesc: 'Nhiều chứng từ nhất',
+      missingTaxCodeFirst: 'Thiếu MST trước',
+      missingTaxIdFirst: 'Thiếu mã số thuế trước',
     },
     csv: {
       exportButton: 'Xuất CSV',
