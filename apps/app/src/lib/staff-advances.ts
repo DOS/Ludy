@@ -114,12 +114,12 @@ function formatPersonBalance(rawBalance: string, options?: StaffAdvanceAccountOp
 }
 
 // Whether an account code is the regime's employee advance account or one of its sub-accounts
-// (141 / 1411 / 1412 under VN TT133/TT99; 1130 / 1130.* / 1130x under us_gaap, uk_gaap, ifrs_sme).
+// (141 / 1411 / 1412 under VN TT133/TT99; 1130 or 1130.* under us_gaap, uk_gaap, ifrs_sme, matching vouchers.ts).
 export function isAdvanceAccount(account: string, options?: StaffAdvanceAccountOptions): boolean {
   const trimmed = account.trim();
   if (!trimmed) return false;
   if (options?.regime !== undefined && isInternationalRegime(options.regime)) {
-    return trimmed === GLOBAL_ADVANCE_ACCOUNT || trimmed.startsWith(`${GLOBAL_ADVANCE_ACCOUNT}.`) || /^1130\d+$/.test(trimmed);
+    return trimmed === GLOBAL_ADVANCE_ACCOUNT || trimmed.startsWith(`${GLOBAL_ADVANCE_ACCOUNT}.`);
   }
   return levelOneAccount(trimmed) === ADVANCE_ACCOUNT;
 }

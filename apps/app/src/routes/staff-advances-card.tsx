@@ -177,7 +177,17 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
   const payableAccount = payableAccountFor(effectiveRegime);
   const accountOptions = { regime: effectiveRegime, currency: bookCurrency };
   const canSettle = ready && orgMatchesSlug && booksReady && canEnterVoucher(org.data?.role);
-  const loadError = ready && orgMatchesSlug ? (read.isError ? read : needsBooksRegime && books.isError ? books : null) : null;
+  const loadError = ready
+    ? org.isError
+      ? org
+      : orgMatchesSlug
+        ? read.isError
+          ? read
+          : needsBooksRegime && books.isError
+            ? books
+            : null
+        : null
+    : null;
 
   function handleExportCsv() {
     if (!ready || !orgMatchesSlug || !booksReady || !scopedData || scopedData.persons.length === 0) return;

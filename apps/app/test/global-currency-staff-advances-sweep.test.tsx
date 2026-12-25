@@ -15,6 +15,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider, OrgCurrencyProvider } from '../src/i18n/provider.tsx';
 import { activeLocale, catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { formatMoney } from '../src/lib/format.ts';
 import {
   ADVANCE_ACCOUNT,
   GLOBAL_ADVANCE_ACCOUNT,
@@ -377,7 +378,7 @@ describe('Wave 20-6 (#12693): Decimal-safe Staff Advances 1130/2000 & CSV export
       expect(payableAccountFor(regime)).toBe(GLOBAL_PAYABLE_ACCOUNT);
       expect(isAdvanceAccount('1130', { regime })).toBe(true);
       expect(isAdvanceAccount('1130.1', { regime })).toBe(true);
-      expect(isAdvanceAccount('11301', { regime })).toBe(true);
+      expect(isAdvanceAccount('11301', { regime })).toBe(false);
       expect(isAdvanceAccount('141', { regime })).toBe(false);
       expect(isAdvanceAccount('2000', { regime })).toBe(false);
     }
@@ -614,8 +615,8 @@ describe('Wave 20-6 (#12693): AdvanceSettlePanelView & StaffAdvancesCard UI, fai
       'USD',
       'en',
     );
-    expect(html).toContain('Open account 1130: $200.00');
-    expect(html).toContain('$174.75');
+    expect(html).toContain(`Open account 1130: ${formatMoney('200.00', 'en', 'USD')}`);
+    expect(html).toContain(formatMoney('174.75', 'en', 'USD'));
     expect(html).not.toContain('$175');
     expect(html).not.toContain('TK 141');
     expect(html).not.toContain('141');
