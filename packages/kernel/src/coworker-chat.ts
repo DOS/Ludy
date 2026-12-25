@@ -550,7 +550,7 @@ export const coworkerProvisionRecord = defineCommand({
     if (targetAgentId !== null) {
       const cleared = await ctx.trx
         .updateTable('ludy_kernel.org_coworker_entitlement')
-        .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
+        .set({ external_agent_id: null, external_grant_id: null, external_grant_mode: 'member', removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
         .where('org_id', '=', ctx.orgId)
         .where('coworker_key', '=', input.coworkerKey)
         .where('external_agent_id', '=', targetAgentId)
@@ -572,7 +572,7 @@ export const coworkerProvisionRecord = defineCommand({
       if (input.resetActiveIfDeleted === true && resetTargetId !== null) {
         const reset = await ctx.trx
           .updateTable('ludy_kernel.org_coworker_entitlement')
-          .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
+          .set({ external_agent_id: null, external_grant_id: null, external_grant_mode: 'member', removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
           .where('org_id', '=', ctx.orgId)
           .where('coworker_key', '=', input.coworkerKey)
           .where('status', '=', 'active')
@@ -622,7 +622,7 @@ export const coworkerProvisionRecord = defineCommand({
     if (input.resetActiveIfDeleted === true && input.removedAgentId) {
       const resetNullRace = await ctx.trx
         .updateTable('ludy_kernel.org_coworker_entitlement')
-        .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
+        .set({ external_agent_id: null, external_grant_id: null, external_grant_mode: 'member', removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
         .where('org_id', '=', ctx.orgId)
         .where('coworker_key', '=', input.coworkerKey)
         .where('status', '=', 'active')
