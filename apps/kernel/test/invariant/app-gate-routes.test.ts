@@ -263,6 +263,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #12907 (Wave 25-0 Step 0, Refs #12908): Tingee live payment collection webhook (:hookKey) and sandbox-only (:orgId) routes; Wave 25-1 moves them from 'pending' to 'sql'/'dropped'.
   '/api/payment-collection/:provider/webhook/:hookKey': { app: 'finance', gate: 'pending', why: '#12907 / #12908 (Wave 25-1 Step 0: ludy_finance.payment_collection_hook_lookup + payment_collection_hook_put_notice gate org_app_on(finance) -> opaque 404)' },
   '/api/payment-collection/:provider/webhook/:orgId': { app: 'finance', gate: 'pending', why: '#12907 / #12908 (Wave 25-1 Step 0: sandbox-only payment collection webhook route, dev/tests only, Runtime.execute enforces finance module gate)' },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook (:hookKey); Wave 26-1 Slice 3 moves it from 'pending' to 'sql'.
+  '/api/payment-disbursement/:provider/webhook/:hookKey': { app: 'finance', gate: 'pending', why: '#12945 (Wave 26-0 Step 0: ludy_finance.disbursement_hook_lookup + disbursement_hook_put_notice gate org_app_on(finance) -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
