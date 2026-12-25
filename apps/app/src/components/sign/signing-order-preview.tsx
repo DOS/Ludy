@@ -282,12 +282,16 @@ export function SigningOrderPreview({
         ? t('summarySingle')
         : null
       : routingMode === 'sequential'
-        ? t('summarySequential', {
-            steps: flow.steps.length,
-            signers: flow.activeSignerCount,
-          })
+        ? flow.steps.length === 1
+          ? t('summarySequentialSingleStep', {
+              signers: String(flow.activeSignerCount),
+            })
+          : t('summarySequential', {
+              steps: String(flow.steps.length),
+              signers: String(flow.activeSignerCount),
+            })
         : t('summaryParallel', {
-            signers: flow.activeSignerCount,
+            signers: String(flow.activeSignerCount),
           });
 
   const hintText =
@@ -445,6 +449,11 @@ export function SigningOrderPreview({
                                   <Badge variant="secondary" className="text-xs">
                                     {t(`roles.${signer.signerRole}`)}
                                   </Badge>
+                                  {signer.deliveryMode ? (
+                                    <Badge variant="outline" className="text-xs">
+                                      {signer.deliveryMode === 'email' ? t('deliveryEmail') : t('deliveryLink')}
+                                    </Badge>
+                                  ) : null}
                                   {signer.roleLabel ? (
                                     <span className="truncate text-xs text-muted-foreground">
                                       {signer.roleLabel}
@@ -518,6 +527,11 @@ export function SigningOrderPreview({
                           <Badge variant="secondary" className="text-xs">
                             {t(`roles.${signer.signerRole}`)}
                           </Badge>
+                          {signer.deliveryMode ? (
+                            <Badge variant="outline" className="text-xs">
+                              {signer.deliveryMode === 'email' ? t('deliveryEmail') : t('deliveryLink')}
+                            </Badge>
+                          ) : null}
                           {signer.roleLabel ? (
                             <span className="truncate text-xs text-muted-foreground">
                               {signer.roleLabel}

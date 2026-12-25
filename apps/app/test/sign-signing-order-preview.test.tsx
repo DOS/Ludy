@@ -131,9 +131,9 @@ describe('Wave 47A (#12730): buildSigningOrderFlow deterministic model', () => {
 
 describe('Wave 47A (#12730): SigningOrderPreview rendering (VI and EN)', () => {
   const multiSigners: SigningOrderPreviewSigner[] = [
-    makeSigner({ id: 'emp', name: 'Nguyen Van An', routingOrder: 1, signerRole: 'signer', roleLabel: 'Employee' }),
-    makeSigner({ id: 'acc', name: 'Tran Thi Binh', routingOrder: 2, signerRole: 'signer', roleLabel: 'Accountant' }),
-    makeSigner({ id: 'dir', name: 'Le Quoc Cuong', routingOrder: 3, signerRole: 'approver', roleLabel: 'Director' }),
+    makeSigner({ id: 'emp', name: 'Nguyen Van An', routingOrder: 1, signerRole: 'signer', roleLabel: 'Employee', deliveryMode: 'email' }),
+    makeSigner({ id: 'acc', name: 'Tran Thi Binh', routingOrder: 2, signerRole: 'signer', roleLabel: 'Accountant', deliveryMode: 'link' }),
+    makeSigner({ id: 'dir', name: 'Le Quoc Cuong', routingOrder: 3, signerRole: 'approver', roleLabel: 'Director', deliveryMode: 'email' }),
     makeSigner({ id: 'cc', name: 'HR Archive', routingOrder: 4, signerRole: 'cc' }),
   ];
 
@@ -159,6 +159,8 @@ describe('Wave 47A (#12730): SigningOrderPreview rendering (VI and EN)', () => {
     expect(viHtml).toContain('Tran Thi Binh');
     expect(viHtml).toContain('Le Quoc Cuong');
     expect(viHtml).toContain('Người duyệt');
+    expect(viHtml).toContain('Gửi email tự động');
+    expect(viHtml).toContain('Tự gửi liên kết');
     expect(viHtml).toContain('Nhận bản sao khi hoàn tất: HR Archive');
     expect(viHtml).toContain('data-testid="signing-order-preview-move-up-acc"');
     expect(viHtml).toContain('data-testid="signing-order-preview-move-down-acc"');
@@ -183,6 +185,8 @@ describe('Wave 47A (#12730): SigningOrderPreview rendering (VI and EN)', () => {
     expect(enHtml).toContain('Step 2');
     expect(enHtml).toContain('Step 3');
     expect(enHtml).toContain('Approver');
+    expect(enHtml).toContain('Auto email');
+    expect(enHtml).toContain('Share link');
     expect(enHtml).toContain('CC after completion: HR Archive');
     expect(enHtml).toContain('Move Tran Thi Binh earlier');
     expect(enHtml).toContain('Move Tran Thi Binh later');
@@ -206,7 +210,7 @@ describe('Wave 47A (#12730): SigningOrderPreview rendering (VI and EN)', () => {
         routingMode="sequential"
       />,
     );
-    expect(enHtml).toContain('1 step for 2 signers in order.');
+    expect(enHtml).toContain('1 step for 2 signers together.');
     expect(enHtml).toContain('data-testid="signing-order-preview-duplicate-order-note"');
   });
 
@@ -260,7 +264,7 @@ describe('Wave 47A (#12730): SigningOrderPreview rendering (VI and EN)', () => {
     );
 
     expect(viHtml).toContain('Ký đồng thời');
-    expect(viHtml).toContain('Cả 3 người ký nhận lời mời cùng lúc.');
+    expect(viHtml).toContain('Cả 3 người ký có thể ký cùng lúc.');
     expect(viHtml).toContain('Cùng lúc');
     expect(viHtml).toContain('data-testid="signing-order-preview-parallel-list"');
     expect(viHtml).not.toContain('signing-order-preview-move-up-');
@@ -274,7 +278,7 @@ describe('Wave 47A (#12730): SigningOrderPreview rendering (VI and EN)', () => {
       />,
     );
 
-    expect(enHtml).toContain('All 3 signers invited at once.');
+    expect(enHtml).toContain('All 3 signers can sign at once.');
     expect(enHtml).toContain('All at once');
     expect(enHtml).not.toContain('signing-order-preview-mode-toggle');
   });
