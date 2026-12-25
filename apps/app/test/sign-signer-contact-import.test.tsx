@@ -184,31 +184,31 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedPhoneOnly.rows[0]?.name).toBe('Nguyễn Văn A');
     expect(parsedPhoneOnly.rows[0]?.phone).toBe('+84901234567');
 
-    // Headerless HCMC 03xxxxxxxx checksum-valid MST (both with and without a phone column)
-    const hcmcNoPhone = 'Cong Ty HCMC\thcmc@example.com\t0312345673';
-    const parsedHcmcNoPhone = parseAndValidateSignerContacts(hcmcNoPhone);
-    expect(parsedHcmcNoPhone.validCount).toBe(1);
-    expect(parsedHcmcNoPhone.rows[0]?.mst).toBe('0312345673');
-    expect(parsedHcmcNoPhone.rows[0]?.phone).toBe('');
-
+    // Headerless provincial 03/09 MSTs with phone column in both column orders
     const hcmcWithPhone = 'Cong Ty HCMC\thcmc@example.com\t0901234567\t0312345673';
     const parsedHcmcWithPhone = parseAndValidateSignerContacts(hcmcWithPhone);
     expect(parsedHcmcWithPhone.validCount).toBe(1);
     expect(parsedHcmcWithPhone.rows[0]?.phone).toBe('0901234567');
     expect(parsedHcmcWithPhone.rows[0]?.mst).toBe('0312345673');
 
-    // Checksum-passing 09x mobile (0901234564) is always classified as phone, not MST
+    const hcmcBeforePhone = 'Cong Ty HCMC\thcmc@example.com\t0312345673\t0901234567';
+    const parsedHcmcBeforePhone = parseAndValidateSignerContacts(hcmcBeforePhone);
+    expect(parsedHcmcBeforePhone.rows[0]?.phone).toBe('0901234567');
+    expect(parsedHcmcBeforePhone.rows[0]?.mst).toBe('0312345673');
+
+    // Both columns pass mod-11 checksum: leftmost -> phone, rightmost -> MST
     const mobilePassesChecksumWithMst = 'Cong Ty A\ta@example.com\t0901234564\t0312345673';
     const parsedSwapped = parseAndValidateSignerContacts(mobilePassesChecksumWithMst);
     expect(parsedSwapped.rows[0]?.phone).toBe('0901234564');
     expect(parsedSwapped.rows[0]?.mst).toBe('0312345673');
 
+    // Single ambiguous 10-digit 0[35789] column defaults to phone
     const mobilePassesChecksumOnly = 'Cong Ty A\ta@example.com\t0901234564';
     const parsedMobileOnly = parseAndValidateSignerContacts(mobilePassesChecksumOnly);
     expect(parsedMobileOnly.rows[0]?.phone).toBe('0901234564');
     expect(parsedMobileOnly.rows[0]?.mst).toBe('');
 
-    // Majority-valid 03 MST column with 1 checksum typo still maps to MST with warning
+    // Majority-valid (>= 2) 03 MST column with 1 checksum typo maps to MST with warning
     const hcmcWithOneTypo = [
       'Cong Ty 1\tc1@example.com\t0312345673',
       'Cong Ty 2\tc2@example.com\t0312345673',
@@ -217,6 +217,12 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     const parsedHcmcTypo = parseAndValidateSignerContacts(hcmcWithOneTypo);
     expect(parsedHcmcTypo.columnMapping.mst).toBe(2);
     expect(parsedHcmcTypo.rows[2]?.warnings.map((w) => w.code)).toContain('mst_checksum_warning');
+
+    // Leading row-number (STT) column is excluded from name assignment
+    const withStt = '1\tNguyễn Văn A\ta@example.com\n2\tTrần Thị B\tb@example.com';
+    const parsedStt = parseAndValidateSignerContacts(withStt);
+    expect(parsedStt.rows[0]?.name).toBe('Nguyễn Văn A');
+    expect(parsedStt.rows[1]?.name).toBe('Trần Thị B');
 
     // "Số ĐT" Vietnamese header alias maps to phone
     const soDtCsv = 'Họ tên,Email,Số ĐT\nNguyen A,a@example.com,0901234567';

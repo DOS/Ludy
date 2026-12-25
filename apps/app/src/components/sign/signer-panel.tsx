@@ -315,7 +315,8 @@ export function SignerPanel({
   const [directorySearch, setDirectorySearch] = useState('');
   const [importModalOpen, setImportModalOpen] = useState(false);
   const importTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const prefilledFromImportedRef = useRef(false);
+  const rolePrefilledRef = useRef(false);
+  const mstPrefilledRef = useRef(false);
   const [importedContacts, setImportedContacts] = useState<readonly ImportedSignerContact[]>(() =>
     loadSavedSignerContacts(orgSlug, currentUserId),
   );
@@ -376,14 +377,21 @@ export function SignerPanel({
     setEmail(option.email ?? '');
     setPhone(option.phone ?? '');
     if (option.imported) {
-      setRoleLabel(option.roleLabel ?? '');
-      setMst(option.mst ?? '');
-      prefilledFromImportedRef.current = true;
-    } else if (prefilledFromImportedRef.current) {
-      setRoleLabel('');
-      setMst('');
-      prefilledFromImportedRef.current = false;
-      prefilledFromImportedRef.current = false;
+      const nextRole = option.roleLabel ?? '';
+      const nextMst = option.mst ?? '';
+      setRoleLabel(nextRole);
+      setMst(nextMst);
+      rolePrefilledRef.current = Boolean(nextRole);
+      mstPrefilledRef.current = Boolean(nextMst);
+    } else {
+      if (rolePrefilledRef.current) {
+        setRoleLabel('');
+        rolePrefilledRef.current = false;
+      }
+      if (mstPrefilledRef.current) {
+        setMst('');
+        mstPrefilledRef.current = false;
+      }
     }
     setFormError(null);
     setDirectoryOpen(false);
@@ -518,7 +526,8 @@ export function SignerPanel({
       setPhone('');
       setRoleLabel('');
       setMst('');
-      prefilledFromImportedRef.current = false;
+      rolePrefilledRef.current = false;
+      mstPrefilledRef.current = false;
       setRequireEmailOtp(false);
       setPasscodeEnabled(false);
       setPasscode('');
@@ -1107,7 +1116,7 @@ export function SignerPanel({
                   value={actingDelegateEnabled && signerRole !== 'cc' ? actingFormattedPreview : roleLabel}
                   readOnly={actingDelegateEnabled && signerRole !== 'cc'}
                   onChange={(e) => {
-                    prefilledFromImportedRef.current = false;
+                    rolePrefilledRef.current = false;
                     setRoleLabel(e.target.value);
                   }}
                 />
@@ -1120,7 +1129,7 @@ export function SignerPanel({
                   value={roleLabel}
                   disabled={busy || submitting}
                   onSelect={(presetLabel) => {
-                    prefilledFromImportedRef.current = false;
+                    rolePrefilledRef.current = false;
                     setRoleLabel(presetLabel);
                     setFormError(null);
                   }}
@@ -1130,7 +1139,7 @@ export function SignerPanel({
                   value={mst}
                   disabled={busy || submitting}
                   onChange={(nextMst) => {
-                    prefilledFromImportedRef.current = false;
+                    mstPrefilledRef.current = false;
                     setMst(nextMst);
                     setFormError(null);
                   }}

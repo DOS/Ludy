@@ -497,15 +497,16 @@ function inferHeaderlessMapping(
     usedCols.add(bestEmailCol);
   }
 
-  // 2. Score remaining columns for clear phone vs Vietnam MST (handling HCMC 03xxxxxxxx MSTs and 05/07/08/09 mobile prefixes).
+  // 2. Score remaining columns for clear phone, clear MST, and ambiguous 10-digit 0[35789] values.
   const colStats: Array<{
     col: number;
     nonEmpty: number;
     clearPhoneHits: number;
     anyPhoneHits: number;
     clearMstHits: number;
-    mst03ChecksumHits: number;
-    phone03InvalidChecksumHits: number;
+    ambiguousMstPass: number;
+    ambiguousMstFail: number;
+    allShortIntegers: boolean;
   }> = [];
 
   for (let c = 0; c < maxCols; c += 1) {
@@ -514,13 +515,18 @@ function inferHeaderlessMapping(
     let clearPhoneHits = 0;
     let anyPhoneHits = 0;
     let clearMstHits = 0;
-    let mst03ChecksumHits = 0;
-    let phone03InvalidChecksumHits = 0;
+    let ambiguousMstPass = 0;
+    let ambiguousMstFail = 0;
+    let shortIntegerHits = 0;
 
     for (const row of sample) {
       const raw = (row[c] ?? '').trim();
       if (!raw) continue;
       nonEmpty += 1;
+
+      if (/^\d{1,5}$/.test(raw)) {
+        shortIntegerHits += 1;
+      }
 
       const phoneClean = sanitizeContactPhone(raw);
       const validPhone = Boolean(phoneClean && isValidContactPhone(phoneClean));
@@ -535,24 +541,19 @@ function inferHeaderlessMapping(
         continue;
       }
 
-      // Vietnam 10-digit mobile prefixes 05/07/08/09 are always phone numbers, never enterprise MSTs.
-      if (/^0[5789]\d{8}$/.test(compactDigits)) {
-        clearPhoneHits += 1;
-        continue;
-      }
-
       if (mstCheck.valid && mstCheck.kind === 'branch') {
         clearMstHits += 1;
         continue;
       }
 
       if (mstCheck.valid && mstCheck.kind === 'enterprise') {
-        if (/^03\d{8}$/.test(compactDigits)) {
-          // 03xxxxxxxx is both HCMC tax code and Viettel mobile: classify by column majority checksum validity.
+        // 03/05/07/08/09 prefixes overlap between Vietnam mobile numbers and provincial MSTs
+        // (e.g. 03 HCMC, 07 Ha Nam, 08 Hai Duong, 09 Hung Yen).
+        if (/^0[35789]\d{8}$/.test(compactDigits)) {
           if (mstCheck.checksumValid === true) {
-            mst03ChecksumHits += 1;
+            ambiguousMstPass += 1;
           } else {
-            phone03InvalidChecksumHits += 1;
+            ambiguousMstFail += 1;
           }
         } else {
           clearMstHits += 1;
@@ -571,41 +572,88 @@ function inferHeaderlessMapping(
       clearPhoneHits,
       anyPhoneHits,
       clearMstHits,
-      mst03ChecksumHits,
-      phone03InvalidChecksumHits,
+      ambiguousMstPass,
+      ambiguousMstFail,
+      allShortIntegers: nonEmpty > 0 && shortIntegerHits === nonEmpty,
     });
   }
 
-  // Assign clear phone column first (preferring leftmost column on ties).
+  // Step A: Assign clear MST column (13-digit branch or non-0[35789] 10-digit enterprise MST).
+  const bestClearMst = [...colStats]
+    .filter((s) => s.clearMstHits > 0)
+    .sort((a, b) => b.clearMstHits - a.clearMstHits || b.col - a.col)[0];
+  if (bestClearMst) {
+    mapping.mst = bestClearMst.col;
+    usedCols.add(bestClearMst.col);
+  }
+
+  // Step B: Assign clear phone column (formatted phone, non-10-digit phone, or 0[35789] column with majority checksum failures).
   const bestClearPhone = [...colStats]
-    .filter((s) => s.clearPhoneHits > 0)
-    .sort((a, b) => b.clearPhoneHits - a.clearPhoneHits || b.anyPhoneHits - a.anyPhoneHits || a.col - b.col)[0];
+    .filter(
+      (s) =>
+        !usedCols.has(s.col) &&
+        (s.clearPhoneHits > 0 || (s.ambiguousMstFail > 0 && s.ambiguousMstFail >= s.ambiguousMstPass)),
+    )
+    .sort(
+      (a, b) =>
+        b.clearPhoneHits - a.clearPhoneHits ||
+        b.ambiguousMstFail - a.ambiguousMstFail ||
+        a.ambiguousMstPass - b.ambiguousMstPass ||
+        a.col - b.col,
+    )[0];
   if (bestClearPhone) {
     mapping.phone = bestClearPhone.col;
     usedCols.add(bestClearPhone.col);
   }
 
-  // Assign MST column: prefer clear MSTs, or 03xxxxxxxx columns where strict majority pass mod-11 checksum
-  // (preferring rightmost column on ties so [name, email, phone, mst] stays ordered).
-  const bestMst = [...colStats]
-    .filter(
-      (s) =>
-        !usedCols.has(s.col) &&
-        (s.clearMstHits > 0 ||
-          (s.mst03ChecksumHits > 0 && s.mst03ChecksumHits > s.phone03InvalidChecksumHits)),
-    )
-    .sort(
-      (a, b) =>
-        b.clearMstHits - a.clearMstHits ||
-        b.mst03ChecksumHits - a.mst03ChecksumHits ||
-        b.col - a.col,
-    )[0];
-  if (bestMst) {
-    mapping.mst = bestMst.col;
-    usedCols.add(bestMst.col);
+  // Step C: Resolve remaining ambiguous 0[35789] columns.
+  const ambiguousCols = colStats.filter(
+    (s) => !usedCols.has(s.col) && (s.ambiguousMstPass > 0 || s.ambiguousMstFail > 0),
+  );
+
+  if (mapping.phone === null && mapping.mst === null) {
+    if (ambiguousCols.length >= 2) {
+      // Two ambiguous columns: highest checksum-pass count (ties go to rightmost) -> MST, leftmost -> phone.
+      const sortedForMst = [...ambiguousCols].sort(
+        (a, b) =>
+          b.ambiguousMstPass - a.ambiguousMstPass ||
+          a.ambiguousMstFail - b.ambiguousMstFail ||
+          b.col - a.col,
+      );
+      const mstChoice = sortedForMst[0]!;
+      mapping.mst = mstChoice.col;
+      usedCols.add(mstChoice.col);
+      const phoneChoice = ambiguousCols.find((s) => s.col !== mstChoice.col);
+      if (phoneChoice) {
+        mapping.phone = phoneChoice.col;
+        usedCols.add(phoneChoice.col);
+      }
+    } else if (ambiguousCols.length === 1) {
+      const lone = ambiguousCols[0]!;
+      // Multiple rows where strict majority (>= 2) pass mod-11 checksum -> MST; single ambiguous row defaults to phone.
+      if (lone.ambiguousMstPass >= 2 && lone.ambiguousMstPass > lone.ambiguousMstFail) {
+        mapping.mst = lone.col;
+        usedCols.add(lone.col);
+      } else {
+        mapping.phone = lone.col;
+        usedCols.add(lone.col);
+      }
+    }
+  } else if (mapping.mst === null && ambiguousCols.length > 0) {
+    const mstChoice = [...ambiguousCols]
+      .filter((s) => s.ambiguousMstPass > 0 && s.ambiguousMstPass >= s.ambiguousMstFail)
+      .sort((a, b) => b.ambiguousMstPass - a.ambiguousMstPass || b.col - a.col)[0];
+    if (mstChoice) {
+      mapping.mst = mstChoice.col;
+      usedCols.add(mstChoice.col);
+    }
+  } else if (mapping.phone === null && ambiguousCols.length > 0) {
+    const phoneChoice = [...ambiguousCols].sort((a, b) => b.anyPhoneHits - a.anyPhoneHits || a.col - b.col)[0]!;
+    mapping.phone = phoneChoice.col;
+    usedCols.add(phoneChoice.col);
   }
 
-  // Fallback phone column if no clear phone column was found earlier (preferring leftmost column).
+  // Fallback phone column if still unmapped
   if (mapping.phone === null) {
     const bestFallbackPhone = [...colStats]
       .filter((s) => !usedCols.has(s.col) && s.anyPhoneHits > 0)
@@ -616,10 +664,11 @@ function inferHeaderlessMapping(
     }
   }
 
-  // 4. Remaining columns in positional order: name, role, company, then fallback mst/phone if still unmapped
+  // 4. Remaining columns in positional order: exclude leading row-number (STT) integer columns before assigning name/role/company.
+  const sttCols = new Set(colStats.filter((s) => s.allShortIntegers).map((s) => s.col));
   const remainingCols: number[] = [];
   for (let c = 0; c < maxCols; c += 1) {
-    if (!usedCols.has(c)) remainingCols.push(c);
+    if (!usedCols.has(c) && !sttCols.has(c)) remainingCols.push(c);
   }
   const fallbackOrder: readonly SignerContactImportField[] = ['name', 'role', 'company', 'mst', 'phone', 'email'];
   for (const field of fallbackOrder) {
