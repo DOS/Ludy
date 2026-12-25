@@ -7,8 +7,8 @@
 // 2. RBAC: a manager and an active hr_operational delegate get the detail of their own departments only; nobody
 //    decides their own request; viewers and unlinked members are refused.
 // 3. Tenancy: another org and a narrow le_scope reach no row through the calendar, the brief or the watches.
-// 4. Money: the unpaid leave estimate is exact decimal math over the caller's own approved payslip; it never reads
-//    payroll_employment and never opens the vault.
+// 4. Money: the unpaid leave estimate is exact decimal math over the caller's own approved payslip; no statement
+//    names payroll_employment and the vault stays closed.
 // 5. Global mode: no Vietnamese holiday, statutory check or wording.
 // 6. AI: the 4 checks run at llmCost 0 with AI off; the prompt builder refuses personal data; model text that names a
 //    person or poses as an assistant is dropped; access lost mid-call withholds the brief; watches and audit are content-free.
@@ -420,7 +420,7 @@ suite('Stage 44 S44-5 Leave Preview & Team Leave Calendar Security Invariants (#
         ).rows.map((r) => [r.id, r.status]),
       );
     return {
-      ...o, today, window, branchEntity, deptA, deptB, locationA, locationB, employee, delegationId, request, statuses,
+      ...o, today, otherDay, window, branchEntity, deptA, deptB, locationA, locationB, employee, delegationId, request, statuses,
     };
   }
 
@@ -523,7 +523,16 @@ suite('Stage 44 S44-5 Leave Preview & Team Leave Calendar Security Invariants (#
     for (const member of preview.teamOverlap.overlappingMembers) {
       expect(Object.keys(member).sort()).toEqual(['employeeId', 'employeeName', 'endOn', 'source', 'startOn']);
     }
-    for (const answer of [cal, preview, await t.calendar(t.a1, { ...t.window, departmentId: t.deptB })]) {
+    // On the other day only teammates' pending requests exist, and the preview does not let the caller infer them.
+    const otherDay = await t.query<HrSelfLeavePreviewResult>(t.a1, 'hr.self.leave.preview', {
+      startOn: t.otherDay,
+      endOn: t.otherDay,
+      kind: 'annual_leave',
+    });
+    expect(otherDay.teamOverlap).toMatchObject({
+      activeHeadcount: 5, overlappingCount: 0, coveragePctBefore: 100, overlappingMembers: [],
+    });
+    for (const answer of [cal, preview, otherDay, await t.calendar(t.a1, { ...t.window, departmentId: t.deptB })]) {
       expectWithout(answer, [
         ...TEAMMATE_REASONS, ...NEVER_SHOWN, 'sickness_bhxh', 'maternity_bhxh', 'unpaid_leave', 'personal_paid',
       ]);
@@ -620,6 +629,9 @@ suite('Stage 44 S44-5 Leave Preview & Team Leave Calendar Security Invariants (#
       await expectRefused(t.exec(userId, 'hr.leave_request.reject', { requestId }));
     }
     expect(await t.statuses()).toEqual(before);
+    // The delegate does decide a teammate's request, so the refusals above are about whose request it is.
+    await t.exec(t.delegate, 'hr.leave_request.approve_l1', { requestId: t.request.a1 });
+    expect(await t.statuses()).toEqual({ ...before, [t.request.a1]: 'pending_final' });
 
     // A revoked delegation takes everything back at once.
     await t.exec(t.owner, 'hr.approvals.delegation.revoke', { delegationId: t.delegationId });
@@ -722,7 +734,21 @@ suite('Stage 44 S44-5 Leave Preview & Team Leave Calendar Security Invariants (#
     await approveMarch(usd);
 
     const opened = [vi.spyOn(subjectVault, 'open'), vi.spyOn(subjectVault, 'unwrap')];
-    const queried = vi.spyOn(pg.Client.prototype, 'query');
+    // Captured per checkout: the pool binds each client's `query` the first time it is used, so a prototype spy sees nothing.
+    const statements: string[] = [];
+    const connect = appPool.connect.bind(appPool) as () => Promise<pg.PoolClient>;
+    const recorded = async (): Promise<pg.PoolClient> => {
+      const client = await connect();
+      const target = client as unknown as { query: (...args: unknown[]) => unknown };
+      const run = target.query.bind(client);
+      target.query = (...args) => {
+        const [q] = args;
+        statements.push(typeof q === 'string' ? q : ((q as { text?: string } | undefined)?.text ?? ''));
+        return run(...args);
+      };
+      return client;
+    };
+    vi.spyOn(appPool, 'connect').mockImplementation(recorded as never);
     const estimate = (currency: string, deduction: string | null, daily: string | null) =>
       expect.objectContaining({ currency, impactKind: 'unpaid_prorata', estimatedDeductionAmount: deduction, dailyRateBasis: daily });
     // 23,456,800 x 1.5 / 26 = 1,353,276.92: rounding the daily rate first would give 1,353,278.
@@ -732,11 +758,8 @@ suite('Stage 44 S44-5 Leave Preview & Team Leave Calendar Security Invariants (#
     // 1,234.57 x 1.5 / 26 = 71.2252: rounding the daily rate first would give 71.22.
     expect(await unpaid(usd, usd.a1)).toEqual(estimate('USD', '71.23', '47.48'));
 
-    const statements = (queried.mock.calls as unknown[][])
-      .map(([q]) => (typeof q === 'string' ? q : ((q as { text?: string } | undefined)?.text ?? '')))
-      .join('\n');
-    expect(statements).toContain('payroll_line');
-    expect(statements).not.toContain('payroll_employment');
+    expect(statements.join('\n')).toContain('payroll_line');
+    expect(statements.join('\n')).not.toContain('payroll_employment');
     for (const spy of opened) expect(spy).not.toHaveBeenCalled();
   }, 180_000);
 
