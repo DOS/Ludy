@@ -67,7 +67,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
   let workerDb: Db;
   let rt: Runtime;
   let workerRt: Runtime;
-  const vault = new CredentialVault({ current: parseVaultKey(randomBytes(32).toString('base64')) });
+  const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
 
   const asUser = (userId: string) => ({
     type: 'user' as const,

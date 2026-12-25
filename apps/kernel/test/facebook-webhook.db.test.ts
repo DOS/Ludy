@@ -1048,6 +1048,11 @@ suite('Facebook Page conversations on PostgreSQL (#2307)', () => {
     const postId = `${pageId}_555`;
     const commentId = `${pageId}_666`;
     const nowSec = Math.floor(Date.now() / 1000);
+    const sealed = broker.seal(JSON.stringify({ accessToken: 'tok-mod' }), {
+      orgId,
+      provider: 'facebook_page',
+      externalAccountId: pageId,
+    });
     await rt.execute(
       'kernel.channel.connect',
       {
@@ -1055,7 +1060,8 @@ suite('Facebook Page conversations on PostgreSQL (#2307)', () => {
         externalAccountId: pageId,
         displayName: 'Tiệm Bánh Moderation Replay',
         scopes: ['pages_manage_engagement', 'pages_messaging'],
-        credential: broker.seal(orgId, JSON.stringify({ pageAccessToken: 'tok-mod', userAccessToken: 'u-mod' })),
+        expiresAt: null,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
       },
       { actor: asUser(owner), orgId },
     );
@@ -1096,20 +1102,20 @@ suite('Facebook Page conversations on PostgreSQL (#2307)', () => {
     };
 
     await sendVerb('add', 0);
-    const list = await rt.query<ConversationList>('kernel.conversation.list', {}, { actor: asUser(owner), orgId });
-    const convId = list.items.find((i) => i.externalThreadId === commentId)?.id;
-    expect(convId).toBeTruthy();
-    let detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId! }, { actor: asUser(owner), orgId });
-    expect(detail.messages[0]?.hiddenAt).toBeNull();
+    const list = await rt.query<ConversationListed>('kernel.conversation.list', {}, { actor: asUser(owner), orgId });
+    expect(list.conversations).toHaveLength(1);
+    const convId = list.conversations[0]!.id;
+    let detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId }, { actor: asUser(owner), orgId });
+    expect(detail.messages[0]?.hidden).toBe(false);
 
     // Hide with non-empty message text must NOT collide with add's replay key.
     await sendVerb('hide', 2);
-    detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId! }, { actor: asUser(owner), orgId });
-    expect(detail.messages[0]?.hiddenAt).not.toBeNull();
+    detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId }, { actor: asUser(owner), orgId });
+    expect(detail.messages[0]?.hidden).toBe(true);
 
     // Unhide with non-empty message text must NOT collide with add's replay key either.
     await sendVerb('unhide', 4);
-    detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId! }, { actor: asUser(owner), orgId });
-    expect(detail.messages[0]?.hiddenAt).toBeNull();
+    detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId }, { actor: asUser(owner), orgId });
+    expect(detail.messages[0]?.hidden).toBe(false);
   });
 });
