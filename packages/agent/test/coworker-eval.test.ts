@@ -2046,6 +2046,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrLeaveCalendarBrief: async () => ({
+      output: {
+        summary: 'From 2026-10-01 to 2026-10-14, D1 drops to 50% coverage on 2026-10-05 with 2 of 4 teammates out.',
+        highlights: ['E1 in D1 has waited 54h and starts on 2026-10-03.'],
+        nextActions: ['Review pending request for E1 and arrange backup coverage in D1.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

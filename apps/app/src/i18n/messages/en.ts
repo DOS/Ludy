@@ -948,6 +948,8 @@ export const en = {
         guidedPayrollPayslipsUnpublished: '{count, plural, one {Approved payroll run {month} has # unpublished payslip} other {Approved payroll run {month} has # unpublished payslips}}',
         jobPayChangePendingApproval: '{count, plural, one {# job or pay change is waiting for approval} other {# job or pay changes are waiting for approval}}',
         jobPayChangeScheduledDue: '{count, plural, one {# approved job or pay change has reached its effective date and is not applied yet} other {# approved job or pay changes have reached their effective date and are not applied yet}}',
+        leaveOverlapRisk: '{count, plural, one {# department has a leave coverage drop risk in the next 14 days} other {# departments have leave coverage drop risks in the next 14 days}}',
+        leavePendingOverdue: '{count, plural, one {# pending leave request has waited 48h+ or starts within 3 days} other {# pending leave requests have waited 48h+ or start within 3 days}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, one {# set of draft minutes is waiting for you to publish} other {# sets of draft minutes are waiting for you to publish}}',
@@ -37467,6 +37469,7 @@ export const en = {
       hr_global_payroll_brief: 'Summarize Global Mode multi-currency payroll checks, payout readiness, and net variance outliers (aliases E1..En only)',
       hr_guided_payroll_brief: 'Summarize 3-step guided payroll pre-approval checks, variance outliers, and compliance blockers (aliases E1..En, D1..Dn only)',
       hr_job_pay_change_brief: 'Summarize the risk checks of one job or pay change (aliases E1..En, D1..Dn, L1..Ln only)',
+      hr_leave_calendar_brief: 'Summarize the 4 leave calendar coverage, SLA, balance, and pack guard checks (aliases E1..En, D1..Dn only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -58442,6 +58445,9 @@ export const en = {
         celebrations: 'View upcoming team birthdays (day/month) and work anniversaries',
         directory: 'View RBAC-safe internal directory of active colleagues',
         leave_calendar: {
+          ai_status: 'Check AI kill-switch and budget availability for leave calendar risk checks',
+          brief_audit: 'Record that a leave calendar risk brief was generated (counts and AI mode only, zero PII)',
+          brief_read: 'Read pseudonymized facts (D1..Dn, E1..En) for the 4 leave calendar coverage, SLA, balance, and pack guard checks',
           read: 'View role-differentiated team out-of-office calendar (who is out today, 14-day coverage strip, and scoped pending requests)',
         },
         org_chart: 'View department org chart and L1 managers',

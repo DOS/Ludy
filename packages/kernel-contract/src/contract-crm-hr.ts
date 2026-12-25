@@ -180,6 +180,10 @@ import {
 import {
   zHrSelfLeavePreviewInput,
   zHrSelfLeavePreviewResult,
+  zHrTeamLeaveCalendarAiStatusInput,
+  zHrTeamLeaveCalendarAiStatusResult,
+  zHrTeamLeaveCalendarBriefInput,
+  zHrTeamLeaveCalendarBriefResult,
   zHrTeamLeaveCalendarReadInput,
   zHrTeamLeaveCalendarReadResult,
 } from './hr-stage44.ts';
@@ -2388,9 +2392,13 @@ export const hrContract = {
     absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
     celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
     absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
-    // Stage 44 (S44-1, #12703): Role-differentiated Team Out-of-Office Calendar.
+    // Stage 44 (S44-1 #12703, S44-2 #12704): Role-differentiated Team Out-of-Office Calendar & Ly risk brief.
     leaveCalendar: {
       read: oc.input(zHrTeamLeaveCalendarReadInput).output(zHrTeamLeaveCalendarReadResult),
+      brief: oc.input(zHrTeamLeaveCalendarBriefInput).output(zHrTeamLeaveCalendarBriefResult),
+      aiStatus: oc
+        .input(zHrTeamLeaveCalendarAiStatusInput)
+        .output(zHrTeamLeaveCalendarAiStatusResult),
     },
     // Stage 29 (S29-1, #9076): L1 Team Manager Console & zero-PII metered Ly coverage advisor.
     managerConsole: {
