@@ -29,6 +29,12 @@ import {
 } from './screens/meetings/active-recording.ts';
 import { createMeetingsCache, type MeetingsCache } from './screens/meetings/cache.ts';
 import {
+  bindTodayChecklistCacheSessionWipe,
+  createTodayChecklistCache,
+  registerTodayChecklistCache,
+  type TodayChecklistCache,
+} from './screens/meetings/today-checklist-cache.ts';
+import {
   createMeetingRecordingQueueStore,
   type MeetingRecordingQueueStore,
 } from './screens/meetings/recording-queue.ts';
@@ -58,6 +64,12 @@ import {
   sharedMaterialReceiptsIdempotencyStore,
   type TeamworkMaterialReceiptsQueue,
 } from './screens/teamwork/materials-model.ts';
+import {
+  bindPunchHandoverQueueSessionWipe,
+  createTeamworkPunchHandoverQueue,
+  sharedPunchHandoverIdempotencyStore,
+  type TeamworkPunchHandoverQueue,
+} from './screens/teamwork/punch-handover-model.ts';
 import {
   bindFieldOpsCacheSessionWipe,
   createTeamworkFieldOpsCache,
@@ -114,7 +126,24 @@ export const t = createTranslator(locale);
 export const approvalsCache: ApprovalsCache = createApprovalsCache(secureKeyValue);
 export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
-export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
+const rawMeetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
+export const todayChecklistCache: TodayChecklistCache = createTodayChecklistCache(secureKeyValue);
+registerTodayChecklistCache(todayChecklistCache);
+export const meetingsCache: MeetingsCache = {
+  ...rawMeetingsCache,
+  clearScope: async (params) => {
+    await Promise.all([
+      rawMeetingsCache.clearScope(params),
+      todayChecklistCache.clearScope(params),
+    ]);
+  },
+  clear: async () => {
+    await Promise.all([
+      rawMeetingsCache.clear(),
+      todayChecklistCache.clear(),
+    ]);
+  },
+};
 export const teamworkCache: TeamworkCache = createTeamworkCache(secureKeyValue);
 export const teamworkBriefCache: TeamworkBriefCache = createTeamworkBriefCache(secureKeyValue);
 export const teamworkEodCache: TeamworkEodCache = createTeamworkEodCache(secureKeyValue);
@@ -135,6 +164,8 @@ export const teamworkSopCache: TeamworkSopCache = createTeamworkSopCache(secureK
 export const teamworkCaptureQueue: TeamworkCaptureQueue = createTeamworkCaptureQueue(secureKeyValue);
 export const teamworkMaterialsQueue: TeamworkMaterialReceiptsQueue =
   createTeamworkMaterialReceiptsQueue(secureKeyValue);
+export const teamworkPunchHandoverQueue: TeamworkPunchHandoverQueue =
+  createTeamworkPunchHandoverQueue(secureKeyValue);
 export const teamworkPhotoQueue: TeamworkPhotoQueue = createTeamworkPhotoQueue(secureKeyValue);
 export const teamworkTimeQueue: TeamworkTimeQueue = createTeamworkTimeQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
@@ -210,6 +241,8 @@ bindBoqCacheSessionWipe(session, teamworkBoqCache, () => {
 bindProofsCacheSessionWipe(session, teamworkProofsCache, () => {
   sharedProofsIdempotencyStore.clearAll();
 });
+
+bindTodayChecklistCacheSessionWipe(session, todayChecklistCache);
 
 export const stepUp = createStepUpGate({
   localAuth: deviceLocalAuth,
@@ -326,6 +359,10 @@ bindSiteLogsCacheSessionWipe(session, teamworkSiteLogsCache, () => {
 
 bindMaterialReceiptsQueueSessionWipe(session, teamworkMaterialsQueue, () => {
   sharedMaterialReceiptsIdempotencyStore.clearAll();
+});
+
+bindPunchHandoverQueueSessionWipe(session, teamworkPunchHandoverQueue, () => {
+  sharedPunchHandoverIdempotencyStore.clearAll();
 });
 
 // What the phone keeps of a recording once the queue is done with it: failed entries expire after 7 days, and a file no entry names goes after a grace period (#5867).

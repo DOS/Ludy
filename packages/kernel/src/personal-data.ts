@@ -7319,6 +7319,51 @@ export const personalDataErase = defineCommand({
          RETURNING (o.name <> ${ERASED_TEXT_MARK}) AS had_name, (o.notes IS NOT NULL) AS had_notes`.execute(ctx.trx);
       add('ludy_crm.customer_service_pack.name', clearedServicePacks.filter((r) => r.had_name).length);
       add('ludy_crm.customer_service_pack.notes', clearedServicePacks.filter((r) => r.had_notes).length);
+      // Scrub queued/sent service pack renewal mail payload, subject, and recipient address across the erased person
+      // party's canonical merge cluster (#12506); select all cluster packs separately so already-erased packs are covered.
+      const { rows: servicePackIds } = await sql<{ id: string }>`
+        SELECT sp.id
+          FROM ludy_crm.customer_service_pack sp
+         WHERE sp.org_id = ${ctx.orgId}::uuid
+           AND sp.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = sp.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = sp.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )`.execute(ctx.trx);
+      if (servicePackIds.length > 0) {
+        const { rows: clearedServicePackMails } = await sql<{
+          had_payload: boolean;
+          had_subject: boolean;
+          had_to_address: boolean;
+        }>`
+          UPDATE ludy_kernel.mail_message m
+             SET payload = NULL,
+                 subject = NULL,
+                 to_address = NULL,
+                 status = CASE WHEN m.status = 'queued' THEN 'suppressed' ELSE m.status END,
+                 updated_at = ${ctx.now}
+            FROM ludy_kernel.mail_message o
+           WHERE o.org_id = m.org_id
+             AND o.id = m.id
+             AND m.org_id = ${ctx.orgId}::uuid
+             AND m.source = 'crm.service_pack.send_renewal'
+             AND m.source_id = ANY(${servicePackIds.map((r) => r.id)}::uuid[])
+             AND (m.payload IS NOT NULL OR m.subject IS NOT NULL OR m.to_address IS NOT NULL OR m.status = 'queued')
+          RETURNING o.payload IS NOT NULL AS had_payload,
+                    o.subject IS NOT NULL AS had_subject,
+                    o.to_address IS NOT NULL AS had_to_address`.execute(ctx.trx);
+        add('ludy_kernel.mail_message.payload', clearedServicePackMails.filter((m) => m.had_payload).length);
+        add('ludy_kernel.mail_message.subject', clearedServicePackMails.filter((m) => m.had_subject).length);
+        add('ludy_kernel.mail_message.to_address', clearedServicePackMails.filter((m) => m.had_to_address).length);
+      }
       // Digital gift cards & store credit wallets (#12629, Wave H3): clear recipient_label, note, and void_reason, revoke public token, and mark erased_at across the erased person party's canonical merge cluster.
       const { rows: clearedGiftCards } = await sql<{ had_recipient: boolean; had_note: boolean; had_void_reason: boolean }>`
         UPDATE ludy_crm.gift_card gc
@@ -7354,6 +7399,52 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.gift_card.recipient_label', clearedGiftCards.filter((r) => r.had_recipient).length);
       add('ludy_crm.gift_card.note', clearedGiftCards.filter((r) => r.had_note).length);
       add('ludy_crm.gift_card.void_reason', clearedGiftCards.filter((r) => r.had_void_reason).length);
+      // Scrub queued/sent gift card expiry reminder mail payload, subject, and recipient address across the erased
+      // person party's canonical merge cluster (#12629); select all cluster cards separately so already-erased cards
+      // still have their reminder mails scrubbed.
+      const { rows: giftCardIds } = await sql<{ id: string }>`
+        SELECT gc.id
+          FROM ludy_crm.gift_card gc
+         WHERE gc.org_id = ${ctx.orgId}::uuid
+           AND gc.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = gc.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = gc.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )`.execute(ctx.trx);
+      if (giftCardIds.length > 0) {
+        const { rows: clearedGiftCardMails } = await sql<{
+          had_payload: boolean;
+          had_subject: boolean;
+          had_to_address: boolean;
+        }>`
+          UPDATE ludy_kernel.mail_message m
+             SET payload = NULL,
+                 subject = NULL,
+                 to_address = NULL,
+                 status = CASE WHEN m.status = 'queued' THEN 'suppressed' ELSE m.status END,
+                 updated_at = ${ctx.now}
+            FROM ludy_kernel.mail_message o
+           WHERE o.org_id = m.org_id
+             AND o.id = m.id
+             AND m.org_id = ${ctx.orgId}::uuid
+             AND m.source = 'crm.gift_card.send_expiry_reminder'
+             AND m.source_id = ANY(${giftCardIds.map((r) => r.id)}::uuid[])
+             AND (m.payload IS NOT NULL OR m.subject IS NOT NULL OR m.to_address IS NOT NULL OR m.status = 'queued')
+          RETURNING o.payload IS NOT NULL AS had_payload,
+                    o.subject IS NOT NULL AS had_subject,
+                    o.to_address IS NOT NULL AS had_to_address`.execute(ctx.trx);
+        add('ludy_kernel.mail_message.payload', clearedGiftCardMails.filter((m) => m.had_payload).length);
+        add('ludy_kernel.mail_message.subject', clearedGiftCardMails.filter((m) => m.had_subject).length);
+        add('ludy_kernel.mail_message.to_address', clearedGiftCardMails.filter((m) => m.had_to_address).length);
+      }
       // External collaborator (CTV / KOC) affiliate partners (#12847, Wave I3): clear note and finance_handoff_note, pause partner, and mark erased_at across the erased person party's canonical merge cluster.
       const { rows: clearedAffiliatePartners } = await sql<{ had_note: boolean; had_handoff: boolean }>`
         UPDATE ludy_crm.affiliate_partner ap
@@ -7386,6 +7477,51 @@ export const personalDataErase = defineCommand({
          RETURNING (o.note IS NOT NULL) AS had_note, (o.finance_handoff_note IS NOT NULL) AS had_handoff`.execute(ctx.trx);
       add('ludy_crm.affiliate_partner.note', clearedAffiliatePartners.filter((r) => r.had_note).length);
       add('ludy_crm.affiliate_partner.finance_handoff_note', clearedAffiliatePartners.filter((r) => r.had_handoff).length);
+      // Scrub queued/sent affiliate settlement notice mail payload, subject, and recipient address across the erased
+      // person party's canonical merge cluster (#12847); select all cluster partners so already-erased rows are covered.
+      const { rows: affiliatePartnerIds } = await sql<{ id: string }>`
+        SELECT ap.id
+          FROM ludy_crm.affiliate_partner ap
+         WHERE ap.org_id = ${ctx.orgId}::uuid
+           AND ap.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = ap.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = ap.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )`.execute(ctx.trx);
+      if (affiliatePartnerIds.length > 0) {
+        const { rows: clearedAffiliateMails } = await sql<{
+          had_payload: boolean;
+          had_subject: boolean;
+          had_to_address: boolean;
+        }>`
+          UPDATE ludy_kernel.mail_message m
+             SET payload = NULL,
+                 subject = NULL,
+                 to_address = NULL,
+                 status = CASE WHEN m.status = 'queued' THEN 'suppressed' ELSE m.status END,
+                 updated_at = ${ctx.now}
+            FROM ludy_kernel.mail_message o
+           WHERE o.org_id = m.org_id
+             AND o.id = m.id
+             AND m.org_id = ${ctx.orgId}::uuid
+             AND m.source = 'crm.affiliate.send_settlement_notice'
+             AND m.source_id = ANY(${affiliatePartnerIds.map((r) => r.id)}::uuid[])
+             AND (m.payload IS NOT NULL OR m.subject IS NOT NULL OR m.to_address IS NOT NULL OR m.status = 'queued')
+          RETURNING o.payload IS NOT NULL AS had_payload,
+                    o.subject IS NOT NULL AS had_subject,
+                    o.to_address IS NOT NULL AS had_to_address`.execute(ctx.trx);
+        add('ludy_kernel.mail_message.payload', clearedAffiliateMails.filter((m) => m.had_payload).length);
+        add('ludy_kernel.mail_message.subject', clearedAffiliateMails.filter((m) => m.had_subject).length);
+        add('ludy_kernel.mail_message.to_address', clearedAffiliateMails.filter((m) => m.had_to_address).length);
+      }
       // CRM Custom Fields marked data_class = 'pii' (#12122): delete values belonging to erased person contacts or their deals.
       const { rows: deletedPiiCustomFieldValues } = await sql<{ id: string }>`
         DELETE FROM ludy_crm.custom_field_value cfv
@@ -8430,6 +8566,30 @@ export const personalDataErase = defineCommand({
          RETURNING o.body_text IS NOT NULL AS body_text`.execute(ctx.trx);
       add('ludy_kernel.inbound_message.from_address', inbound.length);
       add('ludy_kernel.inbound_message.body_text', inbound.filter((m) => m.body_text).length);
+      // Scrub any remaining gift card / service pack / affiliate settlement mails matched directly by recipient address (e.g. if party.email changed after sending; #12629, #12506, #12847).
+      const { rows: clearedCrmReminderMailsByEmail } = await sql<{
+        had_payload: boolean;
+        had_subject: boolean;
+        had_to_address: boolean;
+      }>`
+        UPDATE ludy_kernel.mail_message m
+           SET payload = NULL,
+               subject = NULL,
+               to_address = NULL,
+               status = CASE WHEN m.status = 'queued' THEN 'suppressed' ELSE m.status END,
+               updated_at = ${ctx.now}
+          FROM ludy_kernel.mail_message o
+         WHERE o.org_id = m.org_id
+           AND o.id = m.id
+           AND m.org_id = ${ctx.orgId}::uuid
+           AND m.source IN ('crm.gift_card.send_expiry_reminder', 'crm.service_pack.send_renewal', 'crm.affiliate.send_settlement_notice')
+           AND ${match('email', 'm.to_address') ?? never}
+        RETURNING o.payload IS NOT NULL AS had_payload,
+                  o.subject IS NOT NULL AS had_subject,
+                  o.to_address IS NOT NULL AS had_to_address`.execute(ctx.trx);
+      add('ludy_kernel.mail_message.payload', clearedCrmReminderMailsByEmail.filter((m) => m.had_payload).length);
+      add('ludy_kernel.mail_message.subject', clearedCrmReminderMailsByEmail.filter((m) => m.had_subject).length);
+      add('ludy_kernel.mail_message.to_address', clearedCrmReminderMailsByEmail.filter((m) => m.had_to_address).length);
       const mails = await sql`
         UPDATE ludy_kernel.mail_message t SET to_address = NULL
          WHERE t.org_id = ${ctx.orgId}::uuid AND ${match('email', 't.to_address') ?? never}`.execute(ctx.trx);
