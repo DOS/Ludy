@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 import type { PeriodReviewQueryRow } from '@ludy/kernel-contract';
-import { filterPeriodReviewQueries } from '../src/components/finance/external-accountant-review-hub.tsx';
+import { filterPeriodReviewQueries } from '../src/lib/period-review.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
 import { MONTH_END_HUB_TABS, resolveMonthEndHubTab } from '../src/lib/month-end-hub.ts';

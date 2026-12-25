@@ -10,7 +10,6 @@ import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   PERIOD_REVIEW_SIGNOFF_STATUS_VALUES,
-  type PeriodReviewQueryRow,
   type PeriodReviewQueryStatusContract,
   type PeriodReviewSignoffStatusContract,
 } from '@ludy/kernel-contract';
@@ -25,11 +24,13 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { formatDate, formatMoney } from '../../lib/format.ts';
+import {
+  filterPeriodReviewQueries,
+  type PeriodReviewQueryFilter,
+} from '../../lib/period-review.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../../lib/stream-hook.ts';
 import { toast } from '../../lib/toast.ts';
 import { CardSkeleton, Empty, ErrorText, LoadError, RowsSkeleton } from '../ui.tsx';
-
-export type PeriodReviewQueryFilter = 'all' | PeriodReviewQueryStatusContract;
 
 const LINK_CLASS =
   'inline-flex min-h-11 items-center rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-link transition-colors hover:bg-muted/60 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
@@ -69,14 +70,6 @@ function roleLabel(role: string | null | undefined, t: ReturnType<typeof useTran
     default:
       return t('roles.viewer');
   }
-}
-
-export function filterPeriodReviewQueries(
-  queries: readonly PeriodReviewQueryRow[],
-  filter: PeriodReviewQueryFilter,
-): PeriodReviewQueryRow[] {
-  if (filter === 'all') return [...queries];
-  return queries.filter((q) => q.status === filter);
 }
 
 export interface ExternalAccountantReviewHubProps {
