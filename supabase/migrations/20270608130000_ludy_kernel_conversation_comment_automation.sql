@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.conversation_comment_rule (
   keywords text[] NOT NULL CHECK (pg_catalog.cardinality(keywords) BETWEEN 1 AND 20),
   reply_text text NOT NULL CHECK (pg_catalog.char_length(pg_catalog.btrim(reply_text)) BETWEEN 1 AND 1000),
   channels text[] NOT NULL DEFAULT ARRAY['facebook_page', 'instagram']::text[] CHECK (
-    channels <@ ARRAY['facebook_page', 'instagram']::text[]
+    pg_catalog.cardinality(channels) >= 1 AND channels <@ ARRAY['facebook_page', 'instagram']::text[]
   ),
   link_kind text NULL CHECK (
     link_kind IS NULL OR link_kind IN ('landing_page', 'bio_page', 'booking')
@@ -563,7 +563,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.conversation_comment_suggestion (
   match_mode text NOT NULL DEFAULT 'contains' CHECK (match_mode IN ('contains', 'exact')),
   draft_reply_text text NOT NULL CHECK (pg_catalog.char_length(pg_catalog.btrim(draft_reply_text)) BETWEEN 1 AND 1000),
   channels text[] NOT NULL DEFAULT ARRAY['facebook_page', 'instagram']::text[] CHECK (
-    channels <@ ARRAY['facebook_page', 'instagram']::text[]
+    pg_catalog.cardinality(channels) >= 1 AND channels <@ ARRAY['facebook_page', 'instagram']::text[]
   ),
   tainted boolean NOT NULL DEFAULT true CHECK (tainted = true),
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'dismissed')),

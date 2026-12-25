@@ -189,7 +189,7 @@ export function ConversationCommentAutomationCard() {
           linkKind,
           linkSlug,
           enabled: shouldEnable,
-          reapprove: form.approveNow,
+          approveNow: form.approveNow,
         });
       } else {
         await client.conversations.createCommentRule({
@@ -202,7 +202,7 @@ export function ConversationCommentAutomationCard() {
           linkKind,
           linkSlug,
           enabled: shouldEnable,
-          reapprove: form.approveNow,
+          approveNow: form.approveNow,
         });
       }
       return { org, orgEpoch };
@@ -319,8 +319,10 @@ export function ConversationCommentAutomationCard() {
     onSuccess: async ({ org, orgEpoch, res }) => {
       if (!isSameOrgEpoch(org, orgEpoch)) return;
       setMineNotice(res);
-      queryClient.setQueryData(suggestionsKey, { suggestions: res.suggestions });
-      await queryClient.invalidateQueries({ queryKey: settingsKey });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: suggestionsKey }),
+        queryClient.invalidateQueries({ queryKey: settingsKey }),
+      ]);
     },
   });
 
@@ -381,7 +383,7 @@ export function ConversationCommentAutomationCard() {
       <Card className="block space-y-2 p-4" data-testid="conversation-comment-automation-error">
         {heading}
         <ErrorText>{errorMessage(settingsQuery.error)}</ErrorText>
-        <Button type="button" size="sm" variant="outline" onClick={() => void settingsQuery.refetch()}>
+        <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-9" onClick={() => void settingsQuery.refetch()}>
           {t('retention.retry')}
         </Button>
       </Card>
@@ -1006,7 +1008,7 @@ export function ConversationCommentAutomationCard() {
                       <option value="">{t('commentAutomation.linkTargetNone')}</option>
                       {targets.map((tgt) => (
                         <option key={`${tgt.kind}:${tgt.slug}`} value={`${tgt.kind}:${tgt.slug}`}>
-                          {`${tgt.title} (${tgt.path})`}
+                          {`${tgt.label} (${tgt.path})`}
                         </option>
                       ))}
                     </NativeSelect>

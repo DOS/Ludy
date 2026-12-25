@@ -19,11 +19,11 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
+  ConversationCommentMcpOverview,
   ConversationCommentRuleView,
-  ConversationCommentSettingsView,
+  ConversationCommentSettings,
   ConversationIngested,
   EngageWakeCommentLeads,
-  McpCommentAutomationView,
 } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { wakeBody } from '../../src/mcp-wake-body.ts';
@@ -259,10 +259,16 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
       { actor: asUser(org1.owner), orgId: org1.orgId },
     );
 
-    const optOut = await rt.execute<{ id: string }>(
+    await rt.execute<{ recorded: boolean }>(
       'kernel.conversation.comment_opt_out_record',
       { channelConnectionId: org1.fbConn, externalUserId: 'fb-user-rls-1', reason: 'manual' },
       { actor: asUser(org1.admin), orgId: org1.orgId },
+    );
+    const optOutId = await withAdmin(async (c) =>
+      (await c.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.conversation_comment_opt_out WHERE org_id = $1 LIMIT 1',
+        [org1.orgId],
+      )).rows[0]!.id,
     );
 
     const convId = randomUUID();
@@ -285,7 +291,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
       await c.query(
         `INSERT INTO ludy_kernel.conversation_message
            (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, tainted, author_identity_id, external_message_id)
-         VALUES ($1, $2, $3, $4, 'comment', 1, 'in', now(), now(), 'contact', 'Cho xin gia', true, $5, 'cmt-rls-1')`,
+         VALUES ($1, $2, $3, $4, 'comment_thread', 1, 'in', now(), now(), 'contact', 'Cho xin gia', true, $5, 'cmt-rls-1')`,
         [org1.orgId, msgId, convId, org1.fbConn, identId],
       );
       await c.query(
@@ -434,7 +440,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
 
       await expect(
         withTenantUser(org1.orgId, restricted, async (c) => {
-          const r = await c.query(`DELETE FROM ludy_kernel.conversation_comment_opt_out WHERE id = $1 RETURNING id`, [optOut.id]);
+          const r = await c.query(`DELETE FROM ludy_kernel.conversation_comment_opt_out WHERE id = $1 RETURNING id`, [optOutId]);
           expect(r.rowCount).toBe(0);
         }),
       ).resolves.toBeUndefined();
@@ -512,7 +518,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     const o = await seedOrg('flow');
 
     // 1. Default settings are strictly OFF.
-    const initial = await rt.query<ConversationCommentSettingsView>(
+    const initial = await rt.query<ConversationCommentSettings>(
       'kernel.conversation.comment_settings',
       {},
       { actor: asUser(o.owner), orgId: o.orgId },
@@ -554,7 +560,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     // With toggles OFF, phone comment produces zero auto-hide and zero auto-DM.
     const offRun = await ingestAndRun(o.fbConn, [
       {
-        kind: 'comment',
+        kind: 'comment_thread',
         threadId: 'post-off',
         messageId: 'cmt-off-1',
         direction: 'in',
@@ -588,7 +594,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     // 3. Inbound comment with phone + keyword -> queues 1 auto-hide AND 1 private-reply DM!
     const live = await ingestAndRun(o.fbConn, [
       {
-        kind: 'comment',
+        kind: 'comment_thread',
         threadId: 'post-live-1',
         messageId: 'cmt-live-1',
         direction: 'in',
@@ -626,17 +632,33 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     );
     expect(msgBeforeUnhide?.auto_hidden_reason).toBe('vn_phone');
 
-    // Mark hidden on the message first (simulating worker hide delivery) then unhide as owner.
-    await withAdmin(async (c) => {
-      await c.query(
-        'UPDATE ludy_kernel.conversation_message SET hidden_at = now() WHERE org_id = $1 AND id = $2',
-        [o.orgId, firstCandidate.inboundMessageId],
-      );
-    });
+    // Settle the queued auto-hide via hide_begin + hide_record, then manually unhide and settle unhide to verify auto_hidden_reason clears.
+    const autoHideBegin = await workerRt.execute<{ action: string; callKey?: string }>(
+      'kernel.conversation.hide_begin',
+      { messageId: firstCandidate.inboundMessageId },
+      { actor: asSystem, orgId: o.orgId },
+    );
+    expect(autoHideBegin.action).toBe('call');
+    await workerRt.execute(
+      'kernel.conversation.hide_record',
+      { messageId: firstCandidate.inboundMessageId, callKey: autoHideBegin.callKey!, result: { kind: 'ok', hidden: true } },
+      { actor: asSystem, orgId: o.orgId },
+    );
     await rt.execute(
       'kernel.conversation.hide',
       { messageId: firstCandidate.inboundMessageId, hidden: false },
       { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const unhideBegin = await workerRt.execute<{ action: string; callKey?: string }>(
+      'kernel.conversation.hide_begin',
+      { messageId: firstCandidate.inboundMessageId },
+      { actor: asSystem, orgId: o.orgId },
+    );
+    expect(unhideBegin.action).toBe('call');
+    await workerRt.execute(
+      'kernel.conversation.hide_record',
+      { messageId: firstCandidate.inboundMessageId, callKey: unhideBegin.callKey!, result: { kind: 'ok', hidden: false } },
+      { actor: asSystem, orgId: o.orgId },
     );
     const msgAfterUnhide = await withAdmin(async (c) =>
       (await c.query<{ auto_hidden_reason: string | null }>(
@@ -649,7 +671,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     // 4. Same contact commenting again within 24h cooldown -> DM blocked by cooldown.
     const cooldownRun = await ingestAndRun(o.fbConn, [
       {
-        kind: 'comment',
+        kind: 'comment_thread',
         threadId: 'post-live-2',
         messageId: 'cmt-live-2',
         direction: 'in',
@@ -665,7 +687,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     const eightDaysAgo = new Date(Date.now() - 8 * 86_400_000).toISOString();
     const expiredRun = await ingestAndRun(o.fbConn, [
       {
-        kind: 'comment',
+        kind: 'comment_thread',
         threadId: 'post-old',
         messageId: 'cmt-old-1',
         direction: 'in',
@@ -685,7 +707,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     );
     const optOutRun = await ingestAndRun(o.fbConn, [
       {
-        kind: 'comment',
+        kind: 'comment_thread',
         threadId: 'post-optout',
         messageId: 'cmt-optout-1',
         direction: 'in',
@@ -702,7 +724,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     const readOnlyGrant = await o.createGrant(['ludy.read'], 'company', o.owner);
     const memberGrant = await o.createGrant(['ludy.read'], 'member', o.owner);
 
-    const mcpView = await rt.query<McpCommentAutomationView>(
+    const mcpView = await rt.query<ConversationCommentMcpOverview>(
       'kernel.mcp.comment_automation',
       {},
       { actor: o.mcpActor(companyGrant, ['ludy.read'], 'company'), orgId: o.orgId },

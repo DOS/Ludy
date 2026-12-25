@@ -1179,7 +1179,7 @@ export const conversationCommentTestMatch = defineQuery({
 export const conversationCommentSuggestions = defineQuery({
   name: 'kernel.conversation.comment_suggestions',
   input: z.strictObject({}),
-  access: ALL,
+  access: ADMINS,
   handler: async (ctx): Promise<ConversationCommentSuggestionList> => {
     const [settings, rows] = await Promise.all([
       readCommentSettings(ctx),
@@ -1222,14 +1222,14 @@ export const conversationCommentAiGate = defineQuery({
   name: 'kernel.conversation.comment_ai_gate',
   input: z.strictObject({}),
   access: ADMINS,
-  handler: async (ctx): Promise<{ stopped: boolean; autoDraft: boolean }> => readCommentAiMiningGate(ctx),
+  handler: async (ctx): Promise<{ stopped: boolean; autoDraft: boolean; miningLastWeek: string | null; currentWeek: string }> => readCommentAiMiningGate(ctx),
 });
 
 export const conversationCommentAiGateSystem = defineQuery({
   name: 'kernel.conversation.comment_ai_gate_system',
   input: z.strictObject({}),
   access: 'system',
-  handler: async (ctx): Promise<{ stopped: boolean; autoDraft: boolean }> => readCommentAiMiningGate(ctx),
+  handler: async (ctx): Promise<{ stopped: boolean; autoDraft: boolean; miningLastWeek: string | null; currentWeek: string }> => readCommentAiMiningGate(ctx),
 });
 
 // Zero-PII company-grant MCP overview (`kernel.mcp.comment_automation`, tool `ludy_comment_automation`).
@@ -1644,7 +1644,7 @@ export const conversationCommentRuleDelete = defineCommand({
   sideEffect: 'internal',
   access: ADMINS,
   target: (input) => ({ type: 'kernel.conversation_comment_rule', id: input.id }),
-  handler: async (ctx, input): Promise<{ deleted: true; id: string }> => {
+  handler: async (ctx, input): Promise<{ id: string }> => {
     requireUser(ctx);
     const gone = await ctx.trx
       .deleteFrom('ludy_kernel.conversation_comment_rule')
@@ -1656,7 +1656,7 @@ export const conversationCommentRuleDelete = defineCommand({
       throw new DomainError('COMMENT_RULE_NOT_FOUND', 404, 'Không tìm thấy quy tắc bình luận');
     }
     ctx.audit({ rule_id: gone.id });
-    return { deleted: true, id: gone.id };
+    return { id: gone.id };
   },
 });
 
@@ -2200,7 +2200,7 @@ export const conversationCommentOptOutRemove = defineCommand({
   sideEffect: 'internal',
   access: ADMINS,
   target: (input) => ({ type: 'kernel.conversation_comment_opt_out', id: input.id }),
-  handler: async (ctx, input): Promise<{ removed: true; id: string }> => {
+  handler: async (ctx, input): Promise<{ id: string }> => {
     requireUser(ctx);
     const gone = await ctx.trx
       .deleteFrom('ludy_kernel.conversation_comment_opt_out')
@@ -2212,7 +2212,7 @@ export const conversationCommentOptOutRemove = defineCommand({
       throw new DomainError('COMMENT_OPT_OUT_NOT_FOUND', 404, 'Không tìm thấy mục chặn gửi DM');
     }
     ctx.audit({ opt_out_id: gone.id });
-    return { removed: true, id: gone.id };
+    return { id: gone.id };
   },
 });
 
@@ -2280,7 +2280,7 @@ export const conversationCommentSuggestionApprove = defineCommand({
   handler: async (
     ctx,
     input,
-  ): Promise<{ suggestion: ConversationCommentSuggestionView; rule: ConversationCommentRuleView }> => {
+  ): Promise<ConversationCommentRuleView> => {
     const me = requireUser(ctx);
     const suggestion = (await ctx.trx
       .selectFrom('ludy_kernel.conversation_comment_suggestion')
@@ -2375,13 +2375,12 @@ export const conversationCommentSuggestionApprove = defineCommand({
       .executeTakeFirstOrThrow()) as CommentSuggestionRow;
 
     const ruleView = toCommentRuleView(ruleRow);
-    const sugView = toCommentSuggestionView(updatedSug);
     ctx.audit({
-      suggestion_id: sugView.id,
+      suggestion_id: updatedSug.id,
       rule_id: ruleView.id,
       enabled: ruleView.enabled,
     });
-    return { suggestion: sugView, rule: ruleView };
+    return ruleView;
   },
 });
 
@@ -2392,7 +2391,7 @@ export const conversationCommentSuggestionDismiss = defineCommand({
   sideEffect: 'internal',
   access: ADMINS,
   target: (input) => ({ type: 'kernel.conversation_comment_suggestion', id: input.id }),
-  handler: async (ctx, input): Promise<ConversationCommentSuggestionView> => {
+  handler: async (ctx, input): Promise<{ id: string }> => {
     const me = requireUser(ctx);
     const updated = (await ctx.trx
       .updateTable('ludy_kernel.conversation_comment_suggestion')
@@ -2411,7 +2410,7 @@ export const conversationCommentSuggestionDismiss = defineCommand({
       throw new DomainError('COMMENT_SUGGESTION_NOT_FOUND', 404, 'Không tìm thấy gợi ý quy tắc đang chờ duyệt');
     }
     ctx.audit({ suggestion_id: updated.id });
-    return toCommentSuggestionView(updated);
+    return { id: updated.id };
   },
 });
 

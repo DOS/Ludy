@@ -119,7 +119,7 @@ export type ConversationCommentRuleList = z.infer<typeof zConversationCommentRul
 export const zConversationCommentRuleCreate = z
   .strictObject({
     name: z.string().trim().min(1).max(CONVERSATION_COMMENT_NAME_MAX),
-    priority: z.number().int().min(0).max(10000).default(100),
+    priority: z.number().int().min(0).max(10000).optional(),
     matchMode: zCommentMatchMode.default('contains'),
     keywords: z.array(zCommentKeyword).min(1).max(CONVERSATION_COMMENT_KEYWORDS_MAX),
     replyText: z.string().trim().min(1).max(CONVERSATION_COMMENT_REPLY_TEXT_MAX),

@@ -2485,6 +2485,12 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
         updated_at = ${ctx.now}
     WHERE org_id = ${ctx.orgId}::uuid
       AND ${source.id}::uuid = ANY(source_conversation_ids)`.execute(ctx.trx);
+  await ctx.trx
+    .updateTable('ludy_kernel.conversation_comment_log')
+    .set({ dm_conversation_id: target.id, updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('dm_conversation_id', '=', source.id)
+    .execute();
 
   // Nothing may be left on the source: removing it would delete what stayed (the foreign keys cascade).
   const left = await ctx.trx.selectFrom('ludy_kernel.conversation_message').select('id').where('org_id', '=', ctx.orgId).where('conversation_id', '=', source.id).limit(1).executeTakeFirst();
@@ -2911,7 +2917,7 @@ async function syncObservedHideState(
         .set({
           // Preserve hidden_by when a pending 'hide' request exists so a concurrently arriving visible notice
           // does not erase the requester before hide_record('done') commits hidden_by.
-          ...(setHidden ? { hidden_at: observedHidden ? ctx.now : null, ...(observedHidden || requirePending === 'hide' ? {} : { hidden_by: null }) } : {}),
+          ...(setHidden ? { hidden_at: observedHidden ? ctx.now : null, ...(observedHidden || requirePending === 'hide' ? {} : { hidden_by: null, auto_hidden_reason: null }) } : {}),
           hide_observed_at: incomingTs.iso,
           ...extraSet,
         })
@@ -6056,6 +6062,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
           hide_uncheckable: false,
           hide_recheck_after: null,
           hidden_by: input.hidden ? me : message.hidden_by,
+          ...(input.hidden ? { auto_hidden_reason: null } : {}),
           ...(carryUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
         })
         .where('org_id', '=', ctx.orgId)
@@ -6120,11 +6127,21 @@ async function refuseHideBegin(
       hide_call_started_at: null,
       hide_active_calls: [...remainingActive, ...ambigTags],
       hidden_by: message.hidden_at ? message.hidden_by : null,
+      ...(message.hidden_at ? {} : { auto_hidden_reason: null }),
       ...(priorCallUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
     })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', message.id)
     .execute();
+  if (message.hide_request === 'hide') {
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_comment_log')
+      .set({ status: 'failed', reason_code: errorCode.slice(0, 80), updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('action_kind', '=', 'auto_hide')
+      .where('comment_message_id', '=', message.id)
+      .execute();
+  }
   const ambiguousIds = [
     ...(call?.state === 'ambiguous' ? [call.id] : []),
     ...secRows.filter((r) => r.state === 'ambiguous').map((r) => r.id),
@@ -6509,7 +6526,7 @@ export const conversationHideRecord = defineCommand({
     const failure = code(result.code, result.error.toUpperCase());
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
-      .set({ hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: failure, hide_rejected: true, hide_contradicted: false, hide_call_started_at: null, hide_active_calls: nextActive, hidden_by: message.hidden_at ? message.hidden_by : null })
+      .set({ hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: failure, hide_rejected: true, hide_contradicted: false, hide_call_started_at: null, hide_active_calls: nextActive, hidden_by: message.hidden_at ? message.hidden_by : null, ...(message.hidden_at ? {} : { auto_hidden_reason: null }) })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
@@ -6602,11 +6619,21 @@ export const conversationHideStale = defineCommand({
         hide_call_started_at: null,
         hide_active_calls: nextActive,
         hidden_by: message.hidden_at ? message.hidden_by : null,
+        ...(message.hidden_at ? {} : { auto_hidden_reason: null }),
         ...(callStartedOrAmbiguous ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
+    if (message.hide_request === 'hide') {
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_comment_log')
+        .set({ status: 'failed', reason_code: errorCode.slice(0, 80), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('action_kind', '=', 'auto_hide')
+        .where('comment_message_id', '=', message.id)
+        .execute();
+    }
     for (const attemptCall of openCalls) {
       await ctx.trx
         .updateTable('ludy_kernel.external_call')

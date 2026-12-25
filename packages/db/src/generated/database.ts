@@ -7259,44 +7259,6 @@ export interface KernelConversationAttachmentTable {
   ai_completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
-/** ludy_kernel.conversation_composing */
-export interface KernelConversationComposingTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  conversation_id: ColumnType<string, string, NotGranted>;
-  channel_connection_id: ColumnType<string, string, NotGranted>;
-  kind: ColumnType<string, string, NotGranted>;
-  user_id: ColumnType<string, string, NotGranted>;
-  expires_at: ColumnType<Date, Date | string, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_kernel.conversation_draft */
-export interface KernelConversationDraftTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  conversation_id: ColumnType<string, string, NotGranted>;
-  channel_connection_id: ColumnType<string, string, NotGranted>;
-  kind: ColumnType<string, string, NotGranted>;
-  basis_seq: ColumnType<number, number, NotGranted>;
-  source: ColumnType<string, string, NotGranted>;
-  requested_by: ColumnType<string | null, string | null, NotGranted>;
-  state: Generated<string>;
-  body: string | null;
-  tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
-  draft_length: number | null;
-  final_length: number | null;
-  edit_size: number | null;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  written_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  edit_band: string | null;
-  discard_reason: string | null;
-  is_retry: ColumnType<boolean, boolean | undefined, NotGranted>;
-  active_ms: number | null;
-  elapsed_ms: number | null;
-}
-
 /** ludy_kernel.conversation_comment_log */
 export interface KernelConversationCommentLogTable {
   org_id: string;
@@ -7379,6 +7341,44 @@ export interface KernelConversationCommentSuggestionTable {
   source_conversation_ids: Generated<string[]>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.conversation_composing */
+export interface KernelConversationComposingTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  conversation_id: ColumnType<string, string, NotGranted>;
+  channel_connection_id: ColumnType<string, string, NotGranted>;
+  kind: ColumnType<string, string, NotGranted>;
+  user_id: ColumnType<string, string, NotGranted>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.conversation_draft */
+export interface KernelConversationDraftTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  conversation_id: ColumnType<string, string, NotGranted>;
+  channel_connection_id: ColumnType<string, string, NotGranted>;
+  kind: ColumnType<string, string, NotGranted>;
+  basis_seq: ColumnType<number, number, NotGranted>;
+  source: ColumnType<string, string, NotGranted>;
+  requested_by: ColumnType<string | null, string | null, NotGranted>;
+  state: Generated<string>;
+  body: string | null;
+  tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  draft_length: number | null;
+  final_length: number | null;
+  edit_size: number | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  written_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  edit_band: string | null;
+  discard_reason: string | null;
+  is_retry: ColumnType<boolean, boolean | undefined, NotGranted>;
+  active_ms: number | null;
+  elapsed_ms: number | null;
 }
 
 /** ludy_kernel.conversation_faq_hit */

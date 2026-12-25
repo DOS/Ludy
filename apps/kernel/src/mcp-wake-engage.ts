@@ -514,7 +514,7 @@ export function commentLeadItems(read: EngageWakeCommentLeads): LineWakeItem[] {
     return item('engage.comment_phone_lead', l.logId, detectedOn, {
       log_id: l.logId,
       conversation_id: l.conversationId,
-      detected_on: detectedOn,
+      on: detectedOn,
     });
   });
 }
