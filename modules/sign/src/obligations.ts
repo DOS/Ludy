@@ -133,6 +133,7 @@ const OBLIGATION_COMPLETE_ITEM_WRITE = tableWrite(
 export interface SignObligationSource {
   envelopeId: string;
   status: string;
+  sourceKind?: string;
   inspectStatus: string;
   sourceSha256: string;
   sourceFileId: string;
@@ -1704,6 +1705,7 @@ export const obligationSource = defineQuery({
     return {
       envelopeId: env.id,
       status: env.status,
+      sourceKind: env.source_kind,
       inspectStatus: doc1 ? doc1.inspect_status : env.inspect_status,
       sourceSha256: doc1 ? doc1.source_sha256 : env.source_sha256,
       sourceFileId: doc1 ? doc1.file_id : env.source_file_id!,

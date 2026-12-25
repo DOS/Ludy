@@ -449,3 +449,154 @@ export async function loadPdfDocument(rawBytes: Uint8Array | ArrayBuffer): Promi
     }
   });
 }
+
+const SIGN_SCAN_VISION_MAX_PAGES = 3;
+const SIGN_SCAN_VISION_MAX_DIM_PX = 1280;
+const SIGN_SCAN_VISION_MAX_BASE64_CHARS = 280_000;
+
+export interface RasterizedScanPage {
+  page: number;
+  mediaType: 'image/png' | 'image/jpeg';
+  dataBase64: string;
+  dataUrl: string;
+  widthPx: number;
+  heightPx: number;
+}
+
+export function selectScanVisionPageNumbers(pageCount: number): number[] {
+  if (!Number.isInteger(pageCount) || pageCount <= 0) return [];
+  if (pageCount === 1) return [1];
+  if (pageCount === 2) return [1, 2];
+  if (pageCount === 3) return [1, 2, 3];
+  return [1, pageCount - 1, pageCount];
+}
+
+export function selectScanThumbnailPageNumbers(pageCount: number): number[] {
+  if (!Number.isInteger(pageCount) || pageCount <= 0) return [];
+  if (pageCount === 1) return [1];
+  return [1, pageCount];
+}
+
+function encodeCanvasForScan(
+  canvas: HTMLCanvasElement,
+  pageNumber: number,
+  mediaType: 'image/png' | 'image/jpeg',
+  quality?: number,
+): RasterizedScanPage | null {
+  const dataUrl = mediaType === 'image/jpeg' ? canvas.toDataURL('image/jpeg', quality ?? 0.78) : canvas.toDataURL('image/png');
+  const prefix = `data:${mediaType};base64,`;
+  if (!dataUrl.startsWith(prefix)) return null;
+  return {
+    page: pageNumber,
+    mediaType,
+    dataBase64: dataUrl.slice(prefix.length),
+    dataUrl,
+    widthPx: canvas.width,
+    heightPx: canvas.height,
+  };
+}
+
+export async function rasterizePdfScanPages(
+  rawBytes: Uint8Array | ArrayBuffer,
+  options?: {
+    thumbnailOnly?: boolean | undefined;
+    maxDimPx?: number | undefined;
+  },
+): Promise<{
+  pageCount: number;
+  visionPages: RasterizedScanPage[];
+  thumbnails: Array<{ page: number; dataUrl: string }>;
+}> {
+  if (typeof document === 'undefined') {
+    return { pageCount: 0, visionPages: [], thumbnails: [] };
+  }
+  const handle = await loadPdfDocument(rawBytes);
+  try {
+    const pageCount = handle.pageCount;
+    const targetPages = options?.thumbnailOnly
+      ? selectScanThumbnailPageNumbers(pageCount)
+      : selectScanVisionPageNumbers(pageCount);
+    const thumbPageSet = new Set(selectScanThumbnailPageNumbers(pageCount));
+    const maxDimCap = Math.min(
+      SIGN_SCAN_VISION_MAX_DIM_PX,
+      Math.max(120, options?.maxDimPx ?? (options?.thumbnailOnly ? 320 : SIGN_SCAN_VISION_MAX_DIM_PX)),
+    );
+    const dpr = typeof window !== 'undefined' ? Math.min(Math.max(window.devicePixelRatio || 1, 1), 2) : 1;
+    const visionPages: RasterizedScanPage[] = [];
+    const thumbnails: Array<{ page: number; dataUrl: string }> = [];
+
+    for (const pageNumber of targetPages.slice(0, SIGN_SCAN_VISION_MAX_PAGES)) {
+      const size = await handle.getPageSize(pageNumber);
+      const maxPt = Math.max(1, size.width, size.height);
+      const dimensionTiers = options?.thumbnailOnly ? [maxDimCap] : [maxDimCap, 960, 720];
+      let chosenVision: RasterizedScanPage | null = null;
+      let thumbDataUrl: string | null = null;
+
+      for (const dim of dimensionTiers) {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(2, dim / (maxPt * dpr));
+        await handle.renderPage(pageNumber, canvas, Math.max(0.1, scale), undefined, { skipImageCheck: true });
+
+        let outCanvas = canvas;
+        if (canvas.width > SIGN_SCAN_VISION_MAX_DIM_PX || canvas.height > SIGN_SCAN_VISION_MAX_DIM_PX) {
+          const downScale = SIGN_SCAN_VISION_MAX_DIM_PX / Math.max(canvas.width, canvas.height);
+          const resized = document.createElement('canvas');
+          resized.width = Math.max(1, Math.floor(canvas.width * downScale));
+          resized.height = Math.max(1, Math.floor(canvas.height * downScale));
+          const rCtx = resized.getContext('2d');
+          if (rCtx) {
+            rCtx.drawImage(canvas, 0, 0, resized.width, resized.height);
+            outCanvas = resized;
+          }
+        }
+
+        // Capture lightweight thumbnail independently of the Vision payload cap so Page 1 / Last Page preview never drops.
+        if (thumbPageSet.has(pageNumber) && !thumbDataUrl) {
+          const thumbCanvas = document.createElement('canvas');
+          const thumbScale = Math.min(1, 320 / Math.max(1, outCanvas.width, outCanvas.height));
+          thumbCanvas.width = Math.max(1, Math.floor(outCanvas.width * thumbScale));
+          thumbCanvas.height = Math.max(1, Math.floor(outCanvas.height * thumbScale));
+          const tCtx = thumbCanvas.getContext('2d');
+          if (tCtx) {
+            tCtx.drawImage(outCanvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
+            thumbDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
+          } else {
+            thumbDataUrl = outCanvas.toDataURL('image/jpeg', 0.72);
+          }
+        }
+
+        if (options?.thumbnailOnly) {
+          break;
+        }
+
+        const pngCandidate = encodeCanvasForScan(outCanvas, pageNumber, 'image/png');
+        if (pngCandidate && pngCandidate.dataBase64.length <= SIGN_SCAN_VISION_MAX_BASE64_CHARS) {
+          chosenVision = pngCandidate;
+          break;
+        }
+
+        // Full-color camera scans and red-stamp photos compress much better as JPEG while staying crisp at 1280px.
+        const jpegCandidate = encodeCanvasForScan(outCanvas, pageNumber, 'image/jpeg', 0.78);
+        if (jpegCandidate && jpegCandidate.dataBase64.length <= SIGN_SCAN_VISION_MAX_BASE64_CHARS) {
+          chosenVision = jpegCandidate;
+          break;
+        }
+      }
+
+      if (thumbDataUrl) {
+        thumbnails.push({ page: pageNumber, dataUrl: thumbDataUrl });
+      }
+      if (chosenVision) {
+        visionPages.push(chosenVision);
+      }
+    }
+
+    return {
+      pageCount,
+      visionPages: options?.thumbnailOnly ? [] : visionPages,
+      thumbnails,
+    };
+  } finally {
+    await handle.destroy();
+  }
+}

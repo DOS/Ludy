@@ -76,11 +76,13 @@ vi.mock('../src/lib/sign-api.ts', () => ({
     suggestFolder: vi.fn(),
     setEnvelopeFolder: vi.fn(),
     createFolder: vi.fn(),
+    upsertObligation: vi.fn(),
   },
 }));
 
 vi.mock('../src/lib/sign-pdf.ts', () => ({
   extractPdfPagesText: vi.fn(),
+  rasterizePdfScanPages: vi.fn(),
 }));
 
 const { BulkArchiveExternalDialog } = await import('../src/components/sign/bulk-archive-external-dialog.tsx');
@@ -334,13 +336,14 @@ describe('sign-bulk-archive bounded inspect poll and Vy batch extraction', () =>
       extractedFiles: 1,
       totalObligations: 2,
       failedFiles: 0,
+      scanManualFiles: 1,
       blockedReason: 'off',
     });
     expect(getEnvelope).toHaveBeenCalledTimes(1);
     expect(state[0]?.extractStatus).toBe('extracted');
     expect(state[0]?.extractCount).toBe(2);
     expect(state[0]?.extractedExpiryDate).toBe('2027-01-10');
-    expect(state[1]?.extractStatus).toBe('ai_blocked');
+    expect(state[1]?.extractStatus).toBe('scan_manual');
   });
 });
 

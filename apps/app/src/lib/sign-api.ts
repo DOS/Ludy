@@ -179,6 +179,7 @@ import {
   type SignKycListResultContract,
   type SignObligationProposalContract,
   type SignObligationRenewalListItem,
+  type SignObligationVisionPageInput,
   type SignPacketConsistencyCheckInput,
   type SignPacketConsistencyCheckResult,
   type SignPlaybookAiOutcome,
@@ -1897,10 +1898,15 @@ export const signApi = {
   }) => client.sign.ca.initiate_request({ ...input, idempotencyKey: crypto.randomUUID() }),
   getObligation: (envelopeId: string) => client.sign.obligation.get({ envelopeId }),
   listRenewalEnvelopes: (input: { limit?: number } = {}) => client.sign.obligation.renewals_list(input),
-  extractObligations: (envelopeId: string, pages?: ReadonlyArray<{ page: number; text: string }>) =>
+  extractObligations: (
+    envelopeId: string,
+    pages?: ReadonlyArray<{ page: number; text: string }>,
+    visionPages?: ReadonlyArray<SignObligationVisionPageInput>,
+  ) =>
     client.sign.obligation.extract({
       envelopeId,
       ...(pages && pages.length > 0 ? { pages: [...pages] } : {}),
+      ...(visionPages && visionPages.length > 0 ? { visionPages: [...visionPages] } : {}),
     }),
   upsertObligation: (input: {
     envelopeId: string;
