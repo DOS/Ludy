@@ -94,7 +94,7 @@ export function CounterpartyHistoryDrawer({
   errorOverride,
 }: CounterpartyHistoryDrawerProps) {
   const t = useTranslations('sign.counterpartyHistory');
-  const signT = useTranslations('sign');
+  const statusT = useTranslations('sign.statuses');
   const common = useTranslations('common');
   const rawLocale = useLocale();
   const locale: CounterpartyHistoryLocale = rawLocale === 'en' ? 'en' : 'vi';
@@ -499,7 +499,7 @@ export function CounterpartyHistoryDrawer({
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Badge variant={statusBadgeVariant(item.status)}>
-                                  {signT(`statuses.${item.status}`)}
+                                  {statusT(item.status)}
                                 </Badge>
                                 <Badge variant="secondary">{matchBadgeLabel(item)}</Badge>
                                 {item.isConfidential ? (
