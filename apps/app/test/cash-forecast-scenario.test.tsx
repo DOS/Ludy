@@ -243,6 +243,27 @@ describe('cash-forecast-scenario pure decimal.js engine (#12642)', () => {
     // Day 20 inflow (50M) shifts to day 35, so day 30 drops by 50M and recovers by day 60.
     expect(nonFlatDelayed.checkpoints[0]!.delta).toBe('-50000000');
     expect(nonFlatDelayed.checkpoints[1]!.delta).toBe('0');
+
+    // Masked same-day receipt/payment offset: 1M net jump on day 1 plus 100M in / 100M out on day 20 (total receipts 101M).
+    // Day 1 must be capped at its 1M observed jump + uniform residual share (never absorbing all 101M into a -90M day-1 cliff).
+    const maskedSeries = Array.from({ length: 91 }, (_, i) => ({
+      date: day(i),
+      balance: i === 0 ? '10000000' : '11000000',
+    }));
+    const masked = makeForecast({
+      openingCash: '10000000',
+      series: maskedSeries,
+      checkpoints: [
+        { days: 30, date: day(30), balance: '11000000', receipts: '101000000', payments: '100000000' },
+        { days: 60, date: day(60), balance: '11000000', receipts: '101000000', payments: '100000000' },
+        { days: 90, date: day(90), balance: '11000000', receipts: '101000000', payments: '100000000' },
+      ],
+      low: { date: day(0), balance: '10000000' },
+    });
+    const maskedDelayed = projectCashForecastScenario(masked, { ...DEFAULT_SCENARIO_INPUTS, arShiftDays: 15 }, 'VND');
+    // Day 1 remains positive (11M - 1M observed - 3,333,333 residual = 6,666,667), and day 30 reflects ~50M masked inflows slipping past day 30.
+    expect(money(maskedDelayed.series[1]!.balance).greaterThan(0)).toBe(true);
+    expect(money(maskedDelayed.checkpoints[0]!.delta).lessThan('-49000000')).toBe(true);
   });
 
   it('models overdue AR recovery %, new recurring monthly cost, one-off CapEx, and inflows stress % in VND, USD (2dp), and KWD (3dp)', () => {

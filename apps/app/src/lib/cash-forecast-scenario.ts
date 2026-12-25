@@ -384,18 +384,48 @@ function extractDailyInflows(data: CashForecast, minorUnits: number): DecimalVal
     }
 
     if (positiveSum.greaterThan(ZERO) && largestIdx !== -1) {
-      let allocated = ZERO;
-      for (let d = bucket.start; d <= bucket.end; d += 1) {
-        const flow = netFlows[d]!;
-        if (!flow.greaterThan(ZERO)) continue;
-        // Floor each daily share so allocated <= bucket.total and remainder >= 0 (never negative daily inflows).
-        const share = bucket.total.times(flow).div(positiveSum).toDecimalPlaces(minorUnits, Decimal.ROUND_DOWN);
-        inflows[d] = inflows[d]!.plus(share);
-        allocated = allocated.plus(share);
-      }
-      const remainder = quantizeScenarioDecimal(bucket.total.minus(allocated), minorUnits);
-      if (remainder.greaterThan(ZERO)) {
-        inflows[largestIdx] = inflows[largestIdx]!.plus(remainder);
+      if (positiveSum.greaterThanOrEqualTo(bucket.total)) {
+        // Observed positive net jumps cover the entire bucket: scale proportionally (never exceeding each day's jump).
+        let allocated = ZERO;
+        for (let d = bucket.start; d <= bucket.end; d += 1) {
+          const flow = netFlows[d]!;
+          if (!flow.greaterThan(ZERO)) continue;
+          // Floor each daily share so allocated <= bucket.total and remainder >= 0 (never negative daily inflows).
+          const share = bucket.total.times(flow).div(positiveSum).toDecimalPlaces(minorUnits, Decimal.ROUND_DOWN);
+          inflows[d] = inflows[d]!.plus(share);
+          allocated = allocated.plus(share);
+        }
+        const remainder = quantizeScenarioDecimal(bucket.total.minus(allocated), minorUnits);
+        if (remainder.greaterThan(ZERO)) {
+          inflows[largestIdx] = inflows[largestIdx]!.plus(remainder);
+        }
+      } else {
+        // Some receipts were offset by same-day outflows (bucket.total > positiveSum):
+        // cap each positive day at its observed net jump so masked receipts are never concentrated on a small positive day,
+        // and distribute the masked residual uniformly across the window.
+        let allocated = ZERO;
+        for (let d = bucket.start; d <= bucket.end; d += 1) {
+          const flow = netFlows[d]!;
+          if (!flow.greaterThan(ZERO)) continue;
+          const observed = quantizeScenarioDecimal(flow, minorUnits);
+          inflows[d] = inflows[d]!.plus(observed);
+          allocated = allocated.plus(observed);
+        }
+        const maskedResidual = quantizeScenarioDecimal(bucket.total.minus(allocated), minorUnits);
+        if (maskedResidual.greaterThan(ZERO)) {
+          const evenStart = bucket.start === 0 && bucket.end >= 1 ? 1 : bucket.start;
+          const count = bucket.end - evenStart + 1;
+          const perDay = maskedResidual.div(count).toDecimalPlaces(minorUnits, Decimal.ROUND_DOWN);
+          let residualAllocated = ZERO;
+          for (let d = evenStart; d <= bucket.end; d += 1) {
+            inflows[d] = inflows[d]!.plus(perDay);
+            residualAllocated = residualAllocated.plus(perDay);
+          }
+          const remainder = quantizeScenarioDecimal(maskedResidual.minus(residualAllocated), minorUnits);
+          if (remainder.greaterThan(ZERO)) {
+            inflows[bucket.end] = inflows[bucket.end]!.plus(remainder);
+          }
+        }
       }
     } else {
       const evenStart = bucket.start === 0 && bucket.end >= 1 ? 1 : bucket.start;

@@ -1517,15 +1517,15 @@ export const en = {
       exportCsvAria: 'Export CSV comparing baseline and scenario',
       presetsLegend: 'Quick OPC / SME scenarios',
       presets: {
-        ar_delay_15: 'Customers pay 15 days late',
+        ar_delay_15: 'Expected inflows delayed 15 days',
         recover_overdue_50: 'Collect 50% of overdue AR',
         new_hire: 'New hire / monthly cost',
         equipment_capex: 'Equipment purchase',
       },
       leversLegend: 'Scenario levers',
       fields: {
-        arShiftLabel: 'AR collection shift (days)',
-        arShiftHint: 'Positive delays receipts (up to +60 days); negative speeds them up (up to -30 days).',
+        arShiftLabel: 'Expected inflows timing shift (days)',
+        arShiftHint: 'Shifts all expected inflows (AR, entered, project): positive delays up to +60 days; negative speeds up to -30 days.',
         overdueRecoveryLabel: 'Overdue AR recovery (%)',
         overdueRecoveryHint: 'Share of {pool} overdue receivables assumed collected on day {day}.',
         inflowsStressLabel: 'Expected inflows stress (%)',
@@ -1574,7 +1574,7 @@ export const en = {
       chartLowLabel: 'Scenario low: {amount}',
       chartCaption: 'Scenario lowest expected balance: {amount} on {date}',
       zeroMutationNote: 'Simulation only: calculated locally in your browser with zero changes to ledger entries, invoices, or saved items.',
-      inflowTimingNote: 'Timing approximation: AR shift and inflows stress allocate 30/60/90-day expected receipts across the daily forecast series.',
+      inflowTimingNote: 'Approximated timing: timing shift and inflows stress apply across all 30/60/90-day expected inflows allocated onto the daily balance series (same-day receipt/payment offsets are distributed evenly within each 30-day window).',
       aiBaselineNote: 'Works 100% with AI off. Any {finance} commentary on this card reads actual baseline book figures only.',
       csv: {
         headers: {
@@ -1600,7 +1600,7 @@ export const en = {
           lowestBalance: 'Lowest 90-day balance',
           cashDip30: '30-day cash-dip shortfall',
           dailyBalance: 'Daily ending balance',
-          arShiftDays: 'AR collection shift',
+          arShiftDays: 'Expected inflows timing shift',
           overdueRecoveryPct: 'Overdue AR recovery',
           newMonthlyExpense: 'New recurring monthly cost',
           oneOffExpense: 'One-off purchase / CapEx',
