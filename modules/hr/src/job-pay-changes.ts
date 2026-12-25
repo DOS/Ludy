@@ -326,14 +326,19 @@ async function loadBaselineEmployment(
     .orderBy('id', 'desc')
     .execute();
 
-  const baseline =
-    rows.find((r) => iso(r.effective_from) <= effectiveOn) ??
-    rows[0];
-  if (!baseline) {
+  if (rows.length === 0) {
     throw new DomainError(
       'HR_EMPLOYMENT_NOT_FOUND',
       404,
       'Không tìm thấy hợp đồng lao động hiện tại của nhân viên này',
+    );
+  }
+  const baseline = rows.find((r) => iso(r.effective_from) <= effectiveOn);
+  if (!baseline) {
+    throw new DomainError(
+      'HR_LIFECYCLE_CHANGE_BEFORE_HIRE',
+      422,
+      'Ngày hiệu lực thay đổi không thể trước ngày bắt đầu hợp đồng đầu tiên của nhân viên',
     );
   }
   return { allRows: rows, baseline };
@@ -1040,6 +1045,15 @@ async function applyLifecycleChangeLocked(
         .where('id', '=', lockedAddendum.id)
         .execute();
     }
+  } else {
+    // Defensive guard for legacy non-pay lifecycle rows whose effective_on precedes the first contract.
+    await loadBaselineEmployment(
+      ctx.trx,
+      ctx.orgId,
+      change.legal_entity_id,
+      change.employee_id,
+      effectiveOn,
+    );
   }
 
   // Apply non-null job profile mutations on payroll_employee, skipping any field already
@@ -1050,7 +1064,7 @@ async function applyLifecycleChangeLocked(
   const wantsMgr = change.new_manager_employee_id !== null;
 
   if (wantsTitle || wantsDept || wantsLoc || wantsMgr) {
-    const todayVn = vietnamToday();
+    const todayVn = vietnamToday(ctx.now);
     const newerApplied = await ctx.trx
       .selectFrom('ludy_hr.employee_lifecycle_change')
       .select([
@@ -1539,7 +1553,7 @@ export const jobPayChangeApprove = defineCommand({
       await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, locked.legal_entity_id, payrollEffectiveMonth);
     }
 
-    const todayVn = vietnamToday();
+    const todayVn = vietnamToday(ctx.now);
     let updated: RawLifecycleChangeRow;
     if (effectiveOn <= todayVn) {
       updated = await applyLifecycleChangeLocked(ctx, callerUserId, locked, {
@@ -1548,6 +1562,13 @@ export const jobPayChangeApprove = defineCommand({
         decisionNote: input.decisionNote ?? null,
       });
     } else {
+      await loadBaselineEmployment(
+        ctx.trx,
+        ctx.orgId,
+        locked.legal_entity_id,
+        locked.employee_id,
+        effectiveOn,
+      );
       if (locked.new_manager_employee_id !== null) {
         await assertValidManagerAssignment(
           ctx.trx,
@@ -1793,7 +1814,15 @@ export const jobPayChangeApplyDue = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrJobPayChangeApplyDueResult> => {
     const callerUserId = userOf(ctx.actor);
-    const asOfDate = input.asOfDate ?? vietnamToday();
+    const todayVn = vietnamToday(ctx.now);
+    const asOfDate = input.asOfDate ?? todayVn;
+    if (asOfDate > todayVn) {
+      throw new DomainError(
+        'HR_LIFECYCLE_CHANGE_FUTURE_AS_OF_DATE',
+        400,
+        'Ngày áp dụng không thể lớn hơn ngày hiện tại theo giờ Việt Nam',
+      );
+    }
 
     if (input.legalEntityId !== undefined) {
       await assertLegalEntityAllowed(ctx, input.legalEntityId);
@@ -2156,12 +2185,19 @@ export const jobPayChangeBriefRead = defineQuery({
       effectiveOn,
     );
     const terms = allRows.filter((r) => r.id !== (ownAddendum?.synced_employment_id ?? null));
-    const baseline = terms.find((r) => iso(r.effective_from) <= effectiveOn) ?? terms[0];
-    if (!baseline) {
+    if (terms.length === 0) {
       throw new DomainError(
         'HR_EMPLOYMENT_NOT_FOUND',
         404,
         'Không tìm thấy hợp đồng lao động hiện tại của nhân viên này',
+      );
+    }
+    const baseline = terms.find((r) => iso(r.effective_from) <= effectiveOn);
+    if (!baseline) {
+      throw new DomainError(
+        'HR_LIFECYCLE_CHANGE_BEFORE_HIRE',
+        422,
+        'Ngày hiệu lực thay đổi không thể trước ngày bắt đầu hợp đồng đầu tiên của nhân viên',
       );
     }
 
