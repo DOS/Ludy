@@ -586,6 +586,91 @@ describe('counterparty-history pure matcher (#12917)', () => {
       { currency: 'VND', total: '50000000', count: 1 },
     ]);
   });
+
+  it('uses per-node signerEmails and signerRoleLabels so internal-first signers, second external signers, and changed child signers match accurately', () => {
+    const groups: SignCounterpartyGroup[] = [
+      {
+        // Server grouped under internal staff email because staff signed first with userId === null
+        counterpartyKey: 'email:staff@example.com',
+        displayName: 'Nhân viên nội bộ',
+        email: 'staff@example.com',
+        totalContracts: 2,
+        activeCount: 2,
+        expiringCount: 0,
+        latestActivityAt: '2026-11-02T03:00:00.000Z',
+        chains: [
+          {
+            rootEnvelopeId: 'env-root-internal-first',
+            nodes: [
+              {
+                id: 'env-root-internal-first',
+                title: 'Hợp đồng dịch vụ 2026',
+                status: 'completed',
+                sourceKind: 'standalone',
+                parentEnvelopeId: null,
+                relationshipKind: null,
+                depth: 0,
+                createdAt: '2026-10-01T02:00:00.000Z',
+                completedAt: '2026-10-02T03:00:00.000Z',
+                effectiveDate: '2026-10-02',
+                expiryDate: '2027-10-02',
+                contractValue: '100000000',
+                currency: 'VND',
+                obligationStatus: 'active',
+                sourceFileId: 'file-1',
+                signerEmails: ['staff@example.com', 'billing@example.com'],
+                signerRoleLabels: ['Đại diện công ty', 'Khách hàng (MST 0312345678)'],
+              },
+              {
+                id: 'env-child-other-party',
+                title: 'Phụ lục chuyển nhượng cho đối tác khác',
+                status: 'completed',
+                sourceKind: 'standalone',
+                parentEnvelopeId: 'env-root-internal-first',
+                relationshipKind: 'addendum',
+                depth: 1,
+                createdAt: '2026-11-01T02:00:00.000Z',
+                completedAt: '2026-11-02T03:00:00.000Z',
+                effectiveDate: '2026-11-02',
+                expiryDate: '2027-10-02',
+                contractValue: '999000000',
+                currency: 'VND',
+                obligationStatus: 'active',
+                sourceFileId: 'file-2',
+                signerEmails: ['different-customer@example.com'],
+                signerRoleLabels: ['Bên nhận chuyển nhượng (MST 0108888888)'],
+              },
+            ],
+            latestTerms: {
+              sourceEnvelopeId: 'env-child-other-party',
+              sourceTitle: 'Phụ lục chuyển nhượng cho đối tác khác',
+              sourceStatus: 'completed',
+              relationshipKind: 'addendum',
+              effectiveDate: '2026-11-02',
+              expiryDate: '2027-10-02',
+              contractValue: '999000000',
+              currency: 'VND',
+              isExpiringSoon: false,
+              isExpired: false,
+            },
+          },
+        ],
+      },
+    ];
+
+    const merged = mergeAuthorizedCounterpartyCandidates([], groups);
+    const history = buildCounterpartyHistory(CURRENT_ENVELOPE, merged.candidates, {
+      authorizedEnvelopeIds: merged.authorizedIds,
+      orgMemberEmails: ['staff@example.com'],
+    });
+
+    // Root matches via 2nd signer email AND roleLabel MST; child with different signer is NOT misattributed.
+    expect(history.items.map((item) => item.envelopeId)).toEqual(['env-root-internal-first']);
+    expect(history.items[0]?.matchedBy).toBe('both');
+    expect(history.completedTotalsByCurrency).toEqual([
+      { currency: 'VND', total: '100000000', count: 1 },
+    ]);
+  });
 });
 
 describe('CounterpartyHistoryDrawer SSR/DOM & accessibility (#12917)', () => {

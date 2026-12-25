@@ -8599,6 +8599,8 @@ export type SignCounterpartyLineageNode = {
   currency: string | null;
   obligationStatus: string | null;
   sourceFileId: string | null;
+  signerEmails?: string[] | undefined;
+  signerRoleLabels?: string[] | undefined;
 };
 export const zSignCounterpartyLineageNode: z.ZodType<
   SignCounterpartyLineageNode,
@@ -8619,6 +8621,8 @@ export const zSignCounterpartyLineageNode: z.ZodType<
   currency: z.string().nullable(),
   obligationStatus: z.string().nullable(),
   sourceFileId: zId.nullable(),
+  signerEmails: z.array(z.string()).optional(),
+  signerRoleLabels: z.array(z.string()).optional(),
 });
 
 export type SignCounterpartyLatestTerms = {

@@ -514,15 +514,31 @@ export function mergeAuthorizedCounterpartyCandidates(
         const id = sanitizeText(node.id);
         if (!id) continue;
         authorizedIds.add(id);
+        const hasNodeSigners =
+          node.signerEmails !== undefined || node.signerRoleLabels !== undefined;
+        const nodeSigners: CounterpartySignerLike[] = [];
+        for (const email of node.signerEmails ?? []) {
+          const norm = normalizeCounterpartyEmail(email);
+          if (norm) nodeSigners.push({ email: norm, signerRole: 'signer', userId: null });
+        }
+        for (const roleLabel of node.signerRoleLabels ?? []) {
+          const trimmed = sanitizeText(roleLabel);
+          if (trimmed) nodeSigners.push({ roleLabel: trimmed, signerRole: 'signer', userId: null });
+        }
+        const fallbackEmail = hasNodeSigners ? null : groupEmail;
         const existing = byId.get(id);
         if (existing) {
           byId.set(id, {
             ...existing,
-            counterpartyEmail: existing.counterpartyEmail ?? groupEmail,
+            counterpartyEmail: existing.counterpartyEmail ?? fallbackEmail,
             counterpartyName: existing.counterpartyName ?? groupName,
             contractValue: existing.contractValue ?? node.contractValue ?? null,
             currency: existing.currency ?? node.currency ?? null,
             completedAt: existing.completedAt ?? node.completedAt ?? null,
+            signers:
+              nodeSigners.length > 0
+                ? [...(existing.signers ?? []), ...nodeSigners]
+                : existing.signers,
           });
         } else {
           byId.set(id, {
@@ -534,8 +550,9 @@ export function mergeAuthorizedCounterpartyCandidates(
             completedAt: node.completedAt,
             contractValue: node.contractValue,
             currency: node.currency,
-            counterpartyEmail: groupEmail,
+            counterpartyEmail: fallbackEmail,
             counterpartyName: groupName,
+            signers: nodeSigners.length > 0 ? nodeSigners : undefined,
             viewerHasAccess: true,
           });
         }
@@ -575,6 +592,11 @@ export function buildCounterpartyHistory(
   }
 
   const targetEmailSet = new Set<string>(identity.emails);
+  const ignoredCandidateEmails = new Set<string>();
+  for (const email of options?.orgMemberEmails ?? []) {
+    const norm = normalizeCounterpartyEmail(email);
+    if (norm) ignoredCandidateEmails.add(norm);
+  }
   const seenIds = new Set<string>();
   const items: CounterpartyHistoryItem[] = [];
   let excludedConfidentialCount = 0;
@@ -598,7 +620,7 @@ export function buildCounterpartyHistory(
     const candidateEmails = new Set<string>();
     const addCandidateEmail = (raw: string | null | undefined) => {
       const norm = normalizeCounterpartyEmail(raw);
-      if (norm) candidateEmails.add(norm);
+      if (norm && !ignoredCandidateEmails.has(norm)) candidateEmails.add(norm);
     };
     addCandidateEmail(candidate.counterpartyEmail);
     for (const person of candidatePeople) {
