@@ -390,6 +390,22 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Internal staff recovery note on a 1-3 star CSAT alert; scrubbed on PDPL erasure of the contact or redacted on free-text match (#12508)',
   },
+  // Sales Order returns, exchanges, and warranty claims (#12631, Wave H5): customer reason, evidence note, and staff resolution note are scrubbed on PDPL erasure and redacted on free-text match while retaining order/accounting links.
+  'ludy_crm.order_return_claim.reason': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Customer-submitted reason on a sales order return, exchange, or warranty claim; scrubbed to [REDACTED] on PDPL erasure of the contact or redacted on free-text match (#12631)',
+  },
+  'ludy_crm.order_return_claim.evidence_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional customer evidence note on a sales order return, exchange, or warranty claim; cleared on PDPL erasure of the contact or redacted on free-text match (#12631)',
+  },
+  'ludy_crm.order_return_claim.resolution_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal staff resolution note on a sales order return, exchange, or warranty claim; cleared on PDPL erasure of the contact or redacted on free-text match (#12631)',
+  },
   // CRM Contact & Company profile tags (#11198): free-text labels cleared for erased persons and matching tags removed on mention redaction.
   'ludy_crm.party_profile.tags': {
     kind: 'free_text',
@@ -5673,6 +5689,90 @@ async function findPersonalData(
       });
     }
   }
+  // Sales Order return/exchange/warranty claims (#12631, Wave H5): add person-linked reason, evidence_note, and resolution_note not already matched by the generic free-text scan above.
+  const seenReturnReasonIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.order_return_claim.reason' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const seenReturnEvidenceIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.order_return_claim.evidence_note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const seenReturnResolutionIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.order_return_claim.resolution_note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const returnClaimRows = await sql<{
+    id: string;
+    has_reason: boolean;
+    has_evidence_note: boolean;
+    has_resolution_note: boolean;
+    row: Record<string, unknown>;
+  }>`
+    SELECT DISTINCT ON (orc.id)
+           orc.id,
+           (orc.reason <> ${REDACTED_MARK}) AS has_reason,
+           (orc.evidence_note IS NOT NULL) AS has_evidence_note,
+           (orc.resolution_note IS NOT NULL) AS has_resolution_note,
+           pg_catalog.jsonb_build_object(
+             'id', orc.id,
+             'party_id', orc.party_id,
+             'sales_order_id', orc.sales_order_id,
+             'claim_type', orc.claim_type,
+             'status', orc.status,
+             'reason', orc.reason,
+             'evidence_note', orc.evidence_note,
+             'resolution_note', orc.resolution_note
+           ) AS row
+      FROM ludy_crm.order_return_claim orc
+      JOIN ludy_crm.sales_order so ON so.org_id = orc.org_id AND so.id = orc.sales_order_id
+      JOIN ludy_kernel.party lp
+        ON lp.org_id = orc.org_id
+       AND lp.kind = 'person'
+       AND lp.id IN (orc.party_id, so.party_id)
+     WHERE orc.org_id = ${orgId}::uuid
+       AND orc.erased_at IS NULL
+       AND (orc.reason <> ${REDACTED_MARK} OR orc.evidence_note IS NOT NULL OR orc.resolution_note IS NOT NULL)
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = orc.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
+     ORDER BY orc.id, orc.updated_at DESC
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (returnClaimRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  const returnReasonEntry = PERSONAL_DATA_COLUMNS['ludy_crm.order_return_claim.reason'];
+  const returnEvidenceEntry = PERSONAL_DATA_COLUMNS['ludy_crm.order_return_claim.evidence_note'];
+  const returnResolutionEntry = PERSONAL_DATA_COLUMNS['ludy_crm.order_return_claim.resolution_note'];
+  for (const r of returnClaimRows.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (r.has_reason && !seenReturnReasonIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.order_return_claim.reason',
+        handling: returnReasonEntry.handling,
+        reason: returnReasonEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+    if (r.has_evidence_note && !seenReturnEvidenceIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.order_return_claim.evidence_note',
+        handling: returnEvidenceEntry.handling,
+        reason: returnEvidenceEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+    if (r.has_resolution_note && !seenReturnResolutionIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.order_return_claim.resolution_note',
+        handling: returnResolutionEntry.handling,
+        reason: returnResolutionEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+  }
   // CRM Contact & Company profile tags (#11198): add person-linked non-empty tags not already matched by the generic free-text scan above.
   const seenPartyProfileTagIds = new Set(
     matches.filter((m) => m.column === 'ludy_crm.party_profile.tags' && m.rowId !== null).map((m) => m.rowId!),
@@ -6136,6 +6236,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.customer_feedback.comment',
   'ludy_crm.customer_feedback.display_name',
   'ludy_crm.customer_feedback.recovery_note',
+  'ludy_crm.order_return_claim.reason',
+  'ludy_crm.order_return_claim.evidence_note',
+  'ludy_crm.order_return_claim.resolution_note',
   'ludy_crm.custom_field_definition.name',
   'ludy_crm.custom_field_definition.options',
   'ludy_crm.custom_field_value.text_value',
@@ -7161,6 +7264,60 @@ export const personalDataErase = defineCommand({
         add('ludy_crm.customer_feedback.comment', clearedFeedback.filter((r) => r.had_comment).length);
         add('ludy_crm.customer_feedback.display_name', clearedFeedback.filter((r) => r.had_display_name).length);
         add('ludy_crm.customer_feedback.recovery_note', clearedFeedback.filter((r) => r.had_recovery_note).length);
+
+        const { rows: clearedReturnClaims } = await sql<{
+          had_reason: boolean;
+          had_evidence_note: boolean;
+          had_resolution_note: boolean;
+        }>`
+          WITH RECURSIVE cluster(id, depth) AS (
+            SELECT p.id, 0
+              FROM ludy_kernel.party p
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND (p.id = ANY(${linkedPartyIds}::uuid[]) OR p.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+               AND p.kind = 'person'
+            UNION
+            SELECT p.id, c.depth + 1
+              FROM cluster c
+              JOIN ludy_kernel.party p
+                ON p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of = c.id
+             WHERE c.depth < 10
+          )
+          UPDATE ludy_crm.order_return_claim orc
+             SET reason = ${REDACTED_MARK},
+                 evidence_note = NULL,
+                 resolution_note = NULL,
+                 erased_at = COALESCE(orc.erased_at, ${ctx.now}),
+                 updated_at = ${ctx.now}
+            FROM (
+              SELECT id, reason, evidence_note, resolution_note
+                FROM ludy_crm.order_return_claim
+               WHERE org_id = ${ctx.orgId}::uuid
+            ) o
+           WHERE orc.org_id = ${ctx.orgId}::uuid
+             AND orc.id = o.id
+             AND (
+               orc.party_id IN (SELECT id FROM cluster)
+               OR EXISTS (
+                 SELECT 1
+                   FROM ludy_crm.sales_order so
+                  WHERE so.org_id = orc.org_id
+                    AND so.id = orc.sales_order_id
+                    AND so.party_id IN (SELECT id FROM cluster)
+               )
+             )
+             AND (
+               orc.erased_at IS NULL
+               OR orc.reason <> ${REDACTED_MARK}
+               OR orc.evidence_note IS NOT NULL
+               OR orc.resolution_note IS NOT NULL
+             )
+           RETURNING (o.reason <> ${REDACTED_MARK}) AS had_reason,
+                     (o.evidence_note IS NOT NULL) AS had_evidence_note,
+                     (o.resolution_note IS NOT NULL) AS had_resolution_note`.execute(ctx.trx);
+        add('ludy_crm.order_return_claim.reason', clearedReturnClaims.filter((r) => r.had_reason).length);
+        add('ludy_crm.order_return_claim.evidence_note', clearedReturnClaims.filter((r) => r.had_evidence_note).length);
+        add('ludy_crm.order_return_claim.resolution_note', clearedReturnClaims.filter((r) => r.had_resolution_note).length);
       } finally {
         await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
       }
@@ -11695,6 +11852,42 @@ export const personalDataErase = defineCommand({
              AND ${feedbackRecoveryPred}
            RETURNING cf.id`.execute(ctx.trx);
         add('ludy_crm.customer_feedback.recovery_note', redactedFeedbackRecoveryNotes.length);
+
+        // Sales Order return/exchange/warranty claims (#12631, Wave H5): redact third-party free-text mentions
+        // in reason, evidence_note, and resolution_note inside the ludy.pdpl_erase guard window.
+        const returnReasonPred = freeTextMatch(probe, sql.ref('orc.reason'));
+        const returnEvidencePred = freeTextMatch(probe, sql.ref('orc.evidence_note'));
+        const returnResolutionPred = freeTextMatch(probe, sql.ref('orc.resolution_note'));
+
+        const { rows: redactedReturnReasons } = await sql<{ id: string }>`
+          UPDATE ludy_crm.order_return_claim orc
+             SET reason = COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('orc.reason'), REDACTED_MARK)}, 1000)), ''), ${REDACTED_MARK}),
+                 updated_at = ${ctx.now}
+           WHERE orc.org_id = ${ctx.orgId}::uuid
+             AND orc.reason <> ${REDACTED_MARK}
+             AND ${returnReasonPred}
+           RETURNING orc.id`.execute(ctx.trx);
+        add('ludy_crm.order_return_claim.reason', redactedReturnReasons.length);
+
+        const { rows: redactedReturnEvidence } = await sql<{ id: string }>`
+          UPDATE ludy_crm.order_return_claim orc
+             SET evidence_note = NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('orc.evidence_note'), REDACTED_MARK)}, 500)), ''),
+                 updated_at = ${ctx.now}
+           WHERE orc.org_id = ${ctx.orgId}::uuid
+             AND orc.evidence_note IS NOT NULL
+             AND ${returnEvidencePred}
+           RETURNING orc.id`.execute(ctx.trx);
+        add('ludy_crm.order_return_claim.evidence_note', redactedReturnEvidence.length);
+
+        const { rows: redactedReturnResolution } = await sql<{ id: string }>`
+          UPDATE ludy_crm.order_return_claim orc
+             SET resolution_note = NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('orc.resolution_note'), REDACTED_MARK)}, 1000)), ''),
+                 updated_at = ${ctx.now}
+           WHERE orc.org_id = ${ctx.orgId}::uuid
+             AND orc.resolution_note IS NOT NULL
+             AND ${returnResolutionPred}
+           RETURNING orc.id`.execute(ctx.trx);
+        add('ludy_crm.order_return_claim.resolution_note', redactedReturnResolution.length);
       } finally {
         await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
       }

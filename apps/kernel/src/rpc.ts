@@ -672,6 +672,7 @@ import {
   draftSocialQuoteForTestimonial,
   suggestTestimonialsForLandingPage,
 } from './crm-feedback-ai.ts';
+import { crmOrderReturnAi, draftTriageForOrderReturn } from './crm-order-return-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -2308,6 +2309,14 @@ export function createRpcHandler(
         : null,
       suggestLandingTestimonials: socialWriter?.suggestLandingTestimonials
         ? socialWriter.suggestLandingTestimonials.bind(socialWriter)
+        : null,
+    },
+    suggestionBudget(),
+  );
+  const crmOrderReturnCoworker = crmOrderReturnAi(
+    {
+      draftOrderReturnTriage: conversationReader?.draftOrderReturnTriage
+        ? conversationReader.draftOrderReturnTriage.bind(conversationReader)
         : null,
     },
     suggestionBudget(),
@@ -6714,6 +6723,23 @@ export function createRpcHandler(
         ),
         draftSocialQuote: os.crm.feedback.draftSocialQuote.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => draftSocialQuoteForTestimonial(runtime, crmFeedbackCoworker, orgId, actor, input)),
+        ),
+      },
+      orderReturns: {
+        list: os.crm.orderReturns.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.order_return_claim.list', input, { actor, orgId })),
+        ),
+        get: os.crm.orderReturns.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.order_return_claim.get', input, { actor, orgId })),
+        ),
+        create: os.crm.orderReturns.create.handler(crmCommand('crm.order_return_claim.create')),
+        decide: os.crm.orderReturns.decide.handler(crmCommand('crm.order_return_claim.decide')),
+        close: os.crm.orderReturns.close.handler(crmCommand('crm.order_return_claim.close')),
+        createReplacementDraft: os.crm.orderReturns.createReplacementDraft.handler(
+          crmCommand('crm.order_return_claim.create_replacement_draft'),
+        ),
+        draftTriage: os.crm.orderReturns.draftTriage.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftTriageForOrderReturn(runtime, crmOrderReturnCoworker, orgId, actor, input)),
         ),
       },
       dealSetting: {

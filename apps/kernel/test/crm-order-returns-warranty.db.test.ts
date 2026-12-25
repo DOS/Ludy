@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Product-flow DB tests for Wave H5 #12631 (Sales Order Returns, Exchanges & Warranty Claims):
+// - Quote line optional warrantyMonths propagates to Sales Order on acceptance and direct order creation.
+// - Public Order Page (/-/order#<token>) displays active digital warranty badge & accepts return/exchange/warranty claims.
+// - Customer Hub (/-/customer#<token>) exposes warrantyLines & XOR-masked returnClaimTargetRef and accepts inline claims.
+// - Human decision (approved_exchange), 1-click 0-payable replacement Sales Order draft (pending_confirmation, 100% discount),
+//   duplicate replacement guard, claim close, and 30-day SKU defect/return spike detection (>= 3 claims).
+// - Dy grounded triage works with AI off (deterministic fallback) and AI on (mocked Dy generator).
+// Security, RLS, RBAC, PDPL, org_purge, wake, and AI kill-switch invariants stay in test/invariant/crm-order-returns-warranty.db.test.ts.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  CustomerPortalLinkCreated,
+  CustomerPortalPublicHub,
+  OrderLinkCreated,
+  OrderReturnClaimItem,
+  OrderReturnClaimListResult,
+  OrderReturnClaimReplacementCreated,
+  SalesOrder,
+} from '@ludy/kernel-contract';
+import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import { crmOrderReturnAi, draftTriageForOrderReturn } from '../src/crm-order-return-ai.ts';
+import { customerPortalReturnClaimSubmit, customerPortalView } from '../src/customer-portal-link.ts';
+import { orderReturnClaimSubmit, orderView } from '../src/order-link.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('Sales Order Returns, Exchanges & Warranty Claims product flows (#12631)', () => {
+  const dbName = `ludy_test_returns_flows_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool | undefined;
+  let db!: Db;
+  let rt!: Runtime;
+
+  const asUser = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    mfaAt: Math.floor(Date.now() / 1000),
+    sessionId: randomUUID(),
+  });
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  beforeAll(async () => {
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    db = createDb(pool);
+
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
+    });
+  }, 240_000);
+
+  afterAll(async () => {
+    await pool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    try {
+      await root.query(
+        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+        [dbName],
+      );
+      await root.query(`DROP DATABASE IF EXISTS ${dbName}`);
+    } finally {
+      await root.end();
+    }
+  });
+
+  it('runs end-to-end warranty propagation, Order Page & Customer Hub claims, human decision, 0-payable replacement order, SKU spike, and Dy triage', async () => {
+    const owner = await upsertIdentity(db, {
+      issuer: 'returns-flows-12631',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@returns-flows.test`,
+      name: null,
+    });
+    const member = await upsertIdentity(db, {
+      issuer: 'returns-flows-12631',
+      subject: `member-${randomUUID()}`,
+      email: `member-${randomUUID().slice(0, 8)}@returns-flows.test`,
+      name: null,
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), 'Cua Hang Gia Dung Flow');
+    await admin((c) =>
+      c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]),
+    );
+
+    const { partyId } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Le Minh Chau', email: 'minhchau@returns-flows.test', phone: '0909888777' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 1. Create three delivered orders for the same product description so we can verify public Order Page,
+    // Customer Hub inline claim, replacement order draft, and 30-day SKU defect spike (>= 3 claims).
+    const makeDeliveredOrder = async (warrantyMonths: number | null) => {
+      const order = await rt.execute<SalesOrder>(
+        'crm.sales_order.create_direct',
+        {
+          partyId,
+          currency: 'VND',
+          lines: [
+            {
+              kind: 'item',
+              description: 'Noi chien khong dau Aero 5L',
+              unit: 'cai',
+              quantity: '2',
+              unitPrice: '1800000',
+              vatRate: '10%',
+              warrantyMonths,
+            },
+          ],
+        },
+        { actor: asUser(member), orgId },
+      );
+      expect(order.lines[0]?.warrantyMonths).toBe(warrantyMonths);
+      await rt.execute(
+        'crm.sales_order.deliver',
+        { orderId: order.id, lineNo: 1, quantity: '2' },
+        { actor: asUser(member), orgId },
+      );
+      return order;
+    };
+
+    const order1 = await makeDeliveredOrder(12);
+    const order2 = await makeDeliveredOrder(12);
+    const order3 = await makeDeliveredOrder(12);
+
+    // 2. Public Order Page (/-/order#<token>) shows active 12-month warranty and accepts self-service claim.
+    const orderLink1 = await rt.execute<OrderLinkCreated>(
+      'crm.sales_order.link_create',
+      { orderId: order1.id },
+      { actor: asUser(member), orgId },
+    );
+    const pubOrderBefore = await orderView(rt, { token: orderLink1.token });
+    expect(pubOrderBefore).not.toBeNull();
+    expect(pubOrderBefore?.lines[0]?.warrantyMonths).toBe(12);
+    expect(pubOrderBefore?.lines[0]?.warrantyStatus).toBe('active');
+    expect(pubOrderBefore?.lines[0]?.warrantyExpiresOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(pubOrderBefore?.returnClaims).toEqual([]);
+
+    const submit1 = await orderReturnClaimSubmit(rt, {
+      token: orderLink1.token,
+      lineNo: 1,
+      claimType: 'exchange',
+      quantity: '1',
+      reason: 'Nut cam ung bi liet mot ben khi mo hop',
+      evidenceNote: 'Serial AF-001',
+    });
+    expect(submit1).toMatchObject({
+      status: 'submitted',
+      claimType: 'exchange',
+      claimStatus: 'submitted',
+      lineNo: 1,
+      quantity: '1',
+      warrantyMonths: 12,
+      warrantyValidAtClaim: true,
+    });
+
+    // Public orderView reflects the newly submitted claim.
+    const pubOrderAfter = await orderView(rt, { token: orderLink1.token });
+    expect(pubOrderAfter?.returnClaims).toHaveLength(1);
+    expect(pubOrderAfter?.returnClaims[0]?.status).toBe('submitted');
+
+    // 3. Customer Hub (/-/customer#<token>) exposes warrantyLines & XOR-masked returnClaimTargetRef and accepts inline claim on order2.
+    const portalLink = await rt.execute<CustomerPortalLinkCreated>(
+      'crm.customer_portal.link_create',
+      { partyId },
+      { actor: asUser(member), orgId },
+    );
+    const hubBefore = (await customerPortalView(rt, { token: portalLink.token })) as CustomerPortalPublicHub | null;
+    expect(hubBefore).not.toBeNull();
+    const hubOrder2 = hubBefore?.orders.find((o) => o.number === order2.number);
+    expect(hubOrder2).toBeDefined();
+    expect(hubOrder2?.returnClaimTargetRef).toMatch(/^[0-9a-f]{32}$/);
+    expect(hubOrder2?.warrantyLines).toHaveLength(1);
+    expect(hubOrder2?.warrantyLines[0]?.warrantyStatus).toBe('active');
+    expect(hubOrder2?.warrantyLines[0]?.hasOpenClaim).toBe(false);
+
+    const submit2 = await customerPortalReturnClaimSubmit(rt, {
+      token: portalLink.token,
+      targetRef: hubOrder2!.returnClaimTargetRef!,
+      lineNo: 1,
+      claimType: 'warranty',
+      quantity: '1',
+      reason: 'Quat gio keu to khi chay o nhiet do cao',
+    });
+    expect(submit2).toMatchObject({
+      status: 'submitted',
+      claimType: 'warranty',
+      claimStatus: 'submitted',
+      warrantyValidAtClaim: true,
+    });
+
+    // 4. Third claim on order3 pushes the same SKU to 3 claims in 30 days -> triggers SKU defect spike!
+    const claim3 = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      {
+        salesOrderId: order3.id,
+        lineNo: 1,
+        claimType: 'warranty',
+        quantity: '1',
+        reason: 'Loi cam bien nhiet do tren lo san pham moi',
+      },
+      { actor: asUser(member), orgId },
+    );
+    expect(claim3.skuClaimCount30d).toBe(3);
+    expect(claim3.skuDefectSpike).toBe(true);
+
+    // 5. Queue list shows summary counts and SKU defect spike list.
+    const queue = await rt.query<OrderReturnClaimListResult>(
+      'crm.order_return_claim.list',
+      { status: 'open', limit: 20, offset: 0 },
+      { actor: asUser(member), orgId },
+    );
+    expect(queue.items).toHaveLength(3);
+    expect(queue.summary.openCount).toBe(3);
+    expect(queue.summary.spikeCount).toBe(1);
+    expect(queue.skuSpikes).toHaveLength(1);
+    expect(queue.skuSpikes[0]).toMatchObject({
+      label: 'Noi chien khong dau Aero 5L',
+      claimCount30d: 3,
+      openCount: 3,
+      isSpike: true,
+    });
+
+    // Locate claim 1 (exchange on order1).
+    const claim1 = queue.items.find((i) => i.salesOrderId === order1.id)!;
+    expect(claim1).toBeDefined();
+
+    // 6. Replacement draft is blocked before human approval.
+    await expect(
+      rt.execute('crm.order_return_claim.create_replacement_draft', { claimId: claim1.id }, { actor: asUser(member), orgId }),
+    ).rejects.toMatchObject({ code: 'ORDER_RETURN_CLAIM_NOT_APPROVED_FOR_REPLACEMENT' });
+
+    // Human approves exchange -> 1-click replacement order draft succeeds (pending_confirmation, total = '0', discount = '100').
+    const decided1 = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.decide',
+      { claimId: claim1.id, status: 'approved_exchange', resolutionNote: 'Duyet doi moi 1-1' },
+      { actor: asUser(member), orgId },
+    );
+    expect(decided1.status).toBe('approved_exchange');
+    expect(decided1.decidedBy).toBe(member);
+
+    const repl = await rt.execute<OrderReturnClaimReplacementCreated>(
+      'crm.order_return_claim.create_replacement_draft',
+      { claimId: claim1.id },
+      { actor: asUser(member), orgId },
+    );
+    expect(repl.replacementOrderStatus).toBe('pending_confirmation');
+    expect(repl.claim.replacementOrderId).toBe(repl.replacementOrderId);
+
+    const replOrder = await rt.query<SalesOrder>(
+      'crm.sales_order.get',
+      { orderId: repl.replacementOrderId },
+      { actor: asUser(member), orgId },
+    );
+    expect(replOrder.status).toBe('pending_confirmation');
+    expect(replOrder.total).toBe('0');
+    expect(replOrder.subtotal).toBe('0');
+    expect(replOrder.vatAmount).toBe('0');
+    expect(replOrder.lines[0]?.quantity).toBe('1');
+    expect(replOrder.lines[0]?.discountPercent).toBe('100');
+    expect(replOrder.lines[0]?.warrantyMonths).toBe(12);
+
+    // Second replacement draft for same claim is refused.
+    await expect(
+      rt.execute('crm.order_return_claim.create_replacement_draft', { claimId: claim1.id }, { actor: asUser(member), orgId }),
+    ).rejects.toMatchObject({ code: 'REPLACEMENT_ORDER_ALREADY_CREATED' });
+
+    // 7. Human closes claim1; re-closing or re-deciding a closed claim is refused.
+    const closed1 = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.close',
+      { claimId: claim1.id, resolutionNote: 'Da tao don doi hang' },
+      { actor: asUser(member), orgId },
+    );
+    expect(closed1.status).toBe('closed');
+    expect(closed1.closedBy).toBe(member);
+    await expect(
+      rt.execute('crm.order_return_claim.decide', { claimId: claim1.id, status: 'rejected' }, { actor: asUser(member), orgId }),
+    ).rejects.toMatchObject({ code: 'ORDER_RETURN_CLAIM_CLOSED' });
+
+    // 8. Dy triage works with AI off (deterministic checklist + SKU spike alert + fallback reply) and AI on.
+    const triageOff = await draftTriageForOrderReturn(
+      rt,
+      crmOrderReturnAi({ draftOrderReturnTriage: null }, new DraftBudget()),
+      orgId,
+      asUser(member),
+      { claimId: claim3.id, locale: 'vi' },
+    );
+    expect(triageOff.ai).toBe('off');
+    expect(triageOff.tainted).toBe(false);
+    expect(triageOff.warrantyState).toBe('valid');
+    expect(triageOff.skuDefectSpike).toBe(true);
+    expect(triageOff.skuClaimCount30d).toBe(3);
+    expect(triageOff.recommendedAction).toBe('warranty_repair');
+    expect(triageOff.checklist.length).toBeGreaterThanOrEqual(3);
+    expect(triageOff.replyDraft).toContain(order3.number);
+
+    const triageOn = await draftTriageForOrderReturn(
+      rt,
+      crmOrderReturnAi(
+        {
+          draftOrderReturnTriage: async () => ({
+            kind: 'ok',
+            reply: `Da em xin loi anh/chi ve don ${order3.number} a. Ben em da ghi nhan bao hanh va se lien he kiem tra ngay nhe.`,
+            tainted: true,
+          }),
+        },
+        new DraftBudget(),
+      ),
+      orgId,
+      asUser(member),
+      { claimId: claim3.id, locale: 'vi' },
+    );
+    expect(triageOn.ai).toBe('used');
+    expect(triageOn.tainted).toBe(true);
+    expect(triageOn.replyDraft).toContain(order3.number);
+  });
+});

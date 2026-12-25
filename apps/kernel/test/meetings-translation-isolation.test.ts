@@ -515,6 +515,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_csat_testimonials.sql',
       // #12507 (Wave G3 customer referral codes & automated reward vouchers): org_purge restates the full table list adding ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program ahead of ludy_crm.promo_redemption, preserving the meetings translation policy intact.
       'ludy_crm_referral_rewards.sql',
+      // #12631 (Wave H5 sales order returns, exchanges, and warranty claims): org_purge restates the full table list adding ludy_crm.order_return_claim ahead of ludy_crm.sales_order_delivery, preserving the meetings translation policy intact.
+      'ludy_crm_order_returns_warranty.sql',
     ]);
   });
 });

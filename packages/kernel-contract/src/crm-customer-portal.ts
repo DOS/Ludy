@@ -8,6 +8,11 @@ import { CRM_PROMO_DISCOUNT_KINDS } from './crm-promo-codes.ts';
 import { REFERRAL_VOUCHER_STATUSES } from './crm-referrals.ts';
 import { zPublicOrderVietQr, ORDER_FULFILLMENT_STATUSES } from './crm-sales-orders.ts';
 import { zCustomerPortalPublicFeedbackStatus } from './crm-feedback.ts';
+import {
+  ORDER_RETURN_TARGET_REF_PATTERN,
+  zCustomerPortalPublicWarrantyLine,
+  zPublicOrderReturnClaim,
+} from './crm-order-returns.ts';
 import { QUOTE_PAYMENT_STATUSES } from './crm-quotes.ts';
 import { RETAINER_CADENCES } from './crm-retainers.ts';
 import { SESSION_CREDIT_ENTRY_KINDS } from './crm-service-packs.ts';
@@ -144,6 +149,9 @@ export const zCustomerPortalPublicOrder = z.strictObject({
     shipments: z.array(zCustomerPortalPublicShipment),
   }),
   feedback: zCustomerPortalPublicFeedbackStatus.optional(),
+  returnClaimTargetRef: z.string().regex(ORDER_RETURN_TARGET_REF_PATTERN).nullable().optional(),
+  warrantyLines: z.array(zCustomerPortalPublicWarrantyLine).optional(),
+  returnClaims: z.array(zPublicOrderReturnClaim).optional(),
 });
 export type CustomerPortalPublicOrder = z.infer<typeof zCustomerPortalPublicOrder>;
 
@@ -166,6 +174,9 @@ export const zCustomerPortalPublicBooking = z.strictObject({
   status: z.enum(['confirmed', 'pending', 'cancelled']),
   locationKind: z.string(),
   feedback: zCustomerPortalPublicFeedbackStatus.optional(),
+  returnClaimTargetRef: z.string().regex(ORDER_RETURN_TARGET_REF_PATTERN).nullable().optional(),
+  warrantyLines: z.array(zCustomerPortalPublicWarrantyLine).optional(),
+  returnClaims: z.array(zPublicOrderReturnClaim).optional(),
 });
 export type CustomerPortalPublicBooking = z.infer<typeof zCustomerPortalPublicBooking>;
 

@@ -56,6 +56,7 @@ type DirectLineDraft = {
   // exactly that text, also after an edit was undone, it is not re-read as a locale string: "1.125" VND is not 1125 (#12309).
   systemUnitPrice?: string;
   vatRate: string;
+  warrantyMonths: string;
   stockItemId: string | null;
   stockSku: string | null;
   stockOnHand: string | null;
@@ -96,6 +97,7 @@ function emptyLine(defaultVat: string): DirectLineDraft {
     quantity: '1',
     unitPrice: '',
     vatRate: defaultVat,
+    warrantyMonths: '',
     stockItemId: null,
     stockSku: null,
     stockOnHand: null,
@@ -642,6 +644,7 @@ export function InboxDirectOrderSection({
       unitPrice: l.unitPrice,
       systemUnitPrice: l.unitPrice,
       vatRate: l.vatRate,
+      warrantyMonths: '',
       stockItemId: l.stockItemId,
       stockSku: null,
       stockOnHand: null,
@@ -685,6 +688,7 @@ export function InboxDirectOrderSection({
       unitPrice: built.unitPrice,
       systemUnitPrice: built.unitPrice,
       vatRate: defaultVat,
+      warrantyMonths: '',
       stockItemId: built.stockItemId,
       stockSku: built.stockSku,
       stockOnHand: built.stockOnHand ?? null,
@@ -738,6 +742,7 @@ export function InboxDirectOrderSection({
           unitPrice: l.unitPrice ?? '',
           systemUnitPrice: l.unitPrice ?? '',
           vatRate: l.vatRate ?? defaultVat,
+          warrantyMonths: '',
           stockItemId: l.stockItemId ?? null,
           stockSku: l.stockSku ?? null,
           stockOnHand: l.stockOnHand ?? null,
@@ -867,6 +872,12 @@ export function InboxDirectOrderSection({
         setValidationError(t('lineNumbersInvalid'));
         return;
       }
+      const warrantyRaw = line.warrantyMonths.trim();
+      const warrantyParsed = warrantyRaw === '' ? null : Number(warrantyRaw);
+      const warrantyMonths =
+        warrantyParsed !== null && Number.isInteger(warrantyParsed) && warrantyParsed >= 1 && warrantyParsed <= 120
+          ? warrantyParsed
+          : null;
       prepared.push({
         kind: 'item',
         description: desc,
@@ -876,6 +887,7 @@ export function InboxDirectOrderSection({
         discountPercent: '0',
         vatRate: line.vatRate,
         ...(line.stockItemId ? { stockItemId: line.stockItemId } : {}),
+        ...(warrantyMonths !== null ? { warrantyMonths } : {}),
       });
     }
     if (prepared.length === 0) {
@@ -1347,6 +1359,18 @@ export function InboxDirectOrderSection({
                       ))}
                     </NativeSelect>
                   </div>
+                  <Input
+                    aria-label={t('lineWarrantyLabel', { no: String(index + 1) })}
+                    placeholder={t('lineWarrantyPlaceholder')}
+                    inputMode="numeric"
+                    value={line.warrantyMonths}
+                    onChange={(e) =>
+                      updateLine(line.key, {
+                        warrantyMonths: e.target.value.replace(/[^\d]/g, '').slice(0, 3),
+                      })
+                    }
+                    data-testid={`inbox-order-line-warranty-${index}`}
+                  />
                   {line.floorUnitPrice && (() => {
                     const parsedPrice = resolveLineUnitPrice(line, orgMinorUnits);
                     if (!parsedPrice) return null;

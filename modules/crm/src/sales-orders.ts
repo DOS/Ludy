@@ -178,7 +178,7 @@ export const quoteAccept = defineCommand({
     if (!quote.issuer_entity_id || !quote.buyer_name) throw new DomainError('QUOTE_INCOMPLETE', 422, 'Báo giá chưa đủ thông tin người bán và người mua');
     const lines = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
-      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
+      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected', 'warranty_months'])
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', quote.id)
       .orderBy('line_no')
@@ -333,6 +333,7 @@ export const quoteAccept = defineCommand({
             amount: l.amount,
             vat_amount: l.vat_amount,
             stock_item_id: l.stock_item_id,
+            warranty_months: l.warranty_months,
           })),
         )
         .execute();
@@ -483,7 +484,7 @@ async function ensurePublicAcceptedSalesOrder(
   }
   const lines = await ctx.trx
     .selectFrom('ludy_crm.quote_line')
-    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected', 'warranty_months'])
     .where('org_id', '=', ctx.orgId)
     .where('quote_id', '=', quote.id)
     .orderBy('line_no')
@@ -589,6 +590,7 @@ async function ensurePublicAcceptedSalesOrder(
           amount: l.amount,
           vat_amount: l.vat_amount,
           stock_item_id: l.stock_item_id,
+          warranty_months: l.warranty_months,
         })),
       )
       .execute();
@@ -951,6 +953,7 @@ interface DirectOrderLineRow {
   amount: string;
   vat_amount: string;
   stock_item_id: string | null;
+  warranty_months: number | null;
 }
 
 function computeDirectOrderRows(
@@ -974,6 +977,7 @@ function computeDirectOrderRows(
         amount: '0',
         vat_amount: '0',
         stock_item_id: null,
+        warranty_months: null,
       };
     }
     if (money(line.quantity).lessThanOrEqualTo(0) || money(line.unitPrice).lessThanOrEqualTo(0)) {
@@ -1010,6 +1014,7 @@ function computeDirectOrderRows(
       amount: totals.amount,
       vat_amount: totals.vatAmount,
       stock_item_id: line.stockItemId ?? null,
+      warranty_months: line.warrantyMonths ?? null,
     };
   });
   const sums = sumLineTotals(rows.filter((r) => r.kind === 'item').map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
@@ -1334,6 +1339,7 @@ export const salesOrderCreateDirect = defineCommand({
           amount: l.amount,
           vat_amount: l.vat_amount,
           stock_item_id: l.stock_item_id,
+          warranty_months: l.warranty_months,
         })),
       )
       .execute();
@@ -1516,7 +1522,7 @@ export const buyerOf = (r: { buyer_name: string; buyer_tax_code: string | null; 
 export async function loadLines(ctx: Reader, orderId: string) {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.sales_order_line')
-    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'])
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'warranty_months'])
     .where('org_id', '=', ctx.orgId)
     .where('order_id', '=', orderId)
     .orderBy('line_no')
@@ -1533,6 +1539,7 @@ export async function loadLines(ctx: Reader, orderId: string) {
     amount: money(l.amount).toFixed(),
     vatAmount: money(l.vat_amount).toFixed(),
     stockItemId: l.stock_item_id,
+    warrantyMonths: l.warranty_months,
   }));
 }
 

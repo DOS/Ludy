@@ -24,7 +24,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderReturnClaimsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailApiMessagesInput, zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailSequencesInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -2801,6 +2801,64 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       },
       annotations: READ_ONLY,
       read: run('crm.mcp.feedback_list'),
+      rows: (value) => rowCount(value.items),
+    },
+    {
+      name: 'ludy_crm_order_return_claims',
+      title: 'Sales order returns, exchanges, and warranty claims',
+      description:
+        'Lists order-bound return, exchange, and warranty claims for the organization with strictly zero customer PII (returns id, salesOrderId, lineNo, partyId, stockItemId, claimType, status, warrantyState, skuClaimCount30d, skuDefectSpike, and Vietnam submittedOn date; never returns customer reason, evidenceNote, resolutionNote, customer names, phones, or emails). Use after engage.order_return_claim_received wakes to inspect open claims and SKU defect spikes. Read only.',
+      module: 'crm',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          bucket: { enum: ['open', 'decided', 'closed', 'all'] },
+          limit: { type: 'integer', minimum: 1, maximum: 50 },
+        },
+        additionalProperties: false,
+      },
+      argsSchema: zMcpOrderReturnClaimsInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                salesOrderId: { type: 'string' },
+                lineNo: { type: 'integer' },
+                partyId: { type: 'string' },
+                stockItemId: { type: ['string', 'null'] },
+                claimType: { enum: [...ORDER_RETURN_CLAIM_TYPES] },
+                status: { enum: [...ORDER_RETURN_CLAIM_STATUSES] },
+                warrantyState: { enum: [...ORDER_WARRANTY_WAKE_STATES] },
+                skuClaimCount30d: { type: 'integer' },
+                skuDefectSpike: { type: 'boolean' },
+                submittedOn: { type: 'string' },
+              },
+              required: [
+                'id',
+                'salesOrderId',
+                'lineNo',
+                'partyId',
+                'stockItemId',
+                'claimType',
+                'status',
+                'warrantyState',
+                'skuClaimCount30d',
+                'skuDefectSpike',
+                'submittedOn',
+              ],
+            },
+          },
+          tainted: { enum: [true] },
+        },
+        required: ['items', 'tainted'],
+      },
+      annotations: READ_ONLY,
+      read: run('crm.mcp.order_return_claims'),
       rows: (value) => rowCount(value.items),
     },
     {
