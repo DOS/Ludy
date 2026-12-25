@@ -68926,7 +68926,7 @@ export const en = {
       },
       globalSteps: {
         depreciation_fixed_assets: { title: 'Fixed-asset depreciation & amortization (1510 / 1610)' },
-        allocation_prepaid_tools: { title: 'Prepaid expense allocation (1300)' },
+        allocation_prepaid_tools: { title: 'Prepaid expense allocation (1300)', count: '{count} prepaid items' },
       },
       csv: {
         export: 'Export CSV',
@@ -71456,6 +71456,7 @@ export const en = {
       exportFailed: 'Could not save the CSV file. Please try again.',
       headers: {
         daysLeft: 'Days left',
+        deadlineCheck: 'Deadline check',
         legalBasis: 'Legal basis',
         currency: 'Currency',
         filingStatus: 'Filing status',

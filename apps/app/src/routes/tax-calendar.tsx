@@ -543,8 +543,8 @@ export function TaxCalendarPage() {
 
   const hub = hubQuery.data;
   const kpis = useMemo(
-    () => (hub ? computeTaxCalendarKpis(hub.items, hub.summary, bookCurrency) : null),
-    [hub, bookCurrency],
+    () => (hub ? computeTaxCalendarKpis(hub.items, hub.summary) : null),
+    [hub],
   );
   const visibleItems = useMemo(
     () => (hub ? sortTaxCalendarItems(filterTaxCalendarItems(hub.items, filter)) : []),
@@ -563,6 +563,7 @@ export function TaxCalendarPage() {
           obligation: t('columns.obligation'),
           period: t('columns.period'),
           legalBasis: t('csv.headers.legalBasis'),
+          deadlineCheck: t('csv.headers.deadlineCheck'),
           estimatedPayable: t('columns.estimatedPayable'),
           currency: t('csv.headers.currency'),
           readiness: t('columns.readiness'),
@@ -576,6 +577,7 @@ export function TaxCalendarPage() {
         period: (item) => formatTaxCalendarPeriod(item.period, locale),
         readiness: (item) => t(`readiness.${item.readiness}`),
         filingStatus: (item) => t(`filingStatus.${item.filingStatus}`),
+        unconfirmed: tt('unconfirmedShort'),
       },
     }),
   });

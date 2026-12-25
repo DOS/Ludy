@@ -68959,7 +68959,7 @@ export const vi = {
       },
       globalSteps: {
         depreciation_fixed_assets: { title: 'Khấu hao tài sản cố định & tài sản vô hình (1510 / 1610)' },
-        allocation_prepaid_tools: { title: 'Phân bổ chi phí trả trước (1300)' },
+        allocation_prepaid_tools: { title: 'Phân bổ chi phí trả trước (1300)', count: '{count} khoản trả trước' },
       },
       csv: {
         export: 'Xuất CSV',
@@ -71462,6 +71462,7 @@ export const vi = {
       exportFailed: 'Không lưu được tệp CSV. Vui lòng thử lại.',
       headers: {
         daysLeft: 'Số ngày còn lại',
+        deadlineCheck: 'Tình trạng xác nhận hạn',
         legalBasis: 'Căn cứ pháp lý',
         currency: 'Tiền tệ',
         filingStatus: 'Trạng thái nộp',

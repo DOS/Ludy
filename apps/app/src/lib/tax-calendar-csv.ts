@@ -136,6 +136,7 @@ export interface TaxCalendarCsvLabels {
       | 'obligation'
       | 'period'
       | 'legalBasis'
+      | 'deadlineCheck'
       | 'estimatedPayable'
       | 'currency'
       | 'readiness'
@@ -151,6 +152,8 @@ export interface TaxCalendarCsvLabels {
   period: (item: TaxCalendarHubItem) => string;
   readiness: (item: TaxCalendarHubItem) => string;
   filingStatus: (item: TaxCalendarHubItem) => string;
+  /** The caveat for a deadline no accountant has confirmed yet. */
+  unconfirmed: string;
 }
 
 /** The Vietnamese tax calendar rows on screen, in the order they are shown. */
@@ -167,6 +170,7 @@ export function buildTaxCalendarCsv(input: {
       h.obligation,
       h.period,
       h.legalBasis,
+      h.deadlineCheck,
       h.estimatedPayable,
       h.currency,
       h.readiness,
@@ -182,6 +186,7 @@ export function buildTaxCalendarCsv(input: {
       textCell(input.labels.obligation(item)),
       textCell(input.labels.period(item)),
       textCell(item.legalBasis),
+      textCell(item.confirmed ? '' : input.labels.unconfirmed),
       decimalCell(item.estimatedAmountVnd),
       textCell(item.estimatedAmountVnd === null ? '' : input.bookCurrency),
       textCell(input.labels.readiness(item)),

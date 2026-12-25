@@ -71,7 +71,6 @@ const { PeriodicOpsPanel } = await import('../src/components/periodic-ops-panel.
 const { InternationalTaxCalendarView, TaxCalendarPage } = await import('../src/routes/tax-calendar.tsx');
 const { buildGlobalMilestonesCsv, buildPeriodicOpsCsv, buildTaxCalendarCsv, complianceCsvFilename, computeGlobalComplianceMilestones } =
   await import('../src/lib/tax-calendar-csv.ts');
-const { computeTaxCalendarKpis } = await import('../src/lib/tax-calendar-hub.ts');
 
 const VN_ORG = { slug: 'acme', role: 'owner', baseCurrency: 'VND', localizationPack: 'vn' };
 const GLOBAL_ORG = { slug: 'acme', role: 'owner', baseCurrency: 'USD', localizationPack: 'global' };
@@ -110,7 +109,7 @@ const ITEM: TaxCalendarHubItem = {
   doneMarked: false,
   canMark: true,
   receipt: null,
-  estimatedAmountVnd: '5000.75',
+  estimatedAmountVnd: '5000000',
   blockerCount: 0,
   attentionCount: 0,
   readinessNotes: [],
@@ -139,8 +138,8 @@ const HUB: TaxCalendarHubOut = {
     filedCount: 0,
     receiptStoredCount: 0,
     fctOpenCount: 1,
-    estimatedOpenOutflowVnd: '5000.75',
-    estimatedFctOutflowVnd: '120.5',
+    estimatedOpenOutflowVnd: '5000000',
+    estimatedFctOutflowVnd: '120000',
   },
   items: [ITEM],
   truncated: false,
@@ -172,6 +171,7 @@ describe('PeriodicOpsPanel (#12743)', () => {
     const text = textOf(render(panel, { locale, org: GLOBAL_ORG, currency: 'VND' }));
     expect(text).toContain('1510 / 1610');
     expect(text).toContain('(1300)');
+    expect(text).not.toContain('công cụ dụng cụ');
     expect(text).not.toMatch(/\b(?:214|242)\b|VND|₫/);
     expect(text).toContain('$');
   });
@@ -193,16 +193,11 @@ describe('PeriodicOpsPanel (#12743)', () => {
 });
 
 describe('Tax Compliance Calendar (#12743)', () => {
-  it('formats a Vietnamese org with a USD book in USD, decimals kept', () => {
-    const text = textOf(render(<TaxCalendarPage />, { locale: 'en', org: { ...VN_ORG, baseCurrency: 'USD' } }));
-    expect(text).toContain('5,000.75');
-    expect(text).toContain('120.5');
-    expect(text).not.toMatch(/VND|₫/);
-  });
-
-  it('keeps whole VND for a VND book', () => {
-    expect(computeTaxCalendarKpis([ITEM], HUB.summary).estimatedPayableVnd).toBe('5001');
-    expect(computeTaxCalendarKpis([ITEM], HUB.summary, 'USD').estimatedPayableVnd).toBe('5000.75');
+  // The vn pack requires a VND book and a Global org gets the other view, so VND is the only currency reachable here.
+  it('shows a Vietnamese org its amounts in the VND book currency', () => {
+    const text = textOf(render(<TaxCalendarPage />, { locale: 'en', org: VN_ORG }));
+    expect(text).toContain('5,000,000');
+    expect(text).toMatch(/VND|₫/);
   });
 
   it.each(['en', 'vi'] as const)('labels every Global milestone as a reminder in %s', (locale) => {
@@ -286,13 +281,14 @@ describe('computeGlobalComplianceMilestones (#12743)', () => {
 describe('CSV exports (#12743)', () => {
   const calendarLabels = {
     headers: {
-      dueDate: 'Due', daysLeft: 'Days', obligation: 'Obligation', period: 'Period', legalBasis: 'Basis', estimatedPayable: 'Amount',
+      dueDate: 'Due', daysLeft: 'Days', obligation: 'Obligation', period: 'Period', legalBasis: 'Basis', deadlineCheck: 'Check', estimatedPayable: 'Amount',
       currency: 'Currency', readiness: 'Readiness', filingStatus: 'Filing', blockers: 'Blockers', warnings: 'Warnings', receiptNumber: 'Receipt', notes: 'Notes',
     },
     obligation: () => 'VAT return',
     period: () => 'Q4 2026',
     readiness: () => 'Ready',
     filingStatus: () => 'Not filed',
+    unconfirmed: 'Not confirmed',
   };
 
   it.each(['=1+1', '+1', '-cmd', '@SUM(A1)', '\t=1', '\r=1', '\u200b=1', '\u202e@x', '\ufeff+1'])('neutralizes %j in a text cell', (payload) => {
@@ -305,11 +301,11 @@ describe('CSV exports (#12743)', () => {
   });
 
   it('writes a BOM, CRLF rows, plain decimals and the book currency', () => {
-    const csv = buildTaxCalendarCsv({ items: [ITEM, { ...ITEM, estimatedAmountVnd: null }], bookCurrency: 'USD', labels: calendarLabels });
+    const csv = buildTaxCalendarCsv({ items: [{ ...ITEM, estimatedAmountVnd: '5000.75' }, { ...ITEM, confirmed: false, estimatedAmountVnd: null }], bookCurrency: 'USD', labels: calendarLabels });
     expect(csv.startsWith('\uFEFFDue,Days,')).toBe(true);
     const lines = csv.split('\r\n');
-    expect(lines[1]).toBe('2027-01-31,-3,VAT return,Q4 2026,Circular 80/2021,5000.75,USD,Ready,Not filed,0,0,,');
-    expect(lines[2]).toBe('2027-01-31,-3,VAT return,Q4 2026,Circular 80/2021,,,Ready,Not filed,0,0,,');
+    expect(lines[1]).toBe('2027-01-31,-3,VAT return,Q4 2026,Circular 80/2021,,5000.75,USD,Ready,Not filed,0,0,,');
+    expect(lines[2]).toBe('2027-01-31,-3,VAT return,Q4 2026,Circular 80/2021,Not confirmed,,,Ready,Not filed,0,0,,');
     expect(lines[3]).toBe('');
   });
 

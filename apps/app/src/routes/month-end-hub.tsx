@@ -2276,6 +2276,7 @@ export function InternationalMonthEndHubView({
   onExportExcel,
   isExportingExcel = false,
   exportExcelError = null,
+  periodicOps = null,
 }: {
   slug: string;
   month: string;
@@ -2299,6 +2300,8 @@ export function InternationalMonthEndHubView({
   onExportExcel?: (() => void) | undefined;
   isExportingExcel?: boolean | undefined;
   exportExcelError?: string | null | undefined;
+  /** The Periodic Operations panel, shown under the live checklist. */
+  periodicOps?: ReactNode;
 }) {
   const t = useTranslations('financeMonthEndHub');
   const tg = useTranslations('globalBooks');
@@ -2612,6 +2615,8 @@ export function InternationalMonthEndHubView({
               </ul>
             )}
           </Card>
+
+          {periodicOps}
 
           <Card
             role="region"
@@ -3016,6 +3021,14 @@ export function MonthEndHubView({
         onExportExcel={() => exportIntlXlsx.mutate()}
         isExportingExcel={exportIntlXlsx.isPending}
         exportExcelError={exportIntlXlsx.isError ? errorMessage(exportIntlXlsx.error) : null}
+        periodicOps={
+          <PeriodicOpsPanel
+            month={month}
+            legalEntityId={entity.legalEntityId}
+            slug={slug}
+            canRun={canRunPeriodicBatch}
+          />
+        }
       />
     );
   }

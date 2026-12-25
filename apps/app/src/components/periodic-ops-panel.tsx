@@ -219,6 +219,13 @@ export function PeriodicOpsPanel({
     }
     return t(`steps.${step.key}.title`);
   };
+  // Tools and supplies carried on account 242 are a Vietnamese category, so a Global org counts prepaid items only.
+  const stepCount = (step: PeriodicOpsStep): string => {
+    const count = String(step.count);
+    return isGlobalOrg && step.key === 'allocation_prepaid_tools'
+      ? t('globalSteps.allocation_prepaid_tools.count', { count })
+      : t(`steps.${step.key}.count`, { count });
+  };
 
   const buildCsv = (steps: readonly PeriodicOpsStep[]) => ({
     filename: complianceCsvFilename(slug, 'periodic-operations', month),
@@ -250,7 +257,7 @@ export function PeriodicOpsPanel({
     }
     return (
       <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-        {step.count > 0 && <span>{t(`steps.${step.key}.count`, { count: String(step.count) })}</span>}
+        {step.count > 0 && <span>{stepCount(step)}</span>}
         {step.estimatedAmount !== null && (
           <span>
             {t('estimatedLabel')}:{' '}

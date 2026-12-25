@@ -9,7 +9,6 @@ import {
   type TaxCalendarReadiness,
   type TaxObligation,
 } from '@ludy/kernel-contract';
-import { minorUnitsOf } from './vouchers.ts';
 
 export const TAX_CALENDAR_FILTERS = ['all', 'open', 'overdue', 'due_10d', 'fct', 'archived'] as const;
 export type TaxCalendarFilter = (typeof TAX_CALENDAR_FILTERS)[number];
@@ -43,13 +42,12 @@ export function isDueWithin10Days(item: TaxCalendarHubItem): boolean {
 export function computeTaxCalendarKpis(
   items: readonly TaxCalendarHubItem[],
   summary: TaxCalendarHubSummary,
-  bookCurrency = 'VND',
 ): TaxCalendarKpis {
   let dueWithin10dCount = 0;
   for (const item of items) {
     if (isDueWithin10Days(item)) dueWithin10dCount += 1;
   }
-  const normalizedPayable = money(summary.estimatedOpenOutflowVnd).toFixed(minorUnitsOf(bookCurrency));
+  const normalizedPayable = money(summary.estimatedOpenOutflowVnd).toFixed(0);
   return {
     overdueCount: summary.overdueCount,
     dueWithin10dCount,
