@@ -5,11 +5,11 @@
 // exclusion of confidential hr_contract / meeting_minutes unless already authorized in the loaded list.
 import type {
   SignCounterpartyGroup,
-  SignEnvelopeStatus,
   SignRelationshipKind,
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import type { SignEnvelopeSummary } from '../../lib/sign-api.ts';
+import type { SignEnvelopeStatus } from '../../lib/sign-fields.ts';
 import { formatOverdueMoney } from '../../lib/sign-overdue-followup.ts';
 import { isConfidentialSignSourceKind } from '../../lib/sign-zalo-handoff.ts';
 import {
