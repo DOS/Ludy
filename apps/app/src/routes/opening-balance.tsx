@@ -77,7 +77,7 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
   const f = useFormat();
   const orgCurrency = useOrgCurrency();
   const org = useQuery(orpc.org.get.queryOptions());
-  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
+  const orgMatchesSlug = Boolean(slug && !org.isPending && org.data !== undefined && org.data.slug === slug);
   const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
   const bookCurrency = orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency.trim().toUpperCase() : orgCurrency;
   const [asOf, setAsOf] = useState('');
@@ -653,7 +653,7 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
                         />
                       </div>
                     ) : (
-                      <div className="accounting-table-region accounting-stacked-cv min-w-0">
+                      <div className="accounting-table-region min-w-0">
                         <DataTable
                           stacked
                           numeric={[2, 3]}
