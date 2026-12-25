@@ -4,6 +4,8 @@
 // regression, fail-closed orgMatchesSlug & [slug, legalEntityId] state reset, formula-safe UTF-8
 // BOM RFC 4180 CRLF CSV export, WCAG 2.5.3 Label-in-Name in EN & VI, >=44px touch targets, 1:1
 // EN/VI key & ICU placeholder parity, and 100% AI-off / Vy-only compliance.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -20,6 +22,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
+import { ALL_NAV, VN_ONLY_SHELL_ROUTES, isShellItemHidden } from '../src/lib/apps.ts';
 import {
   RISK_CONTROL_CSV_REVOKE_DELAY_MS,
   RISK_CONTROL_CSV_UTF8_BOM,
@@ -547,6 +550,37 @@ describe('risk-control-csv.ts formula-safe UTF-8 BOM RFC 4180 export (#12644)', 
   });
 });
 
+describe('RiskControlView Global route reachability & nav exposure (#12644)', () => {
+  it('exposes /$slug/accounting/risk-control in Global shell nav, sidebar, and router without VnOnlyRouteGuard', () => {
+    expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/risk-control')).toBe(false);
+    const navItem = ALL_NAV.find((item) => item.to === '/$slug/accounting/risk-control');
+    expect(navItem).toBeDefined();
+    expect(
+      isShellItemHidden(navItem!, {
+        manager: true,
+        hrMember: true,
+        showAiConnections: true,
+        isGlobalPack: true,
+      }),
+    ).toBe(false);
+
+    const routerSrc = readFileSync(resolve(import.meta.dirname, '../src/router.tsx'), 'utf8');
+    const routeBlock = /const riskControlRoute = createRoute\(\{[\s\S]*?\}\);/.exec(routerSrc)?.[0] ?? '';
+    expect(routeBlock).toContain("path: 'accounting/risk-control'");
+    expect(routeBlock).toContain('component: RiskControlPage');
+    expect(routeBlock).not.toContain('VnOnlyRouteGuard');
+
+    const navSrc = readFileSync(resolve(import.meta.dirname, '../src/components/app-nav.tsx'), 'utf8');
+    const riskControlEntryLine = navSrc
+      .split('\n')
+      .find((line) => line.includes("testId: 'sidebar-finance-books-risk-control'"));
+    expect(riskControlEntryLine).toBeTruthy();
+    const entryIndex = navSrc.indexOf(riskControlEntryLine!);
+    const surrounding = navSrc.slice(Math.max(0, entryIndex - 160), entryIndex);
+    expect(surrounding).not.toContain('!isGlobalPack');
+  });
+});
+
 describe('RiskControlView i18n parity & hygiene (#12644)', () => {
   it('maintains 1:1 EN/VI key & ICU placeholder parity and zero em dashes under riskControl.*', () => {
     expect(collectKeyPaths(viMessages.riskControl)).toEqual(collectKeyPaths(en.riskControl));
@@ -917,7 +951,9 @@ describe('RiskControlView Global parity, VN zero-regression, fail-closed slug gu
       expect(csvText).not.toMatch(/Decree 181|5,000,000|MST/i);
 
       const liveStatus = container.querySelector('[data-testid="risk-control-live-status"]');
-      expect(liveStatus?.textContent).toContain('Exported 4 risk control exception(s)');
+      expect(liveStatus?.textContent).toBe('High alert');
+      const exportStatus = container.querySelector('[data-testid="risk-control-export-status"]');
+      expect(exportStatus?.textContent).toContain('Exported 4 risk control exception(s)');
     } finally {
       createElementSpy.mockRestore();
       URL.createObjectURL = origCreateObjectURL;
@@ -1047,6 +1083,9 @@ describe('RiskControlView Global parity, VN zero-regression, fail-closed slug gu
     const unusualCard = container.querySelector('[data-testid="risk-control-unusual-entries-card"]');
     expect(unusualCard?.textContent).toContain('Reviewed after month end');
     expect(unusualCard?.textContent).not.toContain('Load error');
+    const partialExportBtn = container.querySelector('[data-testid="risk-control-export-csv"]');
+    expect(partialExportBtn?.textContent).toContain('Export partial exceptions (CSV)');
+    expect(partialExportBtn?.getAttribute('aria-label')).toMatch(/^Export partial exceptions \(CSV\)/);
 
     // CSV builder appends an explicit month-in-progress disclosure row when requested
     const inProgressCsv = buildRiskControlExceptionsCsv({

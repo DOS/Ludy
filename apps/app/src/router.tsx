@@ -1042,15 +1042,11 @@ const financeReportsRoute = createRoute({
   path: 'accounting/reports',
   component: FinanceReportsPage,
 });
-// MISA-style Risk Control Hub (Wave 70a, Refs #8125).
+// Accounting Risk Control & Internal Controls Hub (Wave 70a #8125; Wave 19-5 Global parity #12644).
 const riskControlRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/risk-control',
-  component: () => (
-    <VnOnlyRouteGuard section="finance">
-      <RiskControlPage />
-    </VnOnlyRouteGuard>
-  ),
+  component: RiskControlPage,
 });
 // Circular 78/96 Form 01/TNDN: purchases without invoice (Wave 70d, Refs #8128).
 const form01TndnRoute = createRoute({

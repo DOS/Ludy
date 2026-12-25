@@ -312,6 +312,14 @@ export function RiskControlView({ slug }: { slug: string }) {
     decree441TriggerRef.current = null;
   }, [slug, month, entity.legalEntityId]);
 
+  useEffect(() => {
+    if (exportAnnouncement === null) return;
+    const timer = setTimeout(() => {
+      setExportAnnouncement(null);
+    }, 5_000);
+    return () => clearTimeout(timer);
+  }, [exportAnnouncement]);
+
   const handleMonthChange = (nextMonth: string) => {
     setMonth(nextMonth);
     setActiveCitation(null);
@@ -494,7 +502,11 @@ export function RiskControlView({ slug }: { slug: string }) {
             : 'clean'
         : summary.status;
 
-  const isTruncatedForCsv = Boolean(summary?.truncated || (unusualActive && unusualTruncated));
+  const isTruncatedForCsv = Boolean(
+    summary?.truncated ||
+      (unusualActive && unusualTruncated) ||
+      (isGlobalOrg && unusualClockInProgress),
+  );
   const csvExceptionCount = countRiskControlCsvExceptions({
     summary,
     unusualEntries: unusualActive ? unusualEntries : null,
@@ -505,7 +517,7 @@ export function RiskControlView({ slug }: { slug: string }) {
     !summary ||
     hasSummaryError ||
     (unusualActive && (isUnusualPending || hasUnusualError || !unusualEntries)) ||
-    (csvExceptionCount === 0 && !isTruncatedForCsv && !(isGlobalOrg && unusualClockInProgress));
+    (csvExceptionCount === 0 && !isTruncatedForCsv);
 
   const handleExportExceptionsCsv = () => {
     if (csvDisabled || !summary) return;
@@ -671,10 +683,12 @@ export function RiskControlView({ slug }: { slug: string }) {
       />
 
       <p className="sr-only" role="status" aria-live="polite" data-testid="risk-control-live-status">
-        {exportAnnouncement ??
-          (scopeReady && !overallStatusPending && effectiveOverallStatus
-            ? t(`status.${effectiveOverallStatus}`)
-            : '')}
+        {scopeReady && !overallStatusPending && effectiveOverallStatus
+          ? t(`status.${effectiveOverallStatus}`)
+          : ''}
+      </p>
+      <p className="sr-only" role="status" aria-live="polite" data-testid="risk-control-export-status">
+        {exportAnnouncement ?? ''}
       </p>
 
       {!scopeReady ? (
