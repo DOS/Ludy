@@ -14,6 +14,7 @@ import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import { CredentialVault, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
+import { runBankFeedSync } from '../src/bank-feed-sync.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -60,8 +61,13 @@ suite('Global Open Banking connect flows (#12947)', () => {
   let app: ReturnType<typeof createHttpApp>;
   let runtime: Runtime;
   let vault: CredentialVault;
+  let hostedProviders: ReturnType<typeof bankFeedHostedProviders>;
   let lastGocardlessRef = '';
   let gocardlessStatus = 'LN';
+  let wiseStatementStatus = 200;
+  let wiseFailBalanceId: string | null = null;
+  let wiseConnectionId = '';
+  const stripeAccountId = 'acct_test_global_1';
 
   const owner: Account = { subject: randomUUID(), email: 'owner@open-banking.test', session: randomUUID(), userId: '' };
   const member: Account = { subject: randomUUID(), email: 'member@open-banking.test', session: randomUUID(), userId: '' };
@@ -98,11 +104,39 @@ suite('Global Open Banking connect flows (#12947)', () => {
   }
 
   const fakeFetch: Fetch = async (url, init) => {
-    if (url.startsWith('https://api.wise.com/2026Q4/profiles') && !url.includes('/balances')) {
-      return jsonResponse([{ id: 1001, businessName: 'Acme Global', currentState: 'VISIBLE' }]);
+    if (url.includes('/balance-statements/')) {
+      if (wiseStatementStatus !== 200) return jsonResponse({}, wiseStatementStatus);
+      if (wiseFailBalanceId && url.includes(`/balance-statements/${wiseFailBalanceId}/`)) {
+        return jsonResponse({}, 403);
+      }
+      if (url.includes('/balance-statements/2003/')) {
+        return jsonResponse({
+          transactions: [
+            {
+              type: 'CREDIT',
+              date: '2026-12-20T10:00:00.000Z',
+              amount: { value: 500000, currency: 'VND' },
+              details: { description: 'Wise VND receipt', paymentReference: 'INV-2003' },
+              runningBalance: { value: 500000, currency: 'VND' },
+              referenceNumber: 'WISE-OK-2003',
+            },
+          ],
+        });
+      }
+      return jsonResponse({ transactions: [] });
     }
     if (url.startsWith('https://api.wise.com/2026Q4/profiles/1001/balances')) {
-      return jsonResponse([{ id: 2001, currency: 'USD' }]);
+      return jsonResponse([
+        { id: 2001, currency: 'USD' },
+        { id: 2002, currency: 'VND' },
+        { id: 2003, currency: 'VND' },
+      ]);
+    }
+    if (url.startsWith('https://api.wise.com/2026Q4/profiles')) {
+      return jsonResponse([{ id: 1001, businessName: 'Acme Global', currentState: 'VISIBLE' }]);
+    }
+    if (url.startsWith('https://api.stripe.com/v1/account')) {
+      return jsonResponse({ id: stripeAccountId });
     }
     if (url.startsWith('https://api.stripe.com/v1/balance_transactions')) {
       return jsonResponse({ data: [], has_more: false });
@@ -182,6 +216,7 @@ suite('Global Open Banking connect flows (#12947)', () => {
       gocardlessSecretKey: 'gc-key',
       fetchImpl: fakeFetch,
     });
+    hostedProviders = hosted;
     app = createHttpApp({
       config,
       runtime,
@@ -252,11 +287,95 @@ suite('Global Open Banking connect flows (#12947)', () => {
     const wiseRes = await rpc('bankFeeds/connectWise', owner, { apiToken: 'wise-read-token-1', displayName: 'Wise USD' });
     expect(wiseRes.status).toBe(200);
     expect(typeof wiseRes.body.connectionId).toBe('string');
+    wiseConnectionId = String(wiseRes.body.connectionId);
 
     const stripeTestKey = ['rk', 'test', '0000000000'].join('_');
     const stripeRes = await rpc('bankFeeds/connectStripe', owner, { apiToken: stripeTestKey, displayName: 'Stripe Global' });
     expect(stripeRes.status).toBe(200);
     expect(typeof stripeRes.body.connectionId).toBe('string');
+
+    // Rotating the key for the same Stripe account reuses the same connection keyed by acct_ id (#12927).
+    const stripeRotatedKey = ['rk', 'test', '1111111111'].join('_');
+    const stripeRes2 = await rpc('bankFeeds/connectStripe', owner, { apiToken: stripeRotatedKey, displayName: 'Stripe Global' });
+    expect(stripeRes2.status).toBe(200);
+    expect(stripeRes2.body.connectionId).toBe(stripeRes.body.connectionId);
+  });
+
+  it('refuses SCA-locked Wise tokens at connect time via statement probe (#12927)', async () => {
+    wiseStatementStatus = 403;
+    try {
+      const res = await rpc('bankFeeds/connectWise', otherOwner, { apiToken: 'wise-sca-locked-token', displayName: 'Wise SCA' }, otherSlug);
+      expect(res.status).toBe(422);
+    } finally {
+      wiseStatementStatus = 200;
+    }
+  });
+
+  it('refuses cross-currency mapping and isolates per-account failures during multi-balance sync (#12927)', async () => {
+    const connectionId = wiseConnectionId;
+    expect(connectionId).not.toBe('');
+
+    // Initial sync records listed accounts with their ISO 4217 currencies.
+    await runBankFeedSync({ runtime, broker: vault, providers: hostedProviders }, { orgId, connectionId });
+    const listedRes = await rpc('bankFeeds/listed', owner, { connectionId });
+    expect(listedRes.status).toBe(200);
+    const listed = listedRes.body as unknown as Array<{ externalAccountId: string; currency: string | null }>;
+    expect(listed.find((a) => a.externalAccountId === '1001:2001:USD')?.currency).toBe('USD');
+    expect(listed.find((a) => a.externalAccountId === '1001:2002:VND')?.currency).toBe('VND');
+
+    // Cross-currency mapping (USD balance -> VND org bank account 1121) must be refused.
+    const badMap = await rpc('bankFeeds/map', owner, {
+      connectionId,
+      externalAccountId: '1001:2001:USD',
+      bankAccount: '1121',
+      idempotencyKey: randomUUID(),
+    });
+    expect(badMap.status).toBe(422);
+    expect(badMap.body.code).toBe('BANK_FEED_CURRENCY_MISMATCH');
+
+    // Same-currency mappings (VND balances -> VND org bank account 1121) succeed.
+    const map1 = await rpc('bankFeeds/map', owner, {
+      connectionId,
+      externalAccountId: '1001:2002:VND',
+      bankAccount: '1121',
+      idempotencyKey: randomUUID(),
+    });
+    expect(map1.status).toBe(200);
+    const map2 = await rpc('bankFeeds/map', owner, {
+      connectionId,
+      externalAccountId: '1001:2003:VND',
+      bankAccount: '1121',
+      idempotencyKey: randomUUID(),
+    });
+    expect(map2.status).toBe(200);
+
+    // When the first balance fails with 403/upstream, the second balance must still sync and store its lines.
+    wiseFailBalanceId = '2002';
+    try {
+      await expect(runBankFeedSync({ runtime, broker: vault, providers: hostedProviders }, { orgId, connectionId })).rejects.toThrow();
+    } finally {
+      wiseFailBalanceId = null;
+    }
+
+    const accountsRes = await rpc('bankFeeds/accounts', owner, {});
+    expect(accountsRes.status).toBe(200);
+    const mapped = accountsRes.body as unknown as Array<{ externalAccountId: string; lastPull: { outcome: string } | null }>;
+    expect(mapped.find((a) => a.externalAccountId === '1001:2002:VND')?.lastPull?.outcome).toBe('upstream');
+    expect(mapped.find((a) => a.externalAccountId === '1001:2003:VND')?.lastPull?.outcome).toBe('ok');
+
+    const adminClient = new pg.Client({ connectionString: adminUrl });
+    await adminClient.connect();
+    try {
+      const { rows } = await adminClient.query<{ bank_ref: string; amount: string }>(
+        `SELECT bank_ref, amount::text AS amount FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref = 'WISE-OK-2003'`,
+        [orgId],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.bank_ref).toBe('WISE-OK-2003');
+      expect(Number(rows[0]?.amount)).toBe(500_000);
+    } finally {
+      await adminClient.end();
+    }
   });
 
   it('enforces one-time org-scoped CSRF state on Plaid Link start and complete', async () => {

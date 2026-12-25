@@ -35,6 +35,7 @@ function setup(items: Txn[] = [], options: { answer?: (url: URL) => Response | u
     const special = options.answer?.(url);
     if (special) return special;
     if (new Headers(init?.headers).get('authorization') !== `Bearer ${KEY}`) return new Response('{}', { status: 401 });
+    if (url.pathname === '/v1/account') return Response.json({ id: 'acct_test123' });
     if (url.pathname === '/v1/balance') return Response.json({ available: [{ amount: 1, currency: 'usd' }, { amount: 0, currency: 'jpy' }], pending: [{ amount: 5, currency: 'usd' }, { amount: 5, currency: 'eur' }] });
     if (url.pathname !== '/v1/balance_transactions') return new Response('{}', { status: 404 });
     const q = url.searchParams;
@@ -118,14 +119,31 @@ describe('the credential and the host', () => {
 
   it('names no endpoint that moves money and no method but GET', () => {
     const code = readFileSync(new URL('../src/stripe.ts', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-    expect([...new Set(code.match(/\/v1\/[a-z_/]+/g))].sort()).toEqual(['/v1/balance', '/v1/balance_transactions']);
+    expect([...new Set(code.match(/\/v1\/[a-z_/]+/g))].sort()).toEqual(['/v1/account', '/v1/balance', '/v1/balance_transactions']);
     expect(code).not.toMatch(/'(POST|PUT|PATCH|DELETE)'/);
+  });
+
+  it('pins and verifies the Stripe account id so a key rotated to another account fails clearly (#12927)', async () => {
+    const pinnedGood = JSON.stringify({ apiToken: KEY, accountId: 'acct_test123' });
+    const pinnedOther = JSON.stringify({ apiToken: KEY, accountId: 'acct_other999' });
+    expect(parseStripeSecret(pinnedGood)).toEqual({ apiToken: KEY, accountId: 'acct_test123' });
+    expect((await failure(() => parseStripeSecret(JSON.stringify({ apiToken: KEY, accountId: 'bad' })))).kind).toBe('config');
+
+    const { adapter } = setup();
+    expect(await adapter.accountId(SECRET)).toBe('acct_test123');
+    expect(await adapter.accountId(pinnedGood)).toBe('acct_test123');
+    await adapter.check?.(pinnedGood);
+
+    expect((await failure(() => adapter.accountId(pinnedOther))).kind).toBe('credentials');
+    expect((await failure(() => adapter.check?.(pinnedOther))).kind).toBe('credentials');
+    expect((await failure(() => adapter.accounts(pinnedOther))).kind).toBe('credentials');
+    expect((await failure(() => adapter.pull(pinnedOther, 'balance:USD', null))).kind).toBe('credentials');
   });
 });
 
 describe('accounts', () => {
-  it('is one account per currency held, available or pending, with no account number', async () => {
-    expect(await setup().adapter.accounts(SECRET)).toEqual(['EUR', 'JPY', 'USD'].map((c) => ({ externalAccountId: `balance:${c}`, displayName: `Stripe ${c}`, accountNumber: '' })));
+  it('is one account per currency held, available or pending, with ISO currency and no account number', async () => {
+    expect(await setup().adapter.accounts(SECRET)).toEqual(['EUR', 'JPY', 'USD'].map((c) => ({ externalAccountId: `balance:${c}`, displayName: `Stripe ${c}`, accountNumber: '', currency: c })));
   });
 });
 
@@ -140,7 +158,7 @@ describe('pull', () => {
       txn('2026-11-04T12:00:00Z', 900, { id: 'txn_other', currency: 'eur' }),
     ]);
     const pull = await adapter.pull(SECRET, 'balance:USD', null);
-    const row = (date: string, description: string, amount: string, reference: string) => ({ date, description, amount, balance: null, reference });
+    const row = (date: string, description: string, amount: string, reference: string) => ({ date, description, amount, balance: null, reference, currency: 'USD' });
     expect(pull.transactions).toEqual([
       row('2026-11-01', 'charge: Order 7', '100', 'txn_charge'),
       row('2026-11-01', 'Stripe fee: charge: Order 7', '-3.2', 'txn_charge-fee'),

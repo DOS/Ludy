@@ -210,7 +210,8 @@ function toLine(item: unknown, index: number, externalAccountId: string): BankFe
   const merchant = cleanText(item.merchant_name);
   const name = cleanText(item.name);
   const description = (merchant && name && merchant !== name ? `${merchant} - ${name}` : merchant || name || 'Plaid transaction').slice(0, 1000);
-  return { date, description, amount: signed.toFixed(), balance: null, reference };
+  const currency = typeof item.iso_currency_code === 'string' && /^[A-Z]{3}$/.test(item.iso_currency_code) ? item.iso_currency_code : undefined;
+  return { date, description, amount: signed.toFixed(), balance: null, reference, ...(currency ? { currency } : {}) };
 }
 
 export function plaidBankFeed(options: PlaidOptions): BankFeedProvider & {
@@ -272,7 +273,7 @@ export function plaidBankFeed(options: PlaidOptions): BankFeedProvider & {
         const currency = typeof balances.iso_currency_code === 'string' && /^[A-Z]{3}$/.test(balances.iso_currency_code) ? balances.iso_currency_code : '';
         const label = [name, mask ? `(••••${mask})` : '', currency].filter(Boolean).join(' ').slice(0, 200);
         // Plaid account_id is opaque: '' tells finance never to read digits from it.
-        found.set(item.account_id, { externalAccountId: item.account_id, displayName: label, accountNumber: '' });
+        found.set(item.account_id, { externalAccountId: item.account_id, displayName: label, accountNumber: '', ...(currency ? { currency } : {}) });
       }
       return [...found.values()];
     },

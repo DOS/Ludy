@@ -109,8 +109,8 @@ describe('listing the accounts', () => {
     });
     const listed = await adapter.accounts(credential());
     expect(listed).toEqual([
-      { externalAccountId: VA, displayName: `BIDV ${VA} - CONG TY ABC` },
-      { externalAccountId: '5566778899', displayName: 'ACB 5566778899 - NGUYEN VAN A' },
+      { externalAccountId: VA, displayName: `BIDV ${VA} - CONG TY ABC`, currency: 'VND' },
+      { externalAccountId: '5566778899', displayName: 'ACB 5566778899 - NGUYEN VAN A', currency: 'VND' },
     ]);
     // Three pages of two, and only the one read path.
     expect(fake.requests.map((r) => r.path)).toEqual(['/v1/get-va-paging', '/v1/get-va-paging', '/v1/get-va-paging']);

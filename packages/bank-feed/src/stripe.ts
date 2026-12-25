@@ -43,11 +43,23 @@ export interface StripeOptions {
 
 const fail = (kind: BankFeedErrorKind, message: string) => new StripeError(kind, message);
 
-// The sealed secret of a connection: {"apiToken": "rk_..."}. A malformed one, or a key that is not a restricted one, is refused without echoing it.
-export function parseStripeSecret(secret: string): { apiToken: string } {
+const STRIPE_ACCOUNT_ID = /^acct_[A-Za-z0-9]{1,64}$/;
+
+// The sealed secret of a connection: {"apiToken": "rk_...", "accountId"?: "acct_..."}. A malformed one, or a key that is not a restricted one, is refused without echoing it.
+export function parseStripeSecret(secret: string): { apiToken: string; accountId?: string } {
   const apiToken = readApiToken(secret);
   if (apiToken === null || !/^rk_(live|test)_[A-Za-z0-9_]+$/.test(apiToken)) throw fail('config', 'stripe: the stored credential is not a restricted key');
-  return { apiToken };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(secret);
+  } catch {
+    throw fail('config', 'stripe: the stored credential is not a restricted key');
+  }
+  const rawAccountId = isRecord(parsed) ? parsed.accountId : undefined;
+  if (rawAccountId !== undefined && (typeof rawAccountId !== 'string' || !STRIPE_ACCOUNT_ID.test(rawAccountId))) {
+    throw fail('config', 'stripe: the stored credential has an invalid account id');
+  }
+  return rawAccountId === undefined ? { apiToken } : { apiToken, accountId: rawAccountId };
 }
 
 // The decimals of a currency's minor unit as Stripe writes amounts: ISO 4217's, but for the ones Stripe's currency page sets apart. ISK and UGX have no minor unit in ISO 4217 and Stripe still writes them with two
@@ -96,11 +108,11 @@ function toEntry(item: unknown, index: number, currency: string): Entry {
   const fee = units(item.fee);
   const type = cleanText(item.type);
   const description = [type, cleanText(item.description)].filter((part) => part !== '').join(': ').slice(0, 1000);
-  const line = (signed: string, text: string, reference: string): BankFeedTransaction[] => (signed === '0' ? [] : [{ date: isoDay(at), description: text, amount: signed, balance: null, reference }]);
+  const line = (signed: string, text: string, reference: string): BankFeedTransaction[] => (signed === '0' ? [] : [{ date: isoDay(at), description: text, amount: signed, balance: null, reference, currency }]);
   return { id, at, lines: [...line(amount, description, id), ...line(fee === '0' ? fee : new Decimal(fee).neg().toFixed(), `Stripe fee: ${description}`.slice(0, 1000), `${id}-fee`)] };
 }
 
-export function stripeBankFeed(options: StripeOptions): BankFeedProvider {
+export function stripeBankFeed(options: StripeOptions): BankFeedProvider & { accountId(secret: string): Promise<string> } {
   const now = options.now ?? (() => new Date());
 
   async function call(apiToken: string, path: string, query: Record<string, string>): Promise<Record<string, unknown>> {
@@ -127,29 +139,51 @@ export function stripeBankFeed(options: StripeOptions): BankFeedProvider {
     return { items: answer.data, more: answer.has_more };
   }
 
+  // Verifies the key's Stripe account id (GET /v1/account) and refuses a rotated key that belongs to a different account (#12927).
+  async function verifyAccount(parsed: { apiToken: string; accountId?: string }): Promise<string> {
+    const answer = await call(parsed.apiToken, '/v1/account', {});
+    if (typeof answer.id !== 'string' || !STRIPE_ACCOUNT_ID.test(answer.id)) {
+      throw fail('upstream', 'stripe: the account answer has an unexpected shape');
+    }
+    if (parsed.accountId !== undefined && answer.id !== parsed.accountId) {
+      throw fail('credentials', 'stripe: the key belongs to a different Stripe account');
+    }
+    return answer.id;
+  }
+
   return {
     id: 'bank_stripe',
     hosts: STRIPE_HOSTS,
 
-    // One call: the key is accepted and may read balance transactions.
+    // Resolves the Stripe account id (acct_...) this restricted key belongs to, verifying any pinned accountId.
+    async accountId(secret: string): Promise<string> {
+      return verifyAccount(parseStripeSecret(secret));
+    },
+
+    // Verifies the key's Stripe account identity (and pinned accountId when present) and that it may read balance transactions.
     async check(secret: string): Promise<void> {
-      await page(parseStripeSecret(secret).apiToken, { limit: '1' });
+      const parsed = parseStripeSecret(secret);
+      await verifyAccount(parsed);
+      await page(parsed.apiToken, { limit: '1' });
     },
 
     async accounts(secret: string): Promise<BankFeedAccount[]> {
-      const { apiToken } = parseStripeSecret(secret);
-      const balance = await call(apiToken, '/v1/balance', {});
+      const parsed = parseStripeSecret(secret);
+      if (parsed.accountId !== undefined) await verifyAccount(parsed);
+      const balance = await call(parsed.apiToken, '/v1/balance', {});
       if (!Array.isArray(balance.available) || !Array.isArray(balance.pending)) throw fail('upstream', 'stripe: the answer has an unexpected shape');
       const currencies = new Set<string>();
       for (const part of [...balance.available, ...balance.pending] as unknown[]) {
         if (isRecord(part) && typeof part.currency === 'string' && /^[a-z]{3}$/.test(part.currency)) currencies.add(part.currency.toUpperCase());
       }
       // The id is the adapter's own, never an account number: '' says so.
-      return [...currencies].sort().map((currency) => ({ externalAccountId: `balance:${currency}`, displayName: `Stripe ${currency}`, accountNumber: '' }));
+      return [...currencies].sort().map((currency) => ({ externalAccountId: `balance:${currency}`, displayName: `Stripe ${currency}`, accountNumber: '', currency }));
     },
 
     async pull(secret: string, externalAccountId: string, cursor: string | null): Promise<BankFeedPull> {
-      const { apiToken } = parseStripeSecret(secret);
+      const parsed = parseStripeSecret(secret);
+      if (parsed.accountId !== undefined) await verifyAccount(parsed);
+      const { apiToken } = parsed;
       const currency = /^balance:([A-Z]{3})$/.exec(externalAccountId)?.[1];
       if (currency === undefined) throw fail('config', 'stripe: unknown account');
       const present = now().getTime();

@@ -258,8 +258,8 @@ describe('listing the accounts', () => {
     const listed = await adapter.accounts(credential());
     // The number the account reports travels apart from its opaque id, so the books never read digits out of the id (#2183).
     expect(listed).toEqual([
-      { externalAccountId: ACCOUNT_ID, displayName: 'BIDV 0011223344 - CONG TY ABC', accountNumber: '0011223344' },
-      { externalAccountId: 'b0000000-0000-4000-8000-000000000002', displayName: 'MBBank 0011223355 - CONG TY ABC (VA only)', accountNumber: '0011223355' },
+      { externalAccountId: ACCOUNT_ID, displayName: 'BIDV 0011223344 - CONG TY ABC', accountNumber: '0011223344', currency: 'VND' },
+      { externalAccountId: 'b0000000-0000-4000-8000-000000000002', displayName: 'MBBank 0011223355 - CONG TY ABC (VA only)', accountNumber: '0011223355', currency: 'VND' },
     ]);
     expect(fake.requests.map((r) => r.path)).toEqual(['/v2/bank-accounts']);
     expect(fake.requests[0]?.query).toMatchObject({ active: '1', per_page: '100', page: '1' });
@@ -442,7 +442,7 @@ describe('pulling the transactions of one account', () => {
   it('reads a NAPAS static QR transfer (no balance, no code) like any other line', async () => {
     const qr = tx('2026-10-21 09:00:00', '50000', 'in', { accumulated: 0, code: null, reference_number: 'QR0001' });
     const { adapter } = setup({ transactions: [qr] });
-    expect((await adapter.pull(credential(), ACCOUNT_ID, null)).transactions).toEqual([{ date: '2026-10-21', description: qr.transaction_content, amount: '50000', balance: null, reference: 'QR0001' }]);
+    expect((await adapter.pull(credential(), ACCOUNT_ID, null)).transactions).toEqual([{ date: '2026-10-21', description: qr.transaction_content, amount: '50000', balance: null, reference: 'QR0001', currency: 'VND' }]);
   });
 
   it('refuses a cursor or an account id it cannot read', async () => {
