@@ -34,10 +34,10 @@ import { toast } from '../../lib/toast.ts';
 import {
   SIGN_ZALO_DRAFT_MAX,
   buildSignZaloCompletedDraft,
-  buildSignZaloDraft,
-  buildSignZaloPreviewDraft,
   buildSignZaloRemindDraft,
   buildSignZaloRemindPreviewDraft,
+  fitSignZaloDraft,
+  fitSignZaloPreviewDraft,
   canOfferSignZaloHandoff,
   downloadQrSvgAsPng,
   getEligibleSignZaloSigners,
@@ -339,7 +339,7 @@ function SignZaloHandoffInner({
             reminderMaxCount: envelope.reminderMaxCount,
             locale,
           })
-        : buildSignZaloPreviewDraft({
+        : fitSignZaloPreviewDraft({
             envelopeTitle: envelope.title,
             signerName: selectedSigner!.name,
             mintedUrl: existingMintedUrl,
@@ -434,7 +434,7 @@ function SignZaloHandoffInner({
                 reminderMaxCount: envelope.reminderMaxCount,
                 locale,
               })
-            : buildSignZaloDraft({
+            : fitSignZaloDraft({
                 envelopeTitle: envelope.title,
                 signerName: selectedSigner.name,
                 signingUrl,

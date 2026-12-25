@@ -1511,6 +1511,8 @@ export async function sendDraftEnvelope(
         signerId: signer.id,
         signerRole: signer.signer_role === 'approver' ? 'approver' : 'signer',
         to: signer.email,
+        // Forward envelope.subject on app-dispatched invites; SQL-triggered sequential/delegation invites
+        // are tracked for a separate migration follow-up outside zero-migration UI slices.
         ...(row.subject ? { subject: row.subject } : {}),
         docTitle: row.title,
         roleLabel: signer.role_label,

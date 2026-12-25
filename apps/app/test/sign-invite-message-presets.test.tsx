@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
+import { fitSignZaloDraft, fitSignZaloPreviewDraft } from '../src/lib/sign-zalo-handoff.ts';
 import { createScopedDomHarness, type FakeDomNode } from './fake-dom.ts';
 
 // Bootstrap scoped DOM before importing react-dom/client so React 19 registers event listeners cleanly.
@@ -178,8 +179,42 @@ describe('InviteMessagePresets SSR & mobile preview (#12612)', () => {
       />,
       'vi',
     );
-    expect(approverEmailHtml).toContain('Mời duyệt: BG-01');
-    expect(approverEmailHtml).toContain('Xem và phê duyệt tài liệu');
+    expect(approverEmailHtml).toContain('Moi duyet: BG-01');
+    expect(approverEmailHtml).toContain('Xem va phe duyet tai lieu');
+  });
+
+  it('fits a 5000-char envelope message into Zalo handoff budget and caps email preview at 1000 chars', () => {
+    const hugeMessage = 'X'.repeat(5000);
+    const previewDraft = fitSignZaloPreviewDraft({
+      envelopeTitle: 'HD-2026',
+      signerName: 'Nguyen Van An',
+      placeholderUrl: 'https://ludy.vn/-/sign#link',
+      worstCaseUrl: `https://ludy.vn/-/sign#${'a'.repeat(64)}`,
+      customNote: hugeMessage,
+    });
+    expect(previewDraft.fits).toBe(true);
+    expect(previewDraft.length).toBeLessThanOrEqual(previewDraft.max);
+
+    const finalDraft = fitSignZaloDraft({
+      envelopeTitle: 'HD-2026',
+      signerName: 'Nguyen Van An',
+      signingUrl: `https://ludy.vn/-/sign#${'a'.repeat(64)}`,
+      customNote: hugeMessage,
+    });
+    expect(finalDraft.fits).toBe(true);
+    expect(finalDraft.length).toBeLessThanOrEqual(finalDraft.max);
+
+    const emailHtml = renderWithIntl(
+      <InviteMobilePreviewCard
+        subject="Subject"
+        message={hugeMessage}
+        docTitle="HD-2026"
+        channel="email"
+      />,
+      'vi',
+    );
+    expect(emailHtml).toContain('X'.repeat(1000));
+    expect(emailHtml).not.toContain('X'.repeat(1001));
   });
 });
 

@@ -6,7 +6,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
-import { buildSignZaloPreviewDraft } from '../../lib/sign-zalo-handoff.ts';
+import { fitSignZaloPreviewDraft } from '../../lib/sign-zalo-handoff.ts';
 
 export const SIGN_INVITE_PRESET_IDS = [
   'labor_contract',
@@ -237,23 +237,25 @@ export function InviteMobilePreviewCard({
   const cleanCompany = senderCompany?.trim() || FALLBACK_SENDER_COMPANY[effectiveLang];
   const cleanRecipient = recipientName?.trim() || null;
   const cleanDocTitle = docTitle?.trim() || FALLBACK_DOC_TITLE[effectiveLang];
-  const defaultPrefix = signerRole === 'approver' ? 'Mời duyệt' : 'Mời ký';
+  const defaultPrefix = signerRole === 'approver' ? 'Moi duyet' : 'Moi ky';
   const cleanSubject = subject.trim().slice(0, INVITE_SUBJECT_MAX_CHARS) || `${defaultPrefix}: ${cleanDocTitle}`;
-  const cleanMessage = message.trim();
+  // Matches renderSignInviteMail's oneLine(effectiveMessage, 1000) normalization for email delivery.
+  const rawMessage = message.trim();
+  const emailMessage = rawMessage ? rawMessage.replaceAll(/\s+/g, ' ').slice(0, 1000) : '';
   const formattedDeadline = formatInviteDeadline(deadline, effectiveLang);
   const formattedZaloDeadline = formatInviteDeadlineDateTime(deadline, uiLocale);
   // Matches renderSignInviteMail's actual CTA button label by signer role.
-  const ctaLabel = signerRole === 'approver' ? 'Xem và phê duyệt tài liệu' : 'Xem và ký tài liệu';
+  const ctaLabel = signerRole === 'approver' ? 'Xem va phe duyet tai lieu' : 'Xem va ky tai lieu';
 
-  // Build the Zalo OA draft using the same helper and inputs as SignZaloHandoffPanel.
-  const zaloPreview = buildSignZaloPreviewDraft({
+  // Build the Zalo OA draft using the same budget-fitting helper and inputs as SignZaloHandoffPanel.
+  const zaloPreview = fitSignZaloPreviewDraft({
     envelopeTitle: cleanDocTitle,
     signerName: cleanRecipient ?? '',
     placeholderUrl: ZALO_PREVIEW_PLACEHOLDER_URL,
     worstCaseUrl: ZALO_PREVIEW_WORST_CASE_URL,
     requireEmailOtp,
     expiresAtText: formattedZaloDeadline,
-    customNote: cleanMessage || null,
+    customNote: rawMessage || null,
   });
 
   return (
@@ -310,11 +312,11 @@ export function InviteMobilePreviewCard({
           <p
             className={cn(
               'whitespace-pre-line text-xs leading-relaxed [overflow-wrap:anywhere]',
-              cleanMessage ? 'text-foreground' : 'italic text-muted-foreground',
+              emailMessage ? 'text-foreground' : 'italic text-muted-foreground',
             )}
             data-testid={`${testIdPrefix}-preview-message`}
           >
-            {cleanMessage || t('previewEmptyMessage')}
+            {emailMessage || t('previewEmptyMessage')}
           </p>
           {formattedDeadline ? (
             <div className="pt-0.5">
