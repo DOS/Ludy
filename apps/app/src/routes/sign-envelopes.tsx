@@ -6170,10 +6170,8 @@ export function SignEnvelopesPage() {
           <MonthlyContractRegisterDrawer
             open={monthlyRegisterOpen}
             onOpenChange={setMonthlyRegisterOpen}
-            envelopes={allEnvelopesQuery.data?.items ?? overviewEnvelopes}
             slug={slug}
             orgName={currentOrgInfo?.name ?? null}
-            hasMore={(allEnvelopesQuery.data?.items ?? overviewEnvelopes).length >= 100}
             canAskVy={canAskVy}
           />
         </Suspense>

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 46C (Slice 151, #12699): Monthly & Quarterly Completed Contract Register Export drawer.
-// Lets Vietnam SME accountants select any month or quarter over completed envelopes and export
-// Excel-safe UTF-8 BOM CSV + clean 1-page printable audit binder sheet with verified SHA-256 hashes.
+// Pages through all completed envelopes for the org, lets Vietnam SME accountants select any month
+// or quarter, verifies SHA-256 hashes (requiring sealed PDFs for standard envelopes), and exports
+// Excel-safe UTF-8 BOM CSV + clean 1-page printable audit binder sheet in 1 click.
 // Works 100% with AI off; optional Vy monthly register summary via metered sign.dossier.ai_readiness.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -36,14 +37,18 @@ import {
   buildMonthlyRegisterCsv,
   buildMonthlyRegisterPrintHtml,
   buildMonthlyRegisterRows,
+  classifyVerifyEnvelopeResult,
   collectCompletedRegisterYears,
   describeMonthlyRegisterPeriod,
+  fetchCompletedRegisterEnvelopes,
+  formatMonthlyRegisterHashKind,
   formatMonthlyRegisterHashStatus,
   getCurrentVietnamPeriod,
   monthlyRegisterCsvFilename,
   monthlyRegisterPrintFilename,
   pad2,
   shiftVietnamPeriod,
+  verifyRegisterBatch,
   type MonthlyRegisterHashInfo,
   type MonthlyRegisterHashStatus,
   type MonthlyRegisterLocale,
@@ -56,27 +61,36 @@ import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage } from '../../lib/api.ts';
 import { signApi, type SignEnvelopeSummary } from '../../lib/sign-api.ts';
 import {
+  BULK_ROSTER_PRINT_REVOKE_MS,
   downloadBulkRosterCsv,
   openBulkRosterPrintableSheet,
 } from '../../lib/sign-bulk-roster.ts';
 import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { ErrorText } from '../ui.tsx';
 
 export {
   buildMonthlyRegisterCsv,
   buildMonthlyRegisterPrintHtml,
   buildMonthlyRegisterRows,
+  classifyVerifyEnvelopeResult,
   collectCompletedRegisterYears,
   describeMonthlyRegisterPeriod,
   extractEnvelopeParties,
+  fetchCompletedRegisterEnvelopes,
+  formatMonthlyRegisterHashKind,
   formatMonthlyRegisterHashStatus,
   getCurrentVietnamPeriod,
   monthlyRegisterCsvFilename,
   monthlyRegisterPrintFilename,
   sanitizeMonthlyRegisterCsvCell,
   shiftVietnamPeriod,
+  verifyRegisterBatch,
+  type CompletedRegisterFetchResult,
+  type CompletedRegisterPage,
   type MonthlyRegisterHashInfo,
+  type MonthlyRegisterHashKind,
   type MonthlyRegisterHashStatus,
   type MonthlyRegisterLocale,
   type MonthlyRegisterPeriod,
@@ -88,18 +102,16 @@ export {
 export interface MonthlyContractRegisterDrawerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly envelopes: readonly SignEnvelopeSummary[];
+  /** Optional static envelopes override (used in SSR/unit tests); when omitted, pages all completed envelopes from API. */
+  readonly envelopes?: readonly SignEnvelopeSummary[] | undefined;
   readonly slug?: string | undefined;
   readonly orgName?: string | null | undefined;
   readonly hasMore?: boolean | undefined;
   readonly canAskVy?: boolean | undefined;
   readonly initialHashes?: Readonly<Record<string, MonthlyRegisterHashInfo>> | undefined;
-  readonly onVerifyEnvelopeOverride?: ((envelopeId: string) => Promise<MonthlyRegisterHashInfo>) | undefined;
+  readonly onVerifyEnvelopeOverride?: ((envelopeId: string, sourceKind: string) => Promise<MonthlyRegisterHashInfo>) | undefined;
   readonly onVySummaryOverride?: ((input: SignAuditReadinessAiInput) => Promise<SignAuditReadinessAiResult>) | undefined;
 }
-
-const MAX_VERIFY_BATCH = 50;
-const VERIFY_CONCURRENCY = 4;
 
 function hashBadgeVariant(
   status: MonthlyRegisterHashStatus,
@@ -118,22 +130,14 @@ function shortenHash(sha256: string | null): string {
 
 async function fetchEnvelopeHashInfo(
   envelopeId: string,
-  override?: (envelopeId: string) => Promise<MonthlyRegisterHashInfo>,
+  sourceKind: string,
+  override?: (envelopeId: string, sourceKind: string) => Promise<MonthlyRegisterHashInfo>,
 ): Promise<MonthlyRegisterHashInfo> {
   if (override) {
-    return override(envelopeId);
+    return override(envelopeId, sourceKind);
   }
   const verify = await signApi.verifyEnvelope(envelopeId);
-  const sealed = verify.files.sealedSha256?.trim() || null;
-  const source = verify.files.sourceSha256?.trim() || null;
-  const sha256 = sealed ?? source;
-  const hashKind: 'sealed' | 'source' | 'none' = sealed ? 'sealed' : source ? 'source' : 'none';
-  return {
-    sha256,
-    hashKind,
-    verified: Boolean(verify.valid && sha256),
-    status: verify.valid && sha256 ? 'verified' : 'unverified',
-  };
+  return classifyVerifyEnvelopeResult(verify, sourceKind);
 }
 
 interface ScopedVyRegisterSummary {
@@ -145,10 +149,10 @@ interface ScopedVyRegisterSummary {
 export function MonthlyContractRegisterDrawer({
   open,
   onOpenChange,
-  envelopes,
+  envelopes: envelopesOverride,
   slug,
   orgName,
-  hasMore = false,
+  hasMore: hasMoreOverride,
   canAskVy = true,
   initialHashes,
   onVerifyEnvelopeOverride,
@@ -173,6 +177,26 @@ export function MonthlyContractRegisterDrawer({
 
   const normalizedSlug = slug ?? '';
 
+  const completedQuery = useQuery({
+    queryKey: ['sign', 'monthly-register', 'completed', normalizedSlug],
+    queryFn: () => fetchCompletedRegisterEnvelopes((input) => signApi.listEnvelopes(input)),
+    enabled: open && envelopesOverride === undefined,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const envelopes: readonly SignEnvelopeSummary[] =
+    envelopesOverride !== undefined ? envelopesOverride : (completedQuery.data?.items ?? []);
+  const truncated =
+    envelopesOverride !== undefined
+      ? Boolean(hasMoreOverride)
+      : Boolean(completedQuery.data?.truncated);
+  const isLoadingEnvelopes = envelopesOverride === undefined && completedQuery.isLoading;
+  const loadError =
+    envelopesOverride === undefined && completedQuery.isError
+      ? errorMessage(completedQuery.error) || t('loadError')
+      : null;
+
   useEffect(() => {
     vyReqSeqRef.current += 1;
     verifySeqRef.current += 1;
@@ -187,24 +211,36 @@ export function MonthlyContractRegisterDrawer({
     years.add(period.year);
     return [...years].sort((a, b) => b - a);
   }, [envelopes, period.year]);
+
   const periodRange = useMemo(() => describeMonthlyRegisterPeriod(period, locale), [period, locale]);
-  const rows = useMemo(
-    () => buildMonthlyRegisterRows(envelopes, period, locale, hashMap, searchText),
-    [envelopes, period, locale, hashMap, searchText],
+
+  // Full period rows (unfiltered by quick search) drive KPI totals, CSV export, and audit print sheet.
+  const periodRows = useMemo(
+    () => buildMonthlyRegisterRows(envelopes, period, locale, hashMap, ''),
+    [envelopes, period, locale, hashMap],
+  );
+
+  // Quick-search filtered rows drive the on-screen preview table.
+  const visibleRows = useMemo(
+    () =>
+      searchText.trim()
+        ? buildMonthlyRegisterRows(envelopes, period, locale, hashMap, searchText)
+        : periodRows,
+    [envelopes, period, locale, hashMap, searchText, periodRows],
   );
 
   const verifiedCount = useMemo(
-    () => rows.filter((r) => r.hashStatus === 'verified' && Boolean(r.sha256)).length,
-    [rows],
+    () => periodRows.filter((r) => r.hashStatus === 'verified' && Boolean(r.sha256)).length,
+    [periodRows],
   );
 
   const uniquePartiesCount = useMemo(() => {
     const set = new Set<string>();
-    for (const row of rows) {
+    for (const row of periodRows) {
       for (const p of row.partyList) set.add(p.toLowerCase());
     }
     return set.size;
-  }, [rows]);
+  }, [periodRows]);
 
   const aiAvailability = useAiAvailability('sign', { enabled: open && canAskVy });
   const aiUnavailable = aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop';
@@ -241,50 +277,23 @@ export function MonthlyContractRegisterDrawer({
     },
   });
 
+  const actionsDisabled = isLoadingEnvelopes || Boolean(loadError) || periodRows.length === 0 || verifyingHashes;
+
   const ensureHashesVerified = async (
     targetRows: readonly MonthlyRegisterRow[],
   ): Promise<Record<string, MonthlyRegisterHashInfo> | null> => {
-    const missingIds = targetRows
-      .filter((r) => {
-        const entry = hashMap[r.envelopeId];
-        return !entry || entry.status === 'pending' || entry.status === 'error';
-      })
-      .map((r) => r.envelopeId)
-      .slice(0, MAX_VERIFY_BATCH);
-
-    if (missingIds.length === 0) {
-      return hashMap;
-    }
-
     const seq = ++verifySeqRef.current;
     setVerifyingHashes(true);
-    const merged: Record<string, MonthlyRegisterHashInfo> = { ...hashMap };
     try {
-      for (let i = 0; i < missingIds.length; i += VERIFY_CONCURRENCY) {
-        if (seq !== verifySeqRef.current) return null;
-        const chunk = missingIds.slice(i, i + VERIFY_CONCURRENCY);
-        const results = await Promise.all(
-          chunk.map(async (id) => {
-            try {
-              const info = await fetchEnvelopeHashInfo(id, onVerifyEnvelopeOverride);
-              return [id, info] as const;
-            } catch {
-              const fallback: MonthlyRegisterHashInfo = {
-                sha256: null,
-                hashKind: 'none',
-                verified: false,
-                status: 'error',
-              };
-              return [id, fallback] as const;
-            }
-          }),
-        );
-        for (const [id, info] of results) {
-          merged[id] = info;
-        }
+      const merged = await verifyRegisterBatch(
+        targetRows,
+        hashMap,
+        (id, sourceKind) => fetchEnvelopeHashInfo(id, sourceKind, onVerifyEnvelopeOverride),
+        { shouldContinue: () => seq === verifySeqRef.current },
+      );
+      if (merged && seq === verifySeqRef.current) {
+        setHashMap(merged);
       }
-      if (seq !== verifySeqRef.current) return null;
-      setHashMap(merged);
       return merged;
     } finally {
       if (seq === verifySeqRef.current) {
@@ -294,18 +303,18 @@ export function MonthlyContractRegisterDrawer({
   };
 
   const handleVerifyHashesClick = async () => {
-    if (rows.length === 0 || verifyingHashes) return;
-    const updated = await ensureHashesVerified(rows);
+    if (actionsDisabled) return;
+    const updated = await ensureHashesVerified(periodRows);
     if (!updated) return;
-    const count = rows.filter((r) => updated[r.envelopeId]?.status === 'verified').length;
-    toast(t('verifyHashesDoneToast', { verified: String(count), total: String(rows.length) }), 'success');
+    const count = periodRows.filter((r) => updated[r.envelopeId]?.status === 'verified').length;
+    toast(t('verifyHashesDoneToast', { verified: String(count), total: String(periodRows.length) }), 'success');
   };
 
   const handleExportCsv = async () => {
-    if (rows.length === 0 || verifyingHashes) return;
-    const resolvedMap = await ensureHashesVerified(rows);
+    if (actionsDisabled) return;
+    const resolvedMap = await ensureHashesVerified(periodRows);
     if (!resolvedMap) return;
-    const resolvedRows = buildMonthlyRegisterRows(envelopes, period, locale, resolvedMap, searchText);
+    const resolvedRows = buildMonthlyRegisterRows(envelopes, period, locale, resolvedMap, '');
     const csv = buildMonthlyRegisterCsv(resolvedRows, locale);
     const filename = monthlyRegisterCsvFilename(periodRange.key);
     downloadBulkRosterCsv(filename, csv);
@@ -313,24 +322,51 @@ export function MonthlyContractRegisterDrawer({
   };
 
   const handlePrintSheet = async () => {
-    if (rows.length === 0 || verifyingHashes) return;
-    const resolvedMap = await ensureHashesVerified(rows);
-    if (!resolvedMap) return;
-    const resolvedRows = buildMonthlyRegisterRows(envelopes, period, locale, resolvedMap, searchText);
-    const html = buildMonthlyRegisterPrintHtml({
-      periodRange,
-      rows: resolvedRows,
-      orgName,
-      generatedAtLabel: f.dateTime(new Date().toISOString()),
-      locale,
-      vySummaryText: activeVyResult?.summaryText ?? null,
-    });
-    const opened = openBulkRosterPrintableSheet(html, monthlyRegisterPrintFilename(periodRange.key));
-    toast(opened ? t('printOpenedToast') : t('printFallbackToast'), 'success');
+    if (actionsDisabled) return;
+    // Open a blank tab synchronously during the click gesture so async hash verification does not lose popup activation.
+    const preOpenedWin =
+      typeof window !== 'undefined' && typeof window.open === 'function'
+        ? window.open('', '_blank')
+        : null;
+    if (preOpenedWin) {
+      preOpenedWin.opener = null;
+    }
+    try {
+      const resolvedMap = await ensureHashesVerified(periodRows);
+      if (!resolvedMap) {
+        preOpenedWin?.close();
+        return;
+      }
+      const resolvedRows = buildMonthlyRegisterRows(envelopes, period, locale, resolvedMap, '');
+      const html = buildMonthlyRegisterPrintHtml({
+        periodRange,
+        rows: resolvedRows,
+        orgName,
+        generatedAtLabel: f.dateTime(new Date().toISOString()),
+        locale,
+        vySummaryText: activeVyResult?.summaryText ?? null,
+        truncated,
+      });
+      if (preOpenedWin && !preOpenedWin.closed) {
+        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        preOpenedWin.location.href = url;
+        setTimeout(() => {
+          URL.revokeObjectURL(url);
+        }, BULK_ROSTER_PRINT_REVOKE_MS);
+        toast(t('printOpenedToast'), 'success');
+        return;
+      }
+      const opened = openBulkRosterPrintableSheet(html, monthlyRegisterPrintFilename(periodRange.key));
+      toast(opened ? t('printOpenedToast') : t('printFallbackToast'), 'success');
+    } catch (err) {
+      preOpenedWin?.close();
+      toast(errorMessage(err), 'error');
+    }
   };
 
   const handleAskVySummary = () => {
-    if (vyBlockedReason || rows.length === 0) return;
+    if (vyBlockedReason || isLoadingEnvelopes || Boolean(loadError) || periodRows.length === 0) return;
     const reqId = ++vyReqSeqRef.current;
     vyMutation.mutate({
       slug: normalizedSlug,
@@ -362,7 +398,15 @@ export function MonthlyContractRegisterDrawer({
         </SheetHeader>
 
         <SheetBody className="space-y-4">
-          {hasMore ? (
+          {loadError ? <ErrorText>{loadError}</ErrorText> : null}
+
+          {isLoadingEnvelopes ? (
+            <p className="text-sm text-muted-foreground" role="status" data-testid="sign-monthly-register-loading">
+              {t('loadingStatus')}
+            </p>
+          ) : null}
+
+          {truncated ? (
             <Alert data-testid="sign-monthly-register-truncated-note">
               <AlertDescription>{t('truncatedNote')}</AlertDescription>
             </Alert>
@@ -523,7 +567,7 @@ export function MonthlyContractRegisterDrawer({
                   size="sm"
                   variant="outline"
                   className="min-h-11"
-                  disabled={rows.length === 0 || verifyingHashes}
+                  disabled={actionsDisabled}
                   loading={verifyingHashes}
                   onClick={() => {
                     void handleVerifyHashesClick();
@@ -536,7 +580,7 @@ export function MonthlyContractRegisterDrawer({
                   type="button"
                   size="sm"
                   className="min-h-11"
-                  disabled={rows.length === 0 || verifyingHashes}
+                  disabled={actionsDisabled}
                   onClick={() => {
                     void handleExportCsv();
                   }}
@@ -549,7 +593,7 @@ export function MonthlyContractRegisterDrawer({
                   size="sm"
                   variant="outline"
                   className="min-h-11"
-                  disabled={rows.length === 0 || verifyingHashes}
+                  disabled={actionsDisabled}
                   onClick={() => {
                     void handlePrintSheet();
                   }}
@@ -569,7 +613,7 @@ export function MonthlyContractRegisterDrawer({
               <CardContent className="p-3">
                 <p className="text-xs text-muted-foreground">{t('kpiCompleted')}</p>
                 <p className="mt-1 text-lg font-semibold tabular-nums text-foreground">
-                  {rows.length}
+                  {periodRows.length}
                 </p>
               </CardContent>
             </Card>
@@ -577,7 +621,7 @@ export function MonthlyContractRegisterDrawer({
               <CardContent className="p-3">
                 <p className="text-xs text-muted-foreground">{t('kpiVerified')}</p>
                 <p className="mt-1 text-lg font-semibold tabular-nums text-foreground">
-                  {verifiedCount}/{rows.length}
+                  {verifiedCount}/{periodRows.length}
                 </p>
               </CardContent>
             </Card>
@@ -606,7 +650,7 @@ export function MonthlyContractRegisterDrawer({
                 variant="outline"
                 className="min-h-11 shrink-0"
                 loading={vyMutation.isPending}
-                disabled={rows.length === 0}
+                disabled={isLoadingEnvelopes || Boolean(loadError) || periodRows.length === 0}
                 onClick={handleAskVySummary}
                 data-testid="sign-monthly-register-vy-btn"
               >
@@ -658,19 +702,21 @@ export function MonthlyContractRegisterDrawer({
             {verifyingHashes ? t('verifyingStatus') : ''}
           </p>
 
-          {rows.length === 0 ? (
+          {!isLoadingEnvelopes && !loadError && visibleRows.length === 0 ? (
             <Alert data-testid="sign-monthly-register-empty">
               <AlertDescription>
                 {t('emptyPeriod', { period: periodRange.label })}
               </AlertDescription>
             </Alert>
-          ) : (
+          ) : null}
+
+          {!isLoadingEnvelopes && !loadError && visibleRows.length > 0 ? (
             <>
               <div
                 className="space-y-2 sm:hidden"
                 data-testid="sign-monthly-register-mobile-list"
               >
-                {rows.map((row) => (
+                {visibleRows.map((row) => (
                   <div
                     key={row.envelopeId}
                     className="space-y-2 rounded-lg border border-border bg-card p-3"
@@ -696,7 +742,7 @@ export function MonthlyContractRegisterDrawer({
                         })}
                       </p>
                       <p className="font-mono break-all">
-                        SHA-256: {shortenHash(row.sha256)}
+                        SHA-256 ({formatMonthlyRegisterHashKind(row.hashKind, locale)}): {shortenHash(row.sha256)}
                       </p>
                     </div>
                     {slug ? (
@@ -731,7 +777,7 @@ export function MonthlyContractRegisterDrawer({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {rows.map((row) => (
+                    {visibleRows.map((row) => (
                       <TableRow key={row.envelopeId}>
                         <TableCell className="font-medium">
                           <div>{row.title}</div>
@@ -749,9 +795,14 @@ export function MonthlyContractRegisterDrawer({
                         </TableCell>
                         <TableCell>
                           <div className="space-y-1">
-                            <Badge variant={hashBadgeVariant(row.hashStatus)}>
-                              {formatMonthlyRegisterHashStatus(row.hashStatus, locale)}
-                            </Badge>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant={hashBadgeVariant(row.hashStatus)}>
+                                {formatMonthlyRegisterHashStatus(row.hashStatus, locale)}
+                              </Badge>
+                              <span className="text-xs text-muted-foreground">
+                                {formatMonthlyRegisterHashKind(row.hashKind, locale)}
+                              </span>
+                            </div>
                             <div className="font-mono text-xs text-muted-foreground">
                               {shortenHash(row.sha256)}
                             </div>
@@ -778,7 +829,7 @@ export function MonthlyContractRegisterDrawer({
                 </Table>
               </div>
             </>
-          )}
+          ) : null}
         </SheetBody>
       </SheetContent>
     </Sheet>

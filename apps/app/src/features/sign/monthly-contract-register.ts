@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 46C (Slice 151, #12699): Pure deterministic helpers for Monthly & Quarterly
-// Completed Contract Register Export: ICT month/quarter filtering, party extraction,
-// Excel-safe UTF-8 BOM CSV with formula-injection neutralization, and clean 1-page
-// printable audit binder sheet HTML with SHA-256 verification hashes.
+// Completed Contract Register Export: paginated completed-envelope loading, ICT month/quarter
+// filtering, party extraction, strict sealed SHA-256 verification classification, Excel-safe
+// UTF-8 BOM CSV with formula-injection neutralization, and clean 1-page printable audit binder HTML.
+import type { ZSignEnvelopeVerifyResultShape } from '@ludy/kernel-contract';
 import {
   getCurrentVietnamYear,
   getVietnamTodayYmd,
@@ -15,6 +16,7 @@ import { escapeBulkRosterHtml } from '../../lib/sign-bulk-roster.ts';
 export type MonthlyRegisterLocale = 'vi' | 'en';
 export type MonthlyRegisterPeriodMode = 'month' | 'quarter';
 export type MonthlyRegisterHashStatus = 'verified' | 'unverified' | 'pending' | 'error';
+export type MonthlyRegisterHashKind = 'sealed' | 'source' | 'none';
 
 export interface MonthlyRegisterPeriod {
   readonly mode: MonthlyRegisterPeriodMode;
@@ -34,7 +36,7 @@ export interface MonthlyRegisterPeriodRange {
 
 export interface MonthlyRegisterHashInfo {
   readonly sha256: string | null;
-  readonly hashKind: 'sealed' | 'source' | 'none';
+  readonly hashKind: MonthlyRegisterHashKind;
   readonly verified: boolean;
   readonly status: MonthlyRegisterHashStatus;
 }
@@ -50,11 +52,24 @@ export interface MonthlyRegisterRow {
   readonly certificateCode: string | null;
   readonly folderLabel: string;
   readonly sha256: string | null;
-  readonly hashKind: 'sealed' | 'source' | 'none';
+  readonly hashKind: MonthlyRegisterHashKind;
   readonly hashStatus: MonthlyRegisterHashStatus;
 }
 
+export interface CompletedRegisterPage {
+  readonly items: readonly SignEnvelopeSummary[];
+  readonly hasMore?: boolean | undefined;
+}
+
+export interface CompletedRegisterFetchResult {
+  readonly items: SignEnvelopeSummary[];
+  readonly truncated: boolean;
+}
+
 const CSV_UTF8_BOM = '\uFEFF';
+const REGISTER_PAGE_SIZE = 100;
+export const REGISTER_MAX_PAGES = 20;
+export const REGISTER_VERIFY_CONCURRENCY = 4;
 
 const ICT_DATE_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Ho_Chi_Minh',
@@ -104,6 +119,143 @@ function stripDiacriticsLower(raw: string): string {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * Pages through `sign.envelope.list({ status: 'completed', limit: 100, offset })`
+ * until the server reports `hasMore: false` or `maxPages` is reached, deduplicating by ID.
+ */
+export async function fetchCompletedRegisterEnvelopes(
+  listEnvelopes: (input: {
+    status: 'completed';
+    limit: number;
+    offset: number;
+  }) => Promise<CompletedRegisterPage>,
+  maxPages = REGISTER_MAX_PAGES,
+): Promise<CompletedRegisterFetchResult> {
+  const seen = new Set<string>();
+  const items: SignEnvelopeSummary[] = [];
+  let offset = 0;
+  let truncated = false;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const res = await listEnvelopes({
+      status: 'completed',
+      limit: REGISTER_PAGE_SIZE,
+      offset,
+    });
+    const batch = res.items ?? [];
+    for (const env of batch) {
+      if (seen.has(env.id)) continue;
+      seen.add(env.id);
+      items.push(env);
+    }
+    const more = typeof res.hasMore === 'boolean' ? res.hasMore : batch.length >= REGISTER_PAGE_SIZE;
+    if (!more || batch.length === 0) {
+      return { items, truncated: false };
+    }
+    offset += batch.length;
+    if (page === maxPages - 1) {
+      truncated = true;
+    }
+  }
+
+  return { items, truncated };
+}
+
+/**
+ * Classifies a `sign.envelope.verify` response into a strict SHA-256 hash record.
+ * Requires `valid === true && sealStatus === 'sealed'` with a non-empty `sealedSha256`
+ * before marking standard envelopes as `verified`. Archived external paper contracts
+ * (`sourceKind === 'external_archived'`) are never re-sealed by Ludy and use their
+ * verified `sourceSha256` explicitly labeled as `hashKind: 'source'`.
+ */
+export function classifyVerifyEnvelopeResult(
+  verify: Pick<ZSignEnvelopeVerifyResultShape, 'valid' | 'sealStatus' | 'files'>,
+  sourceKind?: string | null | undefined,
+): MonthlyRegisterHashInfo {
+  const sealed = verify.files.sealedSha256?.trim() || null;
+  const source = verify.files.sourceSha256?.trim() || null;
+
+  if (verify.valid && verify.sealStatus === 'sealed' && sealed) {
+    return {
+      sha256: sealed,
+      hashKind: 'sealed',
+      verified: true,
+      status: 'verified',
+    };
+  }
+
+  if (sourceKind === 'external_archived' && verify.valid && source) {
+    return {
+      sha256: source,
+      hashKind: 'source',
+      verified: true,
+      status: 'verified',
+    };
+  }
+
+  const fallbackHash = sealed ?? source;
+  const fallbackKind: MonthlyRegisterHashKind = sealed ? 'sealed' : source ? 'source' : 'none';
+  return {
+    sha256: fallbackHash,
+    hashKind: fallbackKind,
+    verified: false,
+    status: 'unverified',
+  };
+}
+
+/**
+ * Verifies every row in `targetRows` whose cached entry is not already `'verified'`
+ * using bounded concurrency (`concurrency = 4`) without truncating at 50 rows.
+ */
+export async function verifyRegisterBatch(
+  targetRows: readonly Pick<MonthlyRegisterRow, 'envelopeId' | 'envelope'>[],
+  existingMap: Readonly<Record<string, MonthlyRegisterHashInfo>>,
+  verifyOne: (envelopeId: string, sourceKind: string) => Promise<MonthlyRegisterHashInfo>,
+  options?: {
+    readonly concurrency?: number | undefined;
+    readonly shouldContinue?: (() => boolean) | undefined;
+  },
+): Promise<Record<string, MonthlyRegisterHashInfo> | null> {
+  const toCheck = targetRows.filter((r) => existingMap[r.envelopeId]?.status !== 'verified');
+  if (toCheck.length === 0) {
+    return { ...existingMap };
+  }
+
+  const concurrency = Math.max(1, options?.concurrency ?? REGISTER_VERIFY_CONCURRENCY);
+  const merged: Record<string, MonthlyRegisterHashInfo> = { ...existingMap };
+
+  for (let i = 0; i < toCheck.length; i += concurrency) {
+    if (options?.shouldContinue && !options.shouldContinue()) {
+      return null;
+    }
+    const chunk = toCheck.slice(i, i + concurrency);
+    const results = await Promise.all(
+      chunk.map(async (row) => {
+        try {
+          const info = await verifyOne(row.envelopeId, row.envelope.sourceKind);
+          return [row.envelopeId, info] as const;
+        } catch {
+          const fallback: MonthlyRegisterHashInfo = {
+            sha256: null,
+            hashKind: 'none',
+            verified: false,
+            status: 'error',
+          };
+          return [row.envelopeId, fallback] as const;
+        }
+      }),
+    );
+    for (const [id, info] of results) {
+      merged[id] = info;
+    }
+  }
+
+  if (options?.shouldContinue && !options.shouldContinue()) {
+    return null;
+  }
+  return merged;
 }
 
 export function getCurrentVietnamPeriod(
@@ -247,7 +399,7 @@ export function buildMonthlyRegisterRows(
     const parties = partyList.join('; ');
     const hashInfo = hashMap[env.id];
     const sha256 = hashInfo?.sha256 ?? null;
-    const hashKind = hashInfo?.hashKind ?? 'none';
+    const hashKind: MonthlyRegisterHashKind = hashInfo?.hashKind ?? 'none';
     const hashStatus: MonthlyRegisterHashStatus = hashInfo ? hashInfo.status : 'pending';
     const folderLabel = formatSourceLabel(env, locale);
 
@@ -306,6 +458,20 @@ export function formatMonthlyRegisterHashStatus(
   return 'Chưa kiểm tra';
 }
 
+export function formatMonthlyRegisterHashKind(
+  kind: MonthlyRegisterHashKind,
+  locale: MonthlyRegisterLocale,
+): string {
+  if (locale === 'en') {
+    if (kind === 'sealed') return 'Sealed PDF';
+    if (kind === 'source') return 'Source file';
+    return 'None';
+  }
+  if (kind === 'sealed') return 'PDF đã niêm phong';
+  if (kind === 'source') return 'Tệp gốc';
+  return 'Chưa có';
+}
+
 function formatCompletedDisplay(iso: string | null, locale: MonthlyRegisterLocale): string {
   if (!iso) return '';
   const ms = Date.parse(iso);
@@ -338,6 +504,7 @@ export function buildMonthlyRegisterCsv(
         'Completion date (ICT)',
         'Certificate code',
         'SHA-256 verification hash',
+        'Hash type',
         'Verification status',
         'Folder / Source',
       ]
@@ -348,6 +515,7 @@ export function buildMonthlyRegisterCsv(
         'Ngày hoàn tất (giờ VN)',
         'Mã chứng thư',
         'Mã băm xác thực SHA-256',
+        'Loại mã băm',
         'Trạng thái xác thực',
         'Thư mục / Nguồn',
       ];
@@ -362,6 +530,7 @@ export function buildMonthlyRegisterCsv(
       formatCompletedDisplay(row.completedAt, locale),
       row.certificateCode ?? '',
       row.sha256 ?? '',
+      formatMonthlyRegisterHashKind(row.hashKind, locale),
       formatMonthlyRegisterHashStatus(row.hashStatus, locale),
       row.folderLabel,
     ];
@@ -378,6 +547,7 @@ export function buildMonthlyRegisterPrintHtml(input: {
   readonly generatedAtLabel: string;
   readonly locale: MonthlyRegisterLocale;
   readonly vySummaryText?: string | null | undefined;
+  readonly truncated?: boolean | undefined;
 }): string {
   const isEn = input.locale === 'en';
   const lang = isEn ? 'en' : 'vi';
@@ -408,6 +578,7 @@ export function buildMonthlyRegisterPrintHtml(input: {
         colHash: 'SHA-256 verification hash',
         colStatus: 'Verification',
         empty: 'No completed contracts found in this period.',
+        truncatedNotice: 'Partial register: the organization has more completed contracts than the page cap. Use Audit Dossier for complete archives.',
         vyHeading: 'Vy monthly register summary note (AI-generated, human review required)',
         sigAccountant: 'Prepared by (Accountant)',
         sigDirector: 'Approved by (Director / Owner)',
@@ -429,6 +600,7 @@ export function buildMonthlyRegisterPrintHtml(input: {
         colHash: 'Mã băm xác thực SHA-256',
         colStatus: 'Xác thực',
         empty: 'Không có hợp đồng hoàn tất nào trong kỳ đã chọn.',
+        truncatedNotice: 'Lưu ý bản trích lục một phần: doanh nghiệp có nhiều hợp đồng vượt giới hạn tải. Dùng Hồ sơ kiểm toán để xuất đầy đủ.',
         vyHeading: 'Ghi chú tóm tắt kỳ từ Vy (AI hỗ trợ, cần người kiểm tra trước khi lưu)',
         sigAccountant: 'Người lập sổ (Kế toán)',
         sigDirector: 'Giám đốc duyệt',
@@ -443,7 +615,8 @@ export function buildMonthlyRegisterPrintHtml(input: {
             const completedText = formatCompletedDisplay(row.completedAt, input.locale) || '-';
             const certText = row.certificateCode ?? '-';
             const hashText = row.sha256 ?? '-';
-            const statusText = formatMonthlyRegisterHashStatus(row.hashStatus, input.locale);
+            const kindText = formatMonthlyRegisterHashKind(row.hashKind, input.locale);
+            const statusText = `${formatMonthlyRegisterHashStatus(row.hashStatus, input.locale)} (${kindText})`;
             return `<tr>
   <td class="num">${escapeBulkRosterHtml(String(idx + 1))}</td>
   <td><strong>${escapeBulkRosterHtml(row.title)}</strong></td>
@@ -464,6 +637,10 @@ export function buildMonthlyRegisterPrintHtml(input: {
 </section>`
     : '';
 
+  const truncatedHtml = input.truncated
+    ? `<div class="warn-box">${escapeBulkRosterHtml(labels.truncatedNotice)}</div>`
+    : '';
+
   const orgLineHtml = input.orgName?.trim()
     ? `<div class="sub">${escapeBulkRosterHtml(labels.org)}: ${escapeBulkRosterHtml(input.orgName.trim())}</div>`
     : '';
@@ -482,6 +659,7 @@ h1 { margin: 0 0 3px; font-size: 15px; font-weight: 700; }
 .sub { font-size: 11px; opacity: 0.85; }
 .meta { text-align: right; font-size: 10.5px; opacity: 0.85; }
 h2 { font-size: 11.5px; font-weight: 700; margin: 0 0 4px; }
+.warn-box { border: 1px solid currentColor; border-radius: 6px; padding: 6px 8px; margin-bottom: 8px; font-weight: 600; }
 .kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
 .kpi { border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 6px; padding: 6px 8px; }
 .kpi-label { font-size: 10px; opacity: 0.72; }
@@ -513,6 +691,8 @@ td.empty { text-align: center; opacity: 0.7; padding: 12px; }
     <div>${escapeBulkRosterHtml(labels.generatedAt)}: ${escapeBulkRosterHtml(input.generatedAtLabel)}</div>
   </div>
 </div>
+
+${truncatedHtml}
 
 <div class="kpis">
   <div class="kpi"><div class="kpi-label">${escapeBulkRosterHtml(labels.totalContracts)}</div><div class="kpi-value">${escapeBulkRosterHtml(String(input.rows.length))}</div></div>

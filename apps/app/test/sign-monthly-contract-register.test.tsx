@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit and SSR tests for Wave 46C (Slice 151, #12699): Monthly Completed Contract Register Export
-// (CSV & Printable Audit Sheet). Covers month/quarter ICT period filtering, party extraction,
-// Excel-safe UTF-8 BOM CSV with formula-injection neutralization, 1-page printable audit binder sheet
-// with SHA-256 verification hashes, AI-off parity, and EN/VI i18n key parity.
+// (CSV & Printable Audit Sheet). Covers paginated completed-envelope loading (>100 rows),
+// strict sealed SHA-256 verification (>50 rows, null sealed hash, rejected verify retry),
+// month/quarter ICT period filtering, party extraction, Excel-safe UTF-8 BOM CSV with formula-injection
+// neutralization, 1-page printable audit binder sheet, AI-off parity, and EN/VI i18n key parity.
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -72,13 +73,16 @@ import {
   buildMonthlyRegisterCsv,
   buildMonthlyRegisterPrintHtml,
   buildMonthlyRegisterRows,
+  classifyVerifyEnvelopeResult,
   collectCompletedRegisterYears,
   describeMonthlyRegisterPeriod,
   extractEnvelopeParties,
+  fetchCompletedRegisterEnvelopes,
   monthlyRegisterCsvFilename,
   monthlyRegisterPrintFilename,
   sanitizeMonthlyRegisterCsvCell,
   shiftVietnamPeriod,
+  verifyRegisterBatch,
   type MonthlyRegisterHashInfo,
   type MonthlyRegisterPeriod,
 } from '../src/components/sign/monthly-contract-register.tsx';
@@ -142,6 +146,7 @@ function renderDrawer(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
 
 describe('Wave 46C MonthlyContractRegister (#12699)', () => {
   const sampleSha = 'a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0';
+  const sourceSha = '1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff';
   const decEnvelope = makeEnvelope({
     id: '00000000-0000-7000-8000-000000000101',
     title: 'Hợp đồng dịch vụ kế toán 12/2026',
@@ -163,6 +168,119 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
 
   const decPeriod: MonthlyRegisterPeriod = { mode: 'month', year: 2026, month: 12, quarter: 4 };
   const q4Period: MonthlyRegisterPeriod = { mode: 'quarter', year: 2026, month: 10, quarter: 4 };
+
+  it('pages through >100 completed envelopes without dropping later pages and reports truncation at maxPages', async () => {
+    const allItems = Array.from({ length: 135 }, (_, idx) =>
+      makeEnvelope({ id: `00000000-0000-7000-8000-${String(idx + 1).padStart(12, '0')}` }),
+    );
+    const listMock = vitest.fn(async ({ offset, limit }: { status: 'completed'; limit: number; offset: number }) => {
+      const slice = allItems.slice(offset, offset + limit);
+      return { items: slice, hasMore: offset + slice.length < allItems.length };
+    });
+
+    const full = await fetchCompletedRegisterEnvelopes(listMock);
+    expect(full.items).toHaveLength(135);
+    expect(full.truncated).toBe(false);
+    expect(listMock).toHaveBeenCalledTimes(2);
+    expect(listMock).toHaveBeenNthCalledWith(1, { status: 'completed', limit: 100, offset: 0 });
+    expect(listMock).toHaveBeenNthCalledWith(2, { status: 'completed', limit: 100, offset: 100 });
+
+    const capped = await fetchCompletedRegisterEnvelopes(listMock, 1);
+    expect(capped.items).toHaveLength(100);
+    expect(capped.truncated).toBe(true);
+  });
+
+  it('requires sealStatus === sealed and sealedSha256 for verified; handles external_archived source hash separately', () => {
+    // Pending seal with valid: true and null sealedSha256 MUST NOT be marked verified
+    const unsealed = classifyVerifyEnvelopeResult(
+      {
+        valid: true,
+        sealStatus: 'pending',
+        files: {
+          sourceSha256: sourceSha,
+          sealedSha256: null,
+          certificateSha256: null,
+          certificateCode: 'CS-2026-0101',
+          pointersConsistent: true,
+        },
+      },
+      'crm_order',
+    );
+    expect(unsealed.status).toBe('unverified');
+    expect(unsealed.verified).toBe(false);
+    expect(unsealed.hashKind).toBe('source');
+    expect(unsealed.sha256).toBe(sourceSha);
+
+    // Sealed envelope with valid: true and sealedSha256 -> verified sealed hash
+    const sealed = classifyVerifyEnvelopeResult(
+      {
+        valid: true,
+        sealStatus: 'sealed',
+        files: {
+          sourceSha256: sourceSha,
+          sealedSha256: sampleSha,
+          certificateSha256: null,
+          certificateCode: 'CS-2026-0101',
+          pointersConsistent: true,
+        },
+      },
+      'crm_order',
+    );
+    expect(sealed.status).toBe('verified');
+    expect(sealed.verified).toBe(true);
+    expect(sealed.hashKind).toBe('sealed');
+    expect(sealed.sha256).toBe(sampleSha);
+
+    // External archived paper contract uses verified source file hash explicitly labeled 'source'
+    const archived = classifyVerifyEnvelopeResult(
+      {
+        valid: true,
+        sealStatus: null,
+        files: {
+          sourceSha256: sourceSha,
+          sealedSha256: null,
+          certificateSha256: null,
+          certificateCode: null,
+          pointersConsistent: true,
+        },
+      },
+      'external_archived',
+    );
+    expect(archived.status).toBe('verified');
+    expect(archived.verified).toBe(true);
+    expect(archived.hashKind).toBe('source');
+    expect(archived.sha256).toBe(sourceSha);
+  });
+
+  it('verifies >50 rows completely without truncating, handles rejected verify calls, and retries non-verified rows', async () => {
+    const envelopes55 = Array.from({ length: 55 }, (_, idx) =>
+      makeEnvelope({ id: `00000000-0000-7000-8000-${String(idx + 1).padStart(12, '0')}` }),
+    );
+    const rows55 = buildMonthlyRegisterRows(envelopes55, decPeriod, 'en');
+    const failId = rows55[54]!.envelopeId;
+    let shouldFail = true;
+
+    const verifyOne = vitest.fn(async (id: string): Promise<MonthlyRegisterHashInfo> => {
+      if (id === failId && shouldFail) {
+        throw new Error('transient network error');
+      }
+      return { sha256: sampleSha, hashKind: 'sealed', verified: true, status: 'verified' };
+    });
+
+    const firstPass = await verifyRegisterBatch(rows55, {}, verifyOne);
+    expect(firstPass).not.toBeNull();
+    expect(verifyOne).toHaveBeenCalledTimes(55);
+    expect(firstPass![rows55[0]!.envelopeId]?.status).toBe('verified');
+    expect(firstPass![rows55[53]!.envelopeId]?.status).toBe('verified');
+    expect(firstPass![failId]?.status).toBe('error');
+
+    // Second pass retries only the non-verified row (54 verified rows stay cached)
+    shouldFail = false;
+    const secondPass = await verifyRegisterBatch(rows55, firstPass!, verifyOne);
+    expect(secondPass).not.toBeNull();
+    expect(verifyOne).toHaveBeenCalledTimes(56);
+    expect(secondPass![failId]?.status).toBe('verified');
+  });
 
   it('filters completed envelopes by month and quarter in ICT and excludes non-completed envelopes', () => {
     const monthRows = buildMonthlyRegisterRows([decEnvelope, novEnvelope, draftEnvelope], decPeriod, 'vi');
@@ -207,7 +325,7 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
     expect(years).toEqual([2026, 2024]);
   });
 
-  it('neutralizes CSV formula injection for =, +, -, @, tab, and CR and emits UTF-8 BOM', () => {
+  it('neutralizes CSV formula injection for =, +, -, @, tab, and CR, emits UTF-8 BOM, and includes hashKind', () => {
     expect(sanitizeMonthlyRegisterCsvCell('=CMD()')).toBe("'=CMD()");
     expect(sanitizeMonthlyRegisterCsvCell('+SUM(A1:A2)')).toBe("'+SUM(A1:A2)");
     expect(sanitizeMonthlyRegisterCsvCell('-1+2')).toBe("'-1+2");
@@ -231,6 +349,8 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
     const csv = buildMonthlyRegisterCsv(rows, 'en');
 
     expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain('Hash type');
+    expect(csv).toContain('Sealed PDF');
     expect(csv).toContain(`"'=HYPERLINK(""https://evil.example"",""Click"")"`);
     expect(csv).toContain("'@Attacker");
     expect(csv).toContain(sampleSha);
@@ -239,7 +359,7 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
     expect(monthlyRegisterPrintFilename('2026-Q4', '2026-12-25')).toBe('ludy-contract-register-2026-Q4-2026-12-25.html');
   });
 
-  it('builds a clean 1-page printable audit binder HTML with escaped HTML, SHA-256 hash, and optional Vy note', () => {
+  it('builds a clean 1-page printable audit binder HTML with escaped HTML, SHA-256 hash, hashKind, truncation marker, and Vy note', () => {
     const xssEnv = makeEnvelope({
       id: '00000000-0000-7000-8000-000000000401',
       title: 'Hợp đồng <script>alert(1)</script>',
@@ -257,6 +377,7 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
       generatedAtLabel: '25/12/2026 10:00',
       locale: 'vi',
       vySummaryText: 'Tất cả hợp đồng tháng 12 đã đủ chứng thư và mã băm SHA-256.',
+      truncated: true,
     });
 
     expect(html).toContain('<!DOCTYPE html>');
@@ -264,11 +385,13 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('<script>alert(1)</script>');
     expect(html).toContain(sampleSha);
+    expect(html).toContain('PDF đã niêm phong');
+    expect(html).toContain('Lưu ý bản trích lục một phần');
     expect(html).toContain('Tất cả hợp đồng tháng 12 đã đủ chứng thư và mã băm SHA-256.');
     expect(html).not.toMatch(/[\u2014\u2013]/);
   });
 
-  it('renders drawer SSR with AI off, 44px touch targets, and no non-Vy coworker chat buttons', () => {
+  it('renders drawer SSR with AI off, 44px touch targets, hashKind label, and no non-Vy coworker chat buttons', () => {
     const hashes: Record<string, MonthlyRegisterHashInfo> = {
       [decEnvelope.id]: { sha256: sampleSha, hashKind: 'sealed', verified: true, status: 'verified' },
     };
@@ -288,6 +411,7 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
     expect(html).toContain('data-testid="sign-monthly-register-export-csv-btn"');
     expect(html).toContain('data-testid="sign-monthly-register-print-btn"');
     expect(html).toContain('data-testid="sign-monthly-register-ai-off-notice"');
+    expect(html).toContain('PDF đã niêm phong');
     expect(html).toContain('min-h-11');
     expect(html).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
     expect(html).not.toMatch(/[\u2014\u2013]/);
