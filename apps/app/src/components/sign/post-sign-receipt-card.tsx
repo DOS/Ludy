@@ -24,8 +24,6 @@ export interface PostSignReceiptCardProps {
   readonly className?: string | undefined;
 }
 
-export type SignPostSignReceiptCardProps = PostSignReceiptCardProps;
-
 type CopyStatus = 'idle' | 'copied' | 'failed';
 
 const COPY_FEEDBACK_RESET_MS = 2500;
@@ -445,5 +443,3 @@ export function PostSignReceiptCard({
     </section>
   );
 }
-
-export const SignPostSignReceiptCard = PostSignReceiptCard;

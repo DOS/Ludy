@@ -6,7 +6,10 @@ import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PostSignReceiptCard } from '../src/components/sign/post-sign-receipt-card.tsx';
+import {
+  PostSignReceiptCard,
+  type PostSignReceiptCardProps,
+} from '../src/components/sign/post-sign-receipt-card.tsx';
 import {
   buildPostSignReceiptModel,
   sanitizeVerificationSha256,
@@ -104,23 +107,21 @@ describe('sanitizeVerificationSha256 & model integration (#12733)', () => {
 
 describe('PostSignReceiptCard bilingual SSR, 375px layout & copy-ratchet (#12733)', () => {
   it('renders sealed receipt with SHA-256 hash, 1-tap download button, and 375px mobile guards in VI', () => {
-    const html = renderLocale(
-      <PostSignReceiptCard
-        receipt={{
-          title: 'Hop_dong_dich_vu_sieu_dai_khong_ngat_dong_2026_final',
-          orgName: 'Cong ty TNHH Minh Anh',
-          status: 'completed',
-          signerRole: 'signer',
-          signerName: 'Nguyen Van A',
-          roleLabel: 'Ben B',
-          completedAt: '2026-12-25T05:30:00.000Z',
-          hasSealedPdf: true,
-          sealedSha256: SAMPLE_SHA256,
-        }}
-        onDownloadSealed={vi.fn()}
-      />,
-      'vi',
-    );
+    const props: PostSignReceiptCardProps = {
+      receipt: {
+        title: 'Hop_dong_dich_vu_sieu_dai_khong_ngat_dong_2026_final',
+        orgName: 'Cong ty TNHH Minh Anh',
+        status: 'completed',
+        signerRole: 'signer',
+        signerName: 'Nguyen Van A',
+        roleLabel: 'Ben B',
+        completedAt: '2026-12-25T05:30:00.000Z',
+        hasSealedPdf: true,
+        sealedSha256: SAMPLE_SHA256,
+      },
+      onDownloadSealed: vi.fn(),
+    };
+    const html = renderLocale(<PostSignReceiptCard {...props} />, 'vi');
 
     expect(html).toContain('data-testid="post-sign-receipt-card"');
     expect(html).toContain('data-testid="post-sign-receipt-stage-badge"');
