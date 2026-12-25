@@ -104,6 +104,7 @@ import { summarizeActingDelegateSigners } from '../features/sign/acting-delegate
 import type { PreSendJumpTarget } from '../lib/sign-presend-validator.ts';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
+import { InviteMessagePresets, InviteMobilePreviewCard } from '../components/sign/invite-message-presets.tsx';
 import { VyInviteComposer } from '../components/sign/vy-invite-composer.tsx';
 import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { Empty, ErrorText, isEmailAddress, ListSkeleton, ScreenTitle } from '../components/ui.tsx';
@@ -4321,6 +4322,7 @@ export function SignEnvelopeDetailPage() {
             envelope={{
               id: envelope.id,
               title: envelope.title,
+              message: envelope.message,
               status: envelope.status,
               sealStatus: envelope.sealStatus,
               certificateCode: envelope.certificateCode,
@@ -4390,6 +4392,33 @@ export function SignEnvelopeDetailPage() {
                     }}
                   />
                 </div>
+                <InviteMessagePresets
+                  docTitle={titleInput.trim() || envelope.title}
+                  senderCompany={orgQuery.data?.name}
+                  deadline={effectivePreflightExpiresAt}
+                  recipientName={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.name
+                  }
+                  signerRole={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.signerRole
+                  }
+                  requireEmailOtp={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.requireEmailOtp
+                  }
+                  subject={subjectInput}
+                  message={messageInput}
+                  disabled={updateMetaMutation.isPending || sendMutation.isPending}
+                  testIdPrefix="sign-env-invite-presets"
+                  onApply={({ subject, message }) => {
+                    setSubjectInput(subject);
+                    setMessageInput(message);
+                    markMetaFieldDirty('subject');
+                    markMetaFieldDirty('message');
+                  }}
+                />
                 <VyInviteComposer
                   envelopeId={id}
                   docTitle={titleInput.trim() || envelope?.title}
@@ -5561,6 +5590,26 @@ export function SignEnvelopeDetailPage() {
           <SignSendPreflightChecklist
             report={sendPreflightReport}
             onJumpToFix={handleJumpToSendPreflightFix}
+          />
+          <InviteMobilePreviewCard
+            subject={subjectInput}
+            message={messageInput}
+            docTitle={titleInput.trim() || envelope.title}
+            senderCompany={orgQuery.data?.name}
+            recipientName={
+              (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                signers.find((s) => s.signerRole !== 'cc'))?.name
+            }
+            signerRole={
+              (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                signers.find((s) => s.signerRole !== 'cc'))?.signerRole
+            }
+            requireEmailOtp={
+              (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                signers.find((s) => s.signerRole !== 'cc'))?.requireEmailOtp
+            }
+            deadline={effectivePreflightExpiresAt}
+            testIdPrefix="sign-send-confirm-preview"
           />
           <DialogFooter>
             <Button
