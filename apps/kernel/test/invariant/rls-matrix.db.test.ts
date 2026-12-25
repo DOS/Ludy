@@ -259,8 +259,7 @@ const PENDING_TABLES = new Set<string>([
   // Stage 39C HR (#10855, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to active RLS checks in S39C-1.
   // Stage 39D HR (#11135, Step 0 #11143 -> S39D-1): ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan graduated to active RLS checks in S39D-1.
   // Stage 40 HR (#11624, Step 0 #11639 -> S40-1): ludy_hr.global_deduction_rule graduated to active RLS checks in S40-1.
-  // Stage 43 HR (#12517, Step 0 -> #12518 S43-1, graduated in #12522 S43-5): effective-dated job and pay change requests. Lands before its table.
-  'ludy_hr.employee_lifecycle_change',
+  // Stage 43 HR (#12517, Step 0 -> #12518 S43-1): ludy_hr.employee_lifecycle_change graduated to active RLS checks in #12522 (S43-5).
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -7021,7 +7020,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12517 / #12518 (Stage 43, Step 0 -> graduated in #12522 S43-5): effective-dated job and pay change request per employee (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(); status stays 'pending_approval' (non-terminal) so update probes pass the terminal-state write guard. Lands in PENDING_TABLES before its migration.
+  // #12517 / #12518 (Stage 43, Step 0 -> graduated in #12522 S43-5): effective-dated job and pay change request per employee (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(); status stays 'pending_approval' (non-terminal) so update probes pass the terminal-state write guard. Graduated to active RLS checks in S43-5.
   'ludy_hr.employee_lifecycle_change': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
