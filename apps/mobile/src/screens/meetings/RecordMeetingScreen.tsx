@@ -380,6 +380,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const rehydratedKeyRef = useRef<string>('');
   const rehydrateReqSeqRef = useRef(0);
   const localNotesMutationSeqRef = useRef(0);
+  const draftHydratedRef = useRef<boolean>(initialActiveHere === null);
+  const draftUserEditedRef = useRef<boolean>(false);
   const saveStatusSeqRef = useRef(0);
   const activeStoreRef = useRef(activeStore);
   activeStoreRef.current = activeStore;
@@ -387,7 +389,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     (
       meta: ActiveRecordingSessionMeta | null,
       draftText: string,
-      options?: { skipActiveCheck?: boolean },
+      options?: { skipActiveCheck?: boolean; preserveExistingDraftIfEmpty?: boolean },
     ) => Promise<boolean>
   >(() => Promise.resolve(false));
 
@@ -515,10 +517,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     localNotesMutationSeqRef.current += 1;
     rehydrateReqSeqRef.current += 1;
     saveStatusSeqRef.current += 1;
+    draftHydratedRef.current = true;
+    draftUserEditedRef.current = false;
     clearDraftSaveTimer();
     rehydratedKeyRef.current = '';
     if (mountedRef.current) {
       setOfflineSaveError(false);
+      setRecoveredOfflineNotes(null);
+      setRecoveredCarryoverAccepted(false);
+      if (scopeKeyRef.current !== '') {
+        setRecoveryState({ scopeKey: scopeKeyRef.current, status: 'ready' });
+      }
     }
     void offlineNotesStore.clear().catch(() => undefined);
   }, [clearDraftSaveTimer, offlineNotesStore]);
@@ -527,7 +536,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     (
       meta: ActiveRecordingSessionMeta | null,
       draftText: string,
-      options?: { skipActiveCheck?: boolean },
+      options?: { skipActiveCheck?: boolean; preserveExistingDraftIfEmpty?: boolean },
     ): Promise<boolean> => {
       clearDraftSaveTimer();
       if (!meta || !recordingBelongsTo(meta, scopeIdentityRef.current)) {
@@ -537,6 +546,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       const expectedQueueEpoch = meetingRecordingQueueStore.epoch();
       const keyBefore = scopeKeyRef.current;
       const saveSeq = ++saveStatusSeqRef.current;
+      const shouldPreserveExistingDraft =
+        options?.preserveExistingDraftIfEmpty ??
+        (!draftHydratedRef.current && !draftUserEditedRef.current && draftText.length === 0);
       const targetScope: LiveRecordingNotesScope = {
         serverUrl: meta.serverUrl,
         orgId: meta.orgId,
@@ -564,6 +576,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             expectedEpoch: expectedStoreEpoch,
             expectedQueueEpoch,
             getQueueEpoch: () => meetingRecordingQueueStore.epoch(),
+            preserveExistingDraftIfEmpty: shouldPreserveExistingDraft,
             isSessionStillActive: () => {
               if (keyBefore !== '' && scopeKeyRef.current !== keyBefore) return false;
               if (options?.skipActiveCheck) return true;
@@ -737,11 +750,16 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       if (clearOrphaned) {
         if (orphanedHere && orphanedActive) {
           // Persist the latest draft before clearing activeStore (without wiping Keychain) so idle recovery surfaces it.
+          // Preserve any unhydrated Keychain draft if the user has not edited the scratchpad yet after remount.
           localNotesMutationSeqRef.current += 1;
           rehydrateReqSeqRef.current += 1;
           rehydratedKeyRef.current = '';
           void persistLiveNotesNow(orphanedActive, noteDraftRef.current, {
             skipActiveCheck: true,
+            preserveExistingDraftIfEmpty:
+              !draftHydratedRef.current &&
+              !draftUserEditedRef.current &&
+              noteDraftRef.current.length === 0,
           });
         }
         activeStore.clear();
@@ -1305,6 +1323,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       const startedAtMs = Date.now();
       localNotesMutationSeqRef.current += 1;
       rehydrateReqSeqRef.current += 1;
+      draftHydratedRef.current = true;
+      draftUserEditedRef.current = false;
       rehydratedKeyRef.current = `${targetScope.serverUrl}|${targetScope.orgId}|${targetScope.userId}|${startedAtMs}|meta`;
       const nextActiveMeta: ActiveRecordingSessionMeta = {
         serverUrl: targetScope.serverUrl,
@@ -1399,7 +1419,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           localNotesMutationSeqRef.current += 1;
           rehydrateReqSeqRef.current += 1;
           rehydratedKeyRef.current = '';
-          await persistLiveNotesNow(orphanedActive, noteDraftRef.current);
+          await persistLiveNotesNow(orphanedActive, noteDraftRef.current, {
+            preserveExistingDraftIfEmpty:
+              !draftHydratedRef.current &&
+              !draftUserEditedRef.current &&
+              noteDraftRef.current.length === 0,
+          });
         }
         activeStore.clear();
       }
@@ -1433,6 +1458,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setLiveNotesFilter('all');
     setLastRemovedNote(null);
     setRehydratedFromOffline(false);
+    setRecoveredOfflineNotes(null);
+    setRecoveredCarryoverAccepted(false);
+    draftHydratedRef.current = true;
+    draftUserEditedRef.current = false;
   }
 
   async function handleStopAndSave() {
@@ -1468,10 +1497,49 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         setRehydratedFromOffline(false);
       }
 
+      // If Stop runs before remount rehydration settled (including while org scope was still loading),
+      // load and merge any unhydrated Keychain draft/notes for this exact active recording so nothing is lost.
+      let effectiveMeta = activeMeta;
+      let effectiveDraftToFlush = draftToFlush;
+      if (
+        !sessionMoved() &&
+        activeMeta &&
+        recordingBelongsTo(activeMeta, scopeIdentityRef.current) &&
+        !draftHydratedRef.current &&
+        !draftUserEditedRef.current &&
+        effectiveDraftToFlush.trim().length === 0
+      ) {
+        const persisted = await offlineNotesStore
+          .load({
+            serverUrl: activeMeta.serverUrl,
+            orgId: activeMeta.orgId,
+            userId: activeMeta.userId,
+          })
+          .catch(() => null);
+        if (
+          persisted &&
+          (!activeMeta.startedAtMs ||
+            persisted.startedAtMs === 0 ||
+            persisted.startedAtMs === activeMeta.startedAtMs)
+        ) {
+          if (persisted.draftText.trim().length > 0) {
+            effectiveDraftToFlush = persisted.draftText;
+          }
+          if ((activeMeta.pendingNotes?.length ?? 0) === 0 && persisted.pendingNotes.length > 0) {
+            effectiveMeta = { ...activeMeta, pendingNotes: persisted.pendingNotes };
+          }
+        }
+      }
+
       if (!stopped.ok) {
-        if (!sessionMoved() && activeMeta && recordingBelongsTo(activeMeta, scopeIdentityRef.current)) {
+        if (!sessionMoved() && effectiveMeta && recordingBelongsTo(effectiveMeta, scopeIdentityRef.current)) {
           // Stop failed: persist the latest draft to Keychain before clearing activeStore so idle recovery preserves notes.
-          await persistLiveNotesNow(activeMeta, draftToFlush);
+          await persistLiveNotesNow(effectiveMeta, effectiveDraftToFlush, {
+            preserveExistingDraftIfEmpty:
+              !draftHydratedRef.current &&
+              !draftUserEditedRef.current &&
+              effectiveDraftToFlush.length === 0,
+          });
           rehydrateReqSeqRef.current += 1;
           rehydratedKeyRef.current = '';
           activeStore.clear();
@@ -1492,7 +1560,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       }
 
       // A recording of another account or superseded session cannot be saved or held for the account that is now signed in.
-      if (sessionMoved() || !activeMeta || !recordingBelongsTo(activeMeta, scopeIdentityRef.current)) {
+      if (sessionMoved() || !effectiveMeta || !recordingBelongsTo(effectiveMeta, scopeIdentityRef.current)) {
         activeStore.clear();
         wipeOfflineLiveNotes();
         if (stopped.asset.uri) {
@@ -1510,19 +1578,19 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           ? stopped.asset.durationMs
           : fallbackDurationMs;
       const mergedPendingNotes = flushDraftIntoPendingNotes(
-        activeMeta.pendingNotes,
-        draftToFlush,
+        effectiveMeta.pendingNotes,
+        effectiveDraftToFlush,
         noteDurationMs,
       );
       const finalMeta: ActiveRecordingSessionMeta =
-        mergedPendingNotes.length > (activeMeta.pendingNotes?.length ?? 0)
-          ? { ...activeMeta, pendingNotes: mergedPendingNotes }
-          : activeMeta;
+        mergedPendingNotes.length > (effectiveMeta.pendingNotes?.length ?? 0)
+          ? { ...effectiveMeta, pendingNotes: mergedPendingNotes }
+          : effectiveMeta;
 
       // The account is the member's, but its org is not resolved yet (the screen came back from an auto-lock): hold it, never delete it.
       if (!scope) {
         // Keep Keychain copy intact (with flushed draft) until the held recording is later saved or discarded.
-        await persistLiveNotesNow(finalMeta, '');
+        await persistLiveNotesNow(finalMeta, '', { preserveExistingDraftIfEmpty: false });
         activeStore.clear();
         holdRecording(finalMeta, stopped.asset, 'invalid_scope');
         return;
@@ -1534,7 +1602,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         // A sign-out or an org switch during the save wiped the queue (the epoch moved): the file belongs to a session that is gone.
         const moved = sessionMoved();
         if (routeRefusedRecording(enqueued.reason, moved) === 'hold') {
-          await persistLiveNotesNow(finalMeta, '');
+          await persistLiveNotesNow(finalMeta, '', { preserveExistingDraftIfEmpty: false });
           activeStore.clear();
           holdRecording(finalMeta, stopped.asset, enqueued.reason === 'queue_full' ? 'queue_full' : 'invalid_scope');
           return;
@@ -1544,7 +1612,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           wipeOfflineLiveNotes();
         } else {
           // Audio enqueue refused for a non-held reason: persist flushed notes to Keychain before clearing activeStore so notes remain recoverable.
-          await persistLiveNotesNow(finalMeta, '');
+          await persistLiveNotesNow(finalMeta, '', { preserveExistingDraftIfEmpty: false });
           rehydrateReqSeqRef.current += 1;
           rehydratedKeyRef.current = '';
           activeStore.clear();
@@ -1875,19 +1943,23 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           rehydrateReqSeqRef.current !== reqSeq ||
           rehydratedKeyRef.current !== attemptKey ||
           scopeKeyRef.current !== scopeKey ||
-          meetingRecordingQueueStore.epoch() !== expectedQueueEpoch ||
-          localNotesMutationSeqRef.current !== mutationSeqBefore
+          meetingRecordingQueueStore.epoch() !== expectedQueueEpoch
         ) {
           return;
         }
+        const notesMutatedDuringLoad = localNotesMutationSeqRef.current !== mutationSeqBefore;
         if (!persisted) {
-          setRecoveryState({ scopeKey, status: 'ready' });
-          setRecoveredOfflineNotes(null);
-          setRecoveredCarryoverAccepted(false);
+          draftHydratedRef.current = true;
+          if (!notesMutatedDuringLoad) {
+            setRecoveryState({ scopeKey, status: 'ready' });
+            setRecoveredOfflineNotes(null);
+            setRecoveredCarryoverAccepted(false);
+          }
           return;
         }
         const currentActive = activeStore.get();
         if (currentActive !== null) {
+          draftHydratedRef.current = true;
           setRecoveryState({ scopeKey, status: 'ready' });
           if (!recordingBelongsTo(currentActive, scopeIdentityRef.current)) return;
           if (
@@ -1899,7 +1971,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             return;
           }
           let restoredAnything = false;
-          if ((currentActive.pendingNotes?.length ?? 0) === 0 && persisted.pendingNotes.length > 0) {
+          if (
+            !notesMutatedDuringLoad &&
+            (currentActive.pendingNotes?.length ?? 0) === 0 &&
+            persisted.pendingNotes.length > 0
+          ) {
             activeStore.update((cur) => {
               if (!recordingBelongsTo(cur, scopeIdentityRef.current)) return cur;
               if ((cur.pendingNotes?.length ?? 0) > 0) return cur;
@@ -1913,7 +1989,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             });
             restoredAnything = true;
           }
-          if (noteDraftRef.current.length === 0 && persisted.draftText.length > 0) {
+          if (
+            !draftUserEditedRef.current &&
+            noteDraftRef.current.length === 0 &&
+            persisted.draftText.length > 0
+          ) {
             noteDraftRef.current = persisted.draftText;
             setNoteDraft(persisted.draftText);
             restoredAnything = true;
@@ -1924,11 +2004,16 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           return;
         }
 
+        if (notesMutatedDuringLoad) {
+          return;
+        }
+
         const recorderRunning =
           recorderStatusStateRef.current === 'recording' ||
           recorderStatusStateRef.current === 'paused';
 
         if (recorderRunning) {
+          draftHydratedRef.current = true;
           setRecoveryState({ scopeKey, status: 'ready' });
           const recoveredMethod =
             persisted.consentMethod && consentMethodAllowedForPolicy(consentPolicy, persisted.consentMethod)
@@ -2155,6 +2240,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (box.outcome?.ok) {
       localNotesMutationSeqRef.current += 1;
       if (box.outcome.includedDraft || sanitizeNoteDraft(draftSnapshot).length > 0) {
+        draftUserEditedRef.current = true;
+        draftHydratedRef.current = true;
         noteDraftRef.current = '';
         setNoteDraft('');
       }
@@ -2167,7 +2254,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           tag: t(momentTagLabelKey(tag)),
         }),
       );
-      persistLiveNotesNow(activeStore.get(), noteDraftRef.current);
+      void persistLiveNotesNow(activeStore.get(), noteDraftRef.current);
     }
   }
 
@@ -2197,6 +2284,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (box.outcome?.ok) {
       localNotesMutationSeqRef.current += 1;
       if (box.outcome.includedDraft) {
+        draftUserEditedRef.current = true;
+        draftHydratedRef.current = true;
         noteDraftRef.current = '';
         setNoteDraft('');
       }
@@ -2209,12 +2298,14 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           tag: liveMomentTagLabel(tag, locale),
         }),
       );
-      persistLiveNotesNow(activeStore.get(), noteDraftRef.current);
+      void persistLiveNotesNow(activeStore.get(), noteDraftRef.current);
     }
   }
 
   function handleChangeNoteDraft(nextDraft: string) {
     localNotesMutationSeqRef.current += 1;
+    draftUserEditedRef.current = true;
+    draftHydratedRef.current = true;
     noteDraftRef.current = nextDraft;
     setNoteDraft(nextDraft);
     scheduleDraftPersist(nextDraft);
@@ -2232,6 +2323,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       return;
     }
     localNotesMutationSeqRef.current += 1;
+    draftUserEditedRef.current = true;
+    draftHydratedRef.current = true;
     noteDraftRef.current = outcome.draft;
     setNoteDraft(outcome.draft);
     setNoteError(null);
@@ -2320,12 +2413,14 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     }
     if (box.outcome?.ok) {
       localNotesMutationSeqRef.current += 1;
+      draftUserEditedRef.current = true;
+      draftHydratedRef.current = true;
       noteDraftRef.current = '';
       setNoteDraft('');
       setLastRemovedNote(null);
       setMomentFeedback(null);
       setNoteError(null);
-      persistLiveNotesNow(activeStore.get(), '');
+      void persistLiveNotesNow(activeStore.get(), '', { preserveExistingDraftIfEmpty: false });
     }
   }
 

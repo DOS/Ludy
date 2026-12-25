@@ -29,6 +29,7 @@ import { splitUtf8Chunks } from './recording-queue.ts';
 const META_KEY = 'ludy.meetings.liveNotes.meta.v1';
 const STAGE_KEY = 'ludy.meetings.liveNotes.stage.v1';
 const CLEANUP_KEY = 'ludy.meetings.liveNotes.cleanup.v1';
+const WIPE_PENDING_KEY = 'ludy.meetings.liveNotes.wipePending.v1';
 const CHUNK_PREFIX = 'ludy.meetings.liveNotes.chunk.v1.';
 
 const STORE_VERSION = 1;
@@ -66,6 +67,12 @@ export interface LiveNotesWriteOptions {
   expectedQueueEpoch?: number;
   getQueueEpoch?: () => number;
   isSessionStillActive?: () => boolean;
+  /**
+   * When true and `draft.draftText` is empty, preserves any non-empty `draftText` already
+   * stored in Keychain for the exact same `(scope, startedAtMs)` so pre-hydration marker taps
+   * or orphan reconciliations never overwrite an unhydrated scratchpad draft with `""`.
+   */
+  preserveExistingDraftIfEmpty?: boolean;
 }
 
 export interface LiveRecordingNotesOfflineStore {
@@ -345,6 +352,7 @@ function validateAndSanitizePayload(
 
 export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordingNotesOfflineStore {
   let clearEpoch = 0;
+  let wipePending = false;
   let lock: Promise<void> = Promise.resolve();
 
   const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -461,13 +469,45 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
     return false;
   }
 
-  async function wipeAllUnlocked(): Promise<void> {
+  async function readExistingPayloadUnlocked(
+    meta: StoredMeta,
+    canonical: LiveRecordingNotesScope,
+  ): Promise<PersistedLiveRecordingNotes | null> {
+    const metaScope = canonicalizeScope({
+      serverUrl: meta.serverUrl,
+      orgId: meta.orgId,
+      userId: meta.userId,
+    });
+    if (metaScope === null || !scopesMatch(metaScope, canonical)) {
+      return null;
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < meta.chunks; i += 1) {
+      const part = await kv.get(chunkKey(meta.gen, i));
+      if (part === null || utf8ByteLength(part) > LIVE_NOTES_CHUNK_MAX_BYTES) {
+        return null;
+      }
+      parts.push(part);
+    }
+    try {
+      const parsed: unknown = JSON.parse(parts.join(''));
+      return validateAndSanitizePayload(parsed, canonical);
+    } catch {
+      return null;
+    }
+  }
+
+  async function wipeAllUnlocked(): Promise<boolean> {
+    wipePending = true;
+    await kv.set(WIPE_PENDING_KEY, '1').catch(() => undefined);
+
     const metaRes = await readMetaResult();
     const stageRes = await readStageResult();
     const cleanupRes = await readCleanupResult();
     // Never delete META_KEY or CLEANUP_KEY when Keychain reads fail, or chunks would be orphaned without their index.
+    // Keep wipePending + WIPE_PENDING_KEY set so the wipe is retried before the next load or save.
     if (!metaRes.ok || !stageRes.ok || !cleanupRes.ok) {
-      return;
+      return false;
     }
     const meta = metaRes.value;
     const stage = stageRes.value;
@@ -482,17 +522,35 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
       try {
         await kv.set(CLEANUP_KEY, JSON.stringify(toClean));
       } catch {
-        // Keep META_KEY intact if CLEANUP_KEY could not be durably recorded first.
-        return;
+        // Keep META_KEY and WIPE_PENDING_KEY intact if CLEANUP_KEY could not be durably recorded first.
+        return false;
       }
     }
     await kv.remove(STAGE_KEY).catch(() => undefined);
     const cleaned = await flushCleanup(toClean);
-    if (cleaned || toClean.length > 0) {
-      // Safe to remove META_KEY: either every chunk is confirmed removed, or CLEANUP_KEY holds
-      // the remaining chunk index for retry on next launch.
-      await kv.remove(META_KEY).catch(() => undefined);
+    let metaRemoved = true;
+    try {
+      await kv.remove(META_KEY);
+    } catch {
+      metaRemoved = false;
     }
+    if (metaRemoved && cleaned) {
+      await kv.remove(WIPE_PENDING_KEY).catch(() => undefined);
+      wipePending = false;
+      return true;
+    }
+    return false;
+  }
+
+  async function retryPendingWipeIfNeeded(): Promise<'none' | 'completed' | 'failed'> {
+    let hasTombstone = wipePending;
+    if (!hasTombstone) {
+      const raw = await kv.get(WIPE_PENDING_KEY);
+      hasTombstone = raw !== null;
+    }
+    if (!hasTombstone) return 'none';
+    const done = await wipeAllUnlocked();
+    return done ? 'completed' : 'failed';
   }
 
   return {
@@ -504,6 +562,13 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
       const canonical = canonicalizeScope(scope);
       if (canonical === null) return Promise.resolve(null);
       return serialize(async () => {
+        const wipeStatus = await retryPendingWipeIfNeeded();
+        if (wipeStatus === 'failed') {
+          throw new Error('pending live notes wipe incomplete');
+        }
+        if (wipeStatus === 'completed') {
+          return null;
+        }
         const metaRes = await readMetaResult();
         if (!metaRes.ok) {
           throw metaRes.error;
@@ -515,29 +580,7 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
           await flushCleanup(cleanupRes.value, meta?.gen);
         }
         if (!meta) return null;
-        const metaScope = canonicalizeScope({
-          serverUrl: meta.serverUrl,
-          orgId: meta.orgId,
-          userId: meta.userId,
-        });
-        if (metaScope === null || !scopesMatch(metaScope, canonical)) {
-          return null;
-        }
-        const parts: string[] = [];
-        for (let i = 0; i < meta.chunks; i += 1) {
-          // Let Keychain read errors reject so callers never mistake a transient read failure for "no notes".
-          const part = await kv.get(chunkKey(meta.gen, i));
-          if (part === null || utf8ByteLength(part) > LIVE_NOTES_CHUNK_MAX_BYTES) {
-            return null;
-          }
-          parts.push(part);
-        }
-        try {
-          const parsed: unknown = JSON.parse(parts.join(''));
-          return validateAndSanitizePayload(parsed, canonical);
-        } catch {
-          return null;
-        }
+        return readExistingPayloadUnlocked(meta, canonical);
       });
     },
 
@@ -548,31 +591,22 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
       }
       const startedAtMs = isNonNegativeFinite(draft.startedAtMs) ? draft.startedAtMs : 0;
       const updatedAtMs = isNonNegativeFinite(draft.updatedAtMs) ? draft.updatedAtMs : 0;
-      const payload: StoredPayload = {
-        v: STORE_VERSION,
-        serverUrl: canonical.serverUrl,
-        orgId: canonical.orgId,
-        userId: canonical.userId,
-        startedAtMs,
-        title: sanitizeTitle(draft.title),
-        pendingNotes: sanitizePendingRecordingNotes(draft.pendingNotes),
-        draftText: sanitizeLiveDraftText(draft.draftText),
-        updatedAtMs,
-        ...extractValidatedMetadata(draft as unknown as Record<string, unknown>),
-      };
-      const json = JSON.stringify(payload);
-      const chunks = splitUtf8Chunks(json, LIVE_NOTES_CHUNK_MAX_BYTES);
-      if (chunks.length === 0 || chunks.length > LIVE_NOTES_MAX_CHUNKS) {
-        return Promise.resolve(false);
-      }
-      for (const chunk of chunks) {
-        if (utf8ByteLength(chunk) > LIVE_NOTES_CHUNK_MAX_BYTES) {
-          return Promise.resolve(false);
-        }
-      }
+      const sanitizedTitle = sanitizeTitle(draft.title);
+      const sanitizedNotes = sanitizePendingRecordingNotes(draft.pendingNotes);
+      const sanitizedDraft = sanitizeLiveDraftText(draft.draftText);
+      const validatedMeta = extractValidatedMetadata(draft as unknown as Record<string, unknown>);
 
       return serialize(async () => {
         if (isWriteStale(options)) return false;
+        let wipeStatus: 'none' | 'completed' | 'failed';
+        try {
+          wipeStatus = await retryPendingWipeIfNeeded();
+        } catch {
+          return false;
+        }
+        if (wipeStatus === 'failed') {
+          return false;
+        }
         const metaRes = await readMetaResult();
         const stageRes = await readStageResult();
         const cleanupRes = await readCleanupResult();
@@ -582,6 +616,47 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
         const previous = metaRes.value;
         const staged = stageRes.value;
         const pendingCleanup = cleanupRes.value;
+
+        let effectiveDraft = sanitizedDraft;
+        if (options?.preserveExistingDraftIfEmpty && effectiveDraft.length === 0 && previous) {
+          try {
+            const existing = await readExistingPayloadUnlocked(previous, canonical);
+            if (
+              existing &&
+              existing.draftText.length > 0 &&
+              (startedAtMs === 0 || existing.startedAtMs === 0 || existing.startedAtMs === startedAtMs)
+            ) {
+              effectiveDraft = existing.draftText;
+            }
+          } catch {
+            // If we cannot read the existing draft to preserve it, fail closed rather than clobbering it with "".
+            return false;
+          }
+        }
+
+        const payload: StoredPayload = {
+          v: STORE_VERSION,
+          serverUrl: canonical.serverUrl,
+          orgId: canonical.orgId,
+          userId: canonical.userId,
+          startedAtMs,
+          title: sanitizedTitle,
+          pendingNotes: sanitizedNotes,
+          draftText: effectiveDraft,
+          updatedAtMs,
+          ...validatedMeta,
+        };
+        const json = JSON.stringify(payload);
+        const chunks = splitUtf8Chunks(json, LIVE_NOTES_CHUNK_MAX_BYTES);
+        if (chunks.length === 0 || chunks.length > LIVE_NOTES_MAX_CHUNKS) {
+          return false;
+        }
+        for (const chunk of chunks) {
+          if (utf8ByteLength(chunk) > LIVE_NOTES_CHUNK_MAX_BYTES) {
+            return false;
+          }
+        }
+
         const maxCleanupGen = pendingCleanup.reduce((acc, entry) => Math.max(acc, entry.gen), 0);
         const nextGen = (Math.max(previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
 
@@ -791,11 +866,24 @@ export function ensureDefaultLiveNotesSessionWipeBound(
 let cachedSecureKvPromise: Promise<KeyValue | null> | null = null;
 let defaultOfflineStore: LiveRecordingNotesOfflineStore | null = null;
 
+function isVitestRuntime(): boolean {
+  return '__vitest_worker__' in globalThis;
+}
+
 function resolveSecureKeyValueLazy(): Promise<KeyValue | null> {
   if (cachedSecureKvPromise === null) {
     cachedSecureKvPromise = import('../../platform/secure-store.ts')
-      .then((mod) => mod.secureKeyValue ?? null)
-      .catch(() => null);
+      .then((mod) => {
+        if (!mod.secureKeyValue) {
+          cachedSecureKvPromise = null;
+          return null;
+        }
+        return mod.secureKeyValue;
+      })
+      .catch(() => {
+        cachedSecureKvPromise = null;
+        return null;
+      });
   }
   return cachedSecureKvPromise;
 }
@@ -803,15 +891,25 @@ function resolveSecureKeyValueLazy(): Promise<KeyValue | null> {
 const lazySecureKeyValue: KeyValue = {
   async get(key) {
     const kv = await resolveSecureKeyValueLazy();
-    return kv ? kv.get(key) : null;
+    if (!kv) {
+      if (isVitestRuntime()) return null;
+      throw new Error('secure-store unavailable');
+    }
+    return kv.get(key);
   },
   async set(key, value) {
     const kv = await resolveSecureKeyValueLazy();
-    if (kv) await kv.set(key, value);
+    if (!kv) {
+      throw new Error('secure-store unavailable');
+    }
+    await kv.set(key, value);
   },
   async remove(key) {
     const kv = await resolveSecureKeyValueLazy();
-    if (kv) await kv.remove(key);
+    if (!kv) {
+      throw new Error('secure-store unavailable');
+    }
+    await kv.remove(key);
   },
 };
 

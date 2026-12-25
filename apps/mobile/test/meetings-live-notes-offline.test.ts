@@ -1424,7 +1424,8 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
     tree = await activeDriver.settle();
     expect(activeStore.get()?.pendingNotes).toEqual([]);
 
-    // Now the stale load() resolves with the pre-deletion note and draft.
+    // Now the stale load() resolves with the pre-deletion note and an unhydrated draft.
+    // The deleted note must NOT be resurrected, while the untouched draft is still restored safely.
     expect(loadGate.resolve).not.toBeNull();
     loadGate.resolve!({
       startedAtMs: 1_700_000_030_000,
@@ -1438,7 +1439,7 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
     const input = findElementsByType(tree, stubComponents.TextInput).find(
       (el) => el.props['accessibilityLabel'] === tVi('meetings.record.quickNoteLabel'),
     );
-    expect(input?.props['value']).toBe('');
+    expect(input?.props['value']).toBe('Nháp cũ');
   });
 
   it('does not self-cancel rehydration when recorder.getStatus flips isActiveRecording before load() settles', async () => {
@@ -1841,15 +1842,90 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
     const whileHeld = await heldOfflineStore.load(SCOPE_A);
     expect(whileHeld?.pendingNotes).toEqual([{ elapsedSeconds: 40, text: '[Giá/Chốt] Giữ khi hàng đợi đầy' }]);
 
-    // Saving the held recording succeeds -> now wipes Keychain.
+    // Saving the held recording succeeds -> now wipes Keychain, hides recovery card, and re-enables Start.
     const saveHeldBtn = findElementsByType(tree, stubComponents.PrimaryButton).find(
       (el) => el.props['label'] === tVi('meetings.record.held.saveButton'),
     );
     expect(saveHeldBtn).toBeDefined();
     (saveHeldBtn!.props['onPress'] as () => void)();
-    await activeDriver.settle();
+    tree = await activeDriver.settle();
     expect(heldStore3.get()).toBeNull();
     expect(await heldOfflineStore.load(SCOPE_A)).toBeNull();
+    expect(collectText(tree)).not.toContain(liveNotesText('vi', 'recovery.heading'));
+
+    const titleAfterSave = findElementsByType(tree, stubComponents.TextInput).find(
+      (el) => el.props['accessibilityLabel'] === tVi('meetings.record.meetingTitleLabel'),
+    );
+    (titleAfterSave!.props['onChangeText'] as (v: string) => void)('Cuộc họp mới sau held');
+    tree = activeDriver.flushDirty();
+    const startAfterHeldSave = findElementsByType(tree, stubComponents.PrimaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.startButton'),
+    );
+    expect(startAfterHeldSave?.props['disabled']).toBe(false);
+
+    // 4) Held discard also clears stale recovery card and re-enables Start cleanly.
+    activeDriver.unmount();
+    activeDriver = null;
+    const heldDiscardOfflineStore = createLiveRecordingNotesOfflineStore(memoryStore());
+    await heldDiscardOfflineStore.save(SCOPE_A, {
+      startedAtMs: 1_700_000_088_000,
+      title: 'Held discard meeting',
+      pendingNotes: [{ elapsedSeconds: 12, text: '[Rủi ro] Sẽ hủy held' }],
+      draftText: 'Nháp held',
+      updatedAtMs: 1_700_000_088_100,
+    });
+    const heldStore4 = createHeldRecordingStore();
+    heldStore4.set({
+      meta: makeActiveMeta({
+        title: 'Held discard meeting',
+        startedAtMs: 1_700_000_088_000,
+        pendingNotes: [{ elapsedSeconds: 12, text: '[Rủi ro] Sẽ hủy held' }],
+      }),
+      asset: makeAsset(),
+      reason: 'queue_full',
+    });
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: createFakeRecorder({
+          state: 'idle',
+          durationMs: 0,
+          canPause: false,
+          backgroundEnabled: false,
+        }).port,
+        activeStore: createActiveRecordingStore(),
+        heldStore: heldStore4,
+        liveNotesOfflineStore: heldDiscardOfflineStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    tree = await activeDriver.settle();
+    const discardHeldBtn1 = findElementsByType(tree, stubComponents.SecondaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.held.discardButton'),
+    );
+    expect(discardHeldBtn1).toBeDefined();
+    // First tap enters confirm state, second tap discards held recording + wipes Keychain.
+    (discardHeldBtn1!.props['onPress'] as () => void)();
+    tree = activeDriver.flushDirty();
+    const discardHeldBtn2 = findElementsByType(tree, stubComponents.SecondaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.held.discardButton'),
+    );
+    (discardHeldBtn2!.props['onPress'] as () => void)();
+    tree = await activeDriver.settle();
+    expect(heldStore4.get()).toBeNull();
+    expect(await heldDiscardOfflineStore.load(SCOPE_A)).toBeNull();
+    expect(collectText(tree)).not.toContain(liveNotesText('vi', 'recovery.heading'));
+
+    const titleAfterDiscard = findElementsByType(tree, stubComponents.TextInput).find(
+      (el) => el.props['accessibilityLabel'] === tVi('meetings.record.meetingTitleLabel'),
+    );
+    (titleAfterDiscard!.props['onChangeText'] as (v: string) => void)('Cuộc họp mới sau discard');
+    tree = activeDriver.flushDirty();
+    const startAfterHeldDiscard = findElementsByType(tree, stubComponents.PrimaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.startButton'),
+    );
+    expect(startAfterHeldDiscard?.props['disabled']).toBe(false);
   });
 
   it('blocks early Start tap during pending/failing Keychain load, supports retry, and surfaces save failure in offline pill', async () => {
@@ -2035,21 +2111,206 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
       updatedAtMs: 1_700_000_095_100,
     });
 
-    // If META_KEY read throws during wipe, META_KEY must NOT be deleted (prevents orphaned chunks).
+    // If META_KEY read throws during wipe, META_KEY stays intact AND a tombstone records the pending wipe.
     failMetaGet = true;
     await store.clear();
-    failMetaGet = false;
-    expect(await store.load(SCOPE_A)).not.toBeNull();
+    expect(Array.from(backing.keys()).some((k) => k.includes('.meta.'))).toBe(true);
+    expect(Array.from(backing.keys()).some((k) => k.includes('.wipePending.'))).toBe(true);
 
-    // If chunk deletion throws during wipe, CLEANUP_KEY keeps the chunk entry and next launch load() cleans it.
+    // Even across a cold restart (fresh store instance), once Keychain is readable again, load() retries and finishes the wipe.
+    failMetaGet = false;
+    const restartedStore = createLiveRecordingNotesOfflineStore(kv);
+    expect(await restartedStore.load(SCOPE_A)).toBeNull();
+    expect(Array.from(backing.keys()).some((k) => k.includes('.meta.'))).toBe(false);
+    expect(Array.from(backing.keys()).some((k) => k.includes('.chunk.'))).toBe(false);
+    expect(Array.from(backing.keys()).some((k) => k.includes('.wipePending.'))).toBe(false);
+
+    // Save again and test chunk removal failure during wipe -> CLEANUP_KEY preserves index for retry on next launch.
+    await restartedStore.save(SCOPE_A, {
+      startedAtMs: 1_700_000_096_000,
+      title: 'Cleanup retry check',
+      pendingNotes: [{ elapsedSeconds: 10, text: '[Rủi ro] Không bỏ sót chunk' }],
+      draftText: 'Nháp',
+      updatedAtMs: 1_700_000_096_100,
+    });
     failChunkRemove = true;
-    await store.clear();
+    await restartedStore.clear();
     expect(Array.from(backing.keys()).some((k) => k.includes('.cleanup.'))).toBe(true);
     expect(Array.from(backing.keys()).some((k) => k.includes('.chunk.'))).toBe(true);
 
     failChunkRemove = false;
-    expect(await store.load(SCOPE_A)).toBeNull();
+    expect(await restartedStore.load(SCOPE_A)).toBeNull();
     expect(Array.from(backing.keys()).some((k) => k.includes('.chunk.'))).toBe(false);
     expect(Array.from(backing.keys()).some((k) => k.includes('.cleanup.'))).toBe(false);
+  });
+
+  it('preserves persisted draftText before remount rehydration settles across marker tap, orphan reconcile, and Stop', async () => {
+    // 1) Marker tap before load() settles preserves stored draftText in Keychain and still restores it into UI.
+    const backing1 = memoryStore();
+    const realStore1 = createLiveRecordingNotesOfflineStore(backing1);
+    await realStore1.save(SCOPE_A, {
+      startedAtMs: 1_700_000_100_000,
+      title: 'Pre-hydration marker tap',
+      pendingNotes: [],
+      draftText: 'Nháp chưa kịp rehydrate',
+      updatedAtMs: 1_700_000_100_100,
+    });
+    const gate1: { release: (() => void) | null } = { release: null };
+    const gatedStore1: ReturnType<typeof createLiveRecordingNotesOfflineStore> = {
+      epoch: () => realStore1.epoch(),
+      load: vi.fn(
+        (scope) =>
+          new Promise((resolve, reject) => {
+            gate1.release = () => {
+              void realStore1.load(scope).then(resolve, reject);
+            };
+          }),
+      ),
+      save: (scope, draft, options) => realStore1.save(scope, draft, options),
+      clearScope: (scope) => realStore1.clearScope(scope),
+      clear: () => realStore1.clear(),
+    };
+    const active1 = createActiveRecordingStore();
+    active1.set(makeActiveMeta({ title: 'Pre-hydration marker tap', startedAtMs: 1_700_000_100_000 }));
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: createFakeRecorder({
+          state: 'recording',
+          durationMs: 25_000,
+          canPause: true,
+          backgroundEnabled: true,
+        }).port,
+        activeStore: active1,
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: gatedStore1,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    let tree = await activeDriver.settle();
+    const riskBtn = findElementsByType(tree, stubComponents.Pressable).find(
+      (el) => el.props['accessibilityLabel'] === liveNotesText('vi', 'tagA11y', { tag: 'Rủi ro', time: '[00:25]' }),
+    );
+    (riskBtn!.props['onPress'] as () => void)();
+    tree = await activeDriver.settle();
+    // Keychain must contain BOTH the new marker AND the preserved unhydrated draftText!
+    const storedAfterMarker = await realStore1.load(SCOPE_A);
+    expect(storedAfterMarker?.pendingNotes).toEqual([{ elapsedSeconds: 25, text: '[Rủi ro]' }]);
+    expect(storedAfterMarker?.draftText).toBe('Nháp chưa kịp rehydrate');
+    // Releasing load() restores draftText into the TextInput too.
+    gate1.release!();
+    tree = await activeDriver.settle();
+    const inputAfterRelease = findElementsByType(tree, stubComponents.TextInput).find(
+      (el) => el.props['accessibilityLabel'] === tVi('meetings.record.quickNoteLabel'),
+    );
+    expect(inputAfterRelease?.props['value']).toBe('Nháp chưa kịp rehydrate');
+
+    // 2) Orphan reconcile before load() settles preserves stored draftText in Keychain for idle recovery.
+    activeDriver.unmount();
+    activeDriver = null;
+    const realStore2 = createLiveRecordingNotesOfflineStore(memoryStore());
+    await realStore2.save(SCOPE_A, {
+      startedAtMs: 1_700_000_101_000,
+      title: 'Pre-hydration orphan',
+      pendingNotes: [{ elapsedSeconds: 10, text: '[Câu hỏi] Giữ nguyên' }],
+      draftText: 'Nháp trước khi orphan',
+      updatedAtMs: 1_700_000_101_100,
+    });
+    const active2 = createActiveRecordingStore();
+    active2.set(
+      makeActiveMeta({
+        title: 'Pre-hydration orphan',
+        startedAtMs: 1_700_000_101_000,
+        pendingNotes: [{ elapsedSeconds: 10, text: '[Câu hỏi] Giữ nguyên' }],
+      }),
+    );
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: createFakeRecorder({
+          state: 'idle',
+          durationMs: 0,
+          canPause: false,
+          backgroundEnabled: false,
+        }).port,
+        activeStore: active2,
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: realStore2,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    await activeDriver.settle();
+    const storedAfterOrphan = await realStore2.load(SCOPE_A);
+    expect(storedAfterOrphan?.draftText).toBe('Nháp trước khi orphan');
+    expect(storedAfterOrphan?.pendingNotes).toEqual([{ elapsedSeconds: 10, text: '[Câu hỏi] Giữ nguyên' }]);
+
+    // 3) Stop before remount rehydration settles merges persisted draftText into enqueued pendingNotes.
+    activeDriver.unmount();
+    activeDriver = null;
+    const realStore3 = createLiveRecordingNotesOfflineStore(memoryStore());
+    await realStore3.save(SCOPE_A, {
+      startedAtMs: 1_700_000_102_000,
+      title: 'Pre-hydration stop',
+      pendingNotes: [{ elapsedSeconds: 30, text: '[Quyết định] Chốt sớm' }],
+      draftText: 'Nháp cuối trước khi stop ngay',
+      updatedAtMs: 1_700_000_102_100,
+    });
+    const gatedStore3: ReturnType<typeof createLiveRecordingNotesOfflineStore> = {
+      epoch: () => realStore3.epoch(),
+      load: vi.fn((scope) => {
+        // Delay first mount load, resolve direct Stop load immediately.
+        if ((gatedStore3.load as ReturnType<typeof vi.fn>).mock.calls.length === 1) {
+          return new Promise(() => undefined);
+        }
+        return realStore3.load(scope);
+      }),
+      save: (scope, draft, options) => realStore3.save(scope, draft, options),
+      clearScope: (scope) => realStore3.clearScope(scope),
+      clear: () => realStore3.clear(),
+    };
+    const active3 = createActiveRecordingStore();
+    active3.set(
+      makeActiveMeta({
+        title: 'Pre-hydration stop',
+        startedAtMs: 1_700_000_102_000,
+        pendingNotes: [{ elapsedSeconds: 30, text: '[Quyết định] Chốt sớm' }],
+      }),
+    );
+    const stopCtrl = createFakeController();
+    const enqueuedInputs: Array<{ pendingNotes?: readonly { elapsedSeconds: number; text?: string }[] }> = [];
+    stopCtrl.enqueue = vi.fn(async (_scope, input) => {
+      enqueuedInputs.push(input);
+      return { ok: true as const, item: {} as QueuedMeetingRecording, items: [] };
+    });
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: createFakeRecorder({
+          state: 'recording',
+          durationMs: 65_000,
+          canPause: true,
+          backgroundEnabled: true,
+        }).port,
+        controller: stopCtrl,
+        activeStore: active3,
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: gatedStore3,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    tree = await activeDriver.settle();
+    const stopBtn = findElementsByType(tree, stubComponents.PrimaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.stopButton'),
+    );
+    (stopBtn!.props['onPress'] as () => void)();
+    await activeDriver.settle();
+    expect(enqueuedInputs).toHaveLength(1);
+    expect(enqueuedInputs[0]?.pendingNotes).toEqual([
+      { elapsedSeconds: 30, text: '[Quyết định] Chốt sớm' },
+      { elapsedSeconds: 65, text: 'Nháp cuối trước khi stop ngay' },
+    ]);
   });
 });
