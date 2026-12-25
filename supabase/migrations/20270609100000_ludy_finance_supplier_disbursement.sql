@@ -42,7 +42,19 @@ CREATE POLICY disbursement_limit_policy_owner_insert ON ludy_finance.disbursemen
 
 DROP POLICY IF EXISTS disbursement_limit_policy_owner_update ON ludy_finance.disbursement_limit_policy;
 CREATE POLICY disbursement_limit_policy_owner_update ON ludy_finance.disbursement_limit_policy AS RESTRICTIVE FOR UPDATE TO ludy_tenant
-  USING (true)
+  USING (
+    (SELECT ludy_kernel.ctx_actor_type()) = 'agent'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = disbursement_limit_policy.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role = 'owner'
+      )
+    )
+  )
   WITH CHECK (
     (SELECT ludy_kernel.ctx_actor_type()) = 'user'
     AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
@@ -259,7 +271,7 @@ BEGIN
   END LOOP;
 END $$;
 DROP TRIGGER IF EXISTS c_disbursement_batch_item_guard ON ludy_finance.disbursement_batch_item;
-CREATE TRIGGER c_disbursement_batch_item_guard BEFORE INSERT ON ludy_finance.disbursement_batch_item
+CREATE TRIGGER c_disbursement_batch_item_guard AFTER INSERT ON ludy_finance.disbursement_batch_item
   FOR EACH ROW EXECUTE FUNCTION ludy_finance.disbursement_batch_item_guard();
 
 -- ============================================================================
@@ -287,7 +299,9 @@ CREATE POLICY disbursement_webhook_event_system_insert ON ludy_finance.disbursem
 
 DROP POLICY IF EXISTS disbursement_webhook_event_system_update ON ludy_finance.disbursement_webhook_event;
 CREATE POLICY disbursement_webhook_event_system_update ON ludy_finance.disbursement_webhook_event AS RESTRICTIVE FOR UPDATE TO ludy_tenant
-  USING (true)
+  USING (
+    (SELECT ludy_kernel.ctx_actor_type()) IN ('system', 'agent')
+  )
   WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system');
 
 -- ============================================================================

@@ -3354,6 +3354,9 @@ export const PERSONAL_DATA_EXEMPT_COLUMNS: Readonly<Record<string, { reason: str
   'ludy_finance.bank_feed_notice_pending.external_account_id': {
     reason: "Global machinery queue (no org_id) holding a provider's external account id only until the worker relay claims it (#2044)",
   },
+  'ludy_finance.disbursement_webhook_notice.body': {
+    reason: "Short-lived definer-only machinery queue holding a signed Tingee disbursement callback payload until claimed by the worker or swept after 10 minutes (#12946); deleted with the hook, connection, and org purge",
+  },
   'ludy_finance.bank_line.bank_account': {
     reason: "The org's own 112 chart account code on an imported bank statement line (counterparty_account is registered separately)",
   },
