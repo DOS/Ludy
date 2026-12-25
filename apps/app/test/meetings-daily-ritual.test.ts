@@ -309,6 +309,16 @@ describe('meetings-daily-ritual pure model (#12634)', () => {
     expect(withFollowUps.showCalendarSetupPrompt).toBe(false);
     expect(withFollowUps.displayOpenActionsCount).toBe(2);
 
+    const pendingOpenActions = buildMeetingsDailyRitual({
+      todayFacts: undefined,
+      upcomingAgenda: { enabled: false, events: [] },
+      meetings: [],
+      serverTotalOpenActions: undefined,
+      nowMs: NOW_MS,
+    });
+    expect(pendingOpenActions.visible).toBe(false);
+    expect(pendingOpenActions.showCalendarSetupPrompt).toBe(false);
+
     const loading = buildMeetingsDailyRitual({
       todayFacts: undefined,
       upcomingAgenda: undefined,
@@ -349,6 +359,7 @@ describe('meetings-daily-ritual pure model (#12634)', () => {
         copy.briefOpenItemsHeading,
         copy.briefDealsHeading,
         copy.briefDuePrefix('26/12/2026'),
+        copy.briefAdditionalContextNote,
         copy.briefMoreNote(2),
         copy.todayOverflowNote(3, 5),
       ];

@@ -42,6 +42,7 @@ export interface DailyRitualBriefPreview {
   readonly decisions: readonly string[];
   readonly openItems: readonly DailyRitualBriefAction[];
   readonly deals: readonly DailyRitualBriefDeal[];
+  readonly hasAdditionalContext: boolean;
   readonly hasContent: boolean;
   readonly omittedCount: number;
 }
@@ -110,6 +111,7 @@ export interface MeetingsDailyRitualCopy {
   readonly briefOpenItemsHeading: string;
   readonly briefDealsHeading: string;
   readonly briefDuePrefix: (date: string) => string;
+  readonly briefAdditionalContextNote: string;
   readonly briefMoreNote: (count: number) => string;
   readonly todayOverflowNote: (shown: number, total: number) => string;
 }
@@ -143,6 +145,7 @@ const DAILY_RITUAL_COPY: Readonly<Record<DailyRitualLocale, MeetingsDailyRitualC
     briefOpenItemsHeading: 'Việc còn mở',
     briefDealsHeading: 'Cơ hội đang mở',
     briefDuePrefix: (date) => `Hạn ${date}`,
+    briefAdditionalContextNote: 'Có thêm thông tin công nợ, nhà cung cấp hoặc eSign ở tab Hôm nay.',
     briefMoreNote: (count) => `Còn thêm ${count} mục trong bản tóm tắt đầy đủ.`,
     todayOverflowNote: (shown, total) => `Hiển thị ${shown}/${total} cuộc họp hôm nay.`,
   },
@@ -176,6 +179,7 @@ const DAILY_RITUAL_COPY: Readonly<Record<DailyRitualLocale, MeetingsDailyRitualC
     briefOpenItemsHeading: 'Open action items',
     briefDealsHeading: 'Open deals',
     briefDuePrefix: (date) => `Due ${date}`,
+    briefAdditionalContextNote: 'Additional payable, receivable, or eSign context is available in the Today tab.',
     briefMoreNote: (count) => `${count} more item${count === 1 ? '' : 's'} in the full brief.`,
     todayOverflowNote: (shown, total) => `Showing ${shown} of ${total} meetings today.`,
   },
@@ -331,7 +335,15 @@ function buildBriefPreview(brief: BriefFacts | null | undefined): DailyRitualBri
   }
   const deals = allDeals.slice(0, DAILY_RITUAL_BRIEF_DEALS_MAX);
 
-  const hasContent = decisions.length > 0 || openItems.length > 0 || deals.length > 0;
+  const hasAdditionalContext = Boolean(
+    brief.supplier !== null && brief.supplier !== undefined
+      ? true
+      : brief.receivable !== null && brief.receivable !== undefined
+        ? true
+        : brief.sign !== null && brief.sign !== undefined,
+  );
+  const hasContent =
+    decisions.length > 0 || openItems.length > 0 || deals.length > 0 || hasAdditionalContext;
   if (!hasContent) return null;
 
   const extraLocal =
@@ -349,6 +361,7 @@ function buildBriefPreview(brief: BriefFacts | null | undefined): DailyRitualBri
     decisions,
     openItems,
     deals,
+    hasAdditionalContext,
     hasContent,
     omittedCount: extraLocal + omittedServer,
   };
@@ -509,7 +522,10 @@ export function buildMeetingsDailyRitual(
     serverTotalOpenActions !== null && serverTotalOpenActions > loadedOpenActionsCount;
 
   const showCalendarSetupPrompt =
-    calendarEnabled === false && displayOpenActionsCount === 0 && todayItems.length === 0;
+    calendarEnabled === false &&
+    serverTotalOpenActions !== null &&
+    displayOpenActionsCount === 0 &&
+    todayItems.length === 0;
   const visible =
     todayItems.length > 0 || displayOpenActionsCount > 0 || showCalendarSetupPrompt;
 

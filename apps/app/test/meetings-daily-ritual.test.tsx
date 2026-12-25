@@ -6,7 +6,7 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgendaEvent, BriefFacts, MeetingListItem, MeetingsTodayFacts } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
-import { vietnamDayForMs } from '../src/lib/meetings-hub-attention.ts';
+import { vietnamDayForMs } from '../src/lib/meeting-prep-copy.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 // 2026-12-25 10:00:00 Vietnam time (UTC+7)

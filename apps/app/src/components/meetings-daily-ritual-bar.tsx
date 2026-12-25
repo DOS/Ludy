@@ -14,7 +14,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { useFormat } from '../i18n/provider.tsx';
-import { vietnamDayForMs } from '../lib/meetings-hub-attention.ts';
+import { vietnamDayForMs } from '../lib/meeting-prep-copy.ts';
 import {
   buildMeetingsDailyRitual,
   getMeetingsDailyRitualCopy,
@@ -399,6 +399,12 @@ export function MeetingsDailyRitualBar({
                             })}
                           </ul>
                         </div>
+                      )}
+
+                      {item.brief.hasAdditionalContext && (
+                        <p className="text-muted-foreground" data-testid="meetings-ritual-brief-extra-context">
+                          {copy.briefAdditionalContextNote}
+                        </p>
                       )}
 
                       {item.brief.omittedCount > 0 && (
