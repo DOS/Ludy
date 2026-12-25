@@ -393,6 +393,26 @@ export {
   type ProjectMaterialReceiptAdvisorReceiptSource,
   type ProjectMaterialReceiptAdvisorSource,
 };
+import {
+  projectPunchHandoverAdvisorCommands,
+  projectPunchHandoverAdvisorQueries,
+  projectPunchHandoverAdvisorSource,
+  projectPunchHandoverApplyProposal,
+  stripPunchHandoverAdvisorPii,
+  type ProjectPunchHandoverAdvisorHandoverSource,
+  type ProjectPunchHandoverAdvisorPunchItemSource,
+  type ProjectPunchHandoverAdvisorSource,
+} from './punch-handover-advisor.ts';
+export {
+  projectPunchHandoverAdvisorCommands,
+  projectPunchHandoverAdvisorQueries,
+  projectPunchHandoverAdvisorSource,
+  projectPunchHandoverApplyProposal,
+  stripPunchHandoverAdvisorPii,
+  type ProjectPunchHandoverAdvisorHandoverSource,
+  type ProjectPunchHandoverAdvisorPunchItemSource,
+  type ProjectPunchHandoverAdvisorSource,
+};
 export {
   projectProofAdvisorCommands,
   projectProofAdvisorQueries,
@@ -1679,6 +1699,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectMaterialReceiptCommands,
   ...projectMaterialReceiptAdvisorCommands,
   ...projectPunchHandoverCommands,
+  ...projectPunchHandoverAdvisorCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1779,6 +1800,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectMaterialReceiptQueries,
   ...projectMaterialReceiptAdvisorQueries,
   ...projectPunchHandoverQueries,
+  ...projectPunchHandoverAdvisorQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,
