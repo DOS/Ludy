@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure helpers and sequential execution runners for bulk legacy paper-signed PDF archive (Wave 5 Package P, #7854; Wave 52C, #12962).
-import type { SignObligationVisionPageInput } from '@ludy/kernel-contract';
+// Pure helpers and sequential execution runners for bulk legacy paper-signed PDF archive (Wave 5 Package P, #7854; Wave 52C, #12962; Wave 52B, #12961).
+import type { SignObligationCitationContract, SignObligationVisionPageInput } from '@ludy/kernel-contract';
 import type { SignInspectStatus } from './sign-fields.ts';
 import { isPhotoFilenameOrMimeCandidate } from './sign-photo-pdf.ts';
 
@@ -61,6 +61,8 @@ export interface BulkArchiveQueueItem {
   extractCount: number;
   extractedExpiryDate: string | null;
   extractNote: string | null;
+  extractedProposal?: BulkObligationProposalFields | null | undefined;
+  extractedPages?: ReadonlyArray<{ page: number; text: string }> | undefined;
   bundledPhotoCount?: number | undefined;
   isImageOnlyScan?: boolean | undefined;
   scanThumbnails?: readonly BulkArchiveScanThumbnail[] | undefined;
@@ -89,14 +91,17 @@ interface BulkArchiveExternalResponse {
   inspectStatus: SignInspectStatus;
 }
 
-interface BulkObligationProposalFields {
+export interface BulkObligationProposalFields {
   counterpartyName?: string | null | undefined;
+  counterpartyTaxCode?: string | null | undefined;
   effectiveDate?: string | null | undefined;
   expiryDate: string | null;
   renewalNoticeDays?: number | null | undefined;
   autoRenew?: boolean | undefined;
   contractValue?: string | null | undefined;
+  currency?: string | undefined;
   depositProposal?: unknown | null | undefined;
+  citations?: readonly SignObligationCitationContract[] | undefined;
   obligations: ReadonlyArray<unknown>;
 }
 
@@ -562,34 +567,36 @@ export async function runBulkObligationExtraction(params: {
       ? [...item.scanThumbnails]
       : undefined;
 
-    if (!effectiveAiAvailable) {
-      if (isImageOnlyScan) {
-        if (rasterizeScanPages && item.file) {
-          try {
-            const rasterized = await rasterizeScanPages(item.file, { thumbnailOnly: true });
-            if (rasterized.thumbnails.length > 0) {
-              scanThumbnails = rasterized.thumbnails;
+      if (!effectiveAiAvailable) {
+        if (isImageOnlyScan) {
+          if (rasterizeScanPages && item.file) {
+            try {
+              const rasterized = await rasterizeScanPages(item.file, { thumbnailOnly: true });
+              if (rasterized.thumbnails.length > 0) {
+                scanThumbnails = rasterized.thumbnails;
+              }
+            } catch {
+              // Thumbnail generation is best-effort; manual entry remains usable even without canvas.
             }
-          } catch {
-            // Thumbnail generation is best-effort; manual entry remains usable even without canvas.
           }
+          scanManualFiles += 1;
+          onUpdate(item.id, {
+            isImageOnlyScan: true,
+            ...(scanThumbnails ? { scanThumbnails } : {}),
+            ...(pages ? { extractedPages: pages } : {}),
+            visionFallbackUsed: false,
+            extractStatus: 'scan_manual',
+            extractNote: blockedReason ?? 'ai_off_scan',
+          });
+        } else {
+          onUpdate(item.id, {
+            ...(pages ? { extractedPages: pages } : {}),
+            extractStatus: 'ai_blocked',
+            extractNote: blockedReason ?? 'off',
+          });
         }
-        scanManualFiles += 1;
-        onUpdate(item.id, {
-          isImageOnlyScan: true,
-          ...(scanThumbnails ? { scanThumbnails } : {}),
-          visionFallbackUsed: false,
-          extractStatus: 'scan_manual',
-          extractNote: blockedReason ?? 'ai_off_scan',
-        });
-      } else {
-        onUpdate(item.id, {
-          extractStatus: 'ai_blocked',
-          extractNote: blockedReason ?? 'off',
-        });
+        continue;
       }
-      continue;
-    }
 
     if (isImageOnlyScan && rasterizeScanPages && item.file) {
       try {
@@ -639,6 +646,7 @@ export async function runBulkObligationExtraction(params: {
           count > 0 ||
           expiryDate !== null ||
           Boolean(source?.counterpartyName?.trim()) ||
+          Boolean(source?.counterpartyTaxCode?.trim()) ||
           Boolean(source?.effectiveDate) ||
           (source?.renewalNoticeDays !== null && source?.renewalNoticeDays !== undefined) ||
           source?.autoRenew === true ||
@@ -647,6 +655,8 @@ export async function runBulkObligationExtraction(params: {
         onUpdate(item.id, {
           isImageOnlyScan,
           ...(scanThumbnails ? { scanThumbnails } : {}),
+          ...(pages ? { extractedPages: pages } : {}),
+          ...(source ? { extractedProposal: source } : {}),
           visionFallbackUsed: Boolean(visionPages && visionPages.length > 0),
           extractStatus: hasAny ? 'extracted' : isImageOnlyScan ? 'scan_manual' : 'no_obligations',
           extractCount: count,

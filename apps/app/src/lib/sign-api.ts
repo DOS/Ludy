@@ -21,6 +21,7 @@ import {
   SIGN_MAX_APPROVERS,
   SIGN_MAX_PACKET_DOCS,
   SIGN_MAX_PAGES,
+  SIGN_OBLIGATION_BATCH_CONFIRM_MAX,
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
   sanitizeSignPublicBranding,
@@ -177,6 +178,11 @@ import {
   type SignInPersonStatusOutput,
   type SignKycAttachmentSlotContract,
   type SignKycListResultContract,
+  type SignObligationBatchConfirmResult,
+  type SignObligationCitationContract,
+  type SignObligationPendingProposalItem,
+  type SignObligationPendingProposalsListInput,
+  type SignObligationPendingProposalsListResult,
   type SignObligationProposalContract,
   type SignObligationRenewalListItem,
   type SignObligationVisionPageInput,
@@ -279,6 +285,7 @@ export {
   SIGN_MAX_APPROVERS,
   SIGN_MAX_PACKET_DOCS,
   SIGN_MAX_PAGES,
+  SIGN_OBLIGATION_BATCH_CONFIRM_MAX,
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
 };
@@ -338,6 +345,13 @@ export type {
   SignDrafterProposeResult,
   SignDrafterRenderPdfResult,
   SignEnvelopeDepositRecordContract,
+  SignEnvelopeObligationRecordContract,
+  SignObligationBatchConfirmResult,
+  SignObligationCitationContract,
+  SignObligationPendingProposalItem,
+  SignObligationPendingProposalsListInput,
+  SignObligationPendingProposalsListResult,
+  SignObligationProposalContract,
   SignEnvelopeInstallmentRecordContract,
   SignInstallmentBankSummaryContract,
   SignInstallmentDraftItemInput,
@@ -1898,6 +1912,30 @@ export const signApi = {
   }) => client.sign.ca.initiate_request({ ...input, idempotencyKey: crypto.randomUUID() }),
   getObligation: (envelopeId: string) => client.sign.obligation.get({ envelopeId }),
   listRenewalEnvelopes: (input: { limit?: number } = {}) => client.sign.obligation.renewals_list(input),
+  listPendingObligationProposals: (input: SignObligationPendingProposalsListInput = {}) =>
+    client.sign.obligation.pending_proposals.list(input),
+  batchConfirmObligations: (input: {
+    items: Array<{
+      envelopeId: string;
+      counterpartyName?: string | null;
+      counterpartyTaxCode?: string | null;
+      effectiveDate?: string | null;
+      expiryDate?: string | null;
+      renewalNoticeDays?: number | null;
+      autoRenew?: boolean;
+      contractValue?: string | null;
+      currency?: string;
+      obligations?: Array<{
+        id?: string;
+        title: string;
+        dueDate?: string | null;
+        status?: 'pending' | 'completed';
+        pageNumber?: number | null;
+        quoteExcerpt?: string | null;
+        proposedByAi?: boolean;
+      }>;
+    }>;
+  }) => client.sign.obligation.batch_confirm({ ...input, idempotencyKey: crypto.randomUUID() }),
   extractObligations: (
     envelopeId: string,
     pages?: ReadonlyArray<{ page: number; text: string }>,
