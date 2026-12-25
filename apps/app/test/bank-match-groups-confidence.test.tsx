@@ -398,11 +398,12 @@ describe('pure decimal.js selective batch & exception filter helpers (#12641)', 
     expect(filterLookByConfidence(look, 'low').map((l) => l.line.id)).toEqual([LOOK_LINE_LOW.line.id]);
   });
 
-  it('extracts deterministic evidence summaries including invoice ref, score percent, override history, and high-value cap', () => {
+  it('extracts deterministic evidence summaries including invoice ref, bank ref, score percent, override history, and high-value cap', () => {
     expect(bankMatchEvidenceOf(CLEAN_LINE_1)).toEqual({
       reason: 'taxCodeInvoice',
       invoiceRef: 'INV-101',
-      voucherRef: 'WIRE-101',
+      voucherRef: null,
+      bankRef: 'WIRE-101',
       counterAccount: '1200',
       partyName: 'Acme US Corp',
       candidateCount: 1,
@@ -412,13 +413,16 @@ describe('pure decimal.js selective batch & exception filter helpers (#12641)', 
     });
     expect(bankMatchEvidenceOf(CLEAN_LINE_2_HIGH_VAL)).toMatchObject({
       invoiceRef: 'BILL-202',
+      voucherRef: null,
+      bankRef: 'WIRE-202',
       confidenceScorePercent: '79',
       hasHighValueCap: true,
       hasOverrideHistory: false,
     });
     expect(bankMatchEvidenceOf(LOOK_LINE_MEDIUM)).toMatchObject({
       reason: 'learned',
-      voucherRef: 'ACH-303',
+      voucherRef: null,
+      bankRef: 'ACH-303',
       confidenceScorePercent: '78',
       hasOverrideHistory: true,
       hasHighValueCap: false,

@@ -32369,6 +32369,7 @@ export const en = {
       whyProposedFor: '{label}: {date}, {amount}',
       evidenceRule: 'Matched rule',
       evidenceRef: 'Invoice / voucher ref',
+      evidenceBankRef: 'Bank reference',
       evidenceCounterAccount: 'Proposed account',
       evidenceScore: 'Confidence score',
       evidenceScoreValue: '{tier} · {percent}% ({score})',

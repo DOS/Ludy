@@ -32397,6 +32397,7 @@ export const vi = {
       whyProposedFor: '{label}: {date}, {amount}',
       evidenceRule: 'Quy tắc khớp',
       evidenceRef: 'Số hóa đơn / chứng từ',
+      evidenceBankRef: 'Số tham chiếu ngân hàng',
       evidenceCounterAccount: 'Tài khoản đối ứng',
       evidenceScore: 'Điểm tin cậy',
       evidenceScoreValue: '{tier} · {percent}% ({score})',

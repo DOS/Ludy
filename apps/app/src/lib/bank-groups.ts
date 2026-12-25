@@ -182,6 +182,7 @@ export interface BankMatchEvidenceSummary {
   reason: ReasonTag;
   invoiceRef: string | null;
   voucherRef: string | null;
+  bankRef: string | null;
   counterAccount: string | null;
   partyName: string | null;
   candidateCount: number;
@@ -200,10 +201,8 @@ export function bankMatchEvidenceOf(item: BankMatchLine): BankMatchEvidenceSumma
       : invoice.number
     : null;
   const existingCodes = (item.existingVouchers ?? []).map((v) => v.code).filter(Boolean);
-  const voucherRef =
-    existingCodes.length > 0
-      ? existingCodes.join(', ')
-      : item.line.reference?.trim() || null;
+  const voucherRef = existingCodes.length > 0 ? existingCodes.join(', ') : null;
+  const bankRef = item.line.reference?.trim() || null;
   const rawScore = item.confidenceScore?.trim();
   const confidenceScorePercent =
     rawScore && DECIMAL_RE.test(rawScore)
@@ -214,6 +213,7 @@ export function bankMatchEvidenceOf(item: BankMatchLine): BankMatchEvidenceSumma
     reason: matched.tag,
     invoiceRef,
     voucherRef,
+    bankRef,
     counterAccount: item.voucher?.counterAccount ?? null,
     partyName: item.suggested?.party.name ?? null,
     candidateCount: (item.candidates ?? []).length,

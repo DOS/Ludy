@@ -111,6 +111,11 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
   const selection = useMemo(() => summarizeCleanSelection(clean, selectedIds), [clean, selectedIds]);
   const lookCounts = useMemo(() => countLookByConfidence(look), [look]);
   const filteredLook = useMemo(() => filterLookByConfidence(look, lookFilter), [look, lookFilter]);
+  // Bound metered AI candidate sentences to the first LOOK_SENTENCES_MAX unfiltered Look lines regardless of active filter.
+  const sentenceEligibleIds = useMemo(
+    () => new Set(look.slice(0, LOOK_SENTENCES_MAX).map((item) => item.line.id)),
+    [look],
+  );
 
   const tierLabel = (tier: ConfidenceTier): string => {
     switch (tier) {
@@ -171,7 +176,7 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
       if (scopeRef.current !== startedScope) break;
       setRun({ ...state, proposals: [...state.proposals], askFailed: [...state.askFailed] });
     }
-    if (state.proposals.length > 0) {
+    if (state.proposals.length > 0 || state.askFailed.length > 0) {
       await queryClient.invalidateQueries();
     }
     if (scopeRef.current !== startedScope) return;
@@ -254,7 +259,7 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
   }
 
   if (groups.isLoading) return null;
-  if (groups.error && !scopedData) return <LoadError error={groups.error} refetch={groups.refetch} isFetching={groups.isFetching} />;
+  if (groups.error && !groups.data) return <LoadError error={groups.error} refetch={groups.refetch} isFetching={groups.isFetching} />;
   // The notice that only the first lines were read stands on its own when those lines gave nothing to show (#8167): hiding it would read as "nothing to match" while the period holds more.
   if (clean.length === 0 && look.length === 0 && !scopedData?.more) return null;
 
@@ -295,6 +300,12 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
             <dt className="font-medium text-subtle-foreground">{t('evidenceRef')}</dt>
             <dd className="font-mono text-foreground">{refs.length > 0 ? refs.join(' · ') : t('evidenceNone')}</dd>
           </div>
+          {evidence.bankRef && (
+            <div>
+              <dt className="font-medium text-subtle-foreground">{t('evidenceBankRef')}</dt>
+              <dd className="font-mono text-foreground">{evidence.bankRef}</dd>
+            </div>
+          )}
           {evidence.counterAccount && (
             <div>
               <dt className="font-medium text-subtle-foreground">{t('evidenceCounterAccount')}</dt>
@@ -519,7 +530,7 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
             </p>
           ) : (
             <ul className="space-y-1.5 text-xs text-muted-foreground" aria-label={t('lookTitle', { count: look.length })}>
-              {filteredLook.map((item, index) => {
+              {filteredLook.map((item) => {
                 const absAmount = item.line.amount.replace(/^-/, '');
                 const formattedAmount = f.money(absAmount, bookCurrency);
                 const formattedDate = f.date(item.line.date);
@@ -557,7 +568,7 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
                       </Button>
                     </div>
                     {isExpanded && renderEvidencePanel(item, panelId)}
-                    {index < LOOK_SENTENCES_MAX &&
+                    {sentenceEligibleIds.has(item.line.id) &&
                       item.candidates.length > 0 &&
                       (item.candidates.length > 1 || !item.suggested) && (
                         <BankCandidatesSentence bankLineId={item.line.id} />
