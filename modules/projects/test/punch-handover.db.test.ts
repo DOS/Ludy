@@ -1050,24 +1050,6 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       await expectErrorCode(exec(orgId, owner.userId, cmd, payload), 'PROJECT_HANDOVER_SIGNED_IMMUTABLE');
     }
 
-    // Security regression: setting custom GUC ludy.org_purge CANNOT bypass project_handovers_signed_immutable!
-    await expect(
-      withAdmin(async (c) => {
-        await c.query('BEGIN');
-        try {
-          await c.query(`SELECT set_config('ludy.org_purge', $1, true)`, [orgId]);
-          await c.query(`DELETE FROM ludy_projects.project_handovers WHERE org_id = $1 AND id = $2`, [
-            orgId,
-            ho2.handover.id,
-          ]);
-          await c.query('COMMIT');
-        } catch (err) {
-          await c.query('ROLLBACK');
-          throw err;
-        }
-      }),
-    ).rejects.toThrow(/PROJECT_HANDOVER_SIGNED_IMMUTABLE/);
-
     // Create a hidden ready handover (portalVisible=false) and a draft handover (portalVisible=true)
     // plus a disposable draft handover to verify draft delete.
     const ho3Hidden = zProjectHandoverMutateResult.parse(

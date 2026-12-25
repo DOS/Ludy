@@ -12,6 +12,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql, type Nullable, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
 import {
+  cloneQuoteMilestonesToQuoteInTrx,
+  computeMilestoneSummary,
+  ensureQuoteMilestonePaymentCodesInTrx,
+  loadQuoteMilestones,
+  syncDraftQuoteMilestonesInTrx,
+} from './payment-milestones.ts';
+import {
   CURRENCY_MINOR_UNITS,
   QUOTE_DEFAULT_VAT,
   QUOTE_HINTS_MAX,
@@ -517,7 +524,21 @@ export async function loadQuote(ctx: Reader, quoteId: string, now: Date = new Da
   if (!row) throw notFound();
   const buyer = row.buyer_name === null ? null : { name: row.buyer_name, taxCode: row.buyer_tax_code, address: row.buyer_address, email: row.buyer_email };
   const acceptedLineNos = row.status === 'accepted' ? row.accepted_line_nos : null;
-  return { ...summary(row, now), notes: row.remarks, terms: row.terms, buyer, lines: await loadLines(ctx, quoteId, acceptedLineNos), links: await loadLinks(ctx, quoteId, now) };
+  const [lines, links, milestones] = await Promise.all([
+    loadLines(ctx, quoteId, acceptedLineNos),
+    loadLinks(ctx, quoteId, now),
+    loadQuoteMilestones(ctx, quoteId),
+  ]);
+  const milestoneSummary = computeMilestoneSummary(
+    milestones.map((m) => ({
+      position: m.position,
+      amount: m.amount,
+      dueDate: m.dueDate,
+      status: 'pending' as const,
+    })),
+    vietnamToday(now),
+  );
+  return { ...summary(row, now), notes: row.remarks, terms: row.terms, buyer, lines, links, milestones, milestoneSummary };
 }
 
 export const quoteGet = defineQuery({
@@ -767,6 +788,7 @@ export const quoteSave = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', before.id)
       .execute();
+    await syncDraftQuoteMilestonesInTrx(ctx, before.id, finalTotal, currency);
     ctx.audit({ quoteId: before.id, dealId: before.deal_id, partyId: before.party_id, lines: computed.rows.length, created: false });
     return loadQuote(ctx, before.id, ctx.now);
   },
@@ -849,6 +871,7 @@ export const quoteApplyPromo = defineCommand({
       .where('id', '=', before.id)
       .execute();
 
+    await syncDraftQuoteMilestonesInTrx(ctx, before.id, claimed.total, before.currency);
     ctx.audit({ quoteId: before.id, promoCodeId: claimed.promoCodeId, dealId: before.deal_id, partyId: before.party_id });
     return loadQuote(ctx, before.id, ctx.now);
   },
@@ -865,7 +888,7 @@ export const quoteRemovePromo = defineCommand({
     const userId = userOf(ctx.actor);
     const before = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'subtotal', 'vat_amount', 'promo_code_id'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'subtotal', 'vat_amount', 'promo_code_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
@@ -899,6 +922,7 @@ export const quoteRemovePromo = defineCommand({
       .where('id', '=', before.id)
       .execute();
 
+    await syncDraftQuoteMilestonesInTrx(ctx, before.id, restoredTotal, before.currency);
     ctx.audit({ quoteId: before.id, promoCodeId: before.promo_code_id, dealId: before.deal_id, partyId: before.party_id, removed: true });
     return loadQuote(ctx, before.id, ctx.now);
   },
@@ -1006,6 +1030,7 @@ export const quoteRevise = defineCommand({
         throw error;
       });
     await insertLines(ctx, copy.id, rows);
+    await cloneQuoteMilestonesToQuoteInTrx(ctx, source.id, copy.id, totals.total, source.currency);
     ctx.audit({ quoteId: copy.id, revisesId: source.id, dealId: source.deal_id, partyId: source.party_id, lines: rows.length });
     await ctx.activity('kernel.party', source.party_id, 'quote.revised', 'Tạo bản sửa đổi của một báo giá');
     return loadQuote(ctx, copy.id, ctx.now);
@@ -1235,6 +1260,7 @@ export const quoteSend = defineCommand({
       localizationPack,
     });
     const paymentCode = quote.currency === 'VND' ? await allocateQuotePaymentCode(ctx) : null;
+    await ensureQuoteMilestonePaymentCodesInTrx(ctx, quote.id, quote.currency);
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({

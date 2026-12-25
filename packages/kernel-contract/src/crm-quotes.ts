@@ -5,6 +5,12 @@
 import { z } from 'zod';
 import { zWarrantyMonthsOptional } from './crm-order-returns.ts';
 import { zResolvedPartyPriceListInfo, zSuggestedBundle } from './crm-price-lists.ts';
+import {
+  zMilestoneSummary,
+  zQuotePaymentMilestone,
+  type MilestoneSummary,
+  type PublicQuoteMilestone,
+} from './crm-payment-milestones.ts';
 import type { PublicPaymentCollectionView } from './payment-collection.ts';
 import { zBaseCurrency, zId, zLocalizationPack, type LocalizationPack } from './schemas.ts';
 
@@ -247,6 +253,8 @@ export const zQuote = zQuoteSummary.extend({
   buyer: zQuoteBuyer.nullable(),
   lines: z.array(zQuoteLine),
   links: z.array(zQuoteLinkSummary),
+  milestones: z.array(zQuotePaymentMilestone).optional(),
+  milestoneSummary: zMilestoneSummary.nullable().optional(),
 });
 export type Quote = z.infer<typeof zQuote>;
 
@@ -359,6 +367,9 @@ export interface QuoteDocument {
   paymentStatus?: QuotePaymentStatus | undefined;
   paymentPaidAt?: string | null | undefined;
   vietQr?: PublicQuoteVietQr | null | undefined;
+  // Optional 2..4 payment milestone schedule (#12627).
+  milestones?: PublicQuoteMilestone[] | undefined;
+  milestoneSummary?: MilestoneSummary | null | undefined;
 }
 
 export const zPublicQuoteVietQr = z.strictObject({

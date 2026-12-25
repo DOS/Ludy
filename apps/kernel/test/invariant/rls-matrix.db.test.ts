@@ -223,9 +223,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_crm.group_session',
   'ludy_crm.group_session_registration',
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim graduated to active RLS checks.
-  // #12627 (Wave H1, Step 0): split-milestone and deposit VietQR payment schedules on quotes and sales orders (org_id, PRIMARY KEY (org_id, id), NUMERIC(20,4) amounts, apply_tenant_rls). Lands before their tables.
-  'ludy_crm.quote_payment_milestone',
-  'ludy_crm.sales_order_payment_milestone',
+  // #12627 (Wave H1, graduated from Step 0 #12639): ludy_crm.quote_payment_milestone and ludy_crm.sales_order_payment_milestone graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -3723,7 +3721,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12627 (Wave H1, Step 0): split-milestone payment schedule tranche on a quote (2 to 4 tranches summing strictly to quote.total via deferred constraint trigger, NUMERIC(20,4) amount, deterministic LDYM payment code, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12627 (Wave H1, graduated from Step 0 #12639): split-milestone payment schedule tranche on a quote (2 to 4 tranches summing strictly to quote.total via deferred constraint trigger, NUMERIC(20,4) amount, deterministic LDYM payment code, apply_tenant_rls).
   'ludy_crm.quote_payment_milestone': {
     make: (o) => {
       const stage = randomUUID();
@@ -4091,7 +4089,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12627 (Wave H1, Step 0): split-milestone payment schedule tranche on a confirmed sales order (2 to 4 tranches summing strictly to sales_order.total via deferred constraint trigger, NUMERIC(20,4) amount, human-only paid/waived transitions, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12627 (Wave H1, graduated from Step 0 #12639): split-milestone payment schedule tranche on a confirmed sales order (2 to 4 tranches summing strictly to sales_order.total via deferred constraint trigger, NUMERIC(20,4) amount, human-only paid/waived transitions, apply_tenant_rls).
   'ludy_crm.sales_order_payment_milestone': {
     noInsertControl: 'a milestone is attached to a confirmed sales order, which needs a sent quote (or direct order command), so the own-org insert control cannot build its setup as a login role; crm-payment-milestones.db.test.ts tests the milestone insert as the runtime login',
     make: (o) => {

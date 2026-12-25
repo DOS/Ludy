@@ -1770,6 +1770,23 @@ export type CrmQuoteTable = Refine<
   }
 >;
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
+// Split-milestone payment schedule tranches on Quotes and Sales Orders (#12627, Wave H1).
+export const QUOTE_PAYMENT_MILESTONE_DUE_KINDS = ['on_acceptance', 'days_after_order', 'fixed_date'] as const;
+export type CrmQuotePaymentMilestoneTable = Refine<
+  G.CrmQuotePaymentMilestoneTable,
+  {
+    due_kind: Generated<(typeof QUOTE_PAYMENT_MILESTONE_DUE_KINDS)[number]>;
+  }
+>;
+export const SALES_ORDER_PAYMENT_MILESTONE_STATUSES = ['pending', 'paid', 'waived'] as const;
+export type CrmSalesOrderPaymentMilestoneTable = Refine<
+  G.CrmSalesOrderPaymentMilestoneTable,
+  {
+    status: Generated<(typeof SALES_ORDER_PAYMENT_MILESTONE_STATUSES)[number]>;
+    proposed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    dismissed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+  }
+>;
 // The sales order of an accepted quote, direct chat-commerce order, or self-service landing-page order (#2696, #12121, #12504, ADR-0050).
 export const SALES_ORDER_STATUSES = ['pending_confirmation', 'confirmed', 'cancelled'] as const;
 export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
@@ -5527,6 +5544,7 @@ type Refined = Tables<{
   'ludy_crm.promo_redemption': CrmPromoRedemptionTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
+  'ludy_crm.quote_payment_milestone': CrmQuotePaymentMilestoneTable;
   'ludy_crm.referral_conversion': CrmReferralConversionTable;
   'ludy_crm.referral_program': CrmReferralProgramTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
@@ -5535,6 +5553,7 @@ type Refined = Tables<{
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
+  'ludy_crm.sales_order_payment_milestone': CrmSalesOrderPaymentMilestoneTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.service_pack_template': CrmServicePackTemplateTable;

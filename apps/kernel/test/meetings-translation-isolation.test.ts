@@ -519,6 +519,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_order_returns_warranty.sql',
       // #12630 (Wave H4 Offline-to-Online Campaign QR Studio): org_purge restates the full table list adding ludy_social.campaign_qr_scan_daily and ludy_social.campaign_qr ahead of ludy_social.landing_page_submission, preserving the meetings translation policy intact.
       'ludy_social_campaign_qr_studio.sql',
+      // #12627 (Wave H1 split-milestone & deposit VietQR payment schedules): org_purge restates the full table list adding ludy_crm.sales_order_payment_milestone and ludy_crm.quote_payment_milestone ahead of ludy_crm.sales_order and ludy_crm.quote, preserving the meetings translation policy intact.
+      'ludy_crm_payment_milestones.sql',
       // #12670 (Projects Wave 42B Slice 1): org_purge restates the full table list adding ludy_projects.project_punch_item_photos, project_punch_items, and project_handovers ahead of project_subcontract/project_task/project, preserving the meetings translation policy intact.
       'ludy_projects_punch_handover.sql',
     ]);
