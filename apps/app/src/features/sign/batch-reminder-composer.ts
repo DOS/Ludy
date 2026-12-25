@@ -112,6 +112,25 @@ export function isBatchRemindableEnvelope(
 }
 
 /**
+ * Returns true only when an auth state change represents a real session loss or switch
+ * relative to the currently pinned session ID. Same-session SIGNED_IN (emitted by auth-js
+ * on tab visibility regain) and TOKEN_REFRESHED for the same session do NOT abort an active batch.
+ */
+export function shouldInvalidateBatchReminderSession(
+  event: string,
+  nextSessionId: string | null,
+  pinnedSessionId: string | null | undefined,
+): boolean {
+  if (pinnedSessionId === undefined) return false;
+  if (event === 'SIGNED_OUT') return true;
+  if (pinnedSessionId === null) {
+    return nextSessionId !== null;
+  }
+  if (!nextSessionId) return true;
+  return nextSessionId !== pinnedSessionId;
+}
+
+/**
  * Computes whole non-negative days waiting since `sentAt` (falling back to `createdAt`).
  * Returns 0 when timestamp is missing, invalid, or in the future relative to `nowMs`.
  */
@@ -404,7 +423,17 @@ export async function dispatchScopedBatchEmailReminders(
       for (const signer of emailDue) {
         if (!input.isScopeCurrent()) {
           abortedMidEnvelope = true;
-          abortRemainingFrom(i);
+          if (remindedThisEnvelope > 0) {
+            aborted = true;
+            record({
+              envelopeId,
+              status: 'aborted',
+              remindedSignerCount: remindedThisEnvelope,
+            });
+            abortRemainingFrom(i + 1);
+          } else {
+            abortRemainingFrom(i);
+          }
           break;
         }
         try {
@@ -414,7 +443,19 @@ export async function dispatchScopedBatchEmailReminders(
           if (isSessionFenceError(signerErr)) {
             abortedBySessionError = true;
             abortedMidEnvelope = true;
-            abortRemainingFrom(i, formatErr(signerErr));
+            const errMsg = formatErr(signerErr);
+            if (remindedThisEnvelope > 0) {
+              aborted = true;
+              record({
+                envelopeId,
+                status: 'aborted',
+                remindedSignerCount: remindedThisEnvelope,
+                errorMessage: errMsg,
+              });
+              abortRemainingFrom(i + 1, errMsg);
+            } else {
+              abortRemainingFrom(i, errMsg);
+            }
             break;
           }
           if (firstSignerError === null) firstSignerError = signerErr;

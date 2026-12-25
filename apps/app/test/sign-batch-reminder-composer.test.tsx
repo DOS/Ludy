@@ -62,6 +62,7 @@ import {
   computeDaysWaiting,
   dispatchScopedBatchEmailReminders,
   sanitizeBatchReminderText,
+  shouldInvalidateBatchReminderSession,
   type BatchReminderDispatchResult,
 } from '../src/components/sign/batch-reminder-drawer.tsx';
 
@@ -379,6 +380,44 @@ describe('Wave 48B BatchReminderComposer (#12780)', () => {
     expect(unverifiedSummary.abortedCount).toBe(2);
   });
 
+  it('preserves remindedSignerCount when aborting mid-envelope after partial signer sends', async () => {
+    let scopeCurrent = true;
+    const summary = await dispatchScopedBatchEmailReminders({
+      envelopeIds: ['env-partial', 'env-next'],
+      targetSlug: 'org-alpha',
+      expectedSessionId: 'sess-alpha',
+      isScopeCurrent: () => scopeCurrent,
+      getEnvelope: async () => ({
+        signers: [
+          { id: 's1', signerRole: 'signer', status: 'pending', deliveryMode: 'email', email: 's1@example.com' },
+          { id: 's2', signerRole: 'signer', status: 'pending', deliveryMode: 'email', email: 's2@example.com' },
+          { id: 's3', signerRole: 'signer', status: 'pending', deliveryMode: 'link', email: null },
+        ],
+      }),
+      remindEnvelope: async (_id, signerId) => {
+        if (signerId === 's1') {
+          scopeCurrent = false;
+        }
+      },
+    });
+
+    expect(summary.aborted).toBe(true);
+    expect(summary.results).toEqual([
+      { envelopeId: 'env-partial', status: 'aborted', remindedSignerCount: 1 },
+      { envelopeId: 'env-next', status: 'aborted', remindedSignerCount: 0 },
+    ]);
+  });
+
+  it('ignores same-session SIGNED_IN / TOKEN_REFRESHED events and invalidates only on real session loss or switch', () => {
+    expect(shouldInvalidateBatchReminderSession('SIGNED_IN', 'sess-1', undefined)).toBe(false);
+    expect(shouldInvalidateBatchReminderSession('SIGNED_IN', 'sess-1', 'sess-1')).toBe(false);
+    expect(shouldInvalidateBatchReminderSession('TOKEN_REFRESHED', 'sess-1', 'sess-1')).toBe(false);
+    expect(shouldInvalidateBatchReminderSession('SIGNED_OUT', 'sess-1', 'sess-1')).toBe(true);
+    expect(shouldInvalidateBatchReminderSession('SIGNED_IN', 'sess-2', 'sess-1')).toBe(true);
+    expect(shouldInvalidateBatchReminderSession('SIGNED_IN', null, 'sess-1')).toBe(true);
+    expect(shouldInvalidateBatchReminderSession('SIGNED_IN', 'sess-2', null)).toBe(true);
+  });
+
   it('renders responsive drawer markup in VI and EN with min-h-11 targets, overflow-wrap, and viewer gating', () => {
     const envelopes = [
       makeEnvelope({ id: 'env-1', title: 'Hợp đồng dịch vụ dài không khoảng trắng_00001', sentAt: '2026-12-20T09:00:00.000Z' }),
@@ -453,6 +492,31 @@ describe('Wave 48B BatchReminderComposer (#12780)', () => {
     expect(partialAuthHtml).toContain('sign-batch-reminder-send-email-env-1');
     expect(partialAuthHtml).not.toContain('sign-batch-reminder-send-email-env-2');
     expect(partialAuthHtml).toContain('Gửi email nhắc ký (1)');
+
+    // Expired envelopes are excluded from Copy All and Send Email actions.
+    const withExpiredHtml = renderDrawer(
+      <BatchReminderDrawer
+        open
+        onOpenChange={() => {}}
+        envelopes={[
+          envelopes[0]!,
+          makeEnvelope({
+            id: 'env-expired',
+            title: 'HĐ đã hết hạn',
+            expiresAt: '2026-12-24T00:00:00.000Z',
+          }),
+        ]}
+        slug="demo-org"
+        canWriteSign
+        nowMs={NOW_MS}
+      />,
+      'vi',
+    );
+    expect(withExpiredHtml).toContain('Đã hết hạn');
+    expect(withExpiredHtml).toContain('Chép tất cả (1)');
+    expect(withExpiredHtml).toContain('Gửi email nhắc ký (1)');
+    expect(withExpiredHtml).not.toContain('sign-batch-reminder-copy-env-expired');
+    expect(withExpiredHtml).not.toContain('sign-batch-reminder-send-email-env-expired');
 
     const emptyHtml = renderDrawer(
       <BatchReminderDrawer

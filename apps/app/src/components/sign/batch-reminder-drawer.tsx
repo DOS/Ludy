@@ -23,6 +23,7 @@ import {
   buildBatchReminderItems,
   buildBatchReminderMessage,
   dispatchScopedBatchEmailReminders,
+  shouldInvalidateBatchReminderSession,
   type BatchReminderDispatchResult,
   type BatchReminderDispatchStatus,
   type BatchReminderLocale,
@@ -52,6 +53,7 @@ export {
   formatPendingSignersLabel,
   isBatchRemindableEnvelope,
   sanitizeBatchReminderText,
+  shouldInvalidateBatchReminderSession,
   type BatchReminderDispatchResult,
   type BatchReminderDispatchStatus,
   type BatchReminderItem,
@@ -134,18 +136,23 @@ export function BatchReminderDrawer({
   const activeSlugRef = useRef(normalizedSlug);
   activeSlugRef.current = normalizedSlug;
   const dispatchSeqRef = useRef(0);
+  const pinnedSessionIdRef = useRef<string | null | undefined>(undefined);
+  const abortedSessionNoticeRef = useRef('');
+  abortedSessionNoticeRef.current = t('abortedSessionNotice');
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       dispatchSeqRef.current += 1;
+      pinnedSessionIdRef.current = undefined;
     };
   }, []);
 
   // Invalidate any in-flight email reminder dispatch whenever org slug or drawer open state changes.
   useEffect(() => {
     dispatchSeqRef.current += 1;
+    pinnedSessionIdRef.current = undefined;
     setDispatching(false);
     setDispatchMap({});
     setAbortedNotice(null);
@@ -153,12 +160,31 @@ export function BatchReminderDrawer({
     setCopiedAll(false);
   }, [normalizedSlug, open]);
 
-  // Invalidate any in-flight email reminder dispatch immediately on auth/session change (#12657).
+  // Invalidate any in-flight email reminder dispatch only on a real session loss or switch (#12657).
+  // Same-session SIGNED_IN (e.g. returning from Zalo tab) and TOKEN_REFRESHED do NOT abort.
   useEffect(() => {
-    return subscribeSignAuthStateChange(() => {
+    return subscribeSignAuthStateChange((event, nextSessionId) => {
+      if (!shouldInvalidateBatchReminderSession(event, nextSessionId, pinnedSessionIdRef.current)) {
+        return;
+      }
       dispatchSeqRef.current += 1;
-      if (mountedRef.current) {
+      pinnedSessionIdRef.current = undefined;
+      if (mountedRef.current && openRef.current) {
+        const notice = abortedSessionNoticeRef.current;
         setDispatching(false);
+        setAbortedNotice(notice);
+        setDispatchMap((prev) => {
+          let changed = false;
+          const next: Record<string, BatchReminderDispatchResult> = { ...prev };
+          for (const [id, entry] of Object.entries(prev)) {
+            if (entry.status === 'sending') {
+              next[id] = { ...entry, status: 'aborted' };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+        toast(notice, 'error');
       }
     });
   }, []);
@@ -185,14 +211,29 @@ export function BatchReminderDrawer({
     return map;
   }, [items, tone, locale, orgName]);
 
+  const copyableItems = useMemo(
+    () => items.filter((item) => !item.isExpired),
+    [items],
+  );
+
+  const expiredIdSet = useMemo(
+    () => new Set(items.filter((item) => item.isExpired).map((item) => item.envelopeId)),
+    [items],
+  );
+
   const emailEligibleIds = useMemo(
     () =>
       canWriteSign
         ? items
-            .filter((item) => !canSendEmail || canSendEmail(item.envelopeId))
+            .filter(
+              (item) =>
+                !item.isExpired &&
+                dispatchMap[item.envelopeId]?.status !== 'sent' &&
+                (!canSendEmail || canSendEmail(item.envelopeId)),
+            )
             .map((item) => item.envelopeId)
         : [],
-    [items, canWriteSign, canSendEmail],
+    [items, canWriteSign, canSendEmail, dispatchMap],
   );
 
   useEffect(() => {
@@ -216,7 +257,7 @@ export function BatchReminderDrawer({
   };
 
   const handleCopyAll = async () => {
-    const checklist = buildBatchReminderChecklist(items, {
+    const checklist = buildBatchReminderChecklist(copyableItems, {
       tone,
       locale,
       senderOrgName: orgName,
@@ -226,7 +267,7 @@ export function BatchReminderDrawer({
     if (!mountedRef.current) return;
     if (ok) {
       setCopiedAll(true);
-      toast(t('copiedAllToast', { count: String(items.length) }));
+      toast(t('copiedAllToast', { count: String(copyableItems.length) }));
     } else {
       toast(t('copyFailedToast'), 'error');
     }
@@ -234,7 +275,12 @@ export function BatchReminderDrawer({
 
   const handleSendEmailReminders = async (envelopeIds: readonly string[]) => {
     const allowedIds = canWriteSign
-      ? envelopeIds.filter((id) => !canSendEmail || canSendEmail(id))
+      ? envelopeIds.filter(
+          (id) =>
+            !expiredIdSet.has(id) &&
+            dispatchMap[id]?.status !== 'sent' &&
+            (!canSendEmail || canSendEmail(id)),
+        )
       : [];
     if (dispatching || allowedIds.length === 0) return;
 
@@ -279,6 +325,7 @@ export function BatchReminderDrawer({
       }
 
       if (!isScopeCurrent()) return;
+      pinnedSessionIdRef.current = pinnedSessionId;
 
       const summary = await dispatchScopedBatchEmailReminders({
         envelopeIds: allowedIds,
@@ -323,8 +370,11 @@ export function BatchReminderDrawer({
         toast(t('emailSkippedNoEmailToast'));
       }
     } finally {
-      if (mountedRef.current && dispatchSeqRef.current === seq) {
-        setDispatching(false);
+      if (dispatchSeqRef.current === seq) {
+        pinnedSessionIdRef.current = undefined;
+        if (mountedRef.current) {
+          setDispatching(false);
+        }
       }
     }
   };
@@ -397,20 +447,22 @@ export function BatchReminderDrawer({
             </div>
           </div>
 
-          {items.length > 0 ? (
+          {copyableItems.length > 0 || emailEligibleIds.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="min-h-11"
-                data-testid="sign-batch-reminder-copy-all-btn"
-                onClick={() => void handleCopyAll()}
-              >
-                {copiedAll
-                  ? t('copiedAllButton')
-                  : t('copyAllButton', { count: String(items.length) })}
-              </Button>
+              {copyableItems.length > 0 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  data-testid="sign-batch-reminder-copy-all-btn"
+                  onClick={() => void handleCopyAll()}
+                >
+                  {copiedAll
+                    ? t('copiedAllButton')
+                    : t('copyAllButton', { count: String(copyableItems.length) })}
+                </Button>
+              ) : null}
               {emailEligibleIds.length > 0 ? (
                 <Button
                   type="button"
@@ -534,31 +586,35 @@ export function BatchReminderDrawer({
                         </p>
                       ) : null}
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="min-h-11"
-                          data-testid={`sign-batch-reminder-copy-${item.envelopeId}`}
-                          onClick={() => void handleCopyOne(item.envelopeId)}
-                        >
-                          {isCopied ? t('copiedOneButton') : t('copyZaloButton')}
-                        </Button>
-                        {canWriteSign && (!canSendEmail || canSendEmail(item.envelopeId)) ? (
+                      {!item.isExpired ? (
+                        <div className="flex flex-wrap items-center gap-2">
                           <Button
                             type="button"
                             size="sm"
-                            variant="secondary"
+                            variant="outline"
                             className="min-h-11"
-                            disabled={dispatching}
-                            data-testid={`sign-batch-reminder-send-email-${item.envelopeId}`}
-                            onClick={() => void handleSendEmailReminders([item.envelopeId])}
+                            data-testid={`sign-batch-reminder-copy-${item.envelopeId}`}
+                            onClick={() => void handleCopyOne(item.envelopeId)}
                           >
-                            {t('sendEmailButton')}
+                            {isCopied ? t('copiedOneButton') : t('copyZaloButton')}
                           </Button>
-                        ) : null}
-                      </div>
+                          {canWriteSign &&
+                          dispatch?.status !== 'sent' &&
+                          (!canSendEmail || canSendEmail(item.envelopeId)) ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              className="min-h-11"
+                              disabled={dispatching}
+                              data-testid={`sign-batch-reminder-send-email-${item.envelopeId}`}
+                              onClick={() => void handleSendEmailReminders([item.envelopeId])}
+                            >
+                              {t('sendEmailButton')}
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </CardContent>
                   </Card>
                 );
