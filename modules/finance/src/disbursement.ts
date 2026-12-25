@@ -1425,7 +1425,7 @@ export const disbursementSuggestBatch = defineQuery({
       maxDailyAmountVnd: policy.maxDailyAmountVnd,
       dailySpentVnd,
       todayYmd,
-      nowIso: ctx.now.toISOString(),
+      nowIso: new Date().toISOString(),
     });
   },
 });

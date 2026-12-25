@@ -134,12 +134,14 @@ describe('suggestDisbursementBatch (Wave 27-2, #13001)', () => {
         makeCandidate({
           paymentId: '30000000-0000-4000-8000-000000000022',
           invoiceNumber: 'INV-HOLD',
+          amount: '6000000.0000',
           payableReady: false,
           payableAfter: '2026-12-26T10:00:00.000Z',
         }),
         makeCandidate({
           paymentId: '30000000-0000-4000-8000-000000000023',
           invoiceNumber: 'INV-NOBANK',
+          amount: '7000000.0000',
           accountOk: false,
           bankName: null,
           last4: null,
@@ -147,21 +149,25 @@ describe('suggestDisbursementBatch (Wave 27-2, #13001)', () => {
         makeCandidate({
           paymentId: '30000000-0000-4000-8000-000000000024',
           invoiceNumber: 'INV-LIVE',
+          amount: '8000000.0000',
           inLiveDisbursement: true,
         }),
         makeCandidate({
           paymentId: '30000000-0000-4000-8000-000000000025',
           invoiceNumber: 'INV-EXPORTED',
+          amount: '9000000.0000',
           exportCount: 1,
         }),
         makeCandidate({
           paymentId: '30000000-0000-4000-8000-000000000026',
           invoiceNumber: 'INV-USD',
+          amount: '1100.0000',
           currency: 'USD',
         }),
         makeCandidate({
           paymentId: '30000000-0000-4000-8000-000000000027',
           invoiceNumber: 'INV-VOID',
+          amount: '12000000.0000',
           voided: true,
           amountMatchesProposal: false,
         }),
