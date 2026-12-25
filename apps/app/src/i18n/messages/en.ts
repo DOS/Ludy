@@ -9541,6 +9541,8 @@ export const en = {
       },
       esignPending: 'Awaiting eSign',
       esignCompletedPendingSync: 'Signed - Pending salary sync',
+      esignCompletedNoPaySync: 'Signed - No pay change',
+      esignCompletedScheduledNoPay: 'Signed - Effective on schedule',
       esignSynced: 'Synced to payroll contract',
       esignStates: {
         declined: 'eSign declined',
@@ -52354,7 +52356,8 @@ export const en = {
       HR_ADDENDUM_LINKED_CHANGE_CLOSED: 'The linked job or pay change request for this addendum has been cancelled or rejected',
       HR_ADDENDUM_LINKED_CHANGE_NOT_APPROVED: 'The linked job or pay change request for this addendum has not been approved yet',
       HR_ADDENDUM_LINKED_TERMS_LOCKED: 'Effective date, pay rate, and title cannot be modified on an addendum linked to a job or pay change request',
-      HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED: 'Cannot cancel this change because its linked addendum already synced employment pay terms',
+      HR_ADDENDUM_UNSUPPORTED_PAY_BASIS_OR_CURRENCY: 'Automatic contract addendums support Vietnam monthly VND pay changes only',
+      HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED: 'Cannot cancel this change because its linked addendum is already signed or synced',
       HR_LIFECYCLE_CHANGE_AMOUNT_PRECISION: 'Compensation amount exceeds the allowed decimal places for this currency',
       HR_LIFECYCLE_CHANGE_BEFORE_HIRE: 'Effective date for a job or pay change cannot be earlier than the earliest employment contract start date',
       HR_LIFECYCLE_CHANGE_CLOSED: 'This change request is already applied, cancelled, or rejected, so there is nothing left to review',
