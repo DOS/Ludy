@@ -844,6 +844,8 @@ import {
   handleProjectCommsAttachmentUpload,
   handleProjectProofRevisionDownload,
   handleProjectProofRevisionUpload,
+  handleProjectEquipmentPhotoDownload,
+  handleProjectEquipmentPhotoUpload,
   handleProjectPunchItemPhotoDownload,
   handleProjectPunchItemPhotoUpload,
   handleProjectSiteLogPhotoDownload,
@@ -11597,6 +11599,64 @@ export function createHttpApp(deps: HttpDeps) {
         throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
       }
       return await handleProjectPunchItemPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Project equipment checkout condition photo uploads & downloads (#12912, Wave 43B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap, EXIF stripping,
+  // server-generated photoId/storageKey (no client-chosen keys), Origin check on POST, and attachment CSP on GET.
+  app.post('/api/projects/:projectId/equipment-checkouts/:checkoutId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectEquipmentPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        checkoutId: c.req.param('checkoutId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/equipment-checkouts/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError(
+          'PROJECT_EQUIPMENT_PHOTO_NOT_FOUND',
+          404,
+          'Không tìm thấy ảnh tình trạng thiết bị này',
+        );
+      }
+      return await handleProjectEquipmentPhotoDownload({
         runtime,
         store,
         user,

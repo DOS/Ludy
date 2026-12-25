@@ -103,6 +103,9 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection webhook notice parking definer)',
     expires: '2027-06-30',
   },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): Tingee supplier batch payout webhook lookup and notice park definers (mirroring bank_feed_hook_*).
+  { fn: 'ludy_finance.disbursement_hook_lookup(text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-disbursement-webhook.ts', secdef: true, appExecutable: true, reason: '#12945 (Wave 26-1 Tingee supplier disbursement webhook lookup definer)', expires: '2027-03-31' },
+  { fn: 'ludy_finance.disbursement_hook_put_notice(uuid,text,text,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-disbursement-webhook.ts', secdef: true, appExecutable: true, reason: '#12945 (Wave 26-1 Tingee supplier disbursement webhook notice park definer)', expires: '2027-03-31' },
   // #12849 (Wave I5, Step 0): the body must ask org_app_on for both social (checked here) and crm (the table is a CRM table), as landing_page_checkout does.
   {
     fn: 'ludy_social.landing_page_restock_waitlist_join(text,jsonb)',
@@ -208,6 +211,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): all 3 ludy_email.provider_account_secret_{put,get,drop} definers graduated to EXEMPT below.
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[]) graduated to EXEMPT below.
+  [
+    'ludy_finance.disbursement_hook_set(uuid,text)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id owner role); only reachable after Runtime enforces MODULE_OFF and entitlement via R3 finance.disbursement.hook_set (#12945)',
+    { reason: '#12945 (Wave 26-1 Tingee supplier disbursement webhook hook set/rotate definer)', expires: '2027-03-31' },
+  ],
+  [
+    'ludy_finance.disbursement_hook_status(uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (#12945)',
+    { reason: '#12945 (Wave 26-1 Tingee supplier disbursement webhook hook status definer)', expires: '2027-03-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -1728,6 +1741,8 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         expect(paymentCollectionWorkerSrc, 'payment-collection-worker.ts must enforce finance runtime gate').toMatch(
           /runtime\.execute\s*(?:<[^>]+>\s*)?\(\s*'finance\.payment_collection\.record_webhook_payment'/,
         );
+      } else if (bareName.startsWith('disbursement_hook_')) {
+        expect(workerSrc).toMatch(/runtime\.execute\s*(?:<[^>]+>\s*)?\(\s*'finance\.disbursement\.reconcile_status'/);
       } else {
         expect.unreachable(`unhandled worker_gate definer: ${entry.fn}`);
       }
