@@ -2725,6 +2725,7 @@ export interface HrGuidedPayrollBriefSourceData {
     stage6bPendingSync: number;
     unsyncedAttendancePayCount: number;
     unsyncedCommissions: number;
+    scheduledPayChangesDue: number;
     staleCount: number;
     refusedCount: number;
     blockingRulesCount: number;

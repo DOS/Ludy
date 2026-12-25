@@ -2016,6 +2016,13 @@ export function buildDeterministicGuidedPayrollBrief(params: {
         ];
 
   const nextActions: string[] = [];
+  if (state.inputs.sources.scheduledPayChangesDue > 0) {
+    nextActions.push(
+      vi
+        ? `Áp dụng ${state.inputs.sources.scheduledPayChangesDue} điều chỉnh lương đến hạn trong mục Nhân sự, sau đó tính lại bảng lương trước khi duyệt.`
+        : `Apply ${state.inputs.sources.scheduledPayChangesDue} due scheduled pay change(s) in HR Employees, then recalculate this pay run before approving.`,
+    );
+  }
   if (state.recommendedStep === 1) {
     nextActions.push(
       vi

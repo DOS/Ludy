@@ -555,15 +555,17 @@ describe('Stage 42 S42-4: VN + Global Parity, 3-Step Logic, Decimal Formatting &
     expect(dueItem).toEqual({
       kind: 'scheduled_pay_changes',
       status: 'pending',
-      count: 2,
+      pendingCount: 2,
+      syncedCount: 0,
     });
     const cleanItem = buildGuidedSourceItems(state.inputs.sources, 'global').find(
       (i) => i.kind === 'scheduled_pay_changes',
     );
     expect(cleanItem).toEqual({
       kind: 'scheduled_pay_changes',
-      status: 'synced',
-      count: 0,
+      status: 'ready',
+      pendingCount: 0,
+      syncedCount: 0,
     });
   });
 
@@ -1304,8 +1306,13 @@ describe('Stage 42 S42-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
       'utf8',
     );
     expect(opsCmdSrc).toContain('onFocusSelfOnboarding: handleFocusSelfOnboarding');
-    expect(opsCmdSrc).toContain('onFocusScheduledPayChanges');
+    expect(opsCmdSrc).toContain('onFocusJobPayChange={sectionProps.onFocusJobPayChange}');
     expect(opsCmdSrc).toContain('setSelfOnboardingFocusFilter(null)');
+    const payrollCloseSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrPayrollCloseSection.tsx'),
+      'utf8',
+    );
+    expect(payrollCloseSrc).toContain('onFocusScheduledPayChanges');
 
     // When only a prior approved run exists, selecting NEW_CURRENT_MONTH_RUN_SENTINEL clears effectiveRunId and keeps entity
     const priorApprovedRun = {

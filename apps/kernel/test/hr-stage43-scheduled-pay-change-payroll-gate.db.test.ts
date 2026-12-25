@@ -228,8 +228,8 @@ suite('HR #12651 Scheduled Pay-Change Payroll Approval Gate (VN + Global)', () =
     const unsyncedCheck = blockedState.variance.checks.find((c) => c.code === 'guided_unsynced_inputs');
     expect(unsyncedCheck?.severity).toBe('block');
     expect(unsyncedCheck?.count).toBeGreaterThanOrEqual(1);
-    expect(unsyncedCheck?.summaryVi).toContain('thay đổi lương đến hạn chưa áp dụng: 1');
-    expect(unsyncedCheck?.summaryEn).toContain('due scheduled pay changes not yet applied: 1');
+    expect(unsyncedCheck?.summaryVi).toContain('điều chỉnh lương đến hạn chưa áp dụng: 1');
+    expect(unsyncedCheck?.summaryEn).toContain('due scheduled pay changes not applied: 1');
 
     // Non-AI guided brief also highlights the action in VI and EN
     const briefVi = await o.query<HrPayrollGuidedBriefResult>(o.owner, 'hr.payroll.guided.brief', {

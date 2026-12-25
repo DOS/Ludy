@@ -1288,6 +1288,7 @@ export async function askGuidedPayrollBrief(
     String(s.stage6bPendingSync),
     String(s.unsyncedAttendancePayCount),
     String(s.unsyncedCommissions),
+    ...(s.scheduledPayChangesDue !== undefined ? [String(s.scheduledPayChangesDue)] : []),
     String(s.staleCount),
     String(s.refusedCount),
     String(s.blockingRulesCount),

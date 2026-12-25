@@ -1521,6 +1521,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         if (outcome.reason === 'kernel-step-up') {
           setNeedsMfaStepUp(true);
         }
+        if (outcome.reason === 'scheduled-pay-changes-due') {
+          void guidedStateQuery.refetch();
+        }
         setGuidedApproveErrorReason(outcome.reason);
         setGuidedApproveError(t(payrollCloseFailureMessageKey(outcome.reason)));
         return;

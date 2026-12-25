@@ -4338,7 +4338,7 @@ export const runApprove = defineCommand({
       throw new DomainError(
         'HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE',
         409,
-        `Còn ${dueScheduledPayChanges.count} điều chỉnh lương đã hẹn ngày hiệu lực từ đầu kỳ lương ${run.month} trở về trước nhưng chưa được áp dụng; hãy áp dụng các thay đổi lương đến hạn rồi tính lại bảng lương trước khi duyệt`,
+        `Còn ${dueScheduledPayChanges.count} điều chỉnh lương đã hẹn ngày hiệu lực từ đầu kỳ lương ${run.month} trở về trước nhưng chưa được áp dụng; hãy áp dụng (hoặc hủy nếu kỳ hiệu lực cũ đã chốt) các thay đổi lương đến hạn rồi tính lại bảng lương trước khi duyệt`,
         { scheduledPayChangesDue: dueScheduledPayChanges.count },
       );
     }
