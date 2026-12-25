@@ -1973,6 +1973,8 @@ describe('SignAiReader.extractObligations meter & zero-tools enforcement (#3821)
           text: [
             'Bên B: Công ty TNHH Thương mại Minh Anh',
             'Mã số thuế: 0101234567-001',
+            'MST chi nhánh: 0101234567 002',
+            'ĐT: 0912.345.678',
             'Số tài khoản: 01012345678901 tại Vietcombank',
           ].join('\n'),
         },
@@ -2017,5 +2019,39 @@ describe('SignAiReader.extractObligations meter & zero-tools enforcement (#3821)
     expect(bankCollision.kind).toBe('none');
     expect(bankCollision.code).toBe('REFUSED');
     expect(bankCollision.droppedCount).toBeGreaterThan(0);
+
+    // Must NOT accept a 10-digit phone number without an MST label
+    const phoneCollision = checkSignObligationExtract(mstReq, {
+      counterpartyName: null,
+      counterpartyTaxCode: '0912345678',
+      effectiveDate: null,
+      expiryDate: null,
+      renewalNoticeDays: null,
+      autoRenew: false,
+      contractValue: null,
+      currency: 'VND',
+      citations: [{ field: 'counterpartyTaxCode', pageNumber: 1, quoteExcerpt: 'ĐT: 0912.345.678' }],
+      obligations: [],
+      depositProposal: null,
+    });
+    expect(phoneCollision.kind).toBe('none');
+    expect(phoneCollision.code).toBe('REFUSED');
+
+    // Must NOT truncate a 13-digit space-separated branch MST into a 10-digit parent MST
+    const truncatedBranch = checkSignObligationExtract(mstReq, {
+      counterpartyName: null,
+      counterpartyTaxCode: '0101234567',
+      effectiveDate: null,
+      expiryDate: null,
+      renewalNoticeDays: null,
+      autoRenew: false,
+      contractValue: null,
+      currency: 'VND',
+      citations: [{ field: 'counterpartyTaxCode', pageNumber: 1, quoteExcerpt: 'MST chi nhánh: 0101234567 002' }],
+      obligations: [],
+      depositProposal: null,
+    });
+    expect(truncatedBranch.kind).toBe('none');
+    expect(truncatedBranch.code).toBe('REFUSED');
   });
 });

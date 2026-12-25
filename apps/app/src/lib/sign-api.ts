@@ -1905,6 +1905,7 @@ export const signApi = {
   upsertObligation: (input: {
     envelopeId: string;
     counterpartyName?: string | null;
+    counterpartyTaxCode?: string | null;
     effectiveDate?: string | null;
     expiryDate?: string | null;
     renewalNoticeDays?: number | null;

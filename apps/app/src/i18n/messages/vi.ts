@@ -67525,6 +67525,8 @@ export const vi = {
       jumpToPage: 'Trang {page}',
       counterpartyLabel: 'Đối tác hợp đồng',
       counterpartyPlaceholder: 'Ví dụ: Công ty TNHH Thương mại Minh Anh',
+      counterpartyTaxCodeLabel: 'Mã số thuế đối tác (MST)',
+      counterpartyTaxCodePlaceholder: '10 hoặc 13 chữ số (ví dụ: 0101234567)',
       effectiveDateLabel: 'Ngày hiệu lực',
       expiryDateLabel: 'Ngày hết hạn',
       renewalNoticeDaysLabel: 'Báo trước gia hạn (số ngày trước hạn)',
@@ -67554,6 +67556,7 @@ export const vi = {
       supersededOpenLink: 'Mở hồ sơ thay thế',
       citationField: {
         counterpartyName: 'Đối tác',
+        counterpartyTaxCode: 'Mã số thuế đối tác',
         effectiveDate: 'Ngày hiệu lực',
         expiryDate: 'Ngày hết hạn',
         renewalNoticeDays: 'Hạn báo trước',

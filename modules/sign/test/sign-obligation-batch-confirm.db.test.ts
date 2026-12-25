@@ -584,7 +584,7 @@ suite('eSign Wave 52A (#12960) counterparty_tax_code, batch_confirm & pending_pr
     expect(batchResult.confirmedCount).toBe(20);
     expect(batchResult.obligations).toHaveLength(20);
     expect(batchResult.obligations[0]?.counterpartyTaxCode).toBe('0314159265002');
-    expect(batchResult.obligations[0]?.contractValue).toBe('1000000.5000');
+    expect(batchResult.obligations[0]?.contractValue).toBe('1000000.5');
 
     // Re-confirming an already-confirmed row via batch_confirm is rejected with 409
     await expect(

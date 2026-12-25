@@ -67492,6 +67492,8 @@ export const en = {
       jumpToPage: 'Page {page}',
       counterpartyLabel: 'Counterparty',
       counterpartyPlaceholder: 'Example: Minh Anh Trading Co., Ltd.',
+      counterpartyTaxCodeLabel: 'Counterparty tax code (MST)',
+      counterpartyTaxCodePlaceholder: '10 or 13 digits (e.g. 0101234567)',
       effectiveDateLabel: 'Effective date',
       expiryDateLabel: 'Expiry date',
       renewalNoticeDaysLabel: 'Renewal notice (days before expiry)',
@@ -67521,6 +67523,7 @@ export const en = {
       supersededOpenLink: 'Open superseding envelope',
       citationField: {
         counterpartyName: 'Counterparty',
+        counterpartyTaxCode: 'Counterparty tax code (MST)',
         effectiveDate: 'Effective date',
         expiryDate: 'Expiry date',
         renewalNoticeDays: 'Renewal notice',
