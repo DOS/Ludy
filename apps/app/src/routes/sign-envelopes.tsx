@@ -234,6 +234,11 @@ const PolicyAckTrackerDialog = lazy(() =>
     default: m.PolicyAckTrackerDialog,
   })),
 );
+const MonthlyContractRegisterDrawer = lazy(() =>
+  import('../components/sign/monthly-contract-register.tsx').then((m) => ({
+    default: m.MonthlyContractRegisterDrawer,
+  })),
+);
 
 function useEverOpened(open: boolean): boolean {
   const [everOpened, setEverOpened] = useState(open);
@@ -2727,10 +2732,12 @@ export function SignEnvelopesPage() {
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
   const [policyTrackerOpen, setPolicyTrackerOpen] = useState(false);
+  const [monthlyRegisterOpen, setMonthlyRegisterOpen] = useState(false);
   const [onboardingPacketOpen, setOnboardingPacketOpen] = useState(false);
   const mountAnalyticsDrawer = useEverOpened(analyticsOpen);
   const mountFieldResponsesDrawer = useEverOpened(fieldResponsesOpen);
   const mountPolicyTracker = useEverOpened(policyTrackerOpen);
+  const mountMonthlyRegister = useEverOpened(monthlyRegisterOpen);
   const mountOnboardingPacketDrawer = useEverOpened(onboardingPacketOpen);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -3181,6 +3188,7 @@ export function SignEnvelopesPage() {
     analyticsOpen ||
     fieldResponsesOpen ||
     policyTrackerOpen ||
+    monthlyRegisterOpen ||
     onboardingPacketOpen;
 
   useEffect(() => {
@@ -4245,6 +4253,12 @@ export function SignEnvelopesPage() {
                   data-testid="sign-open-policy-tracker-btn"
                 >
                   {t('policyTracker.openButton')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setMonthlyRegisterOpen(true)}
+                  data-testid="sign-open-monthly-register-btn"
+                >
+                  {t('monthlyRegister.openButton')}
                 </DropdownMenuItem>
                 {canWriteSign ? (
                   <>
@@ -6148,6 +6162,19 @@ export function SignEnvelopesPage() {
             canManage={canWriteSign}
             canCopyIndividualLink={(env) => canManageEnvelope(env) && isEnvelopeNotExpired(env)}
             onCopyIndividualLink={handleCopyZaloReminder}
+          />
+        </Suspense>
+      ) : null}
+      {mountMonthlyRegister ? (
+        <Suspense fallback={null}>
+          <MonthlyContractRegisterDrawer
+            open={monthlyRegisterOpen}
+            onOpenChange={setMonthlyRegisterOpen}
+            envelopes={allEnvelopesQuery.data?.items ?? overviewEnvelopes}
+            slug={slug}
+            orgName={currentOrgInfo?.name ?? null}
+            hasMore={(allEnvelopesQuery.data?.items ?? overviewEnvelopes).length >= 100}
+            canAskVy={canAskVy}
           />
         </Suspense>
       ) : null}
