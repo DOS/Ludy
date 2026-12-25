@@ -255,7 +255,7 @@ function makeEnvelopeSummary(overrides: Partial<SignEnvelopeSummary> = {}): Sign
     sourceKind: 'standalone',
     sourceId: null,
     sourceFileId: 'file-source-1',
-    inspectStatus: 'ready',
+    inspectStatus: 'passed',
     sealStatus: 'sealed',
     pageCount: 4,
     version: 1,
@@ -308,7 +308,7 @@ function makeTemplateInsightInput(
 ): TemplateLibraryInsightInput {
   return {
     status: 'active',
-    inspectStatus: 'ready',
+    inspectStatus: 'passed',
     roleCount: 2,
     nonCcRoleCount: 2,
     signerRoleCount: 2,
@@ -437,7 +437,7 @@ describe('Wave 52F QA (1): Quarterly Accountant Pack Preview & Printable A4 Inde
         'env-hr-secret': { contractValue: '999999999', currency: 'VND' },
       },
       hashMap: {
-        'env-vnd-1': { sha256: SAMPLE_SHA, hashKind: 'sealed', status: 'verified' },
+        'env-vnd-1': { sha256: SAMPLE_SHA, hashKind: 'sealed', status: 'verified', verified: true },
       },
     });
 
@@ -488,6 +488,7 @@ describe('Wave 52F QA (1): Quarterly Accountant Pack Preview & Printable A4 Inde
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('HĐLĐ Lương Bí Mật');
+    expect(html).not.toContain('999.999.999');
     expect(html).not.toContain('999999999');
   });
 
@@ -990,6 +991,9 @@ describe('Wave 52F QA (4): Envelope Counterparty History Drawer (51D, #12917) (#
       }),
     );
     expect(find('sign-counterparty-history-org-error')).not.toBeNull();
+    expect(find('sign-counterparty-history-item-env-1')).toBeNull();
+    expect(find('sign-counterparty-history-item-env-2')).toBeNull();
+    expect(find('sign-counterparty-history-totals')).toBeNull();
     await click('sign-counterparty-history-org-retry-btn');
     expect(onRetryOrgScope).toHaveBeenCalledTimes(1);
   });
