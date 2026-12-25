@@ -907,4 +907,100 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
     });
     expect(onAnnounce).toHaveBeenCalledTimes(1);
   });
+
+  it('omits Step 4 while sign query is pending or errored without data, and preserves cached envelope on failed background refetch', async () => {
+    seedCache({ links: [makeLink('party', PARTY_ID, 'KH A')] });
+
+    // 1. Pending sign query (no cached data) -> omits send_esign instead of flashing Ready / Send eSign.
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="owner"
+        results={makeResults({ items: [] })}
+        postHubInput={makeHub({ canEmailFollowup: true })}
+        minutesEsignOn={true}
+        canCreateMinutesEnvelope={true}
+        canQuickShare={false}
+        onJumpToAnchor={vi.fn()}
+        onSelectTab={vi.fn()}
+        onOpenLinksSection={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-step-send_esign"]')).toBeNull();
+
+    // 2. Initial sign query error (no cached data) -> still omits send_esign.
+    const signQueryKey = orpc.sign.envelope.by_source.queryOptions({
+      input: { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID_A] },
+    }).queryKey;
+    state.client.getQueryCache().build(state.client, { queryKey: signQueryKey }).setState({
+      status: 'error',
+      error: new Error('sign unavailable'),
+      data: undefined,
+      fetchStatus: 'idle',
+    });
+
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="owner"
+        results={makeResults({ items: [] })}
+        postHubInput={makeHub({ canEmailFollowup: true })}
+        minutesEsignOn={true}
+        canCreateMinutesEnvelope={true}
+        canQuickShare={false}
+        onJumpToAnchor={vi.fn()}
+        onSelectTab={vi.fn()}
+        onOpenLinksSection={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-step-send_esign"]')).toBeNull();
+
+    // 3. Cached sent envelope survives a failed background refetch instead of reverting to Ready / Send eSign.
+    state.client.getQueryCache().build(state.client, { queryKey: signQueryKey }).setState({
+      status: 'error',
+      error: new Error('transient network error'),
+      data: {
+        items: [
+          {
+            envelopeId: ENVELOPE_ID,
+            sourceId: MEETING_ID_A,
+            status: 'sent',
+            stale: false,
+            signedCount: 1,
+            signerCount: 2,
+            updatedAt: '2026-12-25T03:00:00Z',
+          } as unknown as SignEnvelopeBySourceItem,
+        ],
+      },
+      fetchStatus: 'idle',
+    });
+
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="owner"
+        results={makeResults({ items: [] })}
+        postHubInput={makeHub({ canEmailFollowup: true })}
+        minutesEsignOn={true}
+        canCreateMinutesEnvelope={true}
+        canQuickShare={false}
+        onJumpToAnchor={vi.fn()}
+        onSelectTab={vi.fn()}
+        onOpenLinksSection={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-step-send_esign"]')?.getAttribute('data-status')).toBe('done');
+  });
 });

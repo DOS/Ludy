@@ -346,6 +346,21 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
       ).steps.find((s) => s.id === 'update_deal')?.status,
     ).toBe('ready');
 
+    // Accepted quote from before the meeting must NOT hide an unconfirmed dealUpdateAvailable from this meeting.
+    const acceptedWithPendingDealUpdate = buildMeetingPostCockpitModel(
+      baseInput({
+        links: [makeLink('deal', DEAL_ID, 'Deal A')],
+        latestQuote: makeQuote({ status: 'accepted' }),
+        postHubInput: makeHub({ dealUpdateAvailable: true, dealUpdated: false }),
+      }),
+    );
+    const pendingDealStep = acceptedWithPendingDealUpdate.steps.find((s) => s.id === 'update_deal');
+    expect(pendingDealStep?.status).toBe('needs_review');
+    expect(pendingDealStep?.primaryAction).toEqual({ kind: 'jump_anchor', anchorId: 'handoff-deal' });
+    expect(acceptedWithPendingDealUpdate.allDone).toBe(false);
+    expect(getMeetingPostCockpitCopy('vi').stepDetail(pendingDealStep!)).toContain('đề xuất cập nhật');
+    expect(getMeetingPostCockpitCopy('en').stepDetail(pendingDealStep!)).toContain('Deal next-step update');
+
     // dealUpdated overrides dealUpdateAvailable to done.
     expect(
       buildMeetingPostCockpitModel(
@@ -390,7 +405,7 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
       ).toBe('needs_review');
     }
 
-    // Draft / voided -> ready.
+    // Draft / voided -> ready; draft gets distinct detail text and "View / continue draft" action label.
     for (const status of ['draft', 'voided'] as const) {
       expect(
         buildMeetingPostCockpitModel(baseInput({ minutesEnvelope: makeEnvelope({ status, stale: false }) })).steps.find(
@@ -398,6 +413,20 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
         )?.status,
       ).toBe('ready');
     }
+    const draftStep = buildMeetingPostCockpitModel(
+      baseInput({ minutesEnvelope: makeEnvelope({ status: 'draft', stale: false }) }),
+    ).steps.find((s) => s.id === 'send_esign')!;
+    expect(getMeetingPostCockpitCopy('vi').stepDetail(draftStep)).toContain('bản nháp');
+    expect(getMeetingPostCockpitCopy('vi').primaryActionLabel(draftStep)).toBe('Xem / tiếp tục bản nháp');
+    expect(getMeetingPostCockpitCopy('en').stepDetail(draftStep)).toContain('draft eSign envelope');
+    expect(getMeetingPostCockpitCopy('en').primaryActionLabel(draftStep)).toBe('View / continue draft');
+
+    // Omitted while sign.envelope.by_source query is pending/errored without cached envelope.
+    expect(
+      buildMeetingPostCockpitModel(baseInput({ envelopeLoaded: false, minutesEnvelope: null })).steps.some(
+        (s) => s.id === 'send_esign',
+      ),
+    ).toBe(false);
 
     // Non-recorder member sees step ONLY if an existing envelope exists.
     expect(

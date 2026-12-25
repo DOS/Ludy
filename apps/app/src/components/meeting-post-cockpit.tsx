@@ -216,11 +216,19 @@ export function MeetingPostCockpit({
           enabled: false,
         },
   );
-  const minutesEnvelope = useMemo<SignEnvelopeBySourceItem | null>(() => {
-    if (!canObserveSign || signQuery.isError || !signQuery.data || Array.isArray(signQuery.data)) return null;
-    const items = signQuery.data.items;
-    return Array.isArray(items) ? pickMeetingMinutesEnvelope(items, meetingId) : null;
-  }, [canObserveSign, signQuery.isError, signQuery.data, meetingId]);
+  const signItems =
+    canObserveSign && signQuery.data && !Array.isArray(signQuery.data) && Array.isArray(signQuery.data.items)
+      ? signQuery.data.items
+      : null;
+  const minutesEnvelope = useMemo<SignEnvelopeBySourceItem | null>(
+    () => (signItems ? pickMeetingMinutesEnvelope(signItems, meetingId) : null),
+    [signItems, meetingId],
+  );
+  // Keep any cached envelope across a failed background refetch, but omit the step while pending or errored without cached data
+  // (matching MeetingMinutesSignHandoffOwn, which hides Send and renders null on empty/errored queries).
+  const envelopeLoaded =
+    canObserveSign &&
+    ((signQuery.isSuccess && !signQuery.isError && signItems !== null) || minutesEnvelope !== null);
 
   const model = useMemo(
     () =>
@@ -233,8 +241,9 @@ export function MeetingPostCockpit({
         results,
         latestQuote,
         minutesEnvelope,
+        envelopeLoaded,
         minutesEsignOn,
-        canCreateMinutesEnvelope,
+        canCreateMinutesEnvelope: canCreateMinutesEnvelope && !signQuery.isError,
         canQuickShare: canQuickShare && Boolean(onOpenQuickShare),
         postHubInput,
       }),
@@ -247,8 +256,10 @@ export function MeetingPostCockpit({
       results,
       latestQuote,
       minutesEnvelope,
+      envelopeLoaded,
       minutesEsignOn,
       canCreateMinutesEnvelope,
+      signQuery.isError,
       canQuickShare,
       onOpenQuickShare,
       postHubInput,

@@ -70,6 +70,8 @@ export interface MeetingPostCockpitInput {
   results: MeetingResults | null | undefined;
   latestQuote: QuoteSummary | null | undefined;
   minutesEnvelope: SignEnvelopeBySourceItem | null | undefined;
+  /** True once `sign.envelope.by_source` has loaded cleanly or retains a cached envelope (defaults to true for pure unit callers). */
+  envelopeLoaded?: boolean | undefined;
   minutesEsignOn: boolean;
   canCreateMinutesEnvelope: boolean;
   canQuickShare: boolean;
@@ -274,7 +276,7 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
     );
 
     let status: MeetingPostCockpitStepStatus = 'ready';
-    if (dealUpdated || quoteAccepted) {
+    if (dealUpdated || (quoteAccepted && !dealUpdateAvailable)) {
       status = 'done';
     } else if (dealUpdateAvailable || quoteNeedsReview) {
       status = 'needs_review';
@@ -297,10 +299,11 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
   }
 
   // Step 4: Send Minutes for eSign
-  // Gated by Sign installed + minutesEsignOn + published minutes + (canCreateMinutesEnvelope or existing envelope for non-viewer).
+  // Gated by Sign installed + minutesEsignOn + published minutes + envelope query loaded + (canCreateMinutesEnvelope or existing envelope for non-viewer).
+  const envelopeLoaded = input.envelopeLoaded !== false;
   const envelope = input.minutesEnvelope ?? null;
   const canSeeEsignStep = canWrite && (input.canCreateMinutesEnvelope || envelope !== null);
-  if (input.modules.sign && input.minutesEsignOn && publishedMinutes && canSeeEsignStep) {
+  if (envelopeLoaded && input.modules.sign && input.minutesEsignOn && publishedMinutes && canSeeEsignStep) {
     let status: MeetingPostCockpitStepStatus = 'ready';
     if (envelope) {
       if (envelope.stale === true || ESIGN_NEEDS_REVIEW_STATUSES.has(envelope.status)) {
@@ -598,8 +601,8 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
       }
       if (step.id === 'update_deal') {
         if (step.dealUpdated) return 'Đã xác nhận cập nhật Cơ hội CRM từ cuộc họp này.';
-        if (step.quoteStatus === 'accepted') return 'Báo giá mới nhất đã được khách hàng chấp thuận.';
         if (step.dealUpdateAvailable) return 'Có đề xuất cập nhật bước tiếp theo cho Cơ hội CRM.';
+        if (step.quoteStatus === 'accepted') return 'Báo giá mới nhất đã được khách hàng chấp thuận.';
         if (step.quoteExpired) return 'Báo giá mới nhất đã hết hạn, cần xem lại.';
         if (step.quoteStatus === 'declined') return 'Báo giá mới nhất đã bị từ chối, cần xem lại.';
         if (step.quoteStatus === 'sent') return 'Báo giá đã gửi, cần theo dõi phản hồi của khách.';
@@ -616,6 +619,9 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
           return total > 0
             ? `Đã gửi ký điện tử (${signed}/${total} chữ ký).`
             : 'Đã gửi biên bản họp đi ký điện tử.';
+        }
+        if (step.envelopeStatus === 'draft') {
+          return 'Đã có bộ ký bản nháp, hãy mở để xem hoặc tiếp tục hoàn tất.';
         }
         return 'Biên bản đã chia sẻ, sẵn sàng gửi ký điện tử.';
       }
@@ -640,7 +646,9 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
         return step.primaryAction.kind === 'jump_anchor' ? 'Cập nhật Cơ hội' : 'Mở Theo dõi';
       }
       if (step.id === 'send_esign') {
-        return step.status === 'done' || step.readOnly ? 'Xem trạng thái ký' : 'Gửi ký biên bản';
+        if (step.status === 'done' || step.readOnly) return 'Xem trạng thái ký';
+        if (step.envelopeStatus === 'draft' && !step.envelopeStale) return 'Xem / tiếp tục bản nháp';
+        return 'Gửi ký biên bản';
       }
       if (step.primaryAction.kind === 'open_quick_share') {
         if (step.primaryAction.tab === 'zalo') return 'Gửi qua Zalo';
@@ -718,8 +726,8 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
       }
       if (step.id === 'update_deal') {
         if (step.dealUpdated) return 'CRM Deal update confirmed from this meeting.';
-        if (step.quoteStatus === 'accepted') return 'Latest quote has been accepted by the customer.';
         if (step.dealUpdateAvailable) return 'Deal next-step update is ready for your review.';
+        if (step.quoteStatus === 'accepted') return 'Latest quote has been accepted by the customer.';
         if (step.quoteExpired) return 'Latest quote has expired and needs review.';
         if (step.quoteStatus === 'declined') return 'Latest quote was declined and needs review.';
         if (step.quoteStatus === 'sent') return 'Quote has been sent and is awaiting customer reply.';
@@ -736,6 +744,9 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
           return total > 0
             ? `Sent for eSign (${signed}/${total} signed).`
             : 'Minutes sent for electronic signature.';
+        }
+        if (step.envelopeStatus === 'draft') {
+          return 'A draft eSign envelope already exists; open to view or continue.';
         }
         return 'Published minutes are ready to send for eSign.';
       }
@@ -760,7 +771,9 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
         return step.primaryAction.kind === 'jump_anchor' ? 'Update deal' : 'Open Follow-up';
       }
       if (step.id === 'send_esign') {
-        return step.status === 'done' || step.readOnly ? 'View eSign' : 'Send eSign';
+        if (step.status === 'done' || step.readOnly) return 'View eSign';
+        if (step.envelopeStatus === 'draft' && !step.envelopeStale) return 'View / continue draft';
+        return 'Send eSign';
       }
       if (step.primaryAction.kind === 'open_quick_share') {
         if (step.primaryAction.tab === 'zalo') return 'Send Zalo';
