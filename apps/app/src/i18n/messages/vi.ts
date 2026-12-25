@@ -52733,7 +52733,7 @@ export const vi = {
       HR_LIFECYCLE_CHANGE_NOT_FOUND: 'Không tìm thấy yêu cầu thay đổi công việc hoặc lương này',
       HR_LIFECYCLE_CHANGE_NOT_PENDING: 'Chỉ có thể phê duyệt hoặc từ chối yêu cầu đang chờ duyệt',
       HR_LIFECYCLE_CHANGE_NO_DELTA: 'Yêu cầu thay đổi cần cập nhật ít nhất một trường công việc hoặc lương khác với hiện tại',
-      HR_LIFECYCLE_CHANGE_PROBATION_PAY_BASIS_CONFLICT: 'Không thể đổi hình thức trả lương khi đang trong thời gian thử việc có mức lương thử việc riêng; hãy chuyển chính thức trước hoặc tạo hợp đồng mới',
+      HR_LIFECYCLE_CHANGE_PROBATION_PAY_BASIS_CONFLICT: 'Không thể đổi hình thức trả lương khi đang thử việc có lương thử việc riêng; hãy chuyển chính thức trước',
       HR_LIFECYCLE_CHANGE_RATE_REQUIRED: 'Vui lòng nhập đơn giá lương phù hợp với hình thức trả lương đã chọn',
       HR_LIFECYCLE_CHANGE_TERMINAL: 'Không thể hủy yêu cầu đã áp dụng, đã hủy hoặc đã từ chối',
       HR_MANAGER_CROSS_ENTITY: 'Người quản lý trực tiếp phải thuộc cùng pháp nhân với nhân viên',
