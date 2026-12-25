@@ -374,6 +374,32 @@ export const zBankUnlinkVoucherResult = z.object({
 });
 export type BankUnlinkVoucherResult = z.infer<typeof zBankUnlinkVoucherResult>;
 
+export const OPEN_BANKING_MATCH_RULES = [
+  'tingee_va_intent',
+  'invoice_ref_exact',
+  'gateway_fee_split',
+  'counterparty_amount_window',
+] as const;
+export const zOpenBankingMatchRule = z.enum(OPEN_BANKING_MATCH_RULES);
+export type OpenBankingMatchRule = z.infer<typeof zOpenBankingMatchRule>;
+
+export const OPEN_BANKING_PROVIDERS = ['wise', 'stripe', 'plaid', 'gocardless', 'tingee'] as const;
+export const zOpenBankingProvider = z.enum(OPEN_BANKING_PROVIDERS);
+export type OpenBankingProvider = z.infer<typeof zOpenBankingProvider>;
+
+// Deterministic Open Banking / Tingee VA reconciliation proposal hint (#13002, Wave 27-3).
+// Strictly proposal-only: never auto-posts or bypasses human approval.
+export const zOpenBankingMatchHint = z.object({
+  rule: zOpenBankingMatchRule,
+  provider: zOpenBankingProvider.nullable(),
+  confidence: zConfidenceTier,
+  score: zConfidenceScore,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  intentId: zId.optional(),
+  daysApart: z.number().int().nonnegative().optional(),
+});
+export type OpenBankingMatchHint = z.infer<typeof zOpenBankingMatchHint>;
+
 // The báo Có or báo Nợ a statement line makes (finance.bank.line_voucher), for the voucher form: the line, the voucher's
 // fixed fields (type, date, bank account and amount follow the line) and the party suggested, if one stands out.
 // voucher is null when the line cannot make one: an amount with fractions of a dong.
@@ -403,6 +429,8 @@ export const zBankLineVoucher = z.object({
   confidenceTier: zConfidenceTier.optional(),
   confidenceScore: zConfidenceScore.optional(),
   confidenceReasons: z.array(zConfidenceReasonCode).optional(),
+  // Deterministic Open Banking & Tingee VA reconciliation proposal hint (#13002).
+  openBankingHint: zOpenBankingMatchHint.optional(),
 });
 export type BankLineVoucher = z.infer<typeof zBankLineVoucher>;
 
