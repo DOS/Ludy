@@ -1002,18 +1002,22 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
   useEffect(() => {
     if (!hasLiveDailyRitualAgenda) return;
-    dailyRitualVnDayRef.current = vietnamDayOfMs(Date.now());
-    const timer = setInterval(() => {
-      const nextMs = Date.now();
-      setAgendaClockMs(nextMs);
+    const checkDayRollover = (nextMs: number) => {
       const nextDay = vietnamDayOfMs(nextMs);
       if (nextDay !== dailyRitualVnDayRef.current) {
         dailyRitualVnDayRef.current = nextDay;
+        setAgendaClockMs(nextMs);
         void upcomingRefetchRef.current();
         if (canUsePersonalSettings) {
           void todayRefetchRef.current();
         }
       }
+    };
+    checkDayRollover(Date.now());
+    const timer = setInterval(() => {
+      const nextMs = Date.now();
+      setAgendaClockMs(nextMs);
+      checkDayRollover(nextMs);
     }, 30_000);
     return () => clearInterval(timer);
   }, [hasLiveDailyRitualAgenda, canUsePersonalSettings]);

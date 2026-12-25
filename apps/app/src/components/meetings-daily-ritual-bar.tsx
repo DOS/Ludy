@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Compact Daily Meeting Ritual Bar ("Hom nay & Viec sau hop") for the Web Meetings Hub (#12634, Initiative 4F-3).
-// Surfaces up to 3 actionable today meetings with 1-click Record Now / Open Meeting and inline
-// deterministic pre-meeting brief preview (0 extra RPCs, 100% AI-off), paired with the live
-// post-meeting follow-up queue pill, quick filter toggle, and 1-click jump to Actions tab.
+// Reuses the shared today.facts query (staleTime: 60_000) to surface up to 3 actionable today meetings
+// with 1-click Record Now / Open Meeting and inline deterministic pre-meeting brief preview (zero extra RPC
+// on expand, 100% AI-off), paired with the live post-meeting follow-up queue pill and 1-click tab jumps.
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale } from 'use-intl';
@@ -37,6 +37,7 @@ export interface MeetingsDailyRitualBarProps {
   readonly onOpenTodayTab: () => void;
   readonly onOpenActionsTab: () => void;
   readonly onVietnamDayChange?: (() => void) | undefined;
+  readonly todayDataUpdatedAt?: number | undefined;
   readonly canRecord?: boolean | undefined;
   readonly hasCalendarProviders?: boolean | undefined;
   readonly nowMs?: number | undefined;
@@ -59,6 +60,7 @@ export function MeetingsDailyRitualBar({
   onOpenTodayTab,
   onOpenActionsTab,
   onVietnamDayChange,
+  todayDataUpdatedAt,
   canRecord = true,
   hasCalendarProviders = true,
   nowMs,
@@ -96,24 +98,39 @@ export function MeetingsDailyRitualBar({
   const hasTodayItems = ritual.todayItems.length > 0;
   const shouldTickClock = nowMs === undefined && (hasTodayItems || ritual.calendarEnabled === true);
   const lastVnDayRef = useRef<string>(vietnamDayForMs(effectiveNowMs));
+  const lastRolloverTriggeredDayRef = useRef<string | null>(null);
   const onVietnamDayChangeRef = useRef(onVietnamDayChange);
   onVietnamDayChangeRef.current = onVietnamDayChange;
   useEffect(() => {
     if (!shouldTickClock) return;
-    lastVnDayRef.current = vietnamDayForMs(Date.now());
+    const checkDayRollover = (currentMs: number) => {
+      const currentVnDay = vietnamDayForMs(currentMs);
+      const staleDataDay =
+        typeof todayDataUpdatedAt === 'number' &&
+        todayDataUpdatedAt > 0 &&
+        vietnamDayForMs(todayDataUpdatedAt) !== currentVnDay;
+      const tickedAcrossMidnight = currentVnDay !== lastVnDayRef.current;
+      if (tickedAcrossMidnight) {
+        lastVnDayRef.current = currentVnDay;
+      }
+      if (
+        (staleDataDay || tickedAcrossMidnight) &&
+        lastRolloverTriggeredDayRef.current !== currentVnDay
+      ) {
+        lastRolloverTriggeredDayRef.current = currentVnDay;
+        onVietnamDayChangeRef.current?.();
+      }
+    };
+    checkDayRollover(Date.now());
     const id = setInterval(() => {
       const nextMs = Date.now();
       setLiveNowMs(nextMs);
-      const nextVnDay = vietnamDayForMs(nextMs);
-      if (nextVnDay !== lastVnDayRef.current) {
-        lastVnDayRef.current = nextVnDay;
-        onVietnamDayChangeRef.current?.();
-      }
+      checkDayRollover(nextMs);
     }, LIVE_STATUS_TICK_MS);
     return () => {
       clearInterval(id);
     };
-  }, [shouldTickClock]);
+  }, [shouldTickClock, todayDataUpdatedAt]);
 
   if (!ritual.visible) {
     return null;

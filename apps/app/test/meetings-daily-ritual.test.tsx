@@ -347,6 +347,39 @@ describe('MeetingsDailyRitualBar component (#12634)', () => {
     expect(onOpenActions).toHaveBeenCalledTimes(1);
     expect(onOpenToday).toHaveBeenCalledTimes(1);
   });
+
+  it('triggers onVietnamDayChange when remounted after midnight with yesterday todayDataUpdatedAt', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const onDayChange = vi.fn();
+    const yesterdayMs = Date.now() - 24 * 60 * 60 * 1000;
+
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <MeetingsDailyRitualBar
+            slug="acme"
+            todayFacts={makeTodayFacts(vietnamDayForMs(yesterdayMs))}
+            upcomingAgenda={undefined}
+            meetings={[]}
+            serverTotalOpenActions={0}
+            openActionsFilterActive={false}
+            onToggleOpenActionsFilter={() => undefined}
+            onOpenTodayTab={() => undefined}
+            onOpenActionsTab={() => undefined}
+            onVietnamDayChange={onDayChange}
+            todayDataUpdatedAt={yesterdayMs}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    expect(onDayChange).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('MeetingsPage Daily Ritual integration (#12634)', () => {

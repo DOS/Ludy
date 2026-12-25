@@ -1606,6 +1606,7 @@ export function MeetingsPage() {
                 void todayAgendaQuery.refetch();
               }
             }}
+            todayDataUpdatedAt={todayAgendaQuery.dataUpdatedAt}
             canRecord={orgRole !== 'viewer'}
             hasCalendarProviders={(calendarProvidersQuery.data?.length ?? 0) > 0}
           />
