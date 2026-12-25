@@ -149,6 +149,13 @@ const SAMPLE_SIGNERS: readonly PostSignHandoverSignerInput[] = [
     signerRole: 'cc',
     status: 'signed',
   },
+  {
+    id: 'signer-approver',
+    name: 'Phạm Quang Duyệt',
+    roleLabel: 'Pháp chế phê duyệt',
+    signerRole: 'approver',
+    status: 'signed',
+  },
 ];
 
 describe('Wave 50B post-sign-handover pure helpers (#12860)', () => {

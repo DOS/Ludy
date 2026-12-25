@@ -150,6 +150,7 @@ export function sanitizeHandoverText(
   value: string | null | undefined,
   maxLength = TITLE_MAX_CHARS,
 ): string {
+  if (typeof value !== 'string') return '';
   const redacted = redactCoverSheetText(value);
   const cleaned = redacted
     .normalize('NFC')
@@ -167,6 +168,7 @@ export function sanitizeHandoverNote(
   value: string | null | undefined,
   maxLength = NOTE_MAX_CHARS,
 ): string {
+  if (typeof value !== 'string') return '';
   const redacted = redactCoverSheetText(value);
   const normalized = redacted
     .normalize('NFC')
@@ -229,11 +231,12 @@ export function buildPostSignHandoverVerifyUrl(
   sha256: string | null | undefined,
   certificateCode?: string | null | undefined,
 ): string | null {
+  if (typeof origin !== 'string') return null;
   const qrUrl = buildVerifyQrUrl(origin, sha256);
   if (qrUrl) return qrUrl;
 
   const cleanCode = normalizeContractCode(certificateCode);
-  if (!cleanCode || typeof origin !== 'string') return null;
+  if (!cleanCode) return null;
   const trimmedOrigin = origin.trim();
   if (!trimmedOrigin) return null;
   let parsed: URL;
@@ -286,7 +289,7 @@ export function buildPostSignHandoverModel(
   const allSignedNames: string[] = [];
   const seenNames = new Set<string>();
   for (const signer of input.signers ?? []) {
-    if (signer.signerRole === 'cc') continue;
+    if (signer.signerRole === 'cc' || signer.signerRole === 'approver') continue;
     if (signer.status && signer.status !== 'signed') continue;
     const cleanName = sanitizeHandoverText(signer.name, NAME_MAX_CHARS);
     if (!cleanName || seenNames.has(cleanName)) continue;
