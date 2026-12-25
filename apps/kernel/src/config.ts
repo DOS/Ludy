@@ -625,6 +625,17 @@ const schema = z.object({
   BANK_FEED_SEPAY: z.enum(['true', 'false']).default('false'),
   // Points the SePay adapter at SePay's sandbox host instead of production, for the UAT run (S5): only with BANK_FEED_SEPAY=true, never on a public deployment.
   BANK_FEED_SEPAY_SANDBOX: z.enum(['true', 'false']).default('false'),
+  // Global read-only bank feeds (ADR-0039, Wave 26-2 #12947): all off by default so `docker compose up` reaches no external host.
+  BANK_FEED_WISE: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_WISE_SANDBOX: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_STRIPE: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID_SANDBOX: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID_CLIENT_ID: optional,
+  BANK_FEED_PLAID_SECRET: optional,
+  BANK_FEED_GOCARDLESS: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_GOCARDLESS_SECRET_ID: optional,
+  BANK_FEED_GOCARDLESS_SECRET_KEY: optional,
   // The offline sandbox ad platform (ADR-0040, #2217): connect a test ad account and read made-up daily figures without any
   // platform account. Left out, it is on for a local PUBLIC_URL and off for a public one (compose passes it through empty). Its figures
   // reach no books: the ads screen only shows them beside the ledger's total.
@@ -1785,6 +1796,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.BANK_FEED_SEPAY === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
     throw new Error('BANK_FEED_SEPAY=true seals each org\'s SePay token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
   }
+  if (config.BANK_FEED_WISE_SANDBOX === 'true' && config.BANK_FEED_WISE !== 'true') throw new Error('BANK_FEED_WISE_SANDBOX=true is set without BANK_FEED_WISE=true');
+  if (config.BANK_FEED_WISE === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_WISE=true seals each org\'s Wise token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (config.BANK_FEED_STRIPE === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_STRIPE=true seals each org\'s Stripe restricted key: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (config.BANK_FEED_PLAID_SANDBOX === 'true' && config.BANK_FEED_PLAID !== 'true') throw new Error('BANK_FEED_PLAID_SANDBOX=true is set without BANK_FEED_PLAID=true');
+  if (Boolean(config.BANK_FEED_PLAID_CLIENT_ID) !== Boolean(config.BANK_FEED_PLAID_SECRET)) {
+    throw new Error('set both BANK_FEED_PLAID_CLIENT_ID and BANK_FEED_PLAID_SECRET, or neither');
+  }
+  if (config.BANK_FEED_PLAID === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_PLAID=true seals each org\'s Plaid token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (Boolean(config.BANK_FEED_GOCARDLESS_SECRET_ID) !== Boolean(config.BANK_FEED_GOCARDLESS_SECRET_KEY)) {
+    throw new Error('set both BANK_FEED_GOCARDLESS_SECRET_ID and BANK_FEED_GOCARDLESS_SECRET_KEY, or neither');
+  }
+  if (config.BANK_FEED_GOCARDLESS === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_GOCARDLESS=true seals each org\'s GoCardless requisition: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
   if (Boolean(config.CHANNEL_ZALO_APP_ID) !== Boolean(config.CHANNEL_ZALO_APP_SECRET)) throw new Error('set both CHANNEL_ZALO_APP_ID and CHANNEL_ZALO_APP_SECRET, or neither');
   if (config.CHANNEL_ZALO_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_ZALO_APP_ID)) throw new Error('CHANNEL_ZALO_APP_ID is the numeric id of the Zalo app');
   if (config.CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS !== undefined) {
@@ -1970,6 +2001,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // SePay's sandbox host answers with test data, so a public deployment keeps to production.
     if (config.BANK_FEED_SEPAY_SANDBOX === 'true') {
       throw new Error('BANK_FEED_SEPAY_SANDBOX=true reads SePay\'s test environment; it is for the UAT run only');
+    }
+    if (config.BANK_FEED_WISE_SANDBOX === 'true') {
+      throw new Error('BANK_FEED_WISE_SANDBOX=true reads Wise\'s sandbox environment; it is for local/UAT runs only');
+    }
+    if (config.BANK_FEED_PLAID_SANDBOX === 'true') {
+      throw new Error('BANK_FEED_PLAID_SANDBOX=true reads Plaid\'s sandbox environment; it is for local/UAT runs only');
     }
     // ADR-0039 point 3: the sandbox feed writes made-up bank lines, so it stays on development deployments.
     if (config.BANK_FEED_SANDBOX === 'true') {

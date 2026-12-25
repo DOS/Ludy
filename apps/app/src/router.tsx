@@ -827,6 +827,17 @@ const calendarOAuthCallbackRoute = createRoute({
   component: CalendarOAuthCallbackPage,
 });
 
+// Where an Open Banking OAuth provider (GoCardless, Wave 26-2 #12947) sends the browser back.
+const bankFeedOAuthCallbackRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/bank-feed/oauth/$provider/callback',
+  beforeLoad: async ({ matches }) => {
+    requireInstalledOutside(matches);
+    await requireAuth();
+  },
+  component: lazyPage(['core', 'finance'], () => import('./routes/bank-feed-oauth.tsx'), 'BankFeedOAuthCallbackPage'),
+});
+
 // Where a meeting platform's OAuth dialog sends the browser back (Zoom, C3, #3175); the attempt remembers its org the same way.
 const meetingPlatformOAuthCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -1994,6 +2005,7 @@ const routeTree = rootRoute.addChildren([
   clientsRoute,
   oauthCallbackRoute,
   calendarOAuthCallbackRoute,
+  bankFeedOAuthCallbackRoute,
   meetingPlatformOAuthCallbackRoute,
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,

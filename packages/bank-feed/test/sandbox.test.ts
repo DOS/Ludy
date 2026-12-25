@@ -166,9 +166,17 @@ describe('the sandbox notice (ADR-0039)', () => {
 
 describe('firstDayStillFetched', () => {
   it('reads each provider\'s own cursor, and gives null for a provider that is not here, an inherited name included', () => {
-    const own: Record<(typeof BANK_FEED_PROVIDERS)[number], string> = { bank_sandbox: '2026-11-18', bank_tingee: '20261118083000', bank_sepay: '20261118083000', bank_wise: '2026-11-18T08:30:00.000Z', bank_stripe: '2026-11-18|txn_1' };
-    for (const [provider, cursor] of Object.entries(own)) {
-      expect(firstDayStillFetched(provider, cursor), provider).toBe('2026-11-19');
+    const own: Record<(typeof BANK_FEED_PROVIDERS)[number], { cursor: string; expected: string | null }> = {
+      bank_sandbox: { cursor: '2026-11-18', expected: '2026-11-19' },
+      bank_tingee: { cursor: '20261118083000', expected: '2026-11-19' },
+      bank_sepay: { cursor: '20261118083000', expected: '2026-11-19' },
+      bank_wise: { cursor: '2026-11-18T08:30:00.000Z', expected: '2026-11-19' },
+      bank_stripe: { cursor: '2026-11-18|txn_1', expected: '2026-11-19' },
+      bank_plaid: { cursor: 'opaque-cursor-1', expected: null },
+      bank_gocardless: { cursor: '2026-11-19', expected: '2026-11-19' },
+    };
+    for (const [provider, { cursor, expected }] of Object.entries(own)) {
+      expect(firstDayStillFetched(provider, cursor), provider).toBe(expected);
       expect(firstDayStillFetched(provider, 'garbage'), provider).toBeNull();
     }
     for (const provider of ['bank_other', 'toString', '__proto__', '']) expect(firstDayStillFetched(provider, '2026-11-18'), provider).toBeNull();

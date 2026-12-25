@@ -6,8 +6,25 @@ import { detectChartStyle, type ChartAccount } from './accounts.ts';
 
 // A bank feed adapter this deployment offers (`/api/config` bankFeeds): none, and the card is not drawn at all, so
 // `docker compose up` shows nothing about banks.
-type BankFeedConfig = { sandbox: boolean; tingee?: boolean | undefined; sepay?: boolean | undefined };
-export const bankFeedOffered = (config: { bankFeeds?: BankFeedConfig | undefined }): boolean => Boolean(config.bankFeeds?.sandbox || config.bankFeeds?.tingee || config.bankFeeds?.sepay);
+type BankFeedConfig = {
+  sandbox: boolean;
+  tingee?: boolean | undefined;
+  sepay?: boolean | undefined;
+  wise?: boolean | undefined;
+  stripe?: boolean | undefined;
+  plaid?: boolean | undefined;
+  gocardless?: boolean | undefined;
+};
+export const bankFeedOffered = (config: { bankFeeds?: BankFeedConfig | undefined }): boolean =>
+  Boolean(
+    config.bankFeeds?.sandbox ||
+      config.bankFeeds?.tingee ||
+      config.bankFeeds?.sepay ||
+      config.bankFeeds?.wise ||
+      config.bankFeeds?.stripe ||
+      config.bankFeeds?.plaid ||
+      config.bankFeeds?.gocardless,
+  );
 
 // Whether Settings draws the card: the finance module is on and the deployment offers a feed.
 export const showsBankFeeds = (config: { modules: readonly string[]; bankFeeds?: BankFeedConfig | undefined }): boolean => config.modules.includes('finance') && bankFeedOffered(config);
@@ -85,8 +102,23 @@ export function feedFromMin(provider: string, mapped: BankFeedAccountView | null
   return new Date(Date.parse(`${vietnamToday(now)}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
 }
 
-// The name of a hosted feed's provider as the screen says it, for the webhook block and the disconnect note (a provider the screen does not know is shown as Tingee, the first).
-export const feedProviderName = (provider: string): string => (provider === 'bank_sepay' ? 'SePay' : 'Tingee');
+// The name of a hosted feed's provider as the screen says it, for the webhook block and the disconnect note.
+export const feedProviderName = (provider: string): string => {
+  switch (provider) {
+    case 'bank_sepay':
+      return 'SePay';
+    case 'bank_wise':
+      return 'Wise Business';
+    case 'bank_stripe':
+      return 'Stripe';
+    case 'bank_plaid':
+      return 'Plaid';
+    case 'bank_gocardless':
+      return 'GoCardless';
+    default:
+      return 'Tingee';
+  }
+};
 
 // Whether a provider's webhook is set up on this screen (#4204, #5492): the hosted feeds that sign notices with the customer's own secret.
 export const hasFeedHook = (provider: string): boolean => provider === 'bank_tingee' || provider === 'bank_sepay';
