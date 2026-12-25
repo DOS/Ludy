@@ -15,7 +15,7 @@ import {
   type RecurringInvoiceGenerationStatus,
   type RecurringInvoiceTemplateView,
 } from '@ludy/kernel-contract';
-import { Decimal, money, normalizeVatRate, ratePercent } from '@ludy/l10n-vn';
+import { Decimal, money, normalizeVatRate, ratePercent, writtenVatRate } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -32,7 +32,6 @@ import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 
 const ZERO_MINOR_CURRENCIES = new Set(['VND', 'JPY', 'KRW', 'CLP', 'ISK', 'PYG', 'UGX']);
 const THREE_MINOR_CURRENCIES = new Set(['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND']);
-const SUPPORTED_CURRENCIES = ['VND', 'USD', 'EUR', 'SGD', 'GBP', 'JPY', 'AUD'] as const;
 const VN_VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
 const INTL_VAT_RATES = ['0%', '5%', '7%', '8%', '9%', '10%', '15%', '20%', 'KCT'] as const;
 
@@ -62,6 +61,7 @@ export interface RecurringTemplatePreview {
 export function computeRecurringTemplatePreview(
   lines: readonly RecurringLineDraft[],
   currency: string,
+  international = false,
 ): RecurringTemplatePreview {
   const scale = recurringCurrencyMinorUnits(currency);
   let subtotal = money(0);
@@ -72,7 +72,10 @@ export function computeRecurringTemplatePreview(
     try {
       const qty = money(line.quantity.trim() || '0');
       const price = money(line.unitPrice.trim() || '0');
-      const vatRate = normalizeVatRate(line.vatRate.trim() || '0%');
+      const rawVat = line.vatRate.trim() || '0%';
+      const vatRate = international
+        ? (normalizeVatRate(rawVat) ?? writtenVatRate(rawVat))
+        : normalizeVatRate(rawVat);
       if (!qty.isFinite() || qty.lte(0) || !price.isFinite() || price.lt(0) || !vatRate) {
         valid = false;
         continue;
@@ -325,23 +328,17 @@ export function RecurringInvoicesPanel({
   );
 
   const preview = useMemo(
-    () => computeRecurringTemplatePreview(form.lines, form.currency),
-    [form.lines, form.currency],
+    () => computeRecurringTemplatePreview(form.lines, form.currency, isGlobalOrg),
+    [form.lines, form.currency, isGlobalOrg],
   );
 
   const vatOptions = isGlobalOrg ? INTL_VAT_RATES : VN_VAT_RATES;
   const currencyOptions = useMemo(() => {
-    const code = (defaultCurrency.trim().toUpperCase() || 'VND');
-    if (!isGlobalOrg) {
-      return [code];
-    }
+    const code = defaultCurrency.trim().toUpperCase() || 'VND';
     const list: string[] = [code];
-    for (const c of SUPPORTED_CURRENCIES) {
-      if (!list.includes(c)) list.push(c);
-    }
-    if (form.currency && !list.includes(form.currency)) list.unshift(form.currency);
+    if (form.currency && !list.includes(form.currency)) list.push(form.currency);
     return list;
-  }, [defaultCurrency, form.currency, isGlobalOrg]);
+  }, [defaultCurrency, form.currency]);
 
   const openCreateForm = () => {
     setForm(blankTemplateForm(defaultCurrency, isGlobalOrg));

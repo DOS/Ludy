@@ -71,7 +71,7 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     personPartyId: string;
   };
 
-  async function makeOrg(baseCurrency = 'VND'): Promise<Org> {
+  async function makeOrg(baseCurrency = 'VND', country = 'VN'): Promise<Org> {
     const owner = await identity('owner');
     const { orgId } = await createOrg(rt, asUser(owner), `Cong ty Hoa don Dinh ky ${randomUUID().slice(0, 6)}`);
     const adminUser = await identity('admin');
@@ -80,8 +80,12 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     const partyId = randomUUID();
     const personPartyId = randomUUID();
     await admin(async (c) => {
-      if (baseCurrency !== 'VND') {
-        await c.query('UPDATE ludy_kernel.tenant SET base_currency = $2 WHERE org_id = $1', [orgId, baseCurrency]);
+      if (baseCurrency !== 'VND' || country !== 'VN') {
+        await c.query('UPDATE ludy_kernel.tenant SET base_currency = $2, country = $3 WHERE org_id = $1', [
+          orgId,
+          baseCurrency,
+          country,
+        ]);
       }
       await c.query(
         "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')",
@@ -205,8 +209,8 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     expect(audits.rows.length).toBe(1);
     expect(JSON.stringify(audits.rows)).not.toContain('Nguyen Van Secret');
 
-    // Global USD org supports USD quarterly template with decimal.js fractional rounding and off-quarter skip.
-    const usdOrg = await makeOrg('USD');
+    // Global USD org supports USD quarterly template at 9% international tax rate with decimal.js rounding and off-quarter skip.
+    const usdOrg = await makeOrg('USD', 'US');
     const usdSaved = await rt.execute<FinanceRecurringInvoiceTemplateSaved>(
       'finance.recurring_invoice_template.set',
       {
@@ -216,7 +220,7 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
         dayOfMonth: 15,
         currency: 'USD',
         autoPaymentLink: false,
-        lines: [{ description: 'SaaS seat', quantity: '3', unitPrice: '49.95', vatRate: '0%' }],
+        lines: [{ description: 'SaaS seat', quantity: '3', unitPrice: '49.95', vatRate: '9%' }],
       },
       { actor: asUser(usdOrg.adminUser), orgId: usdOrg.orgId },
     );
@@ -225,7 +229,9 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
       { month: '2026-02' },
       { actor: asUser(usdOrg.viewer), orgId: usdOrg.orgId },
     );
-    expect(usdList.templates[0]?.total).toBe('149.85');
+    expect(usdList.templates[0]?.subtotal).toBe('149.85');
+    expect(usdList.templates[0]?.vatAmount).toBe('13.49');
+    expect(usdList.templates[0]?.total).toBe('163.34');
     expect(usdList.templates[0]?.dueInPeriod).toBe(false);
 
     // Explicit templateIds in an off-quarter month is still skipped with not_due_in_period.
@@ -238,6 +244,15 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     expect(offQuarterRun.skipped).toEqual([
       { templateId: usdSaved.id, reason: 'not_due_in_period', einvoiceDraftId: null },
     ]);
+
+    // Quarter-start month (2026-04) generates the USD 9%-tax draft cleanly.
+    const onQuarterRun = await rt.execute<FinanceRecurringInvoiceGenerateDraftsResult>(
+      'finance.recurring_invoice.generate_drafts',
+      { month: '2026-04', templateIds: [usdSaved.id] },
+      { actor: asUser(usdOrg.member), orgId: usdOrg.orgId },
+    );
+    expect(onQuarterRun.created).toHaveLength(1);
+    expect(onQuarterRun.created[0]?.total).toBe('163.34');
 
     // Remove works for admin.
     const removed = await rt.execute<FinanceRecurringInvoiceTemplateRemoved>(
@@ -347,6 +362,13 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     );
     expect(regenRun.created).toHaveLength(1);
     expect(regenRun.created[0]?.einvoiceDraftId).not.toBe(createdItem.einvoiceDraftId);
+    const oldIntentStatus = await admin((c) =>
+      c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.payment_collection_intent WHERE org_id = $1 AND id = $2',
+        [orgA.orgId, createdItem.paymentCollectionIntentId],
+      ),
+    );
+    expect(oldIntentStatus.rows[0]?.status).toBe('cancelled');
 
     // Person party maps to buyer_kind = 'individual'.
     const personTpl = await rt.execute<FinanceRecurringInvoiceTemplateSaved>(

@@ -17,6 +17,7 @@ import { sql } from 'kysely';
 import type { MemberRole, RecurringInvoiceFrequency } from '@ludy/db';
 import {
   RECURRING_INVOICE_TEMPLATES_MAX,
+  isGlobalPack,
   zFinanceRecurringInvoiceGenerateDraftsInput,
   zFinanceRecurringInvoiceGenerateDraftsResult,
   zFinanceRecurringInvoiceTemplateRemoveInput,
@@ -161,8 +162,21 @@ async function fetchParty(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: str
   return (row as unknown as PartySnapshot | undefined) ?? null;
 }
 
-function assertValidLines(lines: readonly RecurringInvoiceLineInput[], currency: string) {
-  const result = computeRecurringInvoiceLines(lines, currency);
+async function isInternationalOrg(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<boolean> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['country', 'base_currency'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return isGlobalPack(row?.country) || (row?.base_currency !== undefined && row.base_currency !== 'VND');
+}
+
+function assertValidLines(
+  lines: readonly RecurringInvoiceLineInput[],
+  currency: string,
+  international: boolean,
+) {
+  const result = computeRecurringInvoiceLines(lines, currency, { international });
   if (result.error !== null) {
     throw new DomainError(`RECURRING_INVOICE_${result.error}`, 422, LINE_ERROR_MESSAGES[result.error]);
   }
@@ -178,6 +192,7 @@ export const financeRecurringInvoiceTemplatesListQuery = defineQuery({
     input: FinanceRecurringInvoiceTemplatesListInput,
   ): Promise<FinanceRecurringInvoiceTemplatesList> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const international = await isInternationalOrg(ctx);
     const { rows } = await sql<{
       id: string;
       legal_entity_id: string;
@@ -241,7 +256,7 @@ export const financeRecurringInvoiceTemplatesListQuery = defineQuery({
       limit: RECURRING_INVOICE_TEMPLATES_MAX,
       templates: rows.map((row) => {
         const storedLines = parseStoredRecurringInvoiceLines(row.lines_json);
-        const { computed } = computeRecurringInvoiceLines(storedLines, row.currency);
+        const { computed } = computeRecurringInvoiceLines(storedLines, row.currency, { international });
         return {
           id: row.id,
           legalEntityId: row.legal_entity_id,
@@ -295,6 +310,7 @@ export const financeRecurringInvoiceTemplateSetCommand = defineCommand({
     }
 
     const bookCurrency = await orgBookCurrency(ctx);
+    const international = await isInternationalOrg(ctx);
     const currency = input.currency.trim().toUpperCase();
     if (currency !== bookCurrency) {
       throw new DomainError(
@@ -304,7 +320,7 @@ export const financeRecurringInvoiceTemplateSetCommand = defineCommand({
         { currency, bookCurrency },
       );
     }
-    const { normalized, computed } = assertValidLines(input.lines, currency);
+    const { normalized, computed } = assertValidLines(input.lines, currency, international);
     const linesJson = JSON.stringify(normalized);
 
     if (input.id) {
@@ -316,7 +332,7 @@ export const financeRecurringInvoiceTemplateSetCommand = defineCommand({
       const current = await templateById(ctx, input.id);
       if (!current) throw templateNotFound();
       const prevLines = parseStoredRecurringInvoiceLines(current.lines_json);
-      const prevComputed = computeRecurringInvoiceLines(prevLines, current.currency).computed;
+      const prevComputed = computeRecurringInvoiceLines(prevLines, current.currency, { international }).computed;
 
       const updated = (await ctx.trx
         .updateTable('ludy_finance.recurring_invoice_template')
@@ -408,8 +424,9 @@ export const financeRecurringInvoiceTemplateRemoveCommand = defineCommand({
     await lockTemplates(ctx, before.legal_entity_id);
     const current = await templateById(ctx, input.id);
     if (!current) throw templateNotFound();
+    const international = await isInternationalOrg(ctx);
     const prevLines = parseStoredRecurringInvoiceLines(current.lines_json);
-    const prevComputed = computeRecurringInvoiceLines(prevLines, current.currency).computed;
+    const prevComputed = computeRecurringInvoiceLines(prevLines, current.currency, { international }).computed;
 
     const gone = await ctx.trx
       .deleteFrom('ludy_finance.recurring_invoice_template')
@@ -443,7 +460,17 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
     if (ctx.actor.type !== 'user') throw usersOnly();
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     const bookCurrency = await orgBookCurrency(ctx);
+    const international = await isInternationalOrg(ctx);
     await lockGeneration(ctx, entity, input.month);
+
+    const defaultSeries = await ctx.trx
+      .selectFrom('ludy_finance.einvoice_series')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity)
+      .where('is_default', '=', true)
+      .executeTakeFirst();
+    const defaultSeriesId = defaultSeries?.id ?? null;
 
     let templatesQuery = ctx.trx
       .selectFrom('ludy_finance.recurring_invoice_template')
@@ -488,6 +515,19 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
     const skipped: RecurringInvoiceSkippedItem[] = [];
     const failed: RecurringInvoiceFailedItem[] = [];
 
+    if (requestedIds) {
+      const foundIds = new Set(templateIds);
+      for (const reqId of requestedIds) {
+        if (!foundIds.has(reqId)) {
+          failed.push({
+            templateId: reqId,
+            code: 'NOT_FOUND',
+            message: 'Không tìm thấy mẫu hóa đơn khách hàng định kỳ trong pháp nhân này',
+          });
+        }
+      }
+    }
+
     for (const template of templates) {
       if (existingByTemplate.has(template.id)) {
         skipped.push({
@@ -516,7 +556,7 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
 
       const invoiceDate = clampDayToMonth(input.month, Number(template.day_of_month));
       const storedLines = parseStoredRecurringInvoiceLines(template.lines_json);
-      const lineCalc = computeRecurringInvoiceLines(storedLines, template.currency);
+      const lineCalc = computeRecurringInvoiceLines(storedLines, template.currency, { international });
       if (lineCalc.error !== null) {
         failed.push({
           templateId: template.id,
@@ -542,13 +582,34 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
 
       await sql`SAVEPOINT sp_recurring_invoice_draft`.execute(ctx.trx);
       try {
+        // Cancel any still-pending payment intents left behind by earlier deleted drafts for this period.
+        const orphanedIntents = await ctx.trx
+          .selectFrom('ludy_finance.recurring_invoice_generation as g')
+          .innerJoin('ludy_finance.payment_collection_intent as pi', (join) =>
+            join.onRef('pi.org_id', '=', 'g.org_id').onRef('pi.id', '=', 'g.payment_collection_intent_id'),
+          )
+          .select(['pi.id'])
+          .where('g.org_id', '=', ctx.orgId)
+          .where('g.legal_entity_id', '=', entity)
+          .where('g.template_id', '=', template.id)
+          .where('g.period_ym', '=', input.month)
+          .where('g.einvoice_draft_id', 'is', null)
+          .where('pi.status', '=', 'pending')
+          .execute();
+        for (const orphan of orphanedIntents) {
+          await ctx.run('finance.payment_collection.cancel_intent', {
+            intentId: orphan.id,
+            legalEntityId: entity,
+          });
+        }
+
         await ctx.trx
           .insertInto('ludy_finance.einvoice_draft')
           .values({
             org_id: ctx.orgId,
             id: draftId,
             legal_entity_id: entity,
-            series_id: null,
+            series_id: defaultSeriesId,
             invoice_date: invoiceDate,
             sale_date: null,
             late_reason: null,
@@ -635,11 +696,16 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
         if (error instanceof DomainError) {
           failed.push({ templateId: template.id, code: error.code, message: error.message });
         } else {
-          failed.push({
-            templateId: template.id,
-            code: 'INTERNAL',
-            message: 'Không thể tạo hóa đơn nháp cho mẫu này',
-          });
+          const pgCode = (error as { code?: string } | null)?.code;
+          if (pgCode === '23514' || pgCode === '23503' || pgCode === '23502' || pgCode === '22P02') {
+            failed.push({
+              templateId: template.id,
+              code: `DRAFT_PG_${pgCode}`,
+              message: 'Không thể tạo hóa đơn nháp do dữ liệu mẫu không hợp lệ',
+            });
+          } else {
+            throw error;
+          }
         }
       }
     }

@@ -6,7 +6,7 @@ import type {
   RecurringInvoiceGenerationStatus,
   RecurringInvoiceLineInput,
 } from '@ludy/kernel-contract';
-import { Decimal, money, normalizeVatRate, ratePercent } from '@ludy/l10n-vn';
+import { Decimal, money, normalizeVatRate, ratePercent, writtenVatRate } from '@ludy/l10n-vn';
 import type { ComputedDraft, ComputedLine } from './einvoice-draft.ts';
 import { CURRENCY_MINOR_UNITS, canonical, minorUnits } from './money.ts';
 
@@ -68,6 +68,7 @@ export type RecurringInvoiceLineError =
 export function computeRecurringInvoiceLines(
   lines: readonly RecurringInvoiceLineInput[],
   currency = 'VND',
+  options?: { international?: boolean },
 ): {
   normalized: RecurringInvoiceLineInput[];
   computed: ComputedDraft;
@@ -119,7 +120,9 @@ export function computeRecurringInvoiceLines(
         error: 'PRICE_INVALID',
       };
     }
-    const vatRate = normalizeVatRate(line.vatRate);
+    const vatRate = options?.international
+      ? (normalizeVatRate(line.vatRate) ?? writtenVatRate(line.vatRate))
+      : normalizeVatRate(line.vatRate);
     if (!vatRate) {
       return {
         normalized: [],

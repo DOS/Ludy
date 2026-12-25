@@ -68,6 +68,18 @@ describe('RecurringInvoicesPanel (Wave 25-5)', () => {
       total: '15.947',
       valid: true,
     });
+
+    const ukVat = computeRecurringTemplatePreview(
+      [{ description: 'UK Retainer', unit: 'mo', quantity: '1', unitPrice: '1000', vatRate: '20%' }],
+      'GBP',
+      true,
+    );
+    expect(ukVat).toEqual({
+      subtotal: '1000.00',
+      vatAmount: '200.00',
+      total: '1200.00',
+      valid: true,
+    });
   });
 
   it('maintains 1:1 en.ts and vi.ts i18n keys for salesInvoices.recurringPanel', () => {
