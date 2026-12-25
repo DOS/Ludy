@@ -585,13 +585,15 @@ suite('open-core AiMeter commercial ceiling and overage reporting on PostgreSQL 
     );
     expect(selfHostRes).toMatchObject({ allowed: false, scope: 'org' });
 
-    // Rollover protection: seed an unreported prior-period overage of 50 -> available Top-up (50 - 50 = 0),
-    // so effectiveCommercialCeiling = 100 + 0 = 100 (50 spent + 50 projected = 100 >= 100 -> refused).
+    // Rollover protection: seed a prior-period overage of 50 -> available Top-up (50 - 50 = 0),
+    // so effectiveCommercialCeiling = 100 + 0 = 100 (100 projected >= 100 -> refused both before and
+    // right after reporting while a cached snapshot fetched before reporting is still in use).
     const oRoll = await createTestOrg();
-    snapshots.set(
-      oRoll.orgId,
-      makeCommercialSnapshot({ monthlyCap: '100.000000', topUpBalance: '50.000000', topUpDeductedThisPeriod: '0.000000' }),
-    );
+    const preReportFetchedAt = Date.now() - 5_000;
+    snapshots.set(oRoll.orgId, {
+      ...makeCommercialSnapshot({ monthlyCap: '100.000000', topUpBalance: '50.000000', topUpDeductedThisPeriod: '0.000000' }),
+      fetchedAt: preReportFetchedAt,
+    });
     await admin(async (c) => {
       const usageId = randomUUID();
       await c.query(
@@ -611,5 +613,19 @@ suite('open-core AiMeter commercial ceiling and overage reporting on PostgreSQL 
       { actor: system, orgId: oRoll.orgId },
     );
     expect(rollRefused).toMatchObject({ allowed: false, scope: 'org' });
+
+    // Even after the prior-period overage is reported, a process holding the pre-report snapshot must still refuse.
+    await sweepBillingOverageReports({
+      workerDb,
+      runtime: worker,
+      config: { url: 'https://billing.example.test/v1/usage/ai-overage', keyId: 'kid-1', secret: 'test-rollover-secret' },
+      fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    });
+    const rollStillRefused = await worker.execute<{ allowed: boolean; scope?: string }>(
+      'kernel.ai.budget.reserve',
+      { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '100.000000' },
+      { actor: system, orgId: oRoll.orgId },
+    );
+    expect(rollStillRefused).toMatchObject({ allowed: false, scope: 'org' });
   });
 });

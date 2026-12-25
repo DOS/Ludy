@@ -41,6 +41,9 @@ export interface CommercialAiBudget {
   readonly topUpBalance: string;
   readonly topUpDeductedThisPeriod: string;
   readonly topUpExpiresAt: string | null;
+  // ISO-8601 timestamp when the snapshot was fetched; used to keep subtracting prior-period overage
+  // reported after the snapshot was taken until a newer snapshot reflects the settled topUpBalance.
+  readonly snapshotFetchedAt?: string | null | undefined;
 }
 
 export type BillingSnapshotForAi =
@@ -48,10 +51,12 @@ export type BillingSnapshotForAi =
   | {
       readonly kind: "fresh";
       readonly snapshot: { readonly aiBudget: CommercialAiBudget };
+      readonly fetchedAt?: number | undefined;
     }
   | {
       readonly kind: "stale";
       readonly snapshot: { readonly aiBudget: CommercialAiBudget };
+      readonly fetchedAt?: number | undefined;
     }
   | { readonly kind: "unavailable"; readonly reason?: string };
 
@@ -89,17 +94,25 @@ export function extractCommercialAiBudget(
   ) {
     return null;
   }
-  return budget;
+  const fetchedAtIso =
+    typeof result.fetchedAt === "number" && Number.isFinite(result.fetchedAt)
+      ? new Date(result.fetchedAt).toISOString()
+      : (budget.snapshotFetchedAt ?? null);
+  return fetchedAtIso !== null
+    ? { ...budget, snapshotFetchedAt: fetchedAtIso }
+    : budget;
 }
 
 // Single shared Postgres NUMERIC formula for effectiveCommercialCeiling:
-//   monthlyCap + GREATEST(0, topUpBalance + effectiveTopUpDeducted - unreportedPriorPeriodOverage)
-// Subtracting unreported prior-period ai_overage_event rows prevents double-spending Top-up credit
-// across a calendar month rollover while prior-month overage delivery is still in flight.
+//   monthlyCap + GREATEST(0, topUpBalance + effectiveTopUpDeducted - unsettledPriorPeriodOverage)
+// Subtracting prior-period ai_overage_event rows that are unreported OR were reported at/after
+// snapshotFetchedAt (-30s skew margin) prevents double-spending Top-up credit across a calendar
+// month rollover even while other processes hold a cached or stale pre-settlement snapshot.
 export function commercialCeilingSql(
   orgIdExpr: RawBuilder<unknown>,
   commercial: CommercialAiBudget,
 ): RawBuilder<unknown> {
+  const fetchedAt = commercial.snapshotFetchedAt ?? null;
   return sql`(
     ${commercial.monthlyCap}::numeric
     + GREATEST(
@@ -114,8 +127,11 @@ export function commercialCeilingSql(
             SELECT pg_catalog.sum(e.amount)
             FROM ludy_kernel.ai_overage_event e
             WHERE e.org_id = ${orgIdExpr}
-              AND e.reported_at IS NULL
               AND e.billing_period < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
+              AND (
+                e.reported_at IS NULL
+                OR (${fetchedAt}::timestamptz IS NOT NULL AND e.reported_at >= ${fetchedAt}::timestamptz - pg_catalog.make_interval(secs => 30))
+              )
           ), 0::numeric)
       )
   )`;

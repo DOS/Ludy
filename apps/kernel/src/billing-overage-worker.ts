@@ -42,7 +42,6 @@ export interface BillingOverageSweepDeps {
   readonly warn?: ((message: string) => void) | undefined;
   readonly orgLimit?: number | undefined;
   readonly batchLimit?: number | undefined;
-  readonly invalidateBilling?: ((orgId: string) => void) | undefined;
 }
 
 export interface BillingOverageBatchPayload {

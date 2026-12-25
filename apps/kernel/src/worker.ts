@@ -1266,8 +1266,6 @@ export interface WorkerDeps {
   billingSnapshot?: BillingSnapshotPort | undefined;
   // True when BILLING_ENTITLEMENTS_URL is configured (hosted commercial mode); skips deployment-default seeding sweep.
   billingCommercial?: boolean | undefined;
-  // Optional cache invalidator invoked after an org's overage batch is reported so Top-up balances refresh promptly.
-  invalidateBilling?: ((orgId: string) => void) | undefined;
   // Optional signed HTTP overage batch reporter config (active ONLY when BILLING_USAGE_REPORT_URL is set).
   billingUsageReport?: BillingOverageReportConfig | undefined;
   // Transcription of a meeting as the recorder's own Vy (#2578, M4b): the provider's endpoint. Unset: no job is queued or worked (the module works with it off).
@@ -5407,7 +5405,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         workerDb: deps.workerDb,
         runtime: deps.runtime,
         config: billingOverageConfig,
-        invalidateBilling: deps.invalidateBilling,
       });
       if (done.eventsReported > 0) {
         console.log(`[billing-overage] reported ${done.eventsReported} event(s) across ${done.orgsProcessed} org(s)`);
