@@ -150,8 +150,8 @@ import {
   type ProjectMaterialReceiptsTarget,
 } from './ProjectMaterialReceiptsSheet.tsx';
 import {
-  MAX_MATERIAL_SYNC_ATTEMPTS,
   flushMaterialReceiptsQueue,
+  isQueuedMaterialReceiptAutoRetryEligible,
   type QueuedMaterialReceiptItem,
 } from './materials-model.ts';
 import {
@@ -1937,11 +1937,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (isScopeStillActive()) setSyncingSiteLogPhotos(false);
         });
     }
-    const hasPendingMaterials = pendingMaterialReceipts.some(
-      (item) =>
-        item.syncStatus !== 'syncing' &&
-        item.retryable &&
-        item.attempts < MAX_MATERIAL_SYNC_ATTEMPTS,
+    const hasPendingMaterials = pendingMaterialReceipts.some((item) =>
+      isQueuedMaterialReceiptAutoRetryEligible(item),
     );
     if (
       queueScope &&
@@ -1998,11 +1995,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     let earliestRetryAt: number | null = null;
     let eligibleNow = false;
     for (const item of queuedMaterialReceipts) {
-      if (
-        item.syncStatus === 'syncing' ||
-        !item.retryable ||
-        item.attempts >= MAX_MATERIAL_SYNC_ATTEMPTS
-      ) {
+      if (!isQueuedMaterialReceiptAutoRetryEligible(item)) {
         continue;
       }
       if (item.nextRetryAt === null || item.nextRetryAt <= nowMs) {
@@ -2228,11 +2221,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       if (
         queueScope &&
-        queuedMaterialReceiptsRef.current.some(
-          (item) =>
-            item.syncStatus !== 'syncing' &&
-            item.retryable &&
-            item.attempts < MAX_MATERIAL_SYNC_ATTEMPTS,
+        queuedMaterialReceiptsRef.current.some((item) =>
+          isQueuedMaterialReceiptAutoRetryEligible(item),
         )
       ) {
         void runMaterialReceiptsQueueFlush({ forceRetry: false });

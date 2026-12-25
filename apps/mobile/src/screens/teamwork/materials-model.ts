@@ -835,7 +835,7 @@ export function classifyMaterialReceiptError(
   if (info.status === 400 || info.status === 422) {
     return { kind: 'validation', code, message };
   }
-  if (isLikelyNetworkError(err)) {
+  if (info.status === null && isLikelyNetworkError(err)) {
     return { kind: 'offline', code: code ?? 'NETWORK', message };
   }
   return { kind: 'generic', code, message };
@@ -1307,6 +1307,18 @@ export function computeMaterialSyncBackoffMs(attempt: number): number {
   const safeAttempt = Math.max(1, Math.min(10, Math.trunc(attempt)));
   const factor = 1 << (safeAttempt - 1);
   return Math.min(MAX_MATERIAL_SYNC_BACKOFF_MS, BASE_MATERIAL_SYNC_BACKOFF_MS * factor);
+}
+
+/**
+ * Returns true if a queued material receipt is eligible for automatic background sync.
+ * Connectivity losses keep `syncStatus === 'pending'` and `retryable === true` with capped
+ * exponential backoff so drafts auto-sync whenever the network returns; real server 5xx/429
+ * errors stop auto-retrying once `MAX_MATERIAL_SYNC_ATTEMPTS` is exhausted.
+ */
+export function isQueuedMaterialReceiptAutoRetryEligible(
+  item: Pick<QueuedMaterialReceiptItem, 'syncStatus' | 'retryable'>,
+): boolean {
+  return item.syncStatus === 'pending' && item.retryable;
 }
 
 function isMaterialQueueMeta(raw: unknown): raw is MaterialQueueMeta {
@@ -2116,8 +2128,7 @@ export async function flushMaterialReceiptsQueue(
 
     const candidateIds = matchingInitial
       .filter((item) => {
-        if (!forceRetry && !item.retryable) return false;
-        if (!forceRetry && item.attempts >= MAX_MATERIAL_SYNC_ATTEMPTS) return false;
+        if (!forceRetry && !isQueuedMaterialReceiptAutoRetryEligible(item)) return false;
         if (!forceRetry && item.nextRetryAt !== null && item.nextRetryAt > now()) return false;
         return true;
       })
@@ -2144,7 +2155,7 @@ export async function flushMaterialReceiptsQueue(
             return { items: curr, write: false };
           }
           if (!forceRetry) {
-            if (!target.retryable || target.attempts >= MAX_MATERIAL_SYNC_ATTEMPTS) {
+            if (!isQueuedMaterialReceiptAutoRetryEligible(target)) {
               return { items: curr, write: false };
             }
             if (target.nextRetryAt !== null && target.nextRetryAt > now()) {
@@ -2227,7 +2238,11 @@ export async function flushMaterialReceiptsQueue(
               : item.outcomeUnknown;
 
           const nextAttempts = item.attempts + 1;
-          const canAutoRetry = isTransient && nextAttempts < MAX_MATERIAL_SYNC_ATTEMPTS;
+          // Exempt pure connectivity loss (`offline`) from the 5-attempt cap so drafts continue
+          // auto-syncing with capped backoff once connectivity returns; keep the cap for server errors.
+          const isConnectivityLoss = classified.kind === 'offline';
+          const canAutoRetry =
+            isConnectivityLoss || (isTransient && nextAttempts < MAX_MATERIAL_SYNC_ATTEMPTS);
           const nextRetryAt = canAutoRetry ? now() + computeMaterialSyncBackoffMs(nextAttempts) : null;
 
           const updated = await queue.update(

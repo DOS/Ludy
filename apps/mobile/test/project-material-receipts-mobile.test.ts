@@ -51,6 +51,7 @@ import {
   isMaterialReceiptStaleError,
   isMaterialReceiptZeroTotal,
   isPositiveDecimalAmount,
+  isQueuedMaterialReceiptAutoRetryEligible,
   isValidLocalDateString,
   listProjectMaterialReceiptsOnServer,
   loadMaterialBoqLinesOnServer,
@@ -717,54 +718,114 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     const createMock = client.projects.materialReceipts.create as ReturnType<typeof vi.fn>;
     const summary = makeSummary();
 
-    // Exhaust MAX_MATERIAL_SYNC_ATTEMPTS transient errors -> marks failed/retryable=false so auto-flush stops
-    for (let attempt = 1; attempt <= MAX_MATERIAL_SYNC_ATTEMPTS; attempt += 1) {
+    // (1) Pure network drops (no HTTP status) NEVER exhaust the retry cap so receipts auto-sync
+    // whenever connectivity returns, even after > MAX_MATERIAL_SYNC_ATTEMPTS offline attempts.
+    for (let attempt = 1; attempt <= MAX_MATERIAL_SYNC_ATTEMPTS + 2; attempt += 1) {
       createMock.mockRejectedValueOnce(new TypeError('Network request failed'));
       const res = await flushMaterialReceiptsQueue({
         queue,
         scope,
         projectId: 'proj-1',
         client,
-        forceRetry: attempt > 1,
-        now: () => 2_000_000 + attempt * 1000,
+        forceRetry: false,
+        now: () => 2_000_000 + attempt * 400_000,
       });
+      expect(res.stoppedReason).toBe('offline');
       expect(res.syncedCount).toBe(0);
       expect(res.remainingCount).toBe(1);
       expect(res.items[0]?.idempotencyKey).toBe(stableKey);
+      expect(res.items[0]?.syncStatus).toBe('pending');
+      expect(res.items[0]?.retryable).toBe(true);
+      expect(res.items[0]?.nextRetryAt).not.toBeNull();
+      expect(isQueuedMaterialReceiptAutoRetryEligible(res.items[0]!)).toBe(true);
+    }
+
+    // (2) Real HTTP 5xx server errors exhaust MAX_MATERIAL_SYNC_ATTEMPTS -> failed/retryable=false
+    const kvServer = makeMemoryKv();
+    const queueServer = createTeamworkMaterialReceiptsQueue(kvServer);
+    const enqServer = await queueServer.enqueueBatch(
+      scope,
+      [
+        {
+          projectId: 'proj-1',
+          projectName: 'Nha xuong',
+          materialName: 'Da 1x2',
+          unit: 'm3',
+          quantity: '10.0000',
+          unitCost: '420000.00',
+          currency: 'VND',
+          supplierName: 'VLXD Nam Long',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: 'PNK-03',
+          budgetLineId: null,
+          budgetLineLabel: null,
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'submitted',
+          notes: '',
+        },
+      ],
+      { crypto, now: () => 2_500_000 },
+    );
+    expect(enqServer.ok).toBe(true);
+    if (!enqServer.ok) return;
+    const serverKey = enqServer.added[0]!.idempotencyKey;
+    const serverClient = makeMockClient();
+    const serverCreateMock = serverClient.projects.materialReceipts.create as ReturnType<
+      typeof vi.fn
+    >;
+
+    for (let attempt = 1; attempt <= MAX_MATERIAL_SYNC_ATTEMPTS; attempt += 1) {
+      serverCreateMock.mockRejectedValueOnce(
+        Object.assign(new Error('Internal Server Error'), { status: 500, code: 'INTERNAL' }),
+      );
+      const res = await flushMaterialReceiptsQueue({
+        queue: queueServer,
+        scope,
+        projectId: 'proj-1',
+        client: serverClient,
+        forceRetry: attempt > 1,
+        now: () => 2_500_000 + attempt * 1000,
+      });
+      expect(res.syncedCount).toBe(0);
+      expect(res.remainingCount).toBe(1);
+      expect(res.items[0]?.idempotencyKey).toBe(serverKey);
       expect(res.items[0]?.attempts).toBe(attempt);
     }
 
-    const afterMax = await queue.loadProject(scope, 'proj-1');
+    const afterMax = await queueServer.loadProject(scope, 'proj-1');
     expect(afterMax[0]?.syncStatus).toBe('failed');
     expect(afterMax[0]?.retryable).toBe(false);
+    expect(isQueuedMaterialReceiptAutoRetryEligible(afterMax[0]!)).toBe(false);
 
     // Non-forced auto-flush MUST NOT call server again once MAX_MATERIAL_SYNC_ATTEMPTS is reached
-    const callsBeforeAuto = createMock.mock.calls.length;
+    const callsBeforeAuto = serverCreateMock.mock.calls.length;
     await flushMaterialReceiptsQueue({
-      queue,
+      queue: queueServer,
       scope,
       projectId: 'proj-1',
-      client,
+      client: serverClient,
       forceRetry: false,
       now: () => 9_000_000,
     });
-    expect(createMock.mock.calls.length).toBe(callsBeforeAuto);
+    expect(serverCreateMock.mock.calls.length).toBe(callsBeforeAuto);
 
     // Manual forced flush sends the EXACT SAME idempotencyKey and clears queue on success
-    createMock.mockResolvedValueOnce({ receipt: makeReceipt({ id: 'mat-new' }), summary });
+    serverCreateMock.mockResolvedValueOnce({ receipt: makeReceipt({ id: 'mat-new' }), summary });
     const forcedFlush = await flushMaterialReceiptsQueue({
-      queue,
+      queue: queueServer,
       scope,
       projectId: 'proj-1',
-      client,
+      client: serverClient,
       forceRetry: true,
       now: () => 9_001_000,
     });
     expect(forcedFlush.syncedCount).toBe(1);
     expect(forcedFlush.remainingCount).toBe(0);
     expect(forcedFlush.items).toEqual([]);
-    for (const call of createMock.mock.calls) {
-      expect(call[0]?.idempotencyKey).toBe(stableKey);
+    for (const call of serverCreateMock.mock.calls) {
+      expect(call[0]?.idempotencyKey).toBe(serverKey);
     }
     expect(computeMaterialSyncBackoffMs(1)).toBeGreaterThan(0);
     expect(computeMaterialSyncBackoffMs(10)).toBeLessThanOrEqual(300_000);
@@ -1327,6 +1388,78 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     unwatch();
   });
 
+  it('notifies live mounted sheet subscribers when an external workspace flush completes', async () => {
+    const kv = makeMemoryKv();
+    const queue = createTeamworkMaterialReceiptsQueue(kv);
+    const scope = makeScope();
+    const crypto = fakeCrypto(41);
+
+    const enq = await queue.enqueueBatch(
+      scope,
+      [
+        {
+          projectId: 'proj-1',
+          projectName: 'Site Alpha',
+          materialName: 'Paint Bucket',
+          unit: 'can',
+          quantity: '4.0000',
+          unitCost: '450000.00',
+          currency: 'VND',
+          supplierName: '',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: 'PT-01',
+          budgetLineId: null,
+          budgetLineLabel: null,
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'submitted',
+          notes: '',
+        },
+      ],
+      { crypto, now: () => 7_000_000 },
+    );
+    expect(enq.ok).toBe(true);
+    if (!enq.ok) return;
+
+    // Simulate mounted ProjectMaterialReceiptsSheet subscribing to queue events while an external flush runs
+    const observedStatuses: string[] = [];
+    let reloadCount = 0;
+    let prevIds = new Set(enq.added.map((i) => i.id));
+    const unsub = queue.subscribe(() => {
+      void queue.loadProject(scope, 'proj-1').then((projectItems) => {
+        const nextIds = new Set(projectItems.map((i) => i.id));
+        observedStatuses.push(projectItems.map((i) => i.syncStatus).join(',') || 'empty');
+        if (Array.from(prevIds).some((id) => !nextIds.has(id))) {
+          reloadCount += 1;
+        }
+        prevIds = nextIds;
+      });
+    });
+
+    const client = makeMockClient();
+    const createMock = client.projects.materialReceipts.create as ReturnType<typeof vi.fn>;
+    createMock.mockResolvedValueOnce({
+      receipt: makeReceipt({ id: 'mat-ext-1' }),
+      summary: makeSummary(),
+    });
+
+    const res = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      client,
+      forceRetry: true,
+      now: () => 7_001_000,
+    });
+    expect(res.syncedCount).toBe(1);
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(observedStatuses).toContain('syncing');
+    expect(observedStatuses[observedStatuses.length - 1]).toBe('empty');
+    expect(reloadCount).toBe(1);
+    unsub();
+  });
+
   it('enforces queue cap and wipes encrypted queue + idempotency store on sign-out or org switch', async () => {
     const kv = makeMemoryKv();
     const queue = createTeamworkMaterialReceiptsQueue(kv);
@@ -1858,9 +1991,13 @@ describe('click-only @Vy compliance, no post-delete get, runtime/account wipe, a
     expect(accountSrc).toContain('teamwork.materials.queue.disconnectWarning');
   });
 
-  it('wires workspace-level background flush and pending tab badge count for queued material receipts', () => {
+  it('wires workspace-level background flush, sheet queue subscription, and list invalidation on decide/delete', () => {
     const screenSrc = readFileSync(
       join(SRC_ROOT, 'screens/teamwork/TeamworkWorkspaceScreen.tsx'),
+      'utf8',
+    );
+    const sheetSrc = readFileSync(
+      join(SRC_ROOT, 'screens/teamwork/ProjectMaterialReceiptsSheet.tsx'),
       'utf8',
     );
     expect(screenSrc).toContain('teamworkMaterialsQueue.load(');
@@ -1868,6 +2005,8 @@ describe('click-only @Vy compliance, no post-delete get, runtime/account wipe, a
     expect(screenSrc).toContain('queuedMaterialReceipts.length');
     expect(screenSrc).toContain('flushMaterialReceiptsQueue({');
     expect(screenSrc).toContain('runMaterialReceiptsQueueFlush');
+    expect(sheetSrc).toContain('materialsQueue.subscribe(');
+    expect(sheetSrc).toContain('listFenceRef.current.invalidate()');
   });
 
   it('exposes material receipts entry points to both members and managers (clean read-only view)', () => {

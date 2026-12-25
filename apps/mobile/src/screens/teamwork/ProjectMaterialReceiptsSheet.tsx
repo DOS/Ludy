@@ -61,7 +61,6 @@ import {
   MATERIAL_RECEIPT_SUPPLIER_CONTACT_MAX,
   MATERIAL_RECEIPT_SUPPLIER_NAME_MAX,
   MATERIAL_RECEIPT_UNIT_MAX,
-  MAX_MATERIAL_SYNC_ATTEMPTS,
   MAX_OFFLINE_MATERIAL_RECEIPTS,
   applyDecidedReceiptToList,
   canDecideMaterialReceipt,
@@ -86,6 +85,7 @@ import {
   isMaterialReceiptBudgetLineArchived,
   isMaterialReceiptLocked,
   isPositiveDecimalAmount,
+  isQueuedMaterialReceiptAutoRetryEligible,
   isValidLocalDateString,
   listProjectMaterialReceiptsOnServer,
   loadMaterialBoqLinesOnServer,
@@ -246,6 +246,8 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
   const [queuedItems, setQueuedItems] = useState<QueuedMaterialReceiptItem[]>([]);
   const [syncingQueue, setSyncingQueue] = useState<boolean>(false);
   const queueFlushCooldownUntilRef = useRef<number>(0);
+  const queuedIdsRef = useRef<Set<string>>(new Set());
+  const suppressingExternalReloadRef = useRef<boolean>(false);
 
   // Picker data (BOQ lines + Daily Site Logs)
   const [boqLines, setBoqLines] = useState<MaterialReceiptBoqPickerLine[]>([]);
@@ -377,18 +379,22 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     setBoqLines([]);
     setSiteLogs([]);
     setDatedSiteLogs([]);
+    queuedIdsRef.current = new Set();
   }, [projectId, scopeKey]);
 
-  // Load persisted offline queue items for this project
+  // Load persisted offline queue items for this project (always load user's own drafts so
+  // archived projects or demoted members can still see and discard stuck device drafts).
   const refreshQueuedItems = useCallback(async () => {
-    if (!queueScope || !canManage) {
+    if (!queueScope) {
+      queuedIdsRef.current = new Set();
       if (canStillApply()) setQueuedItems([]);
       return;
     }
     const projectQueue = await materialsQueue.loadProject(queueScope, projectId);
     if (!canStillApply()) return;
+    queuedIdsRef.current = new Set(projectQueue.map((i) => i.id));
     setQueuedItems(projectQueue);
-  }, [queueScope, canManage, materialsQueue, projectId, canStillApply]);
+  }, [queueScope, materialsQueue, projectId, canStillApply]);
 
   useEffect(() => {
     void refreshQueuedItems();
@@ -685,6 +691,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
       if (!actionLockRef.current.tryAcquire(lockKey)) return;
       syncBusyKeys();
       setSyncingQueue(true);
+      suppressingExternalReloadRef.current = true;
       try {
         const res = await flushMaterialReceiptsQueue({
           queue: materialsQueue,
@@ -697,6 +704,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         });
         if (!canStillApply()) return;
         const projectRemaining = res.items.filter((i) => i.projectId === projectId);
+        queuedIdsRef.current = new Set(projectRemaining.map((i) => i.id));
         setQueuedItems(projectRemaining);
         if (res.lastSummary) {
           setSummary(res.lastSummary);
@@ -730,6 +738,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           setFeedback({ tone: 'danger', text: t('stepUp.kernel') });
         }
       } finally {
+        suppressingExternalReloadRef.current = false;
         actionLockRef.current.release(lockKey);
         syncBusyKeys();
         if (canStillApply()) setSyncingQueue(false);
@@ -749,6 +758,35 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     ],
   );
 
+  // Subscribe to external queue mutations (e.g., workspace-level reconnect or MFA flush) so the
+  // sheet never stays stuck on "syncing" and reloads server receipts when external sync finishes.
+  useEffect(() => {
+    if (!queueScope) return;
+    let active = true;
+    let seq = 0;
+    const unsub = materialsQueue.subscribe(() => {
+      seq += 1;
+      const token = seq;
+      void materialsQueue.loadProject(queueScope, projectId).then((projectQueue) => {
+        if (!active || token !== seq || !canStillApply()) return;
+        const prevIds = queuedIdsRef.current;
+        const nextIds = new Set(projectQueue.map((item) => item.id));
+        const hadExternalCompletion =
+          !suppressingExternalReloadRef.current &&
+          Array.from(prevIds).some((id) => !nextIds.has(id));
+        queuedIdsRef.current = nextIds;
+        setQueuedItems(projectQueue);
+        if (hadExternalCompletion && !isOfflineOrReadOnly) {
+          void loadList({ isRefresh: true });
+        }
+      });
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [queueScope, materialsQueue, projectId, canStillApply, isOfflineOrReadOnly, loadList]);
+
   // Auto-flush offline queue on reconnect, on online mount with pending drafts, and on backoff timer.
   // Never auto-flush while the create/edit modal is open (avoids racing with inline submit or draft edits).
   useEffect(() => {
@@ -767,9 +805,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     const nowMs = Date.now();
     const eligibleNow = queuedItems.some(
       (item) =>
-        item.syncStatus !== 'syncing' &&
-        item.retryable &&
-        item.attempts < MAX_MATERIAL_SYNC_ATTEMPTS &&
+        isQueuedMaterialReceiptAutoRetryEligible(item) &&
         (item.nextRetryAt === null || item.nextRetryAt <= nowMs),
     );
     if (eligibleNow || (wasOffline && queuedItems.some((item) => item.retryable))) {
@@ -790,9 +826,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     let earliestRetryAt: number | null = null;
     for (const item of queuedItems) {
       if (
-        item.syncStatus !== 'syncing' &&
-        item.retryable &&
-        item.attempts < MAX_MATERIAL_SYNC_ATTEMPTS &&
+        isQueuedMaterialReceiptAutoRetryEligible(item) &&
         item.nextRetryAt !== null &&
         item.nextRetryAt > nowMs
       ) {
@@ -1138,18 +1172,25 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           }
 
           // Flush immediately while online; each line is removed as soon as the server confirms it.
-          const flushRes = await flushMaterialReceiptsQueue({
-            queue: materialsQueue,
-            scope: queueScope,
-            projectId,
-            client,
-            forceRetry: true,
-            isScopeStillActive: isSessionScopeActive,
-            onKernelError: (err) => onKernelErrorRef.current?.(err),
-          });
+          suppressingExternalReloadRef.current = true;
+          let flushRes;
+          try {
+            flushRes = await flushMaterialReceiptsQueue({
+              queue: materialsQueue,
+              scope: queueScope,
+              projectId,
+              client,
+              forceRetry: true,
+              isScopeStillActive: isSessionScopeActive,
+              onKernelError: (err) => onKernelErrorRef.current?.(err),
+            });
+          } finally {
+            suppressingExternalReloadRef.current = false;
+          }
           if (!canStillApply()) return;
 
           const projectRemaining = flushRes.items.filter((i) => i.projectId === projectId);
+          queuedIdsRef.current = new Set(projectRemaining.map((i) => i.id));
           setQueuedItems(projectRemaining);
           if (flushRes.lastSummary) {
             setSummary(flushRes.lastSummary);
@@ -1475,7 +1516,12 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         return;
       }
 
-      // Synchronous local cache lock: update list and detail immediately so edit/delete/decide hide right away
+      // Invalidate any in-flight list query so stale responses cannot overwrite the decided receipt,
+      // apply the synchronous local cache lock immediately, then refresh cleanly from the server.
+      listFenceRef.current.invalidate();
+      setLoadingList(false);
+      setRefreshing(false);
+      setLoadingMore(false);
       const lockedReceipt = outcome.value.receipt;
       setItems((prev) => applyDecidedReceiptToList(prev, lockedReceipt, statusFilter));
       setSummary(outcome.value.summary);
@@ -1495,6 +1541,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
               ? t('teamwork.materials.feedback.approvedWithExpense')
               : t('teamwork.materials.feedback.approved'),
       });
+      void loadList({ isRefresh: true });
     } finally {
       actionLockRef.current.release(lockKey);
       syncBusyKeys();
@@ -1571,8 +1618,13 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         setFeedback({ tone: 'danger', text: mapErrorToText(outcome) });
         return;
       }
-      // Invalidate any in-flight detail fetch and remove synchronously without calling get()!
+      // Invalidate in-flight list/detail queries so stale responses cannot resurrect the deleted
+      // receipt, remove synchronously without calling get(), then start a clean list refresh.
+      listFenceRef.current.invalidate();
       detailFenceRef.current.invalidate();
+      setLoadingList(false);
+      setRefreshing(false);
+      setLoadingMore(false);
       setItems((prev) => removeDeletedReceiptFromList(prev, receipt.id));
       setSummary(outcome.value.summary);
       if (selectedId === receipt.id) {
@@ -1580,6 +1632,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         setSelectedDetail(null);
       }
       setFeedback({ tone: 'info', text: t('teamwork.materials.feedback.deleted') });
+      void loadList({ isRefresh: true });
     } finally {
       actionLockRef.current.release(lockKey);
       syncBusyKeys();
@@ -1613,6 +1666,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           style: 'destructive',
           onPress: () => {
             const startEpoch = materialsQueue.epoch();
+            suppressingExternalReloadRef.current = true;
             void materialsQueue
               .remove(queueScope, item.id, {
                 expectedEpoch: startEpoch,
@@ -1627,8 +1681,13 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                   });
                   return;
                 }
-                setQueuedItems(res.items.filter((r) => r.projectId === projectId));
+                const nextProjectItems = res.items.filter((r) => r.projectId === projectId);
+                queuedIdsRef.current = new Set(nextProjectItems.map((r) => r.id));
+                setQueuedItems(nextProjectItems);
                 setFeedback({ tone: 'info', text: t('teamwork.materials.queue.draftDiscarded') });
+              })
+              .finally(() => {
+                suppressingExternalReloadRef.current = false;
               });
           },
         },
@@ -1705,7 +1764,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         <View style={styles.row}>
           <SecondaryButton label={t('teamwork.materials.back')} onPress={onBack} />
           <View style={styles.actionsRow}>
-            {queuedItems.length > 0 && effectiveCanManage ? (
+            {queuedItems.length > 0 ? (
               <Badge
                 label={t('teamwork.materials.queue.badge', {
                   count: String(queuedItems.length),
@@ -1814,8 +1873,8 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           />
         ) : null}
 
-        {/* Persistent Offline Field Queue Section (manager-only) */}
-        {isManagerRole && queuedItems.length > 0 ? (
+        {/* Persistent Offline Field Queue Section (always visible for own drafts so users can discard even if archived/demoted) */}
+        {queuedItems.length > 0 ? (
           <View
             style={[
               styles.card,
@@ -1912,7 +1971,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                     />
                     <DangerButton
                       label={t('teamwork.materials.queue.discardBtn')}
-                      disabled={syncingQueue || !canMutate || queued.syncStatus === 'syncing'}
+                      disabled={syncingQueue || queued.syncStatus === 'syncing'}
                       onPress={() => confirmDiscardQueued(queued)}
                     />
                   </View>
