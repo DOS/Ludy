@@ -254,6 +254,8 @@ const REACHABLE = [
   // Digital gift cards and prepaid store credit wallets (#12629, Wave H3, graduated from Step 0 #12638): zero-PII gift card status read (`crm.mcp.gift_cards`) and zero-PII expiry wake read (`crm.wake.gift_cards`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-gift-cards.db.test.ts.
   'crm.mcp.gift_cards:ludy.read',
   'crm.wake.gift_cards:ludy.read',
+  // Unified multi-channel marketing campaign workspace read (#12848, Wave I4, graduated from Step 0 #12854): zero-PII campaign list, pre-launch readiness counts, and currency-grouped ROI metrics (`social.mcp.campaigns`), strictly gated to owner/admin company grants holding `ludy.read`, `tainted: true`. Pinned in test/invariant/social-campaigns.db.test.ts.
+  'social.mcp.campaigns:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -302,11 +304,10 @@ const SIGN_READS: readonly string[] = [];
 // `social.mcp.occasions` (#8177, step 0): the upcoming Vietnamese occasions of the pack (Tết, 8/3, 20/10, Black Friday; at most 90 days ahead) as an id, a day, the days to go and the name of the pack label, for a company grant holding `ludy.social.draft`
 // (the same listing rule as `ludy_social_brand_context`); every date comes from `occasions.ts`, never typed, and it reads no tenant row. Optional here before Step 1 registers it; graduated into REACHABLE in step 1 (#8177).
 // `social.wake.occasions` (#8318): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-social-occasions.db.test.ts.
+// `social.mcp.campaigns` (#12848, Wave I4, graduated from Step 0 #12854): graduated into REACHABLE in Step 1; pinned in test/invariant/social-campaigns.db.test.ts.
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
-  // #12848 (Wave I4, Step 0): zero-PII marketing campaign workspace summary, pre-launch readiness counts, and currency-grouped ROI metrics, owner/admin company grants only.
-  'social.mcp.campaigns:ludy.read',
 ];
 
 // Graduated into REACHABLE in #6824, #8187 step 1 (`email.wake.facts:ludy.read`), and #10369 Slice 2 (`email.mcp.sequences:ludy.read`, `email.mcp.api_messages:ludy.read`, Step 0 #10459).

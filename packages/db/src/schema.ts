@@ -1542,6 +1542,34 @@ export const SOCIAL_CAMPAIGN_QR_STATUSES = ['active', 'archived'] as const;
 export type SocialCampaignQrPlacement = (typeof SOCIAL_CAMPAIGN_QR_PLACEMENTS)[number];
 export type SocialCampaignQrTargetKind = (typeof SOCIAL_CAMPAIGN_QR_TARGET_KINDS)[number];
 export type SocialCampaignQrStatus = (typeof SOCIAL_CAMPAIGN_QR_STATUSES)[number];
+// Unified multi-channel marketing campaign workspace (#12848).
+export const SOCIAL_MARKETING_CAMPAIGN_STATUSES = ['draft', 'ready', 'active', 'completed', 'archived'] as const;
+export const SOCIAL_MARKETING_CAMPAIGN_PRESETS = [
+  'tet',
+  'valentine',
+  'women_day',
+  'reunification',
+  'mid_autumn',
+  'sale_9_9',
+  'sale_10_10',
+  'vietnam_women_day',
+  'sale_11_11',
+  'black_friday',
+  'sale_12_12',
+  'product_launch',
+  'custom',
+] as const;
+export const SOCIAL_MARKETING_CAMPAIGN_ASSET_KINDS = [
+  'social_post',
+  'email_campaign',
+  'ads_campaign',
+  'landing_page',
+  'campaign_qr',
+  'promo_code',
+] as const;
+export type SocialMarketingCampaignStatus = (typeof SOCIAL_MARKETING_CAMPAIGN_STATUSES)[number];
+export type SocialMarketingCampaignPreset = (typeof SOCIAL_MARKETING_CAMPAIGN_PRESETS)[number];
+export type SocialMarketingCampaignAssetKind = (typeof SOCIAL_MARKETING_CAMPAIGN_ASSET_KINDS)[number];
 // BYO social listening & review connector enums (#9894).
 export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
 export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
@@ -1632,6 +1660,19 @@ export type SocialCampaignQrTable = Refine<
     placement: SocialCampaignQrPlacement;
     target_kind: SocialCampaignQrTargetKind;
     status: Generated<SocialCampaignQrStatus>;
+  }
+>;
+export type SocialMarketingCampaignTable = Refine<
+  G.SocialMarketingCampaignTable,
+  {
+    status: Generated<SocialMarketingCampaignStatus>;
+    occasion_preset: SocialMarketingCampaignPreset | null;
+  }
+>;
+export type SocialMarketingCampaignItemTable = Refine<
+  G.SocialMarketingCampaignItemTable,
+  {
+    asset_kind: SocialMarketingCampaignAssetKind;
   }
 >;
 export type SocialLandingPageTable = Refine<
@@ -6117,6 +6158,8 @@ type Refined = Tables<{
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.external_import': SocialExternalImportTable;
   'ludy_social.campaign_qr': SocialCampaignQrTable;
+  'ludy_social.marketing_campaign': SocialMarketingCampaignTable;
+  'ludy_social.marketing_campaign_item': SocialMarketingCampaignItemTable;
   'ludy_social.landing_page': SocialLandingPageTable;
   'ludy_social.landing_page_catalog_item': SocialLandingPageCatalogItemTable;
   'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;
