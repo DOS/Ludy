@@ -90,7 +90,7 @@ REVOKE ALL ON FUNCTION ludy_kernel.ai_budget_default_armed_orgs(integer)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_kernel.ai_budget_default_armed_orgs(integer) TO ludy_worker;
 
--- Restate ludy_kernel.org_purge from 20270608210000_ludy_finance_payment_collection_live.sql
+-- Restate ludy_kernel.org_purge from 20270608220000_ludy_social_marketing_campaigns.sql
 -- with ludy_kernel.ai_overage_event added to v_kernel_first (Refs #12738).
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
@@ -189,6 +189,7 @@ DECLARE
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page',
     'ludy_social.campaign_qr_scan_daily', 'ludy_social.campaign_qr',
     'ludy_social.landing_page_catalog_item', 'ludy_social.landing_page_submission', 'ludy_social.landing_page',
+    'ludy_social.marketing_campaign_item', 'ludy_social.marketing_campaign',
     'ludy_social.brand_voice',
     'ludy_social.calendar_feed', 'ludy_social.calendar_note', 'ludy_social.channel_policy',
     'ludy_social.channel_set', 'ludy_social.chat_alert_target', 'ludy_social.chat_alert',
