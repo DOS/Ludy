@@ -168,6 +168,7 @@ const INVOICE_C = makeInvoice({
   citExposure: '0',
   items: [makeItem('customs_declaration', 'uploaded')],
   categories: ['import_goods'],
+  legalRefIds: ['vn/tt/78-2014-btc/art-6'],
   status: 'complete',
 });
 const INVOICES = [INVOICE_A, INVOICE_B, INVOICE_C];
@@ -423,6 +424,63 @@ describe('CitExpenseEvidencePanel workpaper toolbar (#12881)', () => {
     const status = requireByTestId(body, 'cit-evidence-csv-status');
     expect(status.getAttribute('aria-live')).toBe('polite');
     expect(status.textContent).toBe('Đã xuất 1 hóa đơn ra bảng kiểm tra CSV.');
+  });
+
+  it('names the amending rule next to an amended legal basis', async () => {
+    const blobs: Blob[] = [];
+    vi.stubGlobal('URL', {
+      createObjectURL: (blob: Blob) => {
+        blobs.push(blob);
+        return 'blob:cit';
+      },
+      revokeObjectURL: vi.fn(),
+    });
+    const { body, render } = mountPanel();
+    await render();
+    await click(requireByTestId(body, 'cit-evidence-export-csv'));
+    expect(await blobs[0]!.text()).toContain(
+      '"TT 78/2014/TT-BTC Điều 6 (quy định đang áp dụng: TT 96/2015/TT-BTC Điều 4)"',
+    );
+  });
+
+  it('offers a retry of the org read, not of the checklist, when the org read fails', async () => {
+    state.qc.removeQueries({ queryKey: ['org', 'get'] });
+    const orgRead = state.qc.getQueryCache().build(state.qc, {
+      queryKey: ['org', 'get'],
+      queryFn: () => new Promise(() => undefined),
+    });
+    orgRead.setState({ ...orgRead.state, status: 'error', fetchStatus: 'idle', error: new Error('org down') });
+    const { body, render } = mountPanel();
+    await render();
+    expect(findByTestId(body, 'cit-evidence-invoice-list')).toBeNull();
+    await click(requireByTestId(body, 'load-error-retry'));
+    expect(state.qc.getQueryState(['org', 'get'])?.fetchStatus).toBe('fetching');
+    expect(state.qc.getQueryState(['financeMonthEnd', 'citEvidenceChecklist'])?.fetchStatus).toBe('idle');
+  });
+
+  it('drops the copy confirmation when the org changed before the clipboard answered', async () => {
+    let finishCopy = (): void => undefined;
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        writeText: () =>
+          new Promise<void>((resolve) => {
+            finishCopy = resolve;
+          }),
+      },
+    });
+    state.qc.setQueryData(['financeMonthEnd', 'citEvidenceChecklist'], {
+      ...CHECKLIST,
+      reminderDraftVi: 'Kính gửi Quý đối tác',
+    });
+    const { body, render } = mountPanel();
+    await render();
+    await click(requireByTestId(body, 'cit-evidence-copy-all-reminders'));
+    state.qc.setQueryData(['org', 'get'], { slug: 'demo-2', role: 'member' });
+    await render({ slug: 'demo-2' });
+    await act(async () => {
+      finishCopy();
+    });
+    expect(requireByTestId(body, 'cit-evidence-copy-feedback').textContent).toBe('');
   });
 
   it('says so when the browser refuses the download', async () => {

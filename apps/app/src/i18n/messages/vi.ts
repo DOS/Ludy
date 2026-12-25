@@ -72736,6 +72736,7 @@ export const vi = {
       exportFailedStatus: 'Không thể xuất bảng kiểm tra CSV. Vui lòng thử lại.',
       fullTotal: 'Tổng cộng {count} hóa đơn',
       filteredTotal: 'Tổng cộng {count}/{total} hóa đơn (đã lọc)',
+      legalBasisAmended: '{code} (quy định đang áp dụng: {active})',
       truncatedWarning: 'Dữ liệu chưa đủ: đã chạm giới hạn quét ({scanned} hóa đơn); có thể còn thiếu hóa đơn hoặc chứng từ đã khớp.',
       headers: {
         invoiceDate: 'Ngày hóa đơn',

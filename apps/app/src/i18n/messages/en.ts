@@ -72703,6 +72703,7 @@ export const en = {
       exportFailedStatus: 'Could not export the CSV workpaper. Please try again.',
       fullTotal: 'Total, invoices: {count}',
       filteredTotal: 'Filtered total, invoices: {count} of {total}',
+      legalBasisAmended: '{code} (rule in force: {active})',
       truncatedWarning: 'Partial data: a scan limit was reached ({scanned} invoices scanned); invoices or matched documents may be missing.',
       headers: {
         invoiceDate: 'Invoice date',

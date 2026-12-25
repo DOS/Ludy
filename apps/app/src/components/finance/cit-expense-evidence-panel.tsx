@@ -199,12 +199,21 @@ export function findReminderDraftForInvoice(
   return group?.draftVi ?? null;
 }
 
-/** Short legal code in force for the invoice date; an unknown reference stays as its (non-UUID) registry id. */
-function legalBasisLabel(legalRefId: string, invoiceDate: string): string {
+/**
+ * The cited rule's short code, plus the rule that amended or replaced it by the invoice date (null when none did).
+ * An unknown reference stays as its registry id, which is never a UUID.
+ */
+function legalBasisCodes(legalRefId: string, invoiceDate: string): { code: string; active: string | null } {
   try {
-    return resolveLegalCitation(legalRefId, invoiceDate)?.citation.shortCode ?? legalRefId;
+    const resolved = resolveLegalCitation(legalRefId, invoiceDate);
+    if (!resolved) return { code: legalRefId, active: null };
+    const { citation, activeCitation } = resolved;
+    return {
+      code: citation.shortCode,
+      active: activeCitation && activeCitation.id !== citation.id ? activeCitation.shortCode : null,
+    };
   } catch {
-    return legalRefId;
+    return { code: legalRefId, active: null };
   }
 }
 
@@ -475,7 +484,10 @@ export function CitExpenseEvidencePanel({
       category: (cat) => t(`categories.${cat}`),
       status: (status) => t(`status.${status}`),
       itemState: (state) => t(`itemState.${state}`),
-      legalBasis: legalBasisLabel,
+      legalBasis: (legalRefId, invoiceDate) => {
+        const { code, active } = legalBasisCodes(legalRefId, invoiceDate);
+        return active ? t('csv.legalBasisAmended', { code, active }) : code;
+      },
       filteredTotal: filtered
         ? t('csv.filteredTotal', {
             count: String(rows.length),
