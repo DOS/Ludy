@@ -319,6 +319,7 @@ export const eventTypeUpdate = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('event_type_id', '=', eventTypeId)
         .where('status', '=', 'scheduled')
+        .where('ends_at', '>', ctx.now)
         .limit(1)
         .executeTakeFirst();
       if (activeSession) {

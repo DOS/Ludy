@@ -1105,7 +1105,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_EMAIL_SUPPRESSED', status: 422 });
     const workerPool = createDbPool({ connectionString: workerUrl }, dbIds);
     try {
-      const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS });
+      const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, mcpEntry: 'worker' });
       workerRt.register({ queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries], commands: [...kernelCommands, ...crmCommands] });
       const wakeItems = await engageWakeFeed(workerRt).read(
         { orgId: org.orgId, grantId: companyGrantId, userId: org.owner },

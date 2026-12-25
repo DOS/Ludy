@@ -1183,19 +1183,51 @@ function GroupSessionBook({
   const t = useTranslations('booking');
   const { locale } = useLocaleSetting();
   const storageKey = `ludy:gs:${path}`;
+  const readStoredRegistrations = (): {
+    activeSessionId: string | null;
+    bySession: Record<string, PublicGroupSessionRegisterResult>;
+  } => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.sessionStorage.getItem(storageKey) : null;
+      if (!raw) return { activeSessionId: null, bySession: {} };
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && 'bySession' in parsed) {
+        const state = parsed as { activeSessionId?: string | null; bySession?: Record<string, PublicGroupSessionRegisterResult> };
+        const bySession = state.bySession && typeof state.bySession === 'object' ? state.bySession : {};
+        const activeSessionId = typeof state.activeSessionId === 'string' && bySession[state.activeSessionId] ? state.activeSessionId : null;
+        return { activeSessionId, bySession };
+      }
+      if (parsed && typeof parsed === 'object' && 'sessionId' in parsed && 'token' in parsed) {
+        const legacy = parsed as PublicGroupSessionRegisterResult;
+        return { activeSessionId: legacy.sessionId, bySession: { [legacy.sessionId]: legacy } };
+      }
+      return { activeSessionId: null, bySession: {} };
+    } catch {
+      return { activeSessionId: null, bySession: {} };
+    }
+  };
+  const persistRegistrations = (
+    bySession: Record<string, PublicGroupSessionRegisterResult>,
+    activeSessionId: string | null,
+  ) => {
+    try {
+      window.sessionStorage.setItem(storageKey, JSON.stringify({ activeSessionId, bySession }));
+    } catch {
+      // Ignore storage errors in restricted browsing modes.
+    }
+  };
   const [now] = useState(() => Date.now());
   const [windowIndex, setWindowIndex] = useState(0);
   const [selected, setSelected] = useState<PublicGroupSession | null>(null);
   const [form, setForm] = useState({ name: '', email: '', phone: '', note: '' });
   const [check, setCheck] = useState<string | null>(null);
   const [round, setRound] = useState(0);
+  const [savedBySession, setSavedBySession] = useState<Record<string, PublicGroupSessionRegisterResult>>(
+    () => readStoredRegistrations().bySession,
+  );
   const [registered, setRegistered] = useState<PublicGroupSessionRegisterResult | null>(() => {
-    try {
-      const raw = typeof window !== 'undefined' ? window.sessionStorage.getItem(storageKey) : null;
-      return raw ? (JSON.parse(raw) as PublicGroupSessionRegisterResult) : null;
-    } catch {
-      return null;
-    }
+    const initial = readStoredRegistrations();
+    return initial.activeSessionId ? (initial.bySession[initial.activeSessionId] ?? null) : null;
   });
 
   // Fetch successive 30-day windows (strictly within the API's 31-day cap) so classes scheduled
@@ -1232,11 +1264,11 @@ function GroupSessionBook({
     onSuccess: (res) => {
       if (res) {
         setRegistered(res);
-        try {
-          window.sessionStorage.setItem(storageKey, JSON.stringify(res));
-        } catch {
-          // Ignore storage errors in restricted browsing modes.
-        }
+        setSavedBySession((prev) => {
+          const next = { ...prev, [res.sessionId]: res };
+          persistRegistrations(next, res.sessionId);
+          return next;
+        });
         void sessionsQuery.refetch();
         onRefresh();
       }
@@ -1377,11 +1409,7 @@ function GroupSessionBook({
               setRegistered(null);
               setSelected(null);
               register.reset();
-              try {
-                window.sessionStorage.removeItem(storageKey);
-              } catch {
-                // Ignore storage errors.
-              }
+              persistRegistrations(savedBySession, null);
               void sessionsQuery.refetch();
               onRefresh();
             }}
@@ -1550,16 +1578,35 @@ function GroupSessionBook({
                     </Badge>
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  className={PHONE_TARGET}
-                  disabled={!canRegister}
-                  onClick={() => setSelected(s)}
-                  data-testid="public-group-session-choose"
-                >
-                  {joinsWaitlist ? t('groupSessions.joinWaitlist') : t('groupSessions.registerSeat')}
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  {savedBySession[s.id] && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => {
+                        const saved = savedBySession[s.id];
+                        if (!saved) return;
+                        setRegistered(saved);
+                        persistRegistrations(savedBySession, saved.sessionId);
+                      }}
+                      data-testid="public-group-session-reopen-saved"
+                    >
+                      {t('groupSessions.refreshStatus')}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={PHONE_TARGET}
+                    disabled={!canRegister}
+                    onClick={() => setSelected(s)}
+                    data-testid="public-group-session-choose"
+                  >
+                    {joinsWaitlist ? t('groupSessions.joinWaitlist') : t('groupSessions.registerSeat')}
+                  </Button>
+                </div>
               </li>
             );
           })}
