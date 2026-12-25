@@ -474,8 +474,17 @@ export const groupSessionList = defineQuery({
        LIMIT ${limit}
     `.execute(ctx.trx);
     const nowMs = ctx.now.getTime();
+    const callerUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    const callerIsManager = isManager(ctx);
     return zGroupSessionListResult.parse({
-      sessions: rows.map((row) => toSessionView(row, nowMs)),
+      sessions: rows.map((row) =>
+        toSessionView(
+          callerIsManager || (callerUserId !== null && row.host_user_id === callerUserId)
+            ? row
+            : { ...row, location_text: null },
+          nowMs,
+        ),
+      ),
     });
   },
 });
@@ -483,10 +492,12 @@ export const groupSessionList = defineQuery({
 export const groupSessionGet = defineQuery({
   name: 'crm.group_session.get',
   input: zGroupSessionGetInput,
-  access: ALL,
+  access: STAFF,
   handler: async (ctx, input): Promise<GroupSessionDetailView> => {
+    const userId = requireUserActor(ctx.actor);
     const nowMs = ctx.now.getTime();
     const session = await loadSessionView(ctx, input.sessionId, nowMs);
+    assertSessionHostAccess(ctx, userId, session.hostUserId);
     const regs = await ctx.trx
       .selectFrom('ludy_crm.group_session_registration')
       .select([

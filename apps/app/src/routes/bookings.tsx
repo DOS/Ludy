@@ -1126,6 +1126,8 @@ export function BookingsPage() {
               eventTypes={link.types}
               zone={zone}
               editor={editor}
+              manager={manager}
+              currentUserId={userId ?? null}
               onOpenEventTypes={() => handleTabChange('event-types')}
             />
           ) : null}

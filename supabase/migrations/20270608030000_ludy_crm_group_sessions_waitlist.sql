@@ -825,7 +825,10 @@ BEGIN
   WHERE r.org_id = v_org AND r.id = v_reg.id
   FOR UPDATE;
 
-  IF v_session.status = 'scheduled' AND v_reg.status IN ('confirmed', 'waitlisted') THEN
+  IF v_reg.status IN ('confirmed', 'waitlisted') THEN
+    IF v_session.status <> 'scheduled' OR v_session.starts_at <= v_now THEN
+      RAISE EXCEPTION 'GROUP_SESSION_CLOSED' USING ERRCODE = '55000';
+    END IF;
     UPDATE ludy_crm.group_session_registration
     SET status = 'cancelled',
         waitlist_position = NULL,

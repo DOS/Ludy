@@ -1044,11 +1044,15 @@ export function GroupSessionsTab({
   eventTypes,
   zone,
   editor,
+  manager,
+  currentUserId,
   onOpenEventTypes,
 }: {
   eventTypes: readonly EventType[];
   zone: string;
   editor: boolean;
+  manager: boolean;
+  currentUserId: string | null;
   onOpenEventTypes: () => void;
 }) {
   const t = useTranslations('bookings.groupSessions');
@@ -1057,6 +1061,8 @@ export function GroupSessionsTab({
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [promoTarget, setPromoTarget] = useState<GroupSessionView | null>(null);
+  const canAccessSession = (s: GroupSessionView) =>
+    editor && (manager || (currentUserId !== null && s.hostUserId === currentUserId));
 
   const groupTypes = useMemo(
     () => eventTypes.filter((et) => et.active && (et.maxAttendees ?? 1) > 1),
@@ -1147,17 +1153,19 @@ export function GroupSessionsTab({
               </TableCell>
               <TableCell className="text-right">
                 <div className="flex flex-wrap justify-end gap-1.5">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className={PHONE_TARGET}
-                    onClick={() => setSelectedSessionId(s.id)}
-                    data-testid="group-session-open-roster"
-                  >
-                    {t('openRoster')}
-                  </Button>
-                  {editor && s.status === 'scheduled' && s.remainingSeats > 0 && (
+                  {canAccessSession(s) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => setSelectedSessionId(s.id)}
+                      data-testid="group-session-open-roster"
+                    >
+                      {t('openRoster')}
+                    </Button>
+                  )}
+                  {canAccessSession(s) && s.status === 'scheduled' && s.remainingSeats > 0 && (
                     <Button
                       type="button"
                       size="sm"

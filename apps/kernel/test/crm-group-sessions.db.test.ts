@@ -768,5 +768,19 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(mcpRowAfter?.nextWaitlistRegistrationId).toBeNull();
     const wakeAfter = await rt.query<EngageWakeGroupSessions>('crm.wake.group_sessions', {}, { actor: mcpActor, orgId });
     expect(wakeAfter.openings).toHaveLength(0);
+
+    // Once the session starts (starts_at <= now()), public self-cancellation is refused with 409 GROUP_SESSION_CLOSED.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.group_session
+            SET starts_at = pg_catalog.now() - interval '5 minutes',
+                ends_at = pg_catalog.now() + interval '55 minutes'
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, session.id],
+      );
+    });
+    await expect(
+      groupSessionPublicCancel(rt, slug, groupType.slug, { sessionToken: reg1!.token, action: 'cancel' }),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_CLOSED', status: 409 });
   });
 });

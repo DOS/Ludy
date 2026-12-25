@@ -711,10 +711,18 @@ export async function groupSessionPublicCancel(
   if (!parsed.success) throw invalid();
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`))) return null;
   const row = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ cancelled: Record<string, unknown> | null }>`
-      SELECT ludy_crm.group_session_public_cancel(${s.org}, ${s.type}, ${sha256(parsed.data.sessionToken)}) AS cancelled
-    `.execute(db);
-    return rows[0]?.cancelled ?? null;
+    try {
+      const { rows } = await sql<{ cancelled: Record<string, unknown> | null }>`
+        SELECT ludy_crm.group_session_public_cancel(${s.org}, ${s.type}, ${sha256(parsed.data.sessionToken)}) AS cancelled
+      `.execute(db);
+      return rows[0]?.cancelled ?? null;
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === '55000') {
+        throw new DomainError('GROUP_SESSION_CLOSED', 409, 'Buổi học đã bắt đầu hoặc đóng nên không thể tự hủy đăng ký');
+      }
+      throw error;
+    }
   });
   if (!row) return null;
   return zPublicGroupSessionCancelResult.parse({

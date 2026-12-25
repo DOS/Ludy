@@ -1131,11 +1131,19 @@ function GroupSessionBook({
 }) {
   const t = useTranslations('booking');
   const { locale } = useLocaleSetting();
+  const storageKey = `ludy:gs:${path}`;
   const [selected, setSelected] = useState<PublicGroupSession | null>(null);
   const [form, setForm] = useState({ name: '', email: '', phone: '', note: '' });
   const [check, setCheck] = useState<string | null>(null);
   const [round, setRound] = useState(0);
-  const [registered, setRegistered] = useState<PublicGroupSessionRegisterResult | null>(null);
+  const [registered, setRegistered] = useState<PublicGroupSessionRegisterResult | null>(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.sessionStorage.getItem(storageKey) : null;
+      return raw ? (JSON.parse(raw) as PublicGroupSessionRegisterResult) : null;
+    } catch {
+      return null;
+    }
+  });
   const [statusView, setStatusView] = useState<PublicGroupSessionStatusResult | null>(null);
 
   const fields = useFieldErrors<'name' | 'email'>((field) => {
@@ -1149,6 +1157,11 @@ function GroupSessionBook({
       if (res) {
         setRegistered(res);
         setStatusView(null);
+        try {
+          window.sessionStorage.setItem(storageKey, JSON.stringify(res));
+        } catch {
+          // Ignore storage errors in restricted browsing modes.
+        }
         onRefresh();
       }
     },
@@ -1240,7 +1253,9 @@ function GroupSessionBook({
           >
             {t('groupSessions.refreshStatus')}
           </Button>
-          {(activeStatus === 'confirmed' || activeStatus === 'waitlisted') && (
+          {(activeStatus === 'confirmed' || activeStatus === 'waitlisted') &&
+            (statusView?.sessionStatus ?? 'scheduled') === 'scheduled' &&
+            Date.parse(registered.startsAt) > Date.now() && (
             <Button
               type="button"
               size="sm"
@@ -1263,6 +1278,11 @@ function GroupSessionBook({
               setStatusView(null);
               setSelected(null);
               register.reset();
+              try {
+                window.sessionStorage.removeItem(storageKey);
+              } catch {
+                // Ignore storage errors.
+              }
               onRefresh();
             }}
           >

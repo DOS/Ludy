@@ -191,7 +191,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     const startsAt = new Date(Date.now() + 72 * 3_600_000).toISOString();
     const session = await rt.execute<GroupSessionView>(
       'crm.group_session.create',
-      { eventTypeId: et.id, startsAt, title: 'Lop gom sang' },
+      { eventTypeId: et.id, startsAt, title: 'Lop gom sang', locationText: 'https://meet.example.test/host-only-link' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     const reg = await rt.execute<GroupSessionRegistrationView>(
@@ -207,13 +207,17 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
 
-    // Viewer can read, but every mutation is refused with 403 FORBIDDEN.
+    // Viewer can list sessions (with private locationText redacted), but roster PII (get) and mutations are 403.
     const viewerList = await rt.query<GroupSessionListResult>(
       'crm.group_session.list',
       {},
       { actor: asUser(orgA.viewer), orgId: orgA.orgId },
     );
     expect(viewerList.sessions.map((s) => s.id)).toContain(session.id);
+    expect(viewerList.sessions.find((s) => s.id === session.id)?.locationText).toBeNull();
+    await expect(
+      rt.query('crm.group_session.get', { sessionId: session.id }, { actor: asUser(orgA.viewer), orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
 
     const viewerDenied: Array<[string, Record<string, unknown>]> = [
       ['crm.group_session.create', { eventTypeId: et.id, startsAt }],
@@ -232,8 +236,17 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
       });
     }
 
-    // Member cannot mutate another host's session or pull draft sources for another host's session
-    // (host-scope check runs before status/email checks).
+    // Member cannot read roster PII, view private locationText in list, mutate, or pull draft sources
+    // for another host's session (host-scope check runs before status/email checks).
+    const memberList = await rt.query<GroupSessionListResult>(
+      'crm.group_session.list',
+      {},
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(memberList.sessions.find((s) => s.id === session.id)?.locationText).toBeNull();
+    await expect(
+      rt.query('crm.group_session.get', { sessionId: session.id }, { actor: asUser(orgA.member), orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_HOST_FORBIDDEN', status: 403 });
     await expect(
       rt.execute('crm.group_session.update', { sessionId: session.id, title: 'Hijack' }, { actor: asUser(orgA.member), orgId: orgA.orgId }),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_HOST_FORBIDDEN', status: 403 });
