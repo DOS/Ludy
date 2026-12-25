@@ -17,7 +17,7 @@ import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
 import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } from './hr-notification-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, DISBURSEMENT_EVENT_QUEUED, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isLiveTingeeDisbursementEnabled, isMisaChannelProvider, isSandboxDisbursementEnabled, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
+import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isLiveTingeeDisbursementEnabled, isMisaChannelProvider, isSandboxDisbursementEnabled, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
 import type { PaymentDisbursementProvider } from '@ludy/payment-disbursement';
 import { DISBURSEMENT_HOOK_CLAIM_LIMIT, type DisbursementHookClaimedNotice } from './payment-disbursement-webhook.ts';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
@@ -3720,33 +3720,45 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       async ([job]) => {
         if (!job) return;
         const { orgId, batchId } = job.data;
-        const batch = await deps.workerDb
-          .selectFrom('ludy_finance.disbursement_batch')
-          .select(['id', 'provider', 'hold_until', 'status'])
-          .where('org_id', '=', orgId)
-          .where('id', '=', batchId)
-          .executeTakeFirst();
-        if (!batch || batch.status !== 'queued') return;
-        if (batch.hold_until && new Date(batch.hold_until).getTime() > Date.now()) return;
-        if (batch.provider === 'disbursement_tingee' && !isLiveTingeeDisbursementEnabled()) return;
-        if (batch.provider === 'disbursement_sandbox' && !isSandboxDisbursementEnabled()) return;
+        const ctxData = await deps.runtime.query<{
+          batch: {
+            id: string;
+            provider: 'disbursement_tingee' | 'disbursement_sandbox';
+            status: string;
+            holdReady: boolean;
+          };
+          connectionId: string | null;
+          items: Array<{
+            id: string;
+            idempotencyKey: string;
+            amount: string;
+            paymentStatus: string;
+            payableReady: boolean;
+            accountStatus: string;
+            bankName: string;
+            hashMatches: boolean;
+            voided: boolean;
+            frozenMatches: boolean;
+            accountHolder: string | null;
+            accountNumber: string | null;
+          }>;
+        } | null>('finance.disbursement.dispatch_context', { batchId }, { actor: DISBURSEMENT_SYSTEM, orgId });
 
-        const provider = disbursementProviders[batch.provider];
+        if (!ctxData || ctxData.batch.status !== 'queued' || ctxData.items.length === 0) return;
+        // Defer fail-closed on PostgreSQL database clock if any item or batch is still inside its 24h hold.
+        if (!ctxData.batch.holdReady || ctxData.items.some((i) => !i.payableReady)) return;
+        if (ctxData.batch.provider === 'disbursement_tingee' && !isLiveTingeeDisbursementEnabled()) return;
+        if (ctxData.batch.provider === 'disbursement_sandbox' && !isSandboxDisbursementEnabled()) return;
+
+        const provider = disbursementProviders[ctxData.batch.provider];
         if (!provider) return;
 
         let secret = '';
-        if (batch.provider === 'disbursement_tingee') {
-          const conn = await deps.workerDb
-            .selectFrom('ludy_kernel.channel_connection')
-            .select('id')
-            .where('org_id', '=', orgId)
-            .where('provider', '=', 'disbursement_tingee')
-            .where('status', '=', 'active')
-            .executeTakeFirst();
-          if (!conn) return;
+        if (ctxData.batch.provider === 'disbursement_tingee') {
+          if (!ctxData.connectionId) return;
           const sealed = await deps.runtime.query<SealedChannelCredential>(
             'kernel.channel.credential',
-            { connectionId: conn.id },
+            { connectionId: ctxData.connectionId },
             { actor: DISBURSEMENT_SYSTEM, orgId },
           );
           secret = disbursementBroker.open(
@@ -3755,46 +3767,36 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           );
         }
 
-        const items = await deps.runtime.query<
-          Array<{
-            id: string;
-            idempotencyKey: string;
-            amount: string;
-            paymentStatus: string;
-            payableAfter: string | null;
-            accountStatus: string;
-            bankName: string;
-            hashMatches: boolean;
-            voided: boolean;
-            accountHolder: string | null;
-            accountNumber: string | null;
-          }>
-        >('finance.disbursement.dispatch_payload', { batchId }, { actor: DISBURSEMENT_SYSTEM, orgId });
-        if (items.length === 0) return;
-
-        // Pre-dispatch fail-closed check on hold, active pinned account, non-voided invoice, and unsealed SubjectVault credentials.
-        for (const item of items) {
-          if (
+        // Pre-dispatch fail-closed check across every item: if any item fails, fail ALL queued items cleanly
+        // so no sibling item is ever stranded in `queued` locking its invoice or daily cap.
+        const failingItem = ctxData.items.find(
+          (item) =>
             item.paymentStatus !== 'approved' ||
             item.accountStatus !== 'active' ||
             !item.hashMatches ||
             item.voided ||
+            !item.frozenMatches ||
             !item.accountHolder ||
-            !item.accountNumber ||
-            (item.payableAfter && new Date(item.payableAfter).getTime() > Date.now())
-          ) {
+            !item.accountNumber,
+        );
+        if (failingItem) {
+          const reason =
+            !failingItem.accountHolder || !failingItem.accountNumber
+              ? 'SUBJECT_KEY_SHREDDED'
+              : 'PRE_DISPATCH_GUARD';
+          for (const item of ctxData.items) {
             await deps.runtime.execute(
               'finance.disbursement.reconcile_status',
               {
-                provider: batch.provider,
+                provider: ctxData.batch.provider,
                 idempotencyKey: item.idempotencyKey,
                 status: 'failed',
-                providerCode: !item.accountHolder || !item.accountNumber ? 'SUBJECT_KEY_SHREDDED' : 'PRE_DISPATCH_GUARD',
+                providerCode: reason,
               },
               { actor: DISBURSEMENT_SYSTEM, orgId },
             );
-            return;
           }
+          return;
         }
 
         // Transition items queued -> submitting via Runtime.execute() under dispatch-time daily cap lock BEFORE any outbound HTTP call.
@@ -3807,7 +3809,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
         const results = await provider.submitBatch(secret, {
           batchId,
-          items: items.map((item) => ({
+          items: ctxData.items.map((item) => ({
             idempotencyKey: item.idempotencyKey,
             amount: item.amount,
             currency: 'VND' as const,
@@ -3822,7 +3824,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           await deps.runtime.execute(
             'finance.disbursement.reconcile_status',
             {
-              provider: batch.provider,
+              provider: ctxData.batch.provider,
               idempotencyKey: res.idempotencyKey,
               status: res.status,
               providerTxId: res.providerTxId,
@@ -3889,14 +3891,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         }
 
         // 2. Recover stale submitting items (>2 minutes) -> ambiguous via Runtime.execute() without blind re-posting.
-        const staleOrgs = await deps.workerDb
-          .selectFrom('ludy_finance.disbursement_batch_item')
-          .select('org_id')
-          .distinct()
-          .where('status', '=', 'submitting')
-          .where(sql<boolean>`submitting_at < pg_catalog.now() - interval '2 minutes'`)
-          .limit(50)
-          .execute();
+        const { rows: staleOrgs } = await sql<{ org_id: string }>`
+          SELECT org_id FROM ludy_finance.disbursement_stale_submitting_orgs(50)
+        `.execute(deps.workerDb);
         for (const row of staleOrgs) {
           await deps.runtime.execute(
             'finance.disbursement.sweep_stale_submitting',
@@ -3906,15 +3903,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         }
 
         // 3. Poll in-flight submitted / ambiguous items via read-only getDisbursementStatus.
-        const inFlight = await deps.workerDb
-          .selectFrom('ludy_finance.disbursement_batch_item as i')
-          .innerJoin('ludy_finance.disbursement_batch as b', (j) =>
-            j.onRef('b.org_id', '=', 'i.org_id').onRef('b.id', '=', 'i.batch_id'),
-          )
-          .select(['i.org_id', 'i.batch_id', 'i.idempotency_key', 'b.provider'])
-          .where('i.status', 'in', ['submitted', 'ambiguous'])
-          .limit(50)
-          .execute();
+        const { rows: inFlight } = await sql<{
+          org_id: string;
+          batch_id: string;
+          idempotency_key: string;
+          provider: 'disbursement_tingee' | 'disbursement_sandbox';
+        }>`
+          SELECT org_id, batch_id, idempotency_key, provider
+          FROM ludy_finance.disbursement_in_flight_items(50)
+        `.execute(deps.workerDb);
 
         let stillInFlight = false;
         for (const item of inFlight) {
@@ -3923,17 +3920,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           let secret = '';
           if (item.provider === 'disbursement_tingee') {
             if (!isLiveTingeeDisbursementEnabled()) continue;
-            const conn = await deps.workerDb
-              .selectFrom('ludy_kernel.channel_connection')
-              .select('id')
-              .where('org_id', '=', item.org_id)
-              .where('provider', '=', 'disbursement_tingee')
-              .where('status', '=', 'active')
-              .executeTakeFirst();
-            if (!conn) continue;
+            const { connectionId } = await deps.runtime.query<{ connectionId: string | null }>(
+              'finance.disbursement.active_connection',
+              { provider: 'disbursement_tingee' },
+              { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
+            );
+            if (!connectionId) continue;
             const sealed = await deps.runtime.query<SealedChannelCredential>(
               'kernel.channel.credential',
-              { connectionId: conn.id },
+              { connectionId },
               { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
             );
             secret = disbursementBroker.open(
@@ -6300,7 +6295,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               if (
                 finance &&
-                row.type === DISBURSEMENT_EVENT_QUEUED &&
+                row.type === 'finance.disbursement_batch.queued' &&
                 typeof row.payload.batchId === 'string' &&
                 (deps.channels?.paymentDisbursementSandbox || deps.channels?.paymentDisbursement)
               ) {

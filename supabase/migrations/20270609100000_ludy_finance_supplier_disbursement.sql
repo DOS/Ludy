@@ -625,6 +625,54 @@ GRANT EXECUTE ON FUNCTION
   ludy_finance.disbursement_hook_reject(uuid, integer)
 TO ludy_worker;
 
+-- Worker-only cross-org sweep definers (zero ludy_app grants; workerDb has no BYPASSRLS).
+CREATE OR REPLACE FUNCTION ludy_finance.disbursement_stale_submitting_orgs(p_limit integer)
+RETURNS TABLE (org_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT DISTINCT i.org_id
+  FROM ludy_finance.disbursement_batch_item i
+  JOIN ludy_kernel.tenant t ON t.org_id = i.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance')
+  WHERE i.status = 'submitting'
+    AND i.submitting_at < pg_catalog.now() - interval '2 minutes'
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200)
+$$;
+
+CREATE OR REPLACE FUNCTION ludy_finance.disbursement_in_flight_items(p_limit integer)
+RETURNS TABLE (org_id uuid, batch_id uuid, idempotency_key text, provider text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT i.org_id, i.batch_id, i.idempotency_key, b.provider
+  FROM ludy_finance.disbursement_batch_item i
+  JOIN ludy_finance.disbursement_batch b ON b.org_id = i.org_id AND b.id = i.batch_id
+  JOIN ludy_kernel.tenant t ON t.org_id = i.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance')
+  WHERE i.status IN ('submitted', 'ambiguous')
+  ORDER BY i.updated_at ASC
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200)
+$$;
+
+REVOKE ALL ON FUNCTION
+  ludy_finance.disbursement_stale_submitting_orgs(integer),
+  ludy_finance.disbursement_in_flight_items(integer)
+FROM PUBLIC;
+DO $$
+DECLARE
+  v_role text;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' OR rolname LIKE 'crove\_%') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format(
+      'REVOKE ALL ON FUNCTION
+        ludy_finance.disbursement_stale_submitting_orgs(integer),
+        ludy_finance.disbursement_in_flight_items(integer)
+      FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION
+  ludy_finance.disbursement_stale_submitting_orgs(integer),
+  ludy_finance.disbursement_in_flight_items(integer)
+TO ludy_worker;
+
 -- ============================================================================
 -- 6. Update supplier_payment_stale_on_change() and supplier_payment_guard()
 --    per docs/plan/tingee-disbursement.md Section 4.2
@@ -746,6 +794,14 @@ BEGIN
   IF NEW.export_count IS DISTINCT FROM OLD.export_count THEN
     IF NEW.export_count <> OLD.export_count + 1 OR NEW.exported_by IS NULL THEN
       RAISE EXCEPTION 'SUPPLIER_PAYMENT_STATE' USING ERRCODE = '42501';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM ludy_finance.disbursement_batch_item i
+      WHERE i.org_id = OLD.org_id
+        AND i.supplier_payment_id = OLD.id
+        AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+    ) THEN
+      RAISE EXCEPTION 'SUPPLIER_PAYMENT_IN_DISBURSEMENT' USING ERRCODE = '23514';
     END IF;
     NEW.exported_at := pg_catalog.now();
     IF OLD.export_count = 0 THEN

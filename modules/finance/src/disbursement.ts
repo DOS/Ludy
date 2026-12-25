@@ -47,7 +47,10 @@ const LIVE_ITEM_STATUSES: readonly DisbursementItemStatus[] = [
 const zUuid = z.string().uuid();
 const zVndAmount = z
   .string()
-  .regex(/^(?:(?:0\.(?=\d{1,4}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,4})?))$/, 'So tien VND phai la chuoi thap phan duong');
+  .regex(
+    /^(?:(?:0\.(?=\d{1,4}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,4})?))$/,
+    'Số tiền VND phải là chuỗi thập phân dương',
+  );
 
 export const isLiveTingeeDisbursementEnabled = (): boolean =>
   process.env.TINGEE_DISBURSEMENT_ENABLED === 'true';
@@ -60,14 +63,14 @@ export function assertDisbursementProviderEnabled(provider: DisbursementProvider
     throw new DomainError(
       'DISBURSEMENT_DISABLED',
       403,
-      'Chi ho tu dong qua Tingee dang tat tren he thong; hay xuat file chuyen khoan thu cong',
+      'Chi hộ tự động qua Tingee đang tắt trên hệ thống; hãy xuất file chuyển khoản thủ công',
     );
   }
   if (provider === 'disbursement_sandbox' && !isSandboxDisbursementEnabled()) {
     throw new DomainError(
       'DISBURSEMENT_DISABLED',
       403,
-      'Moi truong sandbox chi ho dang tat tren he thong',
+      'Môi trường sandbox chi hộ đang tắt trên hệ thống',
     );
   }
 }
@@ -162,10 +165,18 @@ async function lockAndVerifyPaymentsForDisbursement(
 ): Promise<{ payments: LockedPaymentRow[]; legalEntityId: string; totalAmount: string }> {
   const ids = [...new Set(rawIds.map((id) => id.toLowerCase()))].sort();
   if (ids.length === 0) {
-    throw new DomainError('DISBURSEMENT_EMPTY', 422, 'Can chon it nhat mot khoan chi nha cung cap');
+    throw new DomainError('DISBURSEMENT_EMPTY', 422, 'Cần chọn ít nhất một khoản chi nhà cung cấp');
   }
 
-  // Acquire the exact same ascending-id row lock on supplier_payment as bank_file.export and supplier_payment.cancel.
+  // Acquire the deterministic ascending-id row lock FIRST in its own statement so READ COMMITTED snapshots
+  // always observe concurrent bank_file.export / approve_dispatch commits cleanly.
+  await sql`
+    SELECT p.id FROM ludy_finance.supplier_payment p
+    WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY (${ids}::uuid[])
+    ORDER BY p.id
+    FOR UPDATE OF p
+  `.execute(ctx.trx);
+
   const { rows } = await sql<LockedPaymentRow>`
     SELECT p.id, p.legal_entity_id, p.party_id, p.purchase_document_id,
            p.amount::text AS amount, p.currency, p.status, p.export_count, p.payable_after,
@@ -194,13 +205,12 @@ async function lockAndVerifyPaymentsForDisbursement(
     LEFT JOIN ludy_kernel.proposal q ON q.org_id = p.org_id AND q.id = p.proposal_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND}
     WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY (${ids}::uuid[])
     ORDER BY p.id
-    FOR UPDATE OF p
   `.execute(ctx.trx);
 
   const byId = new Map(rows.filter((r) => r.entity_allowed).map((r) => [r.id, r]));
   for (const id of ids) {
     if (!byId.has(id)) {
-      throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Khong tim thay khoan chi nha cung cap', { paymentId: id });
+      throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy khoản chi nhà cung cấp', { paymentId: id });
     }
   }
 
@@ -213,12 +223,12 @@ async function lockAndVerifyPaymentsForDisbursement(
       throw new DomainError(
         'DISBURSEMENT_ENTITY_MIXED',
         422,
-        'Mot lo chi ho chi gom cac khoan chi cua cung mot phap nhan',
+        'Một lô chi hộ chỉ gồm các khoản chi của cùng một pháp nhân',
         { paymentId: p.id },
       );
     }
     if (p.currency !== 'VND') {
-      throw new DomainError('DISBURSEMENT_CURRENCY_VND_ONLY', 422, 'Chi ho Tingee chi ho tro dong tien VND', {
+      throw new DomainError('DISBURSEMENT_CURRENCY_VND_ONLY', 422, 'Chi hộ Tingee chỉ hỗ trợ đồng tiền VND', {
         paymentId: p.id,
       });
     }
@@ -226,7 +236,7 @@ async function lockAndVerifyPaymentsForDisbursement(
       throw new DomainError(
         'SUPPLIER_PAYMENT_NOT_APPROVED',
         409,
-        'Khoan chi khong con o trang thai da duyet',
+        'Khoản chi không còn ở trạng thái đã duyệt',
         { paymentId: p.id },
       );
     }
@@ -234,7 +244,7 @@ async function lockAndVerifyPaymentsForDisbursement(
       throw new DomainError(
         'SUPPLIER_PAYMENT_ALREADY_EXPORTED',
         409,
-        'Khoan chi nay da duoc xuat file chuyen khoan thu cong; khong the chi ho tu dong',
+        'Khoản chi này đã được xuất file chuyển khoản thủ công; không thể chi hộ tự động',
         { paymentId: p.id },
       );
     }
@@ -242,7 +252,7 @@ async function lockAndVerifyPaymentsForDisbursement(
       throw new DomainError(
         'SUPPLIER_PAYMENT_IN_DISBURSEMENT',
         409,
-        'Khoan chi hoac hoa don nay da nam trong mot lo chi ho dang xu ly',
+        'Khoản chi hoặc hóa đơn này đã nằm trong một lô chi hộ đang xử lý',
         { paymentId: p.id },
       );
     }
@@ -250,7 +260,7 @@ async function lockAndVerifyPaymentsForDisbursement(
       throw new DomainError(
         'SUPPLIER_PAYMENT_HELD',
         409,
-        'Khoan chi dang trong thoi gian giu 24 gio cho tai khoan ngan hang moi',
+        'Khoản chi đang trong thời gian giữ 24 giờ cho tài khoản ngân hàng mới',
         { paymentId: p.id },
       );
     }
@@ -258,15 +268,15 @@ async function lockAndVerifyPaymentsForDisbursement(
       throw new DomainError(
         'SUPPLIER_PAYMENT_ACCOUNT_CHANGED',
         409,
-        'Tai khoan ngan hang cua nha cung cap da thay doi sau khi duyet; hay tao de xuat chi moi',
+        'Tài khoản ngân hàng của nhà cung cấp đã thay đổi sau khi duyệt; hãy tạo đề xuất chi mới',
         { paymentId: p.id },
       );
     }
     if (p.voided) {
-      throw new DomainError('SUPPLIER_PAYMENT_DOCUMENT', 409, 'Hoa don cua khoan chi da bi huy', { paymentId: p.id });
+      throw new DomainError('SUPPLIER_PAYMENT_DOCUMENT', 409, 'Hóa đơn của khoản chi đã bị hủy', { paymentId: p.id });
     }
     if (p.frozen !== null && !money(p.frozen).eq(money(p.amount))) {
-      throw new DomainError('SUPPLIER_PAYMENT_AMOUNT_MISMATCH', 409, 'So tien khoan chi khong khop de xuat da duyet', {
+      throw new DomainError('SUPPLIER_PAYMENT_AMOUNT_MISMATCH', 409, 'Số tiền khoản chi không khớp đề xuất đã duyệt', {
         paymentId: p.id,
       });
     }
@@ -294,7 +304,7 @@ async function assertWithinVndCaps(
     throw new DomainError(
       'DISBURSEMENT_CAP_EXCEEDED',
       422,
-      `Tong lo chi (${batchTotal.toFixed(0)} VND) vuot han muc moi lo (${maxBatch.toFixed(0)} VND)`,
+      `Tổng lô chi (${batchTotal.toFixed(0)} VND) vượt hạn mức mỗi lô (${maxBatch.toFixed(0)} VND)`,
       { batchTotal: batchTotalStr, maxBatchAmountVnd: policy.maxBatchAmountVnd },
     );
   }
@@ -302,7 +312,7 @@ async function assertWithinVndCaps(
     throw new DomainError(
       'DISBURSEMENT_CAP_EXCEEDED',
       422,
-      `Tong chi trong ngay (${projectedDaily.toFixed(0)} VND) vuot han muc ngay (${maxDaily.toFixed(0)} VND)`,
+      `Tổng chi trong ngày (${projectedDaily.toFixed(0)} VND) vượt hạn mức ngày (${maxDaily.toFixed(0)} VND)`,
       { dailySpentVnd, batchTotal: batchTotalStr, maxDailyAmountVnd: policy.maxDailyAmountVnd },
     );
   }
@@ -344,18 +354,18 @@ export const disbursementLimitUpdate = defineCommand({
   access: OWNERS,
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user') {
-      throw new DomainError('FORBIDDEN', 403, 'Chi chu so huu moi cap nhat duoc han muc chi ho');
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới cập nhật được hạn mức chi hộ');
     }
     if (!hasFreshMfa(ctx.actor)) {
-      throw new DomainError('STEP_UP_REQUIRED', 403, 'Can xac thuc hai lop (MFA) trong 5 phut gan nhat');
+      throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất');
     }
     const batchCap = money(input.maxBatchAmountVnd);
     const dailyCap = money(input.maxDailyAmountVnd);
     if (batchCap.gt(money(SYSTEM_CEILING_BATCH_VND)) || dailyCap.gt(money(SYSTEM_CEILING_DAILY_VND))) {
-      throw new DomainError('DISBURSEMENT_CAP_CEILING', 422, 'Han muc vuot nguong tran he thong cho phep');
+      throw new DomainError('DISBURSEMENT_CAP_CEILING', 422, 'Hạn mức vượt ngưỡng trần hệ thống cho phép');
     }
     if (dailyCap.lt(batchCap)) {
-      throw new DomainError('DISBURSEMENT_CAP_INVALID', 422, 'Han muc ngay phai lon hon hoac bang han muc moi lo');
+      throw new DomainError('DISBURSEMENT_CAP_INVALID', 422, 'Hạn mức ngày phải lớn hơn hoặc bằng hạn mức mỗi lô');
     }
 
     await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
@@ -375,7 +385,7 @@ export const disbursementLimitUpdate = defineCommand({
           max_batch_amount_vnd: maxBatchStr,
           max_daily_amount_vnd: maxDailyStr,
           updated_by: ctx.actor.userId,
-          updated_at: ctx.now,
+          updated_at: sql`pg_catalog.now()`,
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
@@ -417,7 +427,7 @@ export const disbursementBatchPrepare = defineCommand({
   access: MANAGERS,
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user') {
-      throw new DomainError('FORBIDDEN', 403, 'Chi nguoi dung moi tao duoc de xuat chi ho');
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tạo được đề xuất chi hộ');
     }
     assertDisbursementProviderEnabled(input.provider);
     const { payments, legalEntityId, totalAmount } = await lockAndVerifyPaymentsForDisbursement(
@@ -435,7 +445,7 @@ export const disbursementBatchPrepare = defineCommand({
     return {
       kind: DISBURSEMENT_BATCH_KIND,
       command: DISBURSEMENT_BATCH_COMMAND,
-      title: `Chi ho ${payments.length} khoan (${money(totalAmount).toFixed(0)} VND)`.slice(0, 300),
+      title: `Chi hộ ${payments.length} khoản (${money(totalAmount).toFixed(0)} VND)`.slice(0, 300),
       payload,
       legalEntityId,
     };
@@ -443,7 +453,7 @@ export const disbursementBatchPrepare = defineCommand({
 });
 
 export const disbursementBatchApproveDispatch = defineCommand({
-  name: DISBURSEMENT_BATCH_COMMAND,
+  name: 'finance.disbursement_batch.approve_dispatch',
   input: zDisbursementBatchApprovePayload,
   risk: 'R3',
   sideEffect: 'external',
@@ -451,17 +461,17 @@ export const disbursementBatchApproveDispatch = defineCommand({
   proposalKind: DISBURSEMENT_BATCH_KIND,
   handler: async (ctx, input) => {
     if (!ctx.proposalId) {
-      throw new DomainError('PROPOSAL_REQUIRED', 403, 'Can phe duyet de xuat R3 truoc khi gui chi ho');
+      throw new DomainError('PROPOSAL_REQUIRED', 403, 'Cần phê duyệt đề xuất R3 trước khi gửi chi hộ');
     }
     if (ctx.actor.type !== 'user') {
-      throw new DomainError('FORBIDDEN', 403, 'Chi nguoi dung moi duyet duoc lo chi ho');
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới duyệt được lô chi hộ');
     }
     if (!hasFreshMfa(ctx.actor)) {
-      throw new DomainError('STEP_UP_REQUIRED', 403, 'Can xac thuc hai lop (MFA) trong 5 phut gan nhat');
+      throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất');
     }
     assertDisbursementProviderEnabled(input.provider);
 
-    // Layer 2: four-eyes check when org has >1 eligible approver; explicit owner-override audit for 1-person OPC.
+    // Layer 2: four-eyes check using authors / co_authors on ludy_kernel.proposal (matching supplier_payment_guard).
     const { rows: approverRows } = await sql<{ count: string }>`
       SELECT pg_catalog.count(*)::text AS count
       FROM ludy_kernel.tenant_member m
@@ -469,19 +479,29 @@ export const disbursementBatchApproveDispatch = defineCommand({
     `.execute(ctx.trx);
     const approverCount = Number(approverRows[0]?.count ?? '0');
 
-    const proposal = await ctx.trx
-      .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'requested_by_user'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', ctx.proposalId)
-      .executeTakeFirst();
+    const { rows: selfRows } = await sql<{ is_self: boolean }>`
+      SELECT coalesce(
+        EXISTS (
+          SELECT 1
+          FROM pg_catalog.jsonb_array_elements(
+            CASE WHEN pg_catalog.jsonb_typeof(p.authors) = 'array' THEN p.authors ELSE '[]'::jsonb END
+          ) a
+          WHERE a ->> 'type' IN ('user', 'co_author')
+            AND pg_catalog.lower(a ->> 'id') = pg_catalog.lower(${ctx.actor.userId}::text)
+        )
+        OR (p.co_authors IS NOT NULL AND ${ctx.actor.userId}::uuid = ANY (p.co_authors)),
+        false
+      ) AS is_self
+      FROM ludy_kernel.proposal p
+      WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${ctx.proposalId}::uuid
+    `.execute(ctx.trx);
 
-    const isSelfApproved = Boolean(proposal?.requested_by_user && proposal.requested_by_user === ctx.actor.userId);
+    const isSelfApproved = selfRows[0]?.is_self === true;
     if (approverCount > 1 && isSelfApproved) {
       throw new DomainError(
         'FOUR_EYES_REQUIRED',
         403,
-        'To chuc co nhieu nguoi duyet; nguoi tao lo chi ho khong duoc tu phe duyet',
+        'Tổ chức có nhiều người duyệt; người tạo lô chi hộ không được tự phê duyệt',
       );
     }
 
@@ -490,7 +510,7 @@ export const disbursementBatchApproveDispatch = defineCommand({
       input.supplierPaymentIds,
     );
     if (legalEntityId !== input.legalEntityId || !money(totalAmount).eq(money(input.totalAmount))) {
-      throw new DomainError('DISBURSEMENT_PAYLOAD_MISMATCH', 409, 'Thong tin lo chi ho khong khop voi de xuat ban dau');
+      throw new DomainError('DISBURSEMENT_PAYLOAD_MISMATCH', 409, 'Thông tin lô chi hộ không khớp với đề xuất ban đầu');
     }
 
     const { capDate } = await assertWithinVndCaps(ctx.trx, ctx.orgId, totalAmount);
@@ -537,7 +557,7 @@ export const disbursementBatchApproveDispatch = defineCommand({
       totalAmount,
       ownerOverride: approverCount === 1 && isSelfApproved,
     });
-    await ctx.emit(DISBURSEMENT_EVENT_QUEUED, {
+    await ctx.emit('finance.disbursement_batch.queued', {
       batchId,
       provider: input.provider,
       itemCount: payments.length,
@@ -562,7 +582,7 @@ export const disbursementBatchCancel = defineCommand({
   target: (input) => ({ type: 'finance.disbursement_batch', id: input.batchId }),
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user') {
-      throw new DomainError('FORBIDDEN', 403, 'Chi nguoi dung moi huy duoc lo chi ho');
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới hủy được lô chi hộ');
     }
     const batch = await ctx.trx
       .selectFrom('ludy_finance.disbursement_batch')
@@ -572,7 +592,7 @@ export const disbursementBatchCancel = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!batch) {
-      throw new DomainError('DISBURSEMENT_BATCH_NOT_FOUND', 404, 'Khong tim thay lo chi ho');
+      throw new DomainError('DISBURSEMENT_BATCH_NOT_FOUND', 404, 'Không tìm thấy lô chi hộ');
     }
 
     const items = await ctx.trx
@@ -587,13 +607,13 @@ export const disbursementBatchCancel = defineCommand({
       throw new DomainError(
         'DISBURSEMENT_ALREADY_SUBMITTED',
         409,
-        'Lo chi ho da bat dau gui len ngan hang nen khong the huy',
+        'Lô chi hộ đã bắt đầu gửi lên ngân hàng nên không thể hủy',
       );
     }
 
     await ctx.trx
       .updateTable('ludy_finance.disbursement_batch_item')
-      .set({ status: 'cancelled', updated_at: ctx.now })
+      .set({ status: 'cancelled', updated_at: sql`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
       .where('batch_id', '=', batch.id)
       .execute();
@@ -603,9 +623,9 @@ export const disbursementBatchCancel = defineCommand({
       .set({
         status: 'cancelled',
         cancelled_by: ctx.actor.userId,
-        cancelled_at: ctx.now,
+        cancelled_at: sql`pg_catalog.now()`,
         cancel_reason: input.reason,
-        updated_at: ctx.now,
+        updated_at: sql`pg_catalog.now()`,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', batch.id)
@@ -613,6 +633,113 @@ export const disbursementBatchCancel = defineCommand({
 
     ctx.audit({ batchId: batch.id, hasReason: true });
     return { batchId: batch.id, status: 'cancelled' as const };
+  },
+});
+
+const zDisbursementMarkSubmitting = z.strictObject({
+  batchId: zUuid,
+});
+
+export const disbursementBatchMarkSubmitting = defineCommand({
+  name: 'finance.disbursement_batch.mark_submitting',
+  input: zDisbursementMarkSubmitting,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SYSTEM_ONLY,
+  handler: async (ctx, input) => {
+    await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
+    const { rows: batchRows } = await sql<{ id: string; status: string; hold_ready: boolean }>`
+      SELECT b.id, b.status, (b.hold_until IS NULL OR b.hold_until <= pg_catalog.now()) AS hold_ready
+      FROM ludy_finance.disbursement_batch b
+      WHERE b.org_id = ${ctx.orgId}::uuid AND b.id = ${input.batchId}::uuid
+      FOR UPDATE
+    `.execute(ctx.trx);
+    const batch = batchRows[0];
+    if (!batch || batch.status !== 'queued') return { ready: false as const, reason: 'NOT_QUEUED' };
+    if (!batch.hold_ready) return { ready: false as const, reason: 'HELD' };
+
+    const items = await ctx.trx
+      .selectFrom('ludy_finance.disbursement_batch_item')
+      .select(['id', 'amount', 'cap_date'])
+      .where('org_id', '=', ctx.orgId)
+      .where('batch_id', '=', batch.id)
+      .where('status', '=', 'queued')
+      .forUpdate()
+      .execute();
+    if (items.length === 0) return { ready: false as const, reason: 'EMPTY' };
+
+    // Dispatch-time Vietnam-day accounting: re-verify daily cap for today's Vietnam date (prevents midnight rollover bypass).
+    const today = await vietnamToday(ctx.trx);
+    const policy = await getOrgDisbursementPolicy(ctx.trx, ctx.orgId);
+    const { rows: otherRows } = await sql<{ total: string }>`
+      SELECT COALESCE(SUM(i.amount), 0)::text AS total
+      FROM ludy_finance.disbursement_batch_item i
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND i.batch_id <> ${batch.id}::uuid
+        AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+        AND (i.cap_date = ${today}::date OR (i.cap_date IS NULL AND i.status = 'queued'))
+    `.execute(ctx.trx);
+    const batchTotal = items.reduce((acc, i) => acc.plus(money(i.amount)), money('0'));
+    const projectedDaily = money(otherRows[0]?.total ?? '0').plus(batchTotal);
+    if (projectedDaily.gt(money(policy.maxDailyAmountVnd))) {
+      return { ready: false as const, reason: 'DAILY_CAP_EXCEEDED' };
+    }
+
+    await ctx.trx
+      .updateTable('ludy_finance.disbursement_batch_item')
+      .set({
+        status: 'submitting',
+        cap_date: today,
+        submitting_at: sql`pg_catalog.now()`,
+        dispatched_at: sql`pg_catalog.now()`,
+        updated_at: sql`pg_catalog.now()`,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('batch_id', '=', batch.id)
+      .where('status', '=', 'queued')
+      .execute();
+
+    await ctx.trx
+      .updateTable('ludy_finance.disbursement_batch')
+      .set({ status: 'submitting', updated_at: sql`pg_catalog.now()` })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', batch.id)
+      .execute();
+
+    return { ready: true as const, capDate: today };
+  },
+});
+
+export const disbursementSweepStaleSubmitting = defineCommand({
+  name: 'finance.disbursement.sweep_stale_submitting',
+  input: z.strictObject({}),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SYSTEM_ONLY,
+  handler: async (ctx) => {
+    const { rows } = await sql<{ id: string; batch_id: string }>`
+      UPDATE ludy_finance.disbursement_batch_item
+      SET status = 'ambiguous', provider_code = 'SUBMITTING_TIMEOUT', updated_at = pg_catalog.now()
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND status = 'submitting'
+        AND submitting_at < pg_catalog.now() - interval '2 minutes'
+      RETURNING id, batch_id
+    `.execute(ctx.trx);
+    for (const batchId of new Set(rows.map((r) => r.batch_id))) {
+      const all = await ctx.trx
+        .selectFrom('ludy_finance.disbursement_batch_item')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('batch_id', '=', batchId)
+        .execute();
+      await ctx.trx
+        .updateTable('ludy_finance.disbursement_batch')
+        .set({ status: computeBatchStatus(all.map((r) => r.status)), updated_at: sql`pg_catalog.now()` })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', batchId)
+        .execute();
+    }
+    return { swept: rows.length };
   },
 });
 
@@ -634,7 +761,6 @@ export const disbursementReconcileStatus = defineCommand({
   sideEffect: 'internal',
   access: SYSTEM_ONLY,
   handler: async (ctx, input) => {
-    // Optional idempotent webhook event recording.
     if (input.externalTxId && input.signatureSha512) {
       const inserted = await ctx.trx
         .insertInto('ludy_finance.disbursement_webhook_event')
@@ -674,7 +800,6 @@ export const disbursementReconcileStatus = defineCommand({
       return { duplicate: false, found: false, voucherProposalId: null as string | null };
     }
 
-    // Never regress a terminal succeeded/failed/cancelled item.
     if (item.status === 'succeeded' || item.status === 'cancelled') {
       return { duplicate: false, found: true, voucherProposalId: item.voucher_proposal_id };
     }
@@ -682,14 +807,25 @@ export const disbursementReconcileStatus = defineCommand({
     let voucherProposalId = item.voucher_proposal_id;
     const settledAt = input.settledAt ? new Date(input.settledAt) : input.status === 'succeeded' ? ctx.now : null;
 
-    // Layer 3: reconciliation creates ONLY a pending finance.voucher.record proposal (zero automatic ledger posting!).
+    // Layer 3: reconciliation creates ONLY a pending finance.voucher.record proposal matching zCashVoucherProposal
+    // (zero automatic ledger posting; human approval in Inbox posts the voucher and marks supplier_payment paid).
     if (input.status === 'succeeded' && !voucherProposalId) {
       const payment = await ctx.trx
         .selectFrom('ludy_finance.supplier_payment as p')
         .innerJoin('ludy_finance.purchase_document as d', (join) =>
           join.onRef('d.org_id', '=', 'p.org_id').onRef('d.id', '=', 'p.purchase_document_id'),
         )
-        .select(['p.party_id', 'p.legal_entity_id', 'p.amount', 'd.invoice_number'])
+        .innerJoin('ludy_kernel.party as pa', (join) =>
+          join.onRef('pa.org_id', '=', 'p.org_id').onRef('pa.id', '=', 'p.party_id'),
+        )
+        .select([
+          'p.party_id',
+          'p.legal_entity_id',
+          'p.amount',
+          'd.invoice_number',
+          'pa.name as party_name',
+          'pa.tax_code',
+        ])
         .where('p.org_id', '=', ctx.orgId)
         .where('p.id', '=', item.supplier_payment_id)
         .executeTakeFirst();
@@ -698,8 +834,8 @@ export const disbursementReconcileStatus = defineCommand({
         const proposalId = randomUUID();
         const txRef = input.providerTxId ?? input.externalTxId ?? input.idempotencyKey;
         const entryDate = await vietnamToday(ctx.trx);
-        const amountStr = money(item.amount).toFixed(4);
-        const description = `Chi ho Tingee thanh toan NCC (HD ${payment.invoice_number ?? ''}, ref ${txRef}, sp ${item.supplier_payment_id})`.slice(
+        const wholeVnd = money(item.amount).toDecimalPlaces(0).toFixed(0);
+        const description = `Chi hộ Tingee thanh toán NCC (HĐ ${payment.invoice_number ?? ''}, ref ${txRef}, sp ${item.supplier_payment_id})`.slice(
           0,
           300,
         );
@@ -712,20 +848,24 @@ export const disbursementReconcileStatus = defineCommand({
             legal_entity_id: payment.legal_entity_id,
             kind: VOUCHER_KIND,
             command: VOUCHER_COMMAND,
-            title: `De xuat ghi so phieu chi ho ${money(item.amount).toFixed(0)} VND`.slice(0, 300),
+            title: `Đề xuất ghi sổ phiếu chi hộ ${wholeVnd} VND`.slice(0, 300),
             status: 'pending',
             payload: JSON.stringify({
               payload: {
-                type: 'bank_payment',
-                entryDate,
-                partyId: payment.party_id,
+                type: 'bank_debit',
+                date: entryDate,
+                cashAccount: '1121',
+                party: {
+                  id: payment.party_id,
+                  name: payment.party_name.slice(0, 500),
+                  taxCode: payment.tax_code ? payment.tax_code.slice(0, 20) : null,
+                },
+                personName: null,
                 description,
-                currency: 'VND',
-                lines: [
-                  { accountCode: '331', debit: amountStr, credit: '0', partyId: payment.party_id },
-                  { accountCode: '1121', debit: '0', credit: amountStr },
-                ],
-                invoiceAllocations: [{ documentId: item.purchase_document_id, amount: amountStr }],
+                lines: [{ account: '331', amount: wholeVnd }],
+                total: wholeVnd,
+                invoiceAllocations: [{ documentId: item.purchase_document_id, amount: wholeVnd }],
+                legalEntityId: payment.legal_entity_id,
               },
               acceptFailedChecks: false,
             }),
@@ -743,13 +883,12 @@ export const disbursementReconcileStatus = defineCommand({
         provider_code: input.providerCode ?? null,
         settled_at: settledAt,
         voucher_proposal_id: voucherProposalId,
-        updated_at: ctx.now,
+        updated_at: sql`pg_catalog.now()`,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', item.id)
       .execute();
 
-    // Roll up batch status.
     const allItems = await ctx.trx
       .selectFrom('ludy_finance.disbursement_batch_item')
       .select('status')
@@ -760,7 +899,7 @@ export const disbursementReconcileStatus = defineCommand({
     const nextBatchStatus = computeBatchStatus(allItems.map((r) => r.status));
     await ctx.trx
       .updateTable('ludy_finance.disbursement_batch')
-      .set({ status: nextBatchStatus, updated_at: ctx.now })
+      .set({ status: nextBatchStatus, updated_at: sql`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', item.batch_id)
       .execute();
@@ -799,10 +938,10 @@ export const disbursementHookSet = defineCommand({
   noIdempotency: true,
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user') {
-      throw new DomainError('FORBIDDEN', 403, 'Chi chu so huu moi tao duoc dia chi webhook chi ho');
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới tạo được địa chỉ webhook chi hộ');
     }
     if (!hasFreshMfa(ctx.actor)) {
-      throw new DomainError('STEP_UP_REQUIRED', 403, 'Can xac thuc hai lop (MFA) trong 5 phut gan nhat');
+      throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất');
     }
     const connection = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
@@ -811,17 +950,16 @@ export const disbursementHookSet = defineCommand({
       .where('id', '=', input.connectionId)
       .executeTakeFirst();
     if (!connection || (connection.provider !== 'disbursement_tingee' && connection.provider !== 'disbursement_sandbox')) {
-      throw new DomainError('DISBURSEMENT_CONNECTION_NOT_FOUND', 404, 'Khong tim thay ket noi chi ho');
+      throw new DomainError('DISBURSEMENT_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối chi hộ');
     }
     if (connection.status !== 'active') {
-      throw new DomainError('DISBURSEMENT_CONNECTION_INACTIVE', 422, 'Ket noi chi ho khong con hoat dong');
+      throw new DomainError('DISBURSEMENT_CONNECTION_INACTIVE', 422, 'Kết nối chi hộ không còn hoạt động');
     }
     const key = disbursementHookKey();
     const { rows } = await sql<{ made: boolean }>`
       SELECT ludy_finance.disbursement_hook_set(${input.connectionId}::uuid, ${disbursementHookKeyHash(key)}) AS made
     `.execute(ctx.trx);
     const created = rows[0]?.made === true;
-    // Audit stores ONLY the created flag, never the plaintext key.
     ctx.audit({ created });
     return { provider: connection.provider, key, created };
   },
@@ -965,112 +1103,119 @@ export const disbursementHookStatus = defineQuery({
   },
 });
 
-const zDisbursementMarkSubmitting = z.strictObject({
-  batchId: zUuid,
-});
-
-export const disbursementBatchMarkSubmitting = defineCommand({
-  name: 'finance.disbursement_batch.mark_submitting',
-  input: zDisbursementMarkSubmitting,
-  risk: 'R1',
-  sideEffect: 'internal',
+// Worker-only system queries (run through Runtime with tenant context so RLS & SubjectVault work cleanly).
+export const disbursementActiveConnection = defineQuery({
+  name: 'finance.disbursement.active_connection',
+  input: z.strictObject({ provider: z.enum(DISBURSEMENT_PROVIDERS) }),
   access: SYSTEM_ONLY,
   handler: async (ctx, input) => {
-    await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
-    const batch = await ctx.trx
-      .selectFrom('ludy_finance.disbursement_batch')
-      .select(['id', 'status', 'hold_until'])
+    const conn = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.batchId)
-      .forUpdate()
+      .where('provider', '=', input.provider)
+      .where('status', '=', 'active')
       .executeTakeFirst();
-    if (!batch || batch.status !== 'queued') return { ready: false as const, reason: 'NOT_QUEUED' };
-    if (batch.hold_until && new Date(batch.hold_until).getTime() > ctx.now.getTime()) {
-      return { ready: false as const, reason: 'HELD' };
-    }
-
-    const items = await ctx.trx
-      .selectFrom('ludy_finance.disbursement_batch_item')
-      .select(['id', 'amount', 'cap_date'])
-      .where('org_id', '=', ctx.orgId)
-      .where('batch_id', '=', batch.id)
-      .where('status', '=', 'queued')
-      .forUpdate()
-      .execute();
-    if (items.length === 0) return { ready: false as const, reason: 'EMPTY' };
-
-    // Dispatch-time Vietnam-day accounting: re-verify daily cap for today's Vietnam date (prevents midnight rollover bypass).
-    const today = await vietnamToday(ctx.trx);
-    const policy = await getOrgDisbursementPolicy(ctx.trx, ctx.orgId);
-    const { rows: otherRows } = await sql<{ total: string }>`
-      SELECT COALESCE(SUM(i.amount), 0)::text AS total
-      FROM ludy_finance.disbursement_batch_item i
-      WHERE i.org_id = ${ctx.orgId}::uuid
-        AND i.batch_id <> ${batch.id}::uuid
-        AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
-        AND (i.cap_date = ${today}::date OR (i.cap_date IS NULL AND i.status = 'queued'))
-    `.execute(ctx.trx);
-    const batchTotal = items.reduce((acc, i) => acc.plus(money(i.amount)), money('0'));
-    const projectedDaily = money(otherRows[0]?.total ?? '0').plus(batchTotal);
-    if (projectedDaily.gt(money(policy.maxDailyAmountVnd))) {
-      return { ready: false as const, reason: 'DAILY_CAP_EXCEEDED' };
-    }
-
-    await ctx.trx
-      .updateTable('ludy_finance.disbursement_batch_item')
-      .set({
-        status: 'submitting',
-        cap_date: today,
-        submitting_at: ctx.now,
-        dispatched_at: ctx.now,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('batch_id', '=', batch.id)
-      .where('status', '=', 'queued')
-      .execute();
-
-    await ctx.trx
-      .updateTable('ludy_finance.disbursement_batch')
-      .set({ status: 'submitting', updated_at: ctx.now })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', batch.id)
-      .execute();
-
-    return { ready: true as const, capDate: today };
+    return { connectionId: conn?.id ?? null };
   },
 });
 
-export const disbursementSweepStaleSubmitting = defineCommand({
-  name: 'finance.disbursement.sweep_stale_submitting',
-  input: z.strictObject({}),
-  risk: 'R1',
-  sideEffect: 'internal',
+export const disbursementDispatchContext = defineQuery({
+  name: 'finance.disbursement.dispatch_context',
+  input: z.strictObject({ batchId: zUuid }),
   access: SYSTEM_ONLY,
-  handler: async (ctx) => {
-    const { rows } = await sql<{ id: string; batch_id: string }>`
-      UPDATE ludy_finance.disbursement_batch_item
-      SET status = 'ambiguous', provider_code = 'SUBMITTING_TIMEOUT', updated_at = pg_catalog.now()
-      WHERE org_id = ${ctx.orgId}::uuid
-        AND status = 'submitting'
-        AND submitting_at < pg_catalog.now() - interval '2 minutes'
-      RETURNING id, batch_id
+  sensitive: true,
+  auditDetail: () => ({ kind: 'finance_disbursement_dispatch' }),
+  handler: async (ctx, input) => {
+    const { rows: batchRows } = await sql<{
+      id: string;
+      provider: DisbursementProviderDb;
+      status: DisbursementBatchStatus;
+      hold_ready: boolean;
+    }>`
+      SELECT b.id, b.provider, b.status,
+             (b.hold_until IS NULL OR b.hold_until <= pg_catalog.now()) AS hold_ready
+      FROM ludy_finance.disbursement_batch b
+      WHERE b.org_id = ${ctx.orgId}::uuid AND b.id = ${input.batchId}::uuid
     `.execute(ctx.trx);
-    for (const batchId of new Set(rows.map((r) => r.batch_id))) {
-      const all = await ctx.trx
-        .selectFrom('ludy_finance.disbursement_batch_item')
-        .select('status')
-        .where('org_id', '=', ctx.orgId)
-        .where('batch_id', '=', batchId)
-        .execute();
-      await ctx.trx
-        .updateTable('ludy_finance.disbursement_batch')
-        .set({ status: computeBatchStatus(all.map((r) => r.status)), updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', batchId)
-        .execute();
-    }
-    return { swept: rows.length };
+    const batch = batchRows[0];
+    if (!batch) return null;
+
+    const conn =
+      batch.provider === 'disbursement_tingee'
+        ? await ctx.trx
+            .selectFrom('ludy_kernel.channel_connection')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('provider', '=', 'disbursement_tingee')
+            .where('status', '=', 'active')
+            .executeTakeFirst()
+        : null;
+
+    const { rows } = await sql<{
+      id: string;
+      idempotency_key: string;
+      amount: string;
+      party_id: string;
+      payment_status: string;
+      payable_ready: boolean;
+      account_status: string;
+      bank_name: string;
+      number_sealed: string;
+      account_holder_sealed: string;
+      hash_matches: boolean;
+      voided: boolean;
+      frozen_amount: string | null;
+    }>`
+      SELECT i.id, i.idempotency_key, i.amount::text AS amount, p.party_id,
+             p.status AS payment_status,
+             (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS payable_ready,
+             a.status AS account_status, a.bank_name, a.number_sealed, a.account_holder_sealed,
+             (a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id AND a.party_id = p.party_id) AS hash_matches,
+             (v.document_id IS NOT NULL) AS voided,
+             (q.payload ->> 'amount') AS frozen_amount
+      FROM ludy_finance.disbursement_batch_item i
+      JOIN ludy_finance.supplier_payment p ON p.org_id = i.org_id AND p.id = i.supplier_payment_id
+      JOIN ludy_finance.supplier_bank_account a ON a.org_id = p.org_id AND a.id = p.bank_account_id
+      LEFT JOIN ludy_finance.purchase_document_void v ON v.org_id = p.org_id AND v.document_id = p.purchase_document_id
+      LEFT JOIN ludy_kernel.proposal q ON q.org_id = p.org_id AND q.id = p.proposal_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND}
+      WHERE i.org_id = ${ctx.orgId}::uuid AND i.batch_id = ${input.batchId}::uuid AND i.status = 'queued'
+      ORDER BY i.created_at ASC
+    `.execute(ctx.trx);
+
+    const opened =
+      rows.length > 0
+        ? await ctx.openMany(
+            rows.flatMap((r) => [
+              { sealed: r.account_holder_sealed, place: HOLDER_PLACE, ref: supplierSubject(r.party_id) },
+              { sealed: r.number_sealed, place: NUMBER_PLACE, ref: supplierSubject(r.party_id) },
+            ]),
+          )
+        : [];
+
+    return {
+      batch: {
+        id: batch.id,
+        provider: batch.provider,
+        status: batch.status,
+        holdReady: batch.hold_ready,
+      },
+      connectionId: conn?.id ?? null,
+      items: rows.map((r, idx) => ({
+        id: r.id,
+        idempotencyKey: r.idempotency_key,
+        amount: money(r.amount).toFixed(4),
+        paymentStatus: r.payment_status,
+        payableReady: r.payable_ready,
+        accountStatus: r.account_status,
+        bankName: r.bank_name,
+        hashMatches: r.hash_matches,
+        voided: r.voided,
+        frozenMatches: r.frozen_amount === null || money(r.frozen_amount).eq(money(r.amount)),
+        accountHolder: typeof opened[2 * idx] === 'string' ? opened[2 * idx]!.trim() : null,
+        accountNumber: typeof opened[2 * idx + 1] === 'string' ? opened[2 * idx + 1]!.replace(/\s+/g, '') : null,
+      })),
+    };
   },
 });
 
@@ -1085,74 +1230,12 @@ export const disbursementCommands = [
   disbursementHookSet,
 ];
 
-export const disbursementDispatchPayload = defineQuery({
-  name: 'finance.disbursement.dispatch_payload',
-  input: z.strictObject({ batchId: zUuid }),
-  access: SYSTEM_ONLY,
-  sensitive: true,
-  auditDetail: () => ({ kind: 'finance_disbursement_dispatch' }),
-  handler: async (ctx, input) => {
-    const rows = await ctx.trx
-      .selectFrom('ludy_finance.disbursement_batch_item as i')
-      .innerJoin('ludy_finance.supplier_payment as p', (j) =>
-        j.onRef('p.org_id', '=', 'i.org_id').onRef('p.id', '=', 'i.supplier_payment_id'),
-      )
-      .innerJoin('ludy_finance.supplier_bank_account as a', (j) =>
-        j.onRef('a.org_id', '=', 'p.org_id').onRef('a.id', '=', 'p.bank_account_id'),
-      )
-      .leftJoin('ludy_finance.purchase_document_void as v', (j) =>
-        j.onRef('v.org_id', '=', 'p.org_id').onRef('v.document_id', '=', 'p.purchase_document_id'),
-      )
-      .select([
-        'i.id',
-        'i.idempotency_key',
-        'i.amount',
-        'p.party_id',
-        'p.status as payment_status',
-        'p.payable_after',
-        'a.status as account_status',
-        'a.bank_name',
-        'a.number_sealed',
-        'a.account_holder_sealed',
-        'a.number_hash',
-        'a.hash_key_id',
-        'p.number_hash as pinned_hash',
-        'p.hash_key_id as pinned_hash_key_id',
-        'v.document_id as voided_doc_id',
-      ])
-      .where('i.org_id', '=', ctx.orgId)
-      .where('i.batch_id', '=', input.batchId)
-      .where('i.status', '=', 'queued')
-      .execute();
-
-    if (rows.length === 0) return [];
-    const opened = await ctx.openMany(
-      rows.flatMap((r) => [
-        { sealed: r.account_holder_sealed, place: HOLDER_PLACE, ref: supplierSubject(r.party_id) },
-        { sealed: r.number_sealed, place: NUMBER_PLACE, ref: supplierSubject(r.party_id) },
-      ]),
-    );
-    return rows.map((r, idx) => ({
-      id: r.id,
-      idempotencyKey: r.idempotency_key,
-      amount: money(r.amount).toFixed(4),
-      paymentStatus: r.payment_status,
-      payableAfter: r.payable_after ? new Date(r.payable_after).toISOString() : null,
-      accountStatus: r.account_status,
-      bankName: r.bank_name,
-      hashMatches: r.number_hash === r.pinned_hash && r.hash_key_id === r.pinned_hash_key_id,
-      voided: r.voided_doc_id !== null,
-      accountHolder: typeof opened[2 * idx] === 'string' ? opened[2 * idx]!.trim() : null,
-      accountNumber: typeof opened[2 * idx + 1] === 'string' ? opened[2 * idx + 1]!.replace(/\s+/g, '') : null,
-    }));
-  },
-});
-
 export const disbursementQueries = [
   disbursementLimitGet,
   disbursementBatchList,
   disbursementHookStatus,
-  disbursementDispatchPayload,
+  disbursementActiveConnection,
+  disbursementDispatchContext,
 ];
 
 export const LIVE_DISBURSEMENT_ITEM_STATUSES = LIVE_ITEM_STATUSES;

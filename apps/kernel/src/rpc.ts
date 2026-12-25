@@ -11665,7 +11665,32 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.disbursement_batch.list', input ?? { limit: 50 }, { actor, orgId })),
       ),
       batchPrepare: os.disbursement.batchPrepare.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.prepare', input, { actor, orgId })),
+        inFinance(context, async (orgId, actor) => {
+          const prepared = await runtime.execute<{
+            kind: string;
+            command: string;
+            title: string;
+            legalEntityId: string;
+            payload: {
+              provider: 'disbursement_tingee' | 'disbursement_sandbox';
+              legalEntityId: string;
+              supplierPaymentIds: string[];
+              totalAmount: string;
+            };
+          }>('finance.disbursement_batch.prepare', input, { actor, orgId });
+          await runtime.execute(
+            'kernel.proposal.request',
+            {
+              kind: prepared.kind,
+              command: prepared.command,
+              title: prepared.title,
+              payload: prepared.payload,
+              legalEntityId: prepared.legalEntityId,
+            },
+            { actor, orgId },
+          );
+          return prepared;
+        }),
       ),
       batchCancel: os.disbursement.batchCancel.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.cancel', input, { actor, orgId })),

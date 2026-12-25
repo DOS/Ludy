@@ -232,8 +232,12 @@ export const supplierPaymentBankFileExport = defineCommand({
     if (!hasFreshMfa(ctx.actor)) throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để thực hiện việc này');
     const ids = [...new Set(input.paymentIds.map((id) => id.toLowerCase()))].sort();
     const reexport = input.reexport === true;
-    // Marks each payment that is still approved, past its hold, with its pinned account still the supplier's active one and its invoice not voided (the read's checks again, on the rows locked now, so
-    // a change between the read and this step is caught), and never exported unless confirmed. Rows are locked in id order, so two overlapping files cannot deadlock. The guard stamps the time and counts.
+    // Acquire the deterministic ascending-id row lock FIRST in its own statement so READ COMMITTED snapshots
+    // after lock wakeup always observe committed disbursement_batch_item rows from any racing approve_dispatch.
+    await sql`
+      SELECT p.id FROM ludy_finance.supplier_payment p
+       WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY (${ids}::uuid[])
+       ORDER BY p.id FOR UPDATE OF p`.execute(ctx.trx);
     const { rows } = await sql<{ id: string; before: number }>`
       WITH picked AS (
         SELECT p.id FROM ludy_finance.supplier_payment p
