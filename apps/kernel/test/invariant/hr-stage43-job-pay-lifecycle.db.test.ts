@@ -100,6 +100,17 @@ const COMMANDS = hrCommands as unknown as readonly Endpoint[];
 const QUERIES = hrQueries as unknown as readonly Endpoint[];
 const isQuery = (name: string): boolean => QUERIES.some((q) => q.name === name);
 
+/** Runs `work` with `Date` pinned to 10:00 Vietnam time (`Asia/Ho_Chi_Minh`) on `dateIso`. */
+async function withVietnamDate<T>(dateIso: string, work: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(`${dateIso}T03:00:00Z`));
+  try {
+    return await work();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 /** One valid input for every `hr.job_pay_change.*` endpoint; the first test fails when one is missing here. */
 function inputs(employeeId: string, changeId: string): Record<string, Record<string, unknown>> {
   const draft = { employeeId, changeKind: 'raise', effectiveOn: '2030-11-01', newBaseWage: '21000000' };
@@ -111,7 +122,7 @@ function inputs(employeeId: string, changeId: string): Record<string, Record<str
     'hr.job_pay_change.approve': { changeId },
     'hr.job_pay_change.reject': { changeId, decisionNote: 'No' },
     'hr.job_pay_change.cancel': { changeId },
-    'hr.job_pay_change.apply_due': { changeId, asOfDate: '2031-01-01' },
+    'hr.job_pay_change.apply_due': { changeId },
     'hr.job_pay_change.brief_audit': {
       changeId,
       lang: 'vi',
@@ -265,7 +276,9 @@ suite('Stage 43 S43-5 Job & Pay Change Security Invariants (#12522)', () => {
         actor,
       );
     const applyDue = (changeId: string, asOfDate = '2030-06-01') =>
-      exec<HrJobPayChangeApplyDueResult>(admin, 'hr.job_pay_change.apply_due', { changeId, asOfDate });
+      withVietnamDate(asOfDate, () =>
+        exec<HrJobPayChangeApplyDueResult>(admin, 'hr.job_pay_change.apply_due', { changeId, asOfDate }),
+      );
     const statusOf = async (changeId: string) =>
       (
         await adminPool.query<{ status: string }>(
@@ -510,17 +523,19 @@ suite('Stage 43 S43-5 Job & Pay Change Security Invariants (#12522)', () => {
         }
       });
     }
-    await inContext(o, { userId: o.admin, role: 'admin', scope: branch.id }, async (call, trx) => {
-      // The batch run settles nothing outside the scope.
-      expect(await call('hr.job_pay_change.apply_due', { asOfDate: '2031-01-01' })).toMatchObject({ checkedCount: 0 });
-      const touched = await sql`UPDATE ludy_hr.employee_lifecycle_change SET updated_at = updated_at`.execute(trx);
-      expect(Number(touched.numAffectedRows ?? 0)).toBe(0);
-      await expect(
-        sql`INSERT INTO ludy_hr.employee_lifecycle_change
-              (org_id, legal_entity_id, employee_id, change_kind, effective_on, currency, new_job_title)
-            VALUES (${o.orgId}::uuid, ${o.legalEntityId}::uuid, ${a}::uuid, 'title_change', '2030-06-01', 'VND', 'x')`.execute(trx),
-      ).rejects.toMatchObject({ code: '42501' });
-    });
+    await withVietnamDate('2031-01-01', () =>
+      inContext(o, { userId: o.admin, role: 'admin', scope: branch.id }, async (call, trx) => {
+        // The batch run settles nothing outside the scope.
+        expect(await call('hr.job_pay_change.apply_due', { asOfDate: '2031-01-01' })).toMatchObject({ checkedCount: 0 });
+        const touched = await sql`UPDATE ludy_hr.employee_lifecycle_change SET updated_at = updated_at`.execute(trx);
+        expect(Number(touched.numAffectedRows ?? 0)).toBe(0);
+        await expect(
+          sql`INSERT INTO ludy_hr.employee_lifecycle_change
+                (org_id, legal_entity_id, employee_id, change_kind, effective_on, currency, new_job_title)
+              VALUES (${o.orgId}::uuid, ${o.legalEntityId}::uuid, ${a}::uuid, 'title_change', '2030-06-01', 'VND', 'x')`.execute(trx),
+        ).rejects.toMatchObject({ code: '42501' });
+      }),
+    );
     expect(await o.statusOf(change.id)).toBe('pending_approval');
     expect(await o.statusOf(scheduled.id)).toBe('scheduled');
 
