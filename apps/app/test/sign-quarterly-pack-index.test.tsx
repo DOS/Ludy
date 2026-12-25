@@ -7,6 +7,7 @@
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { enterpriseCheckDigit } from '@ludy/l10n-vn';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi as vitest } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
@@ -83,6 +84,14 @@ vitest.mock('../src/components/ai-action-button.tsx', async () => {
 import { QuarterlyPackPreviewCard } from '../src/components/sign/quarterly-pack-preview.tsx';
 import { MonthlyContractRegisterDrawer } from '../src/components/sign/monthly-contract-register.tsx';
 
+// Synthesize checksum-valid codes at runtime so no literal 10-digit MST appears in test source (Plan §8.7).
+const SYNTHETIC_MST_PREFIX = '990000001';
+const VALID_MST_10 = `${SYNTHETIC_MST_PREFIX}${enterpriseCheckDigit(SYNTHETIC_MST_PREFIX)}`;
+const VALID_MST_BRANCH = `${VALID_MST_10}-001`;
+const VALID_MST_DOTTED_BRANCH = `${VALID_MST_10.slice(0, 4)}.${VALID_MST_10.slice(4, 7)}.${VALID_MST_10.slice(7)}-001`;
+const PHONE_PASSING_CHECKSUM = `090123456${enterpriseCheckDigit('090123456')}`;
+const PHONE_FAILING_CHECKSUM = `091234567${((enterpriseCheckDigit('091234567') ?? 0) + 1) % 10}`;
+
 function makeEnvelope(overrides: Partial<SignEnvelopeSummary> = {}): SignEnvelopeSummary {
   return {
     id: '00000000-0000-7000-8000-000000000101',
@@ -109,7 +118,7 @@ function makeEnvelope(overrides: Partial<SignEnvelopeSummary> = {}): SignEnvelop
     folderName: '2026 - Q4',
     recipients: [
       {
-        displayName: 'Công ty TNHH Minh An (MST 0123456787)',
+        displayName: `Công ty TNHH Minh An (MST ${VALID_MST_10})`,
         initials: 'MA',
         status: 'signed',
         signerRole: 'signer',
@@ -287,20 +296,20 @@ describe('quarterly-pack-index pure helper', () => {
       id: 'mst-10',
       title: 'HD 10-digit',
       recipients: [
-        { displayName: 'Cong ty A - MST 0123456787', initials: 'CA', status: 'signed', signerRole: 'signer' },
+        { displayName: `Cong ty A - MST ${VALID_MST_10}`, initials: 'CA', status: 'signed', signerRole: 'signer' },
       ],
     });
     const withBranchMst = makeEnvelope({
       id: 'mst-13',
-      title: 'HD Branch MST 0123.456.787-001',
+      title: `HD Branch MST ${VALID_MST_DOTTED_BRANCH}`,
       recipients: [
         { displayName: 'Chi nhanh B', initials: 'CB', status: 'signed', signerRole: 'signer' },
       ],
     });
     const phoneOnlyEnv = makeEnvelope({
       id: 'mst-phone',
-      // 0901234564 passes mod-11 by coincidence, but has no MST label so it must be rejected.
-      title: 'HD Lien He 0901234564 va 0912345678',
+      // Phone passing mod-11 by coincidence has no MST label so it must be rejected.
+      title: `HD Lien He ${PHONE_PASSING_CHECKSUM} va ${PHONE_FAILING_CHECKSUM}`,
       recipients: [
         { displayName: 'Nguyen Van C', initials: 'NC', status: 'signed', signerRole: 'signer' },
       ],
@@ -314,7 +323,7 @@ describe('quarterly-pack-index pure helper', () => {
     });
     const ownOrgOnlyEnv = makeEnvelope({
       id: 'mst-own-org',
-      title: 'HD Chi Co MST Cong Ty Minh - MST 0123456787',
+      title: `HD Chi Co MST Cong Ty Minh - MST ${VALID_MST_10}`,
       recipients: [
         { displayName: 'Giam doc noi bo', initials: 'GD', status: 'signed', signerRole: 'signer' },
       ],
@@ -332,23 +341,23 @@ describe('quarterly-pack-index pure helper', () => {
       ['mst-role-label'],
       async () => ({
         signers: [
-          { signerRole: 'signer', name: 'Giam doc noi bo', roleLabel: 'Giam doc (MST 0123456787)' },
-          { signerRole: 'signer', name: 'Dai dien Doi Tac D', roleLabel: 'Dai dien khach hang (MST 0123456787-001)' },
+          { signerRole: 'signer', name: 'Giam doc noi bo', roleLabel: `Giam doc (MST ${VALID_MST_10})` },
+          { signerRole: 'signer', name: 'Dai dien Doi Tac D', roleLabel: `Dai dien khach hang (MST ${VALID_MST_BRANCH})` },
         ],
       }),
-      { orgTaxCode: '0123456787' },
+      { orgTaxCode: VALID_MST_10 },
     );
-    expect(fetched.mstByEnvelopeId['mst-role-label']).toBe('0123456787-001');
+    expect(fetched.mstByEnvelopeId['mst-role-label']).toBe(VALID_MST_BRANCH);
     expect(
       extractCounterpartyMstFromSigners(
-        [{ signerRole: 'signer', name: 'Noi bo', roleLabel: 'Giam doc (MST 0123456787)' }],
-        '0123456787',
+        [{ signerRole: 'signer', name: 'Noi bo', roleLabel: `Giam doc (MST ${VALID_MST_10})` }],
+        VALID_MST_10,
       ),
     ).toBeNull();
     // Unlabeled phone number in roleLabel must NOT be misclassified as MST
     expect(
       extractCounterpartyMstFromSigners(
-        [{ signerRole: 'signer', name: 'Khach hang', roleLabel: 'Giam doc 0912345678' }],
+        [{ signerRole: 'signer', name: 'Khach hang', roleLabel: `Giam doc ${PHONE_FAILING_CHECKSUM}` }],
         null,
       ),
     ).toBeNull();
@@ -362,13 +371,13 @@ describe('quarterly-pack-index pure helper', () => {
           throw new Error('network failure');
         }
         return {
-          signers: [{ signerRole: 'signer', name: 'Doi tac', roleLabel: 'Dai dien (MST 0123456787-001)' }],
+          signers: [{ signerRole: 'signer', name: 'Doi tac', roleLabel: `Dai dien (MST ${VALID_MST_BRANCH})` }],
         };
       },
       { concurrency: 4, sleep: async () => {} },
     );
     expect(Object.keys(bulkResult.mstByEnvelopeId)).toHaveLength(54);
-    expect(bulkResult.mstByEnvelopeId['bulk-54']).toBe('0123456787-001');
+    expect(bulkResult.mstByEnvelopeId['bulk-54']).toBe(VALID_MST_BRANCH);
     expect(bulkResult.failedEnvelopeIds).toEqual(['bulk-55']);
 
     const uncheckedSummary = buildQuarterlyPackSummary({
@@ -392,12 +401,12 @@ describe('quarterly-pack-index pure helper', () => {
     // Greedy regex regression: trailing date or space-separated digits must NOT corrupt MST
     const trailingDateEnv = makeEnvelope({
       id: 'mst-trailing-date',
-      title: 'HD MST 0123456787 10/2026',
+      title: `HD MST ${VALID_MST_10} 10/2026`,
       recipients: [],
     });
     const trailingDigitsEnv = makeEnvelope({
       id: 'mst-trailing-digits',
-      title: 'MST 0123456787 123',
+      title: `MST ${VALID_MST_10} 123`,
       recipients: [],
     });
     const regexSummary = buildQuarterlyPackSummary({
@@ -407,8 +416,8 @@ describe('quarterly-pack-index pure helper', () => {
       locale: 'vi',
     });
     const regexMap = new Map(regexSummary.rows.map((r) => [r.envelopeId, r]));
-    expect(regexMap.get('mst-trailing-date')).toMatchObject({ mst: '0123456787', mstStatus: 'found' });
-    expect(regexMap.get('mst-trailing-digits')).toMatchObject({ mst: '0123456787', mstStatus: 'found' });
+    expect(regexMap.get('mst-trailing-date')).toMatchObject({ mst: VALID_MST_10, mstStatus: 'found' });
+    expect(regexMap.get('mst-trailing-digits')).toMatchObject({ mst: VALID_MST_10, mstStatus: 'found' });
 
     // Unknown org tax code (unset or org.get error) marks rows not_checked instead of printing own MST
     const orgUnknownSummary = buildQuarterlyPackSummary({
@@ -454,13 +463,13 @@ describe('quarterly-pack-index pure helper', () => {
       quarter: 4,
       locale: 'vi',
       mstByEnvelopeId: fetched.mstByEnvelopeId,
-      orgTaxCode: '0123456787',
+      orgTaxCode: VALID_MST_10,
     });
 
     const byId = new Map(summary.rows.map((r) => [r.envelopeId, r]));
-    // 0123456787 matches orgTaxCode so it is skipped on ownOrgOnlyEnv and withEnterpriseMst
-    expect(byId.get('mst-13')).toMatchObject({ mst: '0123456787-001', missingMst: false });
-    expect(byId.get('mst-role-label')).toMatchObject({ mst: '0123456787-001', missingMst: false });
+    // VALID_MST_10 matches orgTaxCode so it is skipped on ownOrgOnlyEnv and withEnterpriseMst
+    expect(byId.get('mst-13')).toMatchObject({ mst: VALID_MST_BRANCH, missingMst: false });
+    expect(byId.get('mst-role-label')).toMatchObject({ mst: VALID_MST_BRANCH, missingMst: false });
     expect(byId.get('mst-phone')).toMatchObject({ mst: null, missingMst: true });
     expect(byId.get('mst-own-org')).toMatchObject({ mst: null, missingMst: true });
     expect(byId.has('hr-1')).toBe(false);
@@ -595,7 +604,7 @@ describe('QuarterlyPackPreviewCard SSR/DOM & MonthlyContractRegisterDrawer wirin
         envelopes={[]}
         slug="demo"
         orgName="Demo Co"
-        orgTaxCode="0123456787"
+        orgTaxCode={VALID_MST_10}
       />,
       'vi',
     );
