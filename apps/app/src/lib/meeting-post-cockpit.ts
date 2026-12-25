@@ -115,10 +115,12 @@ export interface MeetingPostCockpitProgress {
 export interface MeetingPostCockpitModel {
   steps: readonly MeetingPostCockpitStep[];
   progress: MeetingPostCockpitProgress;
-  /** True only when minutes are published and every applicable step is done. */
+  /** True only when minutes are published, no required step data is pending/errored, and every applicable step is done. */
   allDone: boolean;
   /** True when only unpublished draft content exists so remaining steps cannot complete yet. */
   awaitingPublish: boolean;
+  /** True when required module queries (`links.list` or `sign.envelope.by_source`) are pending or errored with no cached data. */
+  pendingData: boolean;
   isEmpty: boolean;
 }
 
@@ -127,6 +129,7 @@ export interface MeetingPostCockpitCopy {
   progressCounter: (completed: number, total: number) => string;
   progressSummaryAllDone: string;
   progressSummaryAwaitingPublish: string;
+  progressSummaryPendingData: string;
   progressSummaryPending: (remaining: number) => string;
   toggleCollapse: string;
   toggleExpand: string;
@@ -181,6 +184,7 @@ const EMPTY_COCKPIT_MODEL: MeetingPostCockpitModel = {
   },
   allDone: false,
   awaitingPublish: false,
+  pendingData: false,
   isEmpty: true,
 };
 
@@ -403,6 +407,10 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
   const total = steps.length;
   const percent = total === 0 ? 0 : Math.round((completed / total) * 100);
   const awaitingPublish = !publishedMinutes && total > 0;
+  const pendingLinksData = canWrite && (input.modules.crm || input.modules.projects) && !linksLoaded;
+  const pendingEsignData =
+    canWrite && input.modules.sign && input.minutesEsignOn && publishedMinutes && !envelopeLoaded;
+  const pendingData = pendingLinksData || pendingEsignData;
 
   return {
     steps,
@@ -413,8 +421,9 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
       ready,
       percent,
     },
-    allDone: publishedMinutes && total > 0 && completed === total,
+    allDone: publishedMinutes && !pendingData && total > 0 && completed === total,
     awaitingPublish,
+    pendingData,
     isEmpty: total === 0,
   };
 }
@@ -560,6 +569,7 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
     progressCounter: (completed, total) => `${completed}/${total} hoàn tất`,
     progressSummaryAllDone: 'Đã hoàn tất mọi bước sau họp áp dụng.',
     progressSummaryAwaitingPublish: 'Biên bản chưa công bố, hãy duyệt và công bố để mở các bước gửi đi.',
+    progressSummaryPendingData: 'Đang kiểm tra trạng thái liên kết và ký điện tử.',
     progressSummaryPending: (remaining) =>
       remaining === 1 ? 'Còn 1 bước cần xử lý.' : `Còn ${remaining} bước cần xử lý.`,
     toggleCollapse: 'Thu gọn',
@@ -685,6 +695,7 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
     progressCounter: (completed, total) => `${completed}/${total} done`,
     progressSummaryAllDone: 'All applicable post-meeting steps are complete.',
     progressSummaryAwaitingPublish: 'Minutes are still in draft; review and publish to unlock sharing and eSign steps.',
+    progressSummaryPendingData: 'Checking linked records and eSign status.',
     progressSummaryPending: (remaining) =>
       remaining === 1 ? '1 step left to complete.' : `${remaining} steps left to complete.`,
     toggleCollapse: 'Collapse',

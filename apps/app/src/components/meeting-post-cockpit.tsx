@@ -53,6 +53,9 @@ export interface MeetingPostCockpitProps {
   onOpenQuickShare?: ((tab: PostMeetingQuickShareTab) => void) | undefined;
   /** Optional route-owned live announcement sink so tab switches that unmount the cockpit still announce reliably. */
   onAnnounce?: ((message: string) => void) | undefined;
+  /** Optional controlled collapsed state so tab switches preserve the user's collapse choice within a meeting. */
+  collapsed?: boolean | undefined;
+  onCollapsedChange?: ((collapsed: boolean) => void) | undefined;
 }
 
 const EMPTY_LINKS: readonly MeetingLink[] = [];
@@ -112,6 +115,8 @@ export function MeetingPostCockpit({
   onOpenLinksSection,
   onOpenQuickShare,
   onAnnounce,
+  collapsed,
+  onCollapsedChange,
 }: MeetingPostCockpitProps) {
   const locale = resolveCockpitLocale(useLocale());
   const copy = getMeetingPostCockpitCopy(locale);
@@ -122,7 +127,9 @@ export function MeetingPostCockpit({
 
   const scopeKey = `${slug}\u0000${orgId}\u0000${meetingId}`;
   const [collapsedScope, setCollapsedScope] = useState<{ scopeKey: string; collapsed: boolean } | null>(null);
-  const [announcementState, setAnnouncementState] = useState<{ scopeKey: string; message: string } | null>(null);
+  const [announcementState, setAnnouncementState] = useState<{ scopeKey: string; message: string; seq: number } | null>(
+    null,
+  );
   const pendingFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -144,8 +151,14 @@ export function MeetingPostCockpit({
     }
   }, [scopeKey]);
 
-  const isOpen = collapsedScope?.scopeKey === scopeKey ? !collapsedScope.collapsed : true;
+  const isOpen =
+    collapsed !== undefined
+      ? !collapsed
+      : collapsedScope?.scopeKey === scopeKey
+        ? !collapsedScope.collapsed
+        : true;
   const visibleAnnouncement = announcementState?.scopeKey === scopeKey ? announcementState.message : '';
+  const visibleAnnouncementSeq = announcementState?.scopeKey === scopeKey ? announcementState.seq : 0;
 
   // Passive cache observers only (enabled: false -> 0 extra RPCs on mount).
   // Always spread the real oRPC queryOptions on live keys so an enabled sibling's invalidation/refetch
@@ -275,7 +288,7 @@ export function MeetingPostCockpit({
       onAnnounce(message);
       return;
     }
-    setAnnouncementState({ scopeKey, message });
+    setAnnouncementState((prev) => ({ scopeKey, message, seq: (prev?.seq ?? 0) + 1 }));
   };
 
   const runAction = (action: MeetingPostCockpitAction) => {
@@ -328,7 +341,9 @@ export function MeetingPostCockpit({
     ? copy.progressSummaryAllDone
     : remainingCount > 0
       ? copy.progressSummaryPending(remainingCount)
-      : copy.progressSummaryAwaitingPublish;
+      : model.pendingData
+        ? copy.progressSummaryPendingData
+        : copy.progressSummaryAwaitingPublish;
 
   return (
     <section
@@ -339,7 +354,7 @@ export function MeetingPostCockpit({
     >
       {!onAnnounce && (
         <div role="status" aria-live="polite" className="sr-only" data-testid="meeting-post-cockpit-live">
-          {visibleAnnouncement}
+          {visibleAnnouncement ? <span key={visibleAnnouncementSeq}>{visibleAnnouncement}</span> : null}
         </div>
       )}
 
@@ -366,7 +381,14 @@ export function MeetingPostCockpit({
           variant="ghost"
           aria-expanded={isOpen}
           aria-controls={panelId}
-          onClick={() => setCollapsedScope({ scopeKey, collapsed: isOpen })}
+          onClick={() => {
+            const nextCollapsed = isOpen;
+            if (onCollapsedChange) {
+              onCollapsedChange(nextCollapsed);
+            } else {
+              setCollapsedScope({ scopeKey, collapsed: nextCollapsed });
+            }
+          }}
           className="h-8 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
           data-testid="meeting-post-cockpit-toggle"
         >

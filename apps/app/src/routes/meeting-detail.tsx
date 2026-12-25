@@ -1129,8 +1129,15 @@ export function MeetingDetailPage() {
   const [externalSeek, setExternalSeek] = useState<{ second: number; token: number } | undefined>(undefined);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const [contextSuggestDismissed, setContextSuggestDismissed] = useState(false);
+  const [cockpitCollapsed, setCockpitCollapsed] = useState(false);
   const [linksSectionOpen, setLinksSectionOpen] = useState(true);
-  const [cockpitLiveAnnouncement, setCockpitLiveAnnouncement] = useState('');
+  const [cockpitLiveAnnouncement, setCockpitLiveAnnouncement] = useState<{ message: string; seq: number }>({
+    message: '',
+    seq: 0,
+  });
+  const handleCockpitAnnounce = useCallback((message: string) => {
+    setCockpitLiveAnnouncement((prev) => ({ message, seq: prev.seq + 1 }));
+  }, []);
   const cockpitTabFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [followupGroup, setFollowupGroup] = useState<'all' | 'analysis' | 'history'>('all');
   const hubJumpTokenRef = useRef(0);
@@ -1177,8 +1184,9 @@ export function MeetingDetailPage() {
     setExternalSeek(undefined);
     setRoadmapSignalOpen(false);
     setContextSuggestDismissed(false);
+    setCockpitCollapsed(false);
     setLinksSectionOpen(true);
-    setCockpitLiveAnnouncement('');
+    setCockpitLiveAnnouncement((prev) => (prev.message === '' ? prev : { message: '', seq: prev.seq + 1 }));
     if (cockpitTabFocusTimerRef.current !== null) {
       clearTimeout(cockpitTabFocusTimerRef.current);
       cockpitTabFocusTimerRef.current = null;
@@ -1912,7 +1920,9 @@ export function MeetingDetailPage() {
           </div>
 
           <div role="status" aria-live="polite" className="sr-only" data-testid="meeting-detail-cockpit-live">
-            {cockpitLiveAnnouncement}
+            {cockpitLiveAnnouncement.message ? (
+              <span key={cockpitLiveAnnouncement.seq}>{cockpitLiveAnnouncement.message}</span>
+            ) : null}
           </div>
 
           {activeTab === 'summary' && (
@@ -1945,7 +1955,9 @@ export function MeetingDetailPage() {
                   onJumpToAnchor={handleHubJumpToAnchor}
                   onSelectTab={handleCockpitSelectTab}
                   onOpenLinksSection={handleOpenLinksSection}
-                  onAnnounce={setCockpitLiveAnnouncement}
+                  onAnnounce={handleCockpitAnnounce}
+                  collapsed={cockpitCollapsed}
+                  onCollapsedChange={setCockpitCollapsed}
                   {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
                 />
               )}

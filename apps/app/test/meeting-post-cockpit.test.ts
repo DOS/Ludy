@@ -421,12 +421,51 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
     expect(getMeetingPostCockpitCopy('en').stepDetail(draftStep)).toContain('draft eSign envelope');
     expect(getMeetingPostCockpitCopy('en').primaryActionLabel(draftStep)).toBe('View / continue draft');
 
-    // Omitted while sign.envelope.by_source query is pending/errored without cached envelope.
-    expect(
-      buildMeetingPostCockpitModel(baseInput({ envelopeLoaded: false, minutesEnvelope: null })).steps.some(
-        (s) => s.id === 'send_esign',
-      ),
-    ).toBe(false);
+    // Omitted while sign.envelope.by_source query is pending/errored without cached envelope,
+    // and marks pendingData=true so allDone stays false even if remaining steps are done.
+    const pendingEsignModel = buildMeetingPostCockpitModel(
+      baseInput({
+        links: [makeLink('party', PARTY_ID, 'KH A')],
+        results: makeResults({ items: [{ id: 'a1', stage: 'published', status: 'accepted', clean: false }] as unknown as MeetingResults['items'] }),
+        postHubInput: makeHub({ followupSent: true }),
+        envelopeLoaded: false,
+        minutesEnvelope: null,
+      }),
+    );
+    expect(pendingEsignModel.steps.some((s) => s.id === 'send_esign')).toBe(false);
+    expect(pendingEsignModel.pendingData).toBe(true);
+    expect(pendingEsignModel.allDone).toBe(false);
+
+    // Same for pending/errored links.list when CRM or Projects is enabled: pendingData=true blocks false allDone.
+    const pendingLinksModel = buildMeetingPostCockpitModel(
+      baseInput({
+        linksLoaded: false,
+        links: [],
+        results: makeResults({ items: [{ id: 'a1', stage: 'published', status: 'accepted', clean: false }] as unknown as MeetingResults['items'] }),
+        postHubInput: makeHub({ followupSent: true }),
+        minutesEnvelope: makeEnvelope({ status: 'completed', stale: false }),
+        envelopeLoaded: true,
+      }),
+    );
+    expect(pendingLinksModel.steps.some((s) => s.id === 'link_record')).toBe(false);
+    expect(pendingLinksModel.pendingData).toBe(true);
+    expect(pendingLinksModel.allDone).toBe(false);
+
+    // Viewers (non-writable) are NOT blocked from allDone when envelopeLoaded/linksLoaded is false.
+    const viewerAllDoneModel = buildMeetingPostCockpitModel(
+      baseInput({
+        isRecorder: false,
+        orgRole: 'viewer',
+        linksLoaded: false,
+        envelopeLoaded: false,
+        results: makeResults({
+          isRecorder: false,
+          items: [{ id: 'a1', stage: 'published', status: 'accepted', clean: false }] as unknown as MeetingResults['items'],
+        }),
+      }),
+    );
+    expect(viewerAllDoneModel.pendingData).toBe(false);
+    expect(viewerAllDoneModel.allDone).toBe(true);
 
     // Non-recorder member sees step ONLY if an existing envelope exists.
     expect(

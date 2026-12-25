@@ -908,10 +908,26 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
     expect(onAnnounce).toHaveBeenCalledTimes(1);
   });
 
-  it('omits Step 4 while sign query is pending or errored without data, and preserves cached envelope on failed background refetch', async () => {
-    seedCache({ links: [makeLink('party', PARTY_ID, 'KH A')] });
+  it('omits Step 4 while sign query is pending or errored without data, prevents false allDone on pending/errored links or eSign, and preserves cached envelope on failed background refetch', async () => {
+    const allAcceptedResults = makeResults({
+      items: [{ id: 'a1', stage: 'published', status: 'accepted', clean: false }] as unknown as MeetingResults['items'],
+    });
+    const allDoneHub = makeHub({ canEmailFollowup: true, followupSent: true });
 
-    // 1. Pending sign query (no cached data) -> omits send_esign instead of flashing Ready / Send eSign.
+    // 0. Pending links query with all other steps done -> omits link_record and shows neutral pendingData summary (NOT green allDone).
+    seedCache({
+      signItems: [
+        {
+          envelopeId: ENVELOPE_ID,
+          sourceId: MEETING_ID_A,
+          status: 'completed',
+          stale: false,
+          signedCount: 2,
+          signerCount: 2,
+          updatedAt: '2026-12-25T03:00:00Z',
+        } as unknown as SignEnvelopeBySourceItem,
+      ],
+    });
     await renderCockpit(
       <MeetingPostCockpit
         slug="acme"
@@ -919,8 +935,34 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
         meetingId={MEETING_ID_A}
         isRecorder={true}
         orgRole="owner"
-        results={makeResults({ items: [] })}
-        postHubInput={makeHub({ canEmailFollowup: true })}
+        results={allAcceptedResults}
+        postHubInput={allDoneHub}
+        minutesEsignOn={true}
+        canCreateMinutesEnvelope={true}
+        canQuickShare={false}
+        onJumpToAnchor={vi.fn()}
+        onSelectTab={vi.fn()}
+        onOpenLinksSection={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-step-link_record"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-summary"]')?.textContent).toContain('Đang kiểm tra');
+
+    // Reset cache for pending / errored sign query checks with every other step done.
+    state.client.clear();
+    seedCache({ links: [makeLink('party', PARTY_ID, 'KH A')] });
+
+    // 1. Pending sign query (no cached data) with all other steps done -> omits send_esign and shows neutral pendingData summary (NOT green allDone or draft copy).
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="owner"
+        results={allAcceptedResults}
+        postHubInput={allDoneHub}
         minutesEsignOn={true}
         canCreateMinutesEnvelope={true}
         canQuickShare={false}
@@ -931,8 +973,9 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
       'vi',
     );
     expect(container.querySelector('[data-testid="meeting-post-cockpit-step-send_esign"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-summary"]')?.textContent).toContain('Đang kiểm tra');
 
-    // 2. Initial sign query error (no cached data) -> still omits send_esign.
+    // 2. Initial sign query error (no cached data) with all other steps done -> still omits send_esign and avoids false allDone.
     const signQueryKey = orpc.sign.envelope.by_source.queryOptions({
       input: { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID_A] },
     }).queryKey;
@@ -950,8 +993,8 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
         meetingId={MEETING_ID_A}
         isRecorder={true}
         orgRole="owner"
-        results={makeResults({ items: [] })}
-        postHubInput={makeHub({ canEmailFollowup: true })}
+        results={allAcceptedResults}
+        postHubInput={allDoneHub}
         minutesEsignOn={true}
         canCreateMinutesEnvelope={true}
         canQuickShare={false}
@@ -962,8 +1005,10 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
       'vi',
     );
     expect(container.querySelector('[data-testid="meeting-post-cockpit-step-send_esign"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-summary"]')?.textContent).toContain('Đang kiểm tra');
 
-    // 3. Cached sent envelope survives a failed background refetch instead of reverting to Ready / Send eSign.
+    // 3. Cached sent envelope survives a failed background refetch instead of reverting to Ready / Send eSign,
+    // and now that every applicable step is done, shows allDone summary.
     state.client.getQueryCache().build(state.client, { queryKey: signQueryKey }).setState({
       status: 'error',
       error: new Error('transient network error'),
@@ -990,8 +1035,8 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
         meetingId={MEETING_ID_A}
         isRecorder={true}
         orgRole="owner"
-        results={makeResults({ items: [] })}
-        postHubInput={makeHub({ canEmailFollowup: true })}
+        results={allAcceptedResults}
+        postHubInput={allDoneHub}
         minutesEsignOn={true}
         canCreateMinutesEnvelope={true}
         canQuickShare={false}
@@ -1002,5 +1047,80 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
       'vi',
     );
     expect(container.querySelector('[data-testid="meeting-post-cockpit-step-send_esign"]')?.getAttribute('data-status')).toBe('done');
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-summary"]')?.textContent).toContain('Đã hoàn tất mọi bước');
+  });
+
+  it('supports controlled collapsed state across unmount/remount and remounts live region span on repeated identical clicks', async () => {
+    seedCache({ links: [makeLink('party', PARTY_ID, 'KH A')], signItems: [] });
+
+    let collapsed = false;
+    const setCollapsed = vi.fn((next: boolean) => {
+      collapsed = next;
+    });
+
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="owner"
+        results={makeResults()}
+        postHubInput={makeHub()}
+        minutesEsignOn={true}
+        canCreateMinutesEnvelope={true}
+        canQuickShare={false}
+        onJumpToAnchor={vi.fn()}
+        onSelectTab={vi.fn()}
+        onOpenLinksSection={vi.fn()}
+        collapsed={collapsed}
+        onCollapsedChange={setCollapsed}
+      />,
+      'vi',
+    );
+
+    // Click same action twice -> live region child node is replaced (fresh key) so screen readers re-announce.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-post-cockpit-action-review_actions"]')!);
+    });
+    const firstSpan = container.querySelector('[data-testid="meeting-post-cockpit-live"]')?.querySelector('span') ?? null;
+    expect(firstSpan).not.toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-post-cockpit-action-review_actions"]')!);
+    });
+    const secondSpan = container.querySelector('[data-testid="meeting-post-cockpit-live"]')?.querySelector('span') ?? null;
+    expect(secondSpan).not.toBeNull();
+    expect(secondSpan).not.toBe(firstSpan);
+
+    // Toggle controlled collapsed state -> stays collapsed across simulated tab unmount + remount.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-post-cockpit-toggle"]')!);
+    });
+    expect(setCollapsed).toHaveBeenLastCalledWith(true);
+    expect(collapsed).toBe(true);
+
+    // Simulate switching away from Summary tab (unmount cockpit) and returning with controlled collapsed=true.
+    await renderCockpit(<div data-testid="other-tab" />, 'vi');
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="owner"
+        results={makeResults()}
+        postHubInput={makeHub()}
+        minutesEsignOn={true}
+        canCreateMinutesEnvelope={true}
+        canQuickShare={false}
+        onJumpToAnchor={vi.fn()}
+        onSelectTab={vi.fn()}
+        onOpenLinksSection={vi.fn()}
+        collapsed={collapsed}
+        onCollapsedChange={setCollapsed}
+      />,
+      'vi',
+    );
+    expect(container.querySelector('[data-testid="meeting-post-cockpit"]')?.getAttribute('data-open')).toBe('false');
   });
 });
