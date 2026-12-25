@@ -1022,8 +1022,12 @@ describe('Wave 47E QA (6): 375px Mobile >=44px touch-target, wrapping, paired la
       }),
       'vi',
     );
-    expect(standeeHtml).toMatch(/<p[^>]*\[overflow-wrap:anywhere\][^>]*data-testid="qr-standee-preview-company"/);
-    expect(standeeHtml).toMatch(/<p[^>]*\[overflow-wrap:anywhere\][^>]*data-testid="qr-standee-preview-title"/);
+    const companyTag =
+      standeeHtml.match(/<p[^>]*data-testid="qr-standee-preview-company"[^>]*>/)?.[0] ?? '';
+    expect(companyTag).toContain('[overflow-wrap:anywhere]');
+    const titleTag =
+      standeeHtml.match(/<p[^>]*data-testid="qr-standee-preview-title"[^>]*>/)?.[0] ?? '';
+    expect(titleTag).toContain('[overflow-wrap:anywhere]');
 
     const checklistHtml = renderLocaleStrict(
       h(StudioFieldChecklist, {
@@ -1035,7 +1039,12 @@ describe('Wave 47E QA (6): 375px Mobile >=44px touch-target, wrapping, paired la
       }),
       'vi',
     );
-    expect(checklistHtml).toMatch(/<button[^>]*h-auto[^>]*min-h-11[^>]*\[overflow-wrap:anywhere\][^>]*data-testid="studio-field-checklist-guard-jump"/);
+    const guardJumpTag =
+      checklistHtml.match(/<button[^>]*data-testid="studio-field-checklist-guard-jump"[^>]*>/)?.[0] ?? '';
+    expect(guardJumpTag).not.toBe('');
+    for (const cls of ['h-auto', 'min-h-11', 'whitespace-normal', '[overflow-wrap:anywhere]']) {
+      expect(guardJumpTag).toContain(cls);
+    }
   });
 });
 
