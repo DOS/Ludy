@@ -517,7 +517,7 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
       expect(html).toContain('data-testid="ar-collection-tier-standard"');
       expect(html).toContain('data-testid="ar-collection-chronic-badge"');
       expect(html).toContain('href="/global-co/payment-reminders"');
-      expect(html).toContain('$1,100.20');
+      expect(html).toContain(locale === 'vi' ? '1.100,20' : '$1,100.20');
       expect(html).toContain(locale === 'vi' ? '276,4' : '276.4');
       expect(html).not.toContain('data-testid="ar-collection-priority-truncated"');
       // Zero VN-only leaks on Global pack.
