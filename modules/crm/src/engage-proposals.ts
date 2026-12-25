@@ -718,6 +718,7 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
       WHERE org_id = ${ctx.orgId}::uuid AND order_id = ${order.id}::uuid
       ORDER BY position ASC
       FOR UPDATE`.execute(ctx.trx);
+    const nextPending = milestoneRows.find((m) => m.status === 'pending');
     let targetMilestoneId: string | null = null;
     let targetMilestoneCode: string | null = null;
     if (input.payload.milestoneId) {
@@ -728,13 +729,19 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
       if (target.status !== 'pending') {
         throw new DomainError('MILESTONE_ALREADY_SETTLED', 409, 'Đợt thanh toán này đã được xử lý nên không gửi nhắc nữa');
       }
+      if (nextPending && target.id !== nextPending.id) {
+        throw new DomainError(
+          'ORDER_MILESTONE_INVALID',
+          409,
+          'Chỉ gửi liên kết thanh toán cho đợt tiếp theo đang chờ thu tiền',
+        );
+      }
       if (target.proposed_ref_id !== null) {
         throw new DomainError('MILESTONE_PROPOSAL_PENDING', 409, 'Đợt thanh toán này đang có khoản khớp sao kê chờ xác nhận');
       }
       targetMilestoneId = target.id;
       targetMilestoneCode = target.payment_code;
     } else if (milestoneRows.length > 0) {
-      const nextPending = milestoneRows.find((m) => m.status === 'pending');
       if (!nextPending) {
         throw new DomainError('ORDER_ALREADY_PAID', 409, 'Tất cả các đợt thanh toán của đơn hàng này đã được xử lý');
       }
