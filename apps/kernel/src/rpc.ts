@@ -12906,6 +12906,9 @@ export function createRpcHandler(
       statementLineDrilldown: os.ledger.statementLineDrilldown.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.statement.line_drilldown', input, { actor, orgId })),
       ),
+      cashBasisPnl: os.ledger.cashBasisPnl.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.statements.cash_basis_pnl', input, { actor, orgId })),
+      ),
       statementVarianceCommentary: os.ledger.statementVarianceCommentary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { period, legalEntityId, lang } = input;

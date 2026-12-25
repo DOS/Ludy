@@ -23,10 +23,12 @@ import {
   STATEMENT_DRILLDOWN_LIMIT_MAX,
   STATEMENT_DRILLDOWN_MAX_SPAN_DAYS,
   isInternationalRegime,
+  zCashBasisPnlInput,
   zId,
   zLedgerPeriod,
   zStatementLineDrilldownInput,
   type AccountingRegime,
+  type CashBasisPnl,
   type InternationalAccountingRegime,
   type InternationalStatementsPayload,
   type IntlReportLineOut,
@@ -54,6 +56,7 @@ import {
   type CashFlowEntry,
 } from './domain/b03-cash-flow.ts';
 import { buildB09Notes, type B09NotesReport, type B09PartyInfo, type B09RawRow } from './domain/b09-notes.ts';
+import { buildAccrualToCashBridge, buildCashBasisPnl } from './domain/cash-basis-pnl.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import {
   buildInternationalBalanceSheet,
@@ -84,7 +87,7 @@ import {
   type RawAccountBalanceRow,
 } from './domain/statement-variance.ts';
 import { CLOSING_ACCOUNT, buildB01, buildB02, type ReportEntry, type ReportLine, type ReportLineDef, type UnmappedBalance } from './domain/tt133-reports.ts';
-import { b01For, b02LinesFor, type StatementsRegime } from './domain/tt99-reports.ts';
+import { b01For, b02LinesFor, B02_ROLES, type StatementsRegime } from './domain/tt99-reports.ts';
 import { effectiveBooksRegime, hasMixedChartSpans, statementsBooks } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -416,7 +419,7 @@ export function balances(
 }
 
 type Part = 'b01' | 'b02' | 'start' | 'last_year' | 'previous';
-type RawCashLine = [string, boolean, string, string, string, boolean?];
+export type RawCashLine = [string, boolean, string, string, string, boolean?];
 type RawB09Row = { account_code: string; party_id: string | null; debit: string | null; credit: string | null };
 type RawB09Party = { id: string; name: string; tax_code: string | null };
 
@@ -433,7 +436,7 @@ interface SnapshotResult {
 
 const emptySplit = (): Record<Part, BalanceRow[]> => ({ b01: [], b02: [], start: [], last_year: [], previous: [] });
 
-function groupCashEntries(raw: ReadonlyArray<RawCashLine>): IntlCashFlowEntry[] {
+export function groupCashEntries(raw: ReadonlyArray<RawCashLine>): IntlCashFlowEntry[] {
   const byId = new Map<string, { entryId: string; reversal: boolean; fxRevaluation?: boolean; lines: CashFlowEntry['lines'][number][] }>();
   for (const [entryId, reversal, accountCode, debit, credit, fxRevaluation] of raw) {
     let entry = byId.get(entryId);
@@ -497,7 +500,7 @@ const cashOpeningSql = (
     AND ${prefixDisjunctionSql(sql.ref('l.account_code'), cashPrefixes)}
 )`;
 
-const cashEntriesSql = (
+export const cashEntriesSql = (
   ctx: QueryContext,
   legalEntityId: string,
   from: string,
@@ -2252,6 +2255,144 @@ export const statementsPeriodQuery = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Không thể tự chọn tháng kết thúc năm tài chính');
     }
     return comparedStatements(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), input.fiscalYearEndMonth);
+  },
+});
+
+function dayBeforeIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number) as [number, number, number];
+  const prev = new Date(Date.UTC(y, m - 1, d - 1));
+  return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}-${String(prev.getUTCDate()).padStart(2, '0')}`;
+}
+
+function sumNetBalance(rows: ReadonlyArray<BalanceRow>, side: 'debit' | 'credit'): string {
+  let total = money(0);
+  for (const r of rows) {
+    const d = parseDecimal(r.debit ?? '0');
+    const c = parseDecimal(r.credit ?? '0');
+    total = total.plus(side === 'debit' ? d.minus(c) : c.minus(d));
+  }
+  return canonical(total);
+}
+
+export const cashBasisPnlQuery = defineQuery({
+  name: 'finance.statements.cash_basis_pnl',
+  input: zCashBasisPnlInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<CashBasisPnl> => {
+    const [legalEntityId, bookCurrency] = await Promise.all([
+      resolveLegalEntity(ctx, input.legalEntityId),
+      orgBookCurrency(ctx),
+    ]);
+    const fyEndMonth = await readFiscalYearEndMonth(ctx, legalEntityId);
+    const period = ledgerPeriod(input.period, fyEndMonth);
+    const spans = [{ from: period.from, to: period.to }];
+    const eff = await effectiveBooksRegime(ctx, legalEntityId, period.to);
+    const isIntl = isInternationalRegime(eff.regime);
+    const books = isIntl
+      ? { regime: eff.regime, mixedCharts: await hasMixedChartSpans(ctx, legalEntityId, eff.regime, spans) }
+      : await statementsBooks(ctx, legalEntityId, period.to, spans);
+    const regime = books.regime;
+    const tagTouches521 = regime === 'tt99';
+    const cashPrefixes: readonly string[] = isInternationalRegime(regime)
+      ? [
+          accountFor(regime, 'cash_on_hand'),
+          accountFor(regime, 'bank_account'),
+          accountFor(regime, 'cash_in_transit'),
+        ]
+      : regime === 'tt99'
+        ? ['111', '112', '113']
+        : ['111', '112'];
+    const arPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_receivable') : '131';
+    const apPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_payable') : '331';
+    const depPrefixes: readonly string[] = isInternationalRegime(regime)
+      ? [accountFor(regime, 'accumulated_depreciation'), accountFor(regime, 'accumulated_amortization')]
+      : ['214'];
+    const openDate = dayBeforeIso(period.from);
+
+    const balQuery = b02SnapshotBalances(ctx, legalEntityId, period.from, period.to, tagTouches521, regime)
+      .select(sql.lit('b02').as('part'))
+      .unionAll(
+        withFalseTouches521(balances(ctx, legalEntityId, null, openDate, false, [arPrefix], undefined, regime))
+          .select(sql.lit('ar_open').as('part')),
+      )
+      .unionAll(
+        withFalseTouches521(balances(ctx, legalEntityId, null, period.to, false, [arPrefix], undefined, regime))
+          .select(sql.lit('ar_close').as('part')),
+      )
+      .unionAll(
+        withFalseTouches521(balances(ctx, legalEntityId, null, openDate, false, [apPrefix], undefined, regime))
+          .select(sql.lit('ap_open').as('part')),
+      )
+      .unionAll(
+        withFalseTouches521(balances(ctx, legalEntityId, null, period.to, false, [apPrefix], undefined, regime))
+          .select(sql.lit('ap_close').as('part')),
+      )
+      .unionAll(
+        withFalseTouches521(balances(ctx, legalEntityId, period.from, period.to, true, depPrefixes, undefined, regime))
+          .select(sql.lit('dep').as('part')),
+      );
+
+    interface CashPnlSnapshotRow {
+      balances: Array<BalanceRow & { part: string }>;
+      cash_lines: RawCashLine[];
+    }
+    const { rows } = await sql<CashPnlSnapshotRow>`
+      WITH bal AS (${balQuery})
+      SELECT
+        (SELECT coalesce(json_agg(json_build_object('part', b.part, 'account_code', b.account_code, 'party_id', b.party_id, 'reversal', b.reversal, 'debit', b.debit::text, 'credit', b.credit::text, 'touches_521', b.touches_521)), '[]'::json) FROM bal AS b) AS balances,
+        ${cashEntriesSql(ctx, legalEntityId, period.from, period.to, cashPrefixes)} AS cash_lines
+    `.execute(ctx.trx);
+
+    const row = rows[0];
+    if (!row) throw new Error('the cash-basis P&L snapshot returned no row');
+    const byPart: Record<string, BalanceRow[]> = {};
+    for (const { part, ...b } of row.balances) (byPart[part] ??= []).push(b);
+
+    let accrualNetProfit: string;
+    if (isInternationalRegime(regime)) {
+      const tb = trialBalanceFromEntries(asEntries(byPart.b02 ?? [], period.from, legalEntityId, bookCurrency), {
+        legalEntityId,
+        from: period.from,
+        to: period.to,
+        bookCurrency,
+        excludeAccountPrefixes: [accountFor(regime, 'pnl_summary')],
+      });
+      accrualNetProfit = buildInternationalIncomeStatement(regime, tb, { currency: bookCurrency }).profitBeforeTax;
+    } else {
+      const b02 = buildB02(
+        asEntries(byPart.b02 ?? [], period.from, legalEntityId, bookCurrency),
+        legalEntityId,
+        period.from,
+        period.to,
+        bookCurrency,
+        b02LinesFor(regime),
+      );
+      const profitCode = B02_ROLES[regime].profit;
+      accrualNetProfit = b02.lines.find((l) => l.code === profitCode)?.amount ?? '0';
+    }
+
+    const cashPnl = buildCashBasisPnl(groupCashEntries(row.cash_lines ?? []), regime, bookCurrency);
+    const bridge = buildAccrualToCashBridge({
+      regime,
+      accrualNetProfit,
+      cashNetOperatingProfit: cashPnl.cashNetOperatingProfit,
+      arOpening: sumNetBalance(byPart.ar_open ?? [], 'debit'),
+      arClosing: sumNetBalance(byPart.ar_close ?? [], 'debit'),
+      apOpening: sumNetBalance(byPart.ap_open ?? [], 'credit'),
+      apClosing: sumNetBalance(byPart.ap_close ?? [], 'credit'),
+      depreciationPeriod: sumNetBalance(byPart.dep ?? [], 'credit'),
+    });
+
+    return {
+      period: period.period,
+      from: period.from,
+      to: period.to,
+      regime,
+      currency: bookCurrency,
+      ...cashPnl,
+      bridge,
+      ...(books.mixedCharts ? { mixedCharts: true } : {}),
+    };
   },
 });
 

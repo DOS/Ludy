@@ -6,15 +6,17 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode }
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import { isGlobalPack, type StatementKind, type StatementVarianceMap } from '@ludy/kernel-contract';
+import { isGlobalPack, type AccountingBasis, type StatementKind, type StatementVarianceMap } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
+import { CashVsAccrualBridgeCard } from '../components/cash-vs-accrual-bridge.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import {
   InternationalStatementsPanel,
@@ -948,14 +950,78 @@ function Statements({
   // B02 reads against the same period a year earlier unless the user picks the period before (a month or a quarter).
   const [compare, setCompare] = useState<StatementCompare>('last_year');
   const [intlCompareMode, setIntlCompareMode] = useState<InternationalCompareMode>('both');
+  const [pnlBasis, setPnlBasis] = useState<AccountingBasis>('accrual');
+  const locale = useLocale();
+  const cashPnlQuery = useQuery({
+    ...orpc.ledger.cashBasisPnl.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }),
+    enabled: entity.ready && orgMatchesSlug && pnlBasis === 'cash',
+  });
   useEffect(() => {
     setCompare('last_year');
     setIntlCompareMode('both');
+    setPnlBasis('accrual');
   }, [slug, entity.legalEntityId]);
   useEffect(() => {
     setActiveDrilldown(null);
     drilldownTriggerRef.current = null;
-  }, [slug, entity.legalEntityId, period, compare, intlCompareMode]);
+  }, [slug, entity.legalEntityId, period, compare, intlCompareMode, pnlBasis]);
+
+  const basisToggle = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <SegmentedControl
+        value={pnlBasis}
+        onValueChange={setPnlBasis}
+        size="sm"
+        aria-label={t('cashBasis.toggleLabel')}
+        data-testid="statements-basis-toggle"
+      >
+        <SegmentedControlItem
+          value="accrual"
+          className="min-h-11 md:min-h-8 pointer-coarse:min-h-11"
+          data-testid="statements-basis-accrual"
+        >
+          {t('cashBasis.accrual')}
+        </SegmentedControlItem>
+        <SegmentedControlItem
+          value="cash"
+          className="min-h-11 md:min-h-8 pointer-coarse:min-h-11"
+          data-testid="statements-basis-cash"
+        >
+          {t('cashBasis.cash')}
+        </SegmentedControlItem>
+      </SegmentedControl>
+    </div>
+  );
+
+  const cashBasisPanel = pnlBasis === 'cash' ? (
+    cashPnlQuery.isPending ? (
+      <TableSkeleton columns={2} />
+    ) : cashPnlQuery.error ? (
+      <LoadError error={cashPnlQuery.error} refetch={cashPnlQuery.refetch} isFetching={cashPnlQuery.isFetching} />
+    ) : cashPnlQuery.data ? (
+      <div className="space-y-4" data-testid="statements-cash-basis-panel">
+        <div className="space-y-1">
+          <h3 className="text-base font-semibold text-foreground">
+            {t('cashBasis.title', { from: f.date(cashPnlQuery.data.from), to: f.date(cashPnlQuery.data.to) })}
+          </h3>
+          <p className="text-xs text-subtle-foreground">{t('cashBasis.subtitle')}</p>
+        </div>
+        <DataTable columns={[{ label: t('cashBasis.lineHead') }, { label: t('cashBasis.amountHead'), align: 'right' }]}>
+          {cashPnlQuery.data.lines.map((line) => (
+            <TableRow key={line.code} className={line.total ? TOTAL_RULE : undefined} data-testid={`cash-pnl-line-${line.code}`}>
+              <TableCell className={line.total ? 'font-semibold text-foreground' : 'text-foreground'}>
+                {locale === 'en' ? line.labelEn : line.labelVi}
+              </TableCell>
+              <TableCell className={cn('text-right tabular-nums whitespace-nowrap', line.total && 'font-semibold')}>
+                <MoneyText value={line.amount} />
+              </TableCell>
+            </TableRow>
+          ))}
+        </DataTable>
+        <CashVsAccrualBridgeCard bridge={cashPnlQuery.data.bridge} activeBasis="cash" className="mt-2" />
+      </div>
+    ) : null
+  ) : null;
 
   const openDrilldown = (target: StatementDrilldownTarget, trigger: HTMLButtonElement) => {
     if (!orgMatchesSlug) return;
@@ -1053,7 +1119,9 @@ function Statements({
       }
     };
     return (
-      <>
+      <div className="space-y-6">
+        {basisToggle}
+        {cashBasisPanel}
         <InternationalStatementsPanel
           international={intlData}
           period={data.period}
@@ -1089,7 +1157,7 @@ function Statements({
           sheetId={drilldownSheetId}
           finalFocus={() => (drilldownTriggerRef.current?.isConnected ? drilldownTriggerRef.current : true)}
         />
-      </>
+      </div>
     );
   }
   if (isGlobalOrg) {
@@ -1160,6 +1228,8 @@ function Statements({
     : [];
   return (
     <div className="space-y-6">
+      {basisToggle}
+      {cashBasisPanel}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <Alert className="max-w-3xl flex-1 border-warning/30 bg-warning/10 text-warning" role="note">
           {t('statementsDraft')}
