@@ -2704,8 +2704,8 @@ export const en = {
         title: 'Quarterly margin and liquidity ratios',
         unavailable: '--',
         netProfitMargin: {
-          label: 'Net profit margin',
-          infoLabel: 'Net profit margin formula',
+          label: 'Pre-tax profit margin',
+          infoLabel: 'Pre-tax profit margin formula',
           formulaInfo: 'Profit before tax divided by sales revenue, times 100. Shown as -- when sales revenue is zero or negative.',
           qoqLabel: 'QoQ {delta} pp',
           yoyLabel: 'YoY {delta} pp',
@@ -2754,6 +2754,7 @@ export const en = {
         exportButton: 'Export CSV',
         exportButtonAria: 'Export CSV for {quarter} ({currency})',
         exportedStatus: 'Exported quarterly comparative CSV: {filename}',
+        unavailable: 'N/A',
         headers: {
           section: 'Section',
           metric: 'Metric',

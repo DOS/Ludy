@@ -160,7 +160,9 @@ function QuarterCfoRatioStrip({
   }
   const npmStatus =
     npm.currentPct === null
-      ? t('netProfitMargin.noRevenue')
+      ? npm.unavailableReason === 'missing_input'
+        ? t('unavailableReasons.missing_input')
+        : t('netProfitMargin.noRevenue')
       : npmDeltaParts.length > 0
         ? npmDeltaParts.join(' · ')
         : t('netProfitMargin.noPrior');
@@ -169,7 +171,9 @@ function QuarterCfoRatioStrip({
     ctr.currentPct !== null ? `${f.decimal(ctr.currentPct, 1)}%` : QUARTER_RATIO_UNAVAILABLE;
   const ctrStatus =
     ctr.currentPct === null
-      ? t('costToRevenue.noRevenue')
+      ? ctr.unavailableReason === 'missing_input'
+        ? t('unavailableReasons.missing_input')
+        : t('costToRevenue.noRevenue')
       : ctr.qoqDeltaPp !== null && ctr.qoqDirection !== null
         ? t('costToRevenue.qoqLabel', { delta: formatSignedDelta(ctr.qoqDeltaPp, ctr.qoqDirection, f) })
         : ctr.exceedsRevenue
@@ -487,12 +491,15 @@ export function QuarterSummaryCard({
   const [exportedFilename, setExportedFilename] = useState<string | null>(null);
   const [seenScope, setSeenScope] = useState(() => ({ slug: activeSlug, legalEntityId }));
 
-  // Synchronous render-time reset on [slug, legalEntityId] so stale quarter choices never flash across tenant/entity switches.
-  if (seenScope.slug !== activeSlug || seenScope.legalEntityId !== legalEntityId) {
+  // Synchronous render-time reset on [slug, legalEntityId] so stale quarter choices never flash or trigger extra RPCs across tenant/entity switches.
+  const scopeChanged = seenScope.slug !== activeSlug || seenScope.legalEntityId !== legalEntityId;
+  if (scopeChanged) {
     setSeenScope({ slug: activeSlug, legalEntityId });
     setSelectedQuarter(null);
     setExportedFilename(null);
   }
+  const effectiveSelectedQuarter = scopeChanged ? null : selectedQuarter;
+  const effectiveExportedFilename = scopeChanged ? null : exportedFilename;
 
   const org = useQuery(orpc.org.get.queryOptions());
   // Fail-closed org slug guard: never leak a previous org's Global pack, book currency, quarter figures, or CSV across a tenant switch.
@@ -505,14 +512,14 @@ export function QuarterSummaryCard({
   const today = quarterTodayForOrg(isGlobalOrg);
   const quarters = pickerQuarters(today);
   const quarter =
-    selectedQuarter !== null && quarters.includes(selectedQuarter)
-      ? selectedQuarter
+    effectiveSelectedQuarter !== null && quarters.includes(effectiveSelectedQuarter)
+      ? effectiveSelectedQuarter
       : (quarters[0] as string);
 
-  const queryEnabled = ready && orgMatchesSlug;
+  const queryEnabled = ready && orgMatchesSlug && !scopeChanged;
   const input = { quarter, ...(legalEntityId ? { legalEntityId } : {}) };
   const read = useQuery({ ...orpc.financeQuarterSummary.get.queryOptions({ input }), enabled: queryEnabled });
-  const scopedData = orgMatchesSlug ? read.data : undefined;
+  const scopedData = queryEnabled ? read.data : undefined;
   const notes = useNotes(
     input,
     queryEnabled && scopedData !== undefined && !scopedData.empty && scopedData.figures.some(hasComparison),
@@ -522,7 +529,7 @@ export function QuarterSummaryCard({
   const formatMoney = (value: string) => f.money(value, bookCurrency);
 
   function handleExportCsv() {
-    if (!orgMatchesSlug || !scopedData || scopedData.empty) return;
+    if (!queryEnabled || read.isError || !scopedData || scopedData.empty) return;
     const quarterDisplay = t('quarterName', quarterParts(scopedData.quarter));
     const prevDisplay = scopedData.previousQuarter
       ? t('quarterName', quarterParts(scopedData.previousQuarter))
@@ -646,6 +653,7 @@ export function QuarterSummaryCard({
       cashStartNote: (amount) => t('cashStart', { amount: formatMoney(amount) }),
       stockProvisionalNote: t('stockProvisional'),
       stockNoLastYearNote: t('stockNoLastYear'),
+      stockBasisNote: t('stockBasis'),
       ratioNames: {
         netProfitMargin: t('ratios.netProfitMargin.label'),
         costToRevenue: t('ratios.costToRevenue.label'),
@@ -658,7 +666,7 @@ export function QuarterSummaryCard({
         cashToAp: t('ratios.cashToAp.formulaInfo'),
         netWorkingBalance: t('ratios.netWorkingBalance.formulaInfo'),
       },
-      unavailableLabel: t('ratios.unavailable'),
+      unavailableLabel: t('csv.unavailable'),
       unavailableReasonLabels: {
         zero_denominator: t('ratios.unavailableReasons.zero_denominator'),
         negative_denominator: t('ratios.unavailableReasons.negative_denominator'),
@@ -674,7 +682,7 @@ export function QuarterSummaryCard({
     }
   }
 
-  const csvDisabled = !orgMatchesSlug || !scopedData || scopedData.empty || read.isError;
+  const csvDisabled = !queryEnabled || !scopedData || scopedData.empty || read.isError;
   const csvButtonLabel = t('csv.exportButton');
   // WCAG 2.5.3: aria-label begins verbatim with the visible button text in both EN and VI.
   const csvButtonAriaLabel = t('csv.exportButtonAria', {
@@ -682,15 +690,18 @@ export function QuarterSummaryCard({
     currency: bookCurrency,
   });
 
-  const liveStatusText = !orgMatchesSlug
-    ? t('loading')
-    : read.isError
+  const liveStatusText =
+    ready && org.isError
       ? ''
-      : exportedFilename
-        ? t('csv.exportedStatus', { filename: exportedFilename })
-        : scopedData
-          ? `${t('title')}: ${t('quarterName', quarterParts(scopedData.quarter))}`
-          : t('loading');
+      : !queryEnabled
+        ? t('loading')
+        : read.isError
+          ? ''
+          : effectiveExportedFilename
+            ? t('csv.exportedStatus', { filename: effectiveExportedFilename })
+            : scopedData
+              ? `${t('title')}: ${t('quarterName', quarterParts(scopedData.quarter))}`
+              : t('loading');
 
   return (
     <section aria-labelledby="overview-quarter" className="mt-8" data-testid="quarter-summary" data-currency={bookCurrency}>
@@ -707,7 +718,7 @@ export function QuarterSummaryCard({
             <NativeSelect
               className="min-h-11 w-44 md:min-h-8 pointer-coarse:[&_select]:min-h-11"
               value={quarter}
-              disabled={!orgMatchesSlug}
+              disabled={!queryEnabled}
               onChange={(e) => {
                 setSelectedQuarter(e.target.value);
                 setExportedFilename(null);
@@ -741,7 +752,9 @@ export function QuarterSummaryCard({
         <p className="sr-only" role="status" aria-live="polite" data-testid="quarter-summary-live-status">
           {liveStatusText}
         </p>
-        {orgMatchesSlug && read.isError ? (
+        {ready && org.isError ? (
+          <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
+        ) : queryEnabled && read.isError ? (
           <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !scopedData ? (
           <div aria-busy="true" className="accounting-shimmer" data-testid="quarter-summary-skeleton">

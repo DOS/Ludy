@@ -17,9 +17,18 @@ export function localCalendarToday(now: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
-/** Resolves the reference 'YYYY-MM-DD' date for quarter defaults: local calendar for Global orgs, Vietnam calendar for VN orgs. */
+/**
+ * Resolves the reference 'YYYY-MM-DD' date for quarter defaults:
+ * - Vietnam orgs: Vietnam calendar date (`vietnamToday`).
+ * - Global orgs: the earlier of the user's local calendar date and `vietnamToday`, so users west of UTC+7
+ *   never jump ahead of their own quarter end and users east of UTC+7 (e.g. SG/JP/AU) never request a quarter
+ *   the server still treats as in-progress (avoiding 422 QUARTER_NOT_ENDED).
+ */
 export function quarterTodayForOrg(isGlobalOrg: boolean, now: Date = new Date()): string {
-  return isGlobalOrg ? localCalendarToday(now) : vietnamToday(now);
+  const vn = vietnamToday(now);
+  if (!isGlobalOrg) return vn;
+  const local = localCalendarToday(now);
+  return local < vn ? local : vn;
 }
 
 /** The quarters the picker offers: the last ones that have ended, the newest first (`today` is 'YYYY-MM-DD'). The running quarter is not offered: only an ended quarter is summed. */

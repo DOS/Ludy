@@ -2734,8 +2734,8 @@ export const vi = {
         title: 'Chỉ số biên lợi nhuận và thanh khoản quý',
         unavailable: '--',
         netProfitMargin: {
-          label: 'Biên lợi nhuận ròng',
-          infoLabel: 'Công thức biên lợi nhuận ròng',
+          label: 'Biên lợi nhuận trước thuế',
+          infoLabel: 'Công thức biên lợi nhuận trước thuế',
           formulaInfo: 'Lợi nhuận trước thuế chia cho doanh thu bán hàng, nhân 100. Hiện -- khi doanh thu bán hàng bằng 0 hoặc âm.',
           qoqLabel: 'So quý trước {delta} điểm %',
           yoyLabel: 'So cùng kỳ {delta} điểm %',
@@ -2784,6 +2784,7 @@ export const vi = {
         exportButton: 'Xuất CSV',
         exportButtonAria: 'Xuất CSV cho {quarter} ({currency})',
         exportedStatus: 'Đã xuất tệp CSV so sánh quý: {filename}',
+        unavailable: 'N/A',
         headers: {
           section: 'Nhóm mục',
           metric: 'Chỉ tiêu',

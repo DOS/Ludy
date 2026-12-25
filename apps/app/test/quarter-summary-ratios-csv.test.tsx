@@ -235,6 +235,7 @@ function makeEnCsvLabels(data: FinanceQuarterSummary): QuarterSummaryCsvLabels {
     cashStartNote: (amount) => `Cash at the start: ${amount}`,
     stockProvisionalNote: q.stockProvisional,
     stockNoLastYearNote: q.stockNoLastYear,
+    stockBasisNote: q.stockBasis,
     ratioNames: {
       netProfitMargin: q.ratios.netProfitMargin.label,
       costToRevenue: q.ratios.costToRevenue.label,
@@ -247,7 +248,7 @@ function makeEnCsvLabels(data: FinanceQuarterSummary): QuarterSummaryCsvLabels {
       cashToAp: q.ratios.cashToAp.formulaInfo,
       netWorkingBalance: q.ratios.netWorkingBalance.formulaInfo,
     },
-    unavailableLabel: q.ratios.unavailable,
+    unavailableLabel: q.csv.unavailable,
     unavailableReasonLabels: q.ratios.unavailableReasons,
   };
 }
@@ -293,11 +294,17 @@ function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
 }
 
 describe('quarter-summary Global date helper & exact decimal.js CFO ratios (#12787)', () => {
-  it('resolves local calendar date for Global orgs and Vietnam calendar date for VN orgs', () => {
+  it('resolves Global quarter date as min(local, vietnamToday) to stay safe west and east of UTC+7, and keeps VN on vietnamToday', () => {
     const sample = new Date(2026, 6, 15, 12, 0, 0);
     expect(localCalendarToday(sample)).toBe('2026-07-15');
     expect(quarterTodayForOrg(true, sample)).toBe('2026-07-15');
-    expect(quarterTodayForOrg(false, new Date('2026-03-31T18:30:00Z'))).toBe('2026-04-01');
+    // 2026-03-31T18:30:00Z is 2026-04-01 in Vietnam (UTC+7).
+    const boundary = new Date('2026-03-31T18:30:00Z');
+    expect(quarterTodayForOrg(false, boundary)).toBe('2026-04-01');
+    // Even if a Global browser's local clock is ahead of Vietnam (e.g. Tokyo/Sydney on 2026-04-01 while VN is 2026-03-31),
+    // quarterTodayForOrg caps at vietnamToday so the server never rejects the default quarter with QUARTER_NOT_ENDED.
+    const vnStillPrevDay = new Date('2026-03-31T16:30:00Z'); // 23:30 UTC+7 (VN: 2026-03-31), 01:30 UTC+9 (Tokyo: 2026-04-01)
+    expect(quarterTodayForOrg(true, vnStillPrevDay) <= '2026-03-31').toBe(true);
     // Invalid date falls back gracefully instead of NaN-NaN-NaN.
     expect(localCalendarToday(new Date('invalid'))).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
@@ -379,9 +386,32 @@ describe('quarter-summary Global date helper & exact decimal.js CFO ratios (#127
     expect(negRatios.cashToAp.currentRatio).toBeNull();
     expect(negRatios.cashToAp.status).toBe('negative_payables');
     expect(negRatios.cashToAp.unavailableReason).toBe('negative_denominator');
-    // VND minor units = 0: 100 + 50 - (-250) = 400.00 -> preserves exact decimal places.
+    // VND minor units = 0: 100 + 50 - (-250) = 400 (no artificial .00 on 0-minor-unit currency).
     expect(negRatios.minorUnits).toBe(0);
-    expect(negRatios.netWorkingBalance.currentAmount).toBe('400.00');
+    expect(negRatios.netWorkingBalance.currentAmount).toBe('400');
+
+    // Unrounded threshold accuracy: 99.6/100 rounds to 1.00x display but is still strictly below 1.0x ('tight'),
+    // and costs 100.04/100 rounds to 100.0% display but strictly exceeds revenue.
+    const borderline = computeQuarterCfoRatios(
+      {
+        figures: [
+          fig('revenue', '100', null, null, 'none', 'none'),
+          fig('costs', '100.04', null, null, 'none', 'none'),
+          fig('profit', '-0.04', null, null, 'none', 'none'),
+          fig('cash', '99.6', null, null, 'none', 'none'),
+          fig('receivables', '0.65', null, null, 'none', 'none'),
+          fig('payables', '100', null, null, 'none', 'none'),
+        ],
+      },
+      'VND',
+    );
+    expect(borderline.costToRevenue.currentPct).toBe('100.0');
+    expect(borderline.costToRevenue.exceedsRevenue).toBe(true);
+    expect(borderline.cashToAp.currentRatio).toBe('1.00');
+    expect(borderline.cashToAp.status).toBe('tight');
+    expect(borderline.cashToAp.tone).toBe('warning');
+    // Non-zero fractional VND balance preserved without truncation: 99.6 + 0.65 - 100 = 0.25.
+    expect(borderline.netWorkingBalance.currentAmount).toBe('0.25');
   });
 
   it('neutralizes formula injection including leading whitespace, controls, and invisible Unicode chars', () => {
@@ -428,10 +458,10 @@ describe('quarter-summary Global date helper & exact decimal.js CFO ratios (#127
     expect(lines).toHaveLength(22);
     expect(csv).toContain('"\'\u200B=HYPERLINK(""https://evil.example"",""Books"")"');
     expect(csv).toContain('"Quarterly figures","Sales revenue","VND",100000000,50000000,50000000,100.0,"Rose",100000000,0,0.0,"Steady",""');
-    expect(csv).toContain('"CFO ratios","Net profit margin","%",60.0,60.0,0.0,"","",100.0,-40.0,"",""');
-    expect(csv).toContain('"CFO ratios","Cost-to-revenue","%",40.0,40.0,0.0,"","",0.0,40.0,"",""');
-    expect(csv).toContain('"CFO ratios","Cash-to-AP liquidity","x",0.67,0.62,0.05,"","","--","--","",""');
-    expect(csv).toContain('"CFO ratios","Net working balance","VND",190000000,142345678,47654322,"","","--","--","",""');
+    expect(csv).toContain('"CFO ratios","Pre-tax profit margin","%",60.0,60.0,0.0,,,100.0,-40.0,,');
+    expect(csv).toContain('"CFO ratios","Cost-to-revenue","%",40.0,40.0,0.0,,,0.0,40.0,,');
+    expect(csv).toContain('"CFO ratios","Cash-to-AP liquidity","x",0.67,0.62,0.05,,,"N/A","N/A",,');
+    expect(csv).toContain('"CFO ratios","Net working balance","VND",190000000,142345678,47654322,,,"N/A","N/A",,');
     expect(csv).toContain('"Period and tax status","Period lock"');
     expect(csv).toContain('"Period and tax status","Quarterly VAT return"');
 
@@ -580,10 +610,30 @@ describe('QuarterSummaryCard tenant hardening, CFO Ratio Strip, WCAG 2.5.3, AI-o
     );
     expect(vnHtml).toContain('Thông tư 99');
     expect(vnHtml).toContain('Chỉ số biên lợi nhuận và thanh khoản quý');
-    expect(vnHtml).toContain('Biên lợi nhuận ròng');
+    expect(vnHtml).toContain('Biên lợi nhuận trước thuế');
     expect(vnHtml).toContain('190.000.000');
     expect(vnHtml).toContain('0,67x');
     expect(vnHtml).not.toContain('quarter-note');
+  });
+
+  it('shows missing-input explanation (not "no positive sales revenue") for a household with revenue but omitted costs/profit rows', () => {
+    const householdNoCosts: FinanceQuarterSummary = {
+      ...VN_VND_SUMMARY,
+      kind: 'household',
+      vat: null,
+      householdTax: { state: 'ready', tax: '3000000', due: '3000000', overpaid: '0', commentary: false },
+      figures: [
+        fig('revenue', '100000000', '80000000', '70000000', 'rose', 'rose'),
+        fig('cash', '50000000', '40000000', '30000000', 'rose', 'rose'),
+        fig('receivables', '10000000', '5000000', '0', 'rose', 'first_time'),
+        fig('payables', '20000000', '10000000', '5000000', 'rose', 'rose'),
+      ],
+    };
+    const html = renderStatic(<QuarterSummaryTable data={householdNoCosts} notes={[]} bookCurrency="VND" />, 'en', 'VND');
+    expect(html).toContain(`data-testid="quarter-ratio-value-net-profit-margin">${QUARTER_RATIO_UNAVAILABLE}</p>`);
+    expect(html).toContain(`data-testid="quarter-ratio-status-net-profit-margin">${en.financeOverview.quarter.ratios.unavailableReasons.missing_input}</p>`);
+    expect(html).not.toContain(en.financeOverview.quarter.ratios.netProfitMargin.noRevenue);
+    expect(html).toContain(`data-testid="quarter-ratio-status-cost-to-revenue">${en.financeOverview.quarter.ratios.unavailableReasons.missing_input}</p>`);
   });
 
   it('displays "--" gracefully on zero/negative denominators in QuarterSummaryTable without NaN or Infinity', () => {
@@ -732,7 +782,7 @@ describe('QuarterSummaryCard tenant hardening, CFO Ratio Strip, WCAG 2.5.3, AI-o
       expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
       const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
       expect(csvText.startsWith(QUARTER_SUMMARY_CSV_UTF8_BOM)).toBe(true);
-      expect(csvText).toContain('"CFO ratios","Net profit margin"');
+      expect(csvText).toContain('"CFO ratios","Pre-tax profit margin"');
       expect(csvText).toContain('"CFO ratios","Net working balance","USD",80000.30');
       expect(downloadedNames[0]).toBe(`global-co-quarter-summary-${secondQ.toLowerCase()}.csv`);
       expect(rootNode.querySelector('[data-testid="quarter-summary-live-status"]')?.textContent).toContain(

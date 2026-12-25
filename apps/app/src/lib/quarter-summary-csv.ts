@@ -152,6 +152,7 @@ export interface QuarterSummaryCsvLabels {
   readonly cashStartNote: (amount: string) => string;
   readonly stockProvisionalNote: string;
   readonly stockNoLastYearNote: string;
+  readonly stockBasisNote: string;
   readonly ratioNames: {
     readonly netProfitMargin: string;
     readonly costToRevenue: string;
@@ -368,7 +369,8 @@ export function computeQuarterCfoRatios(
   });
   const ctrQoq = computeRoundedDifference(ctrCurrent.value, ctrPrevious.value, 1);
   const ctrYoy = computeRoundedDifference(ctrCurrent.value, ctrLastYear.value, 1);
-  const ctrCurrentDec = parseStrictQuarterDecimal(ctrCurrent.value);
+  const costsDec = parseStrictQuarterDecimal(costs?.amount);
+  const revenueDec = parseStrictQuarterDecimal(revenue?.amount);
 
   const costToRevenue: QuarterCostToRevenueRatio = {
     currentPct: ctrCurrent.value,
@@ -378,7 +380,8 @@ export function computeQuarterCfoRatios(
     qoqDirection: ctrQoq.direction,
     yoyDeltaPp: ctrYoy.delta,
     yoyDirection: ctrYoy.direction,
-    exceedsRevenue: ctrCurrentDec !== null && ctrCurrentDec.gt(HUNDRED),
+    exceedsRevenue:
+      costsDec !== null && revenueDec !== null && revenueDec.gt(ZERO) && costsDec.gt(revenueDec),
     unavailableReason: ctrCurrent.reason,
   };
 
@@ -400,7 +403,9 @@ export function computeQuarterCfoRatios(
 
   let cashToApStatus: CashToApStatus;
   let cashToApTone: CashToApTone;
-  if (liqCurrent.value === null) {
+  const cashDec = parseStrictQuarterDecimal(cash?.amount);
+  const payablesDec = parseStrictQuarterDecimal(payables?.amount);
+  if (liqCurrent.value === null || !cashDec || !payablesDec || payablesDec.lte(ZERO)) {
     if (liqCurrent.reason === 'zero_denominator') {
       cashToApStatus = 'no_payables';
       cashToApTone = 'neutral';
@@ -412,14 +417,15 @@ export function computeQuarterCfoRatios(
       cashToApTone = 'neutral';
     }
   } else {
-    const ratioDec = new Decimal(liqCurrent.value);
-    if (ratioDec.gte(LIQUIDITY_HEALTHY)) {
+    // Compare unrounded exact decimals via multiplication so borderline values like 99.6 / 100
+    // (which round to 1.00x for display) are never misclassified as fully covering payables.
+    if (cashDec.gte(payablesDec.times(LIQUIDITY_HEALTHY))) {
       cashToApStatus = 'healthy';
       cashToApTone = 'good';
-    } else if (ratioDec.gte(LIQUIDITY_ADEQUATE)) {
+    } else if (cashDec.gte(payablesDec.times(LIQUIDITY_ADEQUATE))) {
       cashToApStatus = 'adequate';
       cashToApTone = 'neutral';
-    } else if (ratioDec.gte(LIQUIDITY_TIGHT)) {
+    } else if (cashDec.gte(payablesDec.times(LIQUIDITY_TIGHT))) {
       cashToApStatus = 'tight';
       cashToApTone = 'warning';
     } else {
@@ -680,7 +686,7 @@ export function buildQuarterSummaryComparativeCsv(
     }
     if (figure.key === 'stock') {
       if (data.stockProvisional === true) noteParts.push(labels.stockProvisionalNote);
-      noteParts.push(labels.stockNoLastYearNote);
+      noteParts.push(labels.stockBasisNote);
     }
 
     rows.push(
