@@ -427,7 +427,15 @@ export function mountCoworkerChatRoutes(
               error.status === 403 ||
               (error.status === 409 && DEFINITIVE_PROVISION_REFUSAL_CODES.has(error.errorCode ?? '')));
           if (!isDefinitiveRefusal) {
-            return c.json({ entitlement: pendingRow });
+            // Re-read under lock: if a concurrent disable already turned this row disabled while our POST was in flight, mark removal_pending = true so any created agent is cleaned up by the sweep.
+            const reconciled = await runtime
+              .execute<CoworkerEntitlementView>(
+                'kernel.coworker.entitlement.set',
+                { coworkerKey, status: 'active', allowPendingProvision: true, markRemovalIfDisabled: true },
+                { actor, orgId },
+              )
+              .catch(() => pendingRow);
+            return c.json({ entitlement: reconciled });
           }
           await runtime
             .execute(

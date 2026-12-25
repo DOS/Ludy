@@ -252,6 +252,7 @@ export const coworkerEntitlementSet = defineCommand({
       onlyIfStatus: zCoworkerEntitlementStatus.optional(),
       expectedAgentId: zBoundedExternalId.nullable().optional(),
       deletedAgentId: zBoundedExternalId.nullable().optional(),
+      markRemovalIfDisabled: z.boolean().optional(),
     })
     .superRefine((val, issueCtx) => {
       if (val.status === 'active' && val.allowPendingProvision !== true) {
@@ -291,6 +292,29 @@ export const coworkerEntitlementSet = defineCommand({
     const externalAgentId = input.externalAgentId ?? null;
     const externalGrantId = input.externalGrantId ?? null;
     const removalPending = input.removalPending ?? false;
+
+    // Ambiguous provision reconciliation: if a concurrent disable switched the row to disabled while an enable POST was in flight, ensure removal_pending = true so the sweep cleans up any agent the gateway may have created.
+    if (input.markRemovalIfDisabled === true) {
+      const current = await ctx.trx
+        .selectFrom('ludy_kernel.org_coworker_entitlement')
+        .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'removal_pending', 'updated_at', 'updated_by'])
+        .where('org_id', '=', ctx.orgId)
+        .where('coworker_key', '=', input.coworkerKey)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      if (current.status === 'disabled' && !current.removal_pending) {
+        const updated = await ctx.trx
+          .updateTable('ludy_kernel.org_coworker_entitlement')
+          .set({ removal_pending: true, updated_at: sql<Date>`pg_catalog.now()`, updated_by: userId })
+          .where('org_id', '=', ctx.orgId)
+          .where('coworker_key', '=', input.coworkerKey)
+          .returning(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by'])
+          .executeTakeFirstOrThrow();
+        ctx.audit({ entitlement_id: updated.id, coworker_key: updated.coworker_key, status: updated.status, ambiguous_enable_marked_removal: true });
+        return toEntitlementView(updated);
+      }
+      return toEntitlementView(current);
+    }
 
     // Guarded post-gateway reconciliation: never overwrite a concurrent opposite admin toggle (#7289).
     if (input.onlyIfStatus !== undefined) {
@@ -402,7 +426,7 @@ export const coworkerProvisionRecord = defineCommand({
   name: 'kernel.coworker.provision.record',
   input: z.strictObject({
     coworkerKey: zCoworkerKey.default('gm'),
-    outcome: z.enum(['provisioned', 'removed']),
+    outcome: z.enum(['provisioned', 'removed', 'ambiguous_provision']),
     externalAgentId: zBoundedExternalId.nullable().optional(),
     externalGrantId: zBoundedExternalId.nullable().optional(),
     removedAgentId: zBoundedExternalId.nullable().optional(),
@@ -427,6 +451,19 @@ export const coworkerProvisionRecord = defineCommand({
     ]),
   ],
   handler: async (ctx, input): Promise<{ recorded: boolean }> => {
+    if (input.outcome === 'ambiguous_provision') {
+      const marked = await ctx.trx
+        .updateTable('ludy_kernel.org_coworker_entitlement')
+        .set({ removal_pending: true, updated_at: sql<Date>`pg_catalog.now()` })
+        .where('org_id', '=', ctx.orgId)
+        .where('coworker_key', '=', input.coworkerKey)
+        .where('status', '=', 'disabled')
+        .where('removal_pending', '=', false)
+        .returning('id')
+        .executeTakeFirst();
+      ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: marked !== undefined });
+      return { recorded: marked !== undefined };
+    }
     if (input.outcome === 'provisioned') {
       const grantId = input.externalGrantId ?? null;
       const row = await ctx.trx

@@ -1078,5 +1078,24 @@ suite('org provisioning sweep (#7278)', () => {
       )
     ).rows[0];
     expect(afterReset).toEqual({ status: 'active', external_agent_id: null });
+
+    // Ambiguous provision failure after a concurrent disable marks removal_pending=true and returns the disabled row.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL, removal_pending = false WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const markedDisabled = await appRuntime.execute<{ status: string }>(
+      'kernel.coworker.entitlement.set',
+      { coworkerKey: 'finance', status: 'active', allowPendingProvision: true, markRemovalIfDisabled: true },
+      { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org },
+    );
+    expect(markedDisabled.status).toBe('disabled');
+    const markedRow = (
+      await sqlAdmin<{ removal_pending: boolean }>(
+        `SELECT removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+        [org],
+      )
+    ).rows[0];
+    expect(markedRow).toEqual({ removal_pending: true });
   });
 });

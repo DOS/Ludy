@@ -250,6 +250,12 @@ export async function sweepCoworkerProvisioning(deps: {
     } catch (error) {
       pass.failed += 1;
       console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.coworker_key} ${row.action}`, codeOf(error));
+      if (callingGateway && row.action === 'provision') {
+        // If an admin disabled this role while our gateway POST was in flight and failed ambiguously, ensure removal_pending = true so the sweep cleans up any agent the gateway may have created.
+        await deps.runtime
+          .execute('kernel.coworker.provision.record', { coworkerKey: row.coworker_key, outcome: 'ambiguous_provision' }, { actor: ACTOR, orgId: row.org_id })
+          .catch(() => {});
+      }
       if (callingGateway && stopsThePass(error)) {
         // The answer is about the gateway, not the role: the role is not blamed (no failure counted) but moves back in line, and the whole sweep waits.
         pass.stopped = true;
