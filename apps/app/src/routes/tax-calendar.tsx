@@ -49,6 +49,7 @@ import {
   buildTaxCalendarCsv,
   complianceCsvFilename,
   computeGlobalComplianceMilestones,
+  localCalendarDate,
 } from '../lib/tax-calendar-csv.ts';
 import {
   TAX_CALENDAR_FILTERS,
@@ -158,7 +159,7 @@ export function InternationalTaxCalendarView({
   const f = useFormat();
   const normalizedCountry = (countryCode ?? '').trim().toUpperCase();
   const meta = regime ? ACCOUNTING_STANDARD_META[regime] : null;
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = useMemo(() => localCalendarDate(new Date()), []);
   const nextFyeIso = useMemo(
     () => nextFiscalYearEndIso(fiscalYearEndMonth, todayIso),
     [fiscalYearEndMonth, todayIso],

@@ -46,6 +46,12 @@ interface MilestoneRule {
   dates: (year: number, month: number) => string[];
 }
 
+/** The date on the user's own calendar: a reminder due today must not drop off because UTC is already tomorrow. */
+export function localCalendarDate(now: Date): string {
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
 // Day `day` of the month `offset` months after `month` of `year`.
 function dayOf(year: number, month: number, offset: number, day: number): string {
   return new Date(Date.UTC(year, month - 1 + offset, day)).toISOString().slice(0, 10);

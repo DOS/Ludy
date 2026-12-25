@@ -69,7 +69,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const { I18nProvider, OrgCurrencyProvider } = await import('../src/i18n/provider.tsx');
 const { PeriodicOpsPanel } = await import('../src/components/periodic-ops-panel.tsx');
 const { InternationalTaxCalendarView, TaxCalendarPage } = await import('../src/routes/tax-calendar.tsx');
-const { buildGlobalMilestonesCsv, buildPeriodicOpsCsv, buildTaxCalendarCsv, complianceCsvFilename, computeGlobalComplianceMilestones } =
+const { buildGlobalMilestonesCsv, buildPeriodicOpsCsv, buildTaxCalendarCsv, complianceCsvFilename, computeGlobalComplianceMilestones, localCalendarDate } =
   await import('../src/lib/tax-calendar-csv.ts');
 
 const VN_ORG = { slug: 'acme', role: 'owner', baseCurrency: 'VND', localizationPack: 'vn' };
@@ -266,6 +266,11 @@ describe('computeGlobalComplianceMilestones (#12743)', () => {
     const dates = computeGlobalComplianceMilestones({ countryCode: 'SG', fiscalYearEndMonth: 9, todayIso: '2026-12-25' }).map((m) => m.date);
     expect(dates).toEqual(dates.toSorted());
     expect(dates.every((d) => d >= '2026-12-25')).toBe(true);
+  });
+
+  it('takes today from the local calendar at both ends of the day', () => {
+    expect(localCalendarDate(new Date(2027, 3, 15, 23, 59))).toBe('2027-04-15');
+    expect(localCalendarDate(new Date(2027, 0, 1, 0, 1))).toBe('2027-01-01');
   });
 
   it('makes up no local filing date for the EU, an unknown country or a bad month', () => {
