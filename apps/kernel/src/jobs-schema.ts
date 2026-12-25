@@ -142,7 +142,7 @@ export const QUEUES = {
   meetingsTranscriptExtract: 'meetings-transcript-extract',
   // Created by the bank feed sync migration (20261108100000): a bank feed connection's sync (ADR-0039, #2044).
   bankFeedSync: 'finance-bank-feed-sync',
-  // Created by the Tingee live payment collection migration (20270608130000, #12908): worker-only Tingee link/VA create & close dispatch (ADR-0025).
+  // Created by the Tingee live payment collection migration (20270608160000, #12908): worker-only Tingee link/VA create & close dispatch (ADR-0025).
   paymentCollectionDispatch: 'finance-payment-collection-dispatch',
   // Created by the e-invoice job migration (crove_finance_einvoice_job): one draft's issue, status question or evidence step (#2502).
   einvoiceIssue: 'finance-einvoice-issue',
