@@ -574,7 +574,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     );
     await rt.execute(
       'crm.order_return_claim.decide',
-      { claimId: quoteReturnClaim.id, version: quoteReturnClaim.version, decision: 'approve', decisionNote: 'Duyet hoan don bao gia' },
+      { claimId: quoteReturnClaim.id, status: 'approved_refund_pending', resolutionNote: 'Duyet hoan don bao gia' },
       { actor, orgId },
     );
     const ctv2AfterQuoteReturn = await rt.query<AffiliatePartnerDetail>(
@@ -1070,6 +1070,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       publicUrl: 'https://app.example.test',
       inboundAddress: null,
       brand: 'Ludy',
+      execute: () => Promise.reject(new Error('unused')),
     });
     expect(rendered).not.toBeNull();
     expect(rendered?.subject).toBe(settleOn.subject);
