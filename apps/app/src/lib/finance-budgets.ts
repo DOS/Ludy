@@ -11,6 +11,15 @@ import {
   type RecurringExpenseTemplateView,
   type RecurringExpenseVoucherType,
 } from '@ludy/kernel-contract';
+import {
+  BUDGET_PACING_CSV_UTF8_BOM,
+  escapeCsvDecimalCell,
+  escapeCsvTextCell,
+  neutralizeCsvFormulaText,
+  pacingStatusToCsvCode,
+  type BudgetPacingCsvHeaders,
+  type BudgetPacingSummary,
+} from './budget-pacing.ts';
 import { sanitizeDownloadFilename } from './save-file.ts';
 
 export type BudgetStatusFilter = 'all' | 'flagged' | 'over';
@@ -126,14 +135,7 @@ export function countBudgetRowsByFilter(
 
 export type BudgetCsvStatus = 'on_track' | 'warning' | 'over_budget';
 
-export const BUDGET_CSV_UTF8_BOM = '\uFEFF';
-
-const FORMULA_INJECTION_PREFIX_RE = /^[=+\-@\t\r]/;
-// Leading ASCII whitespace, C0/C1 controls, or Unicode format/invisible chars spreadsheets may strip before evaluating a formula.
-const LEADING_FORMULA_MASK_RE = /^[\s\p{Cc}\p{Cf}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0]+/u;
-// Strict canonical decimal string (optional leading '-', no leading '+', no scientific notation or formula operators).
-const CANONICAL_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
-const CSV_NEEDS_QUOTING_RE = /[",;\t\r\n]/;
+export const BUDGET_CSV_UTF8_BOM = BUDGET_PACING_CSV_UTF8_BOM;
 
 export function budgetStatusToCsvCode(status: ExpenseBudgetStatus): BudgetCsvStatus {
   if (status === 'over') return 'over_budget';
@@ -142,37 +144,15 @@ export function budgetStatusToCsvCode(status: ExpenseBudgetStatus): BudgetCsvSta
 }
 
 export function neutralizeBudgetCsvText(raw: string): string {
-  if (raw.length === 0) return '';
-  const unmasked = raw.replace(LEADING_FORMULA_MASK_RE, '');
-  if (
-    FORMULA_INJECTION_PREFIX_RE.test(raw) ||
-    FORMULA_INJECTION_PREFIX_RE.test(raw.trimStart()) ||
-    FORMULA_INJECTION_PREFIX_RE.test(unmasked)
-  ) {
-    return `'${raw}`;
-  }
-  return raw;
-}
-
-function quoteCsvValue(value: string): string {
-  if (CSV_NEEDS_QUOTING_RE.test(value)) {
-    return `"${value.replaceAll('"', '""')}"`;
-  }
-  return value;
+  return neutralizeCsvFormulaText(raw);
 }
 
 export function escapeBudgetCsvTextCell(raw: string | null | undefined): string {
-  return quoteCsvValue(neutralizeBudgetCsvText(raw ?? ''));
+  return escapeCsvTextCell(raw);
 }
 
 export function escapeBudgetCsvDecimalCell(raw: string | null | undefined): string {
-  if (raw === null || raw === undefined) return '';
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return '';
-  if (CANONICAL_DECIMAL_RE.test(trimmed)) {
-    return trimmed;
-  }
-  return escapeBudgetCsvTextCell(raw);
+  return escapeCsvDecimalCell(raw);
 }
 
 export interface BudgetVsActualCsvHeaders {
@@ -194,10 +174,13 @@ export interface BuildBudgetVsActualCsvInput {
   rows: readonly ExpenseBudgetCategoryRow[];
   headers: BudgetVsActualCsvHeaders;
   categoryNames: Readonly<Partial<Record<ExpenseBudgetCategory, string>>>;
+  pacing?: BudgetPacingSummary | undefined;
+  pacingHeaders?: BudgetPacingCsvHeaders | undefined;
 }
 
 export function buildBudgetVsActualCsv(input: BuildBudgetVsActualCsvInput): string {
   const currency = (input.currency || 'VND').trim().toUpperCase() || 'VND';
+  const includePacing = Boolean(input.pacing && input.pacingHeaders);
   const headerCells = [
     input.headers.period,
     input.headers.categoryCode,
@@ -209,12 +192,22 @@ export function buildBudgetVsActualCsv(input: BuildBudgetVsActualCsvInput): stri
     input.headers.variance,
     input.headers.utilizationPct,
     input.headers.status,
+    ...(includePacing && input.pacingHeaders
+      ? [
+          input.pacingHeaders.elapsedPct,
+          input.pacingHeaders.projectedEom,
+          input.pacingHeaders.projectedVariance,
+          input.pacingHeaders.pacingStatus,
+        ]
+      : []),
   ];
   const lines: string[] = [headerCells.map(escapeBudgetCsvTextCell).join(',')];
 
   for (const row of input.rows) {
     const categoryName = input.categoryNames[row.category] ?? row.category;
     const accountCodes = row.accountPrefixes.join('; ');
+    const rowPacing = includePacing ? input.pacing?.byCategory[row.category] : undefined;
+    const isActivePacing = Boolean(includePacing && input.pacing?.isActiveMonth && rowPacing);
     const rowCells = [
       escapeBudgetCsvTextCell(input.period),
       escapeBudgetCsvTextCell(row.category),
@@ -226,6 +219,14 @@ export function buildBudgetVsActualCsv(input: BuildBudgetVsActualCsvInput): stri
       escapeBudgetCsvDecimalCell(row.remaining),
       escapeBudgetCsvDecimalCell(row.percentUsed),
       escapeBudgetCsvTextCell(budgetStatusToCsvCode(row.status)),
+      ...(includePacing
+        ? [
+            escapeBudgetCsvDecimalCell(isActivePacing ? input.pacing?.elapsedPct : null),
+            escapeBudgetCsvDecimalCell(isActivePacing ? rowPacing?.projectedEomSpend : null),
+            escapeBudgetCsvDecimalCell(isActivePacing ? rowPacing?.projectedVariance : null),
+            escapeBudgetCsvTextCell(isActivePacing && rowPacing ? pacingStatusToCsvCode(rowPacing.pacingStatus) : ''),
+          ]
+        : []),
     ];
     lines.push(rowCells.join(','));
   }
