@@ -617,4 +617,116 @@ describe('evaluateRiskControlSummary', () => {
     expect(summary.totalFindings).toBe(2);
     expect(summary.severityCounts).toEqual({ high: 1, medium: 1, low: 0 });
   });
+
+  it('omits VN Decree 181 5M/20M VND threshold semantics for Global packs while preserving duplicates and stale proposals in bookCurrency (#12644)', () => {
+    expect(resolveRiskControlThreshold('2026-08', undefined, 'global')).toEqual({
+      amount: '0',
+      citation: '',
+    });
+    expect(resolveRiskControlThreshold('2025-06', undefined, 'global')).toEqual({
+      amount: '0',
+      citation: '',
+    });
+    expect(resolveRiskControlThreshold('2026-08', '10000', 'global')).toEqual({
+      amount: '10000',
+      citation: 'Custom threshold override',
+    });
+
+    const usdDocs: RiskControlPurchaseDocInput[] = [
+      {
+        documentId: '00000000-0000-4000-8000-000000000701',
+        partyId: PARTY_A,
+        partyName: 'Acme Cloud Services LLC',
+        invoiceNumber: 'INV-US-100',
+        invoiceDate: '2026-11-05',
+        total: '1250.25',
+        currency: 'USD',
+        taxCode: null,
+      },
+      {
+        documentId: '00000000-0000-4000-8000-000000000702',
+        partyId: PARTY_A,
+        partyName: 'Acme Cloud Services LLC',
+        invoiceNumber: 'inv-us-100',
+        invoiceDate: '2026-11-09',
+        total: '1250.50',
+        currency: 'USD',
+        taxCode: null,
+      },
+      {
+        documentId: '00000000-0000-4000-8000-000000000703',
+        partyId: PARTY_B,
+        partyName: 'Euro Hosting GmbH',
+        invoiceNumber: 'EU-55',
+        invoiceDate: '2026-11-12',
+        total: '50000',
+        currency: 'EUR',
+        exchangeRate: '1.1',
+        taxCode: null,
+      },
+    ];
+
+    expect(
+      findHighValueMissingTaxCode(usdDocs, undefined, {
+        bookCurrency: 'USD',
+        localizationPack: 'global',
+      }),
+    ).toEqual([]);
+
+    const summary = evaluateRiskControlSummary({
+      legalEntityId: LE_ID,
+      month: '2026-11',
+      purchaseDocs: usdDocs,
+      pendingProposals: [
+        {
+          proposalId: '00000000-0000-4000-8000-000000000710',
+          command: 'finance.purchase.record',
+          title: 'Pending vendor bill approval',
+          createdAt: '2026-11-01T00:00:00.000Z',
+        },
+      ],
+      asOfIso: '2026-11-15T00:00:00.000Z',
+      bookCurrency: 'USD',
+      localizationPack: 'global',
+    });
+
+    expect(summary.highValueThresholdVnd).toBe('0');
+    expect(summary.thresholdCitation).toBe('');
+    expect(summary.highValueMissingTaxCode).toEqual([]);
+    expect(summary.duplicateInvoices).toHaveLength(1);
+    expect(summary.duplicateInvoices[0]?.totalAmount).toBe('2500.75');
+    expect(summary.stalePendingProposals).toHaveLength(1);
+    expect(summary.status).toBe('critical');
+    expect(summary.severityCounts).toEqual({ high: 1, medium: 1, low: 0 });
+    expect(summary.totalFindings).toBe(2);
+  });
+
+  it('marks Global pack summaries clean when zero duplicates, zero stale proposals, and not truncated (#12644)', () => {
+    const cleanGlobal = evaluateRiskControlSummary({
+      legalEntityId: LE_ID,
+      month: '2026-11',
+      purchaseDocs: [
+        {
+          documentId: '00000000-0000-4000-8000-000000000801',
+          partyId: PARTY_A,
+          partyName: 'UK Logistics Ltd',
+          invoiceNumber: 'UK-2026-01',
+          invoiceDate: '2026-11-10',
+          total: '8500.00',
+          currency: 'GBP',
+          taxCode: null,
+        },
+      ],
+      pendingProposals: [],
+      asOfIso: '2026-11-15T00:00:00.000Z',
+      bookCurrency: 'GBP',
+      localizationPack: 'global',
+    });
+
+    expect(cleanGlobal.status).toBe('clean');
+    expect(cleanGlobal.highValueThresholdVnd).toBe('0');
+    expect(cleanGlobal.thresholdCitation).toBe('');
+    expect(cleanGlobal.highValueMissingTaxCode).toEqual([]);
+    expect(cleanGlobal.totalFindings).toBe(0);
+  });
 });

@@ -5884,6 +5884,7 @@ export function SignEnvelopeDetailPage() {
             open={addendumOpen}
             onOpenChange={setAddendumOpen}
             triggerRef={addendumTriggerRef}
+            orgSlug={slug}
             parentEnvelopeId={envelope.id}
             parentTitle={envelope.title}
             completedAt={envelope.completedAt}

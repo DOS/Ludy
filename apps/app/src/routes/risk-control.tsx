@@ -1,29 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// MISA-style Risk Control Hub (/$slug/accounting/risk-control, Wave 70a, Refs #8125; Audit A9, Refs #8259):
-// Combines the 6-pair Tax Risk Cross-Audit (finance.tax_risk_audit.period) with deterministic
-// Risk Control checks (finance.risk_control.summary): duplicate supplier invoices, high-value
-// purchases missing supplier tax code (MST) evaluated in VND against the dated statutory non-cash
-// threshold (5M VND from 2025-07-01 under Law on VAT 48/2024/QH15 Art. 14 & Decree 181/2025/ND-CP Art. 26;
-// 20M VND prior under Decree 209/2013/ND-CP Art. 9 & Circular 219/2013/TT-BTC Art. 15), and stale pending
-// finance proposals (> 7 days), with explicit truncation warnings so truncated scans never appear clean.
-// Works 100% deterministically with AI off; optional Vy Drawer trigger when AI is available.
+// Accounting Risk Control & Internal Controls Hub (/$slug/accounting/risk-control, Wave 70a #8125;
+// Audit A9 #8259; Wave 19-5 Global parity #12644):
+// - Global packs (us_gaap, uk_gaap, ifrs_sme): fail-closed orgMatchesSlug guard skips VN-only
+//   crossAudit/SupplierRisk/CIT/Missing-MST queries & panels and renders Internal Controls KPIs,
+//   Duplicate Supplier Invoices, Stale Pending Proposals, live Unusual Posted Entries
+//   (finance.unusual_entries.list) in bookCurrency, and formula-safe CSV export.
+// - Vietnam packs: preserves 100% of 7-pair Tax Risk Cross-Audit, Decree 441, Supplier Risk,
+//   CIT Expense Evidence, and dated 5M/20M VND Missing-MST controls plus formula-safe CSV export.
+// Works 100% deterministically with AI off; optional Vy Drawer trigger only when AI is available.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
   RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND,
   RISK_CONTROL_LEGACY_HIGH_VALUE_THRESHOLD_VND,
   RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE,
   TAX_RISK_PAIR_KEY_VALUES,
+  isGlobalPack,
+  isInternationalRegime,
+  vietnamMonth,
   type Decree441FindingCodeContract,
   type FinanceRiskControlSummary,
+  type FinanceUnusualEntries,
   type RiskControlSeverity,
   type RiskControlStatus,
   type TaxRiskAuditOut,
   type TaxRiskFindingContract,
   type TaxRiskPairKeyContract,
   type TaxRiskSeverityContract,
+  type UnusualEntryHit,
+  type UnusualEntryRule,
 } from '@ludy/kernel-contract';
 import {
   resolveNonCashPaymentLegalRefId,
@@ -55,13 +63,21 @@ import {
 } from '../components/finance/supplier-risk-panel.tsx';
 import { CardSkeleton, Empty, LoadError, MoneyText, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
-import { useOrgCurrency } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
-import { formatMoney } from '../lib/format.ts';
+import { formatDecimal, formatMoney } from '../lib/format.ts';
 import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
+import {
+  buildRiskControlExceptionsCsv,
+  countRiskControlCsvExceptions,
+  downloadRiskControlCsv,
+  riskControlExceptionsCsvFilename,
+  type RiskControlCsvLabels,
+} from '../lib/risk-control-csv.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
+import { accountText, detailKind } from '../lib/unusual-entries.ts';
 
 const LINK_CLASS = 'inline-flex min-h-11 pointer-coarse:min-h-11 max-w-full items-center rounded-sm text-sm font-medium text-link whitespace-normal break-words hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring';
 const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left leading-snug';
@@ -205,14 +221,62 @@ function CrossAuditFixLink({
   }
 }
 
+function unusualRuleBadgeVariant(rule: UnusualEntryRule): 'destructive' | 'warning' {
+  return rule === 'duplicate_invoice' || rule === 'control_manual' ? 'destructive' : 'warning';
+}
+
+function isMonthNotEndedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { code?: unknown; data?: { code?: unknown }; message?: unknown };
+  if (record.code === 'MONTH_NOT_ENDED' || record.data?.code === 'MONTH_NOT_ENDED') return true;
+  if (typeof record.message === 'string' && record.message.includes('MONTH_NOT_ENDED')) return true;
+  return false;
+}
+
+function formatUnusualEntryDetail(
+  hit: UnusualEntryHit,
+  t: ReturnType<typeof useTranslations<'riskControl'>>,
+  locale: 'vi' | 'en',
+  bookCurrency: string,
+): string {
+  const kind = detailKind(hit);
+  switch (kind) {
+    case 'duplicate':
+      return t('global.unusualDetail.duplicate', {
+        number: hit.invoiceNumber ?? '',
+        date: hit.otherEntryDate ?? '',
+      });
+    case 'control':
+      return t('global.unusualDetail.control', {
+        account: hit.control ? t(`global.unusualControls.${hit.control}`) : accountText(hit),
+      });
+    case 'amount':
+      return t('global.unusualDetail.amount', {
+        groupAmount: formatMoney(hit.groupAmount ?? '0', locale, bookCurrency),
+        usual: formatMoney(hit.usual ?? '0', locale, bookCurrency),
+        ratio: formatDecimal(hit.ratio ?? '0', locale, 1),
+        count: String(hit.historyCount ?? 0),
+      });
+    case 'newParty':
+      return t('global.unusualDetail.newParty', { account: accountText(hit) });
+    case 'newKind':
+      return t('global.unusualDetail.newKind', { account: accountText(hit) });
+    case 'weekend':
+      return t('global.unusualDetail.weekend', { date: hit.entryDate });
+    case 'holiday':
+      return t('global.unusualDetail.holiday', { date: hit.entryDate });
+  }
+}
+
 export function RiskControlView({ slug }: { slug: string }) {
   const t = useTranslations('riskControl');
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const today = useMemo(() => new Date(), []);
+  const currentCalendarMonth = useMemo(() => vietnamMonth(today), [today]);
   const [month, setMonth] = useState<string>(() => defaultCloseMonth(today));
   const months = useMemo(() => closeMonths(today), [today]);
   const entity = useChosenEntity();
-  const bookCurrency = useOrgCurrency();
+  const contextCurrency = useOrgCurrency();
   const ai = useAiAvailability('finance');
   const gmName = useCoworkerNames().gm;
   const baseId = useId();
@@ -221,6 +285,7 @@ export function RiskControlView({ slug }: { slug: string }) {
   const duplicatesHeadingId = `${baseId}-duplicates-heading`;
   const missingTaxCodeHeadingId = `${baseId}-missing-tax-code-heading`;
   const staleProposalsHeadingId = `${baseId}-stale-proposals-heading`;
+  const unusualEntriesHeadingId = `${baseId}-unusual-entries-heading`;
   const legalTriggerRef = useRef<HTMLButtonElement | null>(null);
   const decree441TriggerRef = useRef<HTMLButtonElement | null>(null);
   const [activeCitation, setActiveCitation] = useState<LegalCitationSelection | null>(null);
@@ -228,11 +293,39 @@ export function RiskControlView({ slug }: { slug: string }) {
     key: string;
     code: Decree441FindingCodeContract;
   } | null>(null);
+  const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
 
-  useEffect(() => {
+  const [seenScope, setSeenScope] = useState(() => ({
+    slug,
+    legalEntityId: entity.legalEntityId,
+  }));
+  if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
+    setSeenScope({ slug, legalEntityId: entity.legalEntityId });
+    setMonth(defaultCloseMonth(today));
     setActiveCitation(null);
     setActiveDecree441(null);
-  }, [month, entity.legalEntityId]);
+    setExportAnnouncement(null);
+  }
+
+  useEffect(() => {
+    legalTriggerRef.current = null;
+    decree441TriggerRef.current = null;
+  }, [slug, month, entity.legalEntityId]);
+
+  useEffect(() => {
+    if (exportAnnouncement === null) return;
+    const timer = setTimeout(() => {
+      setExportAnnouncement(null);
+    }, 5_000);
+    return () => clearTimeout(timer);
+  }, [exportAnnouncement]);
+
+  const handleMonthChange = (nextMonth: string) => {
+    setMonth(nextMonth);
+    setActiveCitation(null);
+    setActiveDecree441(null);
+    setExportAnnouncement(null);
+  };
 
   const handleOpenDecree441Checklist = (
     key: string,
@@ -267,42 +360,87 @@ export function RiskControlView({ slug }: { slug: string }) {
 
   const live = useStreamLive();
   const orgQuery = useQuery(orpc.org.get.queryOptions());
-  const isVnOrg = isVnOrgForDecree441(orgQuery.data);
+  // Fail-closed org slug guard: in live browser runtime require exact org.data.slug === slug;
+  // permit legacy SSR test fixtures lacking org.get or org.slug only when typeof window === 'undefined'.
+  const isServerRender = typeof window === 'undefined';
+  const orgMismatchedSlug =
+    !slug ||
+    (orgQuery.data !== undefined &&
+      (isServerRender
+        ? orgQuery.data.slug !== undefined && orgQuery.data.slug !== slug
+        : orgQuery.data.slug !== slug));
+  const orgVerified = orgQuery.data !== undefined && !orgMismatchedSlug;
+  const isGlobalOrg = orgVerified && isGlobalPack(orgQuery.data);
+  const isVnOrgStrict = orgVerified && isVnOrgForDecree441(orgQuery.data);
+  const bookCurrency =
+    orgVerified && orgQuery.data?.baseCurrency
+      ? normalizeOrgCurrency(orgQuery.data.baseCurrency)
+      : contextCurrency;
+
+  // finance.unusual_entries.list reviews ended calendar months only (Vietnam clock, matching closeMonths).
+  const isMonthInProgress = month >= currentCalendarMonth;
+
   const summaryQuery = useQuery<FinanceRiskControlSummary>({
     ...orpc.financeRiskControl.summary.queryOptions({ input: queryInput }),
-    enabled: entity.ready,
+    enabled: entity.ready && orgVerified,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
+  // Skip VN-only 7-pair tax cross-audit RPC on Global orgs and before org.get verifies the active slug.
   const crossAuditQuery = useQuery<TaxRiskAuditOut>({
     ...orpc.financeMonthEnd.crossAudit.queryOptions({ input: queryInput }),
-    enabled: entity.ready,
+    enabled: entity.ready && orgVerified && isVnOrgStrict,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
-  const summary = summaryQuery.data;
-  const audit = crossAuditQuery.data;
-  const hasSummaryError = summaryQuery.isError;
-  const hasAuditError = crossAuditQuery.isError;
+  const unusualEntriesQuery = useQuery<FinanceUnusualEntries>({
+    ...orpc.financeUnusualEntries.get.queryOptions({ input: queryInput }),
+    enabled: entity.ready && orgVerified && isGlobalOrg && !isMonthInProgress,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+
+  // Preserve SSR unit-test compatibility where summary/audit cache is pre-seeded without org.get while
+  // failing closed in live browser runtime whenever org.get is pending or belongs to a different slug.
+  const hasLegacySsrSeed =
+    isServerRender &&
+    Boolean(slug) &&
+    orgQuery.data === undefined &&
+    (summaryQuery.data !== undefined || crossAuditQuery.data !== undefined);
+  const scopeReady = orgVerified || hasLegacySsrSeed;
+  const isVnOrg = isVnOrgStrict || hasLegacySsrSeed;
+
+  const summary = scopeReady ? summaryQuery.data : undefined;
+  const audit = scopeReady && isVnOrg ? crossAuditQuery.data : undefined;
+  const unusualClockInProgress =
+    isMonthInProgress || (unusualEntriesQuery.isError && isMonthNotEndedError(unusualEntriesQuery.error));
+  const unusualActive = scopeReady && isGlobalOrg && !unusualClockInProgress;
+  const unusualEntries = unusualActive ? unusualEntriesQuery.data : undefined;
+  const hasSummaryError = scopeReady && summaryQuery.isError;
+  const hasAuditError = scopeReady && isVnOrg && crossAuditQuery.isError;
+  const hasUnusualError = unusualActive && unusualEntriesQuery.isError;
+  const isUnusualPending = unusualActive && unusualEntriesQuery.isPending && !unusualEntries;
 
   const decree441Findings = useMemo(() => {
-    if (!audit || hasAuditError) return [];
+    if (!isVnOrg || !audit || hasAuditError) return [];
     const fromPairs = audit.pairs.flatMap((pair) => pair.findings).filter((f) => isDecree441FindingCode(f.code));
     if (fromPairs.length > 0) return fromPairs;
     return audit.findings.filter((f) => isDecree441FindingCode(f.code));
-  }, [audit, hasAuditError]);
+  }, [isVnOrg, audit, hasAuditError]);
 
   const decree441Candidates = useMemo(
-    () => (hasAuditError ? [] : (audit?.decree441Candidates ?? [])),
-    [audit, hasAuditError],
+    () => (!isVnOrg || hasAuditError ? [] : (audit?.decree441Candidates ?? [])),
+    [isVnOrg, audit, hasAuditError],
   );
 
   const hasDecree441ReviewItems =
     isVnOrg && (decree441Findings.length > 0 || decree441Candidates.length > 0);
-  const decree441Truncated = Boolean(!hasAuditError && audit?.decree441Truncated);
+  const decree441Truncated = Boolean(isVnOrg && !hasAuditError && audit?.decree441Truncated);
   const activeDecree441Finding = useMemo(
-    () => (activeDecree441 ? (decree441Findings.find((f) => f.code === activeDecree441.code) ?? null) : null),
-    [activeDecree441, decree441Findings],
+    () =>
+      isVnOrg && activeDecree441
+        ? (decree441Findings.find((f) => f.code === activeDecree441.code) ?? null)
+        : null,
+    [isVnOrg, activeDecree441, decree441Findings],
   );
 
   useEffect(() => {
@@ -331,33 +469,184 @@ export function RiskControlView({ slug }: { slug: string }) {
   );
   const isLegacyPeriod = `${effectiveMonth}-01` < RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE;
   const activeThresholdVnd =
-    summary?.highValueThresholdVnd ??
-    (isLegacyPeriod ? RISK_CONTROL_LEGACY_HIGH_VALUE_THRESHOLD_VND : RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND);
+    summary?.highValueThresholdVnd && summary.highValueThresholdVnd !== '0'
+      ? summary.highValueThresholdVnd
+      : isLegacyPeriod
+        ? RISK_CONTROL_LEGACY_HIGH_VALUE_THRESHOLD_VND
+        : RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND;
   // Statutory Vietnam Decree 181/2025/ND-CP non-cash threshold is denominated in VND; never relabel as another currency.
   const formattedThreshold = formatMoney(activeThresholdVnd, locale, 'VND');
 
   const combinedHighCount =
-    !hasSummaryError && !hasAuditError && summary && audit
+    isVnOrg && !hasSummaryError && !hasAuditError && summary && audit
       ? summary.severityCounts.high + audit.counts.high
       : null;
 
+  const unusualOpenShown = unusualEntries ? unusualEntries.hits.length : 0;
+  const unusualOpenTotal = unusualEntries ? unusualEntries.hits.length + unusualEntries.moreHits : 0;
+  const unusualTruncated = Boolean(unusualEntries && unusualEntries.moreHits > 0);
+  const hasHighUnusualHit = Boolean(
+    unusualEntries?.hits.some((h) => h.rule === 'duplicate_invoice' || h.rule === 'control_manual'),
+  );
+  const overallStatusPending = summaryQuery.isPending || isUnusualPending;
+  const overallStatusError =
+    hasSummaryError || (hasUnusualError && summary?.status !== 'critical');
+  const effectiveOverallStatus: RiskControlStatus | null =
+    !summary || overallStatusPending || overallStatusError
+      ? null
+      : isGlobalOrg
+        ? summary.status === 'critical' || (unusualActive && hasHighUnusualHit)
+          ? 'critical'
+          : summary.status === 'attention' || (unusualActive && unusualOpenTotal > 0)
+            ? 'attention'
+            : 'clean'
+        : summary.status;
+
+  const isTruncatedForCsv = Boolean(
+    summary?.truncated ||
+      (unusualActive && unusualTruncated) ||
+      (isGlobalOrg && unusualClockInProgress),
+  );
+  const csvExceptionCount = countRiskControlCsvExceptions({
+    summary,
+    unusualEntries: unusualActive ? unusualEntries : null,
+    isGlobalPack: isGlobalOrg,
+  });
+  const csvDisabled =
+    !scopeReady ||
+    !summary ||
+    hasSummaryError ||
+    (unusualActive && (isUnusualPending || hasUnusualError || !unusualEntries)) ||
+    (csvExceptionCount === 0 && !isTruncatedForCsv);
+
+  const handleExportExceptionsCsv = () => {
+    if (csvDisabled || !summary) return;
+    const labels: RiskControlCsvLabels = {
+      headers: {
+        period: t('csv.headers.period'),
+        category: t('csv.headers.category'),
+        severity: t('csv.headers.severity'),
+        reference: t('csv.headers.reference'),
+        date: t('csv.headers.date'),
+        counterparty: t('csv.headers.counterparty'),
+        amount: t('csv.headers.amount'),
+        currency: t('csv.headers.currency'),
+        details: t('csv.headers.details'),
+      },
+      categories: {
+        duplicateInvoice: t('csv.categories.duplicateInvoice'),
+        missingTaxCode: t('csv.categories.missingTaxCode'),
+        staleProposal: t('csv.categories.staleProposal'),
+        unusualEntry: t('csv.categories.unusualEntry'),
+        truncationNotice: t('csv.categories.truncationNotice'),
+      },
+      severities: {
+        high: t('severity.high'),
+        medium: t('severity.medium'),
+        low: t('severity.low'),
+      },
+      unusualRules: {
+        duplicate_invoice: t('global.unusualRules.duplicate_invoice'),
+        control_manual: t('global.unusualRules.control_manual'),
+        amount_outlier: t('global.unusualRules.amount_outlier'),
+        new_account: t('global.unusualRules.new_account'),
+        off_day: t('global.unusualRules.off_day'),
+      },
+      duplicateDetail: (count, hasMissingFx) =>
+        hasMissingFx
+          ? t('csv.duplicateDetailMissingFx', { count: String(count) })
+          : t('csv.duplicateDetail', { count: String(count) }),
+      missingTaxCodeDetail: ({ missingExchangeRate, bookEquivalent, bookCurrency: bCur, docCurrency }) =>
+        missingExchangeRate
+          ? t('csv.missingTaxCodeDetailMissingFx', { docCurrency, bookCurrency: bCur })
+          : bookEquivalent !== null
+            ? t('csv.missingTaxCodeDetailFxEquiv', { bookCurrency: bCur, amount: bookEquivalent })
+            : t('csv.missingTaxCodeDetailSameCurrency'),
+      staleProposalDetail: (ageDays) => t('csv.staleProposalDetail', { days: String(ageDays) }),
+      unusualEntryDetail: (hit) => formatUnusualEntryDetail(hit, t, locale, bookCurrency),
+      truncationInvoicesDetail: (scanned, total) =>
+        t('csv.truncationInvoicesDetail', { scanned: String(scanned), total: String(total) }),
+      truncationProposalsDetail: (scanned, total) =>
+        t('csv.truncationProposalsDetail', { scanned: String(scanned), total: String(total) }),
+      truncationUnusualDetail: (shown, total) =>
+        t('csv.truncationUnusualDetail', { shown: String(shown), total: String(total) }),
+      unusualMonthInProgressDetail: (periodMonth) =>
+        t('csv.unusualMonthInProgressDetail', { month: periodMonth }),
+    };
+
+    const csv = buildRiskControlExceptionsCsv({
+      summary,
+      unusualEntries: unusualActive ? unusualEntries : null,
+      unusualEntriesMonthInProgress: isGlobalOrg && unusualClockInProgress,
+      bookCurrency,
+      isGlobalPack: isGlobalOrg,
+      labels,
+    });
+    const filename = riskControlExceptionsCsvFilename({
+      orgSlug: slug,
+      month: effectiveMonth,
+      isGlobalPack: isGlobalOrg,
+      partial: isTruncatedForCsv,
+    });
+    if (downloadRiskControlCsv(filename, csv)) {
+      setExportAnnouncement(
+        isTruncatedForCsv
+          ? t('csv.exportedPartialStatus', { count: String(csvExceptionCount), month: effectiveMonth })
+          : t('csv.exportedStatus', { count: String(csvExceptionCount), month: effectiveMonth }),
+      );
+    }
+  };
+
   const openVyDrawer = () => {
     dispatchOpenVyDrawer({
-      prompt: t('askVyPrompt', { month: effectiveMonth }),
+      prompt: isGlobalOrg
+        ? t('global.askVyPrompt', { month: effectiveMonth })
+        : t('askVyPrompt', { month: effectiveMonth }),
     });
   };
+
+  const pageTitle = isGlobalOrg ? t('global.title') : t('title');
+  const pageSubtitle = !scopeReady
+    ? t('global.loadingSubtitle')
+    : isGlobalOrg
+      ? t('global.subtitle')
+      : t('subtitle');
+
+  const csvButtonText = isTruncatedForCsv ? t('csv.exportPartialButton') : t('csv.exportButton');
+  const csvButtonAria = isTruncatedForCsv
+    ? t('csv.exportPartialButtonAria', { month: effectiveMonth, count: String(csvExceptionCount) })
+    : t('csv.exportButtonAria', { month: effectiveMonth, count: String(csvExceptionCount) });
+
+  const unusualRegimeLabel =
+    unusualEntries && isInternationalRegime(unusualEntries.regime)
+      ? ACCOUNTING_STANDARD_META[unusualEntries.regime].shortLabel
+      : null;
+
+  if (orgQuery.isError && !orgQuery.data) {
+    return (
+      <PageCanvas>
+        <PageHeader title={t('title')} subtitle={t('global.loadingSubtitle')} />
+        <LoadError
+          error={orgQuery.error}
+          refetch={() => void orgQuery.refetch()}
+          isFetching={orgQuery.isFetching}
+        />
+      </PageCanvas>
+    );
+  }
 
   return (
     <PageCanvas>
       <PageHeader
-        title={t('title')}
-        subtitle={t('subtitle')}
+        title={pageTitle}
+        subtitle={pageSubtitle}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <NativeSelect
               aria-label={t('periodLabel')}
               value={month}
-              onChange={(event) => setMonth(event.target.value)}
+              disabled={!scopeReady}
+              onChange={(event) => handleMonthChange(event.target.value)}
               className="min-h-11 pointer-coarse:min-h-11"
               data-testid="risk-control-period-select"
             >
@@ -367,7 +656,18 @@ export function RiskControlView({ slug }: { slug: string }) {
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-            {ai.status === 'ready' ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={csvDisabled}
+              aria-label={csvButtonAria}
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={handleExportExceptionsCsv}
+              data-testid="risk-control-export-csv"
+            >
+              {csvButtonText}
+            </Button>
+            {scopeReady && ai.status === 'ready' ? (
               <Button
                 type="button"
                 variant="outline"
@@ -383,155 +683,218 @@ export function RiskControlView({ slug }: { slug: string }) {
       />
 
       <p className="sr-only" role="status" aria-live="polite" data-testid="risk-control-live-status">
-        {!summaryQuery.isPending && summary ? t(`status.${summary.status}`) : ''}
+        {scopeReady && !overallStatusPending && effectiveOverallStatus
+          ? t(`status.${effectiveOverallStatus}`)
+          : ''}
+      </p>
+      <p className="sr-only" role="status" aria-live="polite" data-testid="risk-control-export-status">
+        {exportAnnouncement ?? ''}
       </p>
 
-      <StatStrip columns={4} className="accounting-entry-reveal mb-4" data-testid="risk-control-stat-strip">
-        <StatCard
-          label={t('kpi.overallStatus')}
-          value={
-            hasSummaryError ? (
-              <Badge variant="destructive" className="accounting-status-badge">{t('kpi.errorValue')}</Badge>
-            ) : summaryQuery.isPending ? (
-              '...'
-            ) : summary ? (
-              <Badge variant={statusBadgeVariant(summary.status)} className="accounting-status-badge">{t(`status.${summary.status}`)}</Badge>
-            ) : (
-              t('kpi.errorValue')
-            )
-          }
-        />
-        <StatCard
-          label={t('kpi.highRisks')}
-          value={
-            hasSummaryError || hasAuditError
-              ? t('kpi.errorValue')
-              : summaryQuery.isPending || crossAuditQuery.isPending
-                ? '...'
-                : combinedHighCount !== null
-                  ? String(combinedHighCount)
-                  : t('kpi.errorValue')
-          }
-        />
-        <StatCard
-          label={t('kpi.taxRiskScore')}
-          value={
-            hasAuditError ? (
-              t('kpi.errorValue')
-            ) : crossAuditQuery.isPending ? (
-              '...'
-            ) : audit ? (
-              <span className="inline-flex flex-wrap items-center gap-2">
-                <span className="font-mono tabular-nums">
-                  {t('kpi.scoreOutOf100', { score: String(audit.score) })}
-                </span>
-                <Badge
-                  className="accounting-status-badge"
-                  variant={statusBadgeVariant(
-                    audit.riskBand === 'low_risk'
-                      ? 'clean'
-                      : audit.riskBand === 'needs_review'
-                        ? 'attention'
-                        : 'critical',
-                  )}
-                >
-                  {t(`riskBand.${audit.riskBand}`)}
-                </Badge>
-              </span>
-            ) : (
-              t('kpi.errorValue')
-            )
-          }
-        />
-        <StatCard
-          label={t('kpi.staleProposals')}
-          value={
-            hasSummaryError
-              ? t('kpi.errorValue')
-              : summaryQuery.isPending
-                ? '...'
-                : summary
-                  ? summary.staleProposalsTruncated
-                    ? `${summary.scannedStaleProposals}/${summary.totalStaleProposals}`
-                    : String(summary.stalePendingProposals.length)
-                  : t('kpi.errorValue')
-          }
-        />
-      </StatStrip>
-
-      {!hasSummaryError && summary?.truncated ? (
-        <Alert className="accounting-panel-reveal mb-4 border-warning/40 bg-warning/10 text-foreground" data-testid="risk-control-truncated-warning">
-          <AlertTitle>{t('truncation.title')}</AlertTitle>
-          <AlertDescription className="space-y-1 text-foreground">
-            {summary.purchaseInvoicesTruncated ? (
-              <p>
-                {t('truncation.invoices', {
-                  scanned: String(summary.scannedPurchaseInvoices),
-                  total: String(summary.totalPurchaseInvoices),
-                  skipped: String(Math.max(0, summary.totalPurchaseInvoices - summary.scannedPurchaseInvoices)),
-                })}
-              </p>
-            ) : null}
-            {summary.staleProposalsTruncated ? (
-              <p>
-                {t('truncation.proposals', {
-                  scanned: String(summary.scannedStaleProposals),
-                  total: String(summary.totalStaleProposals),
-                  skipped: String(Math.max(0, summary.totalStaleProposals - summary.scannedStaleProposals)),
-                })}
-              </p>
-            ) : null}
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
-      {hasSummaryError ? (
-        <div className="accounting-panel-reveal mb-4">
-          <LoadError
-            error={summaryQuery.error}
-            refetch={() => void summaryQuery.refetch()}
-            isFetching={summaryQuery.isFetching}
-          />
+      {!scopeReady ? (
+        <div
+          aria-busy="true"
+          className="accounting-shimmer space-y-4"
+          data-testid="risk-control-scope-loading"
+        >
+          <StatStrip columns={4} className="accounting-entry-reveal mb-4" data-testid="risk-control-stat-strip">
+            <StatCard label={t('kpi.overallStatus')} value="..." />
+            <StatCard label={t('global.kpi.duplicateInvoices')} value="..." />
+            <StatCard label={t('global.kpi.unusualEntries')} value="..." />
+            <StatCard label={t('kpi.staleProposals')} value="..." />
+          </StatStrip>
+          <CardSkeleton className="min-h-[140px]" />
+          <CardSkeleton className="min-h-[140px]" />
         </div>
-      ) : null}
+      ) : (
+        <>
+          <StatStrip columns={4} className="accounting-entry-reveal mb-4" data-testid="risk-control-stat-strip">
+            <StatCard
+              label={t('kpi.overallStatus')}
+              value={
+                overallStatusError ? (
+                  <Badge variant="destructive" className="accounting-status-badge">{t('kpi.errorValue')}</Badge>
+                ) : overallStatusPending ? (
+                  '...'
+                ) : effectiveOverallStatus ? (
+                  <Badge variant={statusBadgeVariant(effectiveOverallStatus)} className="accounting-status-badge">
+                    {t(`status.${effectiveOverallStatus}`)}
+                  </Badge>
+                ) : (
+                  t('kpi.errorValue')
+                )
+              }
+            />
+            {isGlobalOrg ? (
+              <>
+                <StatCard
+                  label={t('global.kpi.duplicateInvoices')}
+                  value={
+                    hasSummaryError
+                      ? t('kpi.errorValue')
+                      : summaryQuery.isPending
+                        ? '...'
+                        : summary
+                          ? String(summary.duplicateInvoices.length)
+                          : t('kpi.errorValue')
+                  }
+                />
+                <StatCard
+                  label={t('global.kpi.unusualEntries')}
+                  value={
+                    unusualClockInProgress
+                      ? t('global.kpi.pendingMonthEnd')
+                      : hasUnusualError
+                        ? t('kpi.errorValue')
+                        : isUnusualPending
+                          ? '...'
+                          : unusualEntries
+                            ? unusualTruncated
+                              ? `${unusualOpenShown}/${unusualOpenTotal}`
+                              : String(unusualOpenShown)
+                            : t('kpi.errorValue')
+                  }
+                />
+              </>
+            ) : (
+              <>
+                <StatCard
+                  label={t('kpi.highRisks')}
+                  value={
+                    hasSummaryError || hasAuditError
+                      ? t('kpi.errorValue')
+                      : summaryQuery.isPending || crossAuditQuery.isPending
+                        ? '...'
+                        : combinedHighCount !== null
+                          ? String(combinedHighCount)
+                          : t('kpi.errorValue')
+                  }
+                />
+                <StatCard
+                  label={t('kpi.taxRiskScore')}
+                  value={
+                    hasAuditError ? (
+                      t('kpi.errorValue')
+                    ) : crossAuditQuery.isPending ? (
+                      '...'
+                    ) : audit ? (
+                      <span className="inline-flex flex-wrap items-center gap-2">
+                        <span className="font-mono tabular-nums">
+                          {t('kpi.scoreOutOf100', { score: String(audit.score) })}
+                        </span>
+                        <Badge
+                          className="accounting-status-badge"
+                          variant={statusBadgeVariant(
+                            audit.riskBand === 'low_risk'
+                              ? 'clean'
+                              : audit.riskBand === 'needs_review'
+                                ? 'attention'
+                                : 'critical',
+                          )}
+                        >
+                          {t(`riskBand.${audit.riskBand}`)}
+                        </Badge>
+                      </span>
+                    ) : (
+                      t('kpi.errorValue')
+                    )
+                  }
+                />
+              </>
+            )}
+            <StatCard
+              label={t('kpi.staleProposals')}
+              value={
+                hasSummaryError
+                  ? t('kpi.errorValue')
+                  : summaryQuery.isPending
+                    ? '...'
+                    : summary
+                      ? summary.staleProposalsTruncated
+                        ? `${summary.scannedStaleProposals}/${summary.totalStaleProposals}`
+                        : String(summary.stalePendingProposals.length)
+                      : t('kpi.errorValue')
+              }
+            />
+          </StatStrip>
 
-      {hasAuditError ? (
-        <div className="accounting-panel-reveal mb-4">
-          <LoadError
-            error={crossAuditQuery.error}
-            refetch={() => void crossAuditQuery.refetch()}
-            isFetching={crossAuditQuery.isFetching}
-          />
-        </div>
-      ) : null}
+          {!hasSummaryError && summary?.truncated ? (
+            <Alert className="accounting-panel-reveal mb-4 border-warning/40 bg-warning/10 text-foreground" data-testid="risk-control-truncated-warning">
+              <AlertTitle>{t('truncation.title')}</AlertTitle>
+              <AlertDescription className="space-y-1 text-foreground">
+                {summary.purchaseInvoicesTruncated ? (
+                  <p>
+                    {t('truncation.invoices', {
+                      scanned: String(summary.scannedPurchaseInvoices),
+                      total: String(summary.totalPurchaseInvoices),
+                      skipped: String(Math.max(0, summary.totalPurchaseInvoices - summary.scannedPurchaseInvoices)),
+                    })}
+                  </p>
+                ) : null}
+                {summary.staleProposalsTruncated ? (
+                  <p>
+                    {t('truncation.proposals', {
+                      scanned: String(summary.scannedStaleProposals),
+                      total: String(summary.totalStaleProposals),
+                      skipped: String(Math.max(0, summary.totalStaleProposals - summary.scannedStaleProposals)),
+                    })}
+                  </p>
+                ) : null}
+              </AlertDescription>
+            </Alert>
+          ) : null}
 
-      <div className="space-y-4">
-        {/* Section 0: Wave 7A Supplier Risk & 5M Split-Invoice Scanner */}
-        <SupplierRiskPanel
-          slug={slug}
-          month={month}
-          legalEntityId={entity.legalEntityId}
-          ready={entity.ready}
-          scan={audit?.supplierRisk}
-          scanPending={crossAuditQuery.isPending}
-          scanError={hasAuditError ? crossAuditQuery.error : null}
-          onRetryScan={() => void crossAuditQuery.refetch()}
-          scanFetching={crossAuditQuery.isFetching}
-          activeCitationKey={activeCitation?.key ?? null}
-          drawerId={legalDrawerId}
-          onOpenCitation={handleOpenCitation}
-        />
+          {hasSummaryError ? (
+            <div className="accounting-panel-reveal mb-4">
+              <LoadError
+                error={summaryQuery.error}
+                refetch={() => void summaryQuery.refetch()}
+                isFetching={summaryQuery.isFetching}
+              />
+            </div>
+          ) : null}
 
-        {/* Section 0B: Wave 8A-2 Per-Invoice CIT Deductible Expense Evidence Checklist */}
-        <CitExpenseEvidencePanel
-          slug={slug}
-          month={month}
-          legalEntityId={entity.legalEntityId}
-          ready={entity.ready}
-          activeCitationKey={activeCitation?.key ?? null}
-          drawerId={legalDrawerId}
-          onOpenCitation={handleOpenCitation}
-        />
+          {hasAuditError ? (
+            <div className="accounting-panel-reveal mb-4">
+              <LoadError
+                error={crossAuditQuery.error}
+                refetch={() => void crossAuditQuery.refetch()}
+                isFetching={crossAuditQuery.isFetching}
+              />
+            </div>
+          ) : null}
+
+          <div className="space-y-4">
+            {/* Section 0 (VN only): Wave 7A Supplier Risk & 5M Split-Invoice Scanner */}
+            {isVnOrg ? (
+              <SupplierRiskPanel
+                slug={slug}
+                month={month}
+                legalEntityId={entity.legalEntityId}
+                ready={entity.ready}
+                scan={audit?.supplierRisk}
+                scanPending={crossAuditQuery.isPending}
+                scanError={hasAuditError ? crossAuditQuery.error : null}
+                onRetryScan={() => void crossAuditQuery.refetch()}
+                scanFetching={crossAuditQuery.isFetching}
+                activeCitationKey={activeCitation?.key ?? null}
+                drawerId={legalDrawerId}
+                onOpenCitation={handleOpenCitation}
+              />
+            ) : null}
+
+            {/* Section 0B (VN only): Wave 8A-2 Per-Invoice CIT Deductible Expense Evidence Checklist */}
+            {isVnOrg ? (
+              <CitExpenseEvidencePanel
+                slug={slug}
+                month={month}
+                legalEntityId={entity.legalEntityId}
+                ready={entity.ready}
+                activeCitationKey={activeCitation?.key ?? null}
+                drawerId={legalDrawerId}
+                onOpenCitation={handleOpenCitation}
+              />
+            ) : null}
 
         {/* Section 1: Duplicate supplier invoices */}
         <Card className="p-4" data-testid="risk-control-duplicates-card">
@@ -625,8 +988,9 @@ export function RiskControlView({ slug }: { slug: string }) {
           ) : null}
         </Card>
 
-        {/* Section 2: High-value purchases missing tax code (MST) */}
-        <Card className="p-4" data-testid="risk-control-missing-mst-card">
+        {/* Section 2 (VN only): High-value purchases missing tax code (MST) */}
+        {isVnOrg ? (
+          <Card className="p-4" data-testid="risk-control-missing-mst-card">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
@@ -753,7 +1117,8 @@ export function RiskControlView({ slug }: { slug: string }) {
               </div>
             )
           ) : null}
-        </Card>
+          </Card>
+        ) : null}
 
         {/* Section 3: Stale pending finance proposals */}
         <Card className="p-4" data-testid="risk-control-stale-proposals-card">
@@ -844,7 +1209,170 @@ export function RiskControlView({ slug }: { slug: string }) {
           ) : null}
         </Card>
 
-        {/* Section 4: 6-pair Tax Risk Cross-Audit */}
+        {/* Section 4 (Global): Live Unusual Posted Entries */}
+        {isGlobalOrg ? (
+          <Card className="p-4" data-testid="risk-control-unusual-entries-card">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 id={unusualEntriesHeadingId} className="text-base font-semibold text-foreground">
+                    {t('global.sections.unusualEntries.title')}
+                  </h2>
+                  {unusualRegimeLabel ? (
+                    <Badge variant="secondary" data-testid="risk-control-unusual-regime-badge">
+                      {unusualRegimeLabel}
+                    </Badge>
+                  ) : null}
+                  {unusualClockInProgress ? (
+                    <Badge variant="secondary" data-testid="risk-control-unusual-in-progress-badge">
+                      {t('global.sections.unusualEntries.monthInProgressBadge')}
+                    </Badge>
+                  ) : !hasUnusualError && unusualEntries ? (
+                    <Badge
+                      variant={
+                        unusualOpenTotal > 0 ? 'warning' : 'success'
+                      }
+                    >
+                      {unusualTruncated
+                        ? `${unusualOpenShown}/${unusualOpenTotal}`
+                        : t('sections.countBadge', { count: String(unusualOpenShown) })}
+                    </Badge>
+                  ) : null}
+                </div>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  {t('global.sections.unusualEntries.description', { currency: bookCurrency })}
+                </p>
+                {!unusualClockInProgress && !hasUnusualError && unusualEntries && unusualTruncated ? (
+                  <p
+                    className="mt-1 text-xs text-warning"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="risk-control-unusual-truncated-note"
+                  >
+                    {t('global.sections.unusualEntries.moreNote', {
+                      shown: String(unusualOpenShown),
+                      total: String(unusualOpenTotal),
+                      more: String(unusualEntries.moreHits),
+                    })}
+                  </p>
+                ) : null}
+              </div>
+              <Link
+                to="/$slug/journal"
+                params={{ slug }}
+                className={LINK_CLASS}
+                data-testid="risk-control-link-journal"
+              >
+                {t('global.actions.openJournal')}
+              </Link>
+            </div>
+            {unusualClockInProgress ? (
+              <Empty
+                title={t('global.sections.unusualEntries.monthInProgressTitle')}
+                hint={t('global.sections.unusualEntries.monthInProgressBody', { month })}
+              />
+            ) : hasUnusualError ? (
+              <LoadError
+                error={unusualEntriesQuery.error}
+                refetch={() => void unusualEntriesQuery.refetch()}
+                isFetching={unusualEntriesQuery.isFetching}
+              />
+            ) : isUnusualPending ? (
+              <div className="accounting-shimmer">
+                <TableSkeleton columns={6} rows={2} />
+              </div>
+            ) : unusualEntries ? (
+              unusualEntries.empty ? (
+                <Empty
+                  title={t('global.sections.unusualEntries.emptyBooksTitle')}
+                  hint={t('global.sections.unusualEntries.emptyBooksBody')}
+                />
+              ) : unusualEntries.hits.length === 0 ? (
+                <Empty
+                  title={t('global.sections.unusualEntries.emptyTitle')}
+                  hint={t('global.sections.unusualEntries.emptyBody')}
+                />
+              ) : (
+                <div className="accounting-table-region">
+                  <Table
+                    container={{
+                      tabIndex: 0,
+                      role: 'region',
+                      'aria-labelledby': unusualEntriesHeadingId,
+                      className: 'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
+                    }}
+                    data-testid="risk-control-unusual-entries-table"
+                  >
+                    <TableCaption className="sr-only">{t('global.sections.unusualEntries.title')}</TableCaption>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{t('global.table.rule')}</TableHead>
+                        <TableHead>{t('global.table.entryDate')}</TableHead>
+                        <TableHead>{t('global.table.accountOrParty')}</TableHead>
+                        <TableHead>{t('global.table.detail')}</TableHead>
+                        <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
+                        <TableHead>{t('global.table.action')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {unusualEntries.hits.map((hit) => {
+                        const ruleLabel = t(`global.unusualRules.${hit.rule}`);
+                        const acct = accountText(hit);
+                        const secondary = hit.partyName ?? hit.description ?? '';
+                        return (
+                          <TableRow key={`${hit.rule}:${hit.entryId}`} data-testid={`risk-control-unusual-row-${hit.rule}-${hit.entryId}`}>
+                            <TableCell>
+                              <Badge variant={unusualRuleBadgeVariant(hit.rule)} className={WRAP_BADGE_CLASS}>
+                                {ruleLabel}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap">{hit.entryDate}</TableCell>
+                            <TableCell>
+                              <div className="font-medium text-foreground">{acct || secondary || ruleLabel}</div>
+                              {acct && secondary ? (
+                                <div className="text-xs text-muted-foreground">{secondary}</div>
+                              ) : null}
+                            </TableCell>
+                            <TableCell className="text-sm text-foreground">
+                              {formatUnusualEntryDetail(hit, t, locale, bookCurrency)}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <MoneyText>{formatMoney(hit.amount, locale, bookCurrency)}</MoneyText>
+                            </TableCell>
+                            <TableCell>
+                              <Link
+                                to="/$slug/journal"
+                                params={{ slug }}
+                                search={{ from: hit.entryDate, to: hit.entryDate }}
+                                hash={`entry-${hit.entryId}`}
+                                aria-label={t('global.actions.inspectEntryAria', {
+                                  rule: ruleLabel,
+                                  date: hit.entryDate,
+                                })}
+                                className={LINK_CLASS}
+                                data-testid={`risk-control-unusual-link-${hit.rule}-${hit.entryId}`}
+                              >
+                                {t('global.actions.inspectEntry')}
+                              </Link>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              )
+            ) : null}
+            {!hasUnusualError && unusualEntries && unusualEntries.reviewed > 0 ? (
+              <p className="mt-2 text-xs text-muted-foreground">
+                {t('global.sections.unusualEntries.reviewedNote', { count: String(unusualEntries.reviewed) })}
+              </p>
+            ) : null}
+          </Card>
+        ) : null}
+
+        {/* Section 4 (VN only): 6-pair Tax Risk Cross-Audit */}
+        {isVnOrg ? (
         <Card className="accounting-below-fold p-4" data-testid="risk-control-cross-audit-card">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1060,20 +1588,23 @@ export function RiskControlView({ slug }: { slug: string }) {
             </div>
           ) : null}
         </Card>
+        ) : null}
       </div>
 
-      <LegalArticleDrawer
-        open={activeCitation !== null}
-        onClose={() => setActiveCitation(null)}
-        legalRefId={activeCitation?.legalRefId ?? null}
-        asOfDate={activeCitation?.asOfDate ?? periodAsOfDate}
-        drawerId={legalDrawerId}
-        finalFocus={legalTriggerRef}
-        onSelectCitation={(nextId) =>
-          setActiveCitation((prev) => (prev ? { ...prev, legalRefId: nextId } : prev))
-        }
-        data-testid="risk-control-legal-drawer"
-      />
+      {isVnOrg ? (
+        <LegalArticleDrawer
+          open={activeCitation !== null}
+          onClose={() => setActiveCitation(null)}
+          legalRefId={activeCitation?.legalRefId ?? null}
+          asOfDate={activeCitation?.asOfDate ?? periodAsOfDate}
+          drawerId={legalDrawerId}
+          finalFocus={legalTriggerRef}
+          onSelectCitation={(nextId) =>
+            setActiveCitation((prev) => (prev ? { ...prev, legalRefId: nextId } : prev))
+          }
+          data-testid="risk-control-legal-drawer"
+        />
+      ) : null}
 
       {isVnOrg ? (
         <Decree441ChecklistDialog
@@ -1090,6 +1621,8 @@ export function RiskControlView({ slug }: { slug: string }) {
           data-testid="risk-control-decree441-drawer"
         />
       ) : null}
+        </>
+      )}
     </PageCanvas>
   );
 }
