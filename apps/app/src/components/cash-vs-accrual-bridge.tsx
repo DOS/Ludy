@@ -2,6 +2,7 @@
 // Deterministic Accrual-to-Cash Bridge card (#12903): reconciles accrual profit before tax to cash net operating
 // profit via Delta AR (131/1100), Delta AP (331/2000), non-cash depreciation (214/1510), and other operating timing.
 // Works 100% deterministically with AI off across VN (TT133/TT99) and Global (US/UK GAAP, IFRS SME) orgs.
+import { useId } from 'react';
 import { useTranslations } from 'use-intl';
 import type { AccountingBasis, AccrualToCashBridge } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -37,6 +38,7 @@ export function CashVsAccrualBridgeCard({
 }) {
   const t = useTranslations('financeOverview');
   const f = useFormat();
+  const headingId = useId();
   const showOther = !isZeroAmount(bridge.otherOperatingAdjustments);
 
   const adjustmentRows = [
@@ -75,12 +77,12 @@ export function CashVsAccrualBridgeCard({
   ];
 
   return (
-    <section aria-labelledby="cash-accrual-bridge-heading" className={cn('mt-6', className)}>
+    <section aria-labelledby={headingId} className={cn('mt-6', className)}>
       <Card className="accounting-panel-reveal p-4" data-testid="cash-vs-accrual-bridge-card">
         <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 id="cash-accrual-bridge-heading" className="text-sm font-semibold text-foreground">
+              <h2 id={headingId} className="text-sm font-semibold text-foreground">
                 {t('bridge.title')}
               </h2>
               <Badge variant="secondary" className="accounting-status-badge text-xs" data-testid="cash-vs-accrual-bridge-badge">

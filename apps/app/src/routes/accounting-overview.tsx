@@ -501,19 +501,20 @@ export function AccountingOverviewPage() {
               value={basis}
               onValueChange={setBasis}
               size="sm"
+              className="pointer-coarse:h-auto"
               aria-label={t('basis.label')}
               data-testid="overview-basis-toggle"
             >
               <SegmentedControlItem
                 value="accrual"
-                className="min-h-11 md:min-h-8 pointer-coarse:min-h-11"
+                className="pointer-coarse:min-h-11"
                 data-testid="overview-basis-accrual"
               >
                 {t('basis.accrual')}
               </SegmentedControlItem>
               <SegmentedControlItem
                 value="cash"
-                className="min-h-11 md:min-h-8 pointer-coarse:min-h-11"
+                className="pointer-coarse:min-h-11"
                 data-testid="overview-basis-cash"
               >
                 {t('basis.cash')}

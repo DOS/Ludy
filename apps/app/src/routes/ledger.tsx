@@ -972,19 +972,20 @@ function Statements({
         value={pnlBasis}
         onValueChange={setPnlBasis}
         size="sm"
+        className="pointer-coarse:h-auto"
         aria-label={t('cashBasis.toggleLabel')}
         data-testid="statements-basis-toggle"
       >
         <SegmentedControlItem
           value="accrual"
-          className="min-h-11 md:min-h-8 pointer-coarse:min-h-11"
+          className="pointer-coarse:min-h-11"
           data-testid="statements-basis-accrual"
         >
           {t('cashBasis.accrual')}
         </SegmentedControlItem>
         <SegmentedControlItem
           value="cash"
-          className="min-h-11 md:min-h-8 pointer-coarse:min-h-11"
+          className="pointer-coarse:min-h-11"
           data-testid="statements-basis-cash"
         >
           {t('cashBasis.cash')}
