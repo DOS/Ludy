@@ -17813,6 +17813,47 @@ export function createRpcHandler(
           projectsCommand('projects.punch_handover.apply_proposal'),
         ),
       },
+      equipmentAssets: {
+        list: os.projects.equipmentAssets.list.handler(
+          projectsQuery('projects.equipment_asset.list'),
+        ),
+        get: os.projects.equipmentAssets.get.handler(projectsQuery('projects.equipment_asset.get')),
+        create: os.projects.equipmentAssets.create.handler(
+          projectsCommand('projects.equipment_asset.create'),
+        ),
+        update: os.projects.equipmentAssets.update.handler(
+          projectsCommand('projects.equipment_asset.update'),
+        ),
+        delete: os.projects.equipmentAssets.delete.handler(
+          projectsCommand('projects.equipment_asset.delete'),
+        ),
+      },
+      equipmentCheckouts: {
+        list: os.projects.equipmentCheckouts.list.handler(
+          projectsQuery('projects.equipment_checkout.list'),
+        ),
+        get: os.projects.equipmentCheckouts.get.handler(
+          projectsQuery('projects.equipment_checkout.get'),
+        ),
+        summary: os.projects.equipmentCheckouts.summary.handler(
+          projectsQuery('projects.equipment_checkout.summary'),
+        ),
+        create: os.projects.equipmentCheckouts.create.handler(
+          projectsCommand('projects.equipment_checkout.create'),
+        ),
+        update: os.projects.equipmentCheckouts.update.handler(
+          projectsCommand('projects.equipment_checkout.update'),
+        ),
+        returnCheckout: os.projects.equipmentCheckouts.returnCheckout.handler(
+          projectsCommand('projects.equipment_checkout.return'),
+        ),
+        cancel: os.projects.equipmentCheckouts.cancel.handler(
+          projectsCommand('projects.equipment_checkout.cancel'),
+        ),
+        deletePhoto: os.projects.equipmentCheckouts.deletePhoto.handler(
+          projectsCommand('projects.equipment_photo.delete'),
+        ),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
