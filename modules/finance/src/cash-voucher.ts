@@ -729,6 +729,26 @@ export async function recordVoucherPayload(
     await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, bankLineIds, matchedDocumentId);
   }
 
+  if (ctx.proposalId && !supplierPaymentId) {
+    // Wave 26-1 (#12946): when a human approves a disbursement-reconciled voucher proposal, settle the linked supplier_payment atomically.
+    const disbItem = await ctx.trx
+      .selectFrom('ludy_finance.disbursement_batch_item')
+      .select(['supplier_payment_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('voucher_proposal_id', '=', ctx.proposalId)
+      .where('status', '=', 'succeeded')
+      .executeTakeFirst();
+    if (disbItem) {
+      await ctx.trx
+        .updateTable('ludy_finance.supplier_payment')
+        .set({ status: 'paid' })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', disbItem.supplier_payment_id)
+        .where('status', '=', 'approved')
+        .execute();
+    }
+  }
+
   ctx.audit({
     voucher_type: payload.type,
     number: voucher.number,

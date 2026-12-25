@@ -142,6 +142,9 @@ export const QUEUES = {
   meetingsTranscriptExtract: 'meetings-transcript-extract',
   // Created by the bank feed sync migration (20261108100000): a bank feed connection's sync (ADR-0039, #2044).
   bankFeedSync: 'finance-bank-feed-sync',
+  // Created by the supplier disbursement migration (20270609100000): isolated Tingee Chi ho dispatch and status reconciliation (Wave 26-1, #12946).
+  financeDisbursementDispatch: 'finance-disbursement-dispatch',
+  financeDisbursementReconcile: 'finance-disbursement-reconcile',
   // Created by the e-invoice job migration (crove_finance_einvoice_job): one draft's issue, status question or evidence step (#2502).
   einvoiceIssue: 'finance-einvoice-issue',
   // Created by the marketplace poll migration (crove_finance_marketplace_poll): one marketplace connection's pull of orders (#2519).
@@ -378,6 +381,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The bank feed adapters: the offline sandbox (channels.bankFeeds) reaches nothing, a real adapter (channels.bankFeedHosted, Tingee #2045) the hosts it declares, each through its own host-bound
   // fetch. What a sync pulls goes through the ordinary bank line path (finance.bank_feed.record_pull), which a person matches and approves.
   [QUEUES.bankFeedSync]: ['provider:bank_feed'],
+  // Isolated supplier batch payout ("Chi ho") dispatch and read-only status reconciliation (Wave 26-1, #12946): offline sandbox reaches nothing; live Tingee reaches open-api.tingee.vn / uat-open-api.tingee.vn only.
+  [QUEUES.financeDisbursementDispatch]: ['provider:payment_disbursement'],
+  [QUEUES.financeDisbursementReconcile]: ['provider:payment_disbursement'],
   // The e-invoice provider adapters (channels.einvoiceProviders, @ludy/einvoice): the offline sandbox reaches nothing, a real adapter (#2503) the hosts it declares, each through its
   // own host-bound fetch. The signed XML then goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.einvoiceIssue]: ['provider:einvoice'],

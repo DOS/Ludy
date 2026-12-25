@@ -94,11 +94,8 @@ interface PendingNoIdempotency {
 // #12389 (Wave F3, graduated from Step 0 #12399): crm.customer_portal.link_create graduated to active list below.
 // #12508 (Wave G4, graduated from Step 0 #12532): crm.feedback.link_create graduated to active list below.
 // #12629 (Wave H3, graduated from Step 0 #12638): crm.gift_card.link_create graduated to active list below.
+// #12946 (Wave 26-1, graduated from Step 0 #12945): finance.disbursement.hook_set graduated to active list below.
 const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'finance.disbursement.hook_set': {
-    reason: 'returns one-time plaintext disbursement webhook hookKey shown once to owner on set/rotate (#12945, Wave 26-1)',
-    expires: '2027-03-31',
-  },
   'finance.payment_collection.hook_set': {
     reason: '#12908 (Wave 25-1 Step 0b: returns one-time plaintext hookKey, mirroring finance.bank_feed.hook_set)',
     expires: '2027-06-30',
@@ -139,6 +136,7 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'finance.balance_confirmation.create',
     'finance.balance_confirmation.link_rotate',
     'finance.bank_feed.hook_set',
+    'finance.disbursement.hook_set',
     'finance.document_request.create',
     'finance.document_request.link_rotate',
     'finance.marketplace_connection.push_hook_set',

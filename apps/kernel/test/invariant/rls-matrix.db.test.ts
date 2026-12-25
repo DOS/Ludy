@@ -244,13 +244,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): isolated Tingee supplier batch payout tables (limit policy, batch header, per-invoice items, verified webhook event log, and definer-only MACHINERY hook/notice tables). Land before their tables.
-  'ludy_finance.disbursement_batch',
-  'ludy_finance.disbursement_batch_item',
-  'ludy_finance.disbursement_limit_policy',
-  'ludy_finance.disbursement_webhook_event',
-  'ludy_finance.disbursement_webhook_hook',
-  'ludy_finance.disbursement_webhook_notice',
+  // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_{batch,batch_item,limit_policy,webhook_event,webhook_hook,webhook_notice} graduated to active RLS checks.
   // #10370 (External Email API v1.1 Slice 3, graduated from Step 0 #10573): ludy_email.webhook_delivery and ludy_email.webhook_endpoint graduated to active MACHINERY RLS checks.
   // #9888 (Wave 5B-1, Step 0 #9895 -> Slice 1): ludy_finance.balance_confirmation_request graduated to active RLS checks.
   // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.

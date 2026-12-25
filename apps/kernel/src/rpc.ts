@@ -11654,6 +11654,23 @@ export function createRpcHandler(
         return inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.vietqr.confirm_handover', input, { actor, orgId }));
       }),
     },
+    disbursement: {
+      limitGet: os.disbursement.limitGet.handler(({ context }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement_limit.get', {}, { actor, orgId })),
+      ),
+      limitUpdate: os.disbursement.limitUpdate.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_limit.update', input, { actor, orgId })),
+      ),
+      batchList: os.disbursement.batchList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement_batch.list', input ?? { limit: 50 }, { actor, orgId })),
+      ),
+      batchPrepare: os.disbursement.batchPrepare.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.prepare', input, { actor, orgId })),
+      ),
+      batchCancel: os.disbursement.batchCancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.cancel', input, { actor, orgId })),
+      ),
+    },
     paymentCollection: {
       createIntent: os.paymentCollection.createIntent.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.create_intent', input, { actor, orgId })),

@@ -258,6 +258,11 @@ export const EXPORT_TABLES = {
   'finance.payment_collection_intent': { from: 'ludy_finance.payment_collection_intent', omit: [] },
   'finance.virtual_account_assignment': { from: 'ludy_finance.virtual_account_assignment', omit: [] },
   'finance.payment_collection_webhook_event': { from: 'ludy_finance.payment_collection_webhook_event', omit: ['signature_sha512'] },
+  // Isolated supplier batch payout / disbursement (Wave 26-1, #12946): caps, batches, items, and verified webhook log (omitting signature hash).
+  'finance.disbursement_limit_policy': { from: 'ludy_finance.disbursement_limit_policy', omit: [] },
+  'finance.disbursement_batch': { from: 'ludy_finance.disbursement_batch', omit: [] },
+  'finance.disbursement_batch_item': { from: 'ludy_finance.disbursement_batch_item', omit: [] },
+  'finance.disbursement_webhook_event': { from: 'ludy_finance.disbursement_webhook_event', omit: ['signature_sha512'] },
   // The crm module's event types (#1314).
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.

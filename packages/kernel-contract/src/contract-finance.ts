@@ -942,6 +942,79 @@ export const financeContractParts = {
     // Explicit MFA-gated hand-over confirmation after paying via VietQR (#10711); stamps export_count/first_exported_at for settlement matching and double-payment protection.
     confirmVietqrHandover: oc.input(zSupplierPaymentVietQrHandover).output(zSupplierPaymentVietQrHandoverResult),
   },
+  disbursement: {
+    limitGet: oc.input(z.strictObject({})).output(
+      z.object({
+        maxBatchAmountVnd: z.string(),
+        maxDailyAmountVnd: z.string(),
+        isCustom: z.boolean(),
+        updatedAt: z.string().nullable(),
+        dailySpentVnd: z.string(),
+        systemCeilingBatchVnd: z.string(),
+        systemCeilingDailyVnd: z.string(),
+        liveEnabled: z.boolean(),
+        sandboxEnabled: z.boolean(),
+      }),
+    ),
+    limitUpdate: oc
+      .input(z.strictObject({ maxBatchAmountVnd: z.string(), maxDailyAmountVnd: z.string() }))
+      .output(z.object({ maxBatchAmountVnd: z.string(), maxDailyAmountVnd: z.string() })),
+    batchList: oc.input(z.strictObject({ limit: z.number().int().min(1).max(100).default(50) }).optional()).output(
+      z.array(
+        z.object({
+          id: zId,
+          legalEntityId: zId,
+          provider: z.enum(['disbursement_tingee', 'disbursement_sandbox']),
+          proposalId: zId,
+          approvedBy: zId.nullable(),
+          totalAmount: z.string(),
+          currency: z.literal('VND'),
+          holdUntil: z.string().nullable(),
+          status: z.enum(['queued', 'submitting', 'submitted', 'partial', 'succeeded', 'failed', 'ambiguous', 'cancelled']),
+          createdAt: z.string(),
+          updatedAt: z.string(),
+          items: z.array(
+            z.object({
+              id: zId,
+              supplierPaymentId: zId,
+              purchaseDocumentId: zId,
+              idempotencyKey: z.string(),
+              amount: z.string(),
+              status: z.enum(['queued', 'submitting', 'submitted', 'succeeded', 'failed', 'ambiguous', 'cancelled']),
+              providerTxId: z.string().nullable(),
+              providerCode: z.string().nullable(),
+              settledAt: z.string().nullable(),
+              voucherProposalId: zId.nullable(),
+            }),
+          ),
+        }),
+      ),
+    ),
+    batchPrepare: oc
+      .input(
+        z.strictObject({
+          provider: z.enum(['disbursement_tingee', 'disbursement_sandbox']),
+          supplierPaymentIds: z.array(zId).min(1).max(100),
+        }),
+      )
+      .output(
+        z.object({
+          kind: z.string(),
+          command: z.string(),
+          title: z.string(),
+          legalEntityId: zId,
+          payload: z.object({
+            provider: z.enum(['disbursement_tingee', 'disbursement_sandbox']),
+            legalEntityId: zId,
+            supplierPaymentIds: z.array(zId),
+            totalAmount: z.string(),
+          }),
+        }),
+      ),
+    batchCancel: oc
+      .input(z.strictObject({ batchId: zId, reason: z.string().trim().min(1).max(300) }))
+      .output(z.object({ batchId: zId, status: z.literal('cancelled') })),
+  },
   paymentCollection: {
     createIntent: oc.input(zCreatePaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
     cancelIntent: oc.input(zCancelPaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
