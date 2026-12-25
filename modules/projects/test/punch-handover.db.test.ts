@@ -1202,6 +1202,27 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     expect(minorDeleted.deleted).toBe(true);
     expect(minorDeleted.summary.total).toBe(1);
 
+    // Regression: removing a linked task or deleting a linked subcontract clears task_id / subcontract_id
+    // via ON DELETE SET NULL while preserving the punch item (and satisfies Runtime write-declaration guard #1710).
+    await exec(orgId, owner.userId, 'projects.task.remove', {
+      projectId: project.projectId,
+      taskId: taskRes.taskId,
+    });
+    await exec(orgId, owner.userId, 'projects.subcontract.delete', {
+      projectId: project.projectId,
+      subcontractId: subRes.subcontract.id,
+    });
+    const afterParentDeletes = zProjectPunchItemDetail.parse(
+      await query<ProjectPunchItemDetail>(orgId, owner.userId, 'projects.punch_item.get', {
+        projectId: project.projectId,
+        punchItemId: criticalCreated.item.id,
+      }),
+    );
+    expect(afterParentDeletes.item.id).toBe(criticalCreated.item.id);
+    expect(afterParentDeletes.item.taskId).toBeNull();
+    expect(afterParentDeletes.item.subcontractId).toBeNull();
+    expect(afterParentDeletes.item.subcontractCode).toBeNull();
+
     // -----------------------------------------------------------------------
     // 6. Archived Project Guard
     // -----------------------------------------------------------------------
