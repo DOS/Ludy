@@ -362,11 +362,13 @@ function pushMoneyTokens(channels: string[], amount: string | null | undefined, 
 function buildAllowedSummaryInput(
   input: ProjectEquipmentAdvisorAgentInput,
   proposalCount: number,
+  options?: { includeMoney?: boolean },
 ): {
   summaryInput: Pick<SummaryRequest, 'language' | 'period' | 'figures' | 'channels'>;
   trustedTexts: string[];
 } {
   const { locale, asOfDate, stats, checkouts, assets, deterministicFindings } = input;
+  const includeMoney = (options?.includeMoney ?? true) && !stats.rentalBurnRedacted;
   const figures: SummaryFigure[] = [
     { label: 'Total assets', value: stats.totalAssets },
     { label: 'Active checkouts', value: stats.activeCheckouts },
@@ -396,7 +398,7 @@ function buildAllowedSummaryInput(
 
   addTrusted(input.projectName, 160);
 
-  if (!stats.rentalBurnRedacted) {
+  if (includeMoney) {
     for (const burn of stats.accruedRentalBurnByCurrency) {
       figures.push({
         label: `Accrued rental burn ${burn.currency}`,
@@ -423,7 +425,7 @@ function buildAllowedSummaryInput(
       ...(co.expectedReturnDate ? datePartsForAllowed(co.expectedReturnDate) : []),
       ...(co.returnedDate ? datePartsForAllowed(co.returnedDate) : []),
     );
-    if (!stats.rentalBurnRedacted) {
+    if (includeMoney) {
       pushMoneyTokens(channels, co.dailyRentalRate, co.currency);
       pushMoneyTokens(channels, co.accruedRentalBurn, co.currency);
       pushMoneyTokens(channels, co.rentalTotal, co.currency);
@@ -434,7 +436,7 @@ function buildAllowedSummaryInput(
     addTrusted(asset.code, 64);
     addTrusted(asset.name, 160);
     channels.push(asset.code, String(asset.daysInMaintenance));
-    if (!stats.rentalBurnRedacted) {
+    if (includeMoney) {
       pushMoneyTokens(channels, asset.dailyRentalRate, asset.currency);
     }
   }
@@ -569,8 +571,8 @@ export function projectEquipmentAdvisorInstructions(
       ? 'Write all prose fields (summary, highlights, auditChecklistDraft, proposals[].title/description/rationale) in concise, plain English.'
       : 'Write all prose fields (summary, highlights, auditChecklistDraft, proposals[].title/description/rationale) in concise, natural Vietnamese with full diacritics.';
   const moneyRule = rentalBurnRedacted
-    ? 'Rental costs are redacted for this role: NEVER mention or invent any currency amounts, daily rates, or financial totals.'
-    : 'Only cite exact rental burn or rental total figures present in the prompt; never invent or estimate unprovided amounts.';
+    ? 'Rental costs are redacted for this role: NEVER mention or invent any currency amounts, daily rates, or financial totals anywhere.'
+    : 'Only cite exact rental burn or rental total figures present in the prompt in summary, highlights, auditChecklistDraft, or create_equipment_audit_note private notes; NEVER include currency amounts, daily rates, or financial totals inside create_followup_task proposals because project tasks are readable by org members.';
   return [
     'You are Vy, the operational AI coworker for Ludy Projects. You are strictly read-only and proposal-only.',
     langRule,
@@ -746,8 +748,7 @@ export function verifyProjectEquipmentAdvisorOutput(
   for (const f of input.deterministicFindings) {
     if (f.checkoutId !== null) {
       addTargetCategory(`checkout:${f.checkoutId}`, f.category);
-    }
-    if (f.assetId !== null) {
+    } else if (f.assetId !== null) {
       addTargetCategory(`asset:${f.assetId}`, f.category);
     }
   }
@@ -929,17 +930,36 @@ export function verifyProjectEquipmentAdvisorOutput(
     verifiedHighlights.push(cleanH);
   }
 
-  // 6. Numeric & money grounding across all model-authored prose
-  const { summaryInput, trustedTexts } = buildAllowedSummaryInput(input, verifiedProposals.length);
+  // 6. Numeric & money grounding across all model-authored prose.
+  // Project tasks created from create_followup_task are readable by org members, so money
+  // amounts and currency words are NEVER allowed inside create_followup_task proposals.
+  const { summaryInput, trustedTexts } = buildAllowedSummaryInput(input, verifiedProposals.length, {
+    includeMoney: true,
+  });
+  const { summaryInput: noMoneySummaryInput } = buildAllowedSummaryInput(
+    input,
+    verifiedProposals.length,
+    { includeMoney: false },
+  );
   const allowGroundedMoney = !input.stats.rentalBurnRedacted;
-  const allProse = [
+  const managerScopedProse = [
     cleanSummary,
     cleanChecklist,
     ...verifiedHighlights,
-    ...verifiedProposals.flatMap((p) => [p.title, p.description, p.rationale]),
+    ...verifiedProposals
+      .filter((p) => p.kind === 'create_equipment_audit_note')
+      .flatMap((p) => [p.title, p.description, p.rationale]),
   ];
-  for (const segment of allProse) {
+  for (const segment of managerScopedProse) {
     if (!proseNumbersAndWordsSafe(segment, summaryInput, trustedTexts, allowGroundedMoney)) {
+      return null;
+    }
+  }
+  const memberVisibleTaskProse = verifiedProposals
+    .filter((p) => p.kind === 'create_followup_task')
+    .flatMap((p) => [p.title, p.description, p.rationale]);
+  for (const segment of memberVisibleTaskProse) {
+    if (!proseNumbersAndWordsSafe(segment, noMoneySummaryInput, trustedTexts, false)) {
       return null;
     }
   }

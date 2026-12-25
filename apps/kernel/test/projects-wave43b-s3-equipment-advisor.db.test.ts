@@ -201,9 +201,12 @@ suite(
       expect(emptySource.stats.accruedRentalBurnByCurrency).toEqual([]);
 
       const today = vietnamTodayIso();
-      const twentyDaysAgo = shiftIsoDate(today, -20);
       const fiveDaysAgo = shiftIsoDate(today, -5);
       const twentyOneDaysAgo = shiftIsoDate(today, -21);
+      // Use a UTC-independent offset (20d 6h ago) so Math.ceil((now - checkedOutAt) / 86400000) is always 21 at every hour of the day.
+      const checkedOut21DaysAgoIso = new Date(
+        Date.now() - (20 * 24 + 6) * 60 * 60 * 1000,
+      ).toISOString();
 
       // Asset 1: rented active checkout -> overdue + idle rental burn (21 inclusive days * 300,000 = 6,300,000.00 VND)
       const assetRented = await exec<ProjectEquipmentAssetMutateResult>(
@@ -231,7 +234,7 @@ suite(
           assetId: assetRented.asset.id,
           checkoutNumber: 'EQC-OVERDUE',
           custodianName: 'Trần Văn Bảo 0988776655',
-          checkedOutAt: `${twentyDaysAgo}T02:00:00.000Z`,
+          checkedOutAt: checkedOut21DaysAgoIso,
           expectedReturnDate: fiveDaysAgo,
           checkoutCondition: 'good',
           dailyRentalRate: '300000.00',
@@ -371,14 +374,15 @@ suite(
       // 4) Metered @Vy AI orchestration + fallbacks + strict Zod validation
       const meterCalls: string[] = [];
       const fakeMeter: AiMeter = {
-        gate: async (feature) => {
-          meterCalls.push(feature);
+        admit: async () => undefined,
+        record: async (entry) => {
+          meterCalls.push(entry.feature);
         },
-        record: async () => {},
       };
       const fakeReader = new InboxReader(
+        { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'k', model: 'm', maxRetries: 0 },
         {
-          generateProjectEquipmentAdvisor: async () =>
+          projectEquipmentAdvisor: async (aiInput) =>
             metered('projects.equipment_advisor', async () => ({
               output: {
                 summary:
@@ -389,24 +393,30 @@ suite(
                 ],
                 auditChecklistDraft:
                   'Danh mục kiểm kê thiết bị: 1. Thu hồi EQC-OVERDUE. 2. Kiểm tra hư hỏng EQC-DMG. 3. Rà soát bảo trì EQ-MNT-03.',
-                proposals: fullSource.deterministicProposals.map((p) => ({
+                proposals: aiInput.deterministicProposals.map((p) => ({
                   kind: p.kind,
                   priority: p.priority,
                   checkoutId: p.checkoutId,
                   assetId: p.assetId,
-                  title: p.title,
-                  description: p.description,
-                  rationale: p.rationale,
+                  title:
+                    p.checkoutNumber !== null
+                      ? `Theo dõi phiếu thiết bị ${p.checkoutNumber}`
+                      : `Kiểm kê thiết bị ${p.assetCode ?? 'EQ-MNT-03'}`,
+                  description:
+                    p.checkoutNumber !== null
+                      ? `Rà soát tình trạng phiếu ${p.checkoutNumber} trước khi quản lý quyết định xử lý thủ công.`
+                      : `Ghi chú kiểm kê tình trạng bảo trì thiết bị ${p.assetCode ?? 'EQ-MNT-03'} để quản lý rà soát.`,
+                  rationale: `Phát hiện rủi ro cần quản lý rà soát cho ${p.checkoutNumber ?? p.assetCode ?? 'thiết bị'}.`,
                   categories: p.categories,
                 })),
-                verifiedCategories: fullSource.verifiedCategories,
+                verifiedCategories: [...aiInput.verifiedCategories],
               },
-              usage: { inputTokens: 100, outputTokens: 80, totalTokens: 180 },
+              usage: { inputTokens: 100, outputTokens: 80 },
             })),
         },
       );
       const aiResult = await prepareProjectEquipmentAdvisor(
-        projectEquipmentAdvisorAi(fakeReader, new DraftBudget({ maxPerMinute: 10, maxConcurrent: 4 })),
+        projectEquipmentAdvisorAi(fakeReader, new DraftBudget()),
         orgId,
         owner.userId,
         fullSource,
@@ -423,7 +433,7 @@ suite(
 
       // AI off fallback
       const offResult = await prepareProjectEquipmentAdvisor(
-        projectEquipmentAdvisorAi(null, new DraftBudget({ maxPerMinute: 10, maxConcurrent: 4 })),
+        projectEquipmentAdvisorAi(null, new DraftBudget()),
         orgId,
         owner.userId,
         fullSource,
@@ -436,7 +446,7 @@ suite(
 
       // AI paused fallback
       const pausedResult = await prepareProjectEquipmentAdvisor(
-        projectEquipmentAdvisorAi(fakeReader, new DraftBudget({ maxPerMinute: 10, maxConcurrent: 4 })),
+        projectEquipmentAdvisorAi(fakeReader, new DraftBudget()),
         orgId,
         owner.userId,
         { ...fullSource, aiStopped: true },
@@ -448,7 +458,7 @@ suite(
 
       // Budget exhausted pre-check fallback
       const budgetResult = await prepareProjectEquipmentAdvisor(
-        projectEquipmentAdvisorAi(fakeReader, new DraftBudget({ maxPerMinute: 10, maxConcurrent: 4 })),
+        projectEquipmentAdvisorAi(fakeReader, new DraftBudget()),
         orgId,
         owner.userId,
         { ...fullSource, aiBudgetSpent: true },
@@ -498,7 +508,7 @@ suite(
           [orgId],
         );
         const expenses = await c.query(
-          `SELECT count(*)::int AS cnt FROM ludy_projects.project_expenses WHERE org_id = $1`,
+          `SELECT count(*)::int AS cnt FROM ludy_projects.project_expense WHERE org_id = $1`,
           [orgId],
         );
         return {
@@ -603,7 +613,7 @@ suite(
           [orgId],
         );
         const expenses = await c.query(
-          `SELECT count(*)::int AS cnt FROM ludy_projects.project_expenses WHERE org_id = $1`,
+          `SELECT count(*)::int AS cnt FROM ludy_projects.project_expense WHERE org_id = $1`,
           [orgId],
         );
         return {

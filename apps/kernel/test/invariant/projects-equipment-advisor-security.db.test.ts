@@ -256,8 +256,14 @@ suite(
         orgId,
         owner.userId,
         'projects.project.create',
-        { name: 'Template MEP', visibility: 'org', isTemplate: true },
+        { name: 'Template MEP', visibility: 'org' },
       );
+      await withAdmin(async (c) => {
+        await c.query(
+          `UPDATE ludy_projects.project SET is_template = true WHERE org_id = $1 AND id = $2`,
+          [orgId, templateProj.projectId],
+        );
+      });
       const otherOrgProj = await exec<{ projectId: string }>(
         otherOrgId,
         outsider.userId,
@@ -266,8 +272,11 @@ suite(
       );
 
       const today = vietnamTodayIso();
-      const twentyDaysAgo = shiftIsoDate(today, -20);
       const fiveDaysAgo = shiftIsoDate(today, -5);
+      // Use UTC-independent offset (20d 6h ago) so Math.ceil elapsed days is always 21 regardless of UTC hour.
+      const checkedOut21DaysAgoIso = new Date(
+        Date.now() - (20 * 24 + 6) * 60 * 60 * 1000,
+      ).toISOString();
 
       const assetA = await exec<ProjectEquipmentAssetMutateResult>(
         orgId,
@@ -319,7 +328,7 @@ suite(
           assetId: assetA.asset.id,
           checkoutNumber: 'EQC-INV-A1',
           custodianName: 'Nguyễn Minh Quân 0911223344',
-          checkedOutAt: `${twentyDaysAgo}T02:00:00.000Z`,
+          checkedOutAt: checkedOut21DaysAgoIso,
           expectedReturnDate: fiveDaysAgo,
           checkoutCondition: 'good',
           dailyRentalRate: '350000.00',
@@ -543,34 +552,37 @@ suite(
       }
 
       // AiMeterMissingError propagates fail-closed when meter is omitted
-      const meteredReader = new InboxReader({
-        generateProjectEquipmentAdvisor: async () =>
-          metered('projects.equipment_advisor', async () => ({
-            output: {
-              summary: ownerSource.deterministicSummary,
-              highlights: ownerSource.deterministicHighlights,
-              auditChecklistDraft: ownerSource.deterministicAuditChecklist,
-              proposals: ownerSource.deterministicProposals.map((p) => ({
-                kind: p.kind,
-                priority: p.priority,
-                checkoutId: p.checkoutId,
-                assetId: p.assetId,
-                title: p.title,
-                description: p.description,
-                rationale: p.rationale,
-                categories: p.categories,
-              })),
-              verifiedCategories: ownerSource.verifiedCategories,
-            },
-            usage: { inputTokens: 80, outputTokens: 60, totalTokens: 140 },
-          })),
-      });
+      const meteredReader = new InboxReader(
+        { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'k', model: 'm', maxRetries: 0 },
+        {
+          projectEquipmentAdvisor: async (aiInput) =>
+            metered('projects.equipment_advisor', async () => ({
+              output: {
+                summary:
+                  'Rủi ro thiết bị ở mức cao: có 1 phiếu mượn quá hạn và 1 thiết bị thuê tích lũy 7350000.00 VND.',
+                highlights: [
+                  'EQC-INV-A1 (EQ-INV-A1) quá hạn và đang tích lũy 7350000.00 VND.',
+                ],
+                auditChecklistDraft: 'Danh mục kiểm kê thiết bị: đôn đốc thu hồi EQC-INV-A1.',
+                proposals: aiInput.deterministicProposals.map((p) => ({
+                  kind: p.kind,
+                  priority: p.priority,
+                  checkoutId: p.checkoutId,
+                  assetId: p.assetId,
+                  title: `Theo dõi phiếu ${p.checkoutNumber ?? 'EQC-INV-A1'}`,
+                  description: `Kiểm tra lịch trả thiết bị ${p.assetCode ?? 'EQ-INV-A1'} cho phiếu ${p.checkoutNumber ?? 'EQC-INV-A1'}.`,
+                  rationale: `Phiếu ${p.checkoutNumber ?? 'EQC-INV-A1'} quá hạn cần rà soát.`,
+                  categories: p.categories,
+                })),
+                verifiedCategories: [...aiInput.verifiedCategories],
+              },
+              usage: { inputTokens: 80, outputTokens: 60 },
+            })),
+        },
+      );
       await expect(
         prepareProjectEquipmentAdvisor(
-          projectEquipmentAdvisorAi(
-            meteredReader,
-            new DraftBudget({ maxPerMinute: 10, maxConcurrent: 4 }),
-          ),
+          projectEquipmentAdvisorAi(meteredReader, new DraftBudget()),
           orgId,
           admin.userId,
           ownerSource,
@@ -578,18 +590,35 @@ suite(
         ),
       ).rejects.toBeInstanceOf(AiMeterMissingError);
 
+      // Successful metered run records under 'projects.equipment_advisor'
+      let recordedFeature: string | null = null;
+      const okMeter: AiMeter = {
+        admit: async () => undefined,
+        record: async (entry) => {
+          recordedFeature = entry.feature;
+        },
+      };
+      const aiRunRes = await prepareProjectEquipmentAdvisor(
+        projectEquipmentAdvisorAi(meteredReader, new DraftBudget()),
+        orgId,
+        admin.userId,
+        ownerSource,
+        'vi',
+        { meter: okMeter },
+      );
+      expect(aiRunRes.mode).toBe('ai');
+      expect(aiRunRes.aiState).toBe('used');
+      expect(recordedFeature).toBe('projects.equipment_advisor');
+
       // AiBudgetExhaustedError (2-arg) degrades cleanly to deterministic_fallback / budget_exhausted
       const spentMeter: AiMeter = {
-        gate: async () => {
+        admit: async () => {
           throw new AiBudgetExhaustedError('module', null);
         },
         record: async () => {},
       };
       const budgetedRes = await prepareProjectEquipmentAdvisor(
-        projectEquipmentAdvisorAi(
-          meteredReader,
-          new DraftBudget({ maxPerMinute: 10, maxConcurrent: 4 }),
-        ),
+        projectEquipmentAdvisorAi(meteredReader, new DraftBudget()),
         orgId,
         admin.userId,
         ownerSource,
@@ -617,7 +646,7 @@ suite(
           [orgId],
         );
         const expenses = await c.query(
-          `SELECT count(*)::int AS cnt FROM ludy_projects.project_expenses WHERE org_id = $1`,
+          `SELECT count(*)::int AS cnt FROM ludy_projects.project_expense WHERE org_id = $1`,
           [orgId],
         );
         return {
@@ -628,6 +657,16 @@ suite(
         };
       });
 
+      // Apply generated deterministic create_followup_task proposal and verify member reading it sees ZERO rental amounts
+      const detTaskProposal = ownerSource.deterministicProposals.find(
+        (p) => p.kind === 'create_followup_task',
+      );
+      expect(detTaskProposal).toBeTruthy();
+      expect(detTaskProposal!.title).not.toContain('7350000');
+      expect(detTaskProposal!.description).not.toContain('7350000');
+      expect(detTaskProposal!.description).not.toContain('350000');
+      expect(detTaskProposal!.rationale).not.toContain('7350000');
+
       const taskKey = randomUUID();
       const taskRes = await exec<ProjectEquipmentApplyProposalResult>(
         orgId,
@@ -635,18 +674,28 @@ suite(
         'projects.equipment_advisor.apply_proposal',
         {
           projectId: projA.projectId,
-          checkoutId: coA.checkout.id,
-          assetId: assetA.asset.id,
+          checkoutId: detTaskProposal!.checkoutId,
+          assetId: detTaskProposal!.assetId,
           kind: 'create_followup_task',
-          title: 'Đôn đốc thu hồi EQC-INV-A1',
-          description: 'Kiểm tra lịch trả máy khoan Bosch.',
-          priority: 'high',
-          categories: ['overdue_checkout'],
+          title: detTaskProposal!.title,
+          description: detTaskProposal!.description,
+          priority: detTaskProposal!.priority,
+          categories: detTaskProposal!.categories,
         },
         taskKey,
       );
       expect(taskRes.taskId).toBeTruthy();
       expect(taskRes.tainted).toBe(true);
+
+      // Ordinary member reading the created follow-up task must never see manager-only rental rates or burn
+      const memberReadTask = await query<{ title: string; description: string | null }>(
+        orgId,
+        member.userId,
+        'kernel.task.get',
+        { id: taskRes.taskId },
+      );
+      expect(JSON.stringify(memberReadTask)).not.toContain('7350000');
+      expect(JSON.stringify(memberReadTask)).not.toContain('350000');
 
       // Idempotent replay returns same taskId with zero duplicate tasks
       const taskReplay = await exec<ProjectEquipmentApplyProposalResult>(
@@ -655,13 +704,13 @@ suite(
         'projects.equipment_advisor.apply_proposal',
         {
           projectId: projA.projectId,
-          checkoutId: coA.checkout.id,
-          assetId: assetA.asset.id,
+          checkoutId: detTaskProposal!.checkoutId,
+          assetId: detTaskProposal!.assetId,
           kind: 'create_followup_task',
-          title: 'Đôn đốc thu hồi EQC-INV-A1',
-          description: 'Kiểm tra lịch trả máy khoan Bosch.',
-          priority: 'high',
-          categories: ['overdue_checkout'],
+          title: detTaskProposal!.title,
+          description: detTaskProposal!.description,
+          priority: detTaskProposal!.priority,
+          categories: detTaskProposal!.categories,
         },
         taskKey,
       );
@@ -711,17 +760,17 @@ suite(
         query(orgId, member.userId, 'notes.note.get', { noteId: noteRes.noteId }),
       ).rejects.toMatchObject({ status: 404 });
 
-      const memberNotes = await query<{ items: Array<{ id: string }> }>(
+      const memberNotes = await query<Array<{ id: string }>>(
         orgId,
         member.userId,
         'notes.note.list',
-        {},
+        { view: 'all' },
       );
-      expect(memberNotes.items.some((n) => n.id === noteRes.noteId)).toBe(false);
+      expect(memberNotes.some((n) => n.id === noteRes.noteId)).toBe(false);
 
       await withAdmin(async (c) => {
         const noteRow = await c.query(
-          `SELECT visibility, tainted FROM ludy_notes.notes WHERE org_id = $1 AND id = $2`,
+          `SELECT visibility, tainted FROM ludy_notes.note WHERE org_id = $1 AND id = $2`,
           [orgId, noteRes.noteId],
         );
         expect(noteRow.rows[0]?.visibility).toBe('private');
@@ -754,7 +803,7 @@ suite(
           [orgId],
         );
         const expenses = await c.query(
-          `SELECT count(*)::int AS cnt FROM ludy_projects.project_expenses WHERE org_id = $1`,
+          `SELECT count(*)::int AS cnt FROM ludy_projects.project_expense WHERE org_id = $1`,
           [orgId],
         );
         return {

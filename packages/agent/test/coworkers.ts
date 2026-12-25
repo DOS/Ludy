@@ -9615,6 +9615,17 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                   title: 'EQC-001 (EQ-001): phiếu mượn quá hạn 5 ngày',
                   detail: 'Cần xác nhận lịch trả thiết bị với đội thi công.',
                 },
+                {
+                  id: 'finding-2',
+                  severity: 'warn',
+                  category: 'idle_rental_burn',
+                  checkoutId: '01900000-0000-7000-8000-000000000991',
+                  checkoutNumber: 'EQC-001',
+                  assetId: '01900000-0000-7000-8000-000000000992',
+                  assetCode: 'EQ-001',
+                  title: 'EQC-001 (EQ-001): thiết bị thuê đang phát sinh chi phí chờ (25 ngày)',
+                  detail: 'Thiết bị thuê đã xuất 25 ngày với chi phí tích lũy 7500000.00 VND.',
+                },
               ],
               deterministicAuditChecklist:
                 'Danh mục kiểm kê thiết bị: kiểm tra phiếu quá hạn EQC-001 (EQ-001) trước khi quản lý quyết định trả thiết bị.',

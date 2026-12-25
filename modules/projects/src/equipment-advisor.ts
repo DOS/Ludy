@@ -48,7 +48,6 @@ import {
   type QueryDef,
 } from '@ludy/kernel-runtime';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
-import { computeEquipmentRentalTotal } from './equipment.ts';
 import { toDateString, toIso } from './expenses.ts';
 import { allocateProjectTaskNumber } from './github.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
@@ -458,6 +457,55 @@ function buildDeterministicAuditChecklist(args: {
   return sliceUtf16Safe(`${header} ${items.join(' ')}`, 1600);
 }
 
+function computeSafeAccruedRentalBurn(
+  dailyRateStr: string,
+  elapsedDays: number,
+): { dec: InstanceType<typeof Decimal>; formatted: string } {
+  const rate = money(dailyRateStr);
+  const clampedDays = Math.max(
+    0,
+    Math.min(Math.trunc(elapsedDays), PROJECT_EQUIPMENT_CHECKOUT_RENTAL_DAYS_MAX),
+  );
+  const dec = rate.mul(clampedDays).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  return { dec, formatted: formatMoney2(dec) };
+}
+
+function amountFreeFindingDetailForTask(
+  finding: ProjectEquipmentAdvisorFinding,
+  locale: 'vi' | 'en',
+): string {
+  const ref = finding.checkoutNumber ?? finding.assetCode ?? 'EQUIPMENT';
+  if (finding.category === 'idle_rental_burn') {
+    return locale === 'en'
+      ? `Active rental checkout ${ref} has remained open and needs manual utilization verification and return confirmation.`
+      : `Phiếu thuê ${ref} đang mở dài ngày và cần kiểm tra mức sử dụng cũng như xác nhận lịch hoàn trả thủ công.`;
+  }
+  if (finding.category === 'unrecorded_rental_expense') {
+    return locale === 'en'
+      ? `Closed rental checkout ${ref} has no linked project expense and requires manual manager reconciliation.`
+      : `Phiếu thuê ${ref} đã đóng nhưng chưa liên kết khoản chi dự án và cần quản lý đối chiếu thủ công.`;
+  }
+  return finding.detail;
+}
+
+function amountFreeFindingTitleForTask(
+  finding: ProjectEquipmentAdvisorFinding,
+  locale: 'vi' | 'en',
+): string {
+  const ref = finding.checkoutNumber ?? finding.assetCode ?? 'EQUIPMENT';
+  if (finding.category === 'idle_rental_burn') {
+    return locale === 'en'
+      ? `${ref}: active rental requires utilization check`
+      : `${ref}: thiết bị thuê đang mở cần rà soát lịch trả`;
+  }
+  if (finding.category === 'unrecorded_rental_expense') {
+    return locale === 'en'
+      ? `${ref}: rental return pending expense reconciliation`
+      : `${ref}: phiếu thuê đã trả cần đối chiếu chi phí`;
+  }
+  return finding.title;
+}
+
 function buildDeterministicProposals(args: {
   locale: 'vi' | 'en';
   findings: readonly ProjectEquipmentAdvisorFinding[];
@@ -528,11 +576,15 @@ function buildDeterministicProposals(args: {
     const refLabel = group.checkoutNumber ?? group.assetCode ?? 'EQUIPMENT';
     const summaryList = group.findings
       .slice(0, 4)
-      .map((f) => f.title)
+      .map((f) =>
+        kind === 'create_followup_task' ? amountFreeFindingTitleForTask(f, locale) : f.title,
+      )
       .join('; ');
     const detailList = group.findings
       .slice(0, 4)
-      .map((f) => f.detail)
+      .map((f) =>
+        kind === 'create_followup_task' ? amountFreeFindingDetailForTask(f, locale) : f.detail,
+      )
       .join(' ');
 
     const title = sliceUtf16Safe(
@@ -592,6 +644,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
       userId,
       project.owner_user_id,
     );
+    const canManageCatalog = ctx.role === 'owner' || ctx.role === 'admin';
 
     const locale: 'vi' | 'en' = input.locale ?? 'vi';
     const now = new Date();
@@ -666,10 +719,6 @@ export const projectEquipmentAdvisorSource = defineQuery({
           ? sql`a.id = (SELECT c2.asset_id FROM ludy_projects.project_equipment_checkouts c2 WHERE c2.org_id = ${ctx.orgId}::uuid AND c2.project_id = ${project.id}::uuid AND c2.id = ${scopedCheckoutId}::uuid)`
           : sql`TRUE`;
 
-    const longMaintCutoffIso = new Date(
-      now.getTime() - PROJECT_EQUIPMENT_ADVISOR_LONG_MAINTENANCE_DAYS * MS_PER_DAY,
-    ).toISOString();
-
     const [
       { rows: checkoutStatsRows },
       { rows: assetStatsRows },
@@ -732,7 +781,8 @@ export const projectEquipmentAdvisorSource = defineQuery({
           pg_catalog.count(*) FILTER (WHERE a.status <> 'retired')::text AS total_assets,
           pg_catalog.count(*) FILTER (
             WHERE a.status = 'maintenance'
-              AND a.updated_at <= ${longMaintCutoffIso}::timestamptz
+              AND (a.updated_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                <= (${asOfDate}::date - ${PROJECT_EQUIPMENT_ADVISOR_LONG_MAINTENANCE_DAYS})
           )::text AS long_maintenance_asset_count
         FROM ludy_projects.project_equipment_assets a
         WHERE a.org_id = ${ctx.orgId}::uuid
@@ -878,7 +928,10 @@ export const projectEquipmentAdvisorSource = defineQuery({
           AND ${assetScopeSql}
         ORDER BY
           CASE
-            WHEN a.status = 'maintenance' AND a.updated_at <= ${longMaintCutoffIso}::timestamptz THEN 0
+            WHEN a.status = 'maintenance'
+              AND (a.updated_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                <= (${asOfDate}::date - ${PROJECT_EQUIPMENT_ADVISOR_LONG_MAINTENANCE_DAYS})
+            THEN 0
             WHEN a.status = 'maintenance' THEN 1
             WHEN a.status = 'checked_out' AND a.ownership_kind = 'rented' THEN 2
             ELSE 3
@@ -963,11 +1016,10 @@ export const projectEquipmentAdvisorSource = defineQuery({
     if (canManage) {
       for (const row of activeRentedBurnRows) {
         const elapsed = computeElapsedDays(row.checked_out_at, now);
-        const { rentalTotalDec } = computeEquipmentRentalTotal({
-          dailyRentalRate: row.daily_rental_rate,
-          rentalDays: elapsed,
-          currency: row.currency,
-        });
+        const { dec: rentalTotalDec } = computeSafeAccruedRentalBurn(
+          row.daily_rental_rate,
+          elapsed,
+        );
         const existing = burnByCurrencyMap.get(row.currency) ?? { total: ZERO, count: 0 };
         burnByCurrencyMap.set(row.currency, {
           total: existing.total.plus(rentalTotalDec),
@@ -1009,11 +1061,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
       const hasPositiveRate = dailyRateDec.greaterThan(ZERO);
       const accruedBurn =
         canManage && row.status === 'checked_out' && row.asset_ownership_kind === 'rented' && hasPositiveRate
-          ? computeEquipmentRentalTotal({
-              dailyRentalRate: row.daily_rental_rate,
-              rentalDays: elapsedDays,
-              currency: row.currency,
-            }).rentalTotal
+          ? computeSafeAccruedRentalBurn(row.daily_rental_rate, elapsedDays).formatted
           : null;
 
       return {
@@ -1058,7 +1106,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
         category: row.category,
         ownershipKind: row.ownership_kind,
         status: row.status,
-        dailyRentalRate: canManage ? formatMoney2(money(row.daily_rental_rate)) : null,
+        dailyRentalRate: canManageCatalog ? formatMoney2(money(row.daily_rental_rate)) : null,
         currency: row.currency,
         daysInMaintenance,
         hasActiveCheckout: Boolean(row.has_active_checkout),

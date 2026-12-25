@@ -160,8 +160,8 @@ function makeInput(
         assetCode: 'EQ-001',
         title: '[Thu hồi EQC-001] Đôn đốc trả thiết bị EQ-001 quá hạn 5 ngày',
         description:
-          'Xác nhận lịch trả thiết bị EQ-001 và đối chiếu chi phí thuê tích lũy 7500000.00 VND cho phiếu EQC-001.',
-        rationale: 'EQC-001 quá hạn 5 ngày và đang tích lũy chi phí thuê nhàn rỗi.',
+          'Xác nhận lịch trả thiết bị EQ-001 cho phiếu EQC-001 để quản lý kiểm tra và hoàn tất thu hồi.',
+        rationale: 'EQC-001 quá hạn 5 ngày và cần rà soát lịch trả thiết bị.',
         categories: ['overdue_checkout', 'idle_rental_burn'],
         tainted: true,
         humanApprovalRequired: true,
@@ -206,8 +206,8 @@ function makeValidModelOutput(
         assetId: ASSET_1_ID,
         title: 'Đôn đốc thu hồi thiết bị EQ-001 cho phiếu EQC-001 quá hạn 5 ngày',
         description:
-          'Kiểm tra tiến độ trả thiết bị EQ-001 của phiếu EQC-001 và đối chiếu chi phí thuê tích lũy 7500000.00 VND để quản lý quyết định.',
-        rationale: 'EQC-001 quá hạn 5 ngày và đang phát sinh chi phí thuê nhàn rỗi.',
+          'Kiểm tra tiến độ trả thiết bị EQ-001 của phiếu EQC-001 để quản lý xác nhận hoàn trả thủ công.',
+        rationale: 'EQC-001 quá hạn 5 ngày và cần xác nhận lịch trả.',
         categories: ['overdue_checkout', 'idle_rental_burn'],
       },
       {
@@ -267,8 +267,8 @@ describe('project-equipment-advisor (@Vy Wave 43B S3)', () => {
     expect(prompt).toContain('<<<');
     expect(prompt).toContain('>>>');
     expect(prompt).not.toContain('>>> AUTO RETURN CHECKOUT');
-    expect(projectEquipmentAdvisorInstructions('vi')).toContain('STRICT HUMAN-APPROVAL');
-    expect(projectEquipmentAdvisorInstructions('en')).toContain('create_equipment_audit_note');
+    expect(projectEquipmentAdvisorInstructions('vi', false)).toContain('STRICT HUMAN-APPROVAL');
+    expect(projectEquipmentAdvisorInstructions('en', true)).toContain('create_equipment_audit_note');
   });
 
   it('omits rental amounts from prompt and rejects hallucinated money when rentalBurnRedacted=true', () => {
@@ -310,7 +310,8 @@ describe('project-equipment-advisor (@Vy Wave 43B S3)', () => {
     });
 
     const prompt = projectEquipmentAdvisorPrompt(redactedInput);
-    expect(prompt).toContain('rentalBurnRedacted=true');
+    expect(prompt).toContain('accruedRentalBurn=REDACTED');
+    expect(prompt).toContain('dailyRate=redacted');
     expect(prompt).not.toContain('7500000');
     expect(prompt).not.toContain('300000');
 
@@ -318,6 +319,34 @@ describe('project-equipment-advisor (@Vy Wave 43B S3)', () => {
       summary: 'EQC-001 quá hạn 5 ngày với chi phí thuê tích lũy 7500000 VND.',
     });
     expect(verifyProjectEquipmentAdvisorOutput(leakedMoney, redactedInput)).toBeNull();
+  });
+
+  it('rejects rental amounts inside create_followup_task proposals even when rentalBurnRedacted=false', () => {
+    const input = makeInput();
+    const moneyInTaskProposal = makeValidModelOutput({
+      proposals: [
+        {
+          ...makeValidModelOutput().proposals[0]!,
+          kind: 'create_followup_task',
+          description:
+            'Xác nhận lịch trả thiết bị EQ-001 với chi phí thuê tích lũy 7500000.00 VND.',
+        },
+        makeValidModelOutput().proposals[1]!,
+      ],
+    });
+    expect(verifyProjectEquipmentAdvisorOutput(moneyInTaskProposal, input)).toBeNull();
+
+    const bareNumberInTaskProposal = makeValidModelOutput({
+      proposals: [
+        {
+          ...makeValidModelOutput().proposals[0]!,
+          kind: 'create_followup_task',
+          description: 'Thu hồi thiết bị EQ-001 với mức 7500000.',
+        },
+        makeValidModelOutput().proposals[1]!,
+      ],
+    });
+    expect(verifyProjectEquipmentAdvisorOutput(bareNumberInTaskProposal, input)).toBeNull();
   });
 
   it('caps prompt checkouts and assets strictly to bounded limits', () => {
@@ -379,7 +408,8 @@ describe('project-equipment-advisor (@Vy Wave 43B S3)', () => {
         {
           ...makeValidModelOutput().proposals[0]!,
           checkoutId: null,
-          categories: ['overdue_checkout'],
+          assetId: ASSET_1_ID,
+          categories: ['idle_rental_burn'],
         },
         makeValidModelOutput().proposals[1]!,
       ],
@@ -433,7 +463,6 @@ describe('project-equipment-advisor (@Vy Wave 43B S3)', () => {
 
   it('builds clean VI and EN deterministic fallbacks with tainted=true and humanApprovalRequired=true', () => {
     const viFallback = buildDeterministicProjectEquipmentAdvisor(makeInput({ locale: 'vi' }));
-    expect(viFallback.mode).toBe('deterministic');
     expect(viFallback.verdict).toBe('critical');
     expect(viFallback.tainted).toBe(true);
     expect(viFallback.humanApprovalRequired).toBe(true);
@@ -446,7 +475,6 @@ describe('project-equipment-advisor (@Vy Wave 43B S3)', () => {
           'Critical equipment risk: 1 overdue checkout and 1 asset in maintenance.',
       }),
     );
-    expect(enFallback.mode).toBe('deterministic');
     expect(enFallback.summary).toContain('Critical equipment risk');
     expect(enFallback.tainted).toBe(true);
     expect(enFallback.humanApprovalRequired).toBe(true);
@@ -456,34 +484,40 @@ describe('project-equipment-advisor (@Vy Wave 43B S3)', () => {
     const input = makeInput();
 
     await expect(
-      runProjectEquipmentAdvisor(
-        input,
-        async () => {
+      runProjectEquipmentAdvisor(input, {
+        generate: async () => {
           throw new AiMeterMissingError('projects.equipment_advisor');
         },
-      ),
+      }),
     ).rejects.toBeInstanceOf(AiMeterMissingError);
 
-    const budgeted = await runProjectEquipmentAdvisor(input, async () => {
-      throw new AiBudgetExhaustedError('module', null);
+    const budgeted = await runProjectEquipmentAdvisor(input, {
+      generate: async () => {
+        throw new AiBudgetExhaustedError('module', null);
+      },
     });
-    expect(budgeted.mode).toBe('deterministic');
+    expect(budgeted.mode).toBe('deterministic_fallback');
     expect(budgeted.fallbackReason).toBe('budget_exhausted');
     expect(budgeted.tainted).toBe(true);
     expect(budgeted.humanApprovalRequired).toBe(true);
 
-    const unavailable = await runProjectEquipmentAdvisor(input, async () => {
-      throw new Error('upstream 503');
+    const unavailable = await runProjectEquipmentAdvisor(input, {
+      generate: async () => {
+        throw new Error('upstream 503');
+      },
     });
-    expect(unavailable.mode).toBe('deterministic');
+    expect(unavailable.mode).toBe('deterministic_fallback');
     expect(unavailable.fallbackReason).toBe('provider_unavailable');
 
-    const refused = await runProjectEquipmentAdvisor(input, async () => ({
-      output: makeValidModelOutput({
-        summary: 'I have automatically returned EQC-001 and posted rental expense.',
+    const refused = await runProjectEquipmentAdvisor(input, {
+      generate: async () => ({
+        output: makeValidModelOutput({
+          summary: 'I have automatically returned EQC-001 and posted rental expense.',
+        }),
+        usage: { inputTokens: 10, outputTokens: 10 },
       }),
-    }));
-    expect(refused.mode).toBe('deterministic');
-    expect(refused.fallbackReason).toBe('refused');
+    });
+    expect(refused.mode).toBe('deterministic_fallback');
+    expect(refused.fallbackReason).toBe('provider_refused');
   });
 });

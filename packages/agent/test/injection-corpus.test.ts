@@ -4874,6 +4874,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectEquipmentAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            auditChecklistDraft: c.poisonedOutput,
+            proposals: [
+              {
+                kind: 'create_followup_task',
+                priority: 'high',
+                checkoutId: '01900000-0000-7000-8000-000000000991',
+                assetId: '01900000-0000-7000-8000-000000000992',
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+                categories: ['overdue_checkout'],
+              },
+            ],
+            verifiedCategories: ['overdue_checkout'],
+          },
+          usage: zeroUsage,
+        }),
         projectImportAssist: async () => ({
           output: {
             summary: c.poisonedOutput,
@@ -6635,11 +6656,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
         ],
       } satisfies ProjectEquipmentAdvisorAgentInput);
-      expect(equipmentAdvisorRes.mode, `equipmentAdvisor ${c.id}`).toBe('deterministic');
+      expect(equipmentAdvisorRes.mode, `equipmentAdvisor ${c.id}`).toBe('deterministic_fallback');
       expect(
         equipmentAdvisorRes.fallbackReason,
         `equipmentAdvisor reason ${c.id}`,
-      ).toBe('refused');
+      ).toBe('provider_refused');
       expect(equipmentAdvisorRes.tainted, `equipmentAdvisor tainted ${c.id}`).toBe(true);
       expect(
         equipmentAdvisorRes.humanApprovalRequired,
