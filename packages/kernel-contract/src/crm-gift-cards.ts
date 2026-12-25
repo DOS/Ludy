@@ -369,6 +369,7 @@ export const zGiftCardSendExpiryReminderInput = z.strictObject({
   body: z.string().trim().min(1).max(2000).refine(noNul, 'no NUL character').optional(),
   expectedBalanceAmount: zPositiveMoney.optional(),
   expectedExpiresAt: z.string().nullable().optional(),
+  expectedRecipientEmail: z.string().trim().toLowerCase().pipe(z.email().max(320)).optional(),
 });
 export type GiftCardSendExpiryReminderInput = z.infer<typeof zGiftCardSendExpiryReminderInput>;
 

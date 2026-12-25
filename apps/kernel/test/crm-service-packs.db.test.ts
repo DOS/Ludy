@@ -482,5 +482,31 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
       expect(m.rows[0]?.source).toBe('crm.service_pack.send_renewal');
       expect(m.rows[0]?.template_key).toBe('crm.service_pack_renewal');
     });
+
+    // PDPL phone-probe erasure scrubs queued service pack renewal mail payload/subject/to_address and suppresses it.
+    const mfaActor: UserActor = { ...actor, aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) };
+    const erased = await rt.execute<{ erased: Array<{ column: string; rows: number }> }>(
+      'kernel.personal_data.erase',
+      { value: '0901234567' },
+      { actor: mfaActor, orgId, idempotencyKey: randomUUID() },
+    );
+    const counts = new Map(erased.erased.map((e) => [e.column, e.rows]));
+    expect(counts.get('ludy_kernel.mail_message.payload')).toBe(1);
+    expect(counts.get('ludy_kernel.mail_message.subject')).toBe(1);
+    expect(counts.get('ludy_kernel.mail_message.to_address')).toBe(1);
+    const scrubbedMail = await admin((c) =>
+      c.query<{ payload: unknown; subject: string | null; to_address: string | null; status: string }>(
+        `SELECT payload, subject, to_address, status
+           FROM ludy_kernel.mail_message
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, sent.mailId],
+      ),
+    );
+    expect(scrubbedMail.rows[0]).toMatchObject({
+      payload: null,
+      subject: null,
+      to_address: null,
+      status: 'suppressed',
+    });
   });
 });
