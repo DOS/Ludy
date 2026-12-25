@@ -2,11 +2,11 @@
 -- Approval policy, MCP proposal catalog, PDPL erasure, and zero-PII wake registration for
 -- Digital Gift Cards and Prepaid Store Credit Wallets VND (Issue #12629, Wave H3):
 --   1. Restates `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from
---      `20270608000000_ludy_kernel_approval_policy_service_pack_renewal.sql`, adding
+--      `20270608100000_ludy_kernel_approval_policy_group_session_waitlist.sql`, adding
 --      `'crm.gift_card.send_expiry_reminder_approved'` as an Engage twin (owner or admin, four-eyes with
 --      one-person path P10, fresh second factor P11, live: queues one grounded gift card / store credit
 --      expiry reminder email via `crm.gift_card.send_expiry_reminder` as the approver).
---      Kept equal to `packages/kernel/src/approval.ts` (`APPROVAL_POLICY_VERSION = 48`) by
+--      Kept equal to `packages/kernel/src/approval.ts` (`APPROVAL_POLICY_VERSION = 49`) by
 --      `proposal-approve-gate.db.test.ts`.
 --   2. Registers `'crm.gift_card.send_expiry_reminder_approved'` in `ludy_kernel.mcp_proposal_command`
 --      (`ludy.engage.write`, `crm.gift_card_expiry_reminder_send`, `ADR-0051`).
@@ -37,7 +37,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                          'crm.booking.rebook_invite_approved', 'crm.booking.send_deposit_reminder_approved', 'crm.booking.zns_remind_approved',
                          'crm.order.zns_notify_approved', 'crm.whatsapp.template_send_approved', 'crm.order.shipment_create_approved',
                          'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved', 'crm.custom_field.fill_approved',
-                         'crm.retainer.renewal_approve', 'crm.service_pack.send_renewal_approved', 'crm.gift_card.send_expiry_reminder_approved',
+                         'crm.retainer.renewal_approve', 'crm.service_pack.send_renewal_approved', 'crm.group_session.send_waitlist_offer_approved', 'crm.gift_card.send_expiry_reminder_approved',
                          'social.post.submit_approved', 'social.variant.schedule_approved', 'social.occasion.pack_apply_approved',
                          'email.campaign.schedule_approved', 'email.contact.invite_approved', 'email.reply.suppress_approved',
                          'email.sequence.create_approved', 'email.sequence.pause_approved', 'email.campaign.pause_approved',
@@ -65,7 +65,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                        'crm.booking.rebook_invite_approved', 'crm.booking.send_deposit_reminder_approved', 'crm.booking.zns_remind_approved',
                        'crm.order.zns_notify_approved', 'crm.whatsapp.template_send_approved', 'crm.order.shipment_create_approved',
                        'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved', 'crm.custom_field.fill_approved',
-                       'crm.retainer.renewal_approve', 'crm.service_pack.send_renewal_approved', 'crm.gift_card.send_expiry_reminder_approved',
+                       'crm.retainer.renewal_approve', 'crm.service_pack.send_renewal_approved', 'crm.group_session.send_waitlist_offer_approved', 'crm.gift_card.send_expiry_reminder_approved',
                        'social.post.submit_approved', 'social.variant.schedule_approved', 'social.occasion.pack_apply_approved',
                        'email.campaign.schedule_approved', 'email.contact.invite_approved', 'email.reply.suppress_approved',
                        'email.sequence.create_approved', 'email.sequence.pause_approved', 'email.campaign.pause_approved',
@@ -78,10 +78,10 @@ INSERT INTO ludy_kernel.mcp_proposal_command (command, scope, kind, adr) VALUES
   ('crm.gift_card.send_expiry_reminder_approved', 'ludy.engage.write', 'crm.gift_card_expiry_reminder_send', 'ADR-0051')
 ON CONFLICT (command) DO UPDATE SET scope = EXCLUDED.scope, kind = EXCLUDED.kind, adr = EXCLUDED.adr;
 
--- Restate ludy_kernel.engage_proposal_erase_gone() whole from 20270608000000_ludy_kernel_approval_policy_service_pack_renewal.sql,
+-- Restate ludy_kernel.engage_proposal_erase_gone() whole from 20270608100000_ludy_kernel_approval_policy_group_session_waitlist.sql,
 -- adding 'crm.gift_card.send_expiry_reminder_approved' so PDPL erasure of a gift card or party blanks payloads
 -- and rejects pending expiry reminder proposals.
--- migration-lint: cross-module #12629 restate engage_proposal_erase_gone adding crm.gift_card.send_expiry_reminder_approved across ludy_crm.gift_card
+-- migration-lint: cross-module #12629 restate engage_proposal_erase_gone adding crm.gift_card.send_expiry_reminder_approved across ludy_crm.gift_card (carrying forward #12628 group_session_registration)
 CREATE OR REPLACE FUNCTION ludy_kernel.engage_proposal_erase_gone() RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -210,6 +210,19 @@ BEGIN
                           AND pt.erased_at IS NULL
                       )
                  THEN true
+                 WHEN p.command = 'crm.group_session.send_waitlist_offer_approved'
+                      AND pg_catalog.lower(p.payload ->> 'registrationId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                      AND NOT EXISTS (
+                        SELECT 1
+                        FROM ludy_crm.group_session_registration r
+                        LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = r.org_id AND pt0.id = r.party_id
+                        LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+                        WHERE r.org_id = v_org
+                          AND r.id = (pg_catalog.lower(p.payload ->> 'registrationId'))::uuid
+                          AND r.email IS NOT NULL
+                          AND (r.party_id IS NULL OR pt.erased_at IS NULL)
+                      )
+                 THEN true
                  WHEN p.command = 'crm.gift_card.send_expiry_reminder_approved'
                       AND pg_catalog.lower(p.payload ->> 'giftCardId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                       AND NOT EXISTS (
@@ -253,6 +266,7 @@ BEGIN
         'crm.booking.rebook_invite_approved',
         'crm.booking.send_deposit_reminder_approved',
         'crm.service_pack.send_renewal_approved',
+        'crm.group_session.send_waitlist_offer_approved',
         'crm.gift_card.send_expiry_reminder_approved',
         'crm.whatsapp.template_send_approved',
         'crm.custom_field.fill_approved',
@@ -438,6 +452,19 @@ BEGIN
                     )
                 )
                 ELSE false END
+        OR CASE WHEN p.command = 'crm.group_session.send_waitlist_offer_approved'
+                     AND pg_catalog.lower(p.payload ->> 'registrationId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                THEN NOT EXISTS (
+                  SELECT 1
+                  FROM ludy_crm.group_session_registration r
+                  LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = r.org_id AND pt0.id = r.party_id
+                  LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+                  WHERE r.org_id = v_org
+                    AND r.id = (pg_catalog.lower(p.payload ->> 'registrationId'))::uuid
+                    AND r.email IS NOT NULL
+                    AND (r.party_id IS NULL OR pt.erased_at IS NULL)
+                )
+                ELSE false END
         OR CASE WHEN p.command = 'crm.gift_card.send_expiry_reminder_approved'
                      AND pg_catalog.lower(p.payload ->> 'giftCardId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                 THEN NOT EXISTS (
@@ -516,7 +543,7 @@ BEGIN
         decided_by = CASE WHEN p.status = 'pending' THEN NULL ELSE p.decided_by END,
         decision_note = CASE
           WHEN p.status = 'pending' THEN CASE
-            WHEN o.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'crm.custom_field.fill_approved', 'crm.retainer.renewal_approve', 'crm.sales_order.confirm_approved', 'crm.service_pack.send_renewal_approved', 'crm.gift_card.send_expiry_reminder_approved') THEN 'party erased'
+            WHEN o.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'crm.custom_field.fill_approved', 'crm.retainer.renewal_approve', 'crm.sales_order.confirm_approved', 'crm.service_pack.send_renewal_approved', 'crm.group_session.send_waitlist_offer_approved', 'crm.gift_card.send_expiry_reminder_approved') THEN 'party erased'
             WHEN o.command = 'kernel.party.fill_contact_approved' THEN CASE WHEN o.party_gone THEN 'party erased' ELSE 'conversation erased' END
             WHEN o.command IN ('crm.booking.rebook_invite_approved', 'crm.booking.send_deposit_reminder_approved') THEN 'booking erased'
             WHEN o.command = 'crm.whatsapp.template_send_approved' THEN 'party erased'

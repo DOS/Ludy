@@ -344,6 +344,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.session_credit_ledger.party_id',
       // Post-order and post-booking CSAT feedback rows (#12508, Wave G4) reference the canonical customer party (ON DELETE CASCADE) without reading party.kind in SQL.
       'ludy_crm.customer_feedback.party_id',
+      // Group class and workshop registrations (#12628, Wave H2) optionally attach to a canonical customer party (ON DELETE SET NULL) without reading party.kind in SQL.
+      'ludy_crm.group_session_registration.party_id',
       // Sales order return, exchange, and warranty claim rows (#12631, Wave H5) reference the canonical customer party (ON DELETE CASCADE) without reading party.kind in SQL.
       'ludy_crm.order_return_claim.party_id',
       // Digital gift cards, prepaid store credit wallets, and append-only balance ledger (#12629, Wave H3) reference the canonical customer party without reading party.kind in SQL.

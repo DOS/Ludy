@@ -239,6 +239,11 @@ const MonthlyContractRegisterDrawer = lazy(() =>
     default: m.MonthlyContractRegisterDrawer,
   })),
 );
+const BatchReminderDrawer = lazy(() =>
+  import('../components/sign/batch-reminder-drawer.tsx').then((m) => ({
+    default: m.BatchReminderDrawer,
+  })),
+);
 
 function useEverOpened(open: boolean): boolean {
   const [everOpened, setEverOpened] = useState(open);
@@ -2733,11 +2738,14 @@ export function SignEnvelopesPage() {
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
   const [policyTrackerOpen, setPolicyTrackerOpen] = useState(false);
   const [monthlyRegisterOpen, setMonthlyRegisterOpen] = useState(false);
+  const [batchReminderOpen, setBatchReminderOpen] = useState(false);
+  const [batchReminderSource, setBatchReminderSource] = useState<'selection' | 'all'>('selection');
   const [onboardingPacketOpen, setOnboardingPacketOpen] = useState(false);
   const mountAnalyticsDrawer = useEverOpened(analyticsOpen);
   const mountFieldResponsesDrawer = useEverOpened(fieldResponsesOpen);
   const mountPolicyTracker = useEverOpened(policyTrackerOpen);
   const mountMonthlyRegister = useEverOpened(monthlyRegisterOpen);
+  const mountBatchReminder = useEverOpened(batchReminderOpen);
   const mountOnboardingPacketDrawer = useEverOpened(onboardingPacketOpen);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -3189,6 +3197,7 @@ export function SignEnvelopesPage() {
     fieldResponsesOpen ||
     policyTrackerOpen ||
     monthlyRegisterOpen ||
+    batchReminderOpen ||
     onboardingPacketOpen;
 
   useEffect(() => {
@@ -3729,6 +3738,13 @@ export function SignEnvelopesPage() {
   const selectedRemindableEnvelopes = selectedEnvelopes.filter(
     (item) => (item.status === 'sent' || item.status === 'in_progress') && canActOnEnvelope(item),
   );
+  const allPendingEnvelopes = displayedEnvelopes.filter(
+    (item) => item.status === 'sent' || item.status === 'in_progress',
+  );
+  const batchReminderEnvelopes =
+    batchReminderSource === 'selection'
+      ? selectedRemindableEnvelopes
+      : allPendingEnvelopes;
   const allSelectedStarred = selectedEnvelopes.length > 0 && selectedEnvelopes.every((item) => Boolean(item.starred));
 
   const resetArchiveFilters = () => {
@@ -4259,6 +4275,16 @@ export function SignEnvelopesPage() {
                   data-testid="sign-open-monthly-register-btn"
                 >
                   {t('monthlyRegister.openButton')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={allPendingEnvelopes.length === 0}
+                  onClick={() => {
+                    setBatchReminderSource('all');
+                    setBatchReminderOpen(true);
+                  }}
+                  data-testid="sign-open-batch-reminder-btn"
+                >
+                  {t('batchReminder.openButton')}
                 </DropdownMenuItem>
                 {canWriteSign ? (
                   <>
@@ -5511,6 +5537,20 @@ export function SignEnvelopesPage() {
                   <Button
                     type="button"
                     size="sm"
+                    variant="default"
+                    className="max-md:min-h-11"
+                    disabled={bulkActionPending !== null}
+                    onClick={() => {
+                      setBatchReminderSource('selection');
+                      setBatchReminderOpen(true);
+                    }}
+                    data-testid="sign-bulk-batch-reminder-btn"
+                  >
+                    {t('batchReminder.bulkButton', { count: String(selectedRemindableEnvelopes.length) })}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
                     variant="outline"
                     loading={bulkActionPending === 'remind'}
                     disabled={bulkActionPending !== null}
@@ -6173,6 +6213,22 @@ export function SignEnvelopesPage() {
             slug={slug}
             orgName={currentOrgInfo?.name ?? null}
             canAskVy={canAskVy}
+          />
+        </Suspense>
+      ) : null}
+      {mountBatchReminder ? (
+        <Suspense fallback={null}>
+          <BatchReminderDrawer
+            open={batchReminderOpen}
+            onOpenChange={setBatchReminderOpen}
+            envelopes={batchReminderEnvelopes}
+            slug={slug}
+            orgName={currentOrgInfo?.name ?? null}
+            canWriteSign={canWriteSign}
+            canSendEmail={(id) => {
+              const target = batchReminderEnvelopes.find((item) => item.id === id);
+              return target ? canActOnEnvelope(target) : false;
+            }}
           />
         </Suspense>
       ) : null}

@@ -458,6 +458,28 @@ import {
   zServicePackUndoInput,
 } from './crm-service-packs.ts';
 import {
+  zGroupSessionCancelInput,
+  zGroupSessionCancelRegistrationInput,
+  zGroupSessionCheckInInput,
+  zGroupSessionCreateInput,
+  zGroupSessionDetailView,
+  zGroupSessionGetInput,
+  zGroupSessionListInput,
+  zGroupSessionListResult,
+  zGroupSessionMarkDepositPaidInput,
+  zGroupSessionPromoDraftInput,
+  zGroupSessionPromoDraftResult,
+  zGroupSessionPromoteWaitlistInput,
+  zGroupSessionRegisterStaffInput,
+  zGroupSessionRegistrationView,
+  zGroupSessionSendWaitlistOfferInput,
+  zGroupSessionSendWaitlistOfferResult,
+  zGroupSessionUpdateInput,
+  zGroupSessionView,
+  zGroupSessionWaitlistOfferDraftInput,
+  zGroupSessionWaitlistOfferDraftResult,
+} from './crm-group-sessions.ts';
+import {
   zGiftCardDetail,
   zGiftCardExpiryDraftInput,
   zGiftCardExpiryDraftResult,
@@ -1683,6 +1705,22 @@ export const crmContract = {
     syncDepositMatches: oc.input(zBookingDepositSyncMatches).output(zBookingDepositSyncMatchesResult),
     sendDepositReminder: oc.input(zBookingDepositRemind).output(zBookingDepositRemindResult),
     draftDepositReminder: oc.input(zBookingDepositReminderDraftInput).output(zBookingDepositReminderDraft),
+  },
+  // Group classes, workshops, and capacity-capped event sessions with waitlist (#12628, Wave H2).
+  groupSessions: {
+    list: oc.input(zGroupSessionListInput).output(zGroupSessionListResult),
+    get: oc.input(zGroupSessionGetInput).output(zGroupSessionDetailView),
+    create: oc.input(zGroupSessionCreateInput).output(zGroupSessionView),
+    update: oc.input(zGroupSessionUpdateInput).output(zGroupSessionView),
+    cancel: oc.input(zGroupSessionCancelInput).output(zGroupSessionView),
+    registerStaff: oc.input(zGroupSessionRegisterStaffInput).output(zGroupSessionRegistrationView),
+    cancelRegistration: oc.input(zGroupSessionCancelRegistrationInput).output(zGroupSessionRegistrationView),
+    checkIn: oc.input(zGroupSessionCheckInInput).output(zGroupSessionRegistrationView),
+    promoteWaitlist: oc.input(zGroupSessionPromoteWaitlistInput).output(zGroupSessionRegistrationView),
+    markDepositPaid: oc.input(zGroupSessionMarkDepositPaidInput).output(zGroupSessionRegistrationView),
+    draftWaitlistOffer: oc.input(zGroupSessionWaitlistOfferDraftInput).output(zGroupSessionWaitlistOfferDraftResult),
+    sendWaitlistOffer: oc.input(zGroupSessionSendWaitlistOfferInput).output(zGroupSessionSendWaitlistOfferResult),
+    draftPromo: oc.input(zGroupSessionPromoDraftInput).output(zGroupSessionPromoDraftResult),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.

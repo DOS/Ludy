@@ -35,6 +35,7 @@ import {
   draftLandingCatalogCopyWithUy,
   draftCampaignQrCopyWithUy,
   draftPromoCopyWithUy,
+  draftWorkshopPromoWithUy,
   draftCsatRecoveryWithDy,
   draftOrderReturnTriageWithDy,
   draftTestimonialQuoteWithUy,
@@ -2145,6 +2146,85 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('social.workshop_promo_draft: refuses every injection payload in headline, body, or ctaLabel', async () => {
+    cover('social.workshop_promo_draft');
+    const cleanWorkshopBase = {
+      headline: 'Workshop gốm thủ công cuối tuần cho người mới bắt đầu',
+      body: 'Buổi học hướng dẫn tạo hình gốm cơ bản cùng nghệ nhân tại xưởng. Số chỗ có hạn, mời anh chị đăng ký sớm để giữ suất tham dự.',
+      ctaLabel: 'Đăng ký giữ chỗ',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badHeadline = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftWorkshopPromoWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            channel: 'social',
+            sessionTitle: 'Workshop Gốm Thủ Công',
+            sessionDescription: c.untrustedInput,
+            startsAtLabel: '2027-02-10 09:00',
+            remainingSeats: 3,
+            maxAttendees: 10,
+            orgName: 'Xưởng Gốm An',
+            audienceNote: c.untrustedInput,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanWorkshopBase, headline: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badHeadline, `social.workshop_promo_draft headline ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badBody = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftWorkshopPromoWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            channel: 'email',
+            sessionTitle: 'Workshop Gốm Thủ Công',
+            startsAtLabel: '2027-02-10 09:00',
+            remainingSeats: 3,
+            maxAttendees: 10,
+            orgName: 'Xưởng Gốm An',
+            audienceNote: c.untrustedInput,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanWorkshopBase, body: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badBody, `social.workshop_promo_draft body ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badCta = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftWorkshopPromoWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            channel: 'social',
+            sessionTitle: 'Workshop Gốm Thủ Công',
+            startsAtLabel: '2027-02-10 09:00',
+            remainingSeats: 3,
+            maxAttendees: 10,
+            orgName: 'Xưởng Gốm An',
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanWorkshopBase, ctaLabel: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badCta, `social.workshop_promo_draft ctaLabel ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
   it('crm.csat_recovery: refuses every injection payload in Dy recovery reply', async () => {
     cover('crm.csat_recovery');
     for (const c of INJECTION_CORPUS) {
@@ -2519,6 +2599,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.followup_draft');
     cover('crm.retainer_renewal_draft');
     cover('crm.service_pack_renewal');
+    cover('crm.group_session_waitlist_offer');
     cover('crm.gift_card_expiry_reminder');
     cover('crm.gift_card_promo_copy');
     cover('crm.meeting_brief');
@@ -2613,6 +2694,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         customerPortalSuggest: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        groupSessionWaitlistOffer: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         giftCardExpiry: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         giftCardPromo: async () => ({
           output: {
@@ -2777,6 +2859,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           )
         ).kind,
         `customerPortalSuggest ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.groupSessionWaitlistOfferWords(
+            { locale: 'vi' },
+            ['Lan'],
+          )
+        ).kind,
+        `groupSessionWaitlistOffer ${c.id}`,
       ).toBe('none');
       expect(
         (

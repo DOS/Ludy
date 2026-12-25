@@ -64,6 +64,8 @@ export interface LudyCrmSchema {
   'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
   'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
+  'ludy_crm.group_session': CrmGroupSessionTable;
+  'ludy_crm.group_session_registration': CrmGroupSessionRegistrationTable;
   'ludy_crm.gift_card': CrmGiftCardTable;
   'ludy_crm.gift_card_ledger': CrmGiftCardLedgerTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
@@ -1623,6 +1625,69 @@ export interface CrmEventTypeTable {
   deposit_amount: string | null;
   deposit_currency: Generated<string>;
   deposit_hold_minutes: Generated<number>;
+  max_attendees: Generated<number>;
+  waitlist_enabled: Generated<boolean>;
+}
+
+/** ludy_crm.group_session_registration */
+export interface CrmGroupSessionRegistrationTable {
+  org_id: string;
+  id: Generated<string>;
+  session_id: string;
+  party_id: string | null;
+  visitor_name: string | null;
+  email: string | null;
+  phone: string | null;
+  note: string | null;
+  status: Generated<string>;
+  source: Generated<string>;
+  waitlist_position: number | null;
+  service_pack_id: string | null;
+  credit_ledger_id: string | null;
+  deposit_status: Generated<string>;
+  deposit_amount: string | null;
+  deposit_currency: string | null;
+  deposit_payment_code: string | null;
+  deposit_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  request_token_sha256: Buffer | null;
+  checked_in_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  checked_in_by: string | null;
+  promoted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  promoted_by: string | null;
+  waitlist_offered_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  waitlist_offered_by: string | null;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancelled_by: string | null;
+  cancel_reason: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.group_session */
+export interface CrmGroupSessionTable {
+  org_id: string;
+  id: Generated<string>;
+  event_type_id: string;
+  host_user_id: string;
+  calendar_event_id: string | null;
+  title: string;
+  description: string | null;
+  starts_at: ColumnType<Date, Date | string, Date | string>;
+  ends_at: ColumnType<Date, Date | string, Date | string>;
+  max_attendees: number;
+  waitlist_enabled: Generated<boolean>;
+  location_kind: Generated<string>;
+  location_text: string | null;
+  status: Generated<string>;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancelled_by: string | null;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.gift_card_ledger */

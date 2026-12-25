@@ -44,6 +44,7 @@ const TOOLS: Record<string, string> = {
   ludy_sales_order_confirm: 'crm.sales_order.confirm_approved',
   ludy_order_send_payment_link: 'crm.sales_order.send_payment_link_approved',
   ludy_crm_service_pack_send_renewal: 'crm.service_pack.send_renewal_approved',
+  ludy_crm_group_session_send_waitlist_offer: 'crm.group_session.send_waitlist_offer_approved',
   ludy_crm_gift_card_send_expiry_reminder: 'crm.gift_card.send_expiry_reminder_approved',
   ludy_crm_custom_field_fill_propose: 'crm.custom_field.fill_approved',
   ludy_post_submit: 'social.post.submit_approved',
@@ -103,6 +104,7 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_booking_rebook_invite')).toBe('crm');
     expect(module('ludy_booking_send_deposit_reminder')).toBe('crm');
     expect(module('ludy_crm_service_pack_send_renewal')).toBe('crm');
+    expect(module('ludy_crm_group_session_send_waitlist_offer')).toBe('crm');
     expect(module('ludy_crm_gift_card_send_expiry_reminder')).toBe('crm');
     expect(module('ludy_quote_send')).toBe('crm');
     expect(module('ludy_quote_accept')).toBe('crm');
@@ -486,6 +488,41 @@ describe('the Service Pack renewal reminder proposal tool (#12506)', () => {
   it('is offered only to company grants with ludy.engage.write', () => {
     for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
       expect(listed(actor).some((t) => t.name === 'ludy_crm_service_pack_send_renewal')).toBe(false);
+    }
+  });
+});
+
+describe('the Group Session waitlist seat-offer proposal tool (#12628)', () => {
+  const registrationId = '00000000-0000-4000-8000-000000000042';
+  const validArgs = {
+    registrationId,
+    subject: 'Còn chỗ trống cho Workshop Gốm Thủ Công',
+    body: 'Chào bạn, vừa có 1 chỗ trống cho Workshop Gốm Thủ Công. Mời bạn phản hồi để xác nhận giữ chỗ nhé.',
+  };
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_crm_group_session_send_waitlist_offer');
+
+  it('requires registrationId, enforces strict schema, and hands crm.group_session.send_waitlist_offer_approved the payload', async () => {
+    expect(tool()).toBeDefined();
+    expect(tool()?.module).toBe('crm');
+    expect(tool()?.argsSchema.safeParse({ registrationId }).success).toBe(false);
+    expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
+    for (const bad of [
+      {},
+      { registrationId: 'not-a-uuid' },
+      { registrationId, subject: '' },
+      { registrationId, body: '' },
+      { registrationId, extra: 'smuggled' },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await tool()?.read(validArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'crm.group_session.send_waitlist_offer_approved', input: { payload: validArgs } }]);
+  });
+
+  it('is offered only to company grants with ludy.engage.write', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_crm_group_session_send_waitlist_offer')).toBe(false);
     }
   });
 });

@@ -38,6 +38,10 @@ import { roadmapShippedMailTemplate } from './roadmap-shipped-mail.ts';
 import { proposalReminderMailTemplate } from './proposal-reminder-mail.ts';
 import { QUOTE_MAIL_TEMPLATE, quoteMailTemplate } from './quote-mail.ts';
 import { SERVICE_PACK_RENEWAL_MAIL_TEMPLATE, servicePackRenewalMailTemplate } from './service-pack-renewal-mail.ts';
+import {
+  GROUP_SESSION_WAITLIST_OFFER_MAIL_TEMPLATE,
+  groupSessionWaitlistOfferMailTemplate,
+} from './group-session-waitlist-mail.ts';
 import { GIFT_CARD_EXPIRY_MAIL_TEMPLATE, giftCardExpiryMailTemplate } from './gift-card-expiry-mail.ts';
 import { reportMailTemplate } from './report-mail.ts';
 import { signMailTemplates } from './sign-mail.ts';
@@ -82,6 +86,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   [QUOTE_MAIL_TEMPLATE]: quoteMailTemplate,
   // Grounded prepaid service pack renewal reminder email (#12506, Wave G2).
   [SERVICE_PACK_RENEWAL_MAIL_TEMPLATE]: servicePackRenewalMailTemplate,
+  // Grounded group session waitlist seat-opening offer email (#12628, Wave H2).
+  [GROUP_SESSION_WAITLIST_OFFER_MAIL_TEMPLATE]: groupSessionWaitlistOfferMailTemplate,
   // Grounded digital gift card / prepaid store credit expiry reminder email (#12629, Wave H3).
   [GIFT_CARD_EXPIRY_MAIL_TEMPLATE]: giftCardExpiryMailTemplate,
   // The follow-up of a meeting, sent by the recorder's click with the published summary (L3, #2590).

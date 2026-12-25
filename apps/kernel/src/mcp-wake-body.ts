@@ -124,6 +124,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.customer_near_tier': { scope: ENGAGE, fields: { party_id: 'id', next_tier_id: 'id', remaining: 'amount', currency: WAKE_CURRENCIES, as_of: 'date' } },
   // Prepaid service pack low sessions or expiring soon (#12506, Wave G2): pack id, canonical party id, closed reason enum, and Vietnam week Monday date only (zero PII).
   'engage.pack_low_or_expiring': { scope: ENGAGE, fields: { pack_id: 'id', party_id: 'id', reason: SERVICE_PACK_WAKE_REASONS, as_of: 'date' } },
+  // Group session waitlist seat opening (#12628, Wave H2): session id, event type id, next waitlisted registration id, and Vietnam calendar day only (zero PII).
+  'engage.session_waitlist_opening': { scope: ENGAGE, fields: { session_id: 'id', event_type_id: 'id', registration_id: 'id', opened_on: 'date' } },
   // Digital gift card / prepaid store credit expiring soon (#12629, Wave H3): gift card id, canonical party id, kind enum, remaining balance, currency word, and Vietnam expiry date only (zero PII, zero code).
   'engage.gift_card_expiring': { scope: ENGAGE, fields: { gift_card_id: 'id', party_id: 'id', kind: GIFT_CARD_KINDS, balance: 'amount', currency: WAKE_CURRENCIES, expires_on: 'date' } },
   // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): ids, closed source enum, closed rating enum, and Vietnam day only (zero PII, zero comment text).

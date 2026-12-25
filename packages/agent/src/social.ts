@@ -40,6 +40,11 @@ import {
   type TestimonialQuoteDraftInput,
 } from './social-testimonials.ts';
 import {
+  draftWorkshopPromoWithUy,
+  type WorkshopPromoAiDraftCheckResult,
+  type WorkshopPromoAiDraftInput,
+} from './social-workshop-promo.ts';
+import {
   analyzeInboxBottlenecksWithUy,
   type InboxBottleneckDigestCheckResult,
   type InboxBottleneckDigestInput,
@@ -596,6 +601,15 @@ export class SocialWriter {
     onUsage?: AiUsageSink,
   ): Promise<LandingTestimonialsCheckResult> {
     return suggestLandingTestimonialsWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  // Uy's workshop and group class invite/promo copy draft (#12628, Wave H2):
+  // metered under social.workshop_promo_draft, fail-closed on unsafe output, always tainted until human review.
+  draftWorkshopPromo(
+    input: WorkshopPromoAiDraftInput,
+    onUsage?: AiUsageSink,
+  ): Promise<WorkshopPromoAiDraftCheckResult> {
+    return draftWorkshopPromoWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   // Uy's optional label suggestions for a draft or existing post (#10318): strictly outside DB transactions, metered

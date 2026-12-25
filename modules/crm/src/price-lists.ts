@@ -81,6 +81,7 @@ import {
 } from '@ludy/kernel-runtime';
 import { loadEffectiveLoyaltyConfig, resolveLoyaltyTierProgress } from './loyalty.ts';
 import { loadOrgBaseCurrency } from './org-currency.ts';
+import { resolveCanonicalPartyClusterIds } from './party-cluster.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -670,26 +671,8 @@ export async function resolvePartyPriceListInTrx(
   const loyaltyConfig = await loadEffectiveLoyaltyConfig(ctx);
   if (!loyaltyConfig.isDefault && loyaltyConfig.tiers.some((t) => t.priceListId !== null)) {
     const windowCutoff = new Date(Date.now() - ROLLING_WINDOW_DAYS * DAY_MS);
-    const [liveSpendRes, plRow] = await Promise.all([
-      sql<{ ltv_total: string; window_spend: string }>`
-        SELECT
-          COALESCE(pg_catalog.sum(so.total), 0)::text AS ltv_total,
-          COALESCE(
-            pg_catalog.sum(so.total) FILTER (
-              WHERE ${loyaltyConfig.windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
-            ),
-            0
-          )::text AS window_spend
-        FROM ludy_crm.sales_order so
-        JOIN ludy_kernel.party p
-          ON p.org_id = so.org_id
-         AND p.id = so.party_id
-        WHERE so.org_id = ${ctx.orgId}::uuid
-          AND COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid
-          AND so.status = 'confirmed'
-          AND so.cancelled_at IS NULL
-          AND so.currency = ${loyaltyConfig.currency}
-      `.execute(ctx.trx),
+    const [clusterIds, plRow] = await Promise.all([
+      resolveCanonicalPartyClusterIds(ctx, canonicalId),
       ctx.trx
         .selectFrom('ludy_crm.party_loyalty')
         .select(['manual_tier_id'])
@@ -697,6 +680,22 @@ export async function resolvePartyPriceListInTrx(
         .where('party_id', '=', canonicalId)
         .executeTakeFirst(),
     ]);
+    const liveSpendRes = await sql<{ ltv_total: string; window_spend: string }>`
+      SELECT
+        COALESCE(pg_catalog.sum(so.total), 0)::text AS ltv_total,
+        COALESCE(
+          pg_catalog.sum(so.total) FILTER (
+            WHERE ${loyaltyConfig.windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
+          ),
+          0
+        )::text AS window_spend
+      FROM ludy_crm.sales_order so
+      WHERE so.org_id = ${ctx.orgId}::uuid
+        AND so.party_id = ANY(${clusterIds}::uuid[])
+        AND so.status = 'confirmed'
+        AND so.cancelled_at IS NULL
+        AND so.currency = ${loyaltyConfig.currency}
+    `.execute(ctx.trx);
     const spendRow = liveSpendRes.rows[0];
     const qualifyingSpend =
       loyaltyConfig.windowMode === 'rolling_12m'

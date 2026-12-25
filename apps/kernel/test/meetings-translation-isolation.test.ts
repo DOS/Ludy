@@ -525,6 +525,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_punch_handover.sql',
       // #7289 (multi-role coworker provisioning): org_purge restates the full table list to queue all 4 provisionable coworker roles (gm, finance, sales, marketing) into ludy_kernel.coworker_agent_end.
       'ludy_kernel_coworker_provision_roles.sql',
+      // #12628 (Wave H2 group classes, workshops, and capacity-capped event registrations with waitlist): org_purge restates the full table list adding ludy_crm.group_session_registration and ludy_crm.group_session ahead of parents, preserving the meetings translation policy intact.
+      'ludy_crm_group_sessions_waitlist.sql',
       // #12629 (Wave H3 digital gift cards & prepaid store credit wallets VND): org_purge restates the full table list adding ludy_crm.gift_card_ledger and ludy_crm.gift_card ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
       'ludy_crm_gift_cards_store_credit.sql',
     ]);

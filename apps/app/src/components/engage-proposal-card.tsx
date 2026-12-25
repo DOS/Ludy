@@ -49,7 +49,11 @@ function screenOf(
   if (kind.startsWith("email."))
     return { to: "email", label: "engageOpenEmail" };
   if (kind.startsWith("ads.")) return { to: "ads", label: "engageOpenAds" };
-  if (kind.startsWith("crm.booking_") || kind === "crm.event_type_create")
+  if (
+    kind.startsWith("crm.booking_") ||
+    kind === "crm.event_type_create" ||
+    kind === "crm.group_session_waitlist_offer_send"
+  )
     return { to: "bookings", label: "engageOpenBookings" };
   return null;
 }
@@ -83,6 +87,7 @@ const KIND_KEYS = [
   "crm_custom_field_fill",
   "crm_retainer_renewal",
   "crm_service_pack_renewal_send",
+  "crm_group_session_waitlist_offer_send",
   "crm_gift_card_expiry_reminder_send",
   "social_post_submit",
   "social_variant_schedule",
@@ -207,6 +212,7 @@ const FIELD_KEYS = [
   "checkinDraft",
   "aiOrigin",
   "packId",
+  "registrationId",
   "giftCardId",
   "subject",
   "createQuote",
@@ -307,6 +313,9 @@ const ABOUT_KEYS = [
   "servicePack",
   "servicePackRemaining",
   "servicePackExpiresAt",
+  "groupSession",
+  "groupSessionStartsAt",
+  "groupSessionCapacity",
   "giftCard",
   "giftCardBalance",
   "giftCardExpiresAt",
@@ -490,6 +499,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   cycleId: ["retainerTitle", "renewalDate"],
   renewalDealId: ["renewalDeal"],
   packId: ["servicePack"],
+  registrationId: ["guest", "groupSession"],
   giftCardId: ["giftCard"],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.

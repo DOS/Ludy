@@ -38,6 +38,8 @@ export const AI_FEATURES = {
   'social.landing_catalog_copy_draft': 'social',
   // Uy operational coworker promo & voucher campaign copy draft (#12387, Wave F1): margin-safe headline/post/chat/CTA tainted draft, zero DB writes or auto-sends.
   'social.promo_copy_draft': 'social',
+  // Uy operational coworker workshop / group class invite & promo copy draft (#12628, Wave H2): tainted social/email draft, zero DB writes or auto-sends, deterministic AI-off fallback.
+  'social.workshop_promo_draft': 'social',
   // Uy operational coworker Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4): tainted draft, human approves before publishing.
   'social.testimonial_quote': 'social',
   // Uy operational coworker verified testimonials picker for Landing Page editor (#12508, Wave G4): strict allowlist ID intersection over owner-approved 4-5 star testimonials, deterministic AI-off fallback.
@@ -207,6 +209,8 @@ export const AI_FEATURES = {
   'crm.booking_deposit_reminder': 'crm',
   // Dy's prepaid service pack renewal reminder lead-in and closing (Wave G2, #12506): told no pack names, session counts, prices, expiry dates, links, or customer PII; exact balance facts are composed by code with deterministic AI-off fallback.
   'crm.service_pack_renewal': 'crm',
+  // Dy's group session waitlist seat-opening offer lead-in and closing (Wave H2, #12628): told no session names, seat counts, times, locations, links, or attendee PII; exact session facts are composed by code with deterministic AI-off fallback.
+  'crm.group_session_waitlist_offer': 'crm',
   // Dy's digital gift card / prepaid store credit expiry reminder lead-in and closing (Wave H3, #12629): told zero card codes, balances, expiry dates, links, or customer PII; exact balance facts are composed by code with deterministic AI-off fallback.
   'crm.gift_card_expiry_reminder': 'crm',
   // Uy's seasonal Vietnamese digital gift-card promotional copy draft (Wave H3, #12629): told only closed occasion/locale enums (zero digits, prices, links, or PII); preset VND denominations are composed by code with deterministic AI-off fallback.

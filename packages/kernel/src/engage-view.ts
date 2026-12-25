@@ -124,6 +124,8 @@ export async function engageAboutOf(
       return crmRetainerRenewalAbout(trx, orgId, p);
     case 'crm.service_pack.send_renewal_approved':
       return crmServicePackRenewalAbout(trx, orgId, p);
+    case 'crm.group_session.send_waitlist_offer_approved':
+      return crmGroupSessionWaitlistOfferAbout(trx, orgId, p);
     case 'crm.gift_card.send_expiry_reminder_approved':
       return crmGiftCardExpiryReminderAbout(trx, orgId, p);
     case 'social.post.submit_approved':
@@ -1600,6 +1602,64 @@ async function crmServicePackRenewalAbout(trx: Transaction<Database>, orgId: str
   if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
   push(out, 'partyEmail', row.party_email);
   if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  return out;
+}
+
+// Group session waitlist seat-opening offer (#12628, Wave H2): reads the authoritative session title, start time,
+// current confirmed/max capacity, and waitlisted attendee contact from the database for human approval.
+async function crmGroupSessionWaitlistOfferAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const registrationId = idOf(p.registrationId);
+  if (!registrationId) return [];
+  const { rows } = await sql<{
+    session_title: string;
+    session_status: string;
+    starts_at: string;
+    max_attendees: number;
+    confirmed_count: number;
+    visitor_name: string | null;
+    email: string | null;
+    reg_status: string;
+    party_erased_at: Date | string | null;
+  }>`
+    SELECT gs.title AS session_title,
+           gs.status AS session_status,
+           to_char(gs.starts_at AT TIME ZONE 'UTC', ${ISO_UTC}) AS starts_at,
+           gs.max_attendees,
+           (
+             SELECT count(*)::int
+               FROM ludy_crm.group_session_registration c
+              WHERE c.org_id = gs.org_id
+                AND c.session_id = gs.id
+                AND c.status IN ('confirmed', 'checked_in', 'no_show')
+                AND NOT (
+                  c.status = 'confirmed'
+                  AND c.deposit_status = 'pending'
+                  AND c.deposit_expires_at IS NOT NULL
+                  AND c.deposit_expires_at <= pg_catalog.now()
+                )
+           ) AS confirmed_count,
+           r.visitor_name,
+           r.email,
+           r.status AS reg_status,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.group_session_registration r
+      JOIN ludy_crm.group_session gs ON gs.org_id = r.org_id AND gs.id = r.session_id
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = r.org_id AND pt0.id = r.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE r.org_id = ${orgId}::uuid
+       AND r.id = ${registrationId}::uuid
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'groupSession', `${row.session_title}${row.session_status !== 'scheduled' ? ` [${row.session_status}]` : ''}`, 160);
+  push(out, 'groupSessionStartsAt', row.starts_at, 40);
+  push(out, 'groupSessionCapacity', `${row.confirmed_count}/${row.max_attendees}`, 40);
+  if (row.visitor_name) {
+    const suffix = row.party_erased_at ? ' [WARNING: erased]' : row.reg_status !== 'waitlisted' ? ` [${row.reg_status}]` : '';
+    push(out, 'guest', `${row.visitor_name}${suffix}`);
+  }
+  push(out, 'guestEmail', row.email);
   return out;
 }
 

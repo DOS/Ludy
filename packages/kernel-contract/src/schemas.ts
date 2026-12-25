@@ -1223,6 +1223,9 @@ export const zEngageProposalAbout = z.object({
     'servicePack',
     'servicePackRemaining',
     'servicePackExpiresAt',
+    'groupSession',
+    'groupSessionStartsAt',
+    'groupSessionCapacity',
   ]),
   value: z.string(),
 });
