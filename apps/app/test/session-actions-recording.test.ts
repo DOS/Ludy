@@ -4,8 +4,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const order = vi.hoisted(() => [] as string[]);
-vi.mock('../src/lib/api.ts', () => ({ client: {}, orglessClient: {}, orpc: { me: { get: { queryOptions: () => ({}) } } }, queryClient: { fetchQuery: vi.fn() } }));
+vi.mock('../src/lib/api.ts', () => ({ client: {}, orglessClient: {}, orpc: { me: { get: { queryOptions: () => ({}) } } }, queryClient: { fetchQuery: vi.fn(), clear: vi.fn() } }));
 vi.mock('../src/lib/auth.ts', () => ({
+  AUTH_STORAGE_KEY: 'ludy-auth',
+  LEGACY_AUTH_STORAGE_KEY: 'crove-auth',
   auth: () => ({ getSession: async () => ({ data: { session: null } }), signOut: async () => void order.push('signOut') }),
   getConfig: () => ({ signIn: 'form', oauthSignIn: null }),
 }));

@@ -1,6 +1,6 @@
 // Binds the sign-out helper to the app's API and auth clients. Every "Đăng xuất" control goes through signOut().
 import { client, orglessClient, orpc, queryClient } from './api.ts';
-import { auth, getConfig } from './auth.ts';
+import { AUTH_STORAGE_KEY, LEGACY_AUTH_STORAGE_KEY, auth, getConfig } from './auth.ts';
 import { forgetInvite } from './invite.ts';
 import {
   clearOauthLoginAttempt,
@@ -32,6 +32,32 @@ function currentConfig(): { signIn?: 'form' | 'oauth' | undefined; oauthSignIn?:
   }
 }
 
+type LocalAuthStorage = Pick<Storage, 'getItem' | 'removeItem'>;
+
+// Ensures local auth tokens are removed even if auth().signOut({ scope: 'local' }) resolved with { error } before
+// _removeSession() (for example when the access token expired and the provider was unreachable). Returns true only when
+// neither AUTH_STORAGE_KEY nor LEGACY_AUTH_STORAGE_KEY remains stored.
+function ensureLocalAuthStorageCleared(storage?: LocalAuthStorage | null): boolean {
+  let target: LocalAuthStorage | null;
+  if (storage !== undefined) {
+    target = storage;
+  } else {
+    try {
+      target = typeof window === 'undefined' ? null : (window.localStorage ?? null);
+    } catch {
+      return false;
+    }
+  }
+  if (!target) return true;
+  try {
+    if (target.getItem(AUTH_STORAGE_KEY) !== null) target.removeItem(AUTH_STORAGE_KEY);
+    if (target.getItem(LEGACY_AUTH_STORAGE_KEY) !== null) target.removeItem(LEGACY_AUTH_STORAGE_KEY);
+    return target.getItem(AUTH_STORAGE_KEY) === null && target.getItem(LEGACY_AUTH_STORAGE_KEY) === null;
+  } catch {
+    return false;
+  }
+}
+
 // Revokes this session in Ludy, then signs this device out of Supabase Auth locally (never calling an IdP global
 // logout/SLO endpoint, #12672). When AUTH_SIGN_IN=oauth has AUTH_POST_LOGOUT_URL configured and keepInvite is not set,
 // clears the signed-out hold and navigates cleanly to postLogoutUrl so the user is not stranded on /login; otherwise
@@ -39,7 +65,9 @@ function currentConfig(): { signIn?: 'form' | 'oauth' | undefined; oauthSignIn?:
 // A pending invite token is dropped too, so a shared browser does not keep it for the next person (#134); only the
 // invite page's "use another email" keeps it (keepInvite), to come back to the invite after signing in again. So is
 // a page shared into a draft and not yet opened (#1235), and this browser's push subscription (#1238).
-export async function signOut(options: { keepInvite?: boolean; assign?: (url: string) => void } = {}): Promise<void> {
+export async function signOut(
+  options: { keepInvite?: boolean; assign?: (url: string) => void; storage?: LocalAuthStorage | null } = {},
+): Promise<void> {
   // A recording in the app is stopped and saved first, like its Stop button (#3197): the microphone never runs on past the sign-out,
   // and the upload still has the session it needs. If the upload fails the copy stays on the device and is offered again.
   await stopAndSave({ quiet: true });
@@ -88,11 +116,22 @@ export async function signOut(options: { keepInvite?: boolean; assign?: (url: st
     }
     throw error;
   }
+  const storageCleared = ensureLocalAuthStorageCleared(options.storage);
   if (postLogoutUrl) {
+    if (!storageCleared) {
+      setPostLogoutRedirectPending(false);
+      markOauthSignedOut();
+      return;
+    }
+    queryClient.clear();
+    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    const prevVisibility = docEl ? docEl.style.visibility : '';
+    if (docEl) docEl.style.visibility = 'hidden';
     try {
-      const assign = options.assign ?? ((url: string) => window.location.assign(url));
-      assign(postLogoutUrl);
+      const navigate = options.assign ?? ((url: string) => window.location.replace(url));
+      navigate(postLogoutUrl);
     } catch {
+      if (docEl) docEl.style.visibility = prevVisibility;
       setPostLogoutRedirectPending(false);
       markOauthSignedOut();
     }

@@ -10,8 +10,10 @@ import {
   OAUTH_STORAGE_KEY,
   clearOauthLoginAttempt,
   clearOauthSignedOut,
+  handlePostLogoutPageShow,
   hasOauthSignedOutHold,
   hasRecentOauthLoginAttempt,
+  isPostLogoutRedirectPending,
   markOauthLoginAttempt,
   markOauthMfaAttempt,
   markOauthSignedOut,
@@ -346,5 +348,23 @@ describe('maybeRedirectOauthLoginBeforeLoad (#7064)', () => {
     expect(onAssignThrow).toHaveBeenCalledOnce();
     expect(hasRecentOauthLoginAttempt({ storage, now: () => start + 1_000 })).toBe(false);
     expect(waitForNavigation).not.toHaveBeenCalled();
+  });
+
+  it('recovers safely on bfcache pageshow restore after a post-logout redirect (#12672)', () => {
+    const storage = createMemoryStorage();
+    const replaced: string[] = [];
+
+    // No-op when not pending or not persisted.
+    setPostLogoutRedirectPending(false);
+    expect(handlePostLogoutPageShow({ persisted: true }, { replace: (url) => replaced.push(url), storage })).toBe(false);
+    setPostLogoutRedirectPending(true);
+    expect(handlePostLogoutPageShow({ persisted: false }, { replace: (url) => replaced.push(url), storage })).toBe(false);
+    expect(replaced).toEqual([]);
+
+    // Persisted bfcache restore while pending: resets flag, marks signed out, replaces with /login.
+    expect(handlePostLogoutPageShow({ persisted: true }, { replace: (url) => replaced.push(url), storage })).toBe(true);
+    expect(isPostLogoutRedirectPending()).toBe(false);
+    expect(hasOauthSignedOutHold(storage)).toBe(true);
+    expect(replaced).toEqual(['/login']);
   });
 });

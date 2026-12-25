@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   },
   events: [] as string[],
   signOutScopes: [] as Array<{ scope?: string } | undefined>,
+  signOutResult: { error: null as Error | null },
   pendingDuringSignOut: null as boolean | null,
 }));
 
@@ -30,7 +31,14 @@ const mockSessionStorage = {
   removeItem: (k: string) => void sessionStore.delete(k),
 };
 
-vi.stubGlobal('window', { sessionStorage: mockSessionStorage });
+const localStore = new Map<string, string>();
+const mockLocalStorage = {
+  getItem: (k: string) => localStore.get(k) ?? null,
+  setItem: (k: string, v: string) => void localStore.set(k, v),
+  removeItem: (k: string) => void localStore.delete(k),
+};
+
+vi.stubGlobal('window', { sessionStorage: mockSessionStorage, localStorage: mockLocalStorage });
 
 vi.mock('../src/lib/api.ts', () => ({
   client: { notifications: { push: { unsubscribe: vi.fn(async () => undefined) } } },
@@ -42,7 +50,7 @@ vi.mock('../src/lib/api.ts', () => ({
     },
   },
   orpc: { me: { get: { queryOptions: () => ({ queryKey: ['me'] }) } } },
-  queryClient: { fetchQuery: vi.fn(async () => ({ userId: 'u-1' })) },
+  queryClient: { fetchQuery: vi.fn(async () => ({ userId: 'u-1' })), clear: vi.fn() },
 }));
 
 vi.mock('../src/lib/invite.ts', () => ({
@@ -64,6 +72,8 @@ vi.mock('../src/lib/sessions.ts', () => ({ sessionIdFromToken: () => 'sess-1' })
 const oauthLogin = await import('../src/lib/oauth-login.ts');
 
 vi.mock('../src/lib/auth.ts', () => ({
+  AUTH_STORAGE_KEY: 'ludy-auth',
+  LEGACY_AUTH_STORAGE_KEY: 'crove-auth',
   getConfig: () => state.config,
   auth: () => ({
     getSession: async () => ({ data: { session: { access_token: 'tok' } } }),
@@ -71,6 +81,7 @@ vi.mock('../src/lib/auth.ts', () => ({
       state.signOutScopes.push(opts);
       state.pendingDuringSignOut = oauthLogin.isPostLogoutRedirectPending();
       state.events.push('localSignOut');
+      return state.signOutResult;
     },
   }),
 }));
@@ -79,8 +90,10 @@ const { signOut } = await import('../src/lib/session-actions.ts');
 
 beforeEach(() => {
   sessionStore.clear();
+  localStore.clear();
   state.events.length = 0;
   state.signOutScopes.length = 0;
+  state.signOutResult = { error: null };
   state.pendingDuringSignOut = null;
   oauthLogin.setPostLogoutRedirectPending(false);
   state.config = {
@@ -153,6 +166,36 @@ describe('signOut OAuth post-logout redirect (#12672)', () => {
       },
     });
 
+    expect(oauthLogin.isPostLogoutRedirectPending()).toBe(false);
+    expect(oauthLogin.hasOauthSignedOutHold(mockSessionStorage)).toBe(true);
+  });
+
+  it('clears remaining localStorage session if auth().signOut resolves with { error } before redirecting', async () => {
+    localStore.set('ludy-auth', '{"refresh_token":"stale"}');
+    localStore.set('crove-auth', '{"refresh_token":"legacy"}');
+    state.signOutResult = { error: new Error('provider 503') };
+    const assigned: string[] = [];
+
+    await signOut({ assign: (url) => assigned.push(url) });
+
+    expect(localStore.has('ludy-auth')).toBe(false);
+    expect(localStore.has('crove-auth')).toBe(false);
+    expect(assigned).toEqual(['https://landing.example.test']);
+  });
+
+  it('aborts post-logout redirect and marks signed-out hold if local auth storage cannot be cleared', async () => {
+    state.signOutResult = { error: new Error('provider 503') };
+    const assign = vi.fn();
+    const stuckStorage = {
+      getItem: (k: string) => (k === 'ludy-auth' ? '{"refresh_token":"stuck"}' : null),
+      removeItem: () => {
+        throw new Error('storage read-only');
+      },
+    };
+
+    await signOut({ assign, storage: stuckStorage });
+
+    expect(assign).not.toHaveBeenCalled();
     expect(oauthLogin.isPostLogoutRedirectPending()).toBe(false);
     expect(oauthLogin.hasOauthSignedOutHold(mockSessionStorage)).toBe(true);
   });

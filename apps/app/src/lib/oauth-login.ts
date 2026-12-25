@@ -265,6 +265,19 @@ export function setPostLogoutRedirectPending(pending: boolean): void {
   postLogoutRedirectPending = pending;
 }
 
+// Guards against browser Back / bfcache restore showing a signed-out screen after a post-logout redirect (#12672).
+export function handlePostLogoutPageShow(
+  event: { persisted: boolean },
+  deps: { replace?: (url: string) => void; storage?: HostedStorage | null } = {},
+): boolean {
+  if (!event.persisted || !postLogoutRedirectPending) return false;
+  postLogoutRedirectPending = false;
+  markOauthSignedOut(deps.storage);
+  const replace = deps.replace ?? ((url: string) => window.location.replace(url));
+  replace('/login');
+  return true;
+}
+
 // Returns the validated post-logout redirect URL when AUTH_SIGN_IN=oauth has AUTH_POST_LOGOUT_URL configured and
 // the sign-out is not keeping a pending invite (#12672). Returns null otherwise (self-hosted fallback to /login).
 export function resolvePostLogoutUrl(
@@ -282,7 +295,7 @@ export function resolvePostLogoutUrl(
     if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && POST_LOGOUT_LOCAL_HOSTS.has(parsed.hostname))) {
       return null;
     }
-    if (parsed.username !== '' || parsed.password !== '' || parsed.hash !== '') return null;
+    if (parsed.username !== '' || parsed.password !== '' || parsed.hash !== '' || trimmed.includes('#')) return null;
     return trimmed;
   } catch {
     return null;

@@ -3328,6 +3328,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
           ['a carried client id that is not a UUID', 'AUTH_OAUTH_CLIENT_ID=${CLIENT_FROM_ELSEWHERE}\nAUTH_SIGN_IN=oauth\n', 'AUTH_OAUTH_CLIENT_ID in the env file must be a UUID'],
           ['a carried mode that is a compose expression (what compose resolves is not judged here)', `AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}\nAUTH_SIGN_IN=\${LOGIN_MODE:-oauth}\n`, 'AUTH_SIGN_IN in the env file must be form or oauth'],
           ['carried button words with a dollar', `AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}\nAUTH_OAUTH_NAME=a$b\n`, 'AUTH_OAUTH_NAME in the env file must be at most 40 characters'],
+          ['carried post-logout URL that is not https', `AUTH_OAUTH_CLIENT_ID=${OLD_CLIENT}\nAUTH_POST_LOGOUT_URL=http://landing.example.com\n`, 'AUTH_POST_LOGOUT_URL in the env file must be an https address'],
         ])('refuses %s', (_name, extra, message) => {
           const before = `${BEFORE}${extra}`;
           writeFileSync(`${dir}/.env`, before);
@@ -3339,6 +3340,32 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
           const res = deployIdp('v1.0.0', 'a', { ...IDP, AUTH_SIGN_IN: 'form', AUTH_OAUTH_PROVIDERS: 'google' });
           expect(res.status, res.out).toBe(0);
           expect(lines(envFile())).toEqual(expect.arrayContaining(['AUTH_SIGN_IN=form', 'AUTH_OAUTH_PROVIDERS=google']));
+        });
+
+        it('sets, carries, replaces, and validates AUTH_POST_LOGOUT_URL (#12672)', () => {
+          writeFileSync(`${dir}/.env`, BY_HAND);
+          const setRes = deployIdp('v1.0.0', 'a', { ...IDP, ...OAUTH, AUTH_POST_LOGOUT_URL: 'https://landing.example.com/goodbye' });
+          expect(setRes.status, setRes.out).toBe(0);
+          expect(lines(envFile())).toContain('AUTH_POST_LOGOUT_URL=https://landing.example.com/goodbye');
+
+          // Carried when omitted from later deploys.
+          const carryRes = deployIdp('v1.1.0', 'b', IDP);
+          expect(carryRes.status, carryRes.out).toBe(0);
+          expect(lines(envFile())).toContain('AUTH_POST_LOGOUT_URL=https://landing.example.com/goodbye');
+          expect(carryRes.out).toContain('AUTH_POST_LOGOUT_URL');
+
+          // Replaced when given a new valid https URL.
+          const replaceRes = deployIdp('v1.2.0', 'c', { ...IDP, AUTH_POST_LOGOUT_URL: 'https://www.example.com' });
+          expect(replaceRes.status, replaceRes.out).toBe(0);
+          const afterReplace = lines(envFile());
+          expect(afterReplace).toContain('AUTH_POST_LOGOUT_URL=https://www.example.com');
+          expect(afterReplace.filter((l) => l.startsWith('AUTH_POST_LOGOUT_URL='))).toHaveLength(1);
+
+          // Refused when non-https, localhost, or fragment-bearing.
+          const beforeBad = envFile();
+          refused(deployIdp('v1.3.0', 'd', { ...IDP, ...OAUTH, AUTH_POST_LOGOUT_URL: 'http://landing.example.com' }), 'AUTH_POST_LOGOUT_URL must be an https address', beforeBad);
+          refused(deployIdp('v1.3.0', 'd', { ...IDP, ...OAUTH, AUTH_POST_LOGOUT_URL: 'https://localhost:3000' }), 'AUTH_POST_LOGOUT_URL must be an https address', beforeBad);
+          refused(deployIdp('v1.3.0', 'd', { ...IDP, ...OAUTH, AUTH_POST_LOGOUT_URL: 'https://landing.example.com/#frag' }), 'AUTH_POST_LOGOUT_URL must be an https address', beforeBad);
         });
       });
     });

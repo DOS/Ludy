@@ -61,7 +61,7 @@ export function checkPostLogoutUrl(raw: string): string | null {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname))) {
     return 'AUTH_SIGN_IN=oauth: AUTH_POST_LOGOUT_URL must be https (http only for localhost)';
   }
-  if (url.username !== '' || url.password !== '' || url.hash !== '') {
+  if (url.username !== '' || url.password !== '' || url.hash !== '' || raw.includes('#')) {
     return 'AUTH_SIGN_IN=oauth: AUTH_POST_LOGOUT_URL must carry no credentials or fragment';
   }
   return null;

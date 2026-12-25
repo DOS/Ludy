@@ -3984,7 +3984,7 @@ count_plain_idempotency_rows() {
 # those names and of AUTH_SIGNUP_POLICY, AUTH_SIGNUP_ALLOWED_DOMAINS and PROBER_AUTH_URL (the kernel refuses a sign-up policy that
 # needs the bundled proxy; the prober then follows PUBLIC_AUTH_URL). Every other line stays as it is, AUTH_JWT_SECRET included.
 #
-# The three OAuth App settings (#4713: AUTH_OAUTH_CLIENT_ID, AUTH_SIGN_IN, AUTH_OAUTH_NAME, AUTH_SETTING_CARRIED) follow a different
+# The four OAuth App settings (#4713, #12672: AUTH_OAUTH_CLIENT_ID, AUTH_SIGN_IN, AUTH_OAUTH_NAME, AUTH_POST_LOGOUT_URL, AUTH_SETTING_CARRIED) follow a different
 # rule, "carried": a line the settings file gives (with a value) replaces every assignment of that name in the env file, as above;
 # a line it does not give leaves the env file's own assignment of that name alone, so a deploy that sets the other settings never
 # drops an OAuth App sign-in that is already there (the pilot's was set by hand before this existed). The reverse holds as well: the
