@@ -45,6 +45,11 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import { loadOrgBaseCurrency } from './org-currency.ts';
+import {
+  resolveCanonicalPartyClusterIds,
+  resolveCanonicalPartyClusters,
+  type PartyClusterMember,
+} from './party-cluster.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -113,22 +118,19 @@ export function buildEffectiveTierSql(
 }
 
 /**
- * Batch-loads live compact loyalty badges for a page of canonical party IDs in a single SQL query (zero N+1),
- * respecting rolling_12m window cutoffs, merged duplicates (duplicate_of), and manual VIP overrides.
+ * Builds the cluster-indexed compact loyalty SQL query used by `loadCompactLoyaltyByPartyIds`
+ * (exported for EXPLAIN plan verification in DB tests, #12652).
  */
-export async function loadCompactLoyaltyByPartyIds(
-  ctx: DbReader,
-  config: EffectiveLoyaltyConfig,
-  partyIds: readonly string[],
-  now: Date = new Date(),
-): Promise<Map<string, PartyLoyaltyCompact>> {
-  const result = new Map<string, PartyLoyaltyCompact>();
-  if (partyIds.length === 0) return result;
-
-  const uniqueIds = [...new Set(partyIds)];
-  const windowCutoff = new Date(now.getTime() - ROLLING_WINDOW_DAYS * DAY_MS);
-
-  const rowsRes = await sql<{
+export function buildCompactLoyaltyQuery(
+  orgId: string,
+  config: Pick<EffectiveLoyaltyConfig, 'currency' | 'windowMode'>,
+  uniqueIds: readonly string[],
+  clusterMembers: readonly PartyClusterMember[],
+  windowCutoff: Date,
+) {
+  const memberIds = clusterMembers.map((m) => m.memberId);
+  const memberCanonicalIds = clusterMembers.map((m) => m.canonicalId);
+  return sql<{
     party_id: string;
     ltv_total: string;
     window_spend: string;
@@ -138,11 +140,11 @@ export async function loadCompactLoyaltyByPartyIds(
     manual_tier_code: string | null;
   }>`
     WITH target_ids AS (
-      SELECT id FROM unnest(${uniqueIds}::uuid[]) AS u(id)
+      SELECT id FROM pg_catalog.unnest(${uniqueIds}::uuid[]) AS u(id)
     ),
     order_agg AS (
       SELECT
-        COALESCE(p.duplicate_of, p.id) AS party_id,
+        cm.canonical_id AS party_id,
         COALESCE(pg_catalog.sum(so.total), 0)::text AS ltv_total,
         COALESCE(
           pg_catalog.sum(so.total) FILTER (
@@ -155,15 +157,18 @@ export async function loadCompactLoyaltyByPartyIds(
           WHERE ${config.windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
         )::int AS window_order_count
       FROM ludy_crm.sales_order so
-      JOIN ludy_kernel.party p
-        ON p.org_id = so.org_id
-       AND p.id = so.party_id
-      WHERE so.org_id = ${ctx.orgId}::uuid
-        AND COALESCE(p.duplicate_of, p.id) = ANY(${uniqueIds}::uuid[])
+      JOIN ROWS FROM (
+        pg_catalog.unnest(${memberIds}::uuid[]),
+        pg_catalog.unnest(${memberCanonicalIds}::uuid[])
+      ) AS cm(member_id, canonical_id)
+        ON cm.member_id = so.party_id
+      WHERE so.org_id = ${orgId}::uuid
+        AND so.party_id = ANY(${memberIds}::uuid[])
         AND so.status = 'confirmed'
         AND so.cancelled_at IS NULL
+        AND so.total > 0
         AND so.currency = ${config.currency}
-      GROUP BY COALESCE(p.duplicate_of, p.id)
+      GROUP BY cm.canonical_id
     )
     SELECT
       t.id AS party_id,
@@ -176,12 +181,34 @@ export async function loadCompactLoyaltyByPartyIds(
     FROM target_ids t
     LEFT JOIN order_agg oa ON oa.party_id = t.id
     LEFT JOIN ludy_crm.party_loyalty pl
-      ON pl.org_id = ${ctx.orgId}::uuid
+      ON pl.org_id = ${orgId}::uuid
      AND pl.party_id = t.id
     LEFT JOIN ludy_crm.loyalty_tier mlt
       ON mlt.org_id = pl.org_id
      AND mlt.id = pl.manual_tier_id
-  `.execute(ctx.trx);
+  `;
+}
+
+/**
+ * Batch-loads live compact loyalty badges for a page of canonical party IDs (zero N+1),
+ * respecting rolling_12m window cutoffs, merged duplicates (duplicate_of), and manual VIP overrides.
+ * Resolves the duplicate cluster first via party indexes so `sales_order` uses `sales_order_party_idx`.
+ */
+export async function loadCompactLoyaltyByPartyIds(
+  ctx: DbReader,
+  config: EffectiveLoyaltyConfig,
+  partyIds: readonly string[],
+  now: Date = new Date(),
+): Promise<Map<string, PartyLoyaltyCompact>> {
+  const result = new Map<string, PartyLoyaltyCompact>();
+  if (partyIds.length === 0) return result;
+
+  const uniqueIds = [...new Set(partyIds)];
+  const windowCutoff = new Date(now.getTime() - ROLLING_WINDOW_DAYS * DAY_MS);
+  const clusterMembers = await resolveCanonicalPartyClusters(ctx, uniqueIds);
+  const rowsRes = await buildCompactLoyaltyQuery(ctx.orgId, config, uniqueIds, clusterMembers, windowCutoff).execute(
+    ctx.trx,
+  );
 
   for (const r of rowsRes.rows) {
     result.set(
@@ -607,6 +634,7 @@ export async function recomputePartyLoyaltyInTrx(
   const currency = tiers[0]?.currency ?? (await loadOrgBaseCurrency(ctx));
   const windowCutoff = new Date(ctx.now.getTime() - ROLLING_WINDOW_DAYS * DAY_MS);
 
+  const clusterIds = await resolveCanonicalPartyClusterIds(ctx, canonicalId);
   const [aggRes, existing] = await Promise.all([
     sql<{
       ltv_total: string;
@@ -644,13 +672,11 @@ export async function recomputePartyLoyaltyInTrx(
         )::int AS window_order_count,
         pg_catalog.max(so.confirmed_at) AS last_order_at
       FROM ludy_crm.sales_order so
-      JOIN ludy_kernel.party p
-        ON p.org_id = so.org_id
-       AND p.id = so.party_id
       WHERE so.org_id = ${ctx.orgId}::uuid
-        AND COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid
+        AND so.party_id = ANY(${clusterIds}::uuid[])
         AND so.status = 'confirmed'
         AND so.cancelled_at IS NULL
+        AND so.total > 0
         AND so.currency = ${currency}
     `.execute(ctx.trx),
     ctx.trx
@@ -949,6 +975,7 @@ export async function recomputeOrgLoyaltyInTrx(
         WHERE so.org_id = ${ctx.orgId}::uuid
           AND so.status = 'confirmed'
           AND so.cancelled_at IS NULL
+          AND so.total > 0
           AND so.currency = ${currency}
         GROUP BY COALESCE(p.duplicate_of, p.id)
       ),
@@ -1134,7 +1161,7 @@ async function loadPartyLoyaltySummary(ctx: DbReader, partyId: string): Promise<
     throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
   }
 
-  const [config, row] = await Promise.all([
+  const [config, row, clusterIds] = await Promise.all([
     loadEffectiveLoyaltyConfig(ctx),
     ctx.trx
       .selectFrom('ludy_crm.party_loyalty')
@@ -1148,6 +1175,7 @@ async function loadPartyLoyaltySummary(ctx: DbReader, partyId: string): Promise<
       .where('org_id', '=', ctx.orgId)
       .where('party_id', '=', canonicalId)
       .executeTakeFirst(),
+    resolveCanonicalPartyClusterIds(ctx, canonicalId),
   ]);
 
   // Always compute live LTV and rolling_12m spend from confirmed sales_order rows so 12-month window expiry,
@@ -1174,13 +1202,11 @@ async function loadPartyLoyaltySummary(ctx: DbReader, partyId: string): Promise<
       )::int AS window_order_count,
       pg_catalog.max(so.confirmed_at) AS last_order_at
     FROM ludy_crm.sales_order so
-    JOIN ludy_kernel.party p
-      ON p.org_id = so.org_id
-     AND p.id = so.party_id
     WHERE so.org_id = ${ctx.orgId}::uuid
-      AND COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid
+      AND so.party_id = ANY(${clusterIds}::uuid[])
       AND so.status = 'confirmed'
       AND so.cancelled_at IS NULL
+      AND so.total > 0
       AND so.currency = ${config.currency}
   `.execute(ctx.trx);
 
@@ -1536,6 +1562,7 @@ export const crmSegmentLoyaltyParties = defineQuery({
         WHERE so.org_id = ${ctx.orgId}::uuid
           AND so.status = 'confirmed'
           AND so.cancelled_at IS NULL
+          AND so.total > 0
           AND so.currency = ${config.currency}
         GROUP BY COALESCE(op.duplicate_of, op.id)
       )
@@ -1709,6 +1736,7 @@ export const crmWakeLoyalty = defineQuery({
           WHERE so.org_id = ${ctx.orgId}::uuid
             AND so.status = 'confirmed'
             AND so.cancelled_at IS NULL
+            AND so.total > 0
             AND so.currency = ${config.currency}
           GROUP BY mp.canonical_id
         )
@@ -1911,6 +1939,7 @@ export const loyaltySuggestCampaignSource = defineQuery({
         WHERE so.org_id = ${ctx.orgId}::uuid
           AND so.status = 'confirmed'
           AND so.cancelled_at IS NULL
+          AND so.total > 0
           AND so.currency = ${config.currency}
         GROUP BY COALESCE(op.duplicate_of, op.id)
       )

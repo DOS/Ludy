@@ -11,6 +11,7 @@ import {
   BOOKING_MANAGE_TOKEN,
   BOOKING_ZNS_CONSENT_VERSION,
   DEFAULT_WORKING_HOURS,
+  GROUP_SESSION_DEPOSIT_PAYMENT_CODE_PATTERN,
   freeSlots,
   isTimeZone,
   mergePublicUtm,
@@ -24,6 +25,15 @@ import {
   zBookingStatus,
   zPublicBookingDeposit,
   zPublicBookingDepositVietQr,
+  zPublicGroupSession,
+  zPublicGroupSessionCancelInput,
+  zPublicGroupSessionCancelResult,
+  zPublicGroupSessionDeposit,
+  zPublicGroupSessionDepositVietQr,
+  zPublicGroupSessionRegisterInput,
+  zPublicGroupSessionRegisterResult,
+  zPublicGroupSessionStatusInput,
+  zPublicGroupSessionStatusResult,
   zPublicVerifiedTestimonial,
   zonedDate,
   type BookingManage,
@@ -32,6 +42,12 @@ import {
   type EventTypeAssignment,
   type PublicBookingDeposit,
   type PublicBookingDepositVietQr,
+  type PublicGroupSession,
+  type PublicGroupSessionCancelResult,
+  type PublicGroupSessionDeposit,
+  type PublicGroupSessionDepositVietQr,
+  type PublicGroupSessionRegisterResult,
+  type PublicGroupSessionStatusResult,
   type PublicUtmFields,
   type PublicVerifiedTestimonial,
   type WorkingHours,
@@ -57,6 +73,10 @@ const zRange = z
 // No NUL: PostgreSQL text cannot hold it.
 const noNul = (s: string) => !s.includes('\u0000');
 const zRequest = zBookingRequest.refine((r) => noNul(r.name) && noNul(r.note ?? '') && noNul(r.phone ?? '') && isTimeZone(r.timeZone), 'invalid text');
+const zGroupSessionRegister = zPublicGroupSessionRegisterInput.refine(
+  (r) => noNul(r.name) && noNul(r.note ?? '') && noNul(r.phone ?? ''),
+  'invalid text',
+);
 
 interface PageRow {
   orgName: string;
@@ -72,6 +92,8 @@ interface PageRow {
     horizonDays: number;
     dailyLimit: number | null;
     locationKind: BookingPage['eventType']['locationKind'];
+    maxAttendees?: number;
+    waitlistEnabled?: boolean;
     depositRequired?: boolean;
     depositAmount?: string | null;
     depositCurrency?: string | null;
@@ -81,6 +103,7 @@ interface PageRow {
   // Each host who may still host, lead first (#1373): their weekly hours and busy times, never who they are.
   hosts: { hours: HoursRow[]; busy: [string, string][] }[];
   booked: string[];
+  sessions?: unknown[];
   testimonials?: unknown[];
 }
 type HoursRow = { weekday: number; start: number; end: number; timeZone: string };
@@ -148,6 +171,20 @@ export async function bookingView(runtime: Runtime, org: string, type: string, r
       if (parsed.success) testimonials.push(parsed.data);
     }
   }
+  const sessions: PublicGroupSession[] = [];
+  if (Array.isArray(row.sessions)) {
+    for (const entry of row.sessions) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const obj = entry as Record<string, unknown>;
+      const parsedSession = zPublicGroupSession.safeParse({
+        ...obj,
+        startsAt: iso(obj.startsAt),
+        endsAt: iso(obj.endsAt),
+      });
+      if (parsedSession.success) sessions.push(parsedSession.data);
+    }
+  }
+  const isGroupType = (t.maxAttendees ?? 1) > 1;
   return {
     orgName: row.orgName,
     znsAvailable: row.znsAvailable ?? true,
@@ -157,6 +194,12 @@ export async function bookingView(runtime: Runtime, org: string, type: string, r
       description: t.description,
       durationMin: t.durationMin,
       locationKind: t.locationKind,
+      ...(t.maxAttendees !== undefined
+        ? {
+            maxAttendees: t.maxAttendees,
+            waitlistEnabled: t.waitlistEnabled ?? false,
+          }
+        : {}),
       ...(t.depositRequired !== undefined
         ? {
             depositRequired: t.depositRequired,
@@ -166,7 +209,8 @@ export async function bookingView(runtime: Runtime, org: string, type: string, r
           }
         : {}),
     },
-    slots: slots.map((x) => ({ start: new Date(x.start).toISOString(), end: new Date(x.end).toISOString() })),
+    slots: isGroupType ? [] : slots.map((x) => ({ start: new Date(x.start).toISOString(), end: new Date(x.end).toISOString() })),
+    ...(isGroupType ? { sessions } : {}),
     testimonials,
   };
 }
@@ -432,4 +476,261 @@ export async function bookingManageAsk(runtime: Runtime, org: string, type: stri
     }
   });
   return id ? { requestId: id } : null;
+}
+
+/** Fail-closed sanitizer for group session deposit & VietQR payload (#12628, Wave H2). */
+export function sanitizePublicGroupSessionDeposit(
+  raw: unknown,
+  registrationStatus: string,
+  sessionStatus: string,
+  financeEntitled: boolean,
+  nowMs = Date.now(),
+): PublicGroupSessionDeposit | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const status = typeof obj.status === 'string' ? obj.status : 'none';
+  if (status === 'none') return null;
+  const amount = typeof obj.amount === 'string' && /^\d{1,16}(\.\d{1,4})?$/.test(obj.amount.trim()) ? obj.amount.trim() : null;
+  const currency = typeof obj.currency === 'string' ? obj.currency.trim().toUpperCase() : null;
+  const paymentCode =
+    typeof obj.paymentCode === 'string' && GROUP_SESSION_DEPOSIT_PAYMENT_CODE_PATTERN.test(obj.paymentCode.trim().toUpperCase())
+      ? obj.paymentCode.trim().toUpperCase()
+      : null;
+  const expiresAt = typeof obj.expiresAt === 'string' && obj.expiresAt.length > 0 && obj.expiresAt.length <= 64 ? obj.expiresAt : null;
+  const paidAt = typeof obj.paidAt === 'string' && obj.paidAt.length > 0 && obj.paidAt.length <= 64 ? obj.paidAt : null;
+  const isExpired = expiresAt !== null && (Number.isNaN(Date.parse(expiresAt)) || Date.parse(expiresAt) <= nowMs);
+
+  const canShowPay =
+    status === 'pending' &&
+    !isExpired &&
+    sessionStatus === 'scheduled' &&
+    (registrationStatus === 'confirmed' || registrationStatus === 'checked_in');
+  const bankNote = canShowPay && typeof obj.bankNote === 'string' && obj.bankNote.trim().length > 0 ? obj.bankNote : null;
+
+  let vietQr: PublicGroupSessionDepositVietQr | null = null;
+  if (currency === 'VND' && amount && paymentCode) {
+    let normalizedAmount: string | null = null;
+    try {
+      const parsedAmount = money(amount);
+      if (parsedAmount.greaterThan(0)) normalizedAmount = parsedAmount.toFixed(0);
+    } catch {
+      normalizedAmount = null;
+    }
+    if (normalizedAmount) {
+      if (status === 'paid') {
+        const parsedPaid = zPublicGroupSessionDepositVietQr.safeParse({
+          status: 'paid',
+          transferCode: paymentCode,
+          amount: normalizedAmount,
+          currency: 'VND',
+          bankCode: null,
+          accountNumber: null,
+          qrData: null,
+          paidAt,
+        });
+        if (parsedPaid.success) vietQr = parsedPaid.data;
+      } else if (canShowPay && financeEntitled && obj.vietQr && typeof obj.vietQr === 'object' && !Array.isArray(obj.vietQr)) {
+        const qrObj = obj.vietQr as Record<string, unknown>;
+        const rawCandidates: Array<{ bankCode: string; accountNumber: string }> = [];
+        if (Array.isArray(qrObj.candidates)) {
+          for (const entry of qrObj.candidates) {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+            const item = entry as Record<string, unknown>;
+            const bankCode = typeof item.bankCode === 'string' ? item.bankCode.trim().toUpperCase() : '';
+            const accountNumber = typeof item.accountNumber === 'string' ? item.accountNumber.replace(/\s+/g, '') : '';
+            if (bankCode && accountNumber) rawCandidates.push({ bankCode, accountNumber });
+          }
+        }
+        for (const candidate of rawCandidates) {
+          const qrData = vietQrForBank(candidate.bankCode, {
+            accountNumber: candidate.accountNumber,
+            amount: normalizedAmount,
+            memo: paymentCode,
+          });
+          if (!qrData) continue;
+          const parsedPending = zPublicGroupSessionDepositVietQr.safeParse({
+            status: 'pending',
+            transferCode: paymentCode,
+            amount: normalizedAmount,
+            currency: 'VND',
+            bankCode: candidate.bankCode,
+            accountNumber: candidate.accountNumber,
+            qrData,
+            paidAt: null,
+          });
+          if (parsedPending.success) {
+            vietQr = parsedPending.data;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const parsed = zPublicGroupSessionDeposit.safeParse({
+    status,
+    amount,
+    currency,
+    paymentCode,
+    expiresAt,
+    paidAt,
+    bankNote,
+    vietQr,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+/** Public capacity-safe registration into a scheduled group session (#12628, Wave H2). */
+export async function groupSessionPublicRegister(
+  runtime: Runtime,
+  org: string,
+  type: string,
+  body: unknown,
+): Promise<PublicGroupSessionRegisterResult | null> {
+  const s = slugs(org, type);
+  const parsed = zGroupSessionRegister.safeParse(body);
+  if (!parsed.success) throw invalid();
+  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`))) return null;
+  const r = parsed.data;
+  const token = randomBytes(32).toString('base64url');
+  const row = await runtime.orgless(async (db) => {
+    try {
+      const { rows } = await sql<{ reg: Record<string, unknown> | null }>`
+        SELECT ludy_crm.group_session_public_register(
+          ${s.org},
+          ${s.type},
+          ${r.sessionId}::uuid,
+          ${r.name},
+          ${r.email},
+          ${r.phone ?? null},
+          ${r.note ?? null},
+          ${sha256(token)}
+        ) AS reg
+      `.execute(db);
+      return rows[0]?.reg ?? null;
+    } catch (error) {
+      const err = error as { code?: string; message?: string } | null;
+      const code = err?.code;
+      const message = err?.message ?? '';
+      if (code === '22023') throw invalid();
+      if (code === '23505') {
+        throw new DomainError('GROUP_SESSION_ALREADY_REGISTERED', 409, 'Email này đã đăng ký buổi học này rồi');
+      }
+      if (code === '54000') {
+        throw new DomainError('RATE_LIMITED', 429, 'Buổi học này đang nhận quá nhiều yêu cầu, hãy thử lại sau');
+      }
+      if (code === '55000') {
+        if (message.includes('GROUP_SESSION_FULL')) {
+          throw new DomainError('GROUP_SESSION_FULL', 409, 'Buổi học này đã đủ số lượng người tham dự');
+        }
+        throw new DomainError('GROUP_SESSION_CLOSED', 409, 'Buổi học này đã đóng nhận đăng ký');
+      }
+      throw error;
+    }
+  });
+  if (!row) return null;
+  let financeEntitled = false;
+  if (row.deposit && runtime.installed('finance')) {
+    const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`);
+    if (orgId !== null) financeEntitled = await runtime.appEntitled(orgId, 'finance').catch(() => false);
+  }
+  const regStatus = String(row.status ?? '');
+  const deposit = sanitizePublicGroupSessionDeposit(row.deposit, regStatus, 'scheduled', financeEntitled);
+  return zPublicGroupSessionRegisterResult.parse({
+    token,
+    registrationId: row.registrationId,
+    sessionId: row.sessionId,
+    title: row.title,
+    startsAt: iso(row.startsAt),
+    endsAt: iso(row.endsAt),
+    locationKind: row.locationKind,
+    locationText: row.locationText ?? null,
+    status: row.status,
+    waitlistPosition: row.waitlistPosition ?? null,
+    maxAttendees: row.maxAttendees,
+    confirmedCount: row.confirmedCount,
+    remainingSeats: row.remainingSeats,
+    deposit,
+  });
+}
+
+/** Public self-service status check for a group session registration token (zero other-attendee PII). */
+export async function groupSessionPublicStatus(
+  runtime: Runtime,
+  org: string,
+  type: string,
+  body: unknown,
+): Promise<PublicGroupSessionStatusResult | null> {
+  const s = slugs(org, type);
+  const parsed = zPublicGroupSessionStatusInput.safeParse(body);
+  if (!parsed.success) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`))) return null;
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ status: Record<string, unknown> | null }>`
+      SELECT ludy_crm.group_session_public_status(${s.org}, ${s.type}, ${sha256(parsed.data.sessionToken)}) AS status
+    `.execute(db);
+    return rows[0]?.status ?? null;
+  });
+  if (!row) return null;
+  let financeEntitled = false;
+  if (row.deposit && runtime.installed('finance')) {
+    const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`);
+    if (orgId !== null) financeEntitled = await runtime.appEntitled(orgId, 'finance').catch(() => false);
+  }
+  const regStatus = String(row.status ?? '');
+  const sessionStatus = String(row.sessionStatus ?? '');
+  const deposit = sanitizePublicGroupSessionDeposit(row.deposit, regStatus, sessionStatus, financeEntitled);
+  return zPublicGroupSessionStatusResult.parse({
+    sessionId: row.sessionId,
+    title: row.title,
+    startsAt: iso(row.startsAt),
+    endsAt: iso(row.endsAt),
+    locationKind: row.locationKind,
+    locationText: row.locationText ?? null,
+    sessionStatus: row.sessionStatus,
+    status: row.status,
+    waitlistPosition: row.waitlistPosition ?? null,
+    checkedInAt: row.checkedInAt ? iso(row.checkedInAt) : null,
+    cancelledAt: row.cancelledAt ? iso(row.cancelledAt) : null,
+    maxAttendees: row.maxAttendees,
+    confirmedCount: row.confirmedCount,
+    remainingSeats: row.remainingSeats,
+    deposit,
+  });
+}
+
+/** Public self-service cancellation for a group session registration token. */
+export async function groupSessionPublicCancel(
+  runtime: Runtime,
+  org: string,
+  type: string,
+  body: unknown,
+): Promise<PublicGroupSessionCancelResult | null> {
+  const s = slugs(org, type);
+  const parsed = zPublicGroupSessionCancelInput.safeParse(body);
+  if (!parsed.success) throw invalid();
+  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`))) return null;
+  const row = await runtime.orgless(async (db) => {
+    try {
+      const { rows } = await sql<{ cancelled: Record<string, unknown> | null }>`
+        SELECT ludy_crm.group_session_public_cancel(${s.org}, ${s.type}, ${sha256(parsed.data.sessionToken)}) AS cancelled
+      `.execute(db);
+      return rows[0]?.cancelled ?? null;
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === '55000') {
+        throw new DomainError('GROUP_SESSION_CLOSED', 409, 'Buổi học đã bắt đầu hoặc đóng nên không thể tự hủy đăng ký');
+      }
+      throw error;
+    }
+  });
+  if (!row) return null;
+  return zPublicGroupSessionCancelResult.parse({
+    sessionId: row.sessionId,
+    status: row.status,
+    cancelledAt: row.cancelledAt ? iso(row.cancelledAt) : null,
+    maxAttendees: row.maxAttendees,
+    confirmedCount: row.confirmedCount,
+    remainingSeats: row.remainingSeats,
+  });
 }

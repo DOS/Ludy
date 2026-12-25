@@ -6,6 +6,7 @@ import { HR_ATTENDANCE_PAY_MESSAGES } from './screens/hr/i18n-attendance-pay.ts'
 import { HR_BUDGET_FORECAST_MESSAGES } from './screens/hr/i18n-budget-forecast.ts';
 import { HR_COMMISSION_MESSAGES } from './screens/hr/i18n-commission.ts';
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
+import { HR_JOB_PAY_CHANGE_MESSAGES } from './screens/hr/i18n-job-pay-change.ts';
 import { HR_KIOSK_MESSAGES } from './screens/hr/i18n-kiosk.ts';
 import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
 import { HR_OPS_PULSE_MESSAGES } from './screens/hr/i18n-ops-pulse.ts';
@@ -38,6 +39,10 @@ import {
   SUBCONTRACTS_MESSAGES_EN,
   SUBCONTRACTS_MESSAGES_VI,
 } from './screens/teamwork/i18n-subcontracts.ts';
+import {
+  MATERIALS_MESSAGES_EN,
+  MATERIALS_MESSAGES_VI,
+} from './screens/teamwork/i18n-materials.ts';
 import { VY_MESSAGES_EN, VY_MESSAGES_VI } from './screens/vy/i18n-vy.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
@@ -2917,6 +2922,7 @@ const vi = {
   ...HR_ATTENDANCE_EXT_MESSAGES.vi,
   ...HR_BUDGET_FORECAST_MESSAGES.vi,
   ...HR_COMMISSION_MESSAGES.vi,
+  ...HR_JOB_PAY_CHANGE_MESSAGES.vi,
   ...HR_KIOSK_MESSAGES.vi,
   ...HR_LEAVE_OT_MESSAGES.vi,
   ...HR_OPS_PULSE_MESSAGES.vi,
@@ -2936,6 +2942,7 @@ const vi = {
   ...PROOFS_MESSAGES_VI,
   ...SITE_LOGS_MESSAGES_VI,
   ...SUBCONTRACTS_MESSAGES_VI,
+  ...MATERIALS_MESSAGES_VI,
   ...TEAMWORK_BOQ_MESSAGES.vi,
   ...VY_MESSAGES_VI,
   ...MESSENGER_MESSAGES_VI,
@@ -5816,6 +5823,7 @@ const en: Record<MessageKey, string> = {
   ...HR_ATTENDANCE_EXT_MESSAGES.en,
   ...HR_BUDGET_FORECAST_MESSAGES.en,
   ...HR_COMMISSION_MESSAGES.en,
+  ...HR_JOB_PAY_CHANGE_MESSAGES.en,
   ...HR_KIOSK_MESSAGES.en,
   ...HR_LEAVE_OT_MESSAGES.en,
   ...HR_OPS_PULSE_MESSAGES.en,
@@ -5835,6 +5843,7 @@ const en: Record<MessageKey, string> = {
   ...PROOFS_MESSAGES_EN,
   ...SITE_LOGS_MESSAGES_EN,
   ...SUBCONTRACTS_MESSAGES_EN,
+  ...MATERIALS_MESSAGES_EN,
   ...TEAMWORK_BOQ_MESSAGES.en,
   ...VY_MESSAGES_EN,
   ...MESSENGER_MESSAGES_EN,

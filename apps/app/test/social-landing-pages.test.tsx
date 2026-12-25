@@ -2,10 +2,11 @@
 // UI helpers, i18n parity, coworker guardrails, and AI_FEATURE_NAMES wiring tests for campaign landing pages (#12123).
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi as vitest } from 'vitest';
+import type { LandingPageCatalogItemInput, LandingPageCreateInput, LandingPageDetail } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
-import { buildUtmUrl, landingPageUrl, slugFromTitle } from '../src/lib/social-landing-pages.ts';
+import { buildUtmUrl, landingPageUrl, saveLandingPage, slugFromTitle } from '../src/lib/social-landing-pages.ts';
 
 const AGENTS_SRC = readFileSync(
   fileURLToPath(new URL('../src/routes/agents.tsx', import.meta.url)),
@@ -81,5 +82,44 @@ describe('campaign landing page helpers & UI invariants (#12123)', () => {
     expect(PAGE_SRC).toContain("page.status !== 'published' && page.submissionCount === 0");
     expect(PAGE_SRC).toContain('confirmDeleteOpen');
     expect(PAGE_SRC).toContain("t('deleteConfirmTitle')");
+  });
+});
+
+describe('saving a landing page with its catalog (#12659)', () => {
+  const payload = { slug: 'tet-2027', title: 'Tet', headline: 'Tet', catalogEnabled: true } as LandingPageCreateInput;
+  const items: LandingPageCatalogItemInput[] = [
+    { sourceKind: 'custom', sourceId: null, displayTitle: 'Tea', unitPrice: '250000', currency: 'VND', vatRate: '0%', maxQty: 5, active: true },
+  ];
+  const answer = (id: string) => ({ page: { id } as LandingPageDetail });
+  const makeApi = () => ({
+    create: vitest.fn(async () => answer('new-page')),
+    update: vitest.fn(async () => answer('live-page')),
+    catalogSave: vitest.fn(async () => answer('new-page')),
+  });
+
+  it('sends the order switch and the items of an existing page in one update', async () => {
+    const api = makeApi();
+    await saveLandingPage(api, { pageId: 'live-page', payload, catalogItems: items, onDraftCreated: () => undefined });
+    expect(api.update).toHaveBeenCalledTimes(1);
+    expect(api.update).toHaveBeenCalledWith({ id: 'live-page', ...payload, catalogItems: items });
+    expect(api.catalogSave).not.toHaveBeenCalled();
+    expect(api.create).not.toHaveBeenCalled();
+  });
+
+  it('leaves the items out when the catalog did not change', async () => {
+    const api = makeApi();
+    await saveLandingPage(api, { pageId: 'live-page', payload, catalogItems: null, onDraftCreated: () => undefined });
+    expect(api.update).toHaveBeenCalledWith({ id: 'live-page', ...payload });
+  });
+
+  it('reports the new draft before its catalog is saved, so a retry updates that draft', async () => {
+    const api = makeApi();
+    api.catalogSave.mockRejectedValueOnce(new Error('refused'));
+    const created: string[] = [];
+    await expect(
+      saveLandingPage(api, { pageId: null, payload, catalogItems: items, onDraftCreated: (id) => created.push(id) }),
+    ).rejects.toThrow('refused');
+    expect(created).toEqual(['new-page']);
+    expect(api.update).not.toHaveBeenCalled();
   });
 });

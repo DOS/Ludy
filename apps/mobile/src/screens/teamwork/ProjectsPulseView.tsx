@@ -123,6 +123,15 @@ export interface ProjectsPulseViewProps {
         canWrite: boolean;
       }) => void)
     | undefined;
+  onOpenMaterialReceipts?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
   onOpenProofs?:
     | ((context: {
         projectId: string;
@@ -193,6 +202,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     onOpenSnagsWarranty,
     onOpenBoq,
     onOpenSubcontracts,
+    onOpenMaterialReceipts,
     onOpenProofs,
     onOpenSiteLogs,
     onOpenTaskDetail,
@@ -339,7 +349,10 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           </View>
         </Pressable>
 
-        {onOpenTimeLog || onOpenProofs || onOpenSiteLogs ? (
+        {onOpenTimeLog ||
+        onOpenProofs ||
+        onOpenSiteLogs ||
+        (onOpenMaterialReceipts && project.canManage) ? (
           <View style={styles.actionsRow}>
             {onOpenTimeLog ? (
               <SecondaryButton
@@ -349,6 +362,21 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                   onOpenTimeLog({
                     projectId: project.id,
                     projectName: project.name,
+                  })
+                }
+              />
+            ) : null}
+            {onOpenMaterialReceipts && project.canManage ? (
+              <SecondaryButton
+                label={t('teamwork.materials.trigger')}
+                accessibilityLabel={t('teamwork.materials.triggerA11y', { name: project.name })}
+                onPress={() =>
+                  onOpenMaterialReceipts({
+                    projectId: project.id,
+                    projectName: project.name,
+                    projectStatus: project.status,
+                    canManage: project.canManage,
+                    canWrite: snapshot?.canWrite ?? false,
                   })
                 }
               />
@@ -774,6 +802,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           (onOpenSnagsWarranty && headerName) ||
           (onOpenBoq && headerName && headerCanManage) ||
           (onOpenSubcontracts && headerName && headerCanManage) ||
+          (onOpenMaterialReceipts && headerName && headerCanManage) ||
           (onOpenProofs && headerName) ||
           (onOpenSiteLogs && headerName) ||
           renderHeaderActionSlot ? (
@@ -843,6 +872,23 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                   })}
                   onPress={() =>
                     onOpenSubcontracts({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenMaterialReceipts && headerName && headerCanManage ? (
+                <SecondaryButton
+                  label={t('teamwork.materials.trigger')}
+                  accessibilityLabel={t('teamwork.materials.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenMaterialReceipts({
                       projectId: selectedProjectId,
                       projectName: headerName,
                       projectStatus: headerStatus,

@@ -26,8 +26,15 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { errorMessage, queryClient } from '../../lib/api.ts';
-import { signApi, uploadSignPdf } from '../../lib/sign-api.ts';
+import { errorMessage, getCurrentOrg, queryClient } from '../../lib/api.ts';
+import {
+  formatSignSessionError,
+  readVerifiedSession,
+  signApi,
+  SignSessionMismatchError,
+  SignSessionUnverifiedError,
+  uploadSignPdf,
+} from '../../lib/sign-api.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import { isIsoDateString } from '../../lib/sign-renewal-helpers.ts';
 import {
@@ -74,6 +81,7 @@ export interface AddendumComposerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
+  orgSlug?: string | null | undefined;
   parentEnvelopeId: string;
   parentTitle: string;
   completedAt?: string | null | undefined;
@@ -81,6 +89,15 @@ export interface AddendumComposerProps {
   sealedSha256?: string | null | undefined;
   sourceSha256?: string | null | undefined;
   parentSigners: readonly AddendumSignerSummary[];
+  defaultPreset?: AddendumPresetKind | undefined;
+  defaultEffectiveDate?: string | null | undefined;
+  defaultNewExpiryDate?: string | null | undefined;
+  defaultContractValue?: string | null | undefined;
+  defaultCurrency?: SignContractCurrency | undefined;
+  defaultCoverMessage?: string | undefined;
+  parentReferenceLoading?: boolean | undefined;
+  parentReferenceError?: string | null | undefined;
+  onRetryParentReference?: (() => void) | undefined;
   onCreated: (envelopeId: string) => void;
 }
 
@@ -380,10 +397,195 @@ function isClientOrDomainRenderError(err: unknown): boolean {
   );
 }
 
+export type ExecuteAddendumCreationResult =
+  | { readonly cancelled: true }
+  | { readonly cancelled: false; readonly envelopeId: string };
+
+export interface ExecuteAddendumCreationInput {
+  readonly parentEnvelopeId: string;
+  readonly parentTitle: string;
+  readonly title: string;
+  readonly addendumNumber: string;
+  readonly effectiveDate: string;
+  readonly newExpiryDate: string | null;
+  readonly contractValue: string | null;
+  readonly currency: SignContractCurrency;
+  readonly pdfClauses: readonly { heading: string; body: string; proposedByAi: boolean }[];
+  readonly coverMessage: string;
+  readonly copySigners: boolean;
+  readonly pinnedOrgSlug: string | null;
+  readonly requestGen: number;
+  readonly getActiveOrg: () => string | null;
+  readonly getOpenGen: () => number;
+  readonly isMounted: () => boolean;
+  readonly readSessionId: () => Promise<string | null>;
+  readonly renderFollowupPdf: (
+    input: {
+      parentEnvelopeId: string;
+      relationshipKind: 'addendum';
+      title: string;
+      effectiveDate: string;
+      newExpiryDate: string | null;
+      contractValue: string | null;
+      currency: SignContractCurrency;
+      clauses: Array<{ heading: string; body: string; proposedByAi: boolean }>;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ filename: string; pdfBase64: string }>;
+  readonly uploadPdf: (
+    file: File,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ fileId: string }>;
+  readonly createFollowupEnvelope: (
+    input: {
+      parentEnvelopeId: string;
+      relationshipKind: 'addendum';
+      title: string;
+      message?: string | undefined;
+      sourceFileId: string;
+      copySigners: boolean;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ envelopeId: string }>;
+}
+
+export async function executeAddendumCreation(
+  input: ExecuteAddendumCreationInput,
+): Promise<ExecuteAddendumCreationResult> {
+  const { pinnedOrgSlug, requestGen } = input;
+  const isSyncScopeCurrent = (): boolean => {
+    if (!input.isMounted()) return false;
+    if (input.getOpenGen() !== requestGen) return false;
+    const liveOrg = input.getActiveOrg();
+    return liveOrg === pinnedOrgSlug;
+  };
+
+  if (!isSyncScopeCurrent()) {
+    return { cancelled: true };
+  }
+
+  const pinnedSessionId = await input.readSessionId();
+
+  const verifyScopeBeforeWrite = async (): Promise<boolean> => {
+    if (!isSyncScopeCurrent()) return false;
+    let liveSessionId: string | null;
+    try {
+      liveSessionId = await input.readSessionId();
+    } catch (err) {
+      if (!isSyncScopeCurrent()) return false;
+      throw err instanceof SignSessionUnverifiedError ? err : new SignSessionUnverifiedError();
+    }
+    if (!isSyncScopeCurrent()) return false;
+    if (liveSessionId !== pinnedSessionId) {
+      throw new SignSessionMismatchError();
+    }
+    return true;
+  };
+
+  if (!(await verifyScopeBeforeWrite())) {
+    return { cancelled: true };
+  }
+
+  const clausesCopy = input.pdfClauses.map((clause) => ({ ...clause }));
+  let pdfBytes: Uint8Array;
+  let filename = `addendum-${neutralizeClientContractText(input.addendumNumber).replace(/[^a-zA-Z0-9_-]/g, '') || '01'}-${input.effectiveDate}.pdf`;
+
+  try {
+    const rendered = await input.renderFollowupPdf(
+      {
+        parentEnvelopeId: input.parentEnvelopeId,
+        relationshipKind: 'addendum',
+        title: input.title,
+        effectiveDate: input.effectiveDate,
+        newExpiryDate: input.newExpiryDate,
+        contractValue: input.contractValue,
+        currency: input.currency,
+        clauses: clausesCopy,
+      },
+      pinnedOrgSlug,
+      pinnedSessionId,
+    );
+    pdfBytes = base64ToPdfBytes(rendered.pdfBase64);
+    filename = rendered.filename;
+  } catch (err) {
+    if (!isSyncScopeCurrent()) {
+      return { cancelled: true };
+    }
+    if (err instanceof SignSessionMismatchError || err instanceof SignSessionUnverifiedError) {
+      throw err;
+    }
+    if (isClientOrDomainRenderError(err)) {
+      throw err;
+    }
+    pdfBytes = buildOfflineFollowupContractPdfBytes({
+      relationshipKind: 'addendum',
+      parentTitle: input.parentTitle,
+      effectiveDate: input.effectiveDate,
+      newExpiryDate: input.newExpiryDate,
+      contractValue: input.contractValue,
+      currency: input.currency,
+      clauses: clausesCopy,
+    });
+  }
+
+  // Fence before uploadSignPdf so a mid-flight org/session switch or dialog close never uploads cross-org.
+  if (!(await verifyScopeBeforeWrite())) {
+    return { cancelled: true };
+  }
+
+  const copy = new Uint8Array(pdfBytes.byteLength);
+  copy.set(pdfBytes);
+  const pdfFile = new File([copy], filename, { type: 'application/pdf' });
+
+  let uploaded: { fileId: string };
+  try {
+    uploaded = await input.uploadPdf(pdfFile, pinnedOrgSlug, pinnedSessionId);
+  } catch (err) {
+    if (!isSyncScopeCurrent()) {
+      return { cancelled: true };
+    }
+    throw err;
+  }
+
+  // Fence before envelope creation so a mid-upload org/session switch never writes an envelope in another org.
+  if (!(await verifyScopeBeforeWrite())) {
+    return { cancelled: true };
+  }
+
+  const cleanMessage = neutralizeClientContractText(input.coverMessage).slice(0, 1000);
+  let created: { envelopeId: string };
+  try {
+    created = await input.createFollowupEnvelope(
+      {
+        parentEnvelopeId: input.parentEnvelopeId,
+        relationshipKind: 'addendum',
+        title: input.title,
+        ...(cleanMessage ? { message: cleanMessage } : {}),
+        sourceFileId: uploaded.fileId,
+        copySigners: input.copySigners,
+      },
+      pinnedOrgSlug,
+      pinnedSessionId,
+    );
+  } catch (err) {
+    if (!isSyncScopeCurrent()) {
+      return { cancelled: true };
+    }
+    throw err;
+  }
+
+  // Envelope is already created in pinnedOrgSlug; return its ID so the UI can navigate if still in scope.
+  return { cancelled: false, envelopeId: created.envelopeId };
+}
+
 export function AddendumComposer({
   open,
   onOpenChange,
   triggerRef,
+  orgSlug,
   parentEnvelopeId,
   parentTitle,
   completedAt = null,
@@ -391,6 +593,15 @@ export function AddendumComposer({
   sealedSha256 = null,
   sourceSha256 = null,
   parentSigners,
+  defaultPreset = 'price_adjustment',
+  defaultEffectiveDate = null,
+  defaultNewExpiryDate = null,
+  defaultContractValue = null,
+  defaultCurrency = 'VND',
+  defaultCoverMessage = '',
+  parentReferenceLoading = false,
+  parentReferenceError = null,
+  onRetryParentReference,
   onCreated,
 }: AddendumComposerProps) {
   const t = useTranslations('sign.addendumComposer');
@@ -398,6 +609,10 @@ export function AddendumComposer({
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const idPrefix = useId();
   const todayIso = useMemo(() => vietnamToday(), []);
+  const initialEffectiveDate = isIsoDateString(defaultEffectiveDate) ? defaultEffectiveDate.trim() : todayIso;
+  const initialNewExpiryDate = isIsoDateString(defaultNewExpiryDate) ? defaultNewExpiryDate.trim() : '';
+  const initialContractValue = defaultContractValue?.trim() ?? '';
+  const initialCurrency: SignContractCurrency = defaultCurrency === 'USD' ? 'USD' : 'VND';
   const verificationSha256 = useMemo(
     () => resolveAddendumVerificationHash(sealedSha256, sourceSha256),
     [sealedSha256, sourceSha256],
@@ -407,61 +622,90 @@ export function AddendumComposer({
     [completedAt, locale],
   );
 
-  const [preset, setPreset] = useState<AddendumPresetKind>('price_adjustment');
+  const [preset, setPreset] = useState<AddendumPresetKind>(defaultPreset);
   const [addendumNumber, setAddendumNumber] = useState('01');
   const [title, setTitle] = useState(() => buildAddendumDefaultTitle(parentTitle, '01', locale));
   const [titleEdited, setTitleEdited] = useState(false);
-  const [effectiveDate, setEffectiveDate] = useState(todayIso);
-  const [newExpiryDate, setNewExpiryDate] = useState('');
-  const [contractValue, setContractValue] = useState('');
-  const [currency, setCurrency] = useState<SignContractCurrency>('VND');
+  const [effectiveDate, setEffectiveDate] = useState(initialEffectiveDate);
+  const [newExpiryDate, setNewExpiryDate] = useState(initialNewExpiryDate);
+  const [contractValue, setContractValue] = useState(initialContractValue);
+  const [currency, setCurrency] = useState<SignContractCurrency>(initialCurrency);
   const [vyNote, setVyNote] = useState('');
   const [vyNotice, setVyNotice] = useState<string | null>(null);
   const [clauses, setClauses] = useState<AddendumEditableClause[]>(() =>
     buildAddendumPresetClauses({
-      preset: 'price_adjustment',
+      preset: defaultPreset,
       parentTitle,
-      effectiveDate: todayIso,
+      effectiveDate: initialEffectiveDate,
+      newExpiryDate: initialNewExpiryDate || null,
+      contractValue: initialContractValue || null,
+      currency: initialCurrency,
       locale,
     }),
   );
   const [clausesEdited, setClausesEdited] = useState(false);
   const [copySigners, setCopySigners] = useState(true);
-  const [coverMessage, setCoverMessage] = useState('');
+  const [coverMessage, setCoverMessage] = useState(defaultCoverMessage);
   const [formError, setFormError] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
   const openGenRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openGenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    openGenRef.current += 1;
+  }, [orgSlug]);
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       openGenRef.current += 1;
-      setPreset('price_adjustment');
+      setPreset(defaultPreset);
       setAddendumNumber('01');
       setTitle(buildAddendumDefaultTitle(parentTitle, '01', locale));
       setTitleEdited(false);
-      setEffectiveDate(todayIso);
-      setNewExpiryDate('');
-      setContractValue('');
-      setCurrency('VND');
+      setEffectiveDate(initialEffectiveDate);
+      setNewExpiryDate(initialNewExpiryDate);
+      setContractValue(initialContractValue);
+      setCurrency(initialCurrency);
       setVyNote('');
       setVyNotice(null);
       setClauses(
         buildAddendumPresetClauses({
-          preset: 'price_adjustment',
+          preset: defaultPreset,
           parentTitle,
-          effectiveDate: todayIso,
+          effectiveDate: initialEffectiveDate,
+          newExpiryDate: initialNewExpiryDate || null,
+          contractValue: initialContractValue || null,
+          currency: initialCurrency,
           locale,
         }),
       );
       setClausesEdited(false);
       setCopySigners(true);
-      setCoverMessage('');
+      setCoverMessage(defaultCoverMessage);
       setFormError(null);
     } else if (!open && wasOpenRef.current) {
       openGenRef.current += 1;
     }
     wasOpenRef.current = open;
-  }, [open, parentTitle, locale, todayIso]);
+  }, [
+    open,
+    parentTitle,
+    locale,
+    defaultPreset,
+    initialEffectiveDate,
+    initialNewExpiryDate,
+    initialContractValue,
+    initialCurrency,
+    defaultCoverMessage,
+  ]);
 
   const referenceClause = useMemo(
     () =>
@@ -616,7 +860,10 @@ export function AddendumComposer({
   });
 
   const createMutation = useMutation({
-    mutationFn: async (_requestGen: number): Promise<string> => {
+    mutationFn: async (vars: {
+      requestGen: number;
+      pinnedOrgSlug: string | null;
+    }): Promise<ExecuteAddendumCreationResult> => {
       setFormError(null);
       const cleanTitle = neutralizeClientContractText(title).slice(0, 280);
       if (!cleanTitle) {
@@ -646,64 +893,60 @@ export function AddendumComposer({
         throw new Error(t('validationClauseRequired'));
       }
 
-      let pdfBytes: Uint8Array;
-      let filename = `addendum-${neutralizeClientContractText(addendumNumber).replace(/[^a-zA-Z0-9_-]/g, '') || '01'}-${cleanEffective}.pdf`;
-      try {
-        const rendered = await signApi.renderFollowupPdf({
-          parentEnvelopeId,
-          relationshipKind: 'addendum',
-          title: cleanTitle,
-          effectiveDate: cleanEffective,
-          newExpiryDate: cleanNewExpiry,
-          contractValue: normalizedVal,
-          currency,
-          clauses: pdfClauses,
-        });
-        pdfBytes = base64ToPdfBytes(rendered.pdfBase64);
-        filename = rendered.filename;
-      } catch (err) {
-        if (isClientOrDomainRenderError(err)) {
-          throw err;
-        }
-        pdfBytes = buildOfflineFollowupContractPdfBytes({
-          relationshipKind: 'addendum',
-          parentTitle,
-          effectiveDate: cleanEffective,
-          newExpiryDate: cleanNewExpiry,
-          contractValue: normalizedVal,
-          currency,
-          clauses: pdfClauses,
-        });
-      }
-
-      const copy = new Uint8Array(pdfBytes.byteLength);
-      copy.set(pdfBytes);
-      const pdfFile = new File([copy], filename, { type: 'application/pdf' });
-      const uploaded = await uploadSignPdf(pdfFile);
-
-      const cleanMessage = neutralizeClientContractText(coverMessage).slice(0, 1000);
-      const created = await signApi.createFollowupEnvelope({
+      return executeAddendumCreation({
         parentEnvelopeId,
-        relationshipKind: 'addendum',
+        parentTitle,
         title: cleanTitle,
-        ...(cleanMessage ? { message: cleanMessage } : {}),
-        sourceFileId: uploaded.fileId,
+        addendumNumber,
+        effectiveDate: cleanEffective,
+        newExpiryDate: cleanNewExpiry,
+        contractValue: normalizedVal,
+        currency,
+        pdfClauses,
+        coverMessage,
         copySigners,
+        pinnedOrgSlug: vars.pinnedOrgSlug,
+        requestGen: vars.requestGen,
+        getActiveOrg: () => getCurrentOrg() ?? null,
+        getOpenGen: () => openGenRef.current,
+        isMounted: () => mountedRef.current,
+        readSessionId: async () => (await readVerifiedSession()).sessionId,
+        renderFollowupPdf: (payload, targetSlug, expectedSessionId) =>
+          signApi.renderFollowupPdf(payload, targetSlug, expectedSessionId),
+        uploadPdf: (file, targetSlug, expectedSessionId) =>
+          uploadSignPdf(file, targetSlug, expectedSessionId),
+        createFollowupEnvelope: (payload, targetSlug, expectedSessionId) =>
+          signApi.createFollowupEnvelope(payload, targetSlug, expectedSessionId),
       });
-      return created.envelopeId;
     },
-    onSuccess: async (envelopeId, requestGen) => {
+    onSuccess: async (result, vars) => {
+      if (result.cancelled) return;
+      if ((getCurrentOrg() ?? null) !== vars.pinnedOrgSlug) {
+        return;
+      }
+      // Envelope already exists in pinnedOrgSlug: always invalidate queries and show toast even if dialog closed.
       await queryClient.invalidateQueries({ queryKey: ['sign'] });
       toast(t('createdToast'), 'success');
-      if (requestGen !== openGenRef.current) return;
-      onOpenChange(false);
-      onCreated(envelopeId);
-    },
-    onError: (err, requestGen) => {
-      const msg = errorMessage(err);
-      if (requestGen === openGenRef.current) {
-        setFormError(msg);
+      if (
+        !mountedRef.current ||
+        vars.requestGen !== openGenRef.current ||
+        (getCurrentOrg() ?? null) !== vars.pinnedOrgSlug
+      ) {
+        return;
       }
+      onOpenChange(false);
+      onCreated(result.envelopeId);
+    },
+    onError: (err, vars) => {
+      if (
+        !mountedRef.current ||
+        vars.requestGen !== openGenRef.current ||
+        (getCurrentOrg() ?? null) !== vars.pinnedOrgSlug
+      ) {
+        return;
+      }
+      const msg = formatSignSessionError(err, locale) ?? errorMessage(err);
+      setFormError(msg);
       toast(msg, 'error');
     },
   });
@@ -711,7 +954,10 @@ export function AddendumComposer({
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (createMutation.isPending) return;
-    createMutation.mutate(openGenRef.current);
+    createMutation.mutate({
+      requestGen: openGenRef.current,
+      pinnedOrgSlug: orgSlug ?? getCurrentOrg() ?? null,
+    });
   };
 
   const handleCopyHash = async () => {
@@ -795,10 +1041,28 @@ export function AddendumComposer({
               ) : null}
             </div>
 
+            {parentReferenceError ? (
+              <div className="flex flex-wrap items-center justify-between gap-2" data-testid="addendum-parent-ref-error">
+                <ErrorText>{parentReferenceError}</ErrorText>
+                {onRetryParentReference ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 text-xs"
+                    onClick={onRetryParentReference}
+                    data-testid="addendum-parent-ref-retry-btn"
+                  >
+                    {t('retryReferenceButton')}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+
             <dl className="space-y-1.5">
               <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2">
                 <dt className="text-muted-foreground">{t('parentTitleLabel')}</dt>
-                <dd className="font-medium text-foreground sm:text-right">{parentTitle}</dd>
+                <dd className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere] sm:text-right">{parentTitle}</dd>
               </div>
               {completedDateLabel ? (
                 <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2">
@@ -811,7 +1075,7 @@ export function AddendumComposer({
               {verificationSha256 ? (
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
                   <dt className="text-muted-foreground">{t('parentSha256Label')}</dt>
-                  <dd className="flex items-center gap-1.5">
+                  <dd className="flex flex-wrap items-center gap-1.5">
                     <span
                       className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground"
                       data-testid="addendum-parent-sha256"
@@ -842,10 +1106,10 @@ export function AddendumComposer({
                   {parentSigners.map((signer, idx) => {
                     const roleText = signer.roleLabel?.trim() || signer.signerRole?.trim() || null;
                     return (
-                      <li key={signer.id ?? `${signer.name}-${idx}`}>
+                      <li key={signer.id ?? `${signer.name}-${idx}`} className="min-w-0 max-w-full">
                         <Badge variant="secondary" className="max-w-full gap-1 font-normal">
                           <span className="truncate font-medium text-foreground">{signer.name}</span>
-                          {roleText ? <span className="text-muted-foreground">({roleText})</span> : null}
+                          {roleText ? <span className="min-w-0 truncate text-muted-foreground">({roleText})</span> : null}
                         </Badge>
                       </li>
                     );
@@ -1022,7 +1286,7 @@ export function AddendumComposer({
             data-testid="addendum-reference-preview"
           >
             <span className="font-medium text-foreground">{referenceClause.heading}</span>
-            <p className="leading-relaxed text-muted-foreground">{referenceClause.body}</p>
+            <p className="leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{referenceClause.body}</p>
           </div>
 
           <div className="space-y-2.5">
@@ -1150,7 +1414,7 @@ export function AddendumComposer({
               type="submit"
               className="min-h-11"
               loading={createMutation.isPending}
-              disabled={createMutation.isPending}
+              disabled={createMutation.isPending || parentReferenceLoading}
               data-testid="addendum-submit-btn"
             >
               {createMutation.isPending ? t('creatingButton') : t('createButton')}

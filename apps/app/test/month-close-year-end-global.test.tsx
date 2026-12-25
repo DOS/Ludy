@@ -385,6 +385,7 @@ describe('MonthCloseCard & InternationalMonthEndHubView Global parity (#12572)',
     });
     expect(html).toContain('data-testid="intl-month-end-hub"');
     expect(html).toContain('data-testid="intl-month-end-live-checklist"');
+    expect(html).toContain('data-testid="periodic-ops-panel"');
     expect(html).toContain('data-testid="intl-month-end-stepper"');
     expect(html).toContain('data-testid="intl-month-end-checklist-ratio"');
     expect(html).toContain('1/8 done');

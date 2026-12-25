@@ -262,6 +262,9 @@ export const EXPORT_TABLES = {
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.
   'crm.booking': { from: 'ludy_crm.booking', omit: ['request_token_sha256'] },
+  // Group classes and capacity-capped event sessions with waitlist (#12628, Wave H2); omit public registration token hash.
+  'crm.group_session': { from: 'ludy_crm.group_session', omit: [] },
+  'crm.group_session_registration': { from: 'ludy_crm.group_session_registration', omit: ['request_token_sha256'] },
   'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
@@ -314,6 +317,7 @@ export const EXPORT_TABLES = {
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
   'crm.quote_line': { from: 'ludy_crm.quote_line', omit: [] },
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },
+  'crm.quote_payment_milestone': { from: 'ludy_crm.quote_payment_milestone', omit: [] },
   'crm.quote_preset': { from: 'ludy_crm.quote_preset', omit: [] },
   'crm.quote_setting': { from: 'ludy_crm.quote_setting', omit: [] },
   'crm.retainer': { from: 'ludy_crm.retainer', omit: [] },
@@ -321,10 +325,13 @@ export const EXPORT_TABLES = {
   'crm.sales_order': { from: 'ludy_crm.sales_order', omit: [] },
   'crm.sales_order_line': { from: 'ludy_crm.sales_order_line', omit: [] },
   'crm.sales_order_link': { from: 'ludy_crm.sales_order_link', omit: ['token_sha256'] },
+  'crm.sales_order_payment_milestone': { from: 'ludy_crm.sales_order_payment_milestone', omit: [] },
   // Unified Customer Self-Service Hub capability links (#12389, Wave F3); token_sha256 is the visitor's credential and stays out.
   'crm.customer_portal_link': { from: 'ludy_crm.customer_portal_link', omit: ['token_sha256'] },
   // Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4); token_hash is the visitor's credential and stays out.
   'crm.customer_feedback': { from: 'ludy_crm.customer_feedback', omit: ['token_hash'] },
+  // Order-bound returns, exchanges, and warranty claims (#12631, Wave H5).
+  'crm.order_return_claim': { from: 'ludy_crm.order_return_claim', omit: [] },
   'crm.sales_order_delivery': { from: 'ludy_crm.sales_order_delivery', omit: [] },
   'crm.shipping_carrier_config': { from: 'ludy_crm.shipping_carrier_config', omit: [] },
   'crm.sales_order_shipment': { from: 'ludy_crm.sales_order_shipment', omit: [] },
@@ -418,6 +425,8 @@ export const EXPORT_TABLES = {
   'social.bio_click': { from: 'ludy_social.bio_click', omit: [] },
   'social.bio_inquiry': { from: 'ludy_social.bio_inquiry', omit: [] },
   'social.bio_page': { from: 'ludy_social.bio_page', omit: [] },
+  'social.campaign_qr': { from: 'ludy_social.campaign_qr', omit: [] },
+  'social.campaign_qr_scan_daily': { from: 'ludy_social.campaign_qr_scan_daily', omit: [] },
   'social.landing_page': { from: 'ludy_social.landing_page', omit: [] },
   'social.landing_page_catalog_item': { from: 'ludy_social.landing_page_catalog_item', omit: [] },
   'social.landing_page_submission': { from: 'ludy_social.landing_page_submission', omit: [] },
@@ -521,6 +530,7 @@ export const EXPORT_TABLES = {
   'projects.project_deliverable_proof_revision': { from: 'ludy_projects.project_deliverable_proof_revision', omit: [] },
   'projects.project_goal_link': { from: 'ludy_projects.project_goal_link', omit: [] },
   'projects.project_handover_pack': { from: 'ludy_projects.project_handover_pack', omit: [] },
+  'projects.project_handovers': { from: 'ludy_projects.project_handovers', omit: [] },
   'projects.project_issue_template': { from: 'ludy_projects.project_issue_template', omit: [] },
   'projects.project_label': { from: 'ludy_projects.project_label', omit: [] },
   'projects.project_material_issue': { from: 'ludy_projects.project_material_issue', omit: [] },
@@ -530,6 +540,8 @@ export const EXPORT_TABLES = {
   'projects.project_meta_field': { from: 'ludy_projects.project_meta_field', omit: [] },
   'projects.project_meta_field_value': { from: 'ludy_projects.project_meta_field_value', omit: [] },
   'projects.project_milestone': { from: 'ludy_projects.project_milestone', omit: [] },
+  'projects.project_punch_item_photos': { from: 'ludy_projects.project_punch_item_photos', omit: [] },
+  'projects.project_punch_items': { from: 'ludy_projects.project_punch_items', omit: [] },
   'projects.project_saved_view': { from: '(SELECT v.* FROM ludy_projects.project_saved_view v WHERE v.shared)', omit: [] },
   'projects.project_site_log': { from: 'ludy_projects.project_site_log', omit: [] },
   'projects.project_site_log_photo': { from: 'ludy_projects.project_site_log_photo', omit: [] },

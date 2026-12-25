@@ -176,6 +176,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.group_session.send_waitlist_offer_approved',
+    tool: 'ludy_crm_group_session_send_waitlist_offer',
+    title: 'Propose sending a waitlist seat-opening offer email for a group session',
+    description:
+      'Proposes sending ONE grounded transactional waitlist seat-opening offer email to the waitlisted attendee named by registrationId (from `engage.session_waitlist_opening` wake events or `ludy_crm_group_sessions`; required subject and body grounded strictly on exact remainingSeats and maxAttendees). When a person approves, Ludy refuses if the session is no longer scheduled or has no remaining seats, the registration is not waitlisted, the customer is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',
@@ -243,7 +252,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_order_send_payment_link',
     title: 'Propose sending a sales order payment and tracking link',
     description:
-      'Proposes sending a polite payment reminder with the public order tracking and VietQR payment link (/-/order#<token>) to a customer in a person-linked Inbox conversation (orderId from ludy_sales_orders_list; conversationId from ludy_conversations_list; message: concise customer-facing reminder text — you may reference the exact order number e.g. DH-2027-0001, but NEVER include URLs, domains, bank account numbers, phone numbers, or invented amounts because Ludy appends the official server-built URL automatically; optional lastSeenSeq from ludy_conversation). When a person approves, Ludy creates a fresh active order link, appends the official server-built URL, and sends the reply via the conversation channel. Refused at approval if the order is cancelled or already paid/proposed, or if the conversation is not linked by a person to the order\'s customer.' +
+      'Proposes sending a polite payment reminder with the public order tracking and VietQR payment link (/-/order#<token>) to a customer in a person-linked Inbox conversation (orderId from ludy_sales_orders_list; optional milestoneId from ludy_order_milestones or engage.order_milestone_due when targeting one pending payment milestone; conversationId from ludy_conversations_list; message: concise customer-facing reminder text - you may reference the exact order number e.g. DH-2027-0001 and exact payment code e.g. LDYDH... or LDYM..., but NEVER include URLs, domains, bank account numbers, phone numbers, or invented amounts because Ludy appends the official server-built URL automatically; optional lastSeenSeq from ludy_conversation). When a person approves, Ludy creates a fresh active order link, appends the official server-built URL, and sends the reply via the conversation channel. Refused at approval if the order is cancelled or already paid/proposed, if the targeted milestone is already settled or proposed, or if the conversation is not linked by a person to the order\'s customer.' +
       HOW,
     module: 'crm',
   },

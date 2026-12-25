@@ -114,6 +114,7 @@ export {
 export { memberProfiles, type MemberProfile } from './profiles.ts';
 export {
   COWORKER_ENTITLEMENT_STATUSES,
+  COWORKER_EXTERNAL_GRANT_MODES,
   COWORKER_EXTERNAL_ID_MAX_LEN,
   COWORKER_THREAD_TITLE_MAX_LEN,
   coworkerChatCommands,
@@ -132,10 +133,12 @@ export {
   sanitizeCoworkerThreadTitle,
   zBoundedExternalId,
   zCoworkerEntitlementStatus,
+  zCoworkerExternalGrantMode,
   zCoworkerKey,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementStatus,
   type CoworkerEntitlementView,
+  type CoworkerExternalGrantMode,
   type CoworkerThreadView,
 } from './coworker-chat.ts';
 export {

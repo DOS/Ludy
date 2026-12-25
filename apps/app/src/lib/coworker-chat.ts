@@ -35,6 +35,7 @@ export interface CoworkerThreadView {
 
 export interface CoworkerListResponse {
   enabled: boolean;
+  provisioningEnabled?: boolean;
   coworkers: CoworkerEntitlementView[];
 }
 
@@ -416,19 +417,23 @@ export function maskGrantId(value: string | null): string | null {
   return value.length > 8 ? `••••${value.slice(-4)}` : '••••';
 }
 
-/** Turns a coworker on or off for the org (owners and admins; R1). An active entitlement needs both ids. */
+/** Turns a coworker on or off for the org (owners and admins; R1). Omit external ids for 1-click gateway provisioning (#7289). */
 export async function setCoworkerEntitlement(
   opts: ClientRequestOptions & {
     coworkerKey: CoworkerKey;
     status: CoworkerEntitlementStatus;
-    externalAgentId: string | null;
-    externalGrantId: string | null;
+    externalAgentId?: string | null | undefined;
+    externalGrantId?: string | null | undefined;
   },
 ): Promise<{ entitlement: CoworkerEntitlementView }> {
   const response = await authorizedFetch(`/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}`, opts, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ status: opts.status, externalAgentId: opts.externalAgentId, externalGrantId: opts.externalGrantId }),
+    body: JSON.stringify({
+      status: opts.status,
+      ...(opts.externalAgentId !== undefined ? { externalAgentId: opts.externalAgentId } : {}),
+      ...(opts.externalGrantId !== undefined ? { externalGrantId: opts.externalGrantId } : {}),
+    }),
   });
   return (await response.json()) as { entitlement: CoworkerEntitlementView };
 }

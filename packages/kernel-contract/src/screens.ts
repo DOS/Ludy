@@ -155,6 +155,7 @@ const SOCIAL_SCREENS = {
     { path: 'social/listening', app: 'marketing' },
     { path: 'social/bio' },
     { path: 'social/landing-pages', app: 'marketing', find: 'socialLandingPages' },
+    { path: 'social/qr-studio', app: 'marketing', find: 'socialQrStudio' },
     // The updates of the posts: the second tab of Bài đăng (#3225), found with Ctrl K as "Cập nhật bài đăng" (lean nav F5, #4795).
     { path: 'social/notifications', app: 'marketing', find: 'socialNotifications' },
     // The Inbox (CV3, #2306): comments and private messages together, in three panes. The path `inbox` is the kernel's documents Inbox, so Social's is
@@ -198,9 +199,10 @@ const CRM_SCREENS = {
     { path: 'bookings' },
     { path: 'deals' },
     { path: 'deals/$dealId', app: 'crm' },
-    // Org-wide Quotes, Sales Orders, and CSAT Feedback workspaces (#10657, #12508): found in Ctrl K.
+    // Org-wide Quotes, Sales Orders, Returns & Warranty, and CSAT Feedback workspaces (#10657, #12508, #12631): found in Ctrl K.
     { path: 'quotes', app: 'crm', find: 'quotes' },
     { path: 'orders', app: 'crm', find: 'salesOrders' },
+    { path: 'orders/returns', app: 'crm', find: 'orderReturns' },
     { path: 'feedback', app: 'crm', find: 'feedback' },
     { path: 'contacts' },
     { path: 'contacts/$contactId', app: 'crm' },

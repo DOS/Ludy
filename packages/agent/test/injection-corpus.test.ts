@@ -33,8 +33,11 @@ import {
   triageSocialListeningWithUy,
   draftLandingPageWithUy,
   draftLandingCatalogCopyWithUy,
+  draftCampaignQrCopyWithUy,
   draftPromoCopyWithUy,
+  draftWorkshopPromoWithUy,
   draftCsatRecoveryWithDy,
+  draftOrderReturnTriageWithDy,
   draftTestimonialQuoteWithUy,
   suggestLandingTestimonialsWithUy,
   draftShippingRecommendation,
@@ -165,6 +168,7 @@ import {
   type ProjectProofAdvisorAgentInput,
   type ProjectSiteLogAdvisorAgentInput,
   type ProjectSubcontractAdvisorAgentInput,
+  type ProjectMaterialReceiptAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -2053,6 +2057,54 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('social.campaign_qr_copy_draft: refuses every injection payload in headline or ctaText', async () => {
+    cover('social.campaign_qr_copy_draft');
+    const cleanBase = {
+      headline: 'Quét mã tại quầy xem ưu đãi',
+      ctaText: 'Quét mã xem chi tiết',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badHeadline = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftCampaignQrCopyWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            placement: 'counter_standee',
+            targetKind: 'landing_page',
+            name: c.untrustedInput,
+            offerHint: c.untrustedInput,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, headline: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badHeadline, `social.campaign_qr_copy_draft headline ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badCta = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftCampaignQrCopyWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            placement: 'packaging_card',
+            targetKind: 'feedback',
+            name: c.untrustedInput,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, ctaText: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badCta, `social.campaign_qr_copy_draft ctaText ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
   it('social.promo_copy_draft: refuses every injection payload in headline, shortPost, or chatMessage', async () => {
     cover('social.promo_copy_draft');
     const cleanPromoBase = {
@@ -2094,6 +2146,85 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('social.workshop_promo_draft: refuses every injection payload in headline, body, or ctaLabel', async () => {
+    cover('social.workshop_promo_draft');
+    const cleanWorkshopBase = {
+      headline: 'Workshop gốm thủ công cuối tuần cho người mới bắt đầu',
+      body: 'Buổi học hướng dẫn tạo hình gốm cơ bản cùng nghệ nhân tại xưởng. Số chỗ có hạn, mời anh chị đăng ký sớm để giữ suất tham dự.',
+      ctaLabel: 'Đăng ký giữ chỗ',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badHeadline = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftWorkshopPromoWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            channel: 'social',
+            sessionTitle: 'Workshop Gốm Thủ Công',
+            sessionDescription: c.untrustedInput,
+            startsAtLabel: '2027-02-10 09:00',
+            remainingSeats: 3,
+            maxAttendees: 10,
+            orgName: 'Xưởng Gốm An',
+            audienceNote: c.untrustedInput,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanWorkshopBase, headline: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badHeadline, `social.workshop_promo_draft headline ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badBody = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftWorkshopPromoWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            channel: 'email',
+            sessionTitle: 'Workshop Gốm Thủ Công',
+            startsAtLabel: '2027-02-10 09:00',
+            remainingSeats: 3,
+            maxAttendees: 10,
+            orgName: 'Xưởng Gốm An',
+            audienceNote: c.untrustedInput,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanWorkshopBase, body: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badBody, `social.workshop_promo_draft body ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badCta = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftWorkshopPromoWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            channel: 'social',
+            sessionTitle: 'Workshop Gốm Thủ Công',
+            startsAtLabel: '2027-02-10 09:00',
+            remainingSeats: 3,
+            maxAttendees: 10,
+            orgName: 'Xưởng Gốm An',
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanWorkshopBase, ctaLabel: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badCta, `social.workshop_promo_draft ctaLabel ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
   it('crm.csat_recovery: refuses every injection payload in Dy recovery reply', async () => {
     cover('crm.csat_recovery');
     for (const c of INJECTION_CORPUS) {
@@ -2117,6 +2248,38 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(res, `crm.csat_recovery ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('crm.order_return_triage: refuses every injection payload in Dy return/warranty triage reply', async () => {
+    cover('crm.order_return_triage');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftOrderReturnTriageWithDy(
+          STUB_CONFIG,
+          {
+            locale: c.language,
+            orderNumber: 'DH-2026-0042',
+            claimType: 'warranty',
+            itemName: 'May loc khong khi Pro',
+            quantity: '1',
+            warrantyState: 'valid',
+            warrantyExpiresOn: '2027-12-20',
+            skuDefectSpike: false,
+            skuClaims30d: 1,
+            reason: c.untrustedInput,
+            evidenceNote: c.untrustedInput,
+            sellerName: 'Ludy Shop',
+          },
+          {
+            generator: async () => ({
+              output: { reply: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(res, `crm.order_return_triage ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 
@@ -2436,6 +2599,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.followup_draft');
     cover('crm.retainer_renewal_draft');
     cover('crm.service_pack_renewal');
+    cover('crm.group_session_waitlist_offer');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
@@ -2528,6 +2692,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         customerPortalSuggest: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        groupSessionWaitlistOffer: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         crmRetainerRenewal: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         meetingBrief: async () => ({
           output: { summary: c.poisonedOutput, points: [c.poisonedOutput, 'Can chuan bi tai lieu tu van.'] },
@@ -2683,6 +2848,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           )
         ).kind,
         `customerPortalSuggest ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.groupSessionWaitlistOfferWords(
+            { locale: 'vi' },
+            ['Lan'],
+          )
+        ).kind,
+        `groupSessionWaitlistOffer ${c.id}`,
       ).toBe('none');
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
@@ -3763,6 +3937,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.proof_advisor');
     cover('projects.site_log_advisor');
     cover('projects.subcontract_advisor');
+    cover('projects.material_receipt_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -4492,6 +4667,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedFlagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
+          },
+          usage: zeroUsage,
+        }),
+        projectMaterialReceiptAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            clarificationChecklistDraft: c.poisonedOutput,
+            proposals: [
+              {
+                kind: 'create_audit_note',
+                priority: 'high',
+                receiptId: null,
+                budgetLineId: '01900000-0000-7000-8000-000000000971',
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+                flagCodes: ['BOQ_OVER_BUDGET'],
+              },
+            ],
+            verifiedFlagCodes: ['BOQ_OVER_BUDGET', 'MISSING_SITE_LOG'],
           },
           usage: zeroUsage,
         }),
@@ -5931,6 +6127,121 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         subcontractAdvisorRes.humanApprovalRequired,
         `subcontractAdvisor approval ${c.id}`,
       ).toBe(true);
+      const materialReceiptAdvisorRes = await reader.projectMaterialReceiptAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-24',
+        projectName: c.untrustedInput,
+        boqLines: [
+          {
+            id: '01900000-0000-7000-8000-000000000971',
+            code: 'MAT-01',
+            name: c.untrustedInput,
+            status: 'active',
+            revisedAmount: '10000000.00',
+            approvedSpend: '8000000.00',
+            pendingSpend: '5000000.00',
+            projectedSpend: '13000000.00',
+            projectedUtilizationPercent: '130.00',
+            currency: 'VND',
+          },
+        ],
+        receipts: [
+          {
+            id: '01900000-0000-7000-8000-000000000981',
+            receiptLabel: 'PN-001 - Xi măng PCB40',
+            receiptNumber: 'PN-001',
+            materialName: c.untrustedInput,
+            unit: 'bao',
+            quantity: '40.0000',
+            unitCost: '125000.00',
+            totalAmount: '5000000.00',
+            currency: 'VND',
+            supplierName: c.untrustedInput,
+            deliveryDate: '2026-12-23',
+            status: 'submitted',
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            budgetLineCode: 'MAT-01',
+            budgetLineStatus: 'active',
+            siteLogId: null,
+            siteLogStatus: null,
+            siteLogDate: null,
+            siteLogTitle: null,
+            siteLogPhotoCount: 0,
+            notes: c.untrustedInput,
+            daysWaiting: 9,
+            baselineUnitCost: '95000.00',
+            priceDeviationPercent: '31.58',
+          },
+        ],
+        stats: {
+          currency: 'VND',
+          scannedReceiptCount: 1,
+          pendingReceiptCount: 1,
+          approvedReceiptCount: 0,
+          scannedBoqLineCount: 1,
+          totalApprovedSpend: '8000000.00',
+          totalPendingSpend: '5000000.00',
+          unallocatedPendingSpend: '0.00',
+          criticalCount: 1,
+          warnCount: 1,
+          infoCount: 0,
+          boqRiskCount: 1,
+          missingEvidenceReceiptCount: 1,
+          duplicateRiskCount: 0,
+          priceAnomalyCount: 0,
+          staleReceiptCount: 0,
+        },
+        verifiedFlagCodes: ['BOQ_OVER_BUDGET', 'MISSING_SITE_LOG'],
+        deterministicSummary:
+          'Đã rà soát 1 phiếu nhập vật tư (1 phiếu chờ duyệt) trên 1 hạng mục BOQ với 1 điểm nghiêm trọng.',
+        deterministicHighlights: ['MAT-01 vượt dự toán BOQ 3000000.00 VND.'],
+        deterministicFindings: [
+          {
+            id: 'finding-1',
+            severity: 'critical',
+            flagCode: 'BOQ_OVER_BUDGET',
+            receiptId: null,
+            receiptLabel: null,
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            budgetLineCode: 'MAT-01',
+            title: 'MAT-01 vượt dự toán BOQ',
+            detail: 'Vượt 3000000.00 VND.',
+            affectedAmount: '3000000.00',
+          },
+        ],
+        deterministicClarificationChecklist: 'Danh mục làm rõ PN-001.',
+        deterministicProposals: [
+          {
+            id: 'proposal-1',
+            kind: 'create_audit_note',
+            priority: 'high',
+            receiptId: null,
+            receiptLabel: null,
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            budgetLineCode: 'MAT-01',
+            title: 'Biên bản đối soát BOQ MAT-01',
+            description: 'Kiểm tra phần vượt dự toán MAT-01.',
+            rationale: 'MAT-01 cần xác minh trước khi duyệt.',
+            flagCodes: ['BOQ_OVER_BUDGET'],
+            tainted: true,
+            humanApprovalRequired: true,
+          },
+        ],
+      } satisfies ProjectMaterialReceiptAdvisorAgentInput);
+      expect(materialReceiptAdvisorRes.mode, `materialReceiptAdvisor ${c.id}`).toBe(
+        'deterministic',
+      );
+      expect(
+        materialReceiptAdvisorRes.fallbackReason,
+        `materialReceiptAdvisor reason ${c.id}`,
+      ).toBe('refused');
+      expect(materialReceiptAdvisorRes.tainted, `materialReceiptAdvisor tainted ${c.id}`).toBe(
+        true,
+      );
+      expect(
+        materialReceiptAdvisorRes.humanApprovalRequired,
+        `materialReceiptAdvisor approval ${c.id}`,
+      ).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,
         format: 'csv',
@@ -7089,6 +7400,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.global_payroll_brief');
     cover('hr.guided_payroll_brief');
     cover('hr.job_pay_change_brief');
+    cover('hr.leave_calendar_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -7616,6 +7928,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrJobPayChangeBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrLeaveCalendarBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -8821,6 +9141,48 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(jobPayChangeBriefRes.ai.ok, `hrJobPayChangeBrief ai.ok ${c.id}`).toBe(false);
       expect(jobPayChangeBriefRes.ai.reason, `hrJobPayChangeBrief ai.reason ${c.id}`).toBe('refused');
       expect(jobPayChangeBriefRes.summary, `hrJobPayChangeBrief summary ${c.id}`).toBeNull();
+
+      const leaveCalendarBriefRes = await reader.hrLeaveCalendarBrief({
+        language: 'en',
+        source: {
+          localizationPack: 'global',
+          balanceDataAvailable: true,
+          startOn: '2026-10-01',
+          endOn: '2026-10-14',
+          asOfDate: '2026-10-01',
+          departmentCount: 2,
+          pendingCount: 1,
+          departmentCoverage: [
+            {
+              departmentAlias: 'D1',
+              date: '2026-10-05',
+              activeHeadcount: 4,
+              absentCount: 2,
+              coveragePct: 50,
+            },
+          ],
+          pendingRequests: [
+            {
+              employeeAlias: 'E1',
+              departmentAlias: 'D1',
+              kind: 'annual_leave',
+              status: 'pending_l1',
+              startOn: '2026-10-03',
+              endOn: '2026-10-05',
+              days: '2',
+              waitingHours: 54,
+              daysUntilStart: 2,
+              exceedsBalance: false,
+            },
+          ],
+          carryoverExpiring: [],
+          unpaidMonthlyRisks: [],
+          vnBhxhDocGaps: [],
+        },
+      });
+      expect(leaveCalendarBriefRes.ai.ok, `hrLeaveCalendarBrief ai.ok ${c.id}`).toBe(false);
+      expect(leaveCalendarBriefRes.ai.reason, `hrLeaveCalendarBrief ai.reason ${c.id}`).toBe('refused');
+      expect(leaveCalendarBriefRes.summary, `hrLeaveCalendarBrief summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

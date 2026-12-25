@@ -324,12 +324,20 @@ const PUBLIC: Record<string, string> = {
     'public post-order and post-booking CSAT feedback submission (#12508, Wave G4, graduated from Step 0 #12532): POST JSON with 43-char 256-bit capability token in body only (never URL), 4 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, single-submission idempotency, bounded comment/displayName, explicit public_consent opt-in, and writes exclusively via ludy_crm.feedback_link_submit',
   '/api/customer-portal/feedback':
     'public Unified Customer Self-Service Hub inline post-order and post-booking CSAT submission (#12508, Wave G4, graduated from Step 0 #12532): POST JSON with 43-char 256-bit customer portal capability token in body only (never URL), 4 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, single-submission idempotency per delivered order or attended booking of the canonical non-erased party, and writes exclusively via ludy_crm.customer_portal_feedback_submit',
+  '/api/order/return-claim':
+    'public Sales Order tracking page self-service return, exchange, and warranty claim submission (#12631, Wave H5, graduated from Step 0 #12635): POST JSON with 43-char 256-bit order capability token in body only (never URL), 8 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, delivered-order and line validation, single-open-claim-per-line guard, bounded reason and evidence note, zero raw UUIDs, no-store/no-referrer/noindex headers, and writes exclusively via ludy_crm.order_return_claim_submit',
+  '/api/customer-portal/return-claim':
+    'public Unified Customer Self-Service Hub self-service return, exchange, and warranty claim submission (#12631, Wave H5, graduated from Step 0 #12635): POST JSON with 43-char 256-bit customer portal capability token in body only (never URL) plus XOR-masked targetRef (zero raw UUIDs), 8 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, canonical non-erased party and delivered-order line ownership validation, single-open-claim-per-line guard, bounded reason and evidence note, no-store/no-referrer/noindex headers, and writes exclusively via ludy_crm.customer_portal_return_claim_submit',
+  '/q/:code':
+    'offline-to-online campaign QR redirect (#12630, Wave H4, graduated from Step 0 #12636): GET only, rate limited per IP, no-store and no-referrer headers, gates via publicPageAllowedOrg (org_app_on(social) + billing entitlement, plus crm entitlement for booking_page targets) -> uniform opaque 404, increments zero-PII daily scan counter via ludy_social.campaign_qr_resolve, and redirects strictly to verified internal org routes (/p/<slug>, /b/<slug>, /-/b/<org>/<slug>) with sanitized utm_source=qr&utm_medium=offline&utm_campaign=<slug> (zero external URLs, zero open redirects)',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/gift-card/view':
+    'public digital gift card and prepaid store credit balance view (#12629, Wave H3 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), 1 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, Referrer-Policy: no-referrer, Cache-Control: no-store, noindex, and zero cross-org/PII/UUID leakage',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -759,6 +767,25 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/projects/materialReceipts/update'],
       ['POST', '/api/rpc/projects/materialReceipts/delete'],
       ['POST', '/api/rpc/projects/materialReceipts/decide'],
+      // Projects Punch List, Site Verification Photos & Client Handover Sign-Off (Wave 42B Slice 1, #12670): authenticated photo upload/download and RPCs stay closed to extension tokens.
+      ['POST', `/api/projects/${UUID}/punch-items/${UUID}/photos`],
+      ['GET', `/api/projects/punch-items/photos/${UUID}`],
+      ['POST', '/api/rpc/projects/punchItems/list'],
+      ['POST', '/api/rpc/projects/punchItems/get'],
+      ['POST', '/api/rpc/projects/punchItems/summary'],
+      ['POST', '/api/rpc/projects/punchItems/create'],
+      ['POST', '/api/rpc/projects/punchItems/update'],
+      ['POST', '/api/rpc/projects/punchItems/transition'],
+      ['POST', '/api/rpc/projects/punchItems/delete'],
+      ['POST', '/api/rpc/projects/punchItems/deletePhoto'],
+      ['POST', '/api/rpc/projects/handovers/list'],
+      ['POST', '/api/rpc/projects/handovers/get'],
+      ['POST', '/api/rpc/projects/handovers/create'],
+      ['POST', '/api/rpc/projects/handovers/update'],
+      ['POST', '/api/rpc/projects/handovers/markReady'],
+      ['POST', '/api/rpc/projects/handovers/sign'],
+      ['POST', '/api/rpc/projects/handovers/void'],
+      ['POST', '/api/rpc/projects/handovers/delete'],
       ['GET', `/api/meetings/${UUID}/audio`],
       ['GET', `/api/meetings/${UUID}/video`],
       ['GET', `/api/files/${UUID}`],

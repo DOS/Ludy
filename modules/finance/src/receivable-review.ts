@@ -39,7 +39,19 @@ export async function receivableReview(ctx: QueryContext, input: ReceivableRevie
   for (const customer of customers.slice(0, CASH_FORECAST_PARTIES_MAX)) {
     undated = undated.plus(customer.receivable.other);
     for (const open of customer.receivable.open) {
-      invoices.push({ documentId: open.id, partyId: customer.partyId, partyName: customer.name, series: open.series, number: open.number, date: open.date, dueDate: open.dueDate, amountDue: open.amountDue, daysOverdue: open.daysOverdue, ...(open.opening ? { opening: true } : {}) });
+      invoices.push({
+        documentId: open.id,
+        partyId: customer.partyId,
+        partyName: customer.name,
+        series: open.series,
+        number: open.number,
+        date: open.date,
+        dueDate: open.dueDate,
+        amountDue: open.amountDue,
+        daysOverdue: open.daysOverdue,
+        ...(open.opening ? { opening: true } : {}),
+        ...(customer.pausedUntil ? { pausedUntil: customer.pausedUntil } : {}),
+      });
     }
   }
   const built = buildReceivableReview(invoices, asOf, input.rows);

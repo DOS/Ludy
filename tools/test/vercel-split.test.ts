@@ -350,6 +350,7 @@ describe('.github/workflows/release-branch.yml', () => {
   describe.skipIf(!hasBash)('embedded workflow bash steps', () => {
     it('passes bash syntax check for all run blocks', () => {
       for (const step of [
+        'Validate VERCEL_TOKEN against Vercel API',
         'The tag is a release on main',
         'CI is green on the release commit',
         'Check release push credentials',
@@ -782,6 +783,38 @@ describe('.github/workflows/deploy.yml release sync (#3580)', () => {
     expect(block).toContain('ref: "main"');
     expect(block).toContain('repos/$REPO/git/ref/heads/release');
     expect(block).toContain('bash tools/deploy/deploy.sh check-app-build "$APP_URL" "$SHA" "$PUBLIC_URL"');
+  });
+
+  it('gates pilot v* tag builds and backend deploys behind a Vercel token pre-flight (#12650)', () => {
+    const preflightIdx = workflow.indexOf('\n  vercel-preflight:\n');
+    const buildIdx = workflow.indexOf('\n  build:\n');
+    const deployIdx = workflow.indexOf('\n  deploy:\n');
+    expect(preflightIdx).toBeGreaterThan(0);
+    expect(buildIdx).toBeGreaterThan(preflightIdx);
+    expect(deployIdx).toBeGreaterThan(buildIdx);
+
+    const preflightBlock = workflow.slice(preflightIdx, buildIdx);
+    expect(preflightBlock).toContain('needs: target');
+    expect(preflightBlock).toContain("needs.target.outputs.action == 'deploy'");
+    expect(preflightBlock).toContain("needs.target.outputs.environment == 'pilot'");
+    expect(preflightBlock).toContain("github.ref_type == 'tag'");
+    expect(preflightBlock).toContain("vars.VERCEL_PREBUILT_PROD_ENABLED == 'true'");
+    expect(preflightBlock).toContain('actions/workflows/release-branch.yml/dispatches');
+    expect(preflightBlock).toContain('preflight_only: "true"');
+    expect(preflightBlock).toContain('Pre-flight Vercel token check');
+    expect(preflightBlock).toContain('actions: write');
+    expect(preflightBlock).toContain('contents: read');
+    expect(preflightBlock).not.toContain('contents: write');
+    expect(preflightBlock).not.toContain('packages: write');
+    expect(preflightBlock).toContain('/cancel');
+
+    const buildBlock = workflow.slice(buildIdx, deployIdx);
+    expect(buildBlock).toContain('needs: [target, vercel-preflight]');
+    expect(buildBlock).toContain("needs.vercel-preflight.result == 'success' || needs.vercel-preflight.result == 'skipped'");
+
+    const deployBlock = workflow.slice(deployIdx, workflow.indexOf('\n  release-notes:\n'));
+    expect(deployBlock).toContain('needs: [target, vercel-preflight, build]');
+    expect(deployBlock).toContain("needs.vercel-preflight.result == 'success' || needs.vercel-preflight.result == 'skipped'");
   });
 
   it('keeps minimal permissions and pinned action SHAs across deploy.yml', () => {

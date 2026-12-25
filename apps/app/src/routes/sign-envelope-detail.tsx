@@ -75,9 +75,11 @@ import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-ca
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
+import { ExpiryCountdownBanner } from '../components/sign/expiry-countdown-banner.tsx';
 import { SignEnvelopeRecoveryBanner } from '../components/sign/SignEnvelopeRecoveryBanner.tsx';
+import { isEnvelopeRecoverable } from '../features/sign/envelope-recovery.ts';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
-import { SignAuditTimelinePanel } from '../components/sign/SignAuditTimelinePanel.tsx';
+import { AuditTimelineExport } from '../components/sign/audit-timeline-export.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
   SignerPanel,
@@ -94,6 +96,10 @@ import type {
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { BusinessHoursSendPanel } from '../components/sign/business-hours-send-panel.tsx';
 import { PreSendReadinessCard } from '../components/sign/pre-send-readiness-card.tsx';
+import {
+  SigningOrderPreview,
+  computeActiveSignerSwapOrders,
+} from '../components/sign/signing-order-preview.tsx';
 import { SignSendPreflightChecklist } from '../components/sign/SignSendPreflightChecklist.tsx';
 import {
   buildSendPreflightChecks,
@@ -104,6 +110,7 @@ import { summarizeActingDelegateSigners } from '../features/sign/acting-delegate
 import type { PreSendJumpTarget } from '../lib/sign-presend-validator.ts';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
+import { InviteMessagePresets, InviteMobilePreviewCard } from '../components/sign/invite-message-presets.tsx';
 import { VyInviteComposer } from '../components/sign/vy-invite-composer.tsx';
 import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { Empty, ErrorText, isEmailAddress, ListSkeleton, ScreenTitle } from '../components/ui.tsx';
@@ -213,6 +220,11 @@ const SendLaterDialog = lazy(() =>
 const CloneEnvelopeDialog = lazy(() =>
   import('../components/sign/clone-envelope-dialog.tsx').then((m) => ({ default: m.CloneEnvelopeDialog })),
 );
+const CloneForCounterpartyModal = lazy(() =>
+  import('../components/sign/clone-for-counterparty-modal.tsx').then((m) => ({
+    default: m.CloneForCounterpartyModal,
+  })),
+);
 const FollowupEnvelopeDialog = lazy(() =>
   import('../components/sign/followup-envelope-dialog.tsx').then((m) => ({ default: m.FollowupEnvelopeDialog })),
 );
@@ -240,6 +252,11 @@ const SignSignerDryRunDialog = lazy(() =>
 const SignEnvelopeCoverSheetDialog = lazy(() =>
   import('../components/sign/SignEnvelopeCoverSheetDialog.tsx').then((m) => ({
     default: m.SignEnvelopeCoverSheetDialog,
+  })),
+);
+const FilingCoverSheetModal = lazy(() =>
+  import('../components/sign/filing-cover-sheet-modal.tsx').then((m) => ({
+    default: m.FilingCoverSheetModal,
   })),
 );
 const VersionDiffDialog = lazy(() =>
@@ -698,6 +715,7 @@ export function SignEnvelopeDetailPage() {
   const [expiresAtInput, setExpiresAtInput] = useState('');
   const [autoRemindInput, setAutoRemindInput] = useState(true);
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
+  const [reorderPending, setReorderPending] = useState(false);
   const [sendLaterOpen, setSendLaterOpen] = useState(false);
   const [smartRemindOpen, setSmartRemindOpen] = useState(false);
   const [smartRemindSignerId, setSmartRemindSignerId] = useState<string | null>(null);
@@ -705,6 +723,9 @@ export function SignEnvelopeDetailPage() {
   const [addendumOpen, setAddendumOpen] = useState(false);
   const mountAddendumDialog = useEverOpened(addendumOpen);
   const addendumTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [cloneCounterpartyOpen, setCloneCounterpartyOpen] = useState(false);
+  const mountCloneCounterpartyDialog = useEverOpened(cloneCounterpartyOpen);
+  const cloneCounterpartyTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [revisionOpen, setRevisionOpen] = useState(false);
@@ -736,12 +757,17 @@ export function SignEnvelopeDetailPage() {
   const [coverSheetOpen, setCoverSheetOpen] = useState(false);
   const mountCoverSheetDialog = useEverOpened(coverSheetOpen);
   const coverSheetTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [filingCoverOpen, setFilingCoverOpen] = useState(false);
+  const mountFilingCoverModal = useEverOpened(filingCoverOpen);
+  const filingCoverTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setDetailTab('documents');
     setDryRunOpen(false);
     setCoverSheetOpen(false);
+    setFilingCoverOpen(false);
     setAddendumOpen(false);
+    setCloneCounterpartyOpen(false);
     setStudioOpen(typeof window !== 'undefined' ? hasStudioQueryParam(window.location.search) : false);
   }, [slug, id]);
   const kycSectionRef = useRef<HTMLDivElement | null>(null);
@@ -1172,6 +1198,11 @@ export function SignEnvelopeDetailPage() {
   );
   const canDuplicateEnvelope = Boolean(
     envelope && hasWriterRole && !isConfidentialSignSourceKind(envelope.sourceKind),
+  );
+  const canCloneForCounterparty = Boolean(
+    canDuplicateEnvelope &&
+      envelope &&
+      (envelope.status === 'sent' || envelope.status === 'in_progress' || envelope.status === 'completed'),
   );
   const canSaveAsTemplate = Boolean(
     envelope &&
@@ -2903,6 +2934,7 @@ export function SignEnvelopeDetailPage() {
   };
 
   const handleMoveSigner = async (signerId: string, direction: -1 | 1) => {
+    if (reorderPending) return;
     const idx = signers.findIndex((s) => s.id === signerId);
     const swapIdx = idx + direction;
     if (idx === -1 || swapIdx < 0 || swapIdx >= signers.length) return;
@@ -2910,6 +2942,7 @@ export function SignEnvelopeDetailPage() {
     const current = reordered[idx]!;
     reordered[idx] = reordered[swapIdx]!;
     reordered[swapIdx] = current;
+    setReorderPending(true);
     try {
       const reorderedRes = await signApi.reorderSigners(
         id,
@@ -2919,6 +2952,24 @@ export function SignEnvelopeDetailPage() {
       await invalidateAll();
     } catch (err) {
       toast(errorMessage(err), 'error');
+    } finally {
+      setReorderPending(false);
+    }
+  };
+
+  const handleMoveActiveSigner = async (signerId: string, direction: -1 | 1) => {
+    if (reorderPending) return;
+    const nextOrders = computeActiveSignerSwapOrders(signers, signerId, direction);
+    if (!nextOrders) return;
+    setReorderPending(true);
+    try {
+      const reorderedRes = await signApi.reorderSigners(id, nextOrders);
+      syncMetaBaseVersion(reorderedRes.version);
+      await invalidateAll();
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setReorderPending(false);
     }
   };
 
@@ -3426,6 +3477,18 @@ export function SignEnvelopeDetailPage() {
             >
               {t('coverSheet.openButton')}
             </Button>
+            {envelope.status === 'completed' ? (
+              <Button
+                ref={filingCoverTriggerRef}
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => setFilingCoverOpen(true)}
+                data-testid="sign-filing-cover-sheet-open-btn"
+              >
+                {t('filingCover.openButton')}
+              </Button>
+            ) : null}
             {envelope.sourceKind !== 'external_archived' && signers.length > 0 ? (
               <Button
                 ref={dryRunTriggerRef}
@@ -3567,6 +3630,18 @@ export function SignEnvelopeDetailPage() {
                 data-testid="sign-extend-expiry-open-btn"
               >
                 {t('reminders.extendExpiry.openButton')}
+              </Button>
+            ) : null}
+            {canCloneForCounterparty ? (
+              <Button
+                ref={cloneCounterpartyTriggerRef}
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => setCloneCounterpartyOpen(true)}
+                data-testid="sign-clone-for-counterparty-open-btn"
+              >
+                {t('cloneCounterparty.openButton')}
               </Button>
             ) : null}
             {canCreateFollowup ? (
@@ -3941,6 +4016,18 @@ export function SignEnvelopeDetailPage() {
         />
       ) : null}
 
+      {isDraft && signers.length > 0 ? (
+        <SigningOrderPreview
+          signers={signers}
+          routingMode={envelope.routingMode}
+          canEdit={canEditDraft && hasWriterRole}
+          busy={updateMetaMutation.isPending || reorderPending}
+          testIdPrefix="sign-draft-signing-order-preview"
+          onChangeRoutingMode={(mode) => updateMetaMutation.mutate({ routingMode: mode })}
+          onMoveSigner={handleMoveActiveSigner}
+        />
+      ) : null}
+
       <div role="status" aria-live="polite" className="sr-only" data-testid="sign-scheduled-send-live">
         {scheduleAnnouncement}
       </div>
@@ -4131,6 +4218,41 @@ export function SignEnvelopeDetailPage() {
       ) : null}
 
       {!isDraft ? (
+        <ExpiryCountdownBanner
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          sessionScopeKey={currentUserId}
+          status={envelope.status}
+          expiresAt={envelope.expiresAt}
+          canExtendExpiry={canExtendExpiry}
+          suppressExpired={isEnvelopeRecoverable({
+            status: envelope.status,
+            sourceKind: envelope.sourceKind,
+            role: roleHere,
+            userId: currentUserId,
+            createdBy: envelope.createdBy,
+            canDuplicate: canDuplicateEnvelope,
+            hasSourceDocument: Boolean(documents.length > 0 || envelope.sourceFileId),
+            sourceFileId: envelope.sourceFileId,
+            documentCount: documents.length > 0 ? documents.length : envelope.sourceFileId ? 1 : 0,
+            isEnvelopeExpired,
+            expiresAt: envelope.expiresAt,
+          })}
+          onExtendDays={async (addDays) =>
+            extendExpiryMutation.mutateAsync({
+              addDays,
+              autoRemindBeforeExpiry: envelope.autoRemindBeforeExpiry ?? true,
+              expectedVersion: envelope.version,
+            })
+          }
+          onOpenCustomExtend={() => {
+            extendExpiryMutation.reset();
+            setExtendExpiryOpen(true);
+          }}
+        />
+      ) : null}
+
+      {!isDraft ? (
         <SignSentProgressHero
           orgSlug={slug}
           envelopeId={envelope.id}
@@ -4270,7 +4392,7 @@ export function SignEnvelopeDetailPage() {
             reminderMaxCount={envelope.reminderMaxCount}
             signers={signers}
             activeSignerId={activeSignerId}
-            busy={updateMetaMutation.isPending}
+            busy={updateMetaMutation.isPending || reorderPending}
             onSelectSigner={(signerId) => {
               pendingActiveSignerIdRef.current = null;
               setActiveSignerId(signerId);
@@ -4321,6 +4443,7 @@ export function SignEnvelopeDetailPage() {
             envelope={{
               id: envelope.id,
               title: envelope.title,
+              message: envelope.message,
               status: envelope.status,
               sealStatus: envelope.sealStatus,
               certificateCode: envelope.certificateCode,
@@ -4390,6 +4513,33 @@ export function SignEnvelopeDetailPage() {
                     }}
                   />
                 </div>
+                <InviteMessagePresets
+                  docTitle={titleInput.trim() || envelope.title}
+                  senderCompany={orgQuery.data?.name}
+                  deadline={effectivePreflightExpiresAt}
+                  recipientName={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.name
+                  }
+                  signerRole={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.signerRole
+                  }
+                  requireEmailOtp={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.requireEmailOtp
+                  }
+                  subject={subjectInput}
+                  message={messageInput}
+                  disabled={updateMetaMutation.isPending || sendMutation.isPending}
+                  testIdPrefix="sign-env-invite-presets"
+                  onApply={({ subject, message }) => {
+                    setSubjectInput(subject);
+                    setMessageInput(message);
+                    markMetaFieldDirty('subject');
+                    markMetaFieldDirty('message');
+                  }}
+                />
                 <VyInviteComposer
                   envelopeId={id}
                   docTitle={titleInput.trim() || envelope?.title}
@@ -5424,10 +5574,11 @@ export function SignEnvelopeDetailPage() {
                 ) : null}
 
                 {eventsQuery.data?.events.length ? (
-                  <SignAuditTimelinePanel
+                  <AuditTimelineExport
                     envelopeTitle={envelope.title}
                     envelopeStatus={envelope.status}
                     certificateCode={envelope.certificateCode}
+                    sourceSha256={primarySource?.sourceSha256 ?? envelope.sourceSha256}
                     sealedSha256={envelope.sealedSha256}
                     events={eventsQuery.data.events}
                     formatTimestamp={(iso) => f.dateTime(iso)}
@@ -5558,9 +5709,39 @@ export function SignEnvelopeDetailPage() {
               })}
             </DialogDescription>
           </DialogHeader>
+          <SigningOrderPreview
+            signers={signers}
+            routingMode={envelope.routingMode}
+            canEdit={canEditDraft && hasWriterRole}
+            busy={updateMetaMutation.isPending || reorderPending || sendMutation.isPending}
+            compact
+            testIdPrefix="sign-send-confirm-order-preview"
+            onChangeRoutingMode={(mode) => updateMetaMutation.mutate({ routingMode: mode })}
+            onMoveSigner={handleMoveActiveSigner}
+          />
           <SignSendPreflightChecklist
             report={sendPreflightReport}
             onJumpToFix={handleJumpToSendPreflightFix}
+          />
+          <InviteMobilePreviewCard
+            subject={subjectInput}
+            message={messageInput}
+            docTitle={titleInput.trim() || envelope.title}
+            senderCompany={orgQuery.data?.name}
+            recipientName={
+              (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                signers.find((s) => s.signerRole !== 'cc'))?.name
+            }
+            signerRole={
+              (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                signers.find((s) => s.signerRole !== 'cc'))?.signerRole
+            }
+            requireEmailOtp={
+              (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                signers.find((s) => s.signerRole !== 'cc'))?.requireEmailOtp
+            }
+            deadline={effectivePreflightExpiresAt}
+            testIdPrefix="sign-send-confirm-preview"
           />
           <DialogFooter>
             <Button
@@ -5576,8 +5757,16 @@ export function SignEnvelopeDetailPage() {
               type="button"
               className="min-h-11"
               loading={sendMutation.isPending}
-              disabled={sendMutation.isPending || sendPreflightReport.hasBlockers}
+              disabled={
+                sendMutation.isPending ||
+                updateMetaMutation.isPending ||
+                reorderPending ||
+                sendPreflightReport.hasBlockers
+              }
               onClick={() => {
+                if (updateMetaMutation.isPending || reorderPending) {
+                  return;
+                }
                 const freshNowMs = Date.now();
                 const latestReport = buildSendPreflightChecks({
                   ...sendPreflightInput,
@@ -5835,6 +6024,7 @@ export function SignEnvelopeDetailPage() {
             open={addendumOpen}
             onOpenChange={setAddendumOpen}
             triggerRef={addendumTriggerRef}
+            orgSlug={slug}
             parentEnvelopeId={envelope.id}
             parentTitle={envelope.title}
             completedAt={envelope.completedAt}
@@ -5845,6 +6035,41 @@ export function SignEnvelopeDetailPage() {
             onCreated={(newEnvelopeId) => {
               setAddendumOpen(false);
               void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+            }}
+          />
+        </Suspense>
+      ) : null}
+      {mountCloneCounterpartyDialog && envelope ? (
+        <Suspense fallback={null}>
+          <CloneForCounterpartyModal
+            open={cloneCounterpartyOpen}
+            onOpenChange={setCloneCounterpartyOpen}
+            triggerRef={cloneCounterpartyTriggerRef}
+            orgSlug={slug}
+            envelopeId={envelope.id}
+            envelopeTitle={envelope.title}
+            envelopeStatus={envelope.status}
+            canDuplicate={canDuplicateEnvelope}
+            documentCount={documents.length}
+            signers={signers}
+            fields={detailQuery.data?.fields ?? []}
+            onCompleted={(result) => {
+              void queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+              void queryClient.invalidateQueries({ queryKey: ['sign', 'signer-directory'] });
+              if (result.partialWarning) {
+                toast(t('cloneCounterparty.partialWarningToast'), 'error');
+              } else if (result.swapped) {
+                toast(t('cloneCounterparty.successToast'));
+              } else {
+                toast(t('cloneCounterparty.draftCreatedUnchangedToast'));
+              }
+              setCloneCounterpartyOpen(false);
+              if (slug) {
+                void navigate({
+                  to: '/$slug/sign/envelopes/$id',
+                  params: { slug, id: result.envelopeId },
+                });
+              }
             }}
           />
         </Suspense>
@@ -5874,7 +6099,7 @@ export function SignEnvelopeDetailPage() {
           open={studioOpen}
           onClose={() => setStudioOpen(false)}
           triggerRef={studioTriggerRef}
-          nestedDialogOpen={dryRunOpen || coverSheetOpen || sendDialogOpen || sendLaterOpen || vyOpen}
+          nestedDialogOpen={dryRunOpen || coverSheetOpen || filingCoverOpen || sendDialogOpen || sendLaterOpen || vyOpen}
           orgKey={noticeOrg ?? slug ?? 'default'}
           envelopeTitle={dirtyMetaFields.has('title') ? titleInput.trim() || envelope.title : envelope.title}
           pdfBytes={pdfQuery.data ?? null}
@@ -5984,6 +6209,19 @@ export function SignEnvelopeDetailPage() {
             documents={documents}
             fields={detailQuery.data?.fields ?? []}
             deposit={detailQuery.data?.deposit ?? null}
+            orgName={orgQuery.data?.name ?? null}
+          />
+        </Suspense>
+      ) : null}
+      {mountFilingCoverModal && coverSheetEnvelope && envelope.status === 'completed' ? (
+        <Suspense fallback={null}>
+          <FilingCoverSheetModal
+            open={filingCoverOpen}
+            onOpenChange={setFilingCoverOpen}
+            triggerRef={filingCoverTriggerRef}
+            envelope={coverSheetEnvelope}
+            parties={signers}
+            fields={detailQuery.data?.fields ?? []}
             orgName={orgQuery.data?.name ?? null}
           />
         </Suspense>

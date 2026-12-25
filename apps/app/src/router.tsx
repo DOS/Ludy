@@ -13,7 +13,13 @@ import { ScreenTitle } from './components/ui.tsx';
 import { VnOnlyRouteGuard } from './components/vn-only-guard.tsx';
 import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
-import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut, maybeRedirectOauthLoginBeforeLoad } from './lib/oauth-login.ts';
+import {
+  clearOauthLoginAttempt,
+  clearOauthMfaAttempt,
+  clearOauthSignedOut,
+  isPostLogoutRedirectPending,
+  maybeRedirectOauthLoginBeforeLoad,
+} from './lib/oauth-login.ts';
 import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
 import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
@@ -149,6 +155,7 @@ const SocialLabelsPage = lazyPage(['core', 'social'], () => import('./routes/soc
 const SocialIdeasPage = lazyPage(['core', 'social'], () => import('./routes/social-ideas.tsx'), 'SocialIdeasPage');
 const SocialBioPage = lazyPage(['core', 'social'], () => import('./routes/social-bio.tsx'), 'SocialBioPage');
 const SocialLandingPagesPage = lazyPage(['core', 'social'], () => import('./routes/social-landing-pages.tsx'), 'SocialLandingPagesPage');
+const SocialQrStudioPage = lazyPage(['core', 'social'], () => import('./routes/social-qr-studio.tsx'), 'SocialQrStudioPage');
 const SocialFeedsPage = lazyPage(['core', 'social'], () => import('./routes/social-feeds.tsx'), 'SocialFeedsPage');
 const SocialListeningPage = lazyPage(['core', 'social'], () => import('./routes/social-listening.tsx'), 'SocialListeningPage');
 const SocialReviewPage = lazyPage(['public-core', 'social'], () => import('./routes/social-review.tsx'), 'SocialReviewPage');
@@ -184,6 +191,7 @@ const DealDetailPage = lazyPage(['core', 'crm', 'meetings', 'projects'], () => i
 const DealsPage = lazyPage(['core', 'crm'], () => import('./routes/deals.tsx'), 'DealsPage');
 const QuotesPage = lazyPage(['core', 'crm'], () => import('./routes/quotes.tsx'), 'QuotesPage');
 const SalesOrdersPage = lazyPage(['core', 'crm'], () => import('./routes/sales-orders.tsx'), 'SalesOrdersPage');
+const OrderReturnsPage = lazyPage(['core', 'crm'], () => import('./routes/order-returns.tsx'), 'OrderReturnsPage');
 const FeedbackPage = lazyPage(['core', 'crm'], () => import('./routes/feedback.tsx'), 'FeedbackPage');
 const NotesPage = lazyPage(['core', 'meetings', 'notes', 'projects', 'sign'], () => import('./routes/notes.tsx'), 'NotesPage');
 const MyWorkPage = lazyPage(['core', 'meetings', 'notes', 'projects'], () => import('./routes/my-work.tsx'), 'MyWorkPage');
@@ -246,7 +254,13 @@ const PreboardingPublicPage = lazyPage(['public-core', 'public-misc', 'hr'], () 
 
 async function requireSession() {
   await enforceSessionGuard({
-    onAuthenticated: () => ensureSignedOutListener({ navigateToLogin: () => void router.navigate({ to: '/login' }) }),
+    onAuthenticated: () =>
+      ensureSignedOutListener({
+        navigateToLogin: () => {
+          if (isPostLogoutRedirectPending()) return;
+          void router.navigate({ to: '/login' });
+        },
+      }),
     onRedirectToLogin: () => {
       throw redirect({ to: '/login' });
     },
@@ -272,7 +286,15 @@ function ErrorPage({ error }: ErrorComponentProps) {
         <p className="mt-2 text-sm text-muted-foreground">{error instanceof Error ? errorMessage(error) : t('unknownError')}</p>
         <div className="mt-6 flex justify-center gap-2">
           <Button variant="outline" size="lg" onClick={() => window.location.reload()}>{t('reload')}</Button>
-          <Button variant="ghost" size="lg" onClick={() => void signOut().then(() => window.location.assign('/login'))}>
+          <Button
+            variant="ghost"
+            size="lg"
+            onClick={() =>
+              void signOut().then(() => {
+                if (!isPostLogoutRedirectPending()) window.location.assign('/login');
+              })
+            }
+          >
             {t('signOut')}
           </Button>
         </div>
@@ -1042,15 +1064,11 @@ const financeReportsRoute = createRoute({
   path: 'accounting/reports',
   component: FinanceReportsPage,
 });
-// MISA-style Risk Control Hub (Wave 70a, Refs #8125).
+// Accounting Risk Control & Internal Controls Hub (Wave 70a #8125; Wave 19-5 Global parity #12644).
 const riskControlRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/risk-control',
-  component: () => (
-    <VnOnlyRouteGuard section="finance">
-      <RiskControlPage />
-    </VnOnlyRouteGuard>
-  ),
+  component: RiskControlPage,
 });
 // Circular 78/96 Form 01/TNDN: purchases without invoice (Wave 70d, Refs #8128).
 const form01TndnRoute = createRoute({
@@ -1382,6 +1400,7 @@ const socialLabelsRoute = createRoute({ getParentRoute: () => socialRoute, path:
 const socialIdeasRoute = createRoute({ getParentRoute: () => socialRoute, path: 'ideas', component: SocialIdeasPage });
 const socialBioRoute = createRoute({ getParentRoute: () => socialRoute, path: 'bio', component: SocialBioPage });
 const socialLandingPagesRoute = createRoute({ getParentRoute: () => socialRoute, path: 'landing-pages', component: SocialLandingPagesPage });
+const socialQrStudioRoute = createRoute({ getParentRoute: () => socialRoute, path: 'qr-studio', component: SocialQrStudioPage });
 const socialFeedsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'feeds', component: SocialFeedsPage });
 const socialListeningRoute = createRoute({ getParentRoute: () => socialRoute, path: 'listening', validateSearch: parseSocialListeningSearch, component: SocialListeningPage });
 const socialPostRoute = createRoute({ getParentRoute: () => socialRoute, path: '$id', component: SocialPostPage });
@@ -1496,9 +1515,9 @@ const tasksRoute = createRoute({
   component: TasksPage,
 });
 const BOOKING_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcoming' | 'past'; tab?: 'bookings' | 'event-types'; booking?: string } => ({
+const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcoming' | 'past'; tab?: 'bookings' | 'event-types' | 'group-sessions'; booking?: string } => ({
   ...(search.period === 'past' || search.period === 'upcoming' ? { period: search.period } : {}),
-  ...(search.tab === 'bookings' || search.tab === 'event-types' ? { tab: search.tab } : {}),
+  ...(search.tab === 'bookings' || search.tab === 'event-types' || search.tab === 'group-sessions' ? { tab: search.tab } : {}),
   ...(typeof search.booking === 'string' && BOOKING_TARGET_UUID_RE.test(search.booking) ? { booking: search.booking.toLowerCase() } : {}),
 });
 // The bookings of the public booking page (#1320, #8185, #10658), with the crm module.
@@ -1658,6 +1677,12 @@ const salesOrdersRoute = createRoute({
     ...(typeof search.q === 'string' && search.q.trim() ? { q: search.q.trim().slice(0, 100) } : {}),
   }),
   component: SalesOrdersPage,
+});
+// CRM Sales Order Returns, Exchanges & Warranty Claims Queue (#12631, Wave H5).
+const orderReturnsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'orders/returns',
+  component: OrderReturnsPage,
 });
 // CRM CSAT recovery queue & verified testimonials moderation workspace (#12508, Wave G4).
 const feedbackRoute = createRoute({
@@ -1953,7 +1978,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, feedbackRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, feedbackRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

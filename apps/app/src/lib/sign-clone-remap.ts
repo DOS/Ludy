@@ -5,6 +5,7 @@ import {
   SIGN_MAX_SIGNERS,
   type SignFieldCondition,
   type SignFieldFormula,
+  type SignFieldValidation,
   type SignPricingTableConfig,
 } from '@ludy/kernel-contract';
 import type { SignDeliveryMode, SignFieldType } from './sign-fields.ts';
@@ -26,6 +27,7 @@ export interface SignCloneFieldLike {
   options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
 }
 
 interface SignCloneFieldInput {
@@ -45,6 +47,7 @@ interface SignCloneFieldInput {
   options?: string[] | SignPricingTableConfig | null;
   condition?: SignFieldCondition | null;
   formula?: SignFieldFormula | null;
+  validation?: SignFieldValidation | null;
 }
 
 interface CloneSignerLike {
@@ -125,6 +128,9 @@ export function remapClonedFieldsForSignerSwap(
     }
     if (field.formula !== undefined) {
       out.formula = field.formula;
+    }
+    if (field.validation !== undefined) {
+      out.validation = field.validation;
     }
     return out;
   });

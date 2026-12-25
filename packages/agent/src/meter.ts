@@ -38,10 +38,14 @@ export const AI_FEATURES = {
   'social.landing_catalog_copy_draft': 'social',
   // Uy operational coworker promo & voucher campaign copy draft (#12387, Wave F1): margin-safe headline/post/chat/CTA tainted draft, zero DB writes or auto-sends.
   'social.promo_copy_draft': 'social',
+  // Uy operational coworker workshop / group class invite & promo copy draft (#12628, Wave H2): tainted social/email draft, zero DB writes or auto-sends, deterministic AI-off fallback.
+  'social.workshop_promo_draft': 'social',
   // Uy operational coworker Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4): tainted draft, human approves before publishing.
   'social.testimonial_quote': 'social',
   // Uy operational coworker verified testimonials picker for Landing Page editor (#12508, Wave G4): strict allowlist ID intersection over owner-approved 4-5 star testimonials, deterministic AI-off fallback.
   'social.landing_testimonials': 'social',
+  // Uy operational coworker placement-matched print-card headline and CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4): zero DB writes, always tainted=true, deterministic AI-off fallback.
+  'social.campaign_qr_copy_draft': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
@@ -205,10 +209,14 @@ export const AI_FEATURES = {
   'crm.booking_deposit_reminder': 'crm',
   // Dy's prepaid service pack renewal reminder lead-in and closing (Wave G2, #12506): told no pack names, session counts, prices, expiry dates, links, or customer PII; exact balance facts are composed by code with deterministic AI-off fallback.
   'crm.service_pack_renewal': 'crm',
+  // Dy's group session waitlist seat-opening offer lead-in and closing (Wave H2, #12628): told no session names, seat counts, times, locations, links, or attendee PII; exact session facts are composed by code with deterministic AI-off fallback.
+  'crm.group_session_waitlist_offer': 'crm',
   // Dy's inbox reply wording suggesting a customer's active self-service portal hub link (Wave F3, #12389): told only locale and inquiry topic categories (zero PII, messages, numbers, or URLs), with deterministic AI-off fallback.
   'crm.customer_portal_suggest': 'crm',
   // Dy's grounded R2 apology & recovery reply draft for low 1-3 star CSAT feedback (#12508, Wave G4): fenced untrusted comment, forbids inventing refunds/discounts/links, deterministic VI/EN AI-off fallback, human approves before sending.
   'crm.csat_recovery': 'crm',
+  // Dy's grounded R2 empathetic reply draft for sales order return/exchange/warranty claims (#12631, Wave H5): fenced untrusted reason/evidenceNote, forbids unauthorized refund/voucher promises or links, deterministic VI/EN AI-off fallback, human approves before sending.
+  'crm.order_return_triage': 'crm',
   // The sales coworker's lead-in and closing of a follow-up message about a quiet deal or an unanswered quote (#3101): told none of the facts (the name, the quote, the total, the link and the days are
   // composed by code), and its words are refused when they hold a figure, a link or a name; a person reads, edits and sends the message.
   'crm.followup_draft': 'crm',
@@ -361,6 +369,8 @@ export const AI_FEATURES = {
   'projects.site_log_advisor': 'projects',
   // Vy's on-demand Subcontract Payment Certificate Audit Advisor (#12480, Wave 40B Slice 3): read-only, manager-gated, PII-stripped subcontract/cert/BOQ/site-log inputs, <<< >>> fenced untrusted text, decimal.js audit findings, strict money & human-approval boundary (tainted=true, humanApprovalRequired=true), server-side ID allowlist verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.subcontract_advisor': 'projects',
+  // Vy's on-demand Material Waste & Over-Budget Consumption Audit Advisor (#12616, Wave 41B Slice 3): read-only, manager-gated, PII-stripped receipt/BOQ/site-log inputs, <<< >>> fenced untrusted text, decimal.js audit findings across BOQ overruns, site-log photo evidence, duplicates, unit-price spikes, and aging receipts, strict money & human-approval boundary (tainted=true, humanApprovalRequired=true), server-side target-flag binding verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.material_receipt_advisor': 'projects',
   // Vy's on-demand Import Cleanup & Smart Column/Status Mapping Assistant (#11628, Wave 36D Slice 3): read-only, <= 30 headers + <= 5 PII-redacted sample rows (zero emails/phones sent to model) + <= 30 raw statuses, <<< >>> fenced untrusted text, closed-enum fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.import_assist': 'projects',
   // Vy's on-demand Mobile Voice-to-Task Structuring (#11627, Wave 36D Slice 2): read-only, <<< >>> fenced spoken transcript and caller-scoped writable project/list names, strict allowlist UUID intersection, viewer zero-spend, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
@@ -525,6 +535,8 @@ export const AI_FEATURES = {
   'hr.guided_payroll_brief': 'hr',
   // Ly's pseudonymized Stage 43 job and pay change risk brief (#12519 Stage 43 S43-2): reads E/D/L aliases, ISO 4217 currency code, localization pack, decimal totals, percentages, ISO dates and closed enum codes only (0 names, 0 job titles, 0 notes, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
   'hr.job_pay_change_brief': 'hr',
+  // Ly's pseudonymized Stage 44 leave calendar coverage and risk brief (#12704 Stage 44 S44-2): reads E1..En / D1..Dn aliases, localization pack, ISO dates/months, decimal days, and integer counts/percentages only (0 names, 0 reasons, 0 medical/BHXH details, 0 salaries, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
+  'hr.leave_calendar_brief': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

@@ -528,13 +528,17 @@ export function MeetingMinutesPdfExport({
         afterPrintRef.current = null;
         setPrinting(false);
       };
+      if (onPrint) {
+        try {
+          onPrint();
+        } finally {
+          done();
+        }
+        return;
+      }
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         afterPrintRef.current = done;
         window.addEventListener('afterprint', done, { once: true });
-      }
-      if (onPrint) {
-        onPrint();
-        return;
       }
       if (typeof window !== 'undefined' && typeof window.print === 'function') {
         try {

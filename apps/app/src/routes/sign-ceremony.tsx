@@ -21,8 +21,9 @@ import { CeremonyMissingFieldsGuard } from '../components/sign/ceremony-missing-
 import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-preview-dialog.tsx';
 import { CeremonyDraftRestoreBanner } from '../components/sign/ceremony-draft-restore-banner.tsx';
 import { CeremonyPreSignSummaryCard } from '../components/sign/ceremony-pre-sign-summary-card.tsx';
+import { SignerPreSignChecklistBar } from '../components/sign/signer-presign-checklist-bar.tsx';
 import { SignCeremonyStepper } from '../components/sign/SignCeremonyStepper.tsx';
-import { SignPostSignReceiptCard } from '../components/sign/SignPostSignReceiptCard.tsx';
+import { PostSignReceiptCard } from '../components/sign/post-sign-receipt-card.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
 import {
   CeremonyCommentsDrawer,
@@ -71,6 +72,11 @@ import {
   hasCeremonySharedSummary,
   type CeremonyStepId,
 } from '../features/sign/ceremony-stepper.ts';
+import {
+  buildSignerPreSignChecklistState,
+  getReadabilityScaleClassName,
+  type SignerReadabilityScale,
+} from '../features/sign/signer-presign-checklist.ts';
 import {
   clearDirectHandoffReceiptMeta,
   consumeDirectHandoffReceiptMeta,
@@ -2745,6 +2751,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const [sharedSummaryHighlighted, setSharedSummaryHighlighted] = useState(false);
   const [submitDockHighlighted, setSubmitDockHighlighted] = useState(false);
   const [lastJumpedFieldId, setLastJumpedFieldId] = useState<string | null>(null);
+  const [readabilityScale, setReadabilityScale] = useState<SignerReadabilityScale>(100);
   const [fieldNavAnnouncement, setFieldNavAnnouncement] = useState('');
   const consentHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sharedSummaryHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2965,6 +2972,32 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     ],
   );
 
+  const presignChecklistState = useMemo(
+    () =>
+      buildSignerPreSignChecklistState({
+        fields: visibleFields,
+        answers,
+        incompleteFields: incompleteRequired,
+        currentFieldId: lastJumpedFieldId,
+        readabilityScale,
+        isApproverCeremony,
+        logicEval,
+        documents: packetDocuments,
+        doc1Id,
+      }),
+    [
+      visibleFields,
+      answers,
+      incompleteRequired,
+      lastJumpedFieldId,
+      readabilityScale,
+      isApproverCeremony,
+      logicEval,
+      packetDocuments,
+      doc1Id,
+    ],
+  );
+
   const triggerGuidedJump = () => {
     const nextField = nextIncompleteField;
     if (!nextField) return;
@@ -3152,8 +3185,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       className={cn(
         'space-y-4 overflow-x-clip',
         !isApproverCeremony ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] sm:pb-8' : '',
+        getReadabilityScaleClassName(readabilityScale),
       )}
       data-testid="sign-ceremony-ready"
+      data-readability-scale={String(readabilityScale)}
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm sm:px-4 sm:py-3">
         <div className="min-w-0 flex-1 space-y-0.5">
@@ -3235,6 +3270,12 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         state={stepperState}
         onSelectStep={handleSelectStepperStep}
         onJumpToSharedSummary={hasSharedSummary ? handleJumpToSharedSummary : undefined}
+      />
+
+      <SignerPreSignChecklistBar
+        state={presignChecklistState}
+        onJumpNext={triggerGuidedJump}
+        onToggleReadabilityScale={setReadabilityScale}
       />
 
       <CeremonyPreSignSummaryCard
@@ -5346,7 +5387,16 @@ export function SignCustomerStatusPortalCard({
   const t = useTranslations('sign.ceremony');
   const locale = useLocale();
   const [downloading, setDownloading] = useState<'sealed' | 'certificate' | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<{
+    source: 'portal' | 'receipt';
+    message: string;
+  } | null>(null);
+  const [computedSealedSha256, setComputedSealedSha256] = useState<string | null>(null);
+
+  useEffect(() => {
+    setComputedSealedSha256(null);
+    setDownloadError(null);
+  }, [token, view.sealedSha256]);
 
   const hasSealedPdf = view.hasSealedPdf === true;
   const hasCertificate = view.hasCertificate === true;
@@ -5363,7 +5413,7 @@ export function SignCustomerStatusPortalCard({
         : { variant: 'warning' as const, label: t('portalStatusInProgress') };
 
   const handleDownload = useCallback(
-    async (artifact: 'sealed' | 'certificate') => {
+    async (artifact: 'sealed' | 'certificate', source: 'portal' | 'receipt' = 'portal') => {
       if (!token || downloading) return;
       setDownloading(artifact);
       setDownloadError(null);
@@ -5372,6 +5422,22 @@ export function SignCustomerStatusPortalCard({
         const bytes = await fetcher(token, artifact);
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
+        if (
+          artifact === 'sealed' &&
+          !view.sealedSha256 &&
+          typeof globalThis.crypto !== 'undefined' &&
+          typeof globalThis.crypto.subtle?.digest === 'function'
+        ) {
+          try {
+            const digest = await globalThis.crypto.subtle.digest('SHA-256', copy);
+            const hex = Array.from(new Uint8Array(digest), (byte) =>
+              byte.toString(16).padStart(2, '0'),
+            ).join('');
+            setComputedSealedSha256(hex);
+          } catch {
+            // Keep download resilient even when Web Crypto digest is unavailable.
+          }
+        }
         const blob = new Blob([copy], { type: 'application/pdf' });
         const url = URL.createObjectURL(blob);
         try {
@@ -5386,12 +5452,15 @@ export function SignCustomerStatusPortalCard({
           URL.revokeObjectURL(url);
         }
       } catch (error) {
-        setDownloadError(publicErrorMessage(error, t('portalDownloadError')));
+        setDownloadError({
+          source,
+          message: publicErrorMessage(error, t('portalDownloadError')),
+        });
       } finally {
         setDownloading(null);
       }
     },
-    [downloading, onDownloadArtifact, t, token, view.title],
+    [downloading, onDownloadArtifact, t, token, view.sealedSha256, view.title],
   );
 
   const signerStatusMeta = (signer: { status: string; signerRole: 'signer' | 'approver' }) => {
@@ -5415,7 +5484,7 @@ export function SignCustomerStatusPortalCard({
   };
 
   return (
-    <div className="mx-auto max-w-lg space-y-4">
+    <div className="mx-auto w-full min-w-0 max-w-lg space-y-4">
       <Card className="print:hidden" data-testid="sign-ceremony-completed">
       <CardHeader className="py-6 text-center">
         <CeremonyStatusIcon kind="check" tone="success" />
@@ -5469,8 +5538,8 @@ export function SignCustomerStatusPortalCard({
                   </Button>
                 ) : null}
               </div>
-              {downloadError ? (
-                <ErrorText data-testid="portal-download-error">{downloadError}</ErrorText>
+              {downloadError?.source === 'portal' ? (
+                <ErrorText data-testid="portal-download-error">{downloadError.message}</ErrorText>
               ) : null}
             </div>
           ) : view.status === 'completed' && !hasSealedPdf && !hasCertificate ? (
@@ -5525,7 +5594,7 @@ export function SignCustomerStatusPortalCard({
         </CardContent>
       ) : null}
       </Card>
-      <SignPostSignReceiptCard
+      <PostSignReceiptCard
         receipt={{
           title: view.title,
           orgName: view.orgName,
@@ -5537,10 +5606,16 @@ export function SignCustomerStatusPortalCard({
           completedAt: view.completedAt,
           hasSealedPdf: view.hasSealedPdf,
           hasCertificate: view.hasCertificate,
+          sealedSha256: view.sealedSha256 ?? computedSealedSha256,
+          sealedSha256Source: view.sealedSha256 ? 'server' : 'downloaded',
           hasCountersigner: view.hasCountersigner,
           countersignerRoleLabel: view.countersignerRoleLabel,
           signers: view.signers,
         }}
+        onDownloadSealed={token && hasSealedPdf ? () => handleDownload('sealed', 'receipt') : undefined}
+        downloadingSealed={downloading === 'sealed'}
+        downloadDisabled={downloading !== null}
+        downloadError={downloadError?.source === 'receipt' ? downloadError.message : null}
       />
     </div>
   );

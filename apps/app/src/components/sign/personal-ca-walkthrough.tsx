@@ -189,7 +189,7 @@ export function PersonalCaWalkthrough({
             {LIVE_CA_READINESS_PROVIDERS.map((provider) => (
               <div
                 key={provider}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs"
+                className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs"
                 data-testid={`personal-ca-readiness-${provider}`}
               >
                 <span className="font-medium text-foreground">

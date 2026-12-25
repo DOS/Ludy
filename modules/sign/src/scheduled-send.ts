@@ -546,6 +546,7 @@ const envelopeScheduledSendRun = defineCommand({
       .select([
         'id',
         'title',
+        'subject',
         'status',
         'source_kind',
         'created_by',

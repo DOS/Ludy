@@ -50,6 +50,8 @@ const COLUMNS = [
   'deposit_amount',
   'deposit_currency',
   'deposit_hold_minutes',
+  'max_attendees',
+  'waitlist_enabled',
   'active',
   'created_at',
   'updated_at',
@@ -76,6 +78,8 @@ interface Row {
   deposit_amount: string | null;
   deposit_currency: string;
   deposit_hold_minutes: number;
+  max_attendees: number;
+  waitlist_enabled: boolean;
   active: boolean;
   created_at: Date | string;
   updated_at: Date | string;
@@ -103,6 +107,8 @@ function view(r: Row): EventType {
     depositAmount: r.deposit_required && r.deposit_amount !== null ? money(r.deposit_amount).toFixed(0) : null,
     depositCurrency: 'VND',
     depositHoldMinutes: r.deposit_hold_minutes,
+    maxAttendees: r.max_attendees,
+    waitlistEnabled: r.waitlist_enabled,
     active: r.active,
     createdAt: new Date(r.created_at).toISOString(),
     updatedAt: new Date(r.updated_at).toISOString(),
@@ -120,6 +126,13 @@ const columnsOf = (input: EventTypeInput, before?: Row) => {
   const depositHoldMinutes = keepDeposit
     ? (input.depositHoldMinutes ?? before.deposit_hold_minutes)
     : (input.depositHoldMinutes ?? BOOKING_DEPOSIT_HOLD_DEFAULT);
+  const maxAttendees = input.maxAttendees ?? (before ? before.max_attendees : 1);
+  const waitlistEnabled =
+    maxAttendees <= 1
+      ? false
+      : input.waitlistEnabled !== undefined
+        ? input.waitlistEnabled
+        : (before ? before.waitlist_enabled : false);
   return {
     slug: input.slug,
     title: input.title,
@@ -140,6 +153,8 @@ const columnsOf = (input: EventTypeInput, before?: Row) => {
     deposit_amount: depositAmount,
     deposit_currency: 'VND',
     deposit_hold_minutes: depositHoldMinutes,
+    max_attendees: maxAttendees,
+    waitlist_enabled: waitlistEnabled,
   };
 };
 
@@ -294,6 +309,27 @@ export const eventTypeUpdate = defineCommand({
     // A co-host added now must be able to host; one kept from before who no longer can is skipped when booking.
     for (const coHost of fields.coHostUserIds) if (!before.co_host_user_ids.includes(coHost)) await assertHost(ctx, coHost);
     if (!(await slugFree(ctx, fields.slug, eventTypeId))) throw slugTaken(fields.slug);
+    // Block downgrading a group event type back to 1-on-1 while scheduled group sessions still exist
+    // so registered attendees never lose access to status, deposit details, or self-cancellation (#12628).
+    const nextMaxAttendees = fields.maxAttendees ?? before.max_attendees;
+    if (before.max_attendees > 1 && nextMaxAttendees <= 1) {
+      const activeSession = await ctx.trx
+        .selectFrom('ludy_crm.group_session')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('event_type_id', '=', eventTypeId)
+        .where('status', '=', 'scheduled')
+        .where('ends_at', '>', ctx.now)
+        .limit(1)
+        .executeTakeFirst();
+      if (activeSession) {
+        throw new DomainError(
+          'CONFLICT',
+          409,
+          'Không thể chuyển về lịch hẹn 1-1 khi vẫn còn buổi học nhóm đang mở; hãy hủy hoặc hoàn tất các buổi học trước',
+        );
+      }
+    }
     const row = await ctx.trx
       .updateTable('ludy_crm.event_type')
       .set({ ...columnsOf(fields, before), updated_by: userId, updated_at: ctx.now })

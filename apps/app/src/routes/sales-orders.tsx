@@ -20,7 +20,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import {
   Dialog,
   DialogContent,
@@ -516,6 +516,14 @@ export function SalesOrdersPage() {
           <h1 className="text-xl font-semibold tracking-tight text-foreground">{t('ordersWorkspace.title')}</h1>
           <DealsWorkspaceTabs active="orders" slug={slug} />
         </div>
+        <Link
+          to="/$slug/orders/returns"
+          params={{ slug }}
+          className={`${buttonVariants({ variant: 'outline', size: 'sm' })} ${PHONE_TARGET}`}
+          data-testid="orders-workspace-returns-link"
+        >
+          {t('ordersWorkspace.returnsQueueButton')}
+        </Link>
       </header>
 
       <StatStrip columns={3} className="mb-4" aria-label={t('ordersWorkspace.kpiLabel')} data-testid="orders-stat-strip">
@@ -828,6 +836,24 @@ export function SalesOrdersPage() {
                       {(order.status === 'confirmed' || order.status === 'pending_confirmation') && order.paymentStatus === 'proposed' && (
                         <Badge variant="warning" data-testid="order-workspace-payment-proposed">
                           {t('orders.paymentLink.proposedBadge')}
+                        </Badge>
+                      )}
+                      {order.milestoneSummary && (
+                        <Badge variant="secondary" data-testid="order-workspace-milestone-progress">
+                          {t('orders.milestones.progressShort', {
+                            paid: String(order.milestoneSummary.paidCount),
+                            count: String(order.milestoneSummary.count),
+                          })}
+                        </Badge>
+                      )}
+                      {order.milestoneSummary?.depositPending && order.status === 'confirmed' && (
+                        <Badge variant="warning" data-testid="order-workspace-deposit-pending">
+                          {t('orders.milestones.depositPendingBadge')}
+                        </Badge>
+                      )}
+                      {(order.milestoneSummary?.overdueCount ?? 0) > 0 && order.status === 'confirmed' && (
+                        <Badge variant="destructive" data-testid="order-workspace-milestone-overdue">
+                          {t('orders.milestones.overdueBadge')}
                         </Badge>
                       )}
                       {(order.status === 'confirmed' || order.status === 'pending_confirmation') && canEdit && (

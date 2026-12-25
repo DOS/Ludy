@@ -6,9 +6,13 @@
 // per new hire with 1-click reminder copy, and optionally request a metered Vy summary.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { COWORKER_ROSTER } from '@ludy/kernel-contract';
+import {
+  COWORKER_ROSTER,
+  vietnamToday,
+  type SignContractDraftVariables,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -34,13 +38,24 @@ import {
 } from '../../features/sign/bulk-team-roster.ts';
 import { clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../../lib/api.ts';
 import {
+  formatSignSessionError,
+  readVerifiedSession,
   signApi,
+  SignSessionMismatchError,
+  SignSessionUnverifiedError,
+  uploadSignPdf,
   type SignDeliveryMode,
   type SignEnvelopeSummary,
   type SignStarterTemplateKind,
   type SignTemplateRoleRecord,
   type SignTemplateSummary,
 } from '../../lib/sign-api.ts';
+import { buildBundleDraftEnvelopeFields } from '../../lib/sign-starter-bundles.ts';
+import {
+  base64ToPdfBytes,
+  neutralizeClientContractText,
+} from '../../lib/sign-starter-pdf.ts';
+import type { SignFieldType } from '../../lib/sign-fields.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
@@ -336,6 +351,9 @@ export function buildOnboardingTemplateOptions(
     });
     if (matched) {
       usedTemplateIds.add(matched.id);
+      // Keep the org's saved active template selectable as opt-in so customized templates are preserved,
+      // while always offering the per-employee starter option as the default (never defaulting to a static
+      // placeholder PDF containing "Nhân viên (Bên B)").
       options.push({
         optionId: `template:${matched.id}`,
         source: 'template',
@@ -343,30 +361,33 @@ export function buildOnboardingTemplateOptions(
         starterKind: starter.kind,
         title: matched.title,
         isWave43eStarter: true,
-        defaultSelected: starter.defaultSelected,
-      });
-    } else {
-      options.push({
-        optionId: `starter:${starter.kind}`,
-        source: 'starter',
-        templateId: null,
-        starterKind: starter.kind,
-        title: locale === 'en' ? starter.labelEn : starter.labelVi,
-        isWave43eStarter: true,
-        defaultSelected: starter.defaultSelected,
+        defaultSelected: false,
       });
     }
+    options.push({
+      optionId: `starter:${starter.kind}`,
+      source: 'starter',
+      templateId: null,
+      starterKind: starter.kind,
+      title: locale === 'en' ? starter.labelEn : starter.labelVi,
+      isWave43eStarter: true,
+      defaultSelected: starter.defaultSelected,
+    });
   }
 
   for (const tpl of usableTemplates) {
     if (usedTemplateIds.has(tpl.id)) continue;
+    const normTitle = normalizeMatchText(tpl.title);
+    const matchedStarter = WAVE43E_ONBOARDING_STARTERS.find((starter) =>
+      starter.matchKeywords.some((kw) => normTitle.includes(normalizeMatchText(kw))),
+    );
     options.push({
       optionId: `template:${tpl.id}`,
       source: 'template',
       templateId: tpl.id,
-      starterKind: null,
+      starterKind: matchedStarter?.kind ?? null,
       title: tpl.title,
-      isWave43eStarter: false,
+      isWave43eStarter: Boolean(matchedStarter),
       defaultSelected: false,
     });
   }
@@ -499,6 +520,707 @@ export function buildOnboardingTemplateRecipients(
       requireEmailOtp: role.requireEmailOtp,
     };
   });
+}
+
+export const ONBOARDING_STARTER_PLACEHOLDER_PARTY_B_NAMES: readonly string[] = [
+  'Nhân viên (Bên B)',
+  'Nhan vien (Ben B)',
+  'Đối tác / Khách hàng (Bên B)',
+  'Doi tac / Khach hang (Ben B)',
+] as const;
+
+const ONBOARDING_STARTER_SCOPE_BY_KIND: Readonly<
+  Record<SignStarterTemplateKind, { readonly vi: string; readonly en: string; readonly partyARoleVi: string; readonly partyBRoleVi: string }>
+> = {
+  internal_employee_nda: {
+    vi: 'Cam kết bảo mật danh sách khách hàng, bảng giá, mã nguồn, tài liệu kỹ thuật và thông tin tài chính nội bộ của doanh nghiệp.',
+    en: 'Employee confidentiality undertaking covering customer lists, pricing, source code, technical documentation, and internal financial information.',
+    partyARoleVi: 'BÊN A (Công ty / Employer)',
+    partyBRoleVi: 'BÊN B (Nhân sự cam kết / Employee)',
+  },
+  employee_asset_handover: {
+    vi: 'Bàn giao máy tính làm việc, phụ kiện và thẻ ra vào cho nhân viên sử dụng phục vụ công việc và hoàn trả nguyên trạng khi kết thúc.',
+    en: 'Handover of company laptop, accessories, and access badge for work duties, to be returned in good condition upon offboarding.',
+    partyARoleVi: 'BÊN A (Bên giao tài sản / Company)',
+    partyBRoleVi: 'BÊN B (Bên nhận tài sản / Employee)',
+  },
+  company_handbook_ack: {
+    vi: 'Xác nhận đã tiếp nhận, đọc hiểu và cam kết tuân thủ Nội quy lao động, chính sách làm việc và quy định bảo mật của công ty.',
+    en: 'Acknowledgement of receipt, understanding, and compliance with the Company Handbook, workplace policies, and security rules.',
+    partyARoleVi: 'BÊN A (Công ty / Employer)',
+    partyBRoleVi: 'BÊN B (Nhân viên xác nhận / Employee)',
+  },
+  internal_advance_request: {
+    vi: 'Đề nghị tạm ứng công tác phí hoặc thanh toán chi phí vận hành nội bộ, cam kết hoàn ứng và nộp đủ chứng từ kế toán đúng hạn.',
+    en: 'Internal advance or operating expense request with commitment to settle and submit supporting accounting vouchers on time.',
+    partyARoleVi: 'BÊN A (Người phê duyệt / Company Approver)',
+    partyBRoleVi: 'BÊN B (Người đề nghị / Employee)',
+  },
+  internal_signing_auth: {
+    vi: 'Ủy quyền ký duyệt phiếu chi nội bộ, biên bản bàn giao và đơn đặt hàng trong phạm vi và thời hạn xác định.',
+    en: 'Time-bounded internal authorization to sign payment vouchers, handover minutes, and purchase orders within defined limits.',
+    partyARoleVi: 'BÊN A (Người ủy quyền / Legal Representative)',
+    partyBRoleVi: 'BÊN B (Nhân sự được ủy quyền / Authorized Employee)',
+  },
+  service_agreement: {
+    vi: 'Cung cấp dịch vụ chuyên môn theo báo giá và lịch bàn giao đã thống nhất giữa hai bên.',
+    en: 'Provision of professional services under the agreed scope and delivery schedule.',
+    partyARoleVi: 'BÊN A (Bên thuê dịch vụ / Client)',
+    partyBRoleVi: 'BÊN B (Bên cung cấp dịch vụ / Provider)',
+  },
+  office_house_lease: {
+    vi: 'Cho thuê mặt bằng văn phòng / nhà ở để làm việc và kinh doanh hợp pháp theo hiện trạng bàn giao.',
+    en: 'Lease of office or residential premises for lawful business and work use.',
+    partyARoleVi: 'BÊN A (Bên cho thuê / Lessor)',
+    partyBRoleVi: 'BÊN B (Bên thuê / Lessee)',
+  },
+  nda_mutual: {
+    vi: 'Trao đổi thông tin kinh doanh, tài liệu kỹ thuật và báo giá phục vụ đánh giá cơ hội hợp tác giữa hai bên.',
+    en: 'Mutual protection of confidential business, technical, and commercial information exchanged between both parties.',
+    partyARoleVi: 'BÊN A (Bên tiết lộ / Party A)',
+    partyBRoleVi: 'BÊN B (Bên nhận / Party B)',
+  },
+  acceptance_minutes: {
+    vi: 'Nghiệm thu toàn bộ hạng mục công việc và sản phẩm bàn giao đạt chất lượng theo hợp đồng đã ký.',
+    en: 'Acceptance of completed deliverables and work items under the underlying contract.',
+    partyARoleVi: 'BÊN A (Bên nghiệm thu / Client)',
+    partyBRoleVi: 'BÊN B (Bên bàn giao / Contractor)',
+  },
+  liquidation_minutes: {
+    vi: 'Đối chiếu hoàn tất nghĩa vụ bàn giao, quyết toán công nợ và thanh lý hợp đồng giữa hai bên.',
+    en: 'Final settlement of obligations, reconciliation of balances, and contract liquidation.',
+    partyARoleVi: 'BÊN A (Bên giao / Party A)',
+    partyBRoleVi: 'BÊN B (Bên nhận / Party B)',
+  },
+  freelancer_contract: {
+    vi: 'Thực hiện độc lập các đầu việc chuyên môn theo mô tả công việc và tiến độ bàn giao đã thỏa thuận.',
+    en: 'Independent execution of agreed deliverables and milestones.',
+    partyARoleVi: 'BÊN A (Doanh nghiệp thuê khoán / Company)',
+    partyBRoleVi: 'BÊN B (Cộng tác viên độc lập / Freelancer)',
+  },
+  goods_purchase: {
+    vi: 'Mua bán, cung ứng hàng hóa đúng chủng loại, số lượng, chất lượng và lịch giao nhận theo đơn đặt hàng giữa hai bên.',
+    en: 'Sale and delivery of goods matching agreed specifications, quantities, and schedule.',
+    partyARoleVi: 'BÊN A (Bên mua / Buyer)',
+    partyBRoleVi: 'BÊN B (Bên bán / Seller)',
+  },
+  business_cooperation: {
+    vi: 'Hợp tác kinh doanh, phân phối sản phẩm hoặc làm đại lý thương mại, phân chia doanh thu/hoa hồng và đối soát định kỳ giữa hai bên.',
+    en: 'Business cooperation and agency arrangement with periodic reconciliation.',
+    partyARoleVi: 'BÊN A (Bên giao đại lý / Party A)',
+    partyBRoleVi: 'BÊN B (Bên đại lý / Party B)',
+  },
+  combined_acceptance_liquidation: {
+    vi: 'Nghiệm thu hoàn tất hạng mục bàn giao theo hợp đồng gốc, chốt số tiền quyết toán kèm hóa đơn GTGT và thanh lý hợp đồng.',
+    en: 'Combined acceptance of deliverables, final settlement, and contract liquidation.',
+    partyARoleVi: 'BÊN A (Bên nghiệm thu / Client)',
+    partyBRoleVi: 'BÊN B (Bên bàn giao / Contractor)',
+  },
+};
+
+function normalizePdfAsciiForMatch(raw: string): string {
+  return neutralizeClientContractText(raw)
+    .replace(/₫/g, 'VND')
+    .replace(/Đ/g, 'D')
+    .replace(/đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^\x20-\x7e]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildOnboardingStarterDraftVariables(input: {
+  readonly starterKind: SignStarterTemplateKind;
+  readonly hireName: string;
+  readonly companyName?: string | null | undefined;
+  readonly companyTaxCode?: string | null | undefined;
+  readonly companyAddress?: string | null | undefined;
+  readonly companyRepName?: string | null | undefined;
+  readonly packetCode?: string | null | undefined;
+  readonly locale: 'vi' | 'en';
+  readonly effectiveDate?: string | undefined;
+}): SignContractDraftVariables {
+  const cleanHireName = neutralizeClientContractText(input.hireName).slice(0, 200);
+  if (!cleanHireName) {
+    throw new Error('Selected employee name is required to render onboarding document.');
+  }
+  const cleanCompanyRep = input.companyRepName
+    ? neutralizeClientContractText(input.companyRepName).slice(0, 160)
+    : null;
+  const cleanCompanyName = input.companyName
+    ? neutralizeClientContractText(input.companyName).slice(0, 200)
+    : '';
+  if (!cleanCompanyName) {
+    throw new Error('Organization name is required to render onboarding document.');
+  }
+  const partyAName = cleanCompanyName;
+  const scopeMeta = ONBOARDING_STARTER_SCOPE_BY_KIND[input.starterKind];
+  const effectiveDate =
+    input.effectiveDate && /^\d{4}-\d{2}-\d{2}$/.test(input.effectiveDate.trim())
+      ? input.effectiveDate.trim()
+      : vietnamToday();
+  const contractNumber = input.packetCode
+    ? neutralizeClientContractText(input.packetCode).slice(0, 80) || null
+    : null;
+
+  return {
+    templateKind: input.starterKind,
+    contractNumber,
+    partyA: {
+      name: partyAName,
+      taxCode: input.companyTaxCode ? neutralizeClientContractText(input.companyTaxCode).slice(0, 32) || null : null,
+      address: input.companyAddress ? neutralizeClientContractText(input.companyAddress).slice(0, 300) || null : null,
+      representative: cleanCompanyRep || null,
+    },
+    partyB: {
+      name: cleanHireName,
+      taxCode: null,
+      address: null,
+      representative: null,
+    },
+    scopeSummary: input.locale === 'en' ? scopeMeta.en : scopeMeta.vi,
+    contractValue: null,
+    currency: 'VND',
+    effectiveDate,
+    expiryDate: null,
+    customClauses: [],
+  };
+}
+
+export function verifyOnboardingStarterDraftVariables(
+  variables: SignContractDraftVariables,
+  expectedHireName: string,
+): void {
+  const expected = neutralizeClientContractText(expectedHireName).slice(0, 200);
+  const actual = neutralizeClientContractText(variables.partyB.name).slice(0, 200);
+  if (!expected || !actual || actual !== expected) {
+    throw new Error('Onboarding starter PDF variables do not match the selected employee name.');
+  }
+  const actualNorm = normalizeMatchText(actual);
+  for (const placeholder of ONBOARDING_STARTER_PLACEHOLDER_PARTY_B_NAMES) {
+    if (actualNorm === normalizeMatchText(placeholder)) {
+      throw new Error('Onboarding starter PDF cannot use a placeholder Party B name.');
+    }
+  }
+}
+
+export function verifyOnboardingStarterPdfBytes(
+  pdfBytes: Uint8Array,
+  expectedHireName: string,
+  options: { readonly requireAsciiNameMatch?: boolean } = {},
+): void {
+  if (pdfBytes.byteLength < 8) {
+    throw new Error('Generated onboarding PDF is empty.');
+  }
+  const header = new TextDecoder('latin1').decode(pdfBytes.subarray(0, 5));
+  if (header !== '%PDF-') {
+    throw new Error('Generated onboarding document is not a valid PDF.');
+  }
+  const latin1Text = new TextDecoder('latin1').decode(pdfBytes);
+  const utf8Text = new TextDecoder('utf-8', { fatal: false }).decode(pdfBytes);
+  for (const placeholder of ONBOARDING_STARTER_PLACEHOLDER_PARTY_B_NAMES) {
+    const escapedPlaceholder = placeholder
+      .replace(/\\/g, '\\\\')
+      .replace(/\(/g, '\\(')
+      .replace(/\)/g, '\\)');
+    if (
+      latin1Text.includes(placeholder) ||
+      latin1Text.includes(escapedPlaceholder) ||
+      utf8Text.includes(placeholder) ||
+      utf8Text.includes(escapedPlaceholder)
+    ) {
+      throw new Error('Generated onboarding PDF still contains placeholder Party B name.');
+    }
+  }
+  if (options.requireAsciiNameMatch) {
+    const asciiExpected = normalizePdfAsciiForMatch(expectedHireName).slice(0, 34);
+    const pdfEscapedExpected = asciiExpected
+      .replace(/\\/g, '\\\\')
+      .replace(/\(/g, '\\(')
+      .replace(/\)/g, '\\)');
+    if (
+      !asciiExpected ||
+      (!latin1Text.includes(asciiExpected) && !latin1Text.includes(pdfEscapedExpected))
+    ) {
+      throw new Error('Generated onboarding PDF does not contain the selected employee name.');
+    }
+  }
+}
+
+export interface OnboardingDetectedTag {
+  readonly pageNumber: number;
+  readonly fieldType: SignFieldType;
+  readonly roleKey: string;
+  readonly required: boolean;
+  readonly label?: string | null | undefined;
+  readonly xNorm: number;
+  readonly yNorm: number;
+  readonly wNorm: number;
+  readonly hNorm: number;
+}
+
+export function buildOnboardingStarterFieldsFromDetectedTags(
+  detectedTags: readonly OnboardingDetectedTag[],
+  signers: { readonly partyASignerId: string; readonly partyBSignerId: string },
+  fallbackPageCount: number,
+  isVi: boolean,
+): ReturnType<typeof buildBundleDraftEnvelopeFields> {
+  const mapped: ReturnType<typeof buildBundleDraftEnvelopeFields> = [];
+  for (let idx = 0; idx < detectedTags.length; idx += 1) {
+    const tag = detectedTags[idx]!;
+    const role = tag.roleKey.toLowerCase();
+    if (role !== 'r1' && role !== 'r2') continue;
+    const signerId = role === 'r1' ? signers.partyASignerId : signers.partyBSignerId;
+    mapped.push({
+      documentId: null,
+      signerId,
+      fieldKey: `d1_${role}_${tag.fieldType}_${idx + 1}`,
+      fieldType: tag.fieldType,
+      pageNumber: Math.max(1, Math.floor(tag.pageNumber)),
+      xNorm: tag.xNorm,
+      yNorm: tag.yNorm,
+      wNorm: tag.wNorm,
+      hNorm: tag.hNorm,
+      label:
+        tag.label?.trim() ||
+        (tag.fieldType === 'signature'
+          ? isVi
+            ? 'Chữ ký'
+            : 'Signature'
+          : tag.fieldType === 'date'
+            ? isVi
+              ? 'Ngày ký'
+              : 'Date signed'
+            : isVi
+              ? 'Họ và tên'
+              : 'Full name'),
+      required: tag.required,
+      proposedByAi: false,
+    });
+  }
+  if (mapped.length > 0) {
+    return mapped;
+  }
+  return buildBundleDraftEnvelopeFields(
+    [{ documentId: null, docIndex: 1, pageNumber: Math.max(1, Math.floor(fallbackPageCount)) }],
+    signers,
+    isVi,
+  );
+}
+
+function readSignErrorCode(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const rec = err as { code?: unknown; data?: { code?: unknown } };
+  if (typeof rec.code === 'string' && rec.code.length > 0) return rec.code;
+  if (typeof rec.data?.code === 'string' && rec.data.code.length > 0) return rec.data.code;
+  return null;
+}
+
+export async function sendOnboardingEnvelopeWithInspectRetry(input: {
+  readonly envelopeId: string;
+  readonly expectedTitle: string;
+  readonly initialVersion: number;
+  readonly targetSlug: string | null;
+  readonly expectedSessionId?: string | null | undefined;
+  readonly isScopeCurrent: () => boolean;
+  readonly sendEnvelope: (
+    envelopeId: string,
+    options: { expectedVersion: number },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<unknown>;
+  readonly getEnvelope: (
+    envelopeId: string,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{
+    readonly envelope: {
+      readonly title: string;
+      readonly status: string;
+      readonly inspectStatus: string;
+      readonly version: number;
+    };
+  }>;
+  readonly maxAttempts?: number | undefined;
+  readonly delayMs?: number | undefined;
+}): Promise<'sent' | 'draft'> {
+  const maxAttempts = input.maxAttempts ?? 4;
+  const delayMs = input.delayMs ?? 1200;
+  let currentVersion = input.initialVersion;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (!input.isScopeCurrent()) return 'draft';
+    try {
+      await input.sendEnvelope(
+        input.envelopeId,
+        { expectedVersion: currentVersion },
+        input.targetSlug,
+        input.expectedSessionId,
+      );
+      return 'sent';
+    } catch (sendErr) {
+      if (
+        sendErr instanceof SignSessionMismatchError ||
+        sendErr instanceof SignSessionUnverifiedError
+      ) {
+        throw sendErr;
+      }
+      const code = readSignErrorCode(sendErr);
+      // Only retry when the server explicitly reports async PDF inspection is still pending.
+      // Never auto-retry SIGN_VERSION_CONFLICT so concurrent edits by another user are never sent unreviewed.
+      if (code !== 'SIGN_DOCUMENT_NOT_INSPECTED' || attempt === maxAttempts - 1) {
+        return 'draft';
+      }
+
+      // Wait for async PDF inspection to finish, then re-read the envelope to pick up the inspection version bump.
+      for (let poll = attempt; poll < maxAttempts - 1; poll += 1) {
+        if (delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+        if (!input.isScopeCurrent()) return 'draft';
+        let latest: {
+          readonly envelope: {
+            readonly title: string;
+            readonly status: string;
+            readonly inspectStatus: string;
+            readonly version: number;
+          };
+        };
+        try {
+          latest = await input.getEnvelope(
+            input.envelopeId,
+            input.targetSlug,
+            input.expectedSessionId,
+          );
+        } catch (pollErr) {
+          if (
+            pollErr instanceof SignSessionMismatchError ||
+            pollErr instanceof SignSessionUnverifiedError
+          ) {
+            throw pollErr;
+          }
+          if (poll === maxAttempts - 2) {
+            return 'draft';
+          }
+          continue;
+        }
+        if (latest.envelope.status === 'sent') {
+          return 'sent';
+        }
+        if (
+          latest.envelope.status !== 'draft' ||
+          latest.envelope.title !== input.expectedTitle ||
+          latest.envelope.inspectStatus === 'failed'
+        ) {
+          return 'draft';
+        }
+        if (latest.envelope.inspectStatus === 'passed') {
+          // Only accept a single-step inspection version bump (+0 or +1); larger jumps indicate concurrent edits.
+          if (latest.envelope.version > currentVersion + 1) {
+            return 'draft';
+          }
+          currentVersion = latest.envelope.version;
+          break;
+        }
+        if (poll === maxAttempts - 2) {
+          return 'draft';
+        }
+      }
+    }
+  }
+  return 'draft';
+}
+
+export interface SendOnboardingStarterDocumentInput {
+  readonly starterKind: SignStarterTemplateKind;
+  readonly envelopeTitle: string;
+  readonly packetCode: string;
+  readonly hire: OnboardingRecipientIdentity;
+  readonly companyRep: OnboardingRecipientIdentity | null;
+  readonly companyRepName?: string | null | undefined;
+  readonly companyName?: string | null | undefined;
+  readonly companyTaxCode?: string | null | undefined;
+  readonly companyAddress?: string | null | undefined;
+  readonly deliveryMode: SignDeliveryMode;
+  readonly locale: 'vi' | 'en';
+  readonly targetSlug: string | null;
+  readonly expectedSessionId?: string | null | undefined;
+  readonly isScopeCurrent: () => boolean;
+  readonly renderStarterContractPdf: (
+    variables: SignContractDraftVariables,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ filename: string; pdfBase64: string; pageCount: number }>;
+  readonly uploadPdf: (
+    file: File,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ fileId: string }>;
+  readonly createEnvelope: (
+    input: { title: string; routingMode: 'parallel'; sourceFileId: string },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ envelopeId: string; version: number }>;
+  readonly addSigner: (
+    input: {
+      envelopeId: string;
+      routingOrder: number;
+      signerRole: 'signer';
+      roleLabel: string;
+      name: string;
+      email?: string | null;
+      phone?: string | null;
+      deliveryMode: SignDeliveryMode;
+      requireEmailOtp: boolean;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ signerId: string; version: number }>;
+  readonly setFields: (
+    envelopeId: string,
+    fields: ReturnType<typeof buildBundleDraftEnvelopeFields>,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ version: number }>;
+  readonly getEnvelope?: (
+    envelopeId: string,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{
+    readonly envelope: {
+      readonly inspectStatus: string;
+      readonly detectedTags?: readonly OnboardingDetectedTag[] | undefined;
+    };
+  }>;
+  readonly inspectPollAttempts?: number | undefined;
+  readonly inspectPollDelayMs?: number | undefined;
+  readonly onEnvelopeCreated?: ((envelopeId: string) => void) | undefined;
+}
+
+export async function sendOnboardingStarterDocument(
+  input: SendOnboardingStarterDocumentInput,
+): Promise<
+  | { cancelled: true }
+  | { cancelled: false; envelopeId: string; version: number; fieldsAligned: boolean }
+> {
+  const draftVars = buildOnboardingStarterDraftVariables({
+    starterKind: input.starterKind,
+    hireName: input.hire.name,
+    companyName: input.companyName,
+    companyTaxCode: input.companyTaxCode,
+    companyAddress: input.companyAddress,
+    companyRepName:
+      input.companyRepName !== undefined ? input.companyRepName : input.companyRep?.name,
+    packetCode: input.packetCode,
+    locale: input.locale,
+  });
+  verifyOnboardingStarterDraftVariables(draftVars, input.hire.name);
+
+  if (!input.isScopeCurrent()) {
+    return { cancelled: true };
+  }
+
+  let pdfBytes: Uint8Array;
+  let filename = `${input.starterKind.replace(/_/g, '-')}-${draftVars.effectiveDate}.pdf`;
+  let pageCount = 1;
+
+  try {
+    const rendered = await input.renderStarterContractPdf(
+      draftVars,
+      input.targetSlug,
+      input.expectedSessionId,
+    );
+    pdfBytes = base64ToPdfBytes(rendered.pdfBase64);
+    filename = rendered.filename;
+    pageCount = Math.max(1, rendered.pageCount);
+  } catch (err) {
+    if (err instanceof SignSessionMismatchError || err instanceof SignSessionUnverifiedError) {
+      throw err;
+    }
+    if (!input.isScopeCurrent()) {
+      return { cancelled: true };
+    }
+    // Never fall back to a clause-less offline ASCII PDF for binding onboarding contracts.
+    throw err;
+  }
+
+  // Verify the generated per-employee PDF content before uploading or sending.
+  verifyOnboardingStarterPdfBytes(pdfBytes, input.hire.name);
+
+  if (!input.isScopeCurrent()) {
+    return { cancelled: true };
+  }
+
+  const copy = new Uint8Array(pdfBytes.byteLength);
+  copy.set(pdfBytes);
+  const pdfFile = new File([copy], filename, { type: 'application/pdf' });
+  const uploaded = await input.uploadPdf(pdfFile, input.targetSlug, input.expectedSessionId);
+
+  if (!input.isScopeCurrent()) {
+    return { cancelled: true };
+  }
+
+  const created = await input.createEnvelope(
+    {
+      title: input.envelopeTitle,
+      routingMode: 'parallel',
+      sourceFileId: uploaded.fileId,
+    },
+    input.targetSlug,
+    input.expectedSessionId,
+  );
+  input.onEnvelopeCreated?.(created.envelopeId);
+
+  if (!input.isScopeCurrent()) {
+    return { cancelled: true };
+  }
+
+  const scopeMeta = ONBOARDING_STARTER_SCOPE_BY_KIND[input.starterKind];
+  const recipients = buildOnboardingTemplateRecipients(
+    [
+      {
+        roleKey: 'r1',
+        signerRole: 'signer',
+        roleLabel: scopeMeta.partyARoleVi,
+        routingOrder: 1,
+        deliveryMode: 'link',
+        requireEmailOtp: false,
+      },
+      {
+        roleKey: 'r2',
+        signerRole: 'signer',
+        roleLabel: scopeMeta.partyBRoleVi,
+        routingOrder: 2,
+        deliveryMode: input.deliveryMode,
+        requireEmailOtp: false,
+      },
+    ],
+    input.hire,
+    input.companyRep ?? {
+      name: draftVars.partyA.name,
+      email: null,
+      phone: null,
+    },
+    input.deliveryMode,
+  );
+
+  const partyARecipient = recipients[0]!;
+  const partyBRecipient = recipients[1] ?? recipients[0]!;
+
+  const partyASigner = await input.addSigner(
+    {
+      envelopeId: created.envelopeId,
+      routingOrder: 1,
+      signerRole: 'signer',
+      roleLabel: scopeMeta.partyARoleVi,
+      name: partyARecipient.name.slice(0, 200),
+      email: partyARecipient.email,
+      phone: partyARecipient.phone,
+      deliveryMode: partyARecipient.deliveryMode,
+      requireEmailOtp: partyARecipient.requireEmailOtp,
+    },
+    input.targetSlug,
+    input.expectedSessionId,
+  );
+
+  if (!input.isScopeCurrent()) {
+    return { cancelled: true };
+  }
+
+  const partyBSigner = await input.addSigner(
+    {
+      envelopeId: created.envelopeId,
+      routingOrder: 2,
+      signerRole: 'signer',
+      roleLabel: scopeMeta.partyBRoleVi,
+      name: partyBRecipient.name.slice(0, 200),
+      email: partyBRecipient.email,
+      phone: partyBRecipient.phone,
+      deliveryMode: partyBRecipient.deliveryMode,
+      requireEmailOtp: partyBRecipient.requireEmailOtp,
+    },
+    input.targetSlug,
+    input.expectedSessionId,
+  );
+
+  if (!input.isScopeCurrent()) {
+    return { cancelled: true };
+  }
+
+  // Wait briefly for server PDF inspection so we can place signature/date fields directly on the
+  // rendered PDF's exact {{signature, r1/r2}} anchor tags (avoiding misalignment and inspection version races).
+  let detectedTags: readonly OnboardingDetectedTag[] = [];
+  if (input.getEnvelope) {
+    const maxPolls = input.inspectPollAttempts ?? 8;
+    const pollDelayMs = input.inspectPollDelayMs ?? 800;
+    for (let poll = 0; poll < maxPolls; poll += 1) {
+      if (!input.isScopeCurrent()) {
+        return { cancelled: true };
+      }
+      try {
+        const detail = await input.getEnvelope(
+          created.envelopeId,
+          input.targetSlug,
+          input.expectedSessionId,
+        );
+        if (detail.envelope.inspectStatus === 'passed') {
+          detectedTags = detail.envelope.detectedTags ?? [];
+          break;
+        }
+        if (detail.envelope.inspectStatus === 'failed') {
+          break;
+        }
+      } catch (pollErr) {
+        if (
+          pollErr instanceof SignSessionMismatchError ||
+          pollErr instanceof SignSessionUnverifiedError
+        ) {
+          throw pollErr;
+        }
+      }
+      if (poll < maxPolls - 1 && pollDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
+      }
+    }
+  }
+
+  if (!input.isScopeCurrent()) {
+    return { cancelled: true };
+  }
+
+  if (input.getEnvelope && detectedTags.length === 0) {
+    // Inspection did not finish within the poll window: leave the envelope as a clean draft without
+    // placing fixed-blueprint boxes that might not match the rendered PDF's signature block.
+    return {
+      cancelled: false,
+      envelopeId: created.envelopeId,
+      version: partyBSigner.version,
+      fieldsAligned: false,
+    };
+  }
+
+  const fields = buildOnboardingStarterFieldsFromDetectedTags(
+    detectedTags,
+    { partyASignerId: partyASigner.signerId, partyBSignerId: partyBSigner.signerId },
+    pageCount,
+    input.locale === 'vi',
+  );
+
+  const fieldsRes = await input.setFields(
+    created.envelopeId,
+    fields,
+    input.targetSlug,
+    input.expectedSessionId,
+  );
+
+  return {
+    cancelled: false,
+    envelopeId: created.envelopeId,
+    version: fieldsRes.version,
+    fieldsAligned: detectedTags.length > 0,
+  };
 }
 
 export function buildOnboardingReminderCopy(
@@ -648,6 +1370,7 @@ export function OnboardingPacketDrawer({
     outcomes: OnboardingSendDocOutcome[];
   } | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const sendingLockRef = useRef(false);
 
   // Reset all org-scoped drawer state when switching workspace slug.
   useEffect(() => {
@@ -752,7 +1475,8 @@ export function OnboardingPacketDrawer({
   };
 
   const handleSendPacket = async () => {
-    if (!canSubmit) return;
+    if (!canSubmit || sendingLockRef.current) return;
+    sendingLockRef.current = true;
     setSubmitError(null);
     const targetSlug = slug;
     const pinnedClient =
@@ -760,7 +1484,7 @@ export function OnboardingPacketDrawer({
     const isStillActiveOrg = () => {
       if (typeof getCurrentOrg !== 'function') return true;
       const liveOrg = getCurrentOrg();
-      return !liveOrg || liveOrg === targetSlug;
+      return targetSlug ? liveOrg === targetSlug : !liveOrg;
     };
     const activeCode = packetCode || generateOnboardingPacketCode();
     const outcomes: OnboardingSendDocOutcome[] = [];
@@ -769,42 +1493,106 @@ export function OnboardingPacketDrawer({
       email: trimmedHireEmail || null,
       phone: trimmedHirePhone || null,
     };
-    const repIdentity: OnboardingRecipientIdentity | null =
-      companyRepName.trim() || companyRepEmail.trim()
-        ? {
-            name: companyRepName.trim() || trimmedHireName,
-            email: companyRepEmail.trim() || null,
-            phone: null,
-          }
+    let resolvedOrgMeta: {
+      name?: string | null;
+      taxCode?: string | null;
+      address?: string | null;
+    } | null =
+      orgMembersQuery.data?.slug === slug
+        ? (orgMembersQuery.data as { name?: string | null; taxCode?: string | null; address?: string | null })
         : null;
-
-    const sendWithInspectRetry = async (
-      envelopeId: string,
-      expectedVersion: number,
-    ): Promise<'sent' | 'draft'> => {
-      for (let attempt = 0; attempt < 4; attempt += 1) {
-        if (!isStillActiveOrg()) return 'draft';
-        try {
-          if (pinnedClient) {
-            await pinnedClient.sign.envelope.send({ envelopeId, expectedVersion });
-          } else {
-            await signApi.sendEnvelope(envelopeId, { expectedVersion });
-          }
-          return 'sent';
-        } catch (sendErr) {
-          const msg = errorMessage(sendErr);
-          const isInspectPending =
-            /SIGN_DOCUMENT_NOT_INSPECTED|not inspected|inspect/i.test(msg);
-          if (!isInspectPending || attempt === 3) {
-            return 'draft';
-          }
-          await new Promise((resolve) => setTimeout(resolve, 1200));
-        }
-      }
-      return 'draft';
-    };
+    const describePacketError = (err: unknown): string =>
+      formatSignSessionError(err, locale) ?? errorMessage(err);
 
     try {
+      let pinnedSessionId: string | null | undefined;
+      try {
+        pinnedSessionId = (await readVerifiedSession()).sessionId;
+      } catch (err) {
+        if (err instanceof SignSessionMismatchError || err instanceof SignSessionUnverifiedError) {
+          setSubmitError(describePacketError(err));
+          return;
+        }
+        pinnedSessionId = undefined;
+      }
+
+      const hasStarterOption = selectedOptions.some(
+        (opt) => !opt.templateId && Boolean(opt.starterKind),
+      );
+      if (hasStarterOption && !resolvedOrgMeta?.name?.trim() && pinnedClient) {
+        const fetchedOrg = await pinnedClient.org.get();
+        if (!isStillActiveOrg()) return;
+        if (fetchedOrg?.slug === targetSlug) {
+          resolvedOrgMeta = fetchedOrg as {
+            name?: string | null;
+            taxCode?: string | null;
+            address?: string | null;
+          };
+        }
+      }
+      if (hasStarterOption && !resolvedOrgMeta?.name?.trim()) {
+        setSubmitError(
+          locale === 'en'
+            ? 'Could not load your organization name. Please reload and try again.'
+            : 'Chưa tải được tên doanh nghiệp của bạn. Vui lòng tải lại trang và thử lại.',
+        );
+        return;
+      }
+
+      const companyRepFallbackName =
+        resolvedOrgMeta?.name?.trim() ||
+        (locale === 'en' ? 'Company Representative' : 'Đại diện công ty');
+      const repIdentity: OnboardingRecipientIdentity | null =
+        companyRepName.trim() || companyRepEmail.trim()
+          ? {
+              name: companyRepName.trim() || companyRepFallbackName,
+              email: companyRepEmail.trim() || null,
+              phone: null,
+            }
+          : null;
+
+      const fetchPinnedEnvelope = (
+        envId: string,
+        orgSlugArg?: string | null,
+        sessionArg?: string | null,
+      ) => {
+        if (sessionArg !== undefined) {
+          return signApi.getEnvelope(envId, orgSlugArg, sessionArg);
+        }
+        if (pinnedClient) {
+          return pinnedClient.sign.envelope.get({ envelopeId: envId });
+        }
+        return signApi.getEnvelope(envId);
+      };
+
+      const sendWithInspectRetry = (
+        envelopeId: string,
+        expectedTitle: string,
+        expectedVersion: number,
+      ): Promise<'sent' | 'draft'> =>
+        sendOnboardingEnvelopeWithInspectRetry({
+          envelopeId,
+          expectedTitle,
+          initialVersion: expectedVersion,
+          targetSlug,
+          expectedSessionId: pinnedSessionId,
+          isScopeCurrent: isStillActiveOrg,
+          sendEnvelope: (envId, opts, orgSlugArg, sessionArg) => {
+            if (sessionArg !== undefined) {
+              return signApi.sendEnvelope(envId, opts, orgSlugArg, sessionArg);
+            }
+            if (pinnedClient) {
+              return pinnedClient.sign.envelope.send({
+                envelopeId: envId,
+                expectedVersion: opts.expectedVersion,
+              });
+            }
+            return signApi.sendEnvelope(envId, opts);
+          },
+          getEnvelope: fetchPinnedEnvelope,
+        });
+
+      let abortedBySessionError = false;
       for (let idx = 0; idx < selectedOptions.length; idx += 1) {
         if (!isStillActiveOrg()) break;
         const option = selectedOptions[idx]!;
@@ -813,35 +1601,8 @@ export function OnboardingPacketDrawer({
           total: selectedOptions.length,
           title: option.title,
         });
+        let createdEnvelopeIdForDoc: string | null = null;
         try {
-          let resolvedTemplateId = option.templateId;
-          if (!resolvedTemplateId && option.starterKind) {
-            const installInput = {
-              kind: option.starterKind,
-              title: option.title,
-              ...(companyRepName.trim()
-                ? { variables: { partyA: { representative: companyRepName.trim() } } }
-                : {}),
-            };
-            const installed = pinnedClient
-              ? await pinnedClient.sign.template.installStarter(installInput)
-              : await signApi.installStarter(installInput);
-            resolvedTemplateId = installed.templateId;
-          }
-          if (!resolvedTemplateId) {
-            throw new Error('Template could not be resolved');
-          }
-          if (!isStillActiveOrg()) break;
-
-          const templateDetail = pinnedClient
-            ? await pinnedClient.sign.template.get({ templateId: resolvedTemplateId })
-            : await signApi.getTemplate(resolvedTemplateId);
-          const recipients = buildOnboardingTemplateRecipients(
-            templateDetail.roles,
-            hireIdentity,
-            repIdentity,
-            deliveryMode,
-          );
           const envelopeTitle = buildOnboardingEnvelopeTitle(
             activeCode,
             trimmedHireName,
@@ -849,21 +1610,108 @@ export function OnboardingPacketDrawer({
             idx + 1,
             selectedOptions.length,
           );
+
+          if (!option.templateId && option.starterKind) {
+            // Uninstalled Wave 43E starter: render a per-employee PDF populated with the selected
+            // employee's name in Party B (never a static placeholder template with "Nhân viên (Bên B)").
+            const createdStarter = await sendOnboardingStarterDocument({
+              starterKind: option.starterKind,
+              envelopeTitle,
+              packetCode: activeCode,
+              hire: hireIdentity,
+              companyRep: repIdentity,
+              companyRepName: companyRepName.trim() || null,
+              companyName: resolvedOrgMeta?.name ?? null,
+              companyTaxCode: resolvedOrgMeta?.taxCode ?? null,
+              companyAddress: resolvedOrgMeta?.address ?? null,
+              deliveryMode,
+              locale,
+              targetSlug,
+              expectedSessionId: pinnedSessionId,
+              isScopeCurrent: isStillActiveOrg,
+              renderStarterContractPdf: (variables, orgSlugArg, sessionArg) =>
+                signApi.renderStarterContractPdf(variables, orgSlugArg, sessionArg),
+              uploadPdf: (file, orgSlugArg, sessionArg) =>
+                uploadSignPdf(file, orgSlugArg, sessionArg),
+              createEnvelope: (payload, orgSlugArg, sessionArg) =>
+                signApi.createEnvelope(payload, orgSlugArg, sessionArg),
+              addSigner: (payload, orgSlugArg, sessionArg) =>
+                signApi.addSigner(payload, orgSlugArg, sessionArg),
+              setFields: (envelopeId, fields, orgSlugArg, sessionArg) =>
+                signApi.setFields(envelopeId, fields, orgSlugArg, sessionArg),
+              getEnvelope: fetchPinnedEnvelope,
+              onEnvelopeCreated: (id) => {
+                createdEnvelopeIdForDoc = id;
+              },
+            });
+            if (createdStarter.cancelled) {
+              if (!isStillActiveOrg()) break;
+              throw new SignSessionMismatchError();
+            }
+            // Only auto-send when signature/date fields were aligned to the rendered PDF's detected anchor tags
+            // and the starter kind does not require user-entered monetary limits (advance request / signing auth).
+            const requiresDraftReview =
+              option.starterKind === 'internal_advance_request' ||
+              option.starterKind === 'internal_signing_auth';
+            const finalStatus =
+              createdStarter.fieldsAligned && !requiresDraftReview
+                ? await sendWithInspectRetry(
+                    createdStarter.envelopeId,
+                    envelopeTitle,
+                    createdStarter.version,
+                  )
+                : 'draft';
+            outcomes.push({
+              optionId: option.optionId,
+              title: option.title,
+              status: finalStatus,
+              envelopeId: createdStarter.envelopeId,
+              error: null,
+            });
+            continue;
+          }
+
+          if (!option.templateId) {
+            throw new Error('Template could not be resolved');
+          }
+          if (!isStillActiveOrg()) break;
+
+          // Explicitly active org templates (published via Template Studio) are instantiated as saved
+          // so customized legal text, fields, OTP settings, and internal approvers are never overridden.
+          const templateDetail =
+            pinnedSessionId !== undefined
+              ? await signApi.getTemplate(option.templateId, targetSlug, pinnedSessionId)
+              : pinnedClient
+                ? await pinnedClient.sign.template.get({ templateId: option.templateId })
+                : await signApi.getTemplate(option.templateId);
+
+          const recipients = buildOnboardingTemplateRecipients(
+            templateDetail.roles,
+            hireIdentity,
+            repIdentity,
+            deliveryMode,
+          );
           // Instantiate as draft first so freshly installed starter PDFs waiting for async inspection still yield a draft envelope.
           const instantiateInput = {
-            templateId: resolvedTemplateId,
+            templateId: option.templateId,
             title: envelopeTitle,
             autoSend: false,
             recipients,
           };
-          const inst = pinnedClient
-            ? await pinnedClient.sign.template.instantiate(instantiateInput)
-            : await signApi.instantiateTemplate(instantiateInput);
+          const inst =
+            pinnedSessionId !== undefined
+              ? await signApi.instantiateTemplate(instantiateInput, targetSlug, pinnedSessionId)
+              : pinnedClient
+                ? await pinnedClient.sign.template.instantiate(instantiateInput)
+                : await signApi.instantiateTemplate(instantiateInput);
+          createdEnvelopeIdForDoc = inst.envelopeId;
 
           const finalStatus =
             inst.status === 'sent'
               ? 'sent'
-              : await sendWithInspectRetry(inst.envelopeId, inst.version);
+              : option.starterKind !== null
+                ? 'draft'
+                : await sendWithInspectRetry(inst.envelopeId, envelopeTitle, inst.version);
 
           outcomes.push({
             optionId: option.optionId,
@@ -873,12 +1721,39 @@ export function OnboardingPacketDrawer({
             error: null,
           });
         } catch (docErr) {
+          if (
+            docErr instanceof SignSessionMismatchError ||
+            docErr instanceof SignSessionUnverifiedError
+          ) {
+            if (!isStillActiveOrg()) break;
+            const errMsg = describePacketError(docErr);
+            setSubmitError(errMsg);
+            abortedBySessionError = true;
+            outcomes.push({
+              optionId: option.optionId,
+              title: option.title,
+              status: 'failed',
+              envelopeId: createdEnvelopeIdForDoc,
+              error: errMsg,
+            });
+            for (let rem = idx + 1; rem < selectedOptions.length; rem += 1) {
+              const remaining = selectedOptions[rem]!;
+              outcomes.push({
+                optionId: remaining.optionId,
+                title: remaining.title,
+                status: 'failed',
+                envelopeId: null,
+                error: errMsg,
+              });
+            }
+            break;
+          }
           outcomes.push({
             optionId: option.optionId,
             title: option.title,
             status: 'failed',
-            envelopeId: null,
-            error: errorMessage(docErr),
+            envelopeId: createdEnvelopeIdForDoc,
+            error: describePacketError(docErr),
           });
         }
       }
@@ -891,18 +1766,24 @@ export function OnboardingPacketDrawer({
         outcomes,
       });
 
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
-        queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] }),
-      ]);
-      if (onPacketSent) {
-        await onPacketSent();
+      const hasCreatedEnvelopes = outcomes.some((o) => Boolean(o.envelopeId));
+      if (!abortedBySessionError) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+          queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] }),
+        ]);
+        if (onPacketSent) {
+          await onPacketSent();
+        }
+      } else if (hasCreatedEnvelopes) {
+        await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
       }
     } catch (err) {
       if (isStillActiveOrg()) {
-        setSubmitError(errorMessage(err));
+        setSubmitError(describePacketError(err));
       }
     } finally {
+      sendingLockRef.current = false;
       setSendingState(null);
     }
   };
@@ -1273,12 +2154,12 @@ export function OnboardingPacketDrawer({
                           checked={isChecked}
                           disabled={isCapReached}
                           onCheckedChange={() => handleToggleOption(option.optionId)}
-                          data-testid={`sign-onboarding-template-checkbox-${option.starterKind ?? option.templateId ?? option.optionId}`}
+                          data-testid={`sign-onboarding-template-checkbox-${option.optionId}`}
                         />
                         <span className="min-w-0 truncate font-medium text-foreground">{option.title}</span>
                       </span>
-                      <Badge variant={option.isWave43eStarter ? 'secondary' : 'outline'} className="shrink-0 text-xs">
-                        {option.isWave43eStarter ? t('starterBadge') : t('installedBadge')}
+                      <Badge variant={option.source === 'starter' ? 'secondary' : 'outline'} className="shrink-0 text-xs">
+                        {option.source === 'starter' ? t('starterBadge') : t('installedBadge')}
                       </Badge>
                     </label>
                   );
@@ -1506,9 +2387,9 @@ export function OnboardingPacketProgressStrip({
                         <Link
                           to="/$slug/sign/envelopes/$id"
                           params={{ slug, id: doc.envelopeId }}
-                          className="flex min-h-11 min-w-0 flex-1 items-center truncate font-medium text-foreground hover:underline"
+                          className="flex min-h-11 min-w-0 flex-1 items-center font-medium text-foreground hover:underline"
                         >
-                          {doc.docTitle}
+                          <span className="truncate">{doc.docTitle}</span>
                         </Link>
                         <Badge variant={statusVariant} className="shrink-0 text-xs">
                           {statusLabel}
@@ -1557,7 +2438,7 @@ export function OnboardingPacketProgressStrip({
                       <p className="mt-1 text-destructive">{vyState.error}</p>
                     ) : (
                       <>
-                        <p className="mt-1 whitespace-pre-line text-foreground">{vyState.answer}</p>
+                        <p className="mt-1 whitespace-pre-line text-foreground [overflow-wrap:anywhere]">{vyState.answer}</p>
                         <p className="mt-1.5 text-muted-foreground">
                           {t('vySummaryDisclaimer', { name: COWORKER_ROSTER.gm })}
                         </p>

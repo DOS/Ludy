@@ -13,14 +13,19 @@
 //     keeps the entry (with a later next try) while the gateway cannot confirm, logs a stuck entry once, and a second pass makes no call (#7291).
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { Hono } from 'hono';
 import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createAgentProvisioningHttpClient, ExternalAgentHttpError, type AgentProvisioningPort } from '@ludy/agent';
+import { createAgentProvisioningHttpClient, ExternalAgentHttpError, NOOP_EXTERNAL_AGENT_CHAT_PORT, type AgentProvisioningPort } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, type BlobStore } from '@ludy/kernel-runtime';
+import type { AuthUser } from '../src/auth.ts';
+import type { Config } from '../src/config.ts';
+import { mountCoworkerChatRoutes } from '../src/coworker-chat.ts';
+import { RateLimiter } from '../src/rate-limit.ts';
 import {
   COWORKER_PROVISION_CALL_GAP_MS,
   COWORKER_STUCK_AFTER,
@@ -611,11 +616,25 @@ suite('org provisioning sweep (#7278)', () => {
     expect(await queue()).toEqual([{ org_id: org, external_agent_id: 'agent-gateway', failures: 0, later: true }]);
   });
 
-  it('queues only the gm agent id: another coworker\'s id is deleted with its row and never queued', async () => {
+  it('queues all 4 provisionable coworker roles (gm, finance, sales, marketing) on org_purge and never queues system (#7289)', async () => {
     const org = await purgeableOrg('keys', 'agent-gm');
-    await sqlAdmin(`INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id) VALUES ($1, 'finance', 'active', 'agent-finance')`, [org]);
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id)
+       VALUES ($1, 'finance', 'active', 'agent-finance'), ($1, 'system', 'active', 'agent-system')`,
+      [org],
+    );
     expect(await purge(org)).toBe(0);
-    expect((await queue()).map((q) => q.external_agent_id)).toEqual(['agent-gm']);
+    const queued = (
+      await sqlAdmin<{ coworker_key: string; external_agent_id: string }>(
+        `SELECT coworker_key, external_agent_id FROM ludy_kernel.coworker_agent_end WHERE org_id = $1 ORDER BY coworker_key`,
+        [org],
+      )
+    ).rows;
+    expect(queued).toEqual([
+      { coworker_key: 'finance', external_agent_id: 'agent-finance' },
+      { coworker_key: 'gm', external_agent_id: 'agent-gm' },
+    ]);
+    await expect(sql`SELECT * FROM ludy_kernel.coworker_agent_end_due_roles(10)`.execute(appDb)).rejects.toThrow();
   });
 
   it('doubles the wait of a queue entry from 5 minutes up to an hour', async () => {
@@ -777,5 +796,764 @@ suite('org provisioning sweep (#7278)', () => {
     // At COWORKER_PROVISION_CALL_GAP_MS = 2200ms per call weight, any 60-second window holds at most 28 calls (< 30/min limit).
     expect(Math.floor(60_000 / (2 * COWORKER_PROVISION_CALL_GAP_MS)) * 2 + 2).toBeLessThanOrEqual(30);
     expect(callTimes).toHaveLength(6);
+  });
+
+  it('sweeps add-on coworker roles (finance, sales, marketing), reconciles pending grant_id, and enforces worker-only access on coworker_provision_due_roles (#7289)', async () => {
+    const [org] = orgs as [string];
+    await expect(sql`SELECT * FROM ludy_kernel.coworker_provision_due_roles(7, 10)`.execute(appDb)).rejects.toThrow();
+
+    // Seed active finance (missing agent_id), active sales (booting with agent_id, missing grant_id, updated 2m ago), and disabled marketing (needs removal).
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id, external_grant_id, updated_at)
+       VALUES
+         ($1, 'finance', 'active', NULL, NULL, now()),
+         ($1, 'sales', 'active', 'agent-dy-1', NULL, now() - interval '2 minutes'),
+         ($1, 'marketing', 'disabled', 'agent-uy-1', 'grant-uy-1', now())`,
+      [org],
+    );
+
+    const roleCalls: Array<{ op: 'provision' | 'disable'; coworkerKey: string; displayName?: string | undefined }> = [];
+    const multiRolePort: AgentProvisioningPort = {
+      async provisionOrgDefault(input) {
+        roleCalls.push({ op: 'provision', coworkerKey: input.coworkerKey, displayName: input.displayName });
+        if (input.coworkerKey === 'finance') {
+          return { externalAgentId: 'agent-ly-1', externalGrantId: 'grant-ly-1', status: 'active' };
+        }
+        return { externalAgentId: 'agent-dy-1', externalGrantId: 'grant-dy-1', status: 'active' };
+      },
+      async setEntitlement(input) {
+        roleCalls.push({ op: 'disable', coworkerKey: input.coworkerKey });
+        return { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status, externalAgentId: null, externalGrantId: null };
+      },
+    };
+
+    const result = await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port: multiRolePort, sleep: noSleep });
+    expect(result).toMatchObject({ provisioned: 2, removed: 1, failed: 0, stopped: false });
+    expect(roleCalls).toEqual([
+      { op: 'provision', coworkerKey: 'finance', displayName: 'Ly' },
+      { op: 'disable', coworkerKey: 'marketing' },
+      { op: 'provision', coworkerKey: 'sales', displayName: 'Dy' },
+    ]);
+
+    const rows = (
+      await sqlAdmin<{ coworker_key: string; status: string; external_agent_id: string | null; external_grant_id: string | null }>(
+        `SELECT coworker_key, status, external_agent_id, external_grant_id FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 ORDER BY coworker_key`,
+        [org],
+      )
+    ).rows;
+    expect(rows).toEqual([
+      { coworker_key: 'finance', status: 'active', external_agent_id: 'agent-ly-1', external_grant_id: 'grant-ly-1' },
+      { coworker_key: 'marketing', status: 'disabled', external_agent_id: null, external_grant_id: null },
+      { coworker_key: 'sales', status: 'active', external_agent_id: 'agent-dy-1', external_grant_id: 'grant-dy-1' },
+    ]);
+  });
+
+  it('supports 1-click self-serve enable/disable via PUT /api/orgs/:orgId/coworkers/:key for all 4 roles and refuses non-admins before calling the gateway (#7289)', async () => {
+    const [org, otherOrg] = orgs as [string, string];
+    const ownerUserId = ownerOf[org] as string;
+    const outsiderUserId = ownerOf[otherOrg] as string;
+    const gatewayCalls: Array<{ coworkerKey: string; status: string; displayName?: string | undefined; externalAgentId?: string | undefined }> = [];
+    let nextFailure: Error | null = null;
+    let nextGrantId: string | null = 'grant-auto-1';
+
+    const fakeProvisioning: AgentProvisioningPort = {
+      async provisionOrgDefault(input) {
+        return { externalAgentId: `agent-${input.coworkerKey}`, externalGrantId: nextGrantId, status: 'active' };
+      },
+      async setEntitlement(input) {
+        gatewayCalls.push({
+          coworkerKey: input.coworkerKey,
+          status: input.status,
+          displayName: input.displayName,
+          externalAgentId: input.externalAgentId,
+        });
+        if (nextFailure) throw nextFailure;
+        if (input.status === 'active') {
+          return {
+            orgId: input.orgId,
+            coworkerKey: input.coworkerKey,
+            status: 'active',
+            externalAgentId: `agent-${input.coworkerKey}-1`,
+            externalGrantId: nextGrantId,
+          };
+        }
+        return { orgId: input.orgId, coworkerKey: input.coworkerKey, status: 'disabled', externalAgentId: null, externalGrantId: null };
+      },
+    };
+
+    const app = new Hono<{ Variables: { user: AuthUser } }>();
+    app.use('*', async (c, next) => {
+      const uid = c.req.header('x-test-user') ?? ownerUserId;
+      c.set('user', { userId: uid, issuer: 'cw-provision', subject: uid, aal: 'aal1' } as AuthUser);
+      await next();
+    });
+    mountCoworkerChatRoutes(app, {
+      config: { AUTH_ISSUER: 'cw-provision', PUBLIC_URL: 'http://localhost', APP_URL: 'http://localhost' } as unknown as Config,
+      runtime: appRuntime,
+      externalAgentChat: NOOP_EXTERNAL_AGENT_CHAT_PORT,
+      agentProvisioning: fakeProvisioning,
+      provisionOrgLimiter: new RateLimiter({ perMinute: 20, maxKeys: 100 }),
+      provisionAppLimiter: new RateLimiter({ perMinute: 40, maxKeys: 1 }),
+      problem: (c, error) => {
+        if (error instanceof DomainError) return c.json({ code: error.code, message: error.message }, error.status as 400);
+        return c.json({ code: 'INTERNAL' }, 500);
+      },
+    });
+
+    // Non-member / non-admin is rejected with zero gateway calls.
+    const denied = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-test-user': outsiderUserId },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(denied.status).toBe(403);
+    expect(gatewayCalls).toEqual([]);
+
+    // Owner 1-click enables finance (Ly) -> active with auto-minted grant_id.
+    const enableLy = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(enableLy.status).toBe(200);
+    expect(await enableLy.json()).toMatchObject({
+      entitlement: { coworkerKey: 'finance', status: 'active', externalAgentId: 'agent-finance-1', externalGrantId: 'grant-auto-1' },
+    });
+    expect(gatewayCalls).toEqual([{ coworkerKey: 'finance', status: 'active', displayName: 'Ly', externalAgentId: undefined }]);
+
+    // Owner 1-click enables sales (Dy) while gateway is still booting (grant_id null) -> stored active without grant_id (UI shows preparing).
+    nextGrantId = null;
+    const enableDy = await app.request(`/api/orgs/${org}/coworkers/sales`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(enableDy.status).toBe(200);
+    expect(await enableDy.json()).toMatchObject({
+      entitlement: { coworkerKey: 'sales', status: 'active', externalAgentId: 'agent-sales-1', externalGrantId: null },
+    });
+
+    // GET /api/orgs/:orgId/coworkers reports provisioningEnabled: true.
+    const listRes = await app.request(`/api/orgs/${org}/coworkers`, { method: 'GET' });
+    expect(listRes.status).toBe(200);
+    expect(await listRes.json()).toMatchObject({ provisioningEnabled: true });
+
+    // Owner 1-click disables finance (Ly) -> gateway removes agent and IDs are cleared.
+    const disableLy = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(disableLy.status).toBe(200);
+    expect(await disableLy.json()).toMatchObject({
+      entitlement: { coworkerKey: 'finance', status: 'disabled', externalAgentId: null, externalGrantId: null },
+    });
+
+    // Owner 1-click enables marketing (Uy) after a previous manual/stale agent+grant existed and gateway provisions a NEW agent without grant_id yet -> must NOT reuse stale grant_id.
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id, external_grant_id)
+       VALUES ($1, 'marketing', 'disabled', 'agent-old-uy', 'grant-stale-uy')`,
+      [org],
+    );
+    nextGrantId = null;
+    const enableUy = await app.request(`/api/orgs/${org}/coworkers/marketing`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(enableUy.status).toBe(200);
+    expect(await enableUy.json()).toMatchObject({
+      entitlement: { coworkerKey: 'marketing', status: 'active', externalAgentId: 'agent-marketing-1', externalGrantId: null },
+    });
+
+    // Owner 1-click disables sales (Dy) when gateway returns 401/409 -> disabled immediately with removal_pending=true so chat stops and background sweep retries DELETE.
+    nextFailure = new ExternalAgentHttpError(401, 'auth failed', { errorCode: 'authentication_error', retryable: false });
+    const disableDy = await app.request(`/api/orgs/${org}/coworkers/sales`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(disableDy.status).toBe(200);
+    expect(await disableDy.json()).toMatchObject({
+      entitlement: { coworkerKey: 'sales', status: 'disabled', externalAgentId: 'agent-sales-1', externalGrantId: null },
+    });
+
+    // Disabling a pending coworker with external_agent_id=null sets removal_pending=true so coworker_provision_due_roles still lists it for removal.
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id, external_grant_id)
+       VALUES ($1, 'gm', 'active', NULL, NULL)
+       ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = 'active', external_agent_id = NULL, external_grant_id = NULL`,
+      [org],
+    );
+    nextFailure = new ExternalAgentHttpError(409, 'still pending', { errorCode: 'agent_pending', retryable: true });
+    const disablePendingGm = await app.request(`/api/orgs/${org}/coworkers/gm`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(disablePendingGm.status).toBe(200);
+    const pendingDue = (
+      await sql<{ coworker_key: string; action: string; external_agent_id: string | null }>`
+        SELECT coworker_key, action, external_agent_id FROM ludy_kernel.coworker_provision_due_roles(7, 20) WHERE org_id = ${org}::uuid AND coworker_key = 'gm'`.execute(workerDb)
+    ).rows;
+    expect(pendingDue).toEqual([{ coworker_key: 'gm', action: 'remove', external_agent_id: null }]);
+
+    // Re-enabling a disabled row that still holds old ids followed by a POST timeout clears old ids to null (preparing, never "active" on a dead agent).
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id, external_grant_id)
+       VALUES ($1, 'finance', 'disabled', 'agent-dead-ly', 'grant-dead-ly')
+       ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = 'disabled', external_agent_id = 'agent-dead-ly', external_grant_id = 'grant-dead-ly'`,
+      [org],
+    );
+    const timeoutErr = new Error('timed out');
+    timeoutErr.name = 'TimeoutError';
+    nextFailure = timeoutErr;
+    const timeoutEnable = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(timeoutEnable.status).toBe(200);
+    expect(await timeoutEnable.json()).toMatchObject({
+      entitlement: { coworkerKey: 'finance', status: 'active', externalAgentId: null, externalGrantId: null },
+    });
+
+    // Definitive refusals (402 payment_required and 409 provision_limit_reached) compensate the intent row back to disabled (preserving removal_pending!) and return an error.
+    for (const refusal of [
+      new ExternalAgentHttpError(402, 'no payment', { errorCode: 'payment_required', retryable: false }),
+      new ExternalAgentHttpError(409, 'limit reached', { errorCode: 'provision_limit_reached', retryable: false }),
+    ]) {
+      await sqlAdmin(
+        `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL, removal_pending = true WHERE org_id = $1 AND coworker_key = 'finance'`,
+        [org],
+      );
+      nextFailure = refusal;
+      const refusedRes = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'active' }),
+      });
+      expect(refusedRes.status).toBe(422);
+      const afterRefusal = (
+        await sqlAdmin<{ status: string; removal_pending: boolean }>(
+          `SELECT status, removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+          [org],
+        )
+      ).rows[0];
+      expect(afterRefusal).toEqual({ status: 'disabled', removal_pending: true });
+    }
+
+    // Final disable write with deletedAgentId=null must not wipe a new external_agent_id recorded by a concurrent enable.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = 'agent-race-new', external_grant_id = NULL, removal_pending = true WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const raceCleared = await appRuntime.execute<{ externalAgentId: string | null }>(
+      'kernel.coworker.entitlement.set',
+      { coworkerKey: 'finance', status: 'disabled', externalAgentId: null, externalGrantId: null, removalPending: false, onlyIfStatus: 'disabled', deletedAgentId: null },
+      { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org },
+    );
+    expect(raceCleared.externalAgentId).toBe('agent-race-new');
+
+    // Refusal compensation with expectedAgentId=null must not overwrite a concurrent enable that already recorded a live agent id.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'active', external_agent_id = 'agent-live-b', external_grant_id = 'grant-live-b', removal_pending = false WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const guardedComp = await appRuntime.execute<{ status: string; externalAgentId: string | null }>(
+      'kernel.coworker.entitlement.set',
+      { coworkerKey: 'finance', status: 'disabled', externalAgentId: null, externalGrantId: null, removalPending: false, onlyIfStatus: 'active', expectedAgentId: null },
+      { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org },
+    );
+    expect(guardedComp).toMatchObject({ status: 'active', externalAgentId: 'agent-live-b' });
+
+    // Null-id removal returning removedAgentId resets a concurrently re-enabled active row pointing at that deleted agent so the sweep re-provisions it.
+    const resetRes = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { coworkerKey: 'finance', outcome: 'removed', externalAgentId: null, removedAgentId: 'agent-live-b', resetActiveIfDeleted: true },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: org },
+    );
+    expect(resetRes.recorded).toBe(true);
+    const afterReset = (
+      await sqlAdmin<{ status: string; external_agent_id: string | null }>(
+        `SELECT status, external_agent_id FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+        [org],
+      )
+    ).rows[0];
+    expect(afterReset).toEqual({ status: 'active', external_agent_id: null });
+
+    // Ambiguous provision failure after a concurrent disable marks removal_pending=true and returns the disabled row.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL, removal_pending = false WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const markedDisabled = await appRuntime.execute<{ status: string }>(
+      'kernel.coworker.entitlement.set',
+      { coworkerKey: 'finance', status: 'active', allowPendingProvision: true, markRemovalIfDisabled: true },
+      { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org },
+    );
+    expect(markedDisabled.status).toBe('disabled');
+    const markedRow = (
+      await sqlAdmin<{ removal_pending: boolean }>(
+        `SELECT removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+        [org],
+      )
+    ).rows[0];
+    expect(markedRow).toEqual({ removal_pending: true });
+
+    // Overlapping disable that started with expectedAgentId=null but deleted agent-overlap-1 clears the disabled row holding agent-overlap-1 (both HTTP entitlement.set and worker provision.record).
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = 'agent-overlap-1', external_grant_id = NULL, removal_pending = true WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const clearedOverlap = await appRuntime.execute<{ externalAgentId: string | null }>(
+      'kernel.coworker.entitlement.set',
+      { coworkerKey: 'finance', status: 'disabled', externalAgentId: null, externalGrantId: null, removalPending: false, onlyIfStatus: 'disabled', expectedAgentId: null, deletedAgentId: 'agent-overlap-1' },
+      { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org },
+    );
+    expect(clearedOverlap.externalAgentId).toBeNull();
+
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = 'agent-overlap-2', external_grant_id = NULL, removal_pending = true WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const workerClearedOverlap = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { coworkerKey: 'finance', outcome: 'removed', externalAgentId: null, removedAgentId: 'agent-overlap-2', resetActiveIfDeleted: true },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: org },
+    );
+    expect(workerClearedOverlap.recorded).toBe(true);
+    const afterWorkerOverlap = (
+      await sqlAdmin<{ external_agent_id: string | null; removal_pending: boolean }>(
+        `SELECT external_agent_id, removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+        [org],
+      )
+    ).rows[0];
+    expect(afterWorkerOverlap).toEqual({ external_agent_id: null, removal_pending: false });
+
+    // Per-org interactive toggle rate limiter returns 429 for a noisy org without starving another org.
+    const limitedApp = new Hono<{ Variables: { user: AuthUser } }>();
+    limitedApp.use('*', async (c, next) => {
+      const uid = c.req.header('x-test-user') ?? ownerUserId;
+      c.set('user', { userId: uid, issuer: 'cw-provision', subject: uid, aal: 'aal1' } as AuthUser);
+      await next();
+    });
+    nextFailure = null;
+    nextGrantId = 'grant-rate-ok';
+    mountCoworkerChatRoutes(limitedApp, {
+      config: { AUTH_ISSUER: 'cw-provision', PUBLIC_URL: 'http://localhost', APP_URL: 'http://localhost' } as unknown as Config,
+      runtime: appRuntime,
+      externalAgentChat: NOOP_EXTERNAL_AGENT_CHAT_PORT,
+      agentProvisioning: fakeProvisioning,
+      provisionOrgLimiter: new RateLimiter({ perMinute: 1, maxKeys: 10 }),
+      provisionAppLimiter: new RateLimiter({ perMinute: 5, maxKeys: 1 }),
+      problem: (c, error) => {
+        if (error instanceof DomainError) return c.json({ code: error.code, message: error.message }, error.status as 400);
+        return c.json({ code: 'INTERNAL' }, 500);
+      },
+    });
+    const orgAFirst = await limitedApp.request(`/api/orgs/${org}/coworkers/marketing`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-test-user': ownerUserId },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(orgAFirst.status).toBe(200);
+    // Second enable in the same org hits 429 RATE_LIMITED without starving another org.
+    const orgASecondEnable = await limitedApp.request(`/api/orgs/${org}/coworkers/sales`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-test-user': ownerUserId },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(orgASecondEnable.status).toBe(429);
+    // Disable while rate-limited STILL commits disabled + removal_pending=true immediately and skips the gateway call for the sweep.
+    const callsBeforeRateLimitedDisable = gatewayCalls.length;
+    const orgADisableUnderLimit = await limitedApp.request(`/api/orgs/${org}/coworkers/marketing`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-test-user': ownerUserId },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(orgADisableUnderLimit.status).toBe(200);
+    expect(gatewayCalls.length).toBe(callsBeforeRateLimitedDisable);
+    const afterRateLimitedDisable = (
+      await sqlAdmin<{ status: string; removal_pending: boolean }>(
+        `SELECT status, removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'marketing'`,
+        [org],
+      )
+    ).rows[0];
+    expect(afterRateLimitedDisable).toEqual({ status: 'disabled', removal_pending: true });
+    const orgBFirst = await limitedApp.request(`/api/orgs/${otherOrg}/coworkers/marketing`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-test-user': outsiderUserId },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(orgBFirst.status).toBe(200);
+
+    // Disable charges weight 2 (GET + DELETE): with app bucket=2, a single disable exhausts the bucket so an immediate follow-up enable returns 429.
+    const weightedApp = new Hono<{ Variables: { user: AuthUser } }>();
+    weightedApp.use('*', async (c, next) => {
+      c.set('user', { userId: ownerUserId, issuer: 'cw-provision', subject: ownerUserId, aal: 'aal1' } as AuthUser);
+      await next();
+    });
+    mountCoworkerChatRoutes(weightedApp, {
+      config: { AUTH_ISSUER: 'cw-provision', PUBLIC_URL: 'http://localhost', APP_URL: 'http://localhost' } as unknown as Config,
+      runtime: appRuntime,
+      externalAgentChat: NOOP_EXTERNAL_AGENT_CHAT_PORT,
+      agentProvisioning: fakeProvisioning,
+      provisionOrgLimiter: new RateLimiter({ perMinute: 10, maxKeys: 10 }),
+      provisionAppLimiter: new RateLimiter({ perMinute: 2, maxKeys: 1 }),
+      problem: (c, error) => {
+        if (error instanceof DomainError) return c.json({ code: error.code, message: error.message }, error.status as 400);
+        return c.json({ code: 'INTERNAL' }, 500);
+      },
+    });
+    const weightedDisable = await weightedApp.request(`/api/orgs/${org}/coworkers/marketing`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(weightedDisable.status).toBe(200);
+    const weightedFollowupEnable = await weightedApp.request(`/api/orgs/${org}/coworkers/sales`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(weightedFollowupEnable.status).toBe(429);
+
+    // reconcile_due returns false if the role was disabled after the due list was read, and rejects non-system actors.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL WHERE org_id = $1 AND coworker_key = 'sales'`,
+      [org],
+    );
+    const reconcileCheck = await workerRuntime.query<{ due: boolean }>(
+      'kernel.coworker.provision.reconcile_due',
+      { coworkerKey: 'sales', externalAgentId: 'agent-sales-1' },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: org },
+    );
+    expect(reconcileCheck.due).toBe(false);
+    await expect(
+      appRuntime.query('kernel.coworker.provision.reconcile_due', { coworkerKey: 'sales', externalAgentId: 'agent-sales-1' }, { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org }),
+    ).rejects.toThrow();
+
+    // reconcile_grant CAS replaces a dead/replaced booting agent A with replacement agent B (both without a grant and with a grant).
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'active', external_agent_id = 'agent-boot-a', external_grant_id = NULL WHERE org_id = $1 AND coworker_key = 'sales'`,
+      [org],
+    );
+    const replaceNoGrant = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { coworkerKey: 'sales', outcome: 'provisioned', externalAgentId: 'agent-boot-b', expectedAgentId: 'agent-boot-a' },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: org },
+    );
+    expect(replaceNoGrant.recorded).toBe(true);
+    const replaceWithGrant = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { coworkerKey: 'sales', outcome: 'provisioned', externalAgentId: 'agent-boot-c', externalGrantId: 'grant-boot-c', expectedAgentId: 'agent-boot-b' },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: org },
+    );
+    expect(replaceWithGrant.recorded).toBe(true);
+    const afterReplace = (
+      await sqlAdmin<{ external_agent_id: string | null; external_grant_id: string | null }>(
+        `SELECT external_agent_id, external_grant_id FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'sales'`,
+        [org],
+      )
+    ).rows[0];
+    expect(afterReplace).toEqual({ external_agent_id: 'agent-boot-c', external_grant_id: 'grant-boot-c' });
+  });
+
+  it('guards 1-click enable success write with expectedAgentId against concurrent disable and re-enable race (#7289)', async () => {
+    const [org] = orgs as [string, string];
+    const ownerUserId = ownerOf[org] as string;
+
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id, external_grant_id, removal_pending)
+       VALUES ($1, 'finance', 'disabled', NULL, NULL, false)
+       ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL, removal_pending = false`,
+      [org],
+    );
+
+    let activeCallCount = 0;
+    let resolveFirstEnable!: () => void;
+    let notifyFirstEnableStarted!: () => void;
+    const firstEnableStarted = new Promise<void>((resolve) => {
+      notifyFirstEnableStarted = resolve;
+    });
+    const firstEnableGate = new Promise<void>((resolve) => {
+      resolveFirstEnable = resolve;
+    });
+
+    const raceProvisioning: AgentProvisioningPort = {
+      async provisionOrgDefault(input) {
+        return { externalAgentId: `agent-${input.coworkerKey}`, externalGrantId: null, status: 'active' };
+      },
+      async setEntitlement(input) {
+        if (input.status === 'active') {
+          activeCallCount += 1;
+          if (activeCallCount === 1) {
+            notifyFirstEnableStarted();
+            await firstEnableGate;
+            return {
+              orgId: input.orgId,
+              coworkerKey: input.coworkerKey,
+              status: 'active',
+              externalAgentId: 'agent-stale-1',
+              externalGrantId: 'grant-stale-1',
+            };
+          }
+          return {
+            orgId: input.orgId,
+            coworkerKey: input.coworkerKey,
+            status: 'active',
+            externalAgentId: 'agent-fresh-2',
+            externalGrantId: 'grant-fresh-2',
+          };
+        }
+        return {
+          orgId: input.orgId,
+          coworkerKey: input.coworkerKey,
+          status: 'disabled',
+          externalAgentId: null,
+          externalGrantId: null,
+          removedAgentId: input.externalAgentId ?? null,
+        };
+      },
+    };
+
+    const app = new Hono<{ Variables: { user: AuthUser } }>();
+    app.use('*', async (c, next) => {
+      c.set('user', { userId: ownerUserId, issuer: 'cw-provision', subject: ownerUserId, aal: 'aal1' } as AuthUser);
+      await next();
+    });
+    mountCoworkerChatRoutes(app, {
+      config: { AUTH_ISSUER: 'cw-provision', PUBLIC_URL: 'http://localhost', APP_URL: 'http://localhost' } as unknown as Config,
+      runtime: appRuntime,
+      externalAgentChat: NOOP_EXTERNAL_AGENT_CHAT_PORT,
+      agentProvisioning: raceProvisioning,
+      provisionOrgLimiter: new RateLimiter({ perMinute: 20, maxKeys: 100 }),
+      provisionAppLimiter: new RateLimiter({ perMinute: 40, maxKeys: 1 }),
+      problem: (c, error) => {
+        if (error instanceof DomainError) return c.json({ code: error.code, message: error.message }, error.status as 400);
+        return c.json({ code: 'INTERNAL' }, 500);
+      },
+    });
+
+    // 1. Start slow Enable #1 and wait until its gateway call is in flight.
+    const slowEnablePromise = app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    await firstEnableStarted;
+
+    // 2. User disables and immediately re-enables while Enable #1 is still in flight.
+    const disableRes = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(disableRes.status).toBe(200);
+
+    const fastReEnableRes = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(fastReEnableRes.status).toBe(200);
+    expect(await fastReEnableRes.json()).toMatchObject({
+      entitlement: {
+        coworkerKey: 'finance',
+        status: 'active',
+        externalAgentId: 'agent-fresh-2',
+        externalGrantId: 'grant-fresh-2',
+      },
+    });
+
+    // 3. Slow Enable #1 completes with stale/revoked ids: CAS rejects the stale write and returns the live row.
+    resolveFirstEnable();
+    const slowEnableRes = await slowEnablePromise;
+    expect(slowEnableRes.status).toBe(200);
+    expect(await slowEnableRes.json()).toMatchObject({
+      entitlement: {
+        coworkerKey: 'finance',
+        status: 'active',
+        externalAgentId: 'agent-fresh-2',
+        externalGrantId: 'grant-fresh-2',
+      },
+    });
+
+    const persisted = (
+      await sqlAdmin<{ status: string; external_agent_id: string | null; external_grant_id: string | null; removal_pending: boolean }>(
+        `SELECT status, external_agent_id, external_grant_id, removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+        [org],
+      )
+    ).rows[0];
+    expect(persisted).toEqual({
+      status: 'active',
+      external_agent_id: 'agent-fresh-2',
+      external_grant_id: 'grant-fresh-2',
+      removal_pending: false,
+    });
+
+    // 4. Same-agent grant fill: if a sweep recorded agent-fresh-2 with null grant while enable was in flight, enable still fills the missing grant.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET external_grant_id = NULL WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const filledGrant = await appRuntime.execute<{ externalAgentId: string | null; externalGrantId: string | null }>(
+      'kernel.coworker.entitlement.set',
+      {
+        coworkerKey: 'finance',
+        status: 'active',
+        externalAgentId: 'agent-fresh-2',
+        externalGrantId: 'grant-filled-2',
+        externalGrantMode: 'company',
+        removalPending: false,
+        onlyIfStatus: 'active',
+        expectedAgentId: null,
+      },
+      { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org },
+    );
+    expect(filledGrant).toMatchObject({ externalAgentId: 'agent-fresh-2', externalGrantId: 'grant-filled-2' });
+
+    // 5. Reverse-order ABA race: both Enable #1 and Enable #2 start from null id, Enable #1 finishes BEFORE Enable #2.
+    // The monotonic updatedAt CAS rejects stale Enable #1 while Enable #2 is still in flight, so Enable #2 writes agent-fresh-aba-2 cleanly.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL, removal_pending = false WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+
+    let abaActiveCallCount = 0;
+    let notifyAbaFirstStarted!: () => void;
+    let notifyAbaSecondStarted!: () => void;
+    let resolveAbaFirst!: () => void;
+    let resolveAbaSecond!: () => void;
+    const abaFirstStarted = new Promise<void>((resolve) => {
+      notifyAbaFirstStarted = resolve;
+    });
+    const abaSecondStarted = new Promise<void>((resolve) => {
+      notifyAbaSecondStarted = resolve;
+    });
+    const abaFirstGate = new Promise<void>((resolve) => {
+      resolveAbaFirst = resolve;
+    });
+    const abaSecondGate = new Promise<void>((resolve) => {
+      resolveAbaSecond = resolve;
+    });
+
+    const abaProvisioning: AgentProvisioningPort = {
+      async provisionOrgDefault(input) {
+        return { externalAgentId: `agent-${input.coworkerKey}`, externalGrantId: null, status: 'active' };
+      },
+      async setEntitlement(input) {
+        if (input.status === 'active') {
+          abaActiveCallCount += 1;
+          if (abaActiveCallCount === 1) {
+            notifyAbaFirstStarted();
+            await abaFirstGate;
+            return {
+              orgId: input.orgId,
+              coworkerKey: input.coworkerKey,
+              status: 'active',
+              externalAgentId: 'agent-stale-aba-1',
+              externalGrantId: 'grant-stale-aba-1',
+            };
+          }
+          notifyAbaSecondStarted();
+          await abaSecondGate;
+          return {
+            orgId: input.orgId,
+            coworkerKey: input.coworkerKey,
+            status: 'active',
+            externalAgentId: 'agent-fresh-aba-2',
+            externalGrantId: 'grant-fresh-aba-2',
+          };
+        }
+        return {
+          orgId: input.orgId,
+          coworkerKey: input.coworkerKey,
+          status: 'disabled',
+          externalAgentId: null,
+          externalGrantId: null,
+          removedAgentId: input.externalAgentId ?? null,
+        };
+      },
+    };
+
+    const abaApp = new Hono<{ Variables: { user: AuthUser } }>();
+    abaApp.use('*', async (c, next) => {
+      c.set('user', { userId: ownerUserId, issuer: 'cw-provision', subject: ownerUserId, aal: 'aal1' } as AuthUser);
+      await next();
+    });
+    mountCoworkerChatRoutes(abaApp, {
+      config: { AUTH_ISSUER: 'cw-provision', PUBLIC_URL: 'http://localhost', APP_URL: 'http://localhost' } as unknown as Config,
+      runtime: appRuntime,
+      externalAgentChat: NOOP_EXTERNAL_AGENT_CHAT_PORT,
+      agentProvisioning: abaProvisioning,
+      provisionOrgLimiter: new RateLimiter({ perMinute: 20, maxKeys: 100 }),
+      provisionAppLimiter: new RateLimiter({ perMinute: 40, maxKeys: 1 }),
+      problem: (c, error) => {
+        if (error instanceof DomainError) return c.json({ code: error.code, message: error.message }, error.status as 400);
+        return c.json({ code: 'INTERNAL' }, 500);
+      },
+    });
+
+    const abaFirstPromise = abaApp.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    await abaFirstStarted;
+
+    const abaDisableRes = await abaApp.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(abaDisableRes.status).toBe(200);
+
+    const abaSecondPromise = abaApp.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    await abaSecondStarted;
+
+    // Release stale Enable #1 BEFORE fresh Enable #2.
+    resolveAbaFirst();
+    const abaFirstRes = await abaFirstPromise;
+    expect(abaFirstRes.status).toBe(200);
+    expect(await abaFirstRes.json()).toMatchObject({
+      entitlement: {
+        coworkerKey: 'finance',
+        status: 'active',
+        externalAgentId: null,
+        externalGrantId: null,
+      },
+    });
+
+    // Now release fresh Enable #2 and verify it records the live agent cleanly.
+    resolveAbaSecond();
+    const abaSecondRes = await abaSecondPromise;
+    expect(abaSecondRes.status).toBe(200);
+    expect(await abaSecondRes.json()).toMatchObject({
+      entitlement: {
+        coworkerKey: 'finance',
+        status: 'active',
+        externalAgentId: 'agent-fresh-aba-2',
+        externalGrantId: 'grant-fresh-aba-2',
+      },
+    });
+
+    const persistedAba = (
+      await sqlAdmin<{ status: string; external_agent_id: string | null; external_grant_id: string | null; removal_pending: boolean }>(
+        `SELECT status, external_agent_id, external_grant_id, removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+        [org],
+      )
+    ).rows[0];
+    expect(persistedAba).toEqual({
+      status: 'active',
+      external_agent_id: 'agent-fresh-aba-2',
+      external_grant_id: 'grant-fresh-aba-2',
+      removal_pending: false,
+    });
   });
 });

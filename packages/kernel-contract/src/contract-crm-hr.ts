@@ -177,6 +177,16 @@ import {
   zHrPayrollGuidedSyncAllInput,
   zHrPayrollGuidedSyncAllResult,
 } from './hr-stage42.ts';
+import {
+  zHrSelfLeavePreviewInput,
+  zHrSelfLeavePreviewResult,
+  zHrTeamLeaveCalendarAiStatusInput,
+  zHrTeamLeaveCalendarAiStatusResult,
+  zHrTeamLeaveCalendarBriefInput,
+  zHrTeamLeaveCalendarBriefResult,
+  zHrTeamLeaveCalendarReadInput,
+  zHrTeamLeaveCalendarReadResult,
+} from './hr-stage44.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -452,6 +462,28 @@ import {
   zServicePackUndoInput,
 } from './crm-service-packs.ts';
 import {
+  zGroupSessionCancelInput,
+  zGroupSessionCancelRegistrationInput,
+  zGroupSessionCheckInInput,
+  zGroupSessionCreateInput,
+  zGroupSessionDetailView,
+  zGroupSessionGetInput,
+  zGroupSessionListInput,
+  zGroupSessionListResult,
+  zGroupSessionMarkDepositPaidInput,
+  zGroupSessionPromoDraftInput,
+  zGroupSessionPromoDraftResult,
+  zGroupSessionPromoteWaitlistInput,
+  zGroupSessionRegisterStaffInput,
+  zGroupSessionRegistrationView,
+  zGroupSessionSendWaitlistOfferInput,
+  zGroupSessionSendWaitlistOfferResult,
+  zGroupSessionUpdateInput,
+  zGroupSessionView,
+  zGroupSessionWaitlistOfferDraftInput,
+  zGroupSessionWaitlistOfferDraftResult,
+} from './crm-group-sessions.ts';
+import {
   zPartyBulkUpdate,
   zPartyBulkUpdateResult,
   zPartyProfile,
@@ -464,6 +496,13 @@ import {
   zSalesTargetProgressQuery,
   zSalesTargetUpsertInput,
 } from './crm-targets.ts';
+import {
+  zQuoteSetMilestones,
+  zSalesOrderDismissMilestoneProposal,
+  zSalesOrderMarkMilestonePaid,
+  zSalesOrderSetMilestones,
+  zSalesOrderWaiveMilestone,
+} from './crm-payment-milestones.ts';
 import {
   zChatOrderSuggested,
   zChatOrderSuggestInput,
@@ -577,6 +616,19 @@ import {
   zTestimonialSocialDraftInput,
   zTestimonialSocialDraftOutput,
 } from './crm-feedback.ts';
+import {
+  zOrderReturnClaimCloseInput,
+  zOrderReturnClaimCreateInput,
+  zOrderReturnClaimCreateReplacementInput,
+  zOrderReturnClaimDecideInput,
+  zOrderReturnClaimGetInput,
+  zOrderReturnClaimItem,
+  zOrderReturnClaimListInput,
+  zOrderReturnClaimListResult,
+  zOrderReturnClaimReplacementCreated,
+  zOrderReturnClaimTriageDraftInput,
+  zOrderReturnClaimTriageDraftOutput,
+} from './crm-order-returns.ts';
 import {
   zCustomerPortalInboxSuggestInput,
   zCustomerPortalInboxSuggestion,
@@ -1630,6 +1682,22 @@ export const crmContract = {
     sendDepositReminder: oc.input(zBookingDepositRemind).output(zBookingDepositRemindResult),
     draftDepositReminder: oc.input(zBookingDepositReminderDraftInput).output(zBookingDepositReminderDraft),
   },
+  // Group classes, workshops, and capacity-capped event sessions with waitlist (#12628, Wave H2).
+  groupSessions: {
+    list: oc.input(zGroupSessionListInput).output(zGroupSessionListResult),
+    get: oc.input(zGroupSessionGetInput).output(zGroupSessionDetailView),
+    create: oc.input(zGroupSessionCreateInput).output(zGroupSessionView),
+    update: oc.input(zGroupSessionUpdateInput).output(zGroupSessionView),
+    cancel: oc.input(zGroupSessionCancelInput).output(zGroupSessionView),
+    registerStaff: oc.input(zGroupSessionRegisterStaffInput).output(zGroupSessionRegistrationView),
+    cancelRegistration: oc.input(zGroupSessionCancelRegistrationInput).output(zGroupSessionRegistrationView),
+    checkIn: oc.input(zGroupSessionCheckInInput).output(zGroupSessionRegistrationView),
+    promoteWaitlist: oc.input(zGroupSessionPromoteWaitlistInput).output(zGroupSessionRegistrationView),
+    markDepositPaid: oc.input(zGroupSessionMarkDepositPaidInput).output(zGroupSessionRegistrationView),
+    draftWaitlistOffer: oc.input(zGroupSessionWaitlistOfferDraftInput).output(zGroupSessionWaitlistOfferDraftResult),
+    sendWaitlistOffer: oc.input(zGroupSessionSendWaitlistOfferInput).output(zGroupSessionSendWaitlistOfferResult),
+    draftPromo: oc.input(zGroupSessionPromoDraftInput).output(zGroupSessionPromoDraftResult),
+  },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.
   contacts: {
@@ -1850,6 +1918,7 @@ export const crmContract = {
       archive: oc.input(zQuotePresetArchive).output(zQuotePreset),
     },
     save: oc.input(zQuoteSave).output(zQuote),
+    setMilestones: oc.input(zQuoteSetMilestones).output(zQuote),
     applyPromo: oc.input(zQuoteApplyPromo).output(zQuote),
     removePromo: oc.input(zQuoteRemovePromo).output(zQuote),
     deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
@@ -1884,6 +1953,10 @@ export const crmContract = {
     paymentInfo: oc.input(zSalesOrderRef).output(zOrderPaymentInfo),
     confirmPayment: oc.input(zOrderConfirmPayment).output(zSalesOrder),
     dismissPaymentProposal: oc.input(zOrderDismissPaymentProposal).output(zSalesOrder),
+    setMilestones: oc.input(zSalesOrderSetMilestones).output(zSalesOrder),
+    markMilestonePaid: oc.input(zSalesOrderMarkMilestonePaid).output(zSalesOrder),
+    waiveMilestone: oc.input(zSalesOrderWaiveMilestone).output(zSalesOrder),
+    dismissMilestoneProposal: oc.input(zSalesOrderDismissMilestoneProposal).output(zSalesOrder),
     syncPaymentMatches: oc.input(zOrderSyncPaymentMatches).output(zOrderSyncPaymentMatchesResult),
     draftPaymentReminder: oc.input(zOrderPaymentReminderDraftInput).output(zOrderPaymentReminderDraft),
     handoff: oc.input(zSalesOrderRef).output(zSalesOrderHandoff),
@@ -2005,6 +2078,16 @@ export const crmContract = {
     draftRecovery: oc.input(zFeedbackRecoveryDraftInput).output(zFeedbackRecoveryDraftOutput),
     draftSocialQuote: oc.input(zTestimonialSocialDraftInput).output(zTestimonialSocialDraftOutput),
   },
+  // Sales Order Returns, Exchanges, and Warranty Claims (#12631, Wave H5).
+  orderReturns: {
+    list: oc.input(zOrderReturnClaimListInput).output(zOrderReturnClaimListResult),
+    get: oc.input(zOrderReturnClaimGetInput).output(zOrderReturnClaimItem),
+    create: oc.input(zOrderReturnClaimCreateInput).output(zOrderReturnClaimItem),
+    decide: oc.input(zOrderReturnClaimDecideInput).output(zOrderReturnClaimItem),
+    close: oc.input(zOrderReturnClaimCloseInput).output(zOrderReturnClaimItem),
+    createReplacementDraft: oc.input(zOrderReturnClaimCreateReplacementInput).output(zOrderReturnClaimReplacementCreated),
+    draftTriage: oc.input(zOrderReturnClaimTriageDraftInput).output(zOrderReturnClaimTriageDraftOutput),
+  },
   // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
   promoCodes: {
     list: oc.input(zPromoCodeListQuery).output(zPromoCodePage),
@@ -2079,6 +2162,7 @@ export const hrContract = {
     profile: { get: oc.input(zHrSelfProfileAsk).output(zHrSelfProfile) },
     leave: {
       balance: oc.input(zHrSelfLeaveBalanceAsk).output(zHrSelfLeaveBalanceResult),
+      preview: oc.input(zHrSelfLeavePreviewInput).output(zHrSelfLeavePreviewResult),
       requests: oc.input(zHrSelfLeaveRequestList).output(z.array(zHrLeaveRequestView)),
       submit: oc.input(zHrSelfLeaveRequestSubmit).output(zHrSelfLeaveSubmitResult),
       cancel: oc.input(zHrLeaveRequestRef).output(zHrLeaveRequestActionResult),
@@ -2308,6 +2392,14 @@ export const hrContract = {
     absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
     celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
     absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
+    // Stage 44 (S44-1 #12703, S44-2 #12704): Role-differentiated Team Out-of-Office Calendar & Ly risk brief.
+    leaveCalendar: {
+      read: oc.input(zHrTeamLeaveCalendarReadInput).output(zHrTeamLeaveCalendarReadResult),
+      brief: oc.input(zHrTeamLeaveCalendarBriefInput).output(zHrTeamLeaveCalendarBriefResult),
+      aiStatus: oc
+        .input(zHrTeamLeaveCalendarAiStatusInput)
+        .output(zHrTeamLeaveCalendarAiStatusResult),
+    },
     // Stage 29 (S29-1, #9076): L1 Team Manager Console & zero-PII metered Ly coverage advisor.
     managerConsole: {
       read: oc.input(zHrTeamManagerConsoleReadInput).output(zHrTeamManagerConsoleResult),

@@ -91,6 +91,16 @@ import {
   PROJECT_MATERIAL_RECEIPT_NOTES_MAX,
   PROJECT_MATERIAL_RECEIPT_SUPPLIER_CONTACT_MAX,
   PROJECT_MATERIAL_RECEIPT_SUPPLIER_NAME_MAX,
+  PROJECT_PUNCH_ITEM_DESCRIPTION_MAX,
+  PROJECT_PUNCH_ITEM_LOCATION_MAX,
+  PROJECT_PUNCH_ITEM_PHOTO_CAPTION_MAX,
+  PROJECT_PUNCH_ITEM_PHOTO_FILENAME_MAX,
+  PROJECT_PUNCH_ITEM_RESOLUTION_NOTE_MAX,
+  PROJECT_PUNCH_ITEM_TITLE_MAX,
+  PROJECT_HANDOVER_CLIENT_CONTACT_MAX,
+  PROJECT_HANDOVER_CLIENT_NAME_MAX,
+  PROJECT_HANDOVER_SCOPE_SUMMARY_MAX,
+  PROJECT_HANDOVER_TITLE_MAX,
   PROJECT_SNAG_DESCRIPTION_MAX,
   PROJECT_SNAG_LOCATION_MAX,
   PROJECT_SNAG_PHOTO_FILENAME_MAX,
@@ -292,6 +302,11 @@ export const PERSONAL_DATA_COLUMNS = {
   // Dy's words before a booking (#6512): written from the contact's deals and quote, so they may name the contact or a deal of theirs.
   'ludy_crm.booking.prep_summary': { kind: 'other', handling: 'erase', reason: "Dy's summary before a booking, written from the contact's deals and quote, which may name them" },
   'ludy_crm.booking.prep_points': { kind: 'other', handling: 'erase', reason: "Dy's points to raise before a booking, written from the contact's deals and quote, which may name them" },
+  // A visitor's registration on a group class or workshop session (#12628, Wave H2).
+  'ludy_crm.group_session_registration.visitor_name': { kind: 'name', handling: 'erase', reason: 'The name a visitor gave when registering for a group session' },
+  'ludy_crm.group_session_registration.email': { kind: 'email', handling: 'erase', reason: 'The email address a visitor gave when registering for a group session' },
+  'ludy_crm.group_session_registration.phone': { kind: 'phone', handling: 'erase', reason: 'The phone number a visitor gave when registering for a group session' },
+  'ludy_crm.group_session_registration.note': { kind: 'other', handling: 'erase', reason: 'Free text a visitor wrote when registering for a group session, which may name or describe them' },
   // Manual CRM activity logs (#9550): free text and attendee lists on meetings, calls, and deal notes, scrubbed for an erased person and redacted on free-text match.
   'ludy_crm.activity_log.title': { kind: 'free_text', handling: 'erase', reason: 'Title of a CRM activity log entry, which may name or describe a person; cleared for an erased person contact and redacted in place on free-text match' },
   'ludy_crm.activity_log.attendees': { kind: 'free_text', handling: 'erase', reason: 'Attendee names and roles on a CRM activity log entry, which may name a person; cleared for an erased person contact and redacted in place on free-text match' },
@@ -389,6 +404,22 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Internal staff recovery note on a 1-3 star CSAT alert; scrubbed on PDPL erasure of the contact or redacted on free-text match (#12508)',
+  },
+  // Sales Order returns, exchanges, and warranty claims (#12631, Wave H5): customer reason, evidence note, and staff resolution note are scrubbed on PDPL erasure and redacted on free-text match while retaining order/accounting links.
+  'ludy_crm.order_return_claim.reason': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Customer-submitted reason on a sales order return, exchange, or warranty claim; scrubbed to [REDACTED] on PDPL erasure of the contact or redacted on free-text match (#12631)',
+  },
+  'ludy_crm.order_return_claim.evidence_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional customer evidence note on a sales order return, exchange, or warranty claim; cleared on PDPL erasure of the contact or redacted on free-text match (#12631)',
+  },
+  'ludy_crm.order_return_claim.resolution_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal staff resolution note on a sales order return, exchange, or warranty claim; cleared on PDPL erasure of the contact or redacted on free-text match (#12631)',
   },
   // CRM Contact & Company profile tags (#11198): free-text labels cleared for erased persons and matching tags removed on mention redaction.
   'ludy_crm.party_profile.tags': {
@@ -2215,6 +2246,61 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Delivery notes on a project site material delivery receipt (#12551) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_items.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title on a project punch-list item (#12670) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_items.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Description on a project punch-list item (#12670) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_items.location': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Site location label on a project punch-list item (#12670) which may mention a person or unit; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_items.resolution_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Resolution note on a project punch-list item (#12670) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_item_photos.caption': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Caption on a project punch-list verification photo (#12670) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_item_photos.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Filename on a project punch-list verification photo (#12670) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_handovers.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title on a project client handover (#12670) which may mention a person; draft, ready, and voided handovers are redacted in place while signed handovers remain immutable until org purge',
+  },
+  'ludy_projects.project_handovers.scope_summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Scope summary on a project client handover (#12670) which may mention a person; draft, ready, and voided handovers are redacted in place while signed handovers remain immutable until org purge',
+  },
+  'ludy_projects.project_handovers.client_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client display name on a project client handover (#12670) which may name an individual; draft, ready, and voided handovers are redacted in place while signed handovers remain immutable until org purge',
+  },
+  'ludy_projects.project_handovers.client_contact': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client contact detail on a project client handover (#12670) which may carry a phone or email; draft, ready, and voided handovers are redacted in place while signed handovers remain immutable until org purge',
+  },
+  'ludy_projects.project_handovers.signed_by_client_name': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Client signatory name on an immutable signed project handover record (#12670); signed handovers cannot be altered in place and are removed on org purge',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -5179,6 +5265,32 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // Group session registrations linked to a person the value matches (#12628, Wave H2): mirror bookings above.
+  const seenGroupRegIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.group_session_registration.') && m.rowId !== null).map((m) => m.rowId!));
+  const groupRegEntry = PERSONAL_DATA_COLUMNS['ludy_crm.group_session_registration.visitor_name'];
+  const linkedGroupRegs = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT r.id,
+           pg_catalog.jsonb_build_object('id', r.id, 'session_id', r.session_id, 'party_id', r.party_id, 'status', r.status,
+             'visitor_name', r.visitor_name, 'email', r.email, 'phone', r.phone, 'note', r.note) AS row
+      FROM ludy_crm.group_session_registration r
+      JOIN ludy_kernel.party p ON p.org_id = r.org_id AND p.id = r.party_id
+     WHERE r.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND (r.visitor_name IS NOT NULL OR r.email IS NOT NULL OR r.phone IS NOT NULL OR r.note IS NOT NULL)
+     ORDER BY r.created_at DESC, r.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedGroupRegs.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedGroupRegs.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenGroupRegIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.group_session_registration.visitor_name',
+      handling: groupRegEntry.handling,
+      reason: 'A group session registration linked to a contact the value matches: its attendee name, email, phone and note are cleared with the contact, by the link',
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // External enrichment proposals linked to a person the value matches (#9548; exclude rows already redacted to '[đã xóa]').
   const seenExternalProposalIds = new Set(
     matches.filter((m) => m.column === 'ludy_crm.enrichment_external_proposal.proposed_value' && m.rowId !== null).map((m) => m.rowId!),
@@ -5673,6 +5785,90 @@ async function findPersonalData(
       });
     }
   }
+  // Sales Order return/exchange/warranty claims (#12631, Wave H5): add person-linked reason, evidence_note, and resolution_note not already matched by the generic free-text scan above.
+  const seenReturnReasonIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.order_return_claim.reason' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const seenReturnEvidenceIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.order_return_claim.evidence_note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const seenReturnResolutionIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.order_return_claim.resolution_note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const returnClaimRows = await sql<{
+    id: string;
+    has_reason: boolean;
+    has_evidence_note: boolean;
+    has_resolution_note: boolean;
+    row: Record<string, unknown>;
+  }>`
+    SELECT DISTINCT ON (orc.id)
+           orc.id,
+           (orc.reason <> ${REDACTED_MARK}) AS has_reason,
+           (orc.evidence_note IS NOT NULL) AS has_evidence_note,
+           (orc.resolution_note IS NOT NULL) AS has_resolution_note,
+           pg_catalog.jsonb_build_object(
+             'id', orc.id,
+             'party_id', orc.party_id,
+             'sales_order_id', orc.sales_order_id,
+             'claim_type', orc.claim_type,
+             'status', orc.status,
+             'reason', orc.reason,
+             'evidence_note', orc.evidence_note,
+             'resolution_note', orc.resolution_note
+           ) AS row
+      FROM ludy_crm.order_return_claim orc
+      JOIN ludy_crm.sales_order so ON so.org_id = orc.org_id AND so.id = orc.sales_order_id
+      JOIN ludy_kernel.party lp
+        ON lp.org_id = orc.org_id
+       AND lp.kind = 'person'
+       AND lp.id IN (orc.party_id, so.party_id)
+     WHERE orc.org_id = ${orgId}::uuid
+       AND orc.erased_at IS NULL
+       AND (orc.reason <> ${REDACTED_MARK} OR orc.evidence_note IS NOT NULL OR orc.resolution_note IS NOT NULL)
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = orc.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
+     ORDER BY orc.id, orc.updated_at DESC
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (returnClaimRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  const returnReasonEntry = PERSONAL_DATA_COLUMNS['ludy_crm.order_return_claim.reason'];
+  const returnEvidenceEntry = PERSONAL_DATA_COLUMNS['ludy_crm.order_return_claim.evidence_note'];
+  const returnResolutionEntry = PERSONAL_DATA_COLUMNS['ludy_crm.order_return_claim.resolution_note'];
+  for (const r of returnClaimRows.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (r.has_reason && !seenReturnReasonIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.order_return_claim.reason',
+        handling: returnReasonEntry.handling,
+        reason: returnReasonEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+    if (r.has_evidence_note && !seenReturnEvidenceIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.order_return_claim.evidence_note',
+        handling: returnEvidenceEntry.handling,
+        reason: returnEvidenceEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+    if (r.has_resolution_note && !seenReturnResolutionIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.order_return_claim.resolution_note',
+        handling: returnResolutionEntry.handling,
+        reason: returnResolutionEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+  }
   // CRM Contact & Company profile tags (#11198): add person-linked non-empty tags not already matched by the generic free-text scan above.
   const seenPartyProfileTagIds = new Set(
     matches.filter((m) => m.column === 'ludy_crm.party_profile.tags' && m.rowId !== null).map((m) => m.rowId!),
@@ -6059,6 +6255,16 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_material_receipt.supplier_name',
   'ludy_projects.project_material_receipt.supplier_contact',
   'ludy_projects.project_material_receipt.notes',
+  'ludy_projects.project_punch_items.title',
+  'ludy_projects.project_punch_items.description',
+  'ludy_projects.project_punch_items.location',
+  'ludy_projects.project_punch_items.resolution_note',
+  'ludy_projects.project_punch_item_photos.caption',
+  'ludy_projects.project_punch_item_photos.filename',
+  'ludy_projects.project_handovers.title',
+  'ludy_projects.project_handovers.scope_summary',
+  'ludy_projects.project_handovers.client_name',
+  'ludy_projects.project_handovers.client_contact',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -6136,6 +6342,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.customer_feedback.comment',
   'ludy_crm.customer_feedback.display_name',
   'ludy_crm.customer_feedback.recovery_note',
+  'ludy_crm.order_return_claim.reason',
+  'ludy_crm.order_return_claim.evidence_note',
+  'ludy_crm.order_return_claim.resolution_note',
   'ludy_crm.custom_field_definition.name',
   'ludy_crm.custom_field_definition.options',
   'ludy_crm.custom_field_value.text_value',
@@ -6803,6 +7012,63 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
       add('ludy_crm.booking.prep_points', Number(b.prep_points));
     }
+    // Group session registrations (#12628, Wave H2): clear visitor fields, revoke public self-status token hash,
+    // and cancel erased waitlisted rows so they cannot block open seats for new public registrants.
+    const groupRegMatch = sql<boolean>`(${match('email', 'r.email') ?? never} OR ${match('phone', 'r.phone') ?? never}${linkedPartyIds.length > 0 ? sql` OR r.party_id IN (SELECT lp.id FROM ludy_kernel.party lp WHERE lp.org_id = r.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person')` : sql``})`;
+    const { rows: groupRegs } = await sql<{ id: string; visitor_name: boolean; email: boolean; phone: boolean; note: boolean }>`
+      UPDATE ludy_crm.group_session_registration r
+         SET visitor_name = NULL,
+             email = NULL,
+             phone = NULL,
+             note = NULL,
+             request_token_sha256 = NULL,
+             status = CASE WHEN r.status = 'waitlisted' THEN 'cancelled' ELSE r.status END,
+             waitlist_position = CASE WHEN r.status = 'waitlisted' THEN NULL ELSE r.waitlist_position END,
+             cancelled_at = CASE WHEN r.status = 'waitlisted' THEN COALESCE(r.cancelled_at, ${ctx.now}) ELSE r.cancelled_at END,
+             cancel_reason = CASE WHEN r.status = 'waitlisted' THEN 'erased' ELSE r.cancel_reason END,
+             updated_at = ${ctx.now}
+        FROM ludy_crm.group_session_registration o
+       WHERE o.org_id = r.org_id
+         AND o.id = r.id
+         AND r.org_id = ${ctx.orgId}::uuid
+         AND ${groupRegMatch}
+         AND (r.visitor_name IS NOT NULL OR r.email IS NOT NULL OR r.phone IS NOT NULL OR r.note IS NOT NULL OR r.request_token_sha256 IS NOT NULL OR r.status = 'waitlisted')
+       RETURNING r.id,
+                 o.visitor_name IS NOT NULL AS visitor_name,
+                 o.email IS NOT NULL AS email,
+                 o.phone IS NOT NULL AS phone,
+                 o.note IS NOT NULL AS note`.execute(ctx.trx);
+    for (const gr of groupRegs) {
+      add('ludy_crm.group_session_registration.visitor_name', Number(gr.visitor_name));
+      add('ludy_crm.group_session_registration.email', Number(gr.email));
+      add('ludy_crm.group_session_registration.phone', Number(gr.phone));
+      add('ludy_crm.group_session_registration.note', Number(gr.note));
+    }
+    if (groupRegs.length > 0) {
+      // Scrub queued/sent waitlist-offer mail payload, subject, and recipient address for erased registrations (#12628).
+      const { rows: clearedWaitlistMails } = await sql<{
+        had_payload: boolean;
+        had_subject: boolean;
+        had_to_address: boolean;
+      }>`
+        UPDATE ludy_kernel.mail_message m
+           SET payload = NULL,
+               subject = NULL,
+               to_address = NULL
+          FROM ludy_kernel.mail_message o
+         WHERE o.org_id = m.org_id
+           AND o.id = m.id
+           AND m.org_id = ${ctx.orgId}::uuid
+           AND m.source = 'crm.group_session.send_waitlist_offer'
+           AND m.source_id = ANY(${groupRegs.map((gr) => gr.id)}::uuid[])
+           AND (m.payload IS NOT NULL OR m.subject IS NOT NULL OR m.to_address IS NOT NULL)
+        RETURNING o.payload IS NOT NULL AS had_payload,
+                  o.subject IS NOT NULL AS had_subject,
+                  o.to_address IS NOT NULL AS had_to_address`.execute(ctx.trx);
+      add('ludy_kernel.mail_message.payload', clearedWaitlistMails.filter((m) => m.had_payload).length);
+      add('ludy_kernel.mail_message.subject', clearedWaitlistMails.filter((m) => m.had_subject).length);
+      add('ludy_kernel.mail_message.to_address', clearedWaitlistMails.filter((m) => m.had_to_address).length);
+    }
     // CRM Target Account, Contact Lifecycle Stage notes & tags (#9551 Slice 2, #11198): clear notes and tags on erased person parties (free-text mention redaction runs inside !shortNumber below).
     if (linkedPartyIds.length > 0) {
       const { rows: clearedPersonProfiles } = await sql<{ had_notes: boolean; had_tags: boolean }>`
@@ -7161,6 +7427,60 @@ export const personalDataErase = defineCommand({
         add('ludy_crm.customer_feedback.comment', clearedFeedback.filter((r) => r.had_comment).length);
         add('ludy_crm.customer_feedback.display_name', clearedFeedback.filter((r) => r.had_display_name).length);
         add('ludy_crm.customer_feedback.recovery_note', clearedFeedback.filter((r) => r.had_recovery_note).length);
+
+        const { rows: clearedReturnClaims } = await sql<{
+          had_reason: boolean;
+          had_evidence_note: boolean;
+          had_resolution_note: boolean;
+        }>`
+          WITH RECURSIVE cluster(id, depth) AS (
+            SELECT p.id, 0
+              FROM ludy_kernel.party p
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND (p.id = ANY(${linkedPartyIds}::uuid[]) OR p.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+               AND p.kind = 'person'
+            UNION
+            SELECT p.id, c.depth + 1
+              FROM cluster c
+              JOIN ludy_kernel.party p
+                ON p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of = c.id
+             WHERE c.depth < 10
+          )
+          UPDATE ludy_crm.order_return_claim orc
+             SET reason = ${REDACTED_MARK},
+                 evidence_note = NULL,
+                 resolution_note = NULL,
+                 erased_at = COALESCE(orc.erased_at, ${ctx.now}),
+                 updated_at = ${ctx.now}
+            FROM (
+              SELECT id, reason, evidence_note, resolution_note
+                FROM ludy_crm.order_return_claim
+               WHERE org_id = ${ctx.orgId}::uuid
+            ) o
+           WHERE orc.org_id = ${ctx.orgId}::uuid
+             AND orc.id = o.id
+             AND (
+               orc.party_id IN (SELECT id FROM cluster)
+               OR EXISTS (
+                 SELECT 1
+                   FROM ludy_crm.sales_order so
+                  WHERE so.org_id = orc.org_id
+                    AND so.id = orc.sales_order_id
+                    AND so.party_id IN (SELECT id FROM cluster)
+               )
+             )
+             AND (
+               orc.erased_at IS NULL
+               OR orc.reason <> ${REDACTED_MARK}
+               OR orc.evidence_note IS NOT NULL
+               OR orc.resolution_note IS NOT NULL
+             )
+           RETURNING (o.reason <> ${REDACTED_MARK}) AS had_reason,
+                     (o.evidence_note IS NOT NULL) AS had_evidence_note,
+                     (o.resolution_note IS NOT NULL) AS had_resolution_note`.execute(ctx.trx);
+        add('ludy_crm.order_return_claim.reason', clearedReturnClaims.filter((r) => r.had_reason).length);
+        add('ludy_crm.order_return_claim.evidence_note', clearedReturnClaims.filter((r) => r.had_evidence_note).length);
+        add('ludy_crm.order_return_claim.resolution_note', clearedReturnClaims.filter((r) => r.had_resolution_note).length);
       } finally {
         await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
       }
@@ -7477,10 +7797,10 @@ export const personalDataErase = defineCommand({
         add('ludy_kernel.task.description', erasedLinkedActivityTasks.filter((t) => t.description).length);
       }
     }
-    // Any engage proposals referencing an erased party or erased booking (such as crm.booking.create_approved and
-    // crm.booking.rebook_invite_approved, whose payloads may hold a free-text note): blank their payloads and reject
-    // pending ones via the definer sweep (#6604, #8185).
-    if (partyIdList.length > 0 || forgottenCpPartyIds.length > 0 || documentedCpPartyIds.length > 0 || bookings.length > 0) {
+    // Any engage proposals referencing an erased party, booking, or group session registration (such as
+    // crm.booking.create_approved, crm.booking.rebook_invite_approved, and crm.group_session.send_waitlist_offer_approved,
+    // whose payloads may hold free text): blank their payloads and reject pending ones via the definer sweep (#6604, #8185, #12628).
+    if (partyIdList.length > 0 || forgottenCpPartyIds.length > 0 || documentedCpPartyIds.length > 0 || bookings.length > 0 || groupRegs.length > 0) {
       const { rows: swept } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
       const erasedProposals = Number(swept[0]?.n ?? 0);
       if (erasedProposals > 0) add('ludy_kernel.proposal.payload', erasedProposals);
@@ -9899,6 +10219,143 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_material_receipt.supplier_contact', matReceiptRows.filter((r) => r.supplier_contact).length);
       add('ludy_projects.project_material_receipt.notes', matReceiptRows.filter((r) => r.notes).length);
 
+      const punchTitleMatch = freeTextMatch(probe, sql.ref('ppi.title'));
+      const punchDescMatch = freeTextMatch(probe, sql.ref('ppi.description'));
+      const punchLocMatch = freeTextMatch(probe, sql.ref('ppi.location'));
+      const punchResMatch = freeTextMatch(probe, sql.ref('ppi.resolution_note'));
+      const { rows: punchRows } = await sql<{
+        title: boolean;
+        description: boolean;
+        location: boolean;
+        resolution_note: boolean;
+      }>`
+        UPDATE ludy_projects.project_punch_items ppi
+           SET title = CASE
+                         WHEN ${punchTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ppi.title'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE ppi.title
+                       END,
+               description = CASE
+                               WHEN ${punchDescMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ppi.description'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_DESCRIPTION_MAX}::int)
+                               ELSE ppi.description
+                             END,
+               location = CASE
+                            WHEN ${punchLocMatch}
+                              THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ppi.location'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_LOCATION_MAX}::int)
+                            ELSE ppi.location
+                          END,
+               resolution_note = CASE
+                                   WHEN ${punchResMatch}
+                                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ppi.resolution_note'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_RESOLUTION_NOTE_MAX}::int)
+                                   ELSE ppi.resolution_note
+                                 END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_punch_items o
+         WHERE o.org_id = ppi.org_id AND o.id = ppi.id AND ppi.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${punchTitleMatch}
+             OR ${punchDescMatch}
+             OR ${punchLocMatch}
+             OR ${punchResMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   ${freeTextMatch(probe, sql.ref('o.description'))} AS description,
+                   ${freeTextMatch(probe, sql.ref('o.location'))} AS location,
+                   ${freeTextMatch(probe, sql.ref('o.resolution_note'))} AS resolution_note`.execute(ctx.trx);
+      add('ludy_projects.project_punch_items.title', punchRows.filter((r) => r.title).length);
+      add('ludy_projects.project_punch_items.description', punchRows.filter((r) => r.description).length);
+      add('ludy_projects.project_punch_items.location', punchRows.filter((r) => r.location).length);
+      add('ludy_projects.project_punch_items.resolution_note', punchRows.filter((r) => r.resolution_note).length);
+
+      const punchPhotoCaptionMatch = freeTextMatch(probe, sql.ref('ppip.caption'));
+      const punchPhotoFilenameMatch = freeTextMatch(probe, sql.ref('ppip.filename'));
+      const { rows: punchPhotoRows } = await sql<{
+        caption: boolean;
+        filename: boolean;
+      }>`
+        UPDATE ludy_projects.project_punch_item_photos ppip
+           SET caption = CASE
+                           WHEN ${punchPhotoCaptionMatch}
+                             THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ppip.caption'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_PHOTO_CAPTION_MAX}::int)
+                           ELSE ppip.caption
+                         END,
+               filename = CASE
+                            WHEN ${punchPhotoFilenameMatch}
+                              THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ppip.filename'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_PHOTO_FILENAME_MAX}::int)
+                            ELSE ppip.filename
+                          END
+          FROM ludy_projects.project_punch_item_photos o
+         WHERE o.org_id = ppip.org_id AND o.id = ppip.id AND ppip.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${punchPhotoCaptionMatch}
+             OR ${punchPhotoFilenameMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.caption'))} AS caption,
+                   ${freeTextMatch(probe, sql.ref('o.filename'))} AS filename`.execute(ctx.trx);
+      add('ludy_projects.project_punch_item_photos.caption', punchPhotoRows.filter((r) => r.caption).length);
+      add('ludy_projects.project_punch_item_photos.filename', punchPhotoRows.filter((r) => r.filename).length);
+
+      // Signed handovers are strictly immutable per DB trigger project_handovers_signed_immutable (#12670),
+      // so in-place redaction skips status = 'signed' rows (removed on org purge).
+      const handoverTitleMatch = freeTextMatch(probe, sql.ref('ph.title'));
+      const handoverScopeMatch = freeTextMatch(probe, sql.ref('ph.scope_summary'));
+      const handoverClientNameMatch = freeTextMatch(probe, sql.ref('ph.client_name'));
+      const handoverClientContactMatch = freeTextMatch(probe, sql.ref('ph.client_contact'));
+      const { rows: handoverRows } = await sql<{
+        title: boolean;
+        scope_summary: boolean;
+        client_name: boolean;
+        client_contact: boolean;
+      }>`
+        UPDATE ludy_projects.project_handovers ph
+           SET title = CASE
+                         WHEN ${handoverTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ph.title'), REDACTED_MARK)}, ${PROJECT_HANDOVER_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE ph.title
+                       END,
+               scope_summary = CASE
+                                 WHEN ${handoverScopeMatch}
+                                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ph.scope_summary'), REDACTED_MARK)}, ${PROJECT_HANDOVER_SCOPE_SUMMARY_MAX}::int)
+                                 ELSE ph.scope_summary
+                               END,
+               client_name = CASE
+                               WHEN ${handoverClientNameMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ph.client_name'), REDACTED_MARK)}, ${PROJECT_HANDOVER_CLIENT_NAME_MAX}::int)
+                               ELSE ph.client_name
+                             END,
+               client_contact = CASE
+                                  WHEN ${handoverClientContactMatch}
+                                    THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ph.client_contact'), REDACTED_MARK)}, ${PROJECT_HANDOVER_CLIENT_CONTACT_MAX}::int)
+                                  ELSE ph.client_contact
+                                END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_handovers o
+         WHERE o.org_id = ph.org_id
+           AND o.id = ph.id
+           AND ph.org_id = ${ctx.orgId}::uuid
+           AND ph.status <> 'signed'
+           AND (
+             ${handoverTitleMatch}
+             OR ${handoverScopeMatch}
+             OR ${handoverClientNameMatch}
+             OR ${handoverClientContactMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   ${freeTextMatch(probe, sql.ref('o.scope_summary'))} AS scope_summary,
+                   ${freeTextMatch(probe, sql.ref('o.client_name'))} AS client_name,
+                   ${freeTextMatch(probe, sql.ref('o.client_contact'))} AS client_contact`.execute(ctx.trx);
+      add('ludy_projects.project_handovers.title', handoverRows.filter((r) => r.title).length);
+      add('ludy_projects.project_handovers.scope_summary', handoverRows.filter((r) => r.scope_summary).length);
+      add('ludy_projects.project_handovers.client_name', handoverRows.filter((r) => r.client_name).length);
+      add('ludy_projects.project_handovers.client_contact', handoverRows.filter((r) => r.client_contact).length);
+
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));
       const portalFbReplyMatch = freeTextMatch(probe, sql.ref('pf.reply_body'));
@@ -11695,6 +12152,42 @@ export const personalDataErase = defineCommand({
              AND ${feedbackRecoveryPred}
            RETURNING cf.id`.execute(ctx.trx);
         add('ludy_crm.customer_feedback.recovery_note', redactedFeedbackRecoveryNotes.length);
+
+        // Sales Order return/exchange/warranty claims (#12631, Wave H5): redact third-party free-text mentions
+        // in reason, evidence_note, and resolution_note inside the ludy.pdpl_erase guard window.
+        const returnReasonPred = freeTextMatch(probe, sql.ref('orc.reason'));
+        const returnEvidencePred = freeTextMatch(probe, sql.ref('orc.evidence_note'));
+        const returnResolutionPred = freeTextMatch(probe, sql.ref('orc.resolution_note'));
+
+        const { rows: redactedReturnReasons } = await sql<{ id: string }>`
+          UPDATE ludy_crm.order_return_claim orc
+             SET reason = COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('orc.reason'), REDACTED_MARK)}, 1000)), ''), ${REDACTED_MARK}),
+                 updated_at = ${ctx.now}
+           WHERE orc.org_id = ${ctx.orgId}::uuid
+             AND orc.reason <> ${REDACTED_MARK}
+             AND ${returnReasonPred}
+           RETURNING orc.id`.execute(ctx.trx);
+        add('ludy_crm.order_return_claim.reason', redactedReturnReasons.length);
+
+        const { rows: redactedReturnEvidence } = await sql<{ id: string }>`
+          UPDATE ludy_crm.order_return_claim orc
+             SET evidence_note = NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('orc.evidence_note'), REDACTED_MARK)}, 500)), ''),
+                 updated_at = ${ctx.now}
+           WHERE orc.org_id = ${ctx.orgId}::uuid
+             AND orc.evidence_note IS NOT NULL
+             AND ${returnEvidencePred}
+           RETURNING orc.id`.execute(ctx.trx);
+        add('ludy_crm.order_return_claim.evidence_note', redactedReturnEvidence.length);
+
+        const { rows: redactedReturnResolution } = await sql<{ id: string }>`
+          UPDATE ludy_crm.order_return_claim orc
+             SET resolution_note = NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('orc.resolution_note'), REDACTED_MARK)}, 1000)), ''),
+                 updated_at = ${ctx.now}
+           WHERE orc.org_id = ${ctx.orgId}::uuid
+             AND orc.resolution_note IS NOT NULL
+             AND ${returnResolutionPred}
+           RETURNING orc.id`.execute(ctx.trx);
+        add('ludy_crm.order_return_claim.resolution_note', redactedReturnResolution.length);
       } finally {
         await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
       }

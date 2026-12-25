@@ -4,7 +4,7 @@
 // Balance Sheet / Statement of Financial Position, Income Statement / Profit and Loss Account / Statement
 // of Profit or Loss, and Direct Cash Flow Statement in org baseCurrency with balanced/diff status badges
 // and a deterministic Ly active-standard context card (100% AI-off, zero coworker chat buttons, zero HTKK XML).
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ACCOUNTING_STANDARD_META,
@@ -20,6 +20,8 @@ import {
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
@@ -31,6 +33,16 @@ import {
   openPrintableInternationalStatements,
   sameOriginStylesheetHrefs,
 } from '../../lib/intl-statements-print.ts';
+import {
+  buildInternationalStatementsCsv,
+  computeInternationalFinancialRatios,
+  downloadInternationalStatementsCsv,
+  formatIntlRatioMultiple,
+  formatIntlRatioPercent,
+  internationalStatementsCsvFilename,
+  type IntlFinancialRatioItem,
+  type IntlRatioKey,
+} from '../../lib/intl-statements-ratios-csv.ts';
 import { columnAmount, type StatementCompare, type StatementComparison } from '../../lib/ledger.ts';
 import {
   computeFallbackLineVariance,
@@ -54,6 +66,7 @@ export interface InternationalStatementLineClick {
 export interface InternationalStatementsPanelProps {
   international: InternationalStatementsPayload;
   period: { from: string; to: string; period?: string; kind?: 'month' | 'quarter' | 'year' };
+  slug?: string | undefined;
   orgName?: string | undefined;
   legalEntityId?: string | undefined;
   orgMatchesSlug?: boolean | undefined;
@@ -731,9 +744,109 @@ function InternationalCashFlowSection({
   );
 }
 
+function ratioHintKey(key: IntlRatioKey): 'marginBasis' | 'liquidityBasis' | 'workingCapitalBasis' | 'leverageBasis' {
+  if (key === 'current_ratio') return 'liquidityBasis';
+  if (key === 'net_working_capital') return 'workingCapitalBasis';
+  if (key === 'debt_to_equity') return 'leverageBasis';
+  return 'marginBasis';
+}
+
+function ratioValueToneClass(item: IntlFinancialRatioItem): string {
+  if (item.value === null) return 'text-muted-foreground';
+  if (item.sign === 'negative') return 'text-destructive';
+  return 'text-foreground';
+}
+
+function InternationalStatementsRatioStrip({
+  international,
+  locale,
+  standardLabel,
+}: {
+  international: InternationalStatementsPayload;
+  locale: 'vi' | 'en';
+  standardLabel: string;
+}) {
+  const t = useTranslations('globalBooks');
+  const headingId = useId();
+  const ratios = useMemo(() => computeInternationalFinancialRatios(international), [international]);
+
+  return (
+    <section
+      className="space-y-3"
+      aria-labelledby={headingId}
+      data-testid="intl-statements-ratio-strip"
+    >
+      <div className="space-y-0.5">
+        <h2 id={headingId} className="text-base font-semibold text-foreground">
+          {t('statements.ratios.title')}
+        </h2>
+        <p className="text-xs text-subtle-foreground">
+          {t('statements.ratios.subtitle', {
+            standard: standardLabel,
+            currency: ratios.currency,
+          })}
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {ratios.items.map((item) => {
+          const metricLabel = t(`statements.ratios.items.${item.key}.label`);
+          const formulaText = t(`statements.ratios.items.${item.key}.formula`);
+          const infoText =
+            item.key === 'net_working_capital'
+              ? t('statements.ratios.items.net_working_capital.formulaInfo', { currency: ratios.currency })
+              : t(`statements.ratios.items.${item.key}.formulaInfo`);
+          const formattedValue =
+            item.value === null
+              ? t('statements.ratios.unavailable')
+              : item.kind === 'percent'
+                ? formatIntlRatioPercent(item.value, locale)
+                : item.kind === 'multiple'
+                  ? formatIntlRatioMultiple(item.value, locale)
+                  : formatMoney(item.value, locale, ratios.currency);
+          const subtitleText = item.unavailableReason
+            ? t(`statements.ratios.unavailableReasons.${item.unavailableReason}`)
+            : t(`statements.ratios.hints.${ratioHintKey(item.key)}`);
+
+          return (
+            <Card
+              key={item.key}
+              className="flex flex-col justify-between gap-2 p-4"
+              data-testid={`intl-ratio-card-${item.key}`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">{metricLabel}</span>
+                <InfoPopover
+                  label={t('statements.ratios.infoAria', { metric: metricLabel })}
+                  title={metricLabel}
+                >
+                  <p>{infoText}</p>
+                  <p className="mt-1 font-mono text-xs text-foreground">{formulaText}</p>
+                </InfoPopover>
+              </div>
+              <p
+                className={cn('text-xl font-semibold tabular-nums', ratioValueToneClass(item))}
+                data-testid={`intl-ratio-value-${item.key}`}
+              >
+                {item.kind === 'currency' && item.value !== null ? (
+                  <MoneyText>{formattedValue}</MoneyText>
+                ) : (
+                  formattedValue
+                )}
+              </p>
+              <p className="text-xs text-subtle-foreground">{subtitleText}</p>
+            </Card>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function InternationalStatementsPanel({
   international,
   period,
+  slug,
   orgName,
   legalEntityId,
   orgMatchesSlug = true,
@@ -757,12 +870,14 @@ export function InternationalStatementsPanel({
   const standardMeta = ACCOUNTING_STANDARD_META[international.regime];
   const { balanceSheet, incomeStatement, cashFlow } = international;
   const [pdfFallbackNotice, setPdfFallbackNotice] = useState(false);
+  const [csvExportError, setCsvExportError] = useState<string | null>(null);
   const [uncontrolledCompareMode, setUncontrolledCompareMode] = useState<InternationalCompareMode>('both');
 
   useEffect(() => {
     setPdfFallbackNotice(false);
+    setCsvExportError(null);
     setUncontrolledCompareMode('both');
-  }, [international.regime, legalEntityId, period.period]);
+  }, [slug, legalEntityId, international.regime, period.period, orgMatchesSlug]);
 
   const activeCompareMode = controlledCompareMode ?? uncontrolledCompareMode;
   const setCompareMode = (next: InternationalCompareMode) => {
@@ -860,6 +975,7 @@ export function InternationalStatementsPanel({
         : null;
 
   const handleExportPdf = () => {
+    if (!orgMatchesSlug) return;
     const rawHrefs =
       typeof document !== 'undefined'
         ? Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]')).map((el) => el.href)
@@ -889,6 +1005,126 @@ export function InternationalStatementsPanel({
     setPdfFallbackNotice(!opened);
   };
 
+  const handleExportCsv = () => {
+    if (!orgMatchesSlug) return;
+    setCsvExportError(null);
+    try {
+      const periodLabel = period.period ?? `${period.from} - ${period.to}`;
+      const csv = buildInternationalStatementsCsv({
+        international,
+        period,
+        orgName,
+        mixedCharts,
+        comparison,
+        cashFlowLastYear,
+        variance,
+        compareMode: activeCompareMode,
+        locale,
+        labels: {
+          headers: {
+            statement: t('statements.csv.headers.statement'),
+            section: t('statements.csv.headers.section'),
+            lineCode: t('statements.csv.headers.lineCode'),
+            lineItem: t('statements.csv.headers.lineItem'),
+            accounts: t('statements.csv.headers.accounts'),
+            unit: t('statements.csv.headers.unit'),
+            currentPeriod: t('statements.csv.headers.currentPeriod', { period: periodLabel }),
+            priorPeriodLabel: t('statements.csv.headers.priorPeriodLabel'),
+            priorAmount: t('statements.csv.headers.priorAmount'),
+            varianceAmount: t('statements.csv.headers.varianceAmount'),
+            variancePct: t('statements.csv.headers.variancePct'),
+            secondaryPeriodLabel: t('statements.csv.headers.secondaryPeriodLabel'),
+            secondaryPriorAmount: t('statements.csv.headers.secondaryPriorAmount'),
+            secondaryVarianceAmount: t('statements.csv.headers.secondaryVarianceAmount'),
+            secondaryVariancePct: t('statements.csv.headers.secondaryVariancePct'),
+            notes: t('statements.csv.headers.notes'),
+          },
+          sections: {
+            totals: t('statements.csv.sections.totals'),
+            summary: t('statements.csv.sections.summary'),
+            ratiosStatement: t('statements.csv.sections.ratiosStatement'),
+            ratiosSection: t('statements.csv.sections.ratiosSection'),
+            unmapped: t('statements.csv.sections.unmapped'),
+          },
+          comparisonLabels: {
+            startOfYear: comparison?.startOfYear
+              ? t('statements.csv.comparisonLabels.startOfYear', { date: comparison.startOfYear.asOf })
+              : '',
+            priorPeriod: comparison?.previous
+              ? t('statements.csv.comparisonLabels.priorPeriod', { period: comparison.previous.period })
+              : '',
+            priorYear: comparison?.lastYear
+              ? t(isYear ? 'statements.columns.priorYear' : 'statements.columns.priorYearPeriod', {
+                  period: comparison.lastYear.period,
+                })
+              : '',
+            cashFlowPriorYear: cashFlowLastYear
+              ? t(isYear ? 'statements.columns.priorYear' : 'statements.columns.priorYearPeriod', {
+                  period: cashFlowLastYear.period,
+                })
+              : '',
+          },
+          ratioNames: {
+            gross_margin: t('statements.ratios.items.gross_margin.label'),
+            operating_margin: t('statements.ratios.items.operating_margin.label'),
+            net_profit_margin: t('statements.ratios.items.net_profit_margin.label'),
+            current_ratio: t('statements.ratios.items.current_ratio.label'),
+            net_working_capital: t('statements.ratios.items.net_working_capital.label'),
+            debt_to_equity: t('statements.ratios.items.debt_to_equity.label'),
+          },
+          ratioFormulas: {
+            gross_margin: t('statements.ratios.items.gross_margin.formula'),
+            operating_margin: t('statements.ratios.items.operating_margin.formula'),
+            net_profit_margin: t('statements.ratios.items.net_profit_margin.formula'),
+            current_ratio: t('statements.ratios.items.current_ratio.formula'),
+            net_working_capital: t('statements.ratios.items.net_working_capital.formula'),
+            debt_to_equity: t('statements.ratios.items.debt_to_equity.formula'),
+          },
+          unavailableLabel: t('statements.csv.notAvailable'),
+          unavailableReasonLabels: {
+            zero_denominator: t('statements.ratios.unavailableReasons.zero_denominator'),
+            negative_denominator: t('statements.ratios.unavailableReasons.negative_denominator'),
+            invalid_input: t('statements.ratios.unavailableReasons.invalid_input'),
+          },
+          balanceStatus: {
+            balanced: t('statements.balanced'),
+            outOfBalance: (formattedDiff) => t('statements.outOfBalance', { diff: formattedDiff }),
+          },
+          sectionTotal: (sectionLabel) => t('statements.sectionTotal', { section: sectionLabel }),
+          metadata: {
+            statement: t('statements.csv.metadata.statement'),
+            section: t('statements.csv.metadata.section'),
+            entity: t('statements.csv.metadata.entity'),
+            standard: t('statements.csv.metadata.standard'),
+            period: t('statements.csv.metadata.period'),
+            currency: t('statements.csv.metadata.currency'),
+            balanceSheetStatus: t('statements.csv.metadata.balanceSheetStatus'),
+            cashFlowStatus: t('statements.csv.metadata.cashFlowStatus'),
+            warningLabel: t('statements.csv.metadata.warningLabel'),
+          },
+          warnings: {
+            mixedCharts: t('statements.csv.warnings.mixedCharts'),
+            compareUnbalanced: (column) => t('statements.compareUnbalanced', { column }),
+            compareUnmapped: (column, count) =>
+              t('statements.compareUnmapped', { column, count: String(count) }),
+          },
+        },
+      });
+      const filename = internationalStatementsCsvFilename({
+        regime: international.regime,
+        period: period.period ?? `${period.from}-${period.to}`,
+        orgSlug: slug,
+        orgName,
+      });
+      const started = downloadInternationalStatementsCsv(filename, csv);
+      if (!started) {
+        setCsvExportError(t('statements.csv.exportError'));
+      }
+    } catch {
+      setCsvExportError(t('statements.csv.exportError'));
+    }
+  };
+
   return (
     <div className="space-y-6" data-testid="international-statements-panel" data-regime={international.regime}>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -912,8 +1148,9 @@ export function InternationalStatementsPanel({
                 type="button"
                 variant="outline"
                 className="min-h-11"
+                disabled={!orgMatchesSlug}
                 loading={isExportingExcel}
-                onClick={onExportExcel}
+                onClick={orgMatchesSlug ? onExportExcel : undefined}
                 data-testid="intl-export-excel"
               >
                 {t('statements.exportExcel')}
@@ -923,6 +1160,18 @@ export function InternationalStatementsPanel({
               type="button"
               variant="outline"
               className="min-h-11"
+              disabled={!orgMatchesSlug}
+              aria-label={t('statements.csv.exportButtonAria', { standard: standardMeta.displayLabel })}
+              onClick={handleExportCsv}
+              data-testid="intl-export-csv"
+            >
+              {t('statements.csv.exportButton')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              disabled={!orgMatchesSlug}
               onClick={handleExportPdf}
               data-testid="intl-export-pdf"
             >
@@ -932,6 +1181,11 @@ export function InternationalStatementsPanel({
         </div>
       </div>
       {exportExcelError && <ErrorText>{exportExcelError}</ErrorText>}
+      {csvExportError && (
+        <div data-testid="intl-csv-export-error">
+          <ErrorText>{csvExportError}</ErrorText>
+        </div>
+      )}
       {pdfFallbackNotice && (
         <Alert className="border-border bg-muted/40 text-foreground" role="status" data-testid="intl-pdf-fallback-notice">
           {t('statements.pdfFallbackNotice')}
@@ -972,6 +1226,14 @@ export function InternationalStatementsPanel({
           )}
         </ul>
       </ProposalSurface>
+
+      {orgMatchesSlug ? (
+        <InternationalStatementsRatioStrip
+          international={international}
+          locale={locale}
+          standardLabel={standardMeta.displayLabel}
+        />
+      ) : null}
 
       {variance !== undefined && period.period ? (
         <StatementVarianceCommentaryCard

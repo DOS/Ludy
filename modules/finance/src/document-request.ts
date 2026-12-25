@@ -38,7 +38,7 @@ import { notifyMembers, ownersAndAdmins } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type Actor, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { bankLineStates, bankVoucherType, findBankLine } from './bank-match.ts';
-import { minorUnits, orgBookCurrency } from './book-currency.ts';
+import { minorUnits, orgLocale } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import {
   DOCUMENT_REQUEST_EXTENDED_DATE_DAYS,
@@ -492,6 +492,9 @@ export const documentRequestList = defineQuery({
       ]),
     );
 
+    const org = await orgLocale(ctx);
+    const isGlobalPack = org.localizationPack === 'global';
+    const defaultLocale = isGlobalPack ? 'en' : 'vi';
     const today = vietnamToday();
     const nowMs = Date.now();
     return rows.map((row) => {
@@ -534,6 +537,9 @@ export const documentRequestList = defineQuery({
                 dueDate: row.due_date,
                 overdue,
                 channel,
+                locale: defaultLocale,
+                isGlobalPack,
+                bookCurrency: org.baseCurrency,
               })
             : null,
       };
@@ -623,6 +629,9 @@ export const documentRequestMatchCandidates = defineQuery({
     }
 
     const legalEntityId = await resolveLegalEntity(ctx, req.legal_entity_id);
+    const org = await orgLocale(ctx);
+    const isGlobalPack = org.localizationPack === 'global';
+    const locale = payload.language ?? (isGlobalPack ? 'en' : 'vi');
     const itemRows = await ctx.trx
       .selectFrom('ludy_finance.document_request_item as item')
       .innerJoin('ludy_finance.bank_line as line', (join) =>
@@ -780,6 +789,11 @@ export const documentRequestMatchCandidates = defineQuery({
         eligibleDocs,
         itemFileSet,
         generalFileSet,
+        {
+          bookCurrency: org.baseCurrency,
+          locale,
+          isGlobalPack,
+        },
       );
 
       const pendingFiles: DocumentRequestPendingFile[] = received.map((fid) => {
@@ -835,6 +849,9 @@ export const documentRequestMatchCandidates = defineQuery({
         dueDate: req.due_date,
         overdue,
         channel: req.channel as DocumentRequestChannel,
+        locale,
+        isGlobalPack,
+        bookCurrency: org.baseCurrency,
       }),
       items,
       generalFiles,
@@ -1005,7 +1022,9 @@ export const documentRequestApproveMatch = defineCommand({
       throw bankLineInvalidError();
     }
 
-    const bookCurrency = await orgBookCurrency(ctx);
+    const org = await orgLocale(ctx);
+    const bookCurrency = org.baseCurrency;
+    const isGlobalPack = org.localizationPack === 'global';
     const scale = minorUnits(bookCurrency);
     const lineAbs = money(line.amount).abs();
     if (lineAbs.decimalPlaces() > scale || lineAbs.greaterThanOrEqualTo('1e15') || lineAbs.isZero()) {
@@ -1024,7 +1043,13 @@ export const documentRequestApproveMatch = defineCommand({
     const counterAccount = payload.counterAccount ?? defaultCounterAccount(type, regime);
     const description =
       line.description.replace(/\s+/g, ' ').trim().slice(0, VOUCHER_DESCRIPTION_MAX).trim() ||
-      (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng');
+      (isGlobalPack
+        ? inflow
+          ? 'Bank receipt'
+          : 'Bank payment'
+        : inflow
+          ? 'Thu tiền qua ngân hàng'
+          : 'Chi tiền qua ngân hàng');
 
     const controlPrefix = isInternationalRegime(regime)
       ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')

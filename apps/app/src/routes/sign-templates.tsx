@@ -59,10 +59,12 @@ import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { GoogleDriveImportButton } from '../components/sign/google-drive-import-button.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignStandeeKitDialog } from '../components/sign/sign-standee-kit-dialog.tsx';
+import { QrStandeePosterModal } from '../components/sign/qr-standee-poster-modal.tsx';
 import {
   DuplicateTemplateDialog,
   type DuplicateTemplateSourceInfo,
 } from '../components/sign/duplicate-template-dialog.tsx';
+import { TemplateQuickPreviewModal } from '../components/sign/template-quick-preview-modal.tsx';
 import { SignSignerDryRunDialog } from '../components/sign/sign-signer-dry-run-dialog.tsx';
 import { nextFiltersAfterTemplateDuplicate } from '../lib/sign-duplicate-template.ts';
 import { SignFieldResponsesDrawer } from '../components/sign/sign-field-responses-drawer.tsx';
@@ -838,7 +840,10 @@ export function DirectLinkCard({
 }) {
   const t = useTranslations('sign.templates');
   const tStandee = useTranslations('sign.standeeKit');
+  const tStandeePoster = useTranslations('sign.standeePoster');
   const [standeeOpen, setStandeeOpen] = useState(false);
+  const [posterOpen, setPosterOpen] = useState(false);
+  const posterTriggerRef = useRef<HTMLButtonElement | null>(null);
   const eligibility = isDirectLinkEligible(detail);
   const { eligible, reason, nonCcCount } = eligibility;
   const enabled = Boolean(detail.directLink?.enabled);
@@ -852,6 +857,7 @@ export function DirectLinkCard({
   useEffect(() => {
     if (!canOpenStandeeKit) {
       setStandeeOpen(false);
+      setPosterOpen(false);
     }
   }, [canOpenStandeeKit, detail.template.id]);
 
@@ -949,7 +955,18 @@ export function DirectLinkCard({
                 )}
 
                 {canOpenStandeeKit ? (
-                  <div className="pt-1">
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button
+                      ref={posterTriggerRef}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 sm:min-h-9"
+                      onClick={() => setPosterOpen(true)}
+                      data-testid="sign-open-qr-standee-poster-btn"
+                    >
+                      {tStandeePoster('openButton')}
+                    </Button>
                     <Button
                       type="button"
                       variant="outline"
@@ -983,6 +1000,20 @@ export function DirectLinkCard({
                 accentColor={accentColor}
                 publicHubUrl={activePublicHubUrl}
                 freshDirectUrl={freshDirectUrl}
+              />
+            ) : null}
+
+            {posterOpen && canOpenStandeeKit ? (
+              <QrStandeePosterModal
+                key={`poster-${detail.template.id}`}
+                open={posterOpen}
+                onOpenChange={setPosterOpen}
+                documentTitle={detail.template.title}
+                companyName={orgName}
+                accentColor={accentColor}
+                publicHubUrl={activePublicHubUrl}
+                directUrl={freshDirectUrl}
+                triggerRef={posterTriggerRef}
               />
             ) : null}
 
@@ -1759,6 +1790,9 @@ export function SignTemplatesPage() {
   const dryRunTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [duplicateTarget, setDuplicateTarget] = useState<DuplicateTemplateSourceInfo | null>(null);
   const duplicateTriggerRef = useRef<HTMLElement | null>(null);
+  const [quickPreviewTarget, setQuickPreviewTarget] = useState<SignTemplateSummary | null>(null);
+  const quickPreviewTriggerRef = useRef<HTMLElement | null>(null);
+  const [pendingInstantiateTemplateId, setPendingInstantiateTemplateId] = useState<string | null>(null);
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -1889,6 +1923,8 @@ export function SignTemplatesPage() {
     setDrafterInitialKind(undefined);
     setDryRunOpen(false);
     setDuplicateTarget(null);
+    setQuickPreviewTarget(null);
+    setPendingInstantiateTemplateId(null);
     setFieldResponsesOpen(false);
   }, [slug, draftTracker]);
 
@@ -1964,6 +2000,12 @@ export function SignTemplatesPage() {
     queryFn: () => signApi.getTemplate(resolvedSelectedId!),
     enabled: Boolean(resolvedSelectedId),
     refetchInterval: (query) => shouldPollTemplateDetail(query.state.data),
+  });
+
+  const quickPreviewDetailQuery = useQuery({
+    queryKey: ['sign', 'templates', 'detail', quickPreviewTarget?.id ?? null],
+    queryFn: () => signApi.getTemplate(quickPreviewTarget!.id),
+    enabled: Boolean(quickPreviewTarget),
   });
 
   // A deep-linked UUID the org cannot read is let go once the list loaded without it (#8486).
@@ -3060,6 +3102,37 @@ export function SignTemplatesPage() {
     setSelectedId(templateId);
     setPendingStudioTemplateId(templateId);
   };
+
+  const openInstantiateRef = useRef(openInstantiateDialog);
+  openInstantiateRef.current = openInstantiateDialog;
+
+  useEffect(() => {
+    if (!pendingInstantiateTemplateId) return;
+    if (resolvedSelectedId !== pendingInstantiateTemplateId || detailQuery.error) {
+      setPendingInstantiateTemplateId(null);
+      return;
+    }
+    if (detail && detail.template.id === pendingInstantiateTemplateId) {
+      setPendingInstantiateTemplateId(null);
+      if (detail.template.status !== 'archived') {
+        openInstantiateRef.current();
+      }
+    }
+  }, [pendingInstantiateTemplateId, resolvedSelectedId, detail, detailQuery.error]);
+
+  const handleUseTemplateFromQuickPreview = (templateId: string) => {
+    if (!canWriteSign) return;
+    setQuickPreviewTarget(null);
+    pendingCreatedIdRef.current = null;
+    if (detail && detail.template.id === templateId) {
+      if (detail.template.status !== 'archived') {
+        openInstantiateDialog();
+      }
+      return;
+    }
+    setSelectedId(templateId);
+    setPendingInstantiateTemplateId(templateId);
+  };
   const autoSendAllowed = detail ? canAutoSendTemplate(detail) : false;
   const detectedTags = activeDoc?.detectedTags ?? detail?.template.detectedTags ?? [];
   const tplTagPlan = useMemo(() => {
@@ -3801,21 +3874,35 @@ export function SignTemplatesPage() {
                       </div>
                     ) : null}
                   </button>
-                  {canWriteSign ? (
-                    <div className="flex flex-wrap items-center justify-end gap-1 border-t border-border/60 px-2 py-1">
-                      {itemHealth.needsReview && itemCanOpenStudio ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="min-h-11 px-2.5 text-xs"
-                          aria-label={t('health.fixInStudioAria', { title: item.title })}
-                          onClick={(e) => handleJumpToStudio(item.id, e.currentTarget)}
-                          data-testid={`sign-tpl-card-fix-studio-${item.id}`}
-                        >
-                          {t('health.fixInStudioButton')}
-                        </Button>
-                      ) : null}
+                  <div className="flex flex-wrap items-center justify-end gap-1 border-t border-border/60 px-2 py-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-11 px-2.5 text-xs"
+                      aria-label={t('quickPreview.cardButtonAria', { title: item.title })}
+                      onClick={(e) => {
+                        quickPreviewTriggerRef.current = e.currentTarget;
+                        setQuickPreviewTarget(item);
+                      }}
+                      data-testid={`sign-tpl-card-quick-preview-${item.id}`}
+                    >
+                      {t('quickPreview.cardButton')}
+                    </Button>
+                    {canWriteSign && itemHealth.needsReview && itemCanOpenStudio ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 px-2.5 text-xs"
+                        aria-label={t('health.fixInStudioAria', { title: item.title })}
+                        onClick={(e) => handleJumpToStudio(item.id, e.currentTarget)}
+                        data-testid={`sign-tpl-card-fix-studio-${item.id}`}
+                      >
+                        {t('health.fixInStudioButton')}
+                      </Button>
+                    ) : null}
+                    {canWriteSign ? (
                       <Button
                         type="button"
                         variant="ghost"
@@ -3838,8 +3925,8 @@ export function SignTemplatesPage() {
                       >
                         {tSign('duplicateTemplate.cardButton')}
                       </Button>
-                    </div>
-                  ) : null}
+                    ) : null}
+                  </div>
                 </div>
               );
             })}
@@ -5091,6 +5178,30 @@ export function SignTemplatesPage() {
         </DialogContent>
       </Dialog>
 
+      <TemplateQuickPreviewModal
+        open={quickPreviewTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setQuickPreviewTarget(null);
+        }}
+        triggerRef={quickPreviewTriggerRef}
+        template={quickPreviewTarget}
+        detail={
+          quickPreviewTarget && detail && detail.template.id === quickPreviewTarget.id
+            ? detail
+            : (quickPreviewDetailQuery.data ?? null)
+        }
+        canWrite={canWriteSign}
+        loadingDetail={
+          Boolean(quickPreviewTarget) &&
+          (quickPreviewDetailQuery.isLoading || quickPreviewDetailQuery.isFetching)
+        }
+        detailError={quickPreviewDetailQuery.error ? errorMessage(quickPreviewDetailQuery.error) : null}
+        onRetryDetail={() => {
+          void quickPreviewDetailQuery.refetch();
+        }}
+        onUseTemplate={handleUseTemplateFromQuickPreview}
+      />
+
       <DuplicateTemplateDialog
         open={duplicateTarget !== null}
         onOpenChange={(nextOpen) => {
@@ -5128,7 +5239,7 @@ export function SignTemplatesPage() {
             setStudioOpen(false);
           }}
           triggerRef={studioTriggerRef}
-          nestedDialogOpen={dryRunOpen || instOpen || archiveOpen || duplicateTarget !== null}
+          nestedDialogOpen={dryRunOpen || instOpen || archiveOpen || duplicateTarget !== null || quickPreviewTarget !== null}
           orgKey={slug ?? 'default'}
           templateId={detail.template.id}
           templateTitle={metaTitle.trim() || detail.template.title}

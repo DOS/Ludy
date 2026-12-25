@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import { HOUSEHOLD_DUE_KINDS, parseTrackerAlertTerms, TAX_OBLIGATIONS, WEEKLY_TRACKED_MAX, type HouseholdDueKind, type TaxObligation } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, HOUSEHOLD_DUE_KINDS, parseTrackerAlertTerms, TAX_OBLIGATIONS, WEEKLY_TRACKED_MAX, type CoworkerKey, type HouseholdDueKind, type TaxObligation } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
@@ -230,8 +230,11 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.telegram_chat_displaced');
       case 'kernel.ai_budget':
         return n.detail.level === 'stop' ? t('text.ai_budget_stop') : t('text.ai_budget_warn', { percent: n.detail.percent ?? '' });
-      case 'kernel.coworker_provision_stuck':
-        return t(n.detail.action === 'remove' ? 'text.coworker_provision_stuck_remove' : 'text.coworker_provision_stuck_provision');
+      case 'kernel.coworker_provision_stuck': {
+        const key = n.detail.coworkerKey;
+        const name = key && Object.hasOwn(COWORKER_ROSTER, key) ? COWORKER_ROSTER[key as CoworkerKey] : COWORKER_ROSTER.gm;
+        return t(n.detail.action === 'remove' ? 'text.coworker_provision_stuck_remove' : 'text.coworker_provision_stuck_provision', { name });
+      }
       case 'kernel.mcp_engage_reads':
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
       case 'email.guard_paused':
@@ -318,8 +321,11 @@ export function useNotificationTitle() {
         return titles('kernel_channel_expired');
       case 'kernel.telegram_chat_displaced':
         return titles('kernel_telegram_chat_displaced');
-      case 'kernel.coworker_provision_stuck':
-        return titles('kernel_coworker_provision_stuck');
+      case 'kernel.coworker_provision_stuck': {
+        const key = n.detail.coworkerKey;
+        const name = key && Object.hasOwn(COWORKER_ROSTER, key) ? COWORKER_ROSTER[key as CoworkerKey] : COWORKER_ROSTER.gm;
+        return titles('kernel_coworker_provision_stuck', { name });
+      }
       case 'kernel.mcp_engage_reads':
         return titles('kernel_mcp_engage_reads');
       case 'email.guard_paused':

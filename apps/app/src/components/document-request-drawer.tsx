@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { useTranslations } from 'use-intl';
-import { vietnamToday, type BankLine, type DocumentRequestCreateResult } from '@ludy/kernel-contract';
+import {
+  isGlobalPack,
+  vietnamToday,
+  type BankLine,
+  type DocumentRequestCreateResult,
+  type LocalizationPack,
+} from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
@@ -14,7 +20,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { copyText, documentRequestShareUrl } from '../lib/document-request-link.ts';
 import { toast } from '../lib/toast.ts';
-import { useFormat } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { DateInput } from './date-input.tsx';
 
 export type DocumentRequestDrawerChannel = 'zalo_copy' | 'link';
@@ -24,7 +30,36 @@ export interface CreatedUploadLink {
   expiresAt: string | null;
 }
 
+export function defaultDocumentRequestDrawerChannel(isGlobalOrg: boolean): DocumentRequestDrawerChannel {
+  return isGlobalOrg ? 'link' : 'zalo_copy';
+}
+
+interface OrgDetailShape {
+  slug?: string | undefined;
+  baseCurrency?: string | undefined;
+  localizationPack?: LocalizationPack | null | undefined;
+  countryCode?: string | undefined;
+}
+
+function safeOrgQueryOptions(): UseQueryOptions<OrgDetailShape | undefined> {
+  try {
+    const raw =
+      typeof orpc?.org?.get?.queryOptions === 'function' ? orpc.org.get.queryOptions() : null;
+    if (raw && typeof raw === 'object' && Array.isArray((raw as { queryKey?: unknown }).queryKey)) {
+      return raw as UseQueryOptions<OrgDetailShape | undefined>;
+    }
+  } catch {
+    // Fallback when rendered under minimal test mocks without orpc.org.get.queryOptions.
+  }
+  return {
+    queryKey: ['org', 'get'] as const,
+    queryFn: async (): Promise<OrgDetailShape | undefined> => undefined,
+    enabled: false,
+  };
+}
+
 export function DocumentRequestDrawer({
+  slug,
   bankLines,
   legalEntityId,
   open,
@@ -34,8 +69,11 @@ export function DocumentRequestDrawer({
   initialCreatedLink,
   initialRecipientName,
   initialNote,
+  isGlobalPack: isGlobalPackProp,
+  bookCurrency: bookCurrencyProp,
   onCreated,
 }: {
+  slug?: string | undefined;
   bankLines: readonly BankLine[];
   legalEntityId: string;
   open: boolean;
@@ -45,41 +83,119 @@ export function DocumentRequestDrawer({
   initialCreatedLink?: CreatedUploadLink | null | undefined;
   initialRecipientName?: string | undefined;
   initialNote?: string | undefined;
+  isGlobalPack?: boolean | undefined;
+  bookCurrency?: string | undefined;
   onCreated?: ((result: DocumentRequestCreateResult) => void) | undefined;
 }) {
   const t = useTranslations('bank');
   const tCommon = useTranslations('common');
   const f = useFormat();
+  const contextCurrency = useOrgCurrency();
+
+  const orgQuery = useQuery<OrgDetailShape | undefined>(safeOrgQueryOptions());
+  const orgData = orgQuery.data;
+  // Fail-closed org slug guard when slug is supplied: never leak stale cached Global/VN pack or currency across an org switch.
+  const orgMismatchedSlug = Boolean(slug && orgData?.slug && orgData.slug !== slug);
+  const orgMatchesSlug = slug ? Boolean(orgData?.slug === slug) : Boolean(orgData);
+  const orgBlocked = Boolean(slug && !orgMatchesSlug);
+
+  const isGlobalOrg =
+    isGlobalPackProp !== undefined
+      ? isGlobalPackProp && !orgBlocked
+      : orgMatchesSlug && isGlobalPack(orgData);
+
+  const effectiveBookCurrency = orgBlocked
+    ? 'VND'
+    : normalizeOrgCurrency(
+        bookCurrencyProp ??
+          (orgMatchesSlug && orgData?.baseCurrency ? orgData.baseCurrency : contextCurrency),
+      );
+
+  const defaultChannel = defaultDocumentRequestDrawerChannel(isGlobalOrg);
 
   const [recipientName, setRecipientName] = useState(() => initialRecipientName ?? '');
-  const [channel, setChannel] = useState<DocumentRequestDrawerChannel>('zalo_copy');
+  const [channel, setChannel] = useState<DocumentRequestDrawerChannel>(() => defaultChannel);
   const [includeUploadLink, setIncludeUploadLink] = useState(true);
   const [dueDate, setDueDate] = useState<string | undefined>();
   const [note, setNote] = useState(() => initialNote ?? '');
 
   const [createdLink, setCreatedLink] = useState<CreatedUploadLink | null>(initialCreatedLink ?? null);
-  const [copiedZalo, setCopiedZalo] = useState(false);
+  const [copiedMessage, setCopiedMessage] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const prevOpenRef = useRef(open);
+  const prevScopeRef = useRef(`${slug ?? ''}:${legalEntityId}`);
+  const defaultChannelRef = useRef(defaultChannel);
+  defaultChannelRef.current = defaultChannel;
+  const initialValuesRef = useRef({ initialRecipientName, initialNote, initialCreatedLink });
+  initialValuesRef.current = { initialRecipientName, initialNote, initialCreatedLink };
+  const userPickedChannelRef = useRef(false);
+  const copyMessageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyLinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearCopyTimers = () => {
+    if (copyMessageTimerRef.current) {
+      clearTimeout(copyMessageTimerRef.current);
+      copyMessageTimerRef.current = null;
+    }
+    if (copyLinkTimerRef.current) {
+      clearTimeout(copyLinkTimerRef.current);
+      copyLinkTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearCopyTimers();
+    };
+  }, []);
+
+  // Reset form state strictly on tenant or legal-entity switch so org query resolution never wipes typed drafts or created links.
+  useEffect(() => {
+    const nextScope = `${slug ?? ''}:${legalEntityId}`;
+    if (prevScopeRef.current === nextScope) return;
+    prevScopeRef.current = nextScope;
+    clearCopyTimers();
+    userPickedChannelRef.current = false;
+    setRecipientName(initialValuesRef.current.initialRecipientName ?? '');
+    setChannel(defaultChannelRef.current);
+    setIncludeUploadLink(true);
+    setNote(initialValuesRef.current.initialNote ?? '');
+    setDueDate(undefined);
+    setCreatedLink(initialValuesRef.current.initialCreatedLink ?? null);
+    setCopiedLink(false);
+    setCopiedMessage(false);
+  }, [slug, legalEntityId]);
 
   useEffect(() => {
     if (open && !prevOpenRef.current) {
-      setRecipientName(initialRecipientName ?? '');
-      setChannel('zalo_copy');
+      clearCopyTimers();
+      userPickedChannelRef.current = false;
+      setRecipientName(initialValuesRef.current.initialRecipientName ?? '');
+      setChannel(defaultChannelRef.current);
       setIncludeUploadLink(true);
-      setNote(initialNote ?? '');
+      setNote(initialValuesRef.current.initialNote ?? '');
       setDueDate(undefined);
-      setCreatedLink(initialCreatedLink ?? null);
+      setCreatedLink(initialValuesRef.current.initialCreatedLink ?? null);
       setCopiedLink(false);
-      setCopiedZalo(false);
+      setCopiedMessage(false);
     }
     prevOpenRef.current = open;
-  }, [open, initialRecipientName, initialNote, initialCreatedLink]);
+  }, [open]);
+
+  // If org pack resolves while the drawer is open and the user hasn't picked a channel manually, sync to the org default.
+  useEffect(() => {
+    if (!userPickedChannelRef.current) {
+      setChannel(defaultChannel);
+    }
+  }, [defaultChannel]);
 
   const shouldGenerateLink = channel === 'link' || includeUploadLink;
 
   const { mutate: createRequest, isPending } = useMutation({
     mutationFn: async (): Promise<DocumentRequestCreateResult> => {
+      if (orgBlocked || orgMismatchedSlug) {
+        throw new Error(t('document_request_failed'));
+      }
       return client.financeDocumentRequests.create({
         legalEntityId,
         bankLineIds: bankLines.map((l) => l.id),
@@ -108,7 +224,7 @@ export function DocumentRequestDrawer({
       } else {
         setCreatedLink(null);
         setCopiedLink(false);
-        setCopiedZalo(false);
+        setCopiedMessage(false);
         onOpenChange(false);
       }
     },
@@ -120,9 +236,10 @@ export function DocumentRequestDrawer({
   const handleOpenChange = (next: boolean) => {
     if (!next && isPending) return;
     if (!next) {
+      clearCopyTimers();
       setCreatedLink(null);
       setCopiedLink(false);
-      setCopiedZalo(false);
+      setCopiedMessage(false);
     }
     onOpenChange(next);
   };
@@ -133,7 +250,7 @@ export function DocumentRequestDrawer({
     if (note.trim()) parts.push(note.trim());
     const linesText = [
       t('document_request_message_lines_heading'),
-      ...shown.map((l) => `- ${f.date(l.date)}: ${f.money(l.amount)} - ${l.description}`),
+      ...shown.map((l) => `- ${f.date(l.date)}: ${f.money(l.amount, effectiveBookCurrency)} - ${l.description}`),
     ];
     if (maxLines !== undefined && bankLines.length > maxLines) {
       linesText.push(t('document_request_message_more', { count: String(bankLines.length - maxLines) }));
@@ -145,12 +262,13 @@ export function DocumentRequestDrawer({
     return parts.join('\n\n');
   };
 
-  const handleCopyZalo = async () => {
+  const handleCopyMessage = async () => {
     const text = `${formatMessage(undefined, createdLink?.url)}\n`;
     const ok = await copyText(text, { clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined });
     if (ok) {
-      setCopiedZalo(true);
-      setTimeout(() => setCopiedZalo(false), 2000);
+      setCopiedMessage(true);
+      if (copyMessageTimerRef.current) clearTimeout(copyMessageTimerRef.current);
+      copyMessageTimerRef.current = setTimeout(() => setCopiedMessage(false), 2000);
     } else {
       toast(tCommon('copy_failed'), 'error');
     }
@@ -161,11 +279,30 @@ export function DocumentRequestDrawer({
     const ok = await copyText(createdLink.url, { clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined });
     if (ok) {
       setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
+      if (copyLinkTimerRef.current) clearTimeout(copyLinkTimerRef.current);
+      copyLinkTimerRef.current = setTimeout(() => setCopiedLink(false), 2000);
     } else {
       toast(tCommon('copy_failed'), 'error');
     }
   };
+
+  const formatExpiresDate = (iso: string): string => {
+    const ymd = isGlobalOrg ? iso.slice(0, 10) : vietnamToday(new Date(iso));
+    return f.date(ymd);
+  };
+
+  const copyChannelLabel = isGlobalOrg
+    ? t('document_request_channel_copy_message')
+    : t('channel_zalo_copy');
+  const previewHeading = isGlobalOrg
+    ? t('document_request_preview_message')
+    : t('preview_zalo');
+  const previewWithLinkHeading = isGlobalOrg
+    ? t('document_request_preview_message_with_link')
+    : t('preview_zalo_with_link');
+  const copyMessageButtonLabel = isGlobalOrg
+    ? t('document_request_copy_message')
+    : t('copy');
 
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
@@ -190,7 +327,7 @@ export function DocumentRequestDrawer({
                   <p className="text-xs text-muted-foreground">{t('upload_link_once_notice')}</p>
                   {createdLink.expiresAt && (
                     <p className="text-xs text-muted-foreground">
-                      {t('upload_link_expires', { date: f.date(vietnamToday(new Date(createdLink.expiresAt))) })}
+                      {t('upload_link_expires', { date: formatExpiresDate(createdLink.expiresAt) })}
                     </p>
                   )}
                 </div>
@@ -202,8 +339,8 @@ export function DocumentRequestDrawer({
                     className="min-h-11 font-mono text-xs"
                     onFocus={(e) => e.currentTarget.select()}
                   />
-                  <Button type="button" onClick={() => void handleCopyLink()} className="min-h-11 shrink-0">
-                    {copiedLink ? <ProjectIcon name="check" className="mr-2 h-4 w-4" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" />}
+                  <Button type="button" onClick={() => void handleCopyLink()} className="min-h-11 shrink-0 focus-visible:ring-2">
+                    {copiedLink ? <ProjectIcon name="check" className="mr-2 h-4 w-4" aria-hidden="true" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" aria-hidden="true" />}
                     {copiedLink ? t('copied') : t('copy_upload_link')}
                   </Button>
                 </div>
@@ -212,10 +349,10 @@ export function DocumentRequestDrawer({
               {bankLines.length > 0 && (
                 <div className="rounded-md border border-border bg-muted/30 p-4">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-foreground">{t('preview_zalo_with_link')}</span>
-                    <Button type="button" variant="outline" size="sm" onClick={() => void handleCopyZalo()} className="min-h-11">
-                      {copiedZalo ? <ProjectIcon name="check" className="mr-2 h-4 w-4" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" />}
-                      {copiedZalo ? t('copied') : t('copy_zalo_with_link')}
+                    <span className="text-sm font-medium text-foreground">{previewWithLinkHeading}</span>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void handleCopyMessage()} className="min-h-11 focus-visible:ring-2">
+                      {copiedMessage ? <ProjectIcon name="check" className="mr-2 h-4 w-4" aria-hidden="true" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" aria-hidden="true" />}
+                      {copiedMessage ? t('copied') : t('copy_zalo_with_link')}
                     </Button>
                   </div>
                   <div className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
@@ -225,7 +362,7 @@ export function DocumentRequestDrawer({
               )}
             </SheetBody>
             <SheetFooter>
-              <Button type="button" onClick={() => handleOpenChange(false)} className="min-h-11">
+              <Button type="button" onClick={() => handleOpenChange(false)} className="min-h-11 focus-visible:ring-2">
                 {t('done')}
               </Button>
             </SheetFooter>
@@ -245,13 +382,23 @@ export function DocumentRequestDrawer({
                   value={channel}
                   onChange={(e) => {
                     const next = e.target.value === 'link' ? 'link' : 'zalo_copy';
+                    userPickedChannelRef.current = true;
                     setChannel(next);
                     if (next === 'link') setIncludeUploadLink(true);
                   }}
                   className="min-h-11"
                 >
-                  <NativeSelectOption value="zalo_copy">{t('channel_zalo_copy')}</NativeSelectOption>
-                  <NativeSelectOption value="link">{t('channel_link')}</NativeSelectOption>
+                  {isGlobalOrg ? (
+                    <>
+                      <NativeSelectOption value="link">{t('channel_link')}</NativeSelectOption>
+                      <NativeSelectOption value="zalo_copy">{copyChannelLabel}</NativeSelectOption>
+                    </>
+                  ) : (
+                    <>
+                      <NativeSelectOption value="zalo_copy">{copyChannelLabel}</NativeSelectOption>
+                      <NativeSelectOption value="link">{t('channel_link')}</NativeSelectOption>
+                    </>
+                  )}
                 </NativeSelect>
               </div>
 
@@ -279,10 +426,10 @@ export function DocumentRequestDrawer({
               {bankLines.length > 0 && (
                 <div className="rounded-md border border-border bg-muted/30 p-4">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-foreground">{t('preview_zalo')}</span>
-                    <Button type="button" variant="outline" size="sm" onClick={() => void handleCopyZalo()} className="min-h-11">
-                      {copiedZalo ? <ProjectIcon name="check" className="mr-2 h-4 w-4" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" />}
-                      {copiedZalo ? t('copied') : t('copy')}
+                    <span className="text-sm font-medium text-foreground">{previewHeading}</span>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void handleCopyMessage()} className="min-h-11 focus-visible:ring-2">
+                      {copiedMessage ? <ProjectIcon name="check" className="mr-2 h-4 w-4" aria-hidden="true" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" aria-hidden="true" />}
+                      {copiedMessage ? t('copied') : copyMessageButtonLabel}
                     </Button>
                   </div>
                   <div className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
@@ -297,8 +444,8 @@ export function DocumentRequestDrawer({
               )}
             </SheetBody>
             <SheetFooter>
-              <Button type="button" variant="outline" disabled={isPending} onClick={() => handleOpenChange(false)} className="min-h-11">{t('cancel')}</Button>
-              <Button type="button" onClick={() => createRequest()} disabled={!recipientName.trim() || isPending} className="min-h-11">
+              <Button type="button" variant="outline" disabled={isPending} onClick={() => handleOpenChange(false)} className="min-h-11 focus-visible:ring-2">{t('cancel')}</Button>
+              <Button type="button" onClick={() => createRequest()} disabled={!recipientName.trim() || isPending || orgBlocked} className="min-h-11 focus-visible:ring-2">
                 {isPending ? t('sending') : shouldGenerateLink ? t('create_request_and_link') : t('send_request')}
               </Button>
             </SheetFooter>

@@ -394,13 +394,22 @@ import {
   runKioskStatus,
 } from './hr-kiosk-http.ts';
 import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
-import { orderLogo, orderView, ORDER_LOGO_READS_MAX, ORDER_VIEWS_PER_MINUTE } from './order-link.ts';
+import {
+  orderLogo,
+  orderReturnClaimSubmit,
+  orderView,
+  ORDER_LOGO_READS_MAX,
+  ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE,
+  ORDER_VIEWS_PER_MINUTE,
+} from './order-link.ts';
 import {
   customerPortalFeedbackSubmit,
   customerPortalLogo,
+  customerPortalReturnClaimSubmit,
   customerPortalView,
   CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE,
   CUSTOMER_PORTAL_LOGO_READS_MAX,
+  CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE,
   CUSTOMER_PORTAL_VIEWS_PER_MINUTE,
 } from './customer-portal-link.ts';
 import {
@@ -771,19 +780,26 @@ import {
   bookingRequest,
   bookingStatus,
   bookingView,
+  groupSessionPublicCancel,
+  groupSessionPublicRegister,
+  groupSessionPublicStatus,
 } from './booking-page.ts';
 import { STATUS_PAGE_CSP, readStatusFile, renderStatusPage, statusView, type ProbeStatus } from './status-page.ts';
 import { AUTH_MAIL_TEMPLATE_CSP, AUTH_MAIL_TEMPLATE_ROUTE, renderAuthMailTemplate } from './auth-mail-templates.ts';
 import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
 import { opsAlert } from './ops-alert.ts';
+import { campaignQrTarget, CAMPAIGN_QR_HITS_PER_MINUTE } from './campaign-qr-link.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import {
+  createAgentProvisioningHttpClient,
   createExternalAgentConnectorsHttpClient,
   createExternalAgentHttpClient,
+  NOOP_AGENT_PROVISIONING_PORT,
   NOOP_EXTERNAL_AGENT_CHAT_PORT,
   NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
   withAiScope,
+  type AgentProvisioningPort,
   type AiMeter,
   type ExternalAgentChatPort,
   type ExternalAgentConnectorsPort,
@@ -821,6 +837,8 @@ import {
   handleProjectCommsAttachmentUpload,
   handleProjectProofRevisionDownload,
   handleProjectProofRevisionUpload,
+  handleProjectPunchItemPhotoDownload,
+  handleProjectPunchItemPhotoUpload,
   handleProjectSiteLogPhotoDownload,
   handleProjectSiteLogPhotoUpload,
   handleProjectTaskAttachmentDownload,
@@ -1022,16 +1040,20 @@ export interface HttpDeps {
   quoteLogoLimit?: RateLimiter;
   // How many logo reads (a stored file read whole into memory) run at once in this process, across every client (#2814). Unset: QUOTE_LOGO_READS_MAX.
   quoteLogoReads?: ConcurrencyLimiter;
-  // The public sales order tracking/payment page's budgets per client (#12303). Unset: ORDER_VIEWS_PER_MINUTE / ORDER_LOGO_READS_MAX.
+  // The public sales order tracking/payment page's budgets per client (#12303) and return/warranty claims (#12631). Unset: ORDER_VIEWS_PER_MINUTE / ORDER_LOGO_READS_MAX.
   orderLimit?: RateLimiter;
   orderLogoLimit?: RateLimiter;
   orderLogoReads?: ConcurrencyLimiter;
-  // The public Unified Customer Self-Service Hub page's budgets per client (#12389) and inline CSAT submit (#12508).
+  orderReturnClaimLimit?: RateLimiter;
+  orderReturnClaimTokenLimit?: RateLimiter;
+  // The public Unified Customer Self-Service Hub page's budgets per client (#12389), inline CSAT submit (#12508), and inline return/warranty claim submit (#12631).
   customerPortalLimit?: RateLimiter;
   customerPortalLogoLimit?: RateLimiter;
   customerPortalLogoReads?: ConcurrencyLimiter;
   customerPortalFeedbackLimit?: RateLimiter;
   customerPortalFeedbackTokenLimit?: RateLimiter;
+  customerPortalReturnClaimLimit?: RateLimiter;
+  customerPortalReturnClaimTokenLimit?: RateLimiter;
   // The public CSAT feedback collector page's budgets per client and per token hash (#12508, Wave G4).
   feedbackViewLimit?: RateLimiter;
   feedbackSubmitLimit?: RateLimiter;
@@ -1256,6 +1278,7 @@ export interface HttpDeps {
   turnstile?: TurnstileVerifier | null;
   // The per-client budget of short link redirects (#706), replaceable in tests.
   shortLinkLimit?: RateLimiter;
+  campaignQrLimit?: RateLimiter;
   // Exchanges of a one-time code for an extension token per minute per client address (#2582), replaceable in tests.
   extensionTokenLimit?: RateLimiter;
   // Requests per minute per client address that carry an extension token, counted before the token is looked up.
@@ -1321,6 +1344,8 @@ export interface HttpDeps {
   socialListeningNow?: () => number;
   // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // External AI coworker provisioning gateway port (#7289); defaults to NOOP_AGENT_PROVISIONING_PORT when AGENT_GATEWAY_URL is unset.
+  agentProvisioning?: AgentProvisioningPort | null;
   // External AI agent connectors bridge port (#11756); defaults to NOOP_EXTERNAL_AGENT_CONNECTORS_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentConnectors?: ExternalAgentConnectorsPort | null;
   coworkerChatConcurrency?: ConcurrencyLimiter;
@@ -2127,6 +2152,12 @@ export function createHttpApp(deps: HttpDeps) {
       mcpEnabled: deps.oauth !== undefined,
       // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false in standalone self-host mode.
       externalAgentEnabled: Boolean(config.externalAgentGateway),
+      // Automatic coworker provisioning via the External Agent Gateway (#7289); false in standalone self-host mode.
+      externalAgentProvisioning:
+        Boolean(config.externalAgentGateway) ||
+        (deps.agentProvisioning !== undefined &&
+          deps.agentProvisioning !== null &&
+          deps.agentProvisioning !== NOOP_AGENT_PROVISIONING_PORT),
       // presigned: the app uploads to a staging key and downloads from the bucket (plan §7.6); direct: through the kernel.
       uploads: store.direct ? 'presigned' : 'direct',
       // Active Social video upload ceiling in bytes (#414; up to 500 MiB, configurable via SOCIAL_VIDEO_MAX_BYTES).
@@ -3583,6 +3614,41 @@ export function createHttpApp(deps: HttpDeps) {
           const ask = await bookingManageAsk(runtime, org, type, body);
           return ask ? c.json(ask, 202) : c.json({ code: 'BOOKING_LINK_NOT_FOUND', message: 'Liên kết này không còn dùng được' }, 404);
         }
+        // Group session registration status & self-cancel (#12628, Wave H2).
+        if (body && typeof body === 'object' && 'sessionToken' in body) {
+          if ('action' in body) {
+            const limited = budget(c, limits.requests);
+            if (limited) return limited;
+            const cancelled = await groupSessionPublicCancel(runtime, org, type, body);
+            return cancelled
+              ? c.json(cancelled)
+              : c.json({ code: 'GROUP_SESSION_REGISTRATION_NOT_FOUND', message: 'Không tìm thấy lượt đăng ký buổi học này' }, 404);
+          }
+          const limited = budget(c, limits.polls);
+          if (limited) return limited;
+          const status = await groupSessionPublicStatus(runtime, org, type, body);
+          return status
+            ? c.json(status)
+            : c.json({ code: 'GROUP_SESSION_REGISTRATION_NOT_FOUND', message: 'Không tìm thấy lượt đăng ký buổi học này' }, 404);
+        }
+        // Group session public registration (#12628, Wave H2): shares the same per-IP/per-type abuse caps and Turnstile check.
+        if (body && typeof body === 'object' && 'sessionId' in body) {
+          const limited = budget(c, limits.requests) ?? budget(c, limits.perType, `${org}/${type}`);
+          if (limited) return limited;
+          let regBody: unknown = body;
+          if ('turnstile' in body) {
+            const { turnstile: _token, ...rest } = body as Record<string, unknown>;
+            regBody = rest;
+          }
+          if (turnstile) {
+            const token = (body as { turnstile?: unknown }).turnstile;
+            if (typeof token !== 'string' || !(await turnstile(token, clientIp(c, config.TRUSTED_PROXY_HOPS)))) {
+              return c.json({ code: 'BOOKING_CHECK_FAILED', message: 'Chưa xác minh được bạn không phải máy, hãy thử lại' }, 403);
+            }
+          }
+          const registered = await groupSessionPublicRegister(runtime, org, type, regBody);
+          return registered ? c.json(registered, 201) : notFound(c);
+        }
         // Following a request: the token alone.
         if (body && typeof body === 'object' && Object.keys(body).length === 1 && 'token' in body) {
           const limited = budget(c, limits.polls);
@@ -3780,6 +3846,54 @@ export function createHttpApp(deps: HttpDeps) {
         release();
       }
     });
+    // Public return/exchange/warranty claim submit on the Order Tracking Page (/-/order#<token>, #12631, Wave H5):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const orderReturnClaimLimit =
+      deps.orderReturnClaimLimit ?? new RateLimiter({ perMinute: ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    const orderReturnClaimTokenLimit =
+      deps.orderReturnClaimTokenLimit ?? new RateLimiter({ perMinute: ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/order/return-claim',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = orderReturnClaimLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 8 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = orderReturnClaimTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await orderReturnClaimSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
     // Public Unified Customer Self-Service Hub (/-/customer#<token>, #12389, Wave F3):
     // fragment token in POST JSON body (never URL), 1 KB cap, strict per-IP budget, uniform opaque 404, no-store/no-referrer/noindex.
     const customerPortalLimit = deps.customerPortalLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_VIEWS_PER_MINUTE });
@@ -3881,6 +3995,54 @@ export function createHttpApp(deps: HttpDeps) {
         }
         try {
           const submitted = await customerPortalFeedbackSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    // Inline return/exchange/warranty claim submit directly from the Unified Customer Self-Service Hub (/-/customer#<token>, #12631, Wave H5):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const customerPortalReturnClaimLimit =
+      deps.customerPortalReturnClaimLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    const customerPortalReturnClaimTokenLimit =
+      deps.customerPortalReturnClaimTokenLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/customer-portal/return-claim',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = customerPortalReturnClaimLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 8 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = customerPortalReturnClaimTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await customerPortalReturnClaimSubmit(runtime, rawBody);
           return submitted
             ? c.json(submitted)
             : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
@@ -8369,6 +8531,27 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+    // Offline-to-online campaign QR redirect (#12630, Wave H4): resolves strictly to verified internal org routes
+    // (/p/<slug>, /b/<slug>, /-/b/<org>/<slug>) with sanitized offline QR UTM parameters; zero open redirects.
+    const campaignQrLimit = deps.campaignQrLimit ?? new RateLimiter({ perMinute: CAMPAIGN_QR_HITS_PER_MINUTE });
+    app.get('/q/:code', async (c) => {
+      const limited = reviewBudget(c, campaignQrLimit);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      try {
+        const target = await campaignQrTarget(
+          runtime,
+          c.req.param('code'),
+          c.req.header('user-agent'),
+          config.APP_URL ? appUrl(config) : undefined,
+        );
+        return target ? c.redirect(target, 302) : c.text('Mã QR không tồn tại hoặc đã bị lưu trữ', 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
     // An org's link-in-bio page (#707, #8199): the page, its counted links and its images, under one per-client budget.
     // Inquiry submissions (#6828, #8199) use the shared public-edge kit: per-IP burst limit with zero-third-party
     // challenge, fair per-(IP, slug) hourly share so one IP cannot exhaust the DB 30/hr cap, HTML error re-rendering
@@ -10441,10 +10624,14 @@ export function createHttpApp(deps: HttpDeps) {
   const externalAgentChat =
     deps.externalAgentChat ??
     (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT);
+  const agentProvisioning =
+    deps.agentProvisioning ??
+    (config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT);
   mountCoworkerChatRoutes(app, {
     config,
     runtime,
     externalAgentChat,
+    agentProvisioning,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
     problem,
@@ -11300,6 +11487,60 @@ export function createHttpApp(deps: HttpDeps) {
         throw new DomainError('PROJECT_SITE_LOG_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nhật ký công trường này');
       }
       return await handleProjectSiteLogPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Project punch-list site verification photo uploads & downloads (#12670, Wave 42B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap, EXIF stripping,
+  // server-generated photoId/storageKey (no client-chosen keys), Origin check on POST, and attachment CSP on GET.
+  app.post('/api/projects/:projectId/punch-items/:itemId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectPunchItemPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        punchItemId: c.req.param('itemId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/punch-items/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
+      }
+      return await handleProjectPunchItemPhotoDownload({
         runtime,
         store,
         user,

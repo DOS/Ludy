@@ -416,6 +416,10 @@ function createStubRuntime() {
       output: { lead: 'Da em gui anh/chi thong tin goi dich vu hien tai a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
     }),
+    groupSessionWaitlistOffer: async () => ({
+      output: { lead: 'Da em xin bao tin vui la lop hoc dang co cho trong a.', closing: 'Anh/chi phan hoi som de ben em giu suat nhe.' },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
@@ -1103,6 +1107,48 @@ function createStubRuntime() {
           'OVER_CONTRACT_CLAIM',
           'MISSING_SITE_LOG',
           'RETENTION_BELOW_CONTRACT',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectMaterialReceiptAdvisor: async () => ({
+      output: {
+        summary:
+          'Rà soát 1 phiếu nhập vật tư (1 phiếu chờ duyệt) trên 1 hạng mục BOQ phát hiện 1 điểm nghiêm trọng và 2 cảnh báo cần xác minh trước khi duyệt.',
+        highlights: [
+          'MAT-01 vượt dự toán BOQ 3000000.00 VND (130.00%) so với định mức 10000000.00 VND.',
+          'PN-001 thiếu nhật ký công trường và đơn giá 125000.00 VND tăng 31.58% so với 95000.00 VND.',
+        ],
+        clarificationChecklistDraft:
+          'Danh mục làm rõ PN-001: đề nghị bổ sung nhật ký công trường, đối chiếu đơn giá 125000.00 VND và giải trình phần vượt BOQ MAT-01 là 3000000.00 VND.',
+        proposals: [
+          {
+            kind: 'create_audit_note',
+            priority: 'high',
+            receiptId: null,
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            title: 'Biên bản đối soát vượt định mức BOQ MAT-01 trước khi duyệt',
+            description:
+              'Tổng hợp nguyên nhân vượt 3000000.00 VND (130.00%) trên MAT-01 để người quản lý xem xét.',
+            rationale: 'MAT-01 vượt dự toán BOQ 3000000.00 VND cần xác minh trước khi duyệt.',
+            flagCodes: ['BOQ_OVER_BUDGET'],
+          },
+          {
+            kind: 'create_verification_task',
+            priority: 'high',
+            receiptId: '01900000-0000-7000-8000-000000000981',
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            title: 'Xác minh phiếu vật tư PN-001 trước khi duyệt',
+            description:
+              'Kiểm tra nhật ký công trường và đơn giá 125000.00 VND của PN-001 trước khi quản lý quyết định.',
+            rationale: 'PN-001 thiếu bằng chứng hiện trường và tăng đơn giá 31.58%.',
+            flagCodes: ['MISSING_SITE_LOG', 'UNIT_PRICE_SPIKE'],
+          },
+        ],
+        verifiedFlagCodes: [
+          'BOQ_OVER_BUDGET',
+          'MISSING_SITE_LOG',
+          'UNIT_PRICE_SPIKE',
         ],
       },
       usage: zeroUsage,
@@ -1997,6 +2043,14 @@ function createStubRuntime() {
         summary: 'The raise for E1 takes effect on 2026-10-01: gross pay goes from 4000.00 USD to 5000.00 USD.',
         highlights: ['E1 moves from D1 to D2 and gross pay rises by 25.00%.'],
         nextActions: ['Review the change for E1 before approval.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrLeaveCalendarBrief: async () => ({
+      output: {
+        summary: 'From 2026-10-01 to 2026-10-14, D1 drops to 50% coverage on 2026-10-05 with 2 of 4 teammates out.',
+        highlights: ['E1 in D1 has waited 54h and starts on 2026-10-03.'],
+        nextActions: ['Review pending request for E1 and arrange backup coverage in D1.'],
       },
       usage: zeroUsage,
     }),

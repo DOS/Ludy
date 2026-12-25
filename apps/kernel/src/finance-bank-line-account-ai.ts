@@ -43,6 +43,7 @@ export async function suggestBankLineAccount(
     const confidence = evaluateBankAccountSuggestionConfidence({
       source,
       amount: read.amount,
+      bookCurrency: read.bookCurrency,
       isAmbiguous: read.ambiguous,
     });
     return {

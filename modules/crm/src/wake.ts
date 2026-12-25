@@ -17,6 +17,7 @@ import {
   zEngageWakeCrmCsatLow,
   zEngageWakeCrmDueBack,
   zEngageWakeCrmInput,
+  zEngageWakeCrmOrderReturnClaims,
   zEngageWakeCrmReferrals,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
@@ -27,6 +28,7 @@ import {
   type EngageWakeCrm,
   type EngageWakeCrmCsatLow,
   type EngageWakeCrmDueBack,
+  type EngageWakeCrmOrderReturnClaims,
   type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
@@ -159,7 +161,12 @@ export const crmWakeFacts = defineQuery({
       WHERE o.org_id = ${ctx.orgId}::uuid
         AND o.status = 'confirmed'
         AND o.payment_status = 'unpaid'
+        AND o.total > 0
         AND (q.id IS NULL OR q.payment_status = 'unpaid')
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_crm.sales_order_payment_milestone m
+          WHERE m.org_id = o.org_id AND m.order_id = o.id
+        )
         AND o.confirmed_at <= ${unpaidOrderBefore}::timestamptz
         AND o.confirmed_at >= ${raisedSince}::timestamptz
       ORDER BY o.confirmed_at DESC, o.id
@@ -640,4 +647,69 @@ const crmWakeCsatLow = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals, crmWakeZnsUnknown, crmWakeSelfServiceOrders, crmWakeCsatLow];
+// Order return, exchange, and warranty claim wake facts (#12631, Wave H5, ADR-0051 decision 13):
+// ids, closed claimType ('return' | 'exchange' | 'warranty'), closed warrantyState ('valid' | 'expired' | 'none'),
+// and Vietnam submittedOn calendar day only for submitted claims received in the last 7 days.
+// Never returns reason, evidence_note, resolution_note, customer names, phones, or emails. Company grants alone.
+// Mail suppression is post-filtered outside `mcp_company` via `kernel.mail.suppressed_parties` in `mcp-wake-engage.ts` (fail-closed).
+const crmWakeOrderReturnClaims = defineQuery({
+  name: 'crm.wake.order_return_claims',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmOrderReturnClaims> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const { rows } = await sql<{
+      claim_id: string;
+      order_id: string;
+      party_id: string;
+      claim_type: string;
+      warranty_state: string;
+      submitted_on: string;
+    }>`
+      SELECT c.id AS claim_id,
+             c.sales_order_id AS order_id,
+             c.party_id,
+             c.claim_type,
+             CASE
+               WHEN c.warranty_expires_on IS NULL THEN 'none'
+               WHEN (c.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= c.warranty_expires_on THEN 'valid'
+               ELSE 'expired'
+             END AS warranty_state,
+             (c.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS submitted_on
+      FROM ludy_crm.order_return_claim c
+      JOIN ludy_kernel.party p ON p.org_id = c.org_id AND p.id = c.party_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.status = 'submitted'
+        AND c.created_at >= ${since}::timestamptz
+        AND c.erased_at IS NULL
+        AND p.erased_at IS NULL
+      ORDER BY c.created_at DESC, c.id DESC
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    return zEngageWakeCrmOrderReturnClaims.parse({
+      items: rows
+        .map((r) => {
+          if (
+            (r.claim_type !== 'return' && r.claim_type !== 'exchange' && r.claim_type !== 'warranty') ||
+            (r.warranty_state !== 'valid' && r.warranty_state !== 'expired' && r.warranty_state !== 'none')
+          ) {
+            return null;
+          }
+          return {
+            claimId: r.claim_id,
+            orderId: r.order_id,
+            partyId: r.party_id,
+            claimType: r.claim_type,
+            warrantyState: r.warranty_state,
+            submittedOn: r.submitted_on,
+          };
+        })
+        .filter((item): item is EngageWakeCrmOrderReturnClaims['items'][number] => item !== null),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals, crmWakeZnsUnknown, crmWakeSelfServiceOrders, crmWakeCsatLow, crmWakeOrderReturnClaims];

@@ -9,7 +9,7 @@
 // a while by the open items, so reopening the screen or changing the year does not pay for the same note twice. A failure is named, never quoted: neither the items nor the model's
 // answer is logged.
 import { AiBudgetExhaustedError, yearEndQuiet, type InboxReader, type YearEndFacts } from '@ludy/agent';
-import { YEAR_END_ITEMS, type YearEnd, type YearEndNote } from '@ludy/kernel-contract';
+import { YEAR_END_ITEMS, type YearEnd, type YearEndKey, type YearEndNote } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface YearEndAi {
@@ -26,16 +26,19 @@ export function yearEndAi(reader: YearEndAi['reader'], budget: DraftBudget): Yea
   return { reader, budget, kept: new Map() };
 }
 
+// Items only Vietnam books have (the Vietnam tax returns and the e-invoice series). The screen hides them on a Global org, so its note never names one.
+const VN_ONLY_ITEMS: ReadonlySet<YearEndKey> = new Set<YearEndKey>(['cit', 'pit', 'household_return', 'einvoice_series']);
+
 // The facts the note is written from: the language and the keys of the open items that can be done now (not the ones waiting for the year to end), in the fixed order. Never a count or a date.
-export function yearEndFacts(checklist: YearEnd, language: 'vi' | 'en'): YearEndFacts {
+export function yearEndFacts(checklist: YearEnd, language: 'vi' | 'en', isGlobalPack = false): YearEndFacts {
   const open = new Set(checklist.items.filter((item) => item.state === 'open' && !item.waiting).map((item) => item.key));
-  return { language, open: YEAR_END_ITEMS.filter((key) => open.has(key)) };
+  return { language, open: YEAR_END_ITEMS.filter((key) => open.has(key) && !(isGlobalPack && VN_ONLY_ITEMS.has(key))) };
 }
 
-export async function explainYearEnd(ai: YearEndAi, orgId: string, userId: string, checklist: YearEnd, language: 'vi' | 'en', now: () => number = Date.now): Promise<YearEndNote> {
+export async function explainYearEnd(ai: YearEndAi, orgId: string, userId: string, checklist: YearEnd, language: 'vi' | 'en', now: () => number = Date.now, isGlobalPack = false): Promise<YearEndNote> {
   const answer = (state: YearEndNote['ai'], text: string | null = null, order: YearEndNote['order'] = []): YearEndNote => ({ ai: state, text, order });
   if (!ai.reader) return answer('off');
-  const facts = yearEndFacts(checklist, language);
+  const facts = yearEndFacts(checklist, language, isGlobalPack);
   if (yearEndQuiet(facts)) return answer('quiet');
   const key = `${orgId}\n${language}\n${facts.open.join(',')}`;
   const hit = ai.kept.get(key);
