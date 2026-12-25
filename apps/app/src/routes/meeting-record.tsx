@@ -278,6 +278,7 @@ function LiveScratchpad({
   const inFlightPromiseRef = useRef<{ body: string; promise: Promise<{ updatedAt: string | null } | null> } | null>(null);
   const mountedRef = useRef(true);
   const queuedSaveRef = useRef(false);
+  const markerSeqRef = useRef(0);
   const draftRef = useRef<NotesDraft | null>(null);
   draftRef.current = draft;
   const notesDataRef = useRef(notes.data);
@@ -324,7 +325,7 @@ function LiveScratchpad({
   const basedOn = draft ? draft.basedOn : (notes.data?.updatedAt ?? null);
 
   const save = useMutation({
-    mutationFn: async (payload: { rawText: string; body: string; basedOn: string | null }) => {
+    mutationFn: async (payload: { rawText: string; body: string; basedOn: string | null; markerSeq: number }) => {
       const req = orpc.meetings.results.notesSave.call({ meetingId, body: payload.body, basedOn: payload.basedOn });
       let entry: { body: string; promise: Promise<{ updatedAt: string | null } | null> } | null = null;
       const clearEntry = () => {
@@ -349,6 +350,14 @@ function LiveScratchpad({
       }
     },
     onSuccess: (done, payload) => {
+      // If a 4H-1 live marker arrived while this save was in flight, keep the newer marker text and its rebased
+      // basedOn instead of rolling cache/draft back to this older save's timestamp.
+      if (markerSeqRef.current !== payload.markerSeq) {
+        setFlushError(null);
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
+        return;
+      }
       queryClient.setQueryData(
         orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
         { meetingId, body: done.saved ? payload.body : '', updatedAt: done.updatedAt },
@@ -393,7 +402,7 @@ function LiveScratchpad({
     queuedSaveRef.current = false;
     setFlushError(null);
     save.mutate(
-      { rawText: cur.text, body: cur.text.trim(), basedOn: cur.basedOn },
+      { rawText: cur.text, body: cur.text.trim(), basedOn: cur.basedOn, markerSeq: markerSeqRef.current },
       {
         onSettled: () => {
           if (queuedSaveRef.current) {
@@ -454,6 +463,7 @@ function LiveScratchpad({
       const rawText = cur.text;
       const bodyToSave = rawText.trim();
       const stamp = latestStamp !== undefined ? latestStamp : cur.basedOn;
+      const startMarkerSeq = markerSeqRef.current;
       const req = orpc.meetings.results.notesSave.call(notesSaveInput(meetingId, rawText, stamp));
       let entry: { body: string; promise: Promise<{ updatedAt: string | null } | null> } | null = null;
       const clearEntry = () => {
@@ -477,6 +487,15 @@ function LiveScratchpad({
       }
       try {
         const done = await req;
+        if (markerSeqRef.current !== startMarkerSeq) {
+          if (mountedRef.current) {
+            setFlushError(null);
+            saveResetRef.current();
+          }
+          void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+          void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
+          return true;
+        }
         queryClient.setQueryData(
           orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
           { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
@@ -532,6 +551,7 @@ function LiveScratchpad({
     const onMarkerAppended = (event: Event) => {
       const detail = parseLiveMarkerAppendedDetail((event as CustomEvent<unknown>).detail);
       if (detail === null || detail.meetingId !== meetingId) return;
+      markerSeqRef.current += 1;
       const notesQueryKey = orpc.meetings.results.notesGet.queryKey({ input: { meetingId } });
       const cached = queryClient.getQueryData<{ meetingId: string; body: string; updatedAt: string | null }>(notesQueryKey);
       if (cached === undefined && notesDataRef.current === undefined) {
@@ -1245,6 +1265,46 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       }
     },
   });
+  // Hydrate the active meeting's server-side summaryTemplate so leaving during `starting` or editing the template
+  // on the meeting detail page mid-recording keeps the live switcher and handoff footer accurate.
+  const activeMeetingQuery = useQuery({
+    ...orpc.meetings.get.queryOptions({ input: { meetingId: activeMeetingId ?? '' } }),
+    enabled: (phase === 'recording' || phase === 'paused') && activeMeetingId !== null,
+    ...READ_ONCE,
+    retry: false,
+  });
+  const serverSummaryTemplate: BuiltInSummaryTemplate | null =
+    typeof activeMeetingQuery.data?.summaryTemplate === 'string' &&
+    (MEETING_SUMMARY_TEMPLATES as readonly string[]).includes(activeMeetingQuery.data.summaryTemplate)
+      ? (activeMeetingQuery.data.summaryTemplate as BuiltInSummaryTemplate)
+      : null;
+  const lastSyncedServerTemplateRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (activeMeetingId === null || serverSummaryTemplate === null || liveTemplateSync.isSwitching) return;
+    const serverKey = `${slug}:${activeMeetingId}:${serverSummaryTemplate}`;
+    if (lastSyncedServerTemplateRef.current === serverKey) return;
+    lastSyncedServerTemplateRef.current = serverKey;
+    if (summaryTemplate !== serverSummaryTemplate) {
+      setSummaryTemplate(serverSummaryTemplate);
+      setLiveRecordingTemplateState(slug, userId, activeMeetingId, serverSummaryTemplate);
+      if (
+        liveTemplateSync.activePlaybook !== null &&
+        liveTemplateSync.activePlaybook.baseTemplate !== serverSummaryTemplate
+      ) {
+        setSelectedPlaybookId('');
+        setTickedPlaybookCues(new Set());
+        setLiveRecordingPlaybookState(slug, userId, activeMeetingId, null);
+      }
+    }
+  }, [
+    activeMeetingId,
+    liveTemplateSync.activePlaybook,
+    liveTemplateSync.isSwitching,
+    serverSummaryTemplate,
+    slug,
+    summaryTemplate,
+    userId,
+  ]);
   const flushScratchpadRef = useRef<(() => Promise<boolean>) | null>(null);
 
   const store = useMemo<ChunkStore | null>(() => {

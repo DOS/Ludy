@@ -22,6 +22,7 @@ import {
   sanitizeLiveNoteHeading,
   sanitizeLiveNoteLine,
   setLiveRecordingTemplateState,
+  subscribeLiveRecordingTemplateState,
 } from '../src/lib/meeting-live-parallel-notes.ts';
 import { getBuiltInPlaybooks } from '../src/lib/meeting-playbooks.ts';
 import { countCodePoints } from '../src/lib/meeting-record-workbench.ts';
@@ -49,6 +50,18 @@ describe('mergeTemplateHeadings non-destructive idempotent heading merge (#12746
     expect(resolveTargetHeadings({ template: 'briefing', playbook: null, locale: 'vi' })).toEqual(
       SUMMARY_TEMPLATE_SECTIONS.briefing.map((s) => s.title),
     );
+    expect(resolveTargetHeadings({ template: 'briefing', playbook: null, locale: 'en' })).toEqual([
+      'Results since the last meeting',
+      'Problems and blockers',
+      'Plan for the next period',
+      'Requests and proposals',
+    ]);
+    expect(resolveTargetHeadings({ template: 'supplier', playbook: null, locale: 'en' })).toEqual([
+      'Supply status',
+      'Prices and terms',
+      'Problems and complaints',
+      'Supplier commitments',
+    ]);
     expect(resolveTargetHeadings({ template: 'general', playbook: null, locale: 'vi' })).toEqual([
       'Ý chính',
       'Quyết định',
@@ -163,6 +176,19 @@ describe('applyQuickNoteFormat cursor/surrogate-safe formatting helpers (#12746)
     expect(applyQuickNoteFormat('## ', 'heading', 3, 3)).toEqual({
       ok: true,
       text: '## ',
+      cursor: 3,
+    });
+
+    // Non-empty selections (mid-line or select-all) must preserve selected text rather than deleting it.
+    expect(applyQuickNoteFormat('Ghi chú Ngân sách', 'heading', 8, 17)).toEqual({
+      ok: true,
+      text: 'Ghi chú \n## Ngân sách',
+      cursor: 12,
+    });
+    const fullNote = 'Dòng 1\nDòng 2';
+    expect(applyQuickNoteFormat(fullNote, 'heading', 0, fullNote.length)).toEqual({
+      ok: true,
+      text: '## Dòng 1\nDòng 2',
       cursor: 3,
     });
 
@@ -368,7 +394,17 @@ describe('auto-save status state machine and 4H-1 live marker event interop (#12
     expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBe('briefing');
 
     const tok3 = setLiveRecordingTemplateState('acme', 'user-1', 'm-1', 'supplier');
+    let notifications = 0;
+    const unsubscribe = subscribeLiveRecordingTemplateState(() => {
+      notifications += 1;
+    });
+    expect(rollbackLiveRecordingTemplateState('acme', 'user-1', 'm-1', tok3, 'briefing')).toBe(true);
+    expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBe('briefing');
+    expect(notifications).toBe(1);
+
     clearLiveRecordingTemplateState();
+    expect(notifications).toBe(2);
+    unsubscribe();
     expect(rollbackLiveRecordingTemplateState('acme', 'user-1', 'm-1', tok3, 'briefing')).toBe(false);
     expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBeNull();
   });

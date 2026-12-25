@@ -29,6 +29,7 @@ const testState = vi.hoisted(() => ({
   phase: 'recording' as 'idle' | 'starting' | 'recording' | 'paused' | 'uploading',
   meetingId: '00000000-0000-4000-8000-000000012746' as string | null,
   elapsedMs: 75_000,
+  serverSummaryTemplate: null as BuiltInSummaryTemplate | null,
   notesBody: '',
   notesUpdatedAt: null as string | null,
   saveCalls: [] as Array<{ meetingId: string; body: string; basedOn?: string | null }>,
@@ -141,6 +142,11 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'me.get') return { userId: testState.userId };
                 if (route === 'org.get') {
                   return { id: 'o1', name: 'Acme', slug: testState.slug, role: 'owner', permissions: [], members: [] };
+                }
+                if (route === 'meetings.get') {
+                  return testState.serverSummaryTemplate
+                    ? { id: testState.meetingId ?? MEETING_ID_A, summaryTemplate: testState.serverSummaryTemplate }
+                    : {};
                 }
                 if (route === 'meetings.results.notesGet') {
                   return {
@@ -283,6 +289,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     testState.phase = 'recording';
     testState.meetingId = MEETING_ID_A;
     testState.elapsedMs = 75_000;
+    testState.serverSummaryTemplate = null;
     testState.notesBody = '';
     testState.notesUpdatedAt = null;
     testState.saveCalls = [];
@@ -936,5 +943,103 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     expect(remounted.container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value).toBe(
       'template:general',
     );
+
+    // 5. Remount-then-reject: switch while mounted, unmount, remount while still in flight, then reject -> newly mounted page rolls back immediately.
+    let rejectAfterRemount: ((err: Error) => void) | null = null;
+    testState.setTemplateHandler = async () =>
+      new Promise((_resolve, reject) => {
+        rejectAfterRemount = reject;
+      });
+    await act(async () => {
+      selectValue(
+        remounted.container.querySelector('[data-testid="scratchpad-template-switcher"]'),
+        'template:briefing',
+      );
+    });
+    expect(rejectAfterRemount).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    const remountedWhilePending = await mount(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () =>
+        remountedWhilePending.container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value ===
+        'template:briefing',
+      'optimistic briefing visible after remount while still pending',
+    );
+    await act(async () => {
+      rejectAfterRemount?.(new Error('Failed after remount'));
+      await Promise.resolve();
+    });
+    await waitUntil(
+      () =>
+        remountedWhilePending.container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value ===
+        'template:general',
+      'newly mounted page rolled back after in-flight rejection',
+    );
+  });
+
+  it('hydrates server summaryTemplate, keeps in-flight save from clobbering concurrent 4H-1 marker, and inserts localized EN built-in headings', async () => {
+    // 1. Server hydration via meetings.get (e.g. left during starting or changed template on meeting page) + EN built-in headings.
+    testState.serverSummaryTemplate = 'briefing';
+    const { container } = await mount(<MeetingRecordPage />, 'en');
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value === 'template:briefing',
+      'hydrated briefing from meetings.get',
+    );
+    const area = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="scratchpad-insert-headings"]'));
+    });
+    expect(area.value).toContain('## Results since the last meeting\n- ');
+    expect(area.value).toContain('## Problems and blockers\n- ');
+
+    // 2. Concurrent 4H-1 marker event while a notesSave is in flight is not clobbered when the older save lands.
+    let resolveSlowSave: (() => void) | null = null;
+    testState.saveHandler = async (input) =>
+      new Promise((resolve) => {
+        resolveSlowSave = () => {
+          testState.notesBody = input.body;
+          testState.notesUpdatedAt = '2026-12-25T05:30:00.000Z';
+          resolve({ meetingId: input.meetingId, saved: true, updatedAt: '2026-12-25T05:30:00.000Z' });
+        };
+      });
+
+    await act(async () => {
+      typeTextarea(area, 'Live note draft');
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="scratchpad-save"]'));
+    });
+    await waitUntil(() => resolveSlowSave !== null, 'slow save in flight');
+
+    // Marker lands at T2 while T1 save is still in flight.
+    await act(async () => {
+      dispatchWindowCustomEvent(MEETING_LIVE_MARKER_APPENDED_EVENT, {
+        meetingId: MEETING_ID_A,
+        line: '[02:30] [Decision] Approve annual plan',
+        updatedAt: '2026-12-25T05:31:00.000Z',
+      });
+    });
+    expect(area.value).toBe('Live note draft\n[02:30] [Decision] Approve annual plan');
+
+    // Older T1 save settles -> must NOT wipe marker or revert basedOn back to T1.
+    await act(async () => {
+      resolveSlowSave?.();
+      await Promise.resolve();
+    });
+    expect(area.value).toBe('Live note draft\n[02:30] [Decision] Approve annual plan');
+
+    // Next Stop flush carries the marker AND rebased T2 timestamp.
+    testState.saveHandler = null;
+    const stopBtn = container.querySelectorAll('button').find((b) => b.textContent.includes('Stop and upload'))!;
+    await act(async () => {
+      clickNode(stopBtn);
+    });
+    await waitUntil(() => testState.saveCalls.length === 2, 'follow-up flush sent with rebased T2');
+    expect(testState.saveCalls[1]).toEqual({
+      meetingId: MEETING_ID_A,
+      body: 'Live note draft\n[02:30] [Decision] Approve annual plan',
+      basedOn: '2026-12-25T05:31:00.000Z',
+    });
   });
 });

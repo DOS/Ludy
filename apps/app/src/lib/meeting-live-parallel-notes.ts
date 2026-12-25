@@ -125,6 +125,34 @@ const DEFAULT_GENERAL_HEADINGS: Readonly<Record<PlaybookLocale, readonly string[
   en: Object.freeze(['Key takeaways', 'Decisions', 'Action items']),
 };
 
+const EN_TEMPLATE_SECTION_TITLES: Readonly<Record<BuiltInSummaryTemplate, Readonly<Record<string, string>>>> = {
+  general: {},
+  briefing: {
+    progress: 'Results since the last meeting',
+    issues: 'Problems and blockers',
+    plan: 'Plan for the next period',
+    requests: 'Requests and proposals',
+  },
+  customer: {
+    needs: 'What the customer needs',
+    discussed: 'What was discussed',
+    feedback: 'Customer feedback and concerns',
+    next_steps: 'Agreed next steps',
+  },
+  supplier: {
+    supply: 'Supply status',
+    terms: 'Prices and terms',
+    issues: 'Problems and complaints',
+    commitments: 'Supplier commitments',
+  },
+  one_on_one: {
+    updates: 'Work updates',
+    feedback: 'Feedback',
+    support: 'Difficulties and support needed',
+    goals: 'Next goals',
+  },
+};
+
 export const LIVE_PARALLEL_NOTES_COPY: Readonly<Record<PlaybookLocale, LiveParallelNotesCopy>> = {
   vi: {
     switcherLabel: 'Mẫu biên bản & Playbook',
@@ -279,17 +307,26 @@ export function normalizeHeadingKey(raw: string): string {
     .trim();
 }
 
-/** Resolves the heading list for the active playbook or built-in minutes template. */
+/** Resolves the heading list for the active playbook or built-in minutes template in the active locale. */
 export function resolveTargetHeadings(params: {
   readonly template: BuiltInSummaryTemplate;
   readonly playbook: MeetingPlaybook | null;
   readonly locale: PlaybookLocale;
+  readonly resolveSectionTitle?: ((template: BuiltInSummaryTemplate, key: string) => string) | undefined;
 }): string[] {
+  const sections = SUMMARY_TEMPLATE_SECTIONS[params.template];
   const rawList =
     params.playbook && params.playbook.headings.length > 0
       ? params.playbook.headings
-      : SUMMARY_TEMPLATE_SECTIONS[params.template].length > 0
-        ? SUMMARY_TEMPLATE_SECTIONS[params.template].map((s) => s.title)
+      : sections.length > 0
+        ? sections.map((s) => {
+            const customTitle = params.resolveSectionTitle?.(params.template, s.key);
+            if (typeof customTitle === 'string' && customTitle.trim() !== '') return customTitle;
+            if (params.locale === 'en') {
+              return EN_TEMPLATE_SECTION_TITLES[params.template][s.key] ?? s.title;
+            }
+            return s.title;
+          })
         : DEFAULT_GENERAL_HEADINGS[params.locale];
 
   const seen = new Set<string>();
@@ -443,7 +480,8 @@ export function applyQuickNoteFormat(
     }
 
     const before = safeText.slice(0, from);
-    const after = safeText.slice(to);
+    // Preserve any non-empty selection instead of deleting it when inserting a heading prefix.
+    const after = safeText.slice(from);
     const prefix = before.length > 0 && !before.endsWith('\n') ? '\n' : '';
     const insertion = `${prefix}## `;
     const next = `${before}${insertion}${after}`;
@@ -607,10 +645,26 @@ interface LiveRecordingTemplateEntry {
   readonly scopeKey: string;
   readonly template: BuiltInSummaryTemplate;
   readonly token: number;
+  readonly pending: boolean;
 }
 
 let liveRecordingTemplateSeq = 0;
 let liveRecordingTemplateEntry: LiveRecordingTemplateEntry | null = null;
+const liveRecordingTemplateListeners = new Set<() => void>();
+
+function notifyLiveRecordingTemplateListeners(): void {
+  for (const listener of Array.from(liveRecordingTemplateListeners)) {
+    listener();
+  }
+}
+
+/** Subscribes to module-level live recording template updates (including rollbacks after unmount/remount). */
+export function subscribeLiveRecordingTemplateState(listener: () => void): () => void {
+  liveRecordingTemplateListeners.add(listener);
+  return () => {
+    liveRecordingTemplateListeners.delete(listener);
+  };
+}
 
 function buildLiveRecordingTemplateScopeKey(
   orgSlug: unknown,
@@ -649,6 +703,7 @@ export function setLiveRecordingTemplateState(
   userId: unknown,
   meetingId: unknown,
   template: BuiltInSummaryTemplate | null,
+  options?: { readonly pending?: boolean | undefined },
 ): number {
   const key = buildLiveRecordingTemplateScopeKey(orgSlug, userId, meetingId);
   const token = ++liveRecordingTemplateSeq;
@@ -659,6 +714,7 @@ export function setLiveRecordingTemplateState(
   ) {
     if (key === null || liveRecordingTemplateEntry?.scopeKey === key) {
       liveRecordingTemplateEntry = null;
+      notifyLiveRecordingTemplateListeners();
     }
     return token;
   }
@@ -666,8 +722,47 @@ export function setLiveRecordingTemplateState(
     scopeKey: key,
     template,
     token,
+    pending: options?.pending === true,
   };
+  notifyLiveRecordingTemplateListeners();
   return token;
+}
+
+/** Returns true while an optimistic `meetings.setTemplate` switch for this scope is still in flight. */
+export function isLiveRecordingTemplatePending(
+  orgSlug: unknown,
+  userId: unknown,
+  meetingId: unknown,
+): boolean {
+  const key = buildLiveRecordingTemplateScopeKey(orgSlug, userId, meetingId);
+  if (key === null || liveRecordingTemplateEntry === null || liveRecordingTemplateEntry.scopeKey !== key) {
+    return false;
+  }
+  return liveRecordingTemplateEntry.pending;
+}
+
+/** Marks an in-flight optimistic live template write as confirmed once `meetings.setTemplate` succeeds. */
+export function confirmLiveRecordingTemplateState(
+  orgSlug: unknown,
+  userId: unknown,
+  meetingId: unknown,
+  expectedToken: number,
+): boolean {
+  const key = buildLiveRecordingTemplateScopeKey(orgSlug, userId, meetingId);
+  if (
+    key === null ||
+    liveRecordingTemplateEntry === null ||
+    liveRecordingTemplateEntry.scopeKey !== key ||
+    liveRecordingTemplateEntry.token !== expectedToken
+  ) {
+    return false;
+  }
+  liveRecordingTemplateEntry = {
+    ...liveRecordingTemplateEntry,
+    pending: false,
+  };
+  notifyLiveRecordingTemplateListeners();
+  return true;
 }
 
 /**
@@ -698,6 +793,7 @@ export function rollbackLiveRecordingTemplateState(
 export function clearLiveRecordingTemplateState(): void {
   liveRecordingTemplateSeq += 1;
   liveRecordingTemplateEntry = null;
+  notifyLiveRecordingTemplateListeners();
 }
 
 /** Encodes the active template/playbook pair into a `<NativeSelect>` option value. */

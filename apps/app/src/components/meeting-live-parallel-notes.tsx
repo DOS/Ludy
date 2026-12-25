@@ -9,7 +9,7 @@
 // - MeetingLiveAutoSaveStatus: deterministic auto-save status pill with 1-click Retry on error.
 // - MeetingLiveHandoffFooter: AI-off-safe stop-to-summary handoff indicator.
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useLocale } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   MEETING_SUMMARY_TEMPLATES,
   type BuiltInSummaryTemplate,
@@ -23,14 +23,18 @@ import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import {
   buildLiveSwitcherValue,
   clearLiveRecordingTemplateState,
+  confirmLiveRecordingTemplateState,
   formatAutoSaveClock,
   getLiveParallelNotesCopy,
+  getLiveRecordingTemplateState,
+  isLiveRecordingTemplatePending,
   parseLiveSwitcherValue,
   resolveActiveStructureLabel,
   resolveLiveParallelNotesLocale,
   resolveTargetHeadings,
   rollbackLiveRecordingTemplateState,
   setLiveRecordingTemplateState,
+  subscribeLiveRecordingTemplateState,
   type AutoSaveStatusKind,
   type LiveSwitcherSelection,
   type QuickFormatAction,
@@ -115,6 +119,31 @@ export function useLiveTemplatePlaybookSync({
     };
   }, [orgSlug, storageKey, userId]);
 
+  useEffect(() => {
+    if (meetingId === null) {
+      setRemotePending(false);
+      return;
+    }
+    setRemotePending(isLiveRecordingTemplatePending(orgSlug, userId, meetingId));
+    return subscribeLiveRecordingTemplateState(() => {
+      setRemotePending(isLiveRecordingTemplatePending(orgSlug, userId, meetingId));
+      if (inFlightRef.current) return;
+      const storedTemplate = getLiveRecordingTemplateState(orgSlug, userId, meetingId);
+      if (storedTemplate === null) return;
+      const storedPlaybook = getLiveRecordingPlaybookState(orgSlug, userId, meetingId);
+      const nextPlaybookId = storedPlaybook?.playbookId ?? '';
+      const cur = latestStateRef.current;
+      if (cur.summaryTemplate === storedTemplate && cur.selectedPlaybookId === nextPlaybookId) {
+        return;
+      }
+      onCommitRef.current({
+        summaryTemplate: storedTemplate,
+        selectedPlaybookId: nextPlaybookId,
+        tickedCues: storedPlaybook?.tickedCues ?? new Set<number>(),
+      });
+    });
+  }, [meetingId, orgSlug, userId]);
+
   const scopeKey = `${orgSlug}:${userId ?? ''}:${meetingId ?? ''}`;
   const mountedRef = useRef(true);
   const activeScopeRef = useRef(scopeKey);
@@ -126,6 +155,9 @@ export function useLiveTemplatePlaybookSync({
   const prevScopeRef = useRef(scopeKey);
 
   const [isSwitching, setIsSwitching] = useState(false);
+  const [remotePending, setRemotePending] = useState<boolean>(
+    () => meetingId !== null && isLiveRecordingTemplatePending(orgSlug, userId, meetingId),
+  );
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [switchStatus, setSwitchStatus] = useState<string>('');
 
@@ -149,9 +181,10 @@ export function useLiveTemplatePlaybookSync({
     scopeEpochRef.current += 1;
     inFlightRef.current = false;
     setIsSwitching(false);
+    setRemotePending(meetingId !== null && isLiveRecordingTemplatePending(orgSlug, userId, meetingId));
     setSwitchError(null);
     setSwitchStatus('');
-  }, [scopeKey]);
+  }, [meetingId, orgSlug, scopeKey, userId]);
 
   useEffect(
     () =>
@@ -192,7 +225,7 @@ export function useLiveTemplatePlaybookSync({
   );
 
   const runSwitch = (selection: LiveSwitcherSelection) => {
-    if (meetingId === null || inFlightRef.current) return;
+    if (meetingId === null || inFlightRef.current || isLiveRecordingTemplatePending(orgSlug, userId, meetingId)) return;
 
     const nextTemplate = selection.template;
     const nextPlaybookId = selection.playbook ? selection.playbook.id : '';
@@ -240,6 +273,7 @@ export function useLiveTemplatePlaybookSync({
       requestUserId,
       requestMeetingId,
       nextTemplate,
+      { pending: true },
     );
     setLiveRecordingPlaybookState(
       requestOrgSlug,
@@ -254,6 +288,9 @@ export function useLiveTemplatePlaybookSync({
           meetingId: requestMeetingId,
           summaryTemplate: nextTemplate,
         });
+        if (getCacheEpoch(queryClient) === requestCacheEpoch) {
+          confirmLiveRecordingTemplateState(requestOrgSlug, requestUserId, requestMeetingId, optimisticToken);
+        }
         if (activeOrgRef.current === requestOrgSlug && getCacheEpoch(queryClient) === requestCacheEpoch) {
           void queryClient.invalidateQueries({
             queryKey: orpc.meetings.get.key({ input: { meetingId: requestMeetingId } }),
@@ -352,7 +389,7 @@ export function useLiveTemplatePlaybookSync({
     customPlaybooks,
     allPlaybooks,
     activePlaybook,
-    isSwitching,
+    isSwitching: isSwitching || remotePending,
     switchError,
     switchStatus,
     switchBySwitcherValue,
@@ -378,6 +415,7 @@ export function MeetingLiveParallelNotesHeader({
   insertAnnouncement,
 }: MeetingLiveParallelNotesHeaderProps) {
   const locale = resolveLiveParallelNotesLocale(useLocale());
+  const tm = useTranslations('meetings');
   const copy = getLiveParallelNotesCopy(locale);
   const selectId = useId();
 
@@ -393,6 +431,7 @@ export function MeetingLiveParallelNotesHeader({
       template: summaryTemplate,
       playbook: sync.activePlaybook,
       locale,
+      resolveSectionTitle: (template, key) => tm(`templates.sections.${template}.${key}` as never),
     });
     onInsertHeadings(headings, activeLabel);
   };
