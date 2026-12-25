@@ -91,7 +91,14 @@ export function PendingObligationsBanner({
 
   const handleOpenDrawer = () => {
     setSubmitError(null);
-    setRows(items.map((item, idx) => buildBulkReviewRowFromProposal(item, idx)));
+    setRows((prev) => {
+      const prevById = new Map(prev.map((r) => [r.envelopeId, r]));
+      return items.map((item, idx) => {
+        const incoming = buildBulkReviewRowFromProposal(item, idx);
+        const existing = prevById.get(item.envelope.id);
+        return existing ? mergeReviewRowWithIncoming(existing, incoming) : incoming;
+      });
+    });
     setDrawerOpen(true);
   };
 

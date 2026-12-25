@@ -208,6 +208,33 @@ describe('Wave 52B deterministic pre-scan and validation helpers', () => {
     expect(tinInCompanyName.counterpartyName).toBe('Công ty TNHH Tin học Sao Mai');
     expect(tinInCompanyName.effectiveDate).toBeNull();
     expect(tinInCompanyName.expiryDate).toBe('2026-12-31');
+
+    const longFormVnDates = prescanPdfPagesDeterministic([
+      {
+        page: 1,
+        text: 'Hợp đồng có hiệu lực từ ngày 01 tháng 03 năm 2026 đến hết ngày 28 tháng 02 năm 2027. Hợp đồng không được tự động gia hạn.',
+      },
+    ]);
+    expect(longFormVnDates.effectiveDate).toBe('2026-03-01');
+    expect(longFormVnDates.expiryDate).toBe('2027-02-28');
+    expect(longFormVnDates.autoRenew).toBe(false);
+
+    const trailingDollar = prescanPdfPagesDeterministic([{ page: 1, text: 'Contract value: 50,000 $' }]);
+    expect(trailingDollar.contractValue).toBe('50000');
+    expect(trailingDollar.currency).toBe('USD');
+
+    const vnUsdWords = prescanPdfPagesDeterministic([{ page: 1, text: 'Giá trị hợp đồng: 50.000 đô la Mỹ' }]);
+    expect(vnUsdWords.contractValue).toBe('50000');
+    expect(vnUsdWords.currency).toBe('USD');
+
+    const unsupportedAud = prescanPdfPagesDeterministic([{ page: 1, text: 'Contract value: 50,000 AUD' }]);
+    expect(unsupportedAud.contractValue).toBeNull();
+
+    const benAOnlyMst = prescanPdfPagesDeterministic([
+      { page: 1, text: 'Bên A: Công ty TNHH Minh Phát MST: 0101234567 Bên B: Ông Nguyễn Văn A' },
+    ]);
+    expect(benAOnlyMst.counterpartyName).toBe('Ông Nguyễn Văn A');
+    expect(benAOnlyMst.counterpartyTaxCode).toBeNull();
   });
 
   it('merges fresh AI proposal obligations and untouched fields into a partially edited row without wiping AI obligations', () => {

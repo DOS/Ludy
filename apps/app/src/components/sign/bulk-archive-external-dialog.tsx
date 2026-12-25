@@ -881,7 +881,7 @@ export function BulkArchiveExternalDialog({
             ? {
                 ...r,
                 counterpartyName: saveResult.saved.counterpartyName ?? '',
-                counterpartyTaxCode: '',
+                counterpartyTaxCode: saveResult.saved.counterpartyTaxCode ?? '',
                 effectiveDate: saveResult.saved.effectiveDate ?? '',
                 expiryDate: saveResult.saved.expiryDate ?? '',
                 renewalNoticeDays:

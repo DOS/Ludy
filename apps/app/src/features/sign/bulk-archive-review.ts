@@ -169,7 +169,7 @@ function parseFirstDateInText(snippet: string): string | null {
     const parsed = formatYmd(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]));
     if (parsed) return parsed;
   }
-  const vnDate = /ngày\s+(0?[1-9]|[12]\d|3[01])\s+tháng\s+(0?[1-9]|1[0-2])\s+năm\s+(20\d{2}|19\d{2})/i.exec(snippet);
+  const vnDate = /(?:ngày\s+)?(0?[1-9]|[12]\d|3[01])\s+tháng\s+(0?[1-9]|1[0-2])\s+năm\s+(20\d{2}|19\d{2})/i.exec(snippet);
   if (vnDate?.[1] && vnDate[2] && vnDate[3]) {
     const parsed = formatYmd(Number(vnDate[3]), Number(vnDate[2]), Number(vnDate[1]));
     if (parsed) return parsed;
@@ -248,7 +248,7 @@ export function prescanPdfPagesDeterministic(
   if (!fullText.trim()) return empty;
 
   let counterpartyTaxCode: string | null = null;
-  const mstMatches: string[] = [];
+  const mstEntries: Array<{ digits: string; index: number }> = [];
   const mstLabelRe =
     /(?<![\p{L}\p{N}])(?:mã\s*số\s*thuế|ma\s*so\s*thue|mst|tax\s*(?:code|id))(?![\p{L}\p{N}])\s*[:.#-]?\s*(\d{10}(?:-\d{3}|\d{3})?)(?!\d)/giu;
   const tinLabelRe = /(?<![\p{L}\p{N}])TIN(?![\p{L}\p{N}])\s*[:.#-]?\s*(\d{10}(?:-\d{3}|\d{3})?)(?!\d)/gu;
@@ -257,14 +257,26 @@ export function prescanPdfPagesDeterministic(
       const raw = match[1];
       if (!raw) continue;
       const digits = normalizeTaxCodeDigits(raw);
-      if (/^\d{10}(\d{3})?$/.test(digits) && !mstMatches.includes(digits)) {
-        mstMatches.push(digits);
+      if (/^\d{10}(\d{3})?$/.test(digits) && !mstEntries.some((e) => e.digits === digits)) {
+        mstEntries.push({ digits, index: match.index ?? 0 });
       }
     }
   }
-  if (mstMatches.length > 0) {
-    // Prefer the second MST when two parties appear (Ben A = org, Ben B = counterparty), else the first.
-    counterpartyTaxCode = (mstMatches.length >= 2 ? mstMatches[1] : mstMatches[0]) ?? null;
+  mstEntries.sort((a, b) => a.index - b.index);
+  const benAMatch = /(?<![\p{L}\p{N}])(?:bên\s*a|ben\s*a)(?![\p{L}\p{N}])/iu.exec(fullText);
+  const benBMatch = /(?<![\p{L}\p{N}])(?:bên\s*b|ben\s*b|đối\s*tác|doi\s*tac|counterparty)(?![\p{L}\p{N}])/iu.exec(
+    fullText,
+  );
+  if (mstEntries.length > 0) {
+    if (benBMatch) {
+      const afterBenB = mstEntries.find((e) => e.index >= benBMatch.index);
+      counterpartyTaxCode = afterBenB?.digits ?? null;
+    } else if (benAMatch) {
+      // Only Bên A label exists: avoid assigning org's own MST to counterparty unless a second MST appears.
+      counterpartyTaxCode = (mstEntries.length >= 2 ? mstEntries[1]?.digits : null) ?? null;
+    } else {
+      counterpartyTaxCode = (mstEntries.length >= 2 ? mstEntries[1]?.digits : mstEntries[0]?.digits) ?? null;
+    }
   }
 
   let counterpartyName: string | null = null;
@@ -316,19 +328,44 @@ export function prescanPdfPagesDeterministic(
   let contractValue: string | null = null;
   let currency = 'VND';
   const labeledValueRe =
-    /(?:giá\s*trị\s*hợp\s*đồng|tổng\s*giá\s*trị|tổng\s*cộng|số\s*tiền|contract\s*value|total\s*amount)\s*[:-]?\s*(USD|EUR|SGD|JPY|\$)?\s*([\d.,]*\d)(?![\d.,]*\d)\s*(triệu|trieu|tỷ|tỉ|ty)?\s*(VND|VNĐ|đồng|đ|₫|USD|EUR|SGD|JPY)?(?![\p{L}\p{N}])/iu;
+    /(?:giá\s*trị\s*hợp\s*đồng|tổng\s*giá\s*trị|tổng\s*cộng|số\s*tiền|contract\s*value|total\s*amount)\s*[:-]?\s*(US\$|USD|EUR|SGD|JPY|\$)?\s*([\d.,]*\d)(?![\d.,]*\d)\s*(triệu|trieu|tỷ|tỉ|ty)?(?:\s*(VND|VNĐ|đồng|đ|₫|US\$|\$|USD|EUR|SGD|JPY|đô\s*la(?:\s*mỹ)?|[A-Z]{3})(?![\p{L}\p{N}]))?/iu;
   const valMatch = labeledValueRe.exec(fullText);
   if (valMatch?.[2]) {
     const parsed = normalizePrescannedAmount(valMatch[2], valMatch[3]);
     if (parsed) {
-      contractValue = parsed;
-      const prefixCur = (valMatch[1] ?? '').toUpperCase();
-      const suffixCur = (valMatch[4] ?? '').toUpperCase();
-      const resolvedCur = prefixCur === '$' ? 'USD' : prefixCur || suffixCur;
-      if (resolvedCur === 'USD' || resolvedCur === 'EUR' || resolvedCur === 'SGD' || resolvedCur === 'JPY') {
-        currency = resolvedCur;
+      const prefixRaw = (valMatch[1] ?? '').trim().toUpperCase();
+      const suffixRaw = (valMatch[4] ?? '').trim();
+      const suffixUpper = suffixRaw.toUpperCase();
+      let resolvedCurrency: string | null = null;
+      if (prefixRaw === '$' || prefixRaw === 'US$' || prefixRaw === 'USD') {
+        resolvedCurrency = 'USD';
+      } else if (prefixRaw === 'EUR' || prefixRaw === 'SGD' || prefixRaw === 'JPY') {
+        resolvedCurrency = prefixRaw;
+      } else if (
+        suffixUpper === '$' ||
+        suffixUpper === 'US$' ||
+        suffixUpper === 'USD' ||
+        /^đô\s*la(?:\s*mỹ)?$/iu.test(suffixRaw)
+      ) {
+        resolvedCurrency = 'USD';
+      } else if (suffixUpper === 'EUR' || suffixUpper === 'SGD' || suffixUpper === 'JPY') {
+        resolvedCurrency = suffixUpper;
+      } else if (
+        suffixUpper === '' ||
+        suffixUpper === 'VND' ||
+        suffixUpper === 'VNĐ' ||
+        suffixUpper === 'ĐỒNG' ||
+        suffixUpper === 'Đ' ||
+        suffixUpper === '₫'
+      ) {
+        resolvedCurrency = 'VND';
       } else {
-        currency = 'VND';
+        // Unsupported trailing currency code (e.g. AUD, GBP): leave blank instead of silently treating as VND.
+        resolvedCurrency = null;
+      }
+      if (resolvedCurrency) {
+        contractValue = parsed;
+        currency = resolvedCurrency;
       }
     }
   } else {
@@ -356,7 +393,9 @@ export function prescanPdfPagesDeterministic(
 
   const hasAutoRenew =
     /(?:tự\s*động\s*gia\s*hạn|auto[\s-]?renew)/i.test(fullText) &&
-    !/(?:không\s*tự\s*động\s*gia\s*hạn|not\s*auto[\s-]?renew|no\s*auto[\s-]?renew)/i.test(fullText);
+    !/(?:không\s+(?:\p{L}+\s+){0,2}tự\s*động\s*gia\s*hạn|(?:not|never|no)\s+(?:\p{L}+\s+){0,2}auto[\s-]?renew)/iu.test(
+      fullText,
+    );
 
   const matchedAny = Boolean(
     counterpartyName ||

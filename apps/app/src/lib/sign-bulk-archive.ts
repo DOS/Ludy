@@ -726,6 +726,7 @@ export async function runBulkObligationExtraction(params: {
 export interface ManualScanExistingObligation {
   status: string;
   counterpartyName: string | null;
+  counterpartyTaxCode?: string | null | undefined;
   effectiveDate: string | null;
   expiryDate: string | null;
   renewalNoticeDays: number | null;
@@ -773,6 +774,7 @@ export async function saveManualScanObligation(params: {
       outcome: 'saved';
       saved: {
         counterpartyName: string | null;
+        counterpartyTaxCode: string | null;
         effectiveDate: string | null;
         expiryDate: string | null;
         renewalNoticeDays: number | null;
@@ -794,7 +796,7 @@ export async function saveManualScanObligation(params: {
   }
 
   const confirmedBase = existing?.status === 'confirmed' ? existing : null;
-  const saved = {
+  const savedPayload = {
     counterpartyName: counterpartyName ?? confirmedBase?.counterpartyName ?? null,
     effectiveDate: confirmedBase?.effectiveDate ?? null,
     expiryDate: expiryDate ?? confirmedBase?.expiryDate ?? null,
@@ -803,9 +805,9 @@ export async function saveManualScanObligation(params: {
     contractValue: confirmedBase?.contractValue ?? null,
     currency: confirmedBase?.currency ?? 'VND',
   };
-  await upsertObligation({
+  const response = await upsertObligation({
     envelopeId,
-    ...saved,
+    ...savedPayload,
     obligations: (confirmedBase?.obligations ?? []).map((o) => ({
       id: o.id,
       title: o.title,
@@ -816,5 +818,15 @@ export async function saveManualScanObligation(params: {
       proposedByAi: o.proposedByAi,
     })),
   });
-  return { outcome: 'saved', saved };
+  const serverTaxCode =
+    response && typeof response === 'object' && 'counterpartyTaxCode' in response
+      ? ((response as { counterpartyTaxCode?: string | null }).counterpartyTaxCode ?? null)
+      : (confirmedBase?.counterpartyTaxCode ?? null);
+  return {
+    outcome: 'saved',
+    saved: {
+      ...savedPayload,
+      counterpartyTaxCode: serverTaxCode,
+    },
+  };
 }
