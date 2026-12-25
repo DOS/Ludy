@@ -1,0 +1,634 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Mobile Meeting Detail Context Bridge, Action Triage & Published-Only Quick Share pure model (#12687, Initiative 4G-3).
+
+import { describe, expect, it } from 'vitest';
+import {
+  ACTION_TRIAGE_FILTERS,
+  buildContextBridgeEntityWebPath,
+  buildContextBridgeEntityWebUrl,
+  buildContextBridgeSummary,
+  buildDetailBridgeTriageScope,
+  buildQuickSharePreset,
+  filterActionItemsByTriage,
+  getDetailBridgeTriageCopy,
+  isDetailBridgeTriageSessionValid,
+  isHermesSafeOrgSlug,
+  isStrictBridgeTriageUserMatch,
+  QUICK_SHARE_PRESETS,
+  redactQuickShareLine,
+  redactQuickShareText,
+  summarizeActionTriage,
+  type CachedMeetingLink,
+} from '../src/screens/meetings/detail-bridge-triage-model.ts';
+import type {
+  MeetingActionItem,
+  MeetingResults,
+  ResolvedMeetingLink,
+} from '../src/screens/meetings/model.ts';
+
+const SERVER = 'https://app.ludy.vn';
+const ORG = 'acme-vn';
+const USER_1 = '00000000-0000-4000-8000-000000000101';
+const MEETING_1 = '00000000-0000-4000-8000-000000000201';
+const PARTY_1 = '00000000-0000-4000-8000-000000000301';
+const DEAL_1 = '00000000-0000-4000-8000-000000000401';
+const PROJECT_1 = '00000000-0000-4000-8000-000000000501';
+const ITEM_1 = '00000000-0000-4000-8000-000000000601';
+const ITEM_2 = '00000000-0000-4000-8000-000000000602';
+const ITEM_3 = '00000000-0000-4000-8000-000000000603';
+const ITEM_4 = '00000000-0000-4000-8000-000000000604';
+const ITEM_5 = '00000000-0000-4000-8000-000000000605';
+
+function makeActionItem(over: Partial<MeetingActionItem> = {}): MeetingActionItem {
+  return {
+    id: ITEM_1,
+    title: 'Gửi báo giá chính thức',
+    who: 'Lan',
+    whoUserId: USER_1,
+    when: 'Thứ Sáu',
+    whenDate: '2026-12-26',
+    stage: 'published',
+    status: 'suggested',
+    clean: true,
+    tainted: false,
+    flags: [],
+    taskId: null,
+    transcriptSeconds: 45,
+    updatedAt: '2026-12-25T02:00:00.000Z',
+    positions: [{ id: '00000000-0000-4000-8000-000000000701', title: 'Sales Lead' }],
+    suggestion: null,
+    ...over,
+  };
+}
+
+function makeLiveLink(over: Partial<ResolvedMeetingLink> = {}): ResolvedMeetingLink {
+  return {
+    id: '00000000-0000-4000-8000-000000000801',
+    meetingId: MEETING_1,
+    kind: 'party',
+    targetId: PARTY_1,
+    displayName: 'Công ty Minh Anh',
+    createdBy: USER_1,
+    createdAt: '2026-12-25T01:00:00.000Z',
+    ...over,
+  };
+}
+
+function makePublishedResults(over: Partial<MeetingResults> = {}): MeetingResults {
+  return {
+    isRecorder: true,
+    published: {
+      summary: 'Chốt tiến độ giao hàng đợt 1 với chiết khấu 10% giá trị 50.000.000 đ.',
+      decisions: ['Giữ mức chiết khấu 10% trước 26/12/2026', 'Giao hàng vào thứ Sáu'],
+      tainted: false,
+    },
+    draft: {
+      summary: 'SECRET DRAFT NOTE',
+      decisions: ['SECRET DRAFT DECISION'],
+      tainted: false,
+    },
+    items: [
+      makeActionItem({ id: ITEM_1, title: 'Gửi hợp đồng bản mềm', status: 'suggested', clean: true }),
+      makeActionItem({ id: ITEM_2, title: 'Xác nhận kho vận', status: 'accepted', clean: false }),
+      makeActionItem({
+        id: ITEM_3,
+        title: 'SECRET DRAFT ACTION',
+        stage: 'draft',
+        status: 'suggested',
+        clean: false,
+      }),
+    ],
+    ...over,
+  } as MeetingResults;
+}
+
+describe('Context Bridge web deep-link validation (#12687)', () => {
+  it('builds safe org-scoped web paths and URLs for party, deal, and project UUIDs', () => {
+    expect(buildContextBridgeEntityWebPath('party', PARTY_1)).toBe(`/contacts?c=${PARTY_1}`);
+    expect(buildContextBridgeEntityWebPath('deal', DEAL_1)).toBe(`/deals?deal=${DEAL_1}`);
+    expect(buildContextBridgeEntityWebPath('project', PROJECT_1)).toBe(`/projects/${PROJECT_1}`);
+
+    expect(
+      buildContextBridgeEntityWebUrl({
+        serverUrl: SERVER,
+        orgSlug: ORG,
+        kind: 'party',
+        targetId: PARTY_1,
+        policy: { kind: 'custom' },
+      }),
+    ).toEqual({
+      url: `https://app.ludy.vn/acme-vn/contacts?c=${PARTY_1}`,
+      allowedOrigin: 'https://app.ludy.vn',
+    });
+
+    expect(
+      buildContextBridgeEntityWebUrl({
+        serverUrl: SERVER,
+        orgSlug: ORG,
+        kind: 'deal',
+        targetId: DEAL_1,
+      }),
+    ).toEqual({
+      url: `https://app.ludy.vn/acme-vn/deals?deal=${DEAL_1}`,
+      allowedOrigin: 'https://app.ludy.vn',
+    });
+
+    expect(
+      buildContextBridgeEntityWebUrl({
+        serverUrl: SERVER,
+        orgSlug: ORG,
+        kind: 'project',
+        targetId: PROJECT_1,
+      }),
+    ).toEqual({
+      url: `https://app.ludy.vn/acme-vn/projects/${PROJECT_1}`,
+      allowedOrigin: 'https://app.ludy.vn',
+    });
+  });
+
+  it('fails closed on invalid UUIDs, traversal slugs, unsafe protocols, credentials, or disallowed policy', () => {
+    expect(buildContextBridgeEntityWebPath('party', 'not-a-uuid')).toBeNull();
+    expect(buildContextBridgeEntityWebPath('deal', '../admin')).toBeNull();
+    expect(buildContextBridgeEntityWebPath('project', '')).toBeNull();
+
+    expect(isHermesSafeOrgSlug('..')).toBe(false);
+    expect(isHermesSafeOrgSlug('acme/evil')).toBe(false);
+    expect(isHermesSafeOrgSlug('acme%2fevil')).toBe(false);
+    expect(isHermesSafeOrgSlug('acme\u0007')).toBe(false);
+    expect(isHermesSafeOrgSlug('acme-vn')).toBe(true);
+
+    expect(
+      buildContextBridgeEntityWebUrl({
+        serverUrl: 'http://evil.example.com',
+        orgSlug: ORG,
+        kind: 'party',
+        targetId: PARTY_1,
+      }),
+    ).toBeNull();
+
+    expect(
+      buildContextBridgeEntityWebUrl({
+        serverUrl: 'https://user:pass@app.ludy.vn',
+        orgSlug: ORG,
+        kind: 'party',
+        targetId: PARTY_1,
+      }),
+    ).toBeNull();
+
+    expect(
+      buildContextBridgeEntityWebUrl({
+        serverUrl: SERVER,
+        orgSlug: '../escape',
+        kind: 'deal',
+        targetId: DEAL_1,
+      }),
+    ).toBeNull();
+
+    expect(
+      buildContextBridgeEntityWebUrl({
+        serverUrl: 'https://other.example.com',
+        orgSlug: ORG,
+        kind: 'project',
+        targetId: PROJECT_1,
+        policy: { kind: 'cloud', url: 'https://api.ludy.vn' },
+      }),
+    ).toBeNull();
+  });
+});
+
+describe('buildContextBridgeSummary (#12687)', () => {
+  it('merges live links, orders party -> deal -> project, deduplicates, sanitizes labels, and ignores calendar_event', () => {
+    const summary = buildContextBridgeSummary({
+      liveLinks: [
+        makeLiveLink({
+          id: '00000000-0000-4000-8000-000000000810',
+          kind: 'project',
+          targetId: PROJECT_1,
+          displayName: '  Dự án\u202e Triển khai \u2014 Q4  ',
+        }),
+        makeLiveLink({
+          id: '00000000-0000-4000-8000-000000000811',
+          kind: 'calendar_event',
+          targetId: '00000000-0000-4000-8000-000000000999',
+          displayName: 'Calendar Event',
+        }),
+        makeLiveLink({
+          id: '00000000-0000-4000-8000-000000000812',
+          kind: 'deal',
+          targetId: DEAL_1,
+          displayName: 'Gói Enterprise (Minh Anh)',
+        }),
+        makeLiveLink({
+          id: '00000000-0000-4000-8000-000000000813',
+          kind: 'party',
+          targetId: PARTY_1,
+          displayName: '   ',
+        }),
+        makeLiveLink({
+          id: '00000000-0000-4000-8000-000000000814',
+          kind: 'party',
+          targetId: PARTY_1.toUpperCase(),
+          displayName: 'Duplicate Party',
+        }),
+      ],
+      cachedLinks: [{ kind: 'party', id: PARTY_1, name: 'Stale cached name' }],
+      openActionCount: 3,
+      role: 'member',
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'vi',
+    });
+
+    expect(summary.visible).toBe(true);
+    expect(summary.source).toBe('live');
+    expect(summary.canManageLinks).toBe(true);
+    expect(summary.openActionCount).toBe(3);
+    expect(summary.partyCount).toBe(1);
+    expect(summary.dealCount).toBe(1);
+    expect(summary.projectCount).toBe(1);
+    expect(summary.pills.map((p) => p.kind)).toEqual(['party', 'deal', 'project']);
+    expect(summary.pills[0]?.label).toBe('Khách hàng chưa đặt tên');
+    expect(summary.pills[0]?.isFallbackLabel).toBe(true);
+    expect(summary.pills[1]?.label).toBe('Gói Enterprise (Minh Anh)');
+    expect(summary.pills[2]?.label).toBe('Dự án Triển khai - Q4');
+    expect(summary.pills[2]?.label).not.toContain('\u2014');
+    expect(summary.pills[2]?.webPath).toBe(`/projects/${PROJECT_1}`);
+  });
+
+  it('falls back seamlessly to cachedLinks when liveLinks is undefined, and respects empty liveLinks when loaded', () => {
+    const cached: CachedMeetingLink[] = [
+      { kind: 'deal', id: DEAL_1, name: 'Hợp đồng năm 2027' },
+      { kind: 'party', id: 'bad-id', name: 'Khách lẻ' },
+    ];
+
+    const offlineSummary = buildContextBridgeSummary({
+      liveLinks: undefined,
+      cachedLinks: cached,
+      openActionCount: 2,
+      role: 'owner',
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'vi',
+    });
+
+    expect(offlineSummary.visible).toBe(true);
+    expect(offlineSummary.source).toBe('cache');
+    expect(offlineSummary.pills).toHaveLength(2);
+    expect(offlineSummary.pills[0]?.kind).toBe('party');
+    expect(offlineSummary.pills[0]?.webPath).toBeNull();
+    expect(offlineSummary.pills[1]?.kind).toBe('deal');
+    expect(offlineSummary.pills[1]?.webPath).toBe(`/deals?deal=${DEAL_1}`);
+
+    // Once liveLinks resolves as empty [], stale cachedLinks do not linger.
+    const liveCleared = buildContextBridgeSummary({
+      liveLinks: [],
+      cachedLinks: cached,
+      openActionCount: 0,
+      role: 'owner',
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'vi',
+    });
+    expect(liveCleared.visible).toBe(true);
+    expect(liveCleared.pills).toHaveLength(0);
+    expect(liveCleared.source).toBe('none');
+  });
+
+  it('hides strip on resultsRestricted, accessRevoked, or viewer with zero readable links', () => {
+    expect(
+      buildContextBridgeSummary({
+        liveLinks: [makeLiveLink()],
+        openActionCount: 2,
+        role: 'owner',
+        resultsRestricted: true,
+        accessRevoked: false,
+        locale: 'vi',
+      }).visible,
+    ).toBe(false);
+
+    expect(
+      buildContextBridgeSummary({
+        liveLinks: [makeLiveLink()],
+        openActionCount: 2,
+        role: 'owner',
+        resultsRestricted: false,
+        accessRevoked: true,
+        locale: 'vi',
+      }).visible,
+    ).toBe(false);
+
+    expect(
+      buildContextBridgeSummary({
+        liveLinks: undefined,
+        cachedLinks: [],
+        openActionCount: 4,
+        role: 'viewer',
+        resultsRestricted: false,
+        accessRevoked: false,
+        locale: 'vi',
+      }).visible,
+    ).toBe(false);
+
+    const viewerWithCached = buildContextBridgeSummary({
+      liveLinks: undefined,
+      cachedLinks: [{ kind: 'party', id: PARTY_1, name: 'Minh Anh' }],
+      openActionCount: 1,
+      role: 'viewer',
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'vi',
+    });
+    expect(viewerWithCached.visible).toBe(true);
+    expect(viewerWithCached.canManageLinks).toBe(false);
+    expect(viewerWithCached.pills).toHaveLength(1);
+  });
+});
+
+describe('Action triage summary & filter engine (#12687)', () => {
+  it('computes accepted/total, open, clean, attention, done, and filters each bucket cleanly', () => {
+    const items: MeetingActionItem[] = [
+      makeActionItem({ id: ITEM_1, status: 'suggested', clean: true, tainted: false, flags: [] }),
+      makeActionItem({
+        id: ITEM_2,
+        status: 'suggested',
+        clean: true,
+        tainted: true,
+        flags: [],
+      }),
+      makeActionItem({
+        id: ITEM_3,
+        status: 'suggested',
+        clean: false,
+        flags: ['contact_in_title'],
+      }),
+      makeActionItem({ id: ITEM_4, status: 'accepted', clean: false }),
+      makeActionItem({ id: ITEM_5, status: 'accepted', clean: false }),
+    ];
+
+    const summary = summarizeActionTriage(items);
+    expect(summary.total).toBe(5);
+    expect(summary.accepted).toBe(2);
+    expect(summary.done).toBe(2);
+    expect(summary.open).toBe(3);
+    expect(summary.clean).toBe(1);
+    expect(summary.attention).toBe(2);
+    expect(summary.clean + summary.attention).toBe(summary.open);
+    expect(summary.progressPercent).toBe(40);
+    expect(summary.counts).toEqual({
+      all: 5,
+      open: 3,
+      clean: 1,
+      attention: 2,
+      done: 2,
+    });
+
+    expect(ACTION_TRIAGE_FILTERS).toEqual(['all', 'open', 'clean', 'attention', 'done']);
+    expect(filterActionItemsByTriage(items, 'all').map((i) => i.id)).toEqual([
+      ITEM_1,
+      ITEM_2,
+      ITEM_3,
+      ITEM_4,
+      ITEM_5,
+    ]);
+    expect(filterActionItemsByTriage(items, 'open').map((i) => i.id)).toEqual([
+      ITEM_1,
+      ITEM_2,
+      ITEM_3,
+    ]);
+    expect(filterActionItemsByTriage(items, 'clean').map((i) => i.id)).toEqual([ITEM_1]);
+    expect(filterActionItemsByTriage(items, 'attention').map((i) => i.id)).toEqual([
+      ITEM_2,
+      ITEM_3,
+    ]);
+    expect(filterActionItemsByTriage(items, 'done').map((i) => i.id)).toEqual([ITEM_4, ITEM_5]);
+  });
+
+  it('handles empty action list safely with 0% progress', () => {
+    const empty = summarizeActionTriage([]);
+    expect(empty.total).toBe(0);
+    expect(empty.progressPercent).toBe(0);
+    expect(empty.counts).toEqual({ all: 0, open: 0, clean: 0, attention: 0, done: 0 });
+  });
+});
+
+describe('Published-only Quick Share formatter & Hermes redactor (#12687)', () => {
+  it('formats both VI and EN presets strictly from published minutes and excludes draft/tainted/dismissed items', () => {
+    const results = makePublishedResults({
+      items: [
+        makeActionItem({
+          id: ITEM_1,
+          title: 'Gửi hợp đồng cho an@example.com gọi 0901234567',
+          who: 'Lan',
+          status: 'suggested',
+          stage: 'published',
+        }),
+        makeActionItem({
+          id: ITEM_2,
+          title: 'Chốt tiến độ +84 912 345 678 mã 00000000-0000-4000-8000-000000000999',
+          who: 'Minh',
+          status: 'accepted',
+          stage: 'published',
+        }),
+        makeActionItem({
+          id: ITEM_3,
+          title: 'TAINTED ITEM SECRET',
+          stage: 'published',
+          tainted: true,
+          status: 'suggested',
+        }),
+        makeActionItem({
+          id: ITEM_4,
+          title: 'DRAFT ITEM SECRET',
+          stage: 'draft',
+          status: 'suggested',
+        }),
+        makeActionItem({
+          id: ITEM_5,
+          title: 'DISMISSED ITEM SECRET',
+          stage: 'published',
+          status: 'dismissed',
+        }),
+      ],
+    });
+
+    expect(QUICK_SHARE_PRESETS).toEqual(['summary_actions', 'open_checklist']);
+
+    const viSummary = buildQuickSharePreset({
+      preset: 'summary_actions',
+      meetingTitle: 'Họp khách hàng \u2014 Minh Anh\u0007',
+      heldAtLabel: '09:30 25/12/2026',
+      results,
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'vi',
+    });
+
+    expect(viSummary.ok).toBe(true);
+    if (viSummary.ok) {
+      expect(viSummary.title).toBe('Họp khách hàng - Minh Anh');
+      expect(viSummary.text).toContain('50.000.000 đ');
+      expect(viSummary.text).toContain('26/12/2026');
+      expect(viSummary.text).toContain('Tóm tắt:');
+      expect(viSummary.text).toContain('Quyết định:');
+      expect(viSummary.text).toContain('Việc cần làm:');
+      expect(viSummary.text).toContain('- [ ] Gửi hợp đồng cho gọi (Lan, 26/12/2026)');
+      expect(viSummary.text).toContain('- [x] Chốt tiến độ mã (Minh, 26/12/2026)');
+      expect(viSummary.text).not.toContain('an@example.com');
+      expect(viSummary.text).not.toContain('0901234567');
+      expect(viSummary.text).not.toContain('912 345 678');
+      expect(viSummary.text).not.toContain('00000000-0000-4000-8000-000000000999');
+      expect(viSummary.text).not.toContain('SECRET DRAFT');
+      expect(viSummary.text).not.toContain('TAINTED ITEM SECRET');
+      expect(viSummary.text).not.toContain('DRAFT ITEM SECRET');
+      expect(viSummary.text).not.toContain('DISMISSED ITEM SECRET');
+      expect(viSummary.text).not.toContain('\u2014');
+      expect(viSummary.text).not.toContain('\u0007');
+    }
+
+    const enChecklist = buildQuickSharePreset({
+      preset: 'open_checklist',
+      meetingTitle: 'Client Sync',
+      heldAtLabel: '2026-12-25 09:30',
+      results,
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'en',
+    });
+
+    expect(enChecklist.ok).toBe(true);
+    if (enChecklist.ok) {
+      expect(enChecklist.itemCount).toBe(1);
+      expect(enChecklist.text).toContain('Client Sync - Open action checklist');
+      expect(enChecklist.text).toContain('- [ ] Gửi hợp đồng cho gọi');
+      expect(enChecklist.text).not.toContain('- [x]');
+      expect(enChecklist.text).not.toContain('DRAFT ITEM SECRET');
+      expect(enChecklist.text).not.toContain('TAINTED ITEM SECRET');
+    }
+  });
+
+  it('blocks draft-only, tainted, restricted, and empty minutes with explicit reasons', () => {
+    const draftOnly = buildQuickSharePreset({
+      preset: 'summary_actions',
+      meetingTitle: 'Draft Meeting',
+      heldAtLabel: null,
+      results: makePublishedResults({ published: null }),
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'vi',
+    });
+    expect(draftOnly).toEqual({ ok: false, preset: 'summary_actions', reason: 'draft_only' });
+
+    const tainted = buildQuickSharePreset({
+      preset: 'open_checklist',
+      meetingTitle: 'Tainted Meeting',
+      heldAtLabel: null,
+      results: makePublishedResults({
+        published: { summary: 'Suspicious', decisions: [], tainted: true },
+      }),
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'en',
+    });
+    expect(tainted).toEqual({ ok: false, preset: 'open_checklist', reason: 'tainted' });
+
+    const restricted = buildQuickSharePreset({
+      preset: 'summary_actions',
+      meetingTitle: 'Restricted Meeting',
+      heldAtLabel: null,
+      results: makePublishedResults(),
+      resultsRestricted: true,
+      accessRevoked: false,
+      locale: 'vi',
+    });
+    expect(restricted).toEqual({ ok: false, preset: 'summary_actions', reason: 'restricted' });
+
+    const revoked = buildQuickSharePreset({
+      preset: 'summary_actions',
+      meetingTitle: 'Revoked Meeting',
+      heldAtLabel: null,
+      results: makePublishedResults(),
+      resultsRestricted: false,
+      accessRevoked: true,
+      locale: 'vi',
+    });
+    expect(revoked).toEqual({ ok: false, preset: 'summary_actions', reason: 'restricted' });
+
+    const noOpenItems = buildQuickSharePreset({
+      preset: 'open_checklist',
+      meetingTitle: 'All Done Meeting',
+      heldAtLabel: null,
+      results: makePublishedResults({
+        items: [makeActionItem({ id: ITEM_1, status: 'accepted', stage: 'published' })],
+      }),
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'vi',
+    });
+    expect(noOpenItems).toEqual({ ok: false, preset: 'open_checklist', reason: 'empty' });
+  });
+
+  it('redacts PII/UUIDs/API paths/control chars while preserving Vietnamese diacritics, money, and dates', () => {
+    const cleaned = redactQuickShareText(
+      'Liên hệ minh.tran@ludy.vn hoặc (028) 3822 1122 / +1 415 555 0199 xem /api/v1/media/123456\n' +
+        'Giá 120.000.000 đ trước 25.12.2026 \u2014 mã 11111111-2222-4333-8444-555555555555\u200b',
+    );
+    expect(cleaned).toContain('Giá 120.000.000 đ trước 25.12.2026 - mã');
+    expect(cleaned).not.toContain('minh.tran@ludy.vn');
+    expect(cleaned).not.toContain('3822 1122');
+    expect(cleaned).not.toContain('415 555 0199');
+    expect(cleaned).not.toContain('/api/v1/media');
+    expect(cleaned).not.toContain('11111111-2222-4333-8444-555555555555');
+    expect(cleaned).not.toContain('\u2014');
+    expect(cleaned).not.toContain('\u200b');
+
+    expect(redactQuickShareLine('A\u2014B\u0007C', 20)).toBe('A-BC');
+  });
+
+  it('provides complete VI/EN copy without em dashes and enforces strict session fencing helpers', () => {
+    for (const loc of ['vi', 'en'] as const) {
+      const copy = getDetailBridgeTriageCopy(loc);
+      expect(copy.bridgeHeading.length).toBeGreaterThan(0);
+      expect(copy.triageHeading.length).toBeGreaterThan(0);
+      expect(copy.quickShareHeading.length).toBeGreaterThan(0);
+      expect(JSON.stringify(copy)).not.toContain('\u2014');
+      expect(JSON.stringify(copy)).not.toContain('\u2013');
+    }
+
+    const scope = buildDetailBridgeTriageScope(SERVER, ORG, USER_1, MEETING_1);
+    expect(isStrictBridgeTriageUserMatch(USER_1.toUpperCase(), USER_1)).toBe(true);
+    expect(isStrictBridgeTriageUserMatch(null, USER_1)).toBe(false);
+    expect(isStrictBridgeTriageUserMatch('', USER_1)).toBe(false);
+    expect(
+      isDetailBridgeTriageSessionValid({
+        activeScope: scope,
+        currentScope: scope,
+        startEpoch: 3,
+        currentEpoch: 3,
+        sessionStatus: 'active',
+        sessionReadOnly: true,
+        sessionServerUrl: SERVER,
+        sessionOrgSlug: ORG,
+        boundUserId: USER_1,
+        serverUrl: SERVER,
+        orgSlug: ORG,
+        userId: USER_1,
+        allowReadOnly: true,
+      }),
+    ).toBe(true);
+    expect(
+      isDetailBridgeTriageSessionValid({
+        activeScope: scope,
+        currentScope: scope,
+        startEpoch: 3,
+        currentEpoch: 4,
+        sessionStatus: 'active',
+        sessionServerUrl: SERVER,
+        sessionOrgSlug: ORG,
+        boundUserId: USER_1,
+        serverUrl: SERVER,
+        orgSlug: ORG,
+        userId: USER_1,
+      }),
+    ).toBe(false);
+  });
+});
