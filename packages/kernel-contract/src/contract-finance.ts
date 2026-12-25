@@ -546,6 +546,16 @@ import {
   zFinanceRecurringExpenseTemplatesListInput,
 } from './finance-expense-budgets.ts';
 import {
+  zFinanceRecurringInvoiceGenerateDraftsInput,
+  zFinanceRecurringInvoiceGenerateDraftsResult,
+  zFinanceRecurringInvoiceTemplateRemoveInput,
+  zFinanceRecurringInvoiceTemplateRemoved,
+  zFinanceRecurringInvoiceTemplateSaved,
+  zFinanceRecurringInvoiceTemplateSetInput,
+  zFinanceRecurringInvoiceTemplatesList,
+  zFinanceRecurringInvoiceTemplatesListInput,
+} from './recurring-invoices.ts';
+import {
   zFinanceUnusualEntries,
   zFinanceUnusualEntriesExplainAsk,
   zFinanceUnusualEntriesInput,
@@ -1591,6 +1601,16 @@ export const financeContractParts = {
     templateSet: oc.input(zFinanceRecurringExpenseTemplateSetInput).output(zFinanceRecurringExpenseTemplateSaved),
     templateRemove: oc.input(zFinanceRecurringExpenseTemplateRemoveInput).output(zFinanceRecurringExpenseTemplateRemoved),
     generateDrafts: oc.input(zFinanceRecurringExpenseGenerateDraftsInput).output(zFinanceRecurringExpenseGenerateDraftsResult),
+  },
+  // Recurring customer invoice templates and idempotent draft generator (Wave 25-5; Refs #12904):
+  // templatesList is read-only for all roles; templateSet/templateRemove are R1 user-only writes for owners/admins;
+  // generateDrafts creates unissued sales invoice drafts and optional pending payment-collection intent drafts idempotently
+  // per (template_id, period_ym) and NEVER auto-issues e-invoices or auto-posts journal entries.
+  financeRecurringInvoices: {
+    templatesList: oc.input(zFinanceRecurringInvoiceTemplatesListInput).output(zFinanceRecurringInvoiceTemplatesList),
+    templateSet: oc.input(zFinanceRecurringInvoiceTemplateSetInput).output(zFinanceRecurringInvoiceTemplateSaved),
+    templateRemove: oc.input(zFinanceRecurringInvoiceTemplateRemoveInput).output(zFinanceRecurringInvoiceTemplateRemoved),
+    generateDrafts: oc.input(zFinanceRecurringInvoiceGenerateDraftsInput).output(zFinanceRecurringInvoiceGenerateDraftsResult),
   },
   // The monthly review of posted entries that look unusual (#5182) on the Tổng quan: get answers the entries of one ended month that five rules flag (a second copy of an invoice, a manual voucher on a control
   // account, an amount far outside the usual range, an account never used with this party or kind of voucher, an entry typed on a day off), ranked and capped in SQL, every role, read only; explain is the finance
