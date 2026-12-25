@@ -1396,8 +1396,10 @@ export const signApi = {
     envelopeId: string,
     signerId?: string,
     options?: { subject?: string | null; message?: string | null },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
   ) =>
-    client.sign.envelope.remind({
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.remind({
       envelopeId,
       ...(signerId ? { signerId } : {}),
       ...(options?.subject !== undefined ? { subject: options.subject } : {}),

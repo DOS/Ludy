@@ -176,6 +176,24 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.group_session.send_waitlist_offer_approved',
+    tool: 'ludy_crm_group_session_send_waitlist_offer',
+    title: 'Propose sending a waitlist seat-opening offer email for a group session',
+    description:
+      'Proposes sending ONE grounded transactional waitlist seat-opening offer email to the waitlisted attendee named by registrationId (from `engage.session_waitlist_opening` wake events or `ludy_crm_group_sessions`; required subject and body grounded strictly on exact remainingSeats and maxAttendees). When a person approves, Ludy refuses if the session is no longer scheduled or has no remaining seats, the registration is not waitlisted, the customer is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.gift_card.send_expiry_reminder_approved',
+    tool: 'ludy_crm_gift_card_send_expiry_reminder',
+    title: 'Propose sending a digital gift card or store credit expiry reminder email',
+    description:
+      'Proposes sending a grounded expiry reminder email for an active digital gift card or prepaid store credit wallet (giftCardId from `engage.gift_card_expiring` wake events or `ludy_crm_gift_cards`; omit subject/body to use Ludy\'s deterministic grounded template, or pass custom subject/body together with exact `expectedBalanceAmount` and optional `expectedExpiresAt` from `ludy_crm_gift_cards` so stale balances are rejected at approval time). When a person approves, Ludy refuses if the card balance/expiry changed, is voided/expired/depleted, the customer is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',

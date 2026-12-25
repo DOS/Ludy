@@ -416,6 +416,18 @@ function createStubRuntime() {
       output: { lead: 'Da em gui anh/chi thong tin goi dich vu hien tai a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
     }),
+    groupSessionWaitlistOffer: async () => ({
+      output: { lead: 'Da em xin bao tin vui la lop hoc dang co cho trong a.', closing: 'Anh/chi phan hoi som de ben em giu suat nhe.' },
+      usage: zeroUsage,
+    }),
+    giftCardExpiry: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin the qua tang sap het han a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
+    giftCardPromo: async () => ({
+      output: { headline: 'Tang the qua tang dien tu tinh te', bodyLead: 'Lua chon qua tang thiet thuc, de su dung trong dip dac biet.', cta: 'Nhan tin dat the ngay' },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
@@ -1145,6 +1157,52 @@ function createStubRuntime() {
           'BOQ_OVER_BUDGET',
           'MISSING_SITE_LOG',
           'UNIT_PRICE_SPIKE',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectPunchHandoverAdvisor: async () => ({
+      output: {
+        summary:
+          'Bàn giao đang bị chặn: còn 1 lỗi nghiêm trọng đang mở và 1 hạng mục thiếu ảnh nghiệm thu cần quản lý xử lý trước khi ký bàn giao.',
+        highlights: [
+          'PNC-001 là lỗi nghiêm trọng đang mở, quá hạn 5 ngày và thiếu ảnh xác nhận nghiệm thu.',
+          'HO-001 đang chờ ký 9 ngày khi còn 1 lỗi nghiêm trọng mở.',
+        ],
+        handoverChecklistDraft:
+          'Danh mục kiểm tra bàn giao (2026-12-25): xử lý lỗi PNC-001, bổ sung ảnh nghiệm thu và kiểm tra lại biên bản HO-001 trước khi quản lý ký.',
+        proposals: [
+          {
+            kind: 'create_remediation_task',
+            priority: 'high',
+            punchItemId: '01900000-0000-7000-8000-000000000971',
+            handoverId: null,
+            title: 'Khắc phục lỗi nghiêm trọng PNC-001 và bổ sung ảnh nghiệm thu',
+            description:
+              'Xử lý chống thấm khu WC và chụp ảnh sau sửa cho PNC-001 để quản lý nghiệm thu trước bàn giao.',
+            rationale: 'PNC-001 đang mở, quá hạn 5 ngày và thiếu ảnh xác nhận.',
+            location: 'Tầng 2 - WC Master',
+            severity: 'critical',
+            flagCodes: ['OPEN_CRITICAL_SNAGS', 'MISSING_VERIFICATION_PHOTO'],
+          },
+          {
+            kind: 'create_remediation_task',
+            priority: 'high',
+            punchItemId: null,
+            handoverId: '01900000-0000-7000-8000-000000000981',
+            title: 'Rà soát điều kiện bàn giao biên bản HO-001 trước khi ký',
+            description:
+              'Kiểm tra tình trạng đóng lỗi nghiêm trọng trước khi quản lý xác nhận biên bản HO-001.',
+            rationale: 'HO-001 đang ở trạng thái sẵn sàng dù còn 1 lỗi nghiêm trọng mở.',
+            location: '',
+            severity: 'major',
+            flagCodes: ['HANDOVER_READY_WITH_OPEN_CRITICAL'],
+          },
+        ],
+        verifiedFlagCodes: [
+          'OPEN_CRITICAL_SNAGS',
+          'MISSING_VERIFICATION_PHOTO',
+          'HANDOVER_READY_WITH_OPEN_CRITICAL',
         ],
       },
       usage: zeroUsage,
@@ -2039,6 +2097,14 @@ function createStubRuntime() {
         summary: 'The raise for E1 takes effect on 2026-10-01: gross pay goes from 4000.00 USD to 5000.00 USD.',
         highlights: ['E1 moves from D1 to D2 and gross pay rises by 25.00%.'],
         nextActions: ['Review the change for E1 before approval.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrLeaveCalendarBrief: async () => ({
+      output: {
+        summary: 'From 2026-10-01 to 2026-10-14, D1 drops to 50% coverage on 2026-10-05 with 2 of 4 teammates out.',
+        highlights: ['E1 in D1 has waited 54h and starts on 2026-10-03.'],
+        nextActions: ['Review pending request for E1 and arrange backup coverage in D1.'],
       },
       usage: zeroUsage,
     }),

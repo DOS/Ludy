@@ -39,6 +39,10 @@ import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
 import { HrKioskOfflineQueue } from '../components/hr-kiosk-offline-queue.tsx';
 import { HrKioskPanel, filterManagedWorkLocations } from '../components/hr-kiosk-panel.tsx';
 import { HrApprovalHubPanel } from '../components/hr-approval-hub-panel.tsx';
+import {
+  HrTeamLeaveCalendarPanel,
+  resolveLeaveCalendarDeepLink,
+} from '../components/hr/HrTeamLeaveCalendarPanel.tsx';
 import { HrChatSettingsPanel } from '../components/hr-chat-settings-panel.tsx';
 import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
 import { HrShiftsPanel } from '../components/hr-shifts-panel.tsx';
@@ -329,10 +333,16 @@ export function HrAttendancePage() {
   const f = useFormat();
   const { locale } = useLocaleSetting();
 
+  const leaveCalendarDeepLink =
+    typeof window !== 'undefined'
+      ? resolveLeaveCalendarDeepLink(window.location?.search ?? '')
+      : { viewLeaveCalendar: false, filterOverdue: false };
+
   const [month, setMonth] = useState(() => vietnamMonth(new Date()));
   const [activeTab, setActiveTab] = useState<'attendance' | 'shifts' | 'approvals' | 'timesheet' | 'kiosk'>(() => {
     if (typeof window !== 'undefined') {
-      const tabParam = new URLSearchParams(window.location?.search ?? '').get('tab');
+      const qs = new URLSearchParams(window.location?.search ?? '');
+      const tabParam = qs.get('tab');
       if (
         tabParam === 'attendance' ||
         tabParam === 'shifts' ||
@@ -341,6 +351,9 @@ export function HrAttendancePage() {
         tabParam === 'kiosk'
       ) {
         return tabParam;
+      }
+      if (qs.get('view') === 'leave-calendar') {
+        return 'approvals';
       }
       const hash = window.location?.hash ?? '';
       if (hash === '#hr-attendance-tabpanel-approvals') return 'approvals';
@@ -463,8 +476,12 @@ export function HrAttendancePage() {
   });
 
   const refreshAttendance = async () => {
-    await queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() });
-    await queryClient.invalidateQueries({ queryKey: orpc.hr.self.attendance.key() });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.self.attendance.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.team.leaveCalendar.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.team.absences.key() }),
+    ]);
   };
 
   const activeEntityIdRef = useRef('');
@@ -671,7 +688,9 @@ export function HrAttendancePage() {
   if (!canManage) {
     const hasL1Approvals = Boolean(
       l1ApprovalsQ.data &&
-        (l1ApprovalsQ.data.counts.total > 0 || l1ApprovalsQ.data.activeDelegationsAsDelegate.length > 0),
+        (l1ApprovalsQ.data.counts.total > 0 ||
+          l1ApprovalsQ.data.activeDelegationsAsDelegate.length > 0 ||
+          leaveCalendarDeepLink.viewLeaveCalendar),
     );
     const showShifts = Boolean(l1RosterQ.data);
     const showTimesheet = Boolean(l1TimesheetQ.data || l1RosterQ.data);
@@ -766,8 +785,15 @@ export function HrAttendancePage() {
                 )}
               </TabsList>
             </div>
-            <TabsContent id="hr-attendance-member-tabpanel-approvals" value="approvals">
-              <HrApprovalHubPanel canManage={false} />
+            <TabsContent id="hr-attendance-member-tabpanel-approvals" value="approvals" className="space-y-6">
+              <HrTeamLeaveCalendarPanel
+                id="hr-attendance-leave-calendar"
+                canRequestLeave={true}
+                initialFilter={leaveCalendarDeepLink.filterOverdue ? 'overdue' : 'all'}
+                highlightArrival={leaveCalendarDeepLink.viewLeaveCalendar}
+                onChanged={refreshAttendance}
+              />
+              <HrApprovalHubPanel canManage={false} onChanged={refreshAttendance} />
             </TabsContent>
             {showShifts && l1RosterQ.data && (
               <TabsContent id="hr-attendance-member-tabpanel-shifts" value="shifts">
@@ -1045,6 +1071,14 @@ export function HrAttendancePage() {
         </TabsContent>
 
         <TabsContent id="hr-attendance-tabpanel-approvals" value="approvals" className="space-y-6">
+          <HrTeamLeaveCalendarPanel
+            id="hr-attendance-leave-calendar"
+            legalEntityId={activeEntityId || undefined}
+            canRequestLeave={false}
+            initialFilter={leaveCalendarDeepLink.filterOverdue ? 'overdue' : 'all'}
+            highlightArrival={leaveCalendarDeepLink.viewLeaveCalendar}
+            onChanged={refreshAttendance}
+          />
           <HrApprovalHubPanel
             legalEntityId={activeEntityId}
             canManage={true}

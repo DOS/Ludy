@@ -5,7 +5,7 @@
 import type { BookingItem, EventType } from '@ludy/kernel-contract';
 import { foldWord } from './search-fold.ts';
 
-export type BookingsWorkspaceTab = 'bookings' | 'event-types';
+export type BookingsWorkspaceTab = 'bookings' | 'group-sessions' | 'event-types';
 export type BookingPeriodFilter = 'upcoming' | 'past';
 export type BookingStatusFilter = '' | 'awaiting_deposit' | 'confirmed' | 'cancelled' | 'no_show' | 'deposit_expired';
 export type BookingDealFilter = '' | 'linked' | 'suggested' | 'unlinked';
@@ -161,6 +161,7 @@ export function withBookingsSearchParams(
   const params = new URLSearchParams(currentSearch.startsWith('?') ? currentSearch.slice(1) : currentSearch);
   if (patch.tab !== undefined) {
     if (patch.tab === 'event-types') params.set('tab', 'event-types');
+    else if (patch.tab === 'group-sessions') params.set('tab', 'group-sessions');
     else params.delete('tab');
   }
   if (patch.period !== undefined) {

@@ -30,6 +30,8 @@ import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catal
 import { assertNothingCollected, createSalesOrderLinkInTx } from './order-payments.ts';
 import { salesOrderCancel, salesOrderConfirm, salesOrderDeliver } from './sales-orders.ts';
 import { servicePackSendRenewal } from './service-packs.ts';
+import { groupSessionSendWaitlistOffer } from './group-sessions.ts';
+import { giftCardSendExpiryReminder } from './gift-cards.ts';
 
 export const quoteSendApproved = defineCommand({
   name: 'crm.quote.send_approved',
@@ -858,6 +860,59 @@ export const servicePackSendRenewalApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for Dy sending a group session waitlist seat-opening offer email (#12628, Wave H2):
+// Dy proposes via `ludy_crm_group_session_send_waitlist_offer`; a human approves in the Inbox before
+// `crm.group_session.send_waitlist_offer` runs as the approving human (enforcing scheduled session,
+// open seat capacity, valid non-erased recipient email, and fail-closed suppression checks).
+export const groupSessionSendWaitlistOfferApproved = defineCommand({
+  name: 'crm.group_session.send_waitlist_offer_approved',
+  input: zApprovedCall(groupSessionSendWaitlistOffer.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.group_session_waitlist_offer_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.group_session_registration', id: input.payload.registrationId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.group_session.send_waitlist_offer', input.payload);
+    ctx.audit({ approved_command: 'crm.group_session.send_waitlist_offer' });
+    return sent;
+  },
+});
+
+// Proposal-only twin for Dy sending a grounded gift card / store credit expiry reminder email (#12629, Wave H3):
+// Dy proposes via `ludy_crm_gift_card_send_expiry_reminder`; a human approves in the Inbox before
+// `crm.gift_card.send_expiry_reminder` runs as the approving human (enforcing active balance, valid email,
+// and fail-closed suppression checks). Custom subject/body must carry expectedBalanceAmount so partial
+// redemptions between proposal creation and approval are rejected cleanly instead of sending stale copy.
+const zGiftCardExpiryReminderProposalPayload = giftCardSendExpiryReminder.input.superRefine((payload, ctx) => {
+  if ((payload.subject !== undefined || payload.body !== undefined) && payload.expectedBalanceAmount === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['expectedBalanceAmount'],
+      message: 'expectedBalanceAmount is required when providing custom subject or body',
+    });
+  }
+});
+
+export const giftCardSendExpiryReminderApproved = defineCommand({
+  name: 'crm.gift_card.send_expiry_reminder_approved',
+  input: zApprovedCall(zGiftCardExpiryReminderProposalPayload),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.gift_card_expiry_reminder_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.gift_card', id: input.payload.giftCardId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.gift_card.send_expiry_reminder', input.payload);
+    ctx.audit({ approved_command: 'crm.gift_card.send_expiry_reminder' });
+    return sent;
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
@@ -878,4 +933,6 @@ export const crmEngageProposalCommands = [
   salesOrderCancelApproved,
   customFieldFillApproved,
   servicePackSendRenewalApproved,
+  groupSessionSendWaitlistOfferApproved,
+  giftCardSendExpiryReminderApproved,
 ];

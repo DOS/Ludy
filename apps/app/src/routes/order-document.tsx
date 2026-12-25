@@ -10,10 +10,12 @@ import {
   isSafeHttpsUrl,
   ORDER_RETURN_CLAIM_EVIDENCE_MAX,
   ORDER_RETURN_CLAIM_REASON_MAX,
+  vietnamDayOf,
   type OrderPublicDocument,
   type OrderReturnClaimPublicSubmitResult,
   type OrderReturnClaimType,
 } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -232,21 +234,24 @@ function OrderDocumentView({ token }: { token: string | null }) {
   const isPendingConfirmation = doc.status === 'pending_confirmation';
   const isCancelled = doc.status === 'cancelled';
   const isPayable = isConfirmed || isPendingConfirmation;
-  const isZeroTotal = !/[1-9]/.test(doc.total);
+  const giftCardApplied = doc.giftCardAppliedAmount ? new Decimal(doc.giftCardAppliedAmount) : new Decimal(0);
+  const hasGiftCardApplied = giftCardApplied.gt(0);
+  const netDue = Decimal.max(new Decimal(doc.total).minus(giftCardApplied), new Decimal(0));
+  const isZeroTotal = netDue.lte(0);
   const isPaid = doc.paymentStatus === 'paid';
   const pc = doc.paymentCollection;
   const hasPartialCollection = doc.hasPartialCollection === true;
   const isAwaitingConfirm = isPayable && !isPaid && (doc.paymentStatus === 'proposed' || pc?.status === 'paid' || hasPartialCollection);
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
-  const showPc = Boolean(isPayable && !isPaid && !isAwaitingConfirm && pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl));
+  const showPc = Boolean(isPayable && !isPaid && !isAwaitingConfirm && !isZeroTotal && pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl));
   const vietQr = doc.vietQr;
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
-  const showVietQr = Boolean(isPayable && !isPaid && !isAwaitingConfirm && !showPc && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
+  const showVietQr = Boolean(isPayable && !isPaid && !isAwaitingConfirm && !isZeroTotal && !showPc && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
   const milestones = doc.milestones ?? [];
   const milestoneSummary = doc.milestoneSummary ?? null;
   const hasMilestones = milestones.length > 0 && milestoneSummary !== null;
-  const showBankNoteFallback = Boolean(isPayable && !isPaid && !isAwaitingConfirm && !hasPartialCollection && !showPc && !showVietQr && !hasMilestones && (doc.seller.bankNote || doc.paymentCode));
+  const showBankNoteFallback = Boolean(isPayable && !isPaid && !isAwaitingConfirm && !isZeroTotal && !hasPartialCollection && !showPc && !showVietQr && !hasMilestones && (doc.seller.bankNote || doc.paymentCode));
   const phoneDial = doc.seller.phone ? dialOf(doc.seller.phone) : null;
   const phoneZalo = doc.seller.phone ? zaloOf(doc.seller.phone) : null;
   const sellerMail = doc.seller.email ? mailOf(doc.seller.email) : null;
@@ -830,6 +835,21 @@ function OrderDocumentView({ token }: { token: string | null }) {
             <dd className="border-t border-border pt-1.5 text-right font-semibold text-foreground" data-testid="order-document-grand-total">
               {money(doc.total)}
             </dd>
+            {hasGiftCardApplied && (
+              <>
+                <dt className="text-muted-foreground">
+                  {t('totals.giftCardCredit')}
+                  {doc.giftCardCode ? ` (${doc.giftCardCode})` : ''}
+                </dt>
+                <dd className="text-right text-success" data-testid="order-document-gift-card-credit">
+                  -{money(giftCardApplied.toFixed())}
+                </dd>
+                <dt className="border-t border-border pt-1.5 font-semibold text-foreground">{t('totals.amountDue')}</dt>
+                <dd className="border-t border-border pt-1.5 text-right font-semibold text-foreground" data-testid="order-document-amount-due">
+                  {money(netDue.toFixed())}
+                </dd>
+              </>
+            )}
           </dl>
         </section>
 
@@ -871,7 +891,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
                       )}
                       {shipment.expectedDeliveryAt && (
                         <p className="text-muted-foreground">
-                          {t('fulfillment.expectedDelivery', { date: f.date(shipment.expectedDeliveryAt.slice(0, 10)) })}
+                          {t('fulfillment.expectedDelivery', { date: f.date(vietnamDayOf(shipment.expectedDeliveryAt)) })}
                         </p>
                       )}
                     </div>

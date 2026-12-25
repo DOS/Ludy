@@ -180,6 +180,10 @@ import {
 import {
   zHrSelfLeavePreviewInput,
   zHrSelfLeavePreviewResult,
+  zHrTeamLeaveCalendarAiStatusInput,
+  zHrTeamLeaveCalendarAiStatusResult,
+  zHrTeamLeaveCalendarBriefInput,
+  zHrTeamLeaveCalendarBriefResult,
   zHrTeamLeaveCalendarReadInput,
   zHrTeamLeaveCalendarReadResult,
 } from './hr-stage44.ts';
@@ -457,6 +461,56 @@ import {
   zServicePackTemplateView,
   zServicePackUndoInput,
 } from './crm-service-packs.ts';
+import {
+  zGroupSessionCancelInput,
+  zGroupSessionCancelRegistrationInput,
+  zGroupSessionCheckInInput,
+  zGroupSessionCreateInput,
+  zGroupSessionDetailView,
+  zGroupSessionGetInput,
+  zGroupSessionListInput,
+  zGroupSessionListResult,
+  zGroupSessionMarkDepositPaidInput,
+  zGroupSessionPromoDraftInput,
+  zGroupSessionPromoDraftResult,
+  zGroupSessionPromoteWaitlistInput,
+  zGroupSessionRegisterStaffInput,
+  zGroupSessionRegistrationView,
+  zGroupSessionSendWaitlistOfferInput,
+  zGroupSessionSendWaitlistOfferResult,
+  zGroupSessionUpdateInput,
+  zGroupSessionView,
+  zGroupSessionWaitlistOfferDraftInput,
+  zGroupSessionWaitlistOfferDraftResult,
+} from './crm-group-sessions.ts';
+import {
+  zGiftCardDetail,
+  zGiftCardExpiryDraftInput,
+  zGiftCardExpiryDraftResult,
+  zGiftCardGetInput,
+  zGiftCardIssueInput,
+  zGiftCardIssueResult,
+  zGiftCardLedgerListInput,
+  zGiftCardLedgerListResult,
+  zGiftCardLinkCreated,
+  zGiftCardLinkCreateInput,
+  zGiftCardLinkRevoked,
+  zGiftCardLinkRevokeInput,
+  zGiftCardListInput,
+  zGiftCardListResult,
+  zGiftCardPartySummaryInput,
+  zGiftCardPartySummaryResult,
+  zGiftCardPromoDraftInput,
+  zGiftCardPromoDraftResult,
+  zGiftCardRedeemInput,
+  zGiftCardRedeemResult,
+  zGiftCardRestoreInput,
+  zGiftCardRestoreResult,
+  zGiftCardSendExpiryReminderInput,
+  zGiftCardSendExpiryReminderResult,
+  zGiftCardVoidInput,
+  zGiftCardVoidResult,
+} from './crm-gift-cards.ts';
 import {
   zPartyBulkUpdate,
   zPartyBulkUpdateResult,
@@ -1656,6 +1710,22 @@ export const crmContract = {
     sendDepositReminder: oc.input(zBookingDepositRemind).output(zBookingDepositRemindResult),
     draftDepositReminder: oc.input(zBookingDepositReminderDraftInput).output(zBookingDepositReminderDraft),
   },
+  // Group classes, workshops, and capacity-capped event sessions with waitlist (#12628, Wave H2).
+  groupSessions: {
+    list: oc.input(zGroupSessionListInput).output(zGroupSessionListResult),
+    get: oc.input(zGroupSessionGetInput).output(zGroupSessionDetailView),
+    create: oc.input(zGroupSessionCreateInput).output(zGroupSessionView),
+    update: oc.input(zGroupSessionUpdateInput).output(zGroupSessionView),
+    cancel: oc.input(zGroupSessionCancelInput).output(zGroupSessionView),
+    registerStaff: oc.input(zGroupSessionRegisterStaffInput).output(zGroupSessionRegistrationView),
+    cancelRegistration: oc.input(zGroupSessionCancelRegistrationInput).output(zGroupSessionRegistrationView),
+    checkIn: oc.input(zGroupSessionCheckInInput).output(zGroupSessionRegistrationView),
+    promoteWaitlist: oc.input(zGroupSessionPromoteWaitlistInput).output(zGroupSessionRegistrationView),
+    markDepositPaid: oc.input(zGroupSessionMarkDepositPaidInput).output(zGroupSessionRegistrationView),
+    draftWaitlistOffer: oc.input(zGroupSessionWaitlistOfferDraftInput).output(zGroupSessionWaitlistOfferDraftResult),
+    sendWaitlistOffer: oc.input(zGroupSessionSendWaitlistOfferInput).output(zGroupSessionSendWaitlistOfferResult),
+    draftPromo: oc.input(zGroupSessionPromoDraftInput).output(zGroupSessionPromoDraftResult),
+  },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.
   contacts: {
@@ -2004,6 +2074,22 @@ export const crmContract = {
     draftRenewal: oc.input(zServicePackRenewalDraftInput).output(zServicePackRenewalDraftResult),
     sendRenewal: oc.input(zServicePackSendRenewalInput).output(zServicePackSendRenewalResult),
   },
+  // Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave H3).
+  giftCards: {
+    list: oc.input(zGiftCardListInput).output(zGiftCardListResult),
+    get: oc.input(zGiftCardGetInput).output(zGiftCardDetail),
+    ledgerList: oc.input(zGiftCardLedgerListInput).output(zGiftCardLedgerListResult),
+    partySummary: oc.input(zGiftCardPartySummaryInput).output(zGiftCardPartySummaryResult),
+    issue: oc.input(zGiftCardIssueInput).output(zGiftCardIssueResult),
+    redeem: oc.input(zGiftCardRedeemInput).output(zGiftCardRedeemResult),
+    restore: oc.input(zGiftCardRestoreInput).output(zGiftCardRestoreResult),
+    void: oc.input(zGiftCardVoidInput).output(zGiftCardVoidResult),
+    linkCreate: oc.input(zGiftCardLinkCreateInput).output(zGiftCardLinkCreated),
+    linkRevoke: oc.input(zGiftCardLinkRevokeInput).output(zGiftCardLinkRevoked),
+    draftExpiryReminder: oc.input(zGiftCardExpiryDraftInput).output(zGiftCardExpiryDraftResult),
+    sendExpiryReminder: oc.input(zGiftCardSendExpiryReminderInput).output(zGiftCardSendExpiryReminderResult),
+    draftPromoCopy: oc.input(zGiftCardPromoDraftInput).output(zGiftCardPromoDraftResult),
+  },
   // Unified Customer Self-Service Hub links (/-/customer#<token>) and Dy inbox suggestion (#12389, Wave F3).
   customerPortal: {
     listLinks: oc.input(zCustomerPortalLinkListInput).output(zCustomerPortalLinkListResult),
@@ -2350,9 +2436,13 @@ export const hrContract = {
     absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
     celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
     absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
-    // Stage 44 (S44-1, #12703): Role-differentiated Team Out-of-Office Calendar.
+    // Stage 44 (S44-1 #12703, S44-2 #12704): Role-differentiated Team Out-of-Office Calendar & Ly risk brief.
     leaveCalendar: {
       read: oc.input(zHrTeamLeaveCalendarReadInput).output(zHrTeamLeaveCalendarReadResult),
+      brief: oc.input(zHrTeamLeaveCalendarBriefInput).output(zHrTeamLeaveCalendarBriefResult),
+      aiStatus: oc
+        .input(zHrTeamLeaveCalendarAiStatusInput)
+        .output(zHrTeamLeaveCalendarAiStatusResult),
     },
     // Stage 29 (S29-1, #9076): L1 Team Manager Console & zero-PII metered Ly coverage advisor.
     managerConsole: {

@@ -330,7 +330,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 45 (#12388, Wave F2, graduated from Step 0 #12401): the proposal-only twin for Dy to propose sending a booking deposit payment reminder (`crm.booking.send_deposit_reminder_approved`).
     // 46 (#12504, Wave G1, graduated from Step 0 #12533): the proposal-only twin for Dy to propose confirming a pending self-service landing-page Sales Order (`crm.sales_order.confirm_approved`).
     // 47 (#12506, Wave G2, graduated from Step 0 #12528): the proposal-only twin for Dy to propose sending a prepaid service package renewal reminder/offer (`crm.service_pack.send_renewal_approved`).
-    // 47/48/49/50 (#12628 Wave H2 Step 0 + #12629 Wave H3 Step 0 + #12847 Wave I3 Step 0): additive conditional pins for `crm.group_session.send_waitlist_offer_approved`, `crm.gift_card.send_expiry_reminder_approved`, and `crm.affiliate.send_settlement_notice_approved` (47 until registered, +1 each once registered, then pinned strictly in each Step 1).
+    // 48 (#12628, Wave H2, graduated from Step 0 #12646): the proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message (`crm.group_session.send_waitlist_offer_approved`).
+    // 49 (#12629, Wave H3, graduated from Step 0 #12638): the proposal-only twin for Dy to propose sending a gift card or store credit expiry reminder (`crm.gift_card.send_expiry_reminder_approved`).
+    // 49/50/51 (#12847 Wave I3 Step 0 + #12846 Wave I2 Step 0): additive conditional pin for `crm.affiliate.send_settlement_notice_approved` and `crm.lifecycle.send_reminder_approved` (49 on current dev, 50 after either Step 1 lands, 51 after both land, then pinned strictly).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -353,10 +355,11 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.booking.send_deposit_reminder_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.confirm_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.service_pack.send_renewal_approved')).toBe(true);
-    const hasGroupSessionWaitlistOfferProposal = registeredPolicies.some((p) => p.command === 'crm.group_session.send_waitlist_offer_approved');
-    const hasGiftCardExpiryReminderProposal = registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved');
+    expect(registeredPolicies.some((p) => p.command === 'crm.group_session.send_waitlist_offer_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved')).toBe(true);
     const hasAffiliateSettlementNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved');
-    const expectedPolicyVersion = 47 + Number(hasGroupSessionWaitlistOfferProposal) + Number(hasGiftCardExpiryReminderProposal) + Number(hasAffiliateSettlementNoticeProposal);
+    const hasLifecycleReminderProposal = registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved');
+    const expectedPolicyVersion = 49 + Number(hasAffiliateSettlementNoticeProposal) + Number(hasLifecycleReminderProposal);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Left-rail signer roster, routing toggle, delivery/OTP settings, and active Zalo/email controls (#3325).
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -42,6 +42,12 @@ import {
   VietnamMstField,
 } from './frequent-signers-bar.tsx';
 import { appendMstToRoleLabel, validateVietnamMst } from '../../features/sign/vietnam-mst.ts';
+import {
+  loadSavedSignerContacts,
+  normalizePhoneForIdentity,
+  type ImportedSignerContact,
+} from '../../features/sign/signer-contact-import.ts';
+import { SignerContactImportModal } from './signer-contact-import-modal.tsx';
 
 export interface AddSignerFormInput {
   name: string;
@@ -79,6 +85,10 @@ export interface SignerDirectoryOption {
   memberRole?: string | null | undefined;
   lastUsedAt?: string | null | undefined;
   useCount?: number | undefined;
+  roleLabel?: string | null | undefined;
+  company?: string | null | undefined;
+  mst?: string | null | undefined;
+  imported?: boolean | undefined;
 }
 
 export interface SignerCrmContactLike {
@@ -304,14 +314,120 @@ export function SignerPanel({
   const [submitting, setSubmitting] = useState(false);
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [directorySearch, setDirectorySearch] = useState('');
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const importTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const rolePrefilledRef = useRef(false);
+  const mstPrefilledRef = useRef(false);
+  const [importedContacts, setImportedContacts] = useState<readonly ImportedSignerContact[]>(() =>
+    loadSavedSignerContacts(orgSlug, currentUserId),
+  );
 
   useEffect(() => {
     setDirectoryOpen(false);
     setDirectorySearch('');
-  }, [orgSlug]);
+    setImportModalOpen(false);
+    setImportedContacts(loadSavedSignerContacts(orgSlug, currentUserId));
+  }, [orgSlug, currentUserId]);
+
+  const effectiveDirectoryOptions = useMemo<readonly SignerDirectoryOption[]>(() => {
+    const base = directoryOptions ?? [];
+    if (importedContacts.length === 0) return base;
+    const indexByEmail = new Map<string, number>();
+    const indexByPhoneAndName = new Map<string, number>();
+    const seenKeys = new Set<string>();
+    const merged: SignerDirectoryOption[] = base.map((opt, idx) => {
+      seenKeys.add(opt.key);
+      if (opt.email) {
+        indexByEmail.set(opt.email.trim().toLowerCase(), idx);
+      } else if (opt.phone && opt.name) {
+        const phoneDigits = normalizePhoneForIdentity(opt.phone);
+        indexByPhoneAndName.set(`${phoneDigits}|${opt.name.trim().toLowerCase()}`, idx);
+      }
+      return opt;
+    });
+    for (const contact of importedContacts) {
+      const emailLower = contact.email?.trim().toLowerCase() ?? '';
+      let existingIdx: number | undefined;
+      if (emailLower) {
+        existingIdx = indexByEmail.get(emailLower);
+      } else if (contact.phone && contact.name) {
+        const phoneDigits = normalizePhoneForIdentity(contact.phone);
+        existingIdx = indexByPhoneAndName.get(`${phoneDigits}|${contact.name.trim().toLowerCase()}`);
+      }
+      if (existingIdx !== undefined) {
+        const existing = merged[existingIdx]!;
+        merged[existingIdx] = {
+          ...existing,
+          phone: existing.phone ?? contact.phone,
+          roleLabel: existing.roleLabel ?? contact.role,
+          company: existing.company ?? contact.company,
+          mst: existing.mst ?? contact.mst,
+        };
+        continue;
+      }
+      if (seenKeys.has(contact.id)) continue;
+      seenKeys.add(contact.id);
+      if (emailLower) {
+        indexByEmail.set(emailLower, merged.length);
+      } else if (contact.phone && contact.name) {
+        const phoneDigits = normalizePhoneForIdentity(contact.phone);
+        indexByPhoneAndName.set(`${phoneDigits}|${contact.name.trim().toLowerCase()}`, merged.length);
+      }
+      merged.push({
+        key: contact.id,
+        name: contact.name,
+        email: contact.email,
+        phone: contact.phone,
+        source: 'crm',
+        roleLabel: contact.role,
+        company: contact.company,
+        mst: contact.mst,
+        imported: true,
+      });
+    }
+    return merged;
+  }, [directoryOptions, importedContacts]);
+
+  const existingDirectoryEmails = useMemo(() => {
+    const emails: string[] = [];
+    for (const contact of importedContacts) {
+      if (contact.email) emails.push(contact.email);
+    }
+    return emails;
+  }, [importedContacts]);
+
+  const existingDirectoryContactIds = useMemo(
+    () => importedContacts.map((c) => c.id),
+    [importedContacts],
+  );
+
+  const handlePickDirectoryOption = (option: SignerDirectoryOption) => {
+    setName(option.name);
+    setEmail(option.email ?? '');
+    setPhone(option.phone ?? '');
+    const nextRole = option.roleLabel ?? '';
+    const nextMst = option.mst ?? '';
+    if (nextRole) {
+      setRoleLabel(nextRole);
+      rolePrefilledRef.current = true;
+    } else if (rolePrefilledRef.current) {
+      setRoleLabel('');
+      rolePrefilledRef.current = false;
+    }
+    if (nextMst) {
+      setMst(nextMst);
+      mstPrefilledRef.current = true;
+    } else if (mstPrefilledRef.current) {
+      setMst('');
+      mstPrefilledRef.current = false;
+    }
+    setFormError(null);
+    setDirectoryOpen(false);
+    setDirectorySearch('');
+  };
 
   const filteredDirectoryOptions = useMemo(() => {
-    const list = directoryOptions ?? [];
+    const list = effectiveDirectoryOptions;
     const term = directorySearch.trim().toLowerCase();
     if (!term) return list.slice(0, 20);
     return list
@@ -320,10 +436,12 @@ export function SignerPanel({
           opt.name.toLowerCase().includes(term) ||
           (opt.email?.toLowerCase().includes(term) ?? false) ||
           (opt.phone?.toLowerCase().includes(term) ?? false) ||
+          (opt.company?.toLowerCase().includes(term) ?? false) ||
+          (opt.mst?.toLowerCase().includes(term) ?? false) ||
           (opt.memberRole?.toLowerCase().includes(term) ?? false),
       )
       .slice(0, 20);
-  }, [directoryOptions, directorySearch]);
+  }, [effectiveDirectoryOptions, directorySearch]);
 
   const actingFormattedMeta = useMemo(() => {
     if (!actingDelegateEnabled || signerRole === 'cc') {
@@ -436,6 +554,8 @@ export function SignerPanel({
       setPhone('');
       setRoleLabel('');
       setMst('');
+      rolePrefilledRef.current = false;
+      mstPrefilledRef.current = false;
       setRequireEmailOtp(false);
       setPasscodeEnabled(false);
       setPasscode('');
@@ -833,35 +953,42 @@ export function SignerPanel({
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 border-t pt-3" data-testid="add-signer-form">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-muted-foreground">{t('signer.addTitle')}</h3>
-              {directoryOptions && directoryOptions.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1">
+                {effectiveDirectoryOptions.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs max-md:min-h-11"
+                    onClick={() => setDirectoryOpen((prev) => !prev)}
+                    aria-expanded={directoryOpen}
+                    data-testid="signer-directory-toggle"
+                  >
+                    {t('signer.directoryPickLabel')}
+                  </Button>
+                ) : null}
                 <Button
+                  ref={importTriggerRef}
                   type="button"
                   size="sm"
-                  variant="ghost"
+                  variant="outline"
+                  disabled={busy || submitting}
                   className="h-7 px-2 text-xs max-md:min-h-11"
-                  onClick={() => setDirectoryOpen((prev) => !prev)}
-                  aria-expanded={directoryOpen}
-                  data-testid="signer-directory-toggle"
+                  onClick={() => setImportModalOpen(true)}
+                  data-testid="signer-contact-import-open"
                 >
-                  {t('signer.directoryPickLabel')}
+                  {t('signer.importContactsButton')}
                 </Button>
-              ) : null}
+              </div>
             </div>
-            {directoryOptions && directoryOptions.length > 0 ? (
+            {effectiveDirectoryOptions.length > 0 ? (
               <FrequentSignersBar
-                options={directoryOptions}
+                options={effectiveDirectoryOptions}
                 disabled={busy || submitting}
-                onPick={(option) => {
-                  setName(option.name);
-                  setEmail(option.email ?? '');
-                  setPhone(option.phone ?? '');
-                  setFormError(null);
-                  setDirectoryOpen(false);
-                  setDirectorySearch('');
-                }}
+                onPick={handlePickDirectoryOption}
               />
             ) : null}
-            {directoryOpen && directoryOptions && directoryOptions.length > 0 ? (
+            {directoryOpen && effectiveDirectoryOptions.length > 0 ? (
               <div
                 className="space-y-2 rounded-md border bg-muted/30 p-2"
                 onKeyDown={(e) => {
@@ -893,21 +1020,14 @@ export function SignerPanel({
                             role="option"
                             aria-selected={false}
                             className="flex w-full items-start justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                            onClick={() => {
-                              setName(option.name);
-                              setEmail(option.email ?? '');
-                              setPhone(option.phone ?? '');
-                              setFormError(null);
-                              setDirectoryOpen(false);
-                              setDirectorySearch('');
-                            }}
+                            onClick={() => handlePickDirectoryOption(option)}
                             data-testid={`signer-directory-option-${optIdx}`}
                           >
                             <span className="min-w-0 flex-1">
                               <span className="block truncate font-medium text-foreground">{option.name}</span>
-                              {option.email || option.phone ? (
+                              {option.email || option.phone || option.company ? (
                                 <span className="block truncate text-xs text-muted-foreground">
-                                  {[option.email, option.phone].filter(Boolean).join(' · ')}
+                                  {[option.email, option.phone, option.company].filter(Boolean).join(' · ')}
                                 </span>
                               ) : null}
                             </span>
@@ -922,9 +1042,11 @@ export function SignerPanel({
                                 </Badge>
                               ) : (
                                 <Badge variant="outline" className="shrink-0 text-xs">
-                                  {option.source === 'crm'
-                                    ? t('signer.directorySourceCrm')
-                                    : t('signer.directorySourcePast')}
+                                  {option.imported
+                                    ? t('signer.directorySourceImported')
+                                    : option.source === 'crm'
+                                      ? t('signer.directorySourceCrm')
+                                      : t('signer.directorySourcePast')}
                                 </Badge>
                               )}
                               {memberRoleLabel ? (
@@ -1021,7 +1143,10 @@ export function SignerPanel({
                   maxLength={100}
                   value={actingDelegateEnabled && signerRole !== 'cc' ? actingFormattedPreview : roleLabel}
                   readOnly={actingDelegateEnabled && signerRole !== 'cc'}
-                  onChange={(e) => setRoleLabel(e.target.value)}
+                  onChange={(e) => {
+                    rolePrefilledRef.current = false;
+                    setRoleLabel(e.target.value);
+                  }}
                 />
               </div>
             </div>
@@ -1032,6 +1157,7 @@ export function SignerPanel({
                   value={roleLabel}
                   disabled={busy || submitting}
                   onSelect={(presetLabel) => {
+                    rolePrefilledRef.current = false;
                     setRoleLabel(presetLabel);
                     setFormError(null);
                   }}
@@ -1041,6 +1167,7 @@ export function SignerPanel({
                   value={mst}
                   disabled={busy || submitting}
                   onChange={(nextMst) => {
+                    mstPrefilledRef.current = false;
                     setMst(nextMst);
                     setFormError(null);
                   }}
@@ -1317,6 +1444,26 @@ export function SignerPanel({
               {t('signer.addButton')}
             </Button>
           </form>
+        ) : null}
+        {canEdit ? (
+          <SignerContactImportModal
+            open={importModalOpen}
+            onOpenChange={setImportModalOpen}
+            orgSlug={orgSlug}
+            userId={currentUserId}
+            existingEmails={existingDirectoryEmails}
+            existingContactIds={existingDirectoryContactIds}
+            triggerRef={importTriggerRef}
+            onContactsSaved={(contacts) => {
+              setImportedContacts((prev) => {
+                const reloaded = loadSavedSignerContacts(orgSlug, currentUserId);
+                if (reloaded.length > 0) return reloaded;
+                const byId = new Map(prev.map((c) => [c.id, c]));
+                for (const c of contacts) byId.set(c.id, c);
+                return Array.from(byId.values());
+              });
+            }}
+          />
         ) : null}
       </CardContent>
     </Card>

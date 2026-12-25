@@ -53,6 +53,7 @@ import type { MemberRole } from '@ludy/db';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { computeMilestoneSummary, loadOrderMilestones } from './payment-milestones.ts';
+import { maskGiftCardCode } from './gift-cards.ts';
 import { loadOrder, orderNotFound } from './sales-orders.ts';
 import { evaluateAndIssueReferralRewardInTrx } from './referrals.ts';
 
@@ -95,6 +96,11 @@ export async function allocateOrderPaymentCode(ctx: Pick<CommandContext, 'trx' |
     if (!taken) return candidate;
   }
   throw new DomainError('ORDER_PAYMENT_CODE_EXHAUSTED', 503, 'Không thể cấp mã chuyển khoản duy nhất cho đơn hàng; hãy thử lại');
+}
+
+function netOrderAmountDue(total: string, giftCardAppliedAmount: string | null | undefined): string {
+  const raw = money(total).minus(money(giftCardAppliedAmount ?? '0'));
+  return raw.lessThan(0) ? '0' : raw.toFixed();
 }
 
 function assertDirectHuman(actor: CommandContext['actor']): string {
@@ -415,6 +421,8 @@ export const salesOrderPaymentInfo = defineQuery({
         'version',
         'currency',
         'total',
+        'gift_card_code',
+        'gift_card_applied_amount',
         'issuer_entity_id',
         'quote_id',
         'payment_code',
@@ -467,9 +475,10 @@ export const salesOrderPaymentInfo = defineQuery({
     const effectiveStatusForQr: SalesOrderPaymentStatus =
       paymentStatus === 'unpaid' && quoteAlreadySettled ? 'proposed' : paymentStatus;
 
+    const amountDue = netOrderAmountDue(order.total, order.gift_card_applied_amount);
     let financeInfo: FinanceOrderVietQrInfoResult | null = null;
     const financeEnabled = ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
-    if (financeEnabled && order.currency === 'VND') {
+    if (financeEnabled && order.currency === 'VND' && money(amountDue).greaterThan(0)) {
       const lookup = await ctx.query<FinanceOrderVietQrInfoResult>('finance.bank.order_vietqr_info', {
         orderId: order.id,
         issuerEntityId: order.issuer_entity_id,
@@ -477,7 +486,7 @@ export const salesOrderPaymentInfo = defineQuery({
         quotePaymentCode: linkedQuote?.payment_code ?? null,
         paymentCode: order.payment_code,
         hasMilestones,
-        total: money(order.total).toFixed(),
+        total: hasMilestones ? money(order.total).toFixed() : amountDue,
         currency: order.currency,
         paymentStatus: effectiveStatusForQr,
       });
@@ -488,8 +497,8 @@ export const salesOrderPaymentInfo = defineQuery({
 
     const collected = await orderHasCollection(ctx, order.id);
     const hasPartialCollection = collected === true || (financeInfo?.hasPartialCollection ?? false);
-    // Anything but a clear "nothing collected" withholds every way to pay.
-    const mayAskToPay = collected === false && !hasPartialCollection;
+    // Anything but a clear "nothing collected" withholds every way to pay; zero net amount due also omits transfer instructions.
+    const mayAskToPay = collected === false && !hasPartialCollection && money(amountDue).greaterThan(0);
 
     const rawPc = financeInfo?.paymentCollection ?? null;
     const paymentCollection: PublicPaymentCollectionView | null =
@@ -504,7 +513,7 @@ export const salesOrderPaymentInfo = defineQuery({
       ? null
       : buildLocalOrderVietQr({
           currency: order.currency,
-          total: order.total,
+          total: amountDue,
           paymentCode: order.payment_code,
           paymentStatus: effectiveStatusForQr,
           paymentPaidAt: order.payment_paid_at,
@@ -548,6 +557,9 @@ export const salesOrderPaymentInfo = defineQuery({
       version: order.version,
       currency: order.currency,
       total: money(order.total).toFixed(),
+      giftCardCode: order.gift_card_code ? (ctx.role === 'viewer' ? maskGiftCardCode(order.gift_card_code) : order.gift_card_code) : null,
+      giftCardAppliedAmount: money(order.gift_card_applied_amount ?? '0').toFixed(),
+      amountDue,
       paymentCode: order.payment_code,
       paymentStatus,
       linkedQuotePaymentStatus,
@@ -600,7 +612,7 @@ export const salesOrderSyncPaymentMatches = defineCommand({
     for (let page = 0; page < maxPages; page += 1) {
       let query = ctx.trx
         .selectFrom('ludy_crm.sales_order')
-        .select(['id', 'issuer_entity_id', 'quote_id', 'payment_code', 'total', 'currency', 'confirmed_at', 'created_at', 'source_channel'])
+        .select(['id', 'issuer_entity_id', 'quote_id', 'payment_code', 'total', 'gift_card_applied_amount', 'currency', 'confirmed_at', 'created_at', 'source_channel'])
         .where('org_id', '=', ctx.orgId)
         .where('status', 'in', ['pending_confirmation', 'confirmed'])
         .where('currency', '=', 'VND')
@@ -649,8 +661,8 @@ export const salesOrderSyncPaymentMatches = defineCommand({
 
       const candidates: FinanceOrderPaymentMatchCandidate[] = rows.flatMap((row) => {
         if (!row.payment_code) return [];
-        const total = money(row.total).toFixed();
-        if (money(total).lessThanOrEqualTo(0)) return [];
+        const amountDue = netOrderAmountDue(row.total, row.gift_card_applied_amount);
+        if (money(amountDue).lessThanOrEqualTo(0)) return [];
         const quotePaymentCode = row.quote_id ? (quoteCodeById.get(row.quote_id) ?? null) : null;
         return [
           {
@@ -659,7 +671,7 @@ export const salesOrderSyncPaymentMatches = defineCommand({
             paymentCode: row.payment_code,
             quoteId: row.quote_id,
             ...(quotePaymentCode ? { quotePaymentCode } : {}),
-            total,
+            total: amountDue,
             currency: 'VND' as const,
             confirmedOn: vietnamDayOf(row.source_channel === 'landing_page' ? row.created_at : row.confirmed_at),
           },
@@ -685,6 +697,7 @@ export const salesOrderSyncPaymentMatches = defineCommand({
               'payment_dismissed_source',
               'payment_dismissed_ref_id',
               'total',
+              'gift_card_applied_amount',
               'version',
               'updated_by',
             ])
@@ -703,7 +716,8 @@ export const salesOrderSyncPaymentMatches = defineCommand({
             .limit(1)
             .executeTakeFirst();
           if (lockedHasMilestones) continue;
-          if (!money(match.amount).equals(money(locked.total))) continue;
+          const lockedAmountDue = netOrderAmountDue(locked.total, locked.gift_card_applied_amount);
+          if (money(lockedAmountDue).lessThanOrEqualTo(0) || !money(match.amount).equals(money(lockedAmountDue))) continue;
           if (
             ctx.actor.type === 'system' &&
             locked.payment_dismissed_source === match.source &&
@@ -986,6 +1000,7 @@ export const salesOrderConfirmPayment = defineCommand({
         'currency',
         'subtotal',
         'total',
+        'gift_card_applied_amount',
         'quote_id',
         'version',
         'payment_status',
@@ -1015,6 +1030,7 @@ export const salesOrderConfirmPayment = defineCommand({
       throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Đơn hàng 0 đồng không cần xác nhận thanh toán');
     }
 
+    const amountDue = netOrderAmountDue(order.total, order.gift_card_applied_amount);
     let paidSource: SalesOrderPaymentPaidSource;
     let paidRefId: string | null;
     if (input.mode === 'confirm_proposal') {
@@ -1022,7 +1038,8 @@ export const salesOrderConfirmPayment = defineCommand({
         order.payment_status !== 'proposed' ||
         order.payment_proposed_source === null ||
         order.payment_proposed_amount === null ||
-        !money(order.payment_proposed_amount).equals(money(order.total))
+        money(amountDue).lessThanOrEqualTo(0) ||
+        !money(order.payment_proposed_amount).equals(money(amountDue))
       ) {
         throw new DomainError('ORDER_PAYMENT_PROPOSAL_MISSING', 409, 'Đơn hàng này chưa có đề xuất khớp thanh toán hợp lệ');
       }
@@ -1033,7 +1050,7 @@ export const salesOrderConfirmPayment = defineCommand({
       paidRefId = null;
     }
 
-    const paidAmount = money(order.total).toFixed();
+    const paidAmount = amountDue;
     await ctx.trx
       .updateTable('ludy_crm.sales_order')
       .set({
@@ -1173,6 +1190,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
         'order_date',
         'currency',
         'total',
+        'gift_card_applied_amount',
         'payment_code',
         'payment_status',
         'issuer_entity_id',
@@ -1278,9 +1296,17 @@ export const salesOrderPaymentReminderSource = defineQuery({
       throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Báo giá gốc của đơn hàng này đã ghi nhận thanh toán');
     }
 
+    const amountDue = netOrderAmountDue(order.total, order.gift_card_applied_amount);
+    if (money(amountDue).lessThanOrEqualTo(0)) {
+      throw new DomainError('ORDER_NOTHING_DUE', 409, 'Đơn hàng này đã được khấu trừ toàn bộ bằng thẻ quà tặng nên không còn số tiền cần nhắc thanh toán');
+    }
     let hasVietQr = false;
     const financeEnabled = ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
-    if (financeEnabled && order.currency === 'VND' && (targetMilestone ? targetMilestone.paymentCode !== null : order.payment_code !== null)) {
+    if (
+      financeEnabled &&
+      order.currency === 'VND' &&
+      (targetMilestone ? targetMilestone.paymentCode !== null : order.payment_code !== null && money(amountDue).greaterThan(0))
+    ) {
       const lookup = await ctx.query<FinanceOrderVietQrInfoResult>('finance.bank.order_vietqr_info', {
         orderId: order.id,
         issuerEntityId: order.issuer_entity_id,
@@ -1288,7 +1314,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
         quotePaymentCode: linkedQuote?.payment_code ?? null,
         paymentCode: order.payment_code,
         hasMilestones: targetMilestone !== null,
-        total: money(order.total).toFixed(),
+        total: targetMilestone !== null ? money(order.total).toFixed() : amountDue,
         currency: order.currency,
         paymentStatus: 'unpaid',
       });
@@ -1314,7 +1340,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
           const localQr =
             buildLocalOrderVietQr({
               currency: order.currency,
-              total: order.total,
+              total: amountDue,
               paymentCode: order.payment_code,
               paymentStatus: 'unpaid',
               paymentPaidAt: null,
@@ -1333,7 +1359,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
       status: order.status as SalesOrderStatus,
       orderDate: day(order.order_date),
       currency: order.currency,
-      total: targetMilestone ? targetMilestone.amount : money(order.total).toFixed(),
+      total: targetMilestone ? targetMilestone.amount : amountDue,
       paymentCode: targetMilestone ? targetMilestone.paymentCode : order.payment_code,
       paymentStatus: order.payment_status as SalesOrderPaymentStatus,
       hasVietQr,

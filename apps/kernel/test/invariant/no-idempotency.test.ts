@@ -93,12 +93,8 @@ interface PendingNoIdempotency {
 // #12303 (Wave E1, graduated from Step 0 #12323): crm.sales_order.link_create graduated to active list below.
 // #12389 (Wave F3, graduated from Step 0 #12399): crm.customer_portal.link_create graduated to active list below.
 // #12508 (Wave G4, graduated from Step 0 #12532): crm.feedback.link_create graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'crm.gift_card.link_create': {
-    reason: '#12629 (Wave H3 Step 0: mints and rotates one-time 256-bit gift card balance link token stored only as SHA-256 hash; never cached in idempotency_key)',
-    expires: '2027-07-31',
-  },
-};
+// #12629 (Wave H3, graduated from Step 0 #12638): crm.gift_card.link_create graduated to active list below.
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
@@ -129,6 +125,7 @@ describe('commands that declare noIdempotency (#3428)', () => {
   const PINNED_NO_IDEMPOTENCY_COMMANDS = [
     'crm.customer_portal.link_create',
     'crm.feedback.link_create',
+    'crm.gift_card.link_create',
     'crm.sales_order.link_create',
     'finance.balance_confirmation.create',
     'finance.balance_confirmation.link_rotate',

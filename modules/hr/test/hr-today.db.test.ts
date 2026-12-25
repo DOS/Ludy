@@ -723,7 +723,11 @@ suite('HR Home Today alerts (#4444)', () => {
 
     const mgrHome = await o.query<TodayList>(o.mgrLinked, 'kernel.today', {});
     expect(mgrHome.failed).toBe(0);
-    expect(mgrHome.items.filter((i) => i.app === 'hr')).toEqual(mgrLinkedItems);
+    const mgrLinkedWallClockItems = await o.query<TodayItem[]>(o.mgrLinked, 'hr.today', {});
+    expect(mgrHome.items.filter((i) => i.app === 'hr')).toEqual(mgrLinkedWallClockItems);
+    expect(mgrHome.items.filter((i) => i.app === 'hr')).toEqual(
+      expect.arrayContaining(mgrLinkedItems),
+    );
 
     const viewerHome = await o.query<TodayList>(o.viewer, 'kernel.today', {});
     expect(viewerHome.failed).toBe(0);

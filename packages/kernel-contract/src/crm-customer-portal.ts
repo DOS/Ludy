@@ -17,6 +17,7 @@ import {
 import { QUOTE_PAYMENT_STATUSES } from './crm-quotes.ts';
 import { RETAINER_CADENCES } from './crm-retainers.ts';
 import { SESSION_CREDIT_ENTRY_KINDS } from './crm-service-packs.ts';
+import { GIFT_CARD_KINDS, GIFT_CARD_LEDGER_ENTRY_KINDS } from './crm-gift-cards.ts';
 import { zId, zLocalizationPack } from './schemas.ts';
 
 export const CUSTOMER_PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -112,6 +113,7 @@ export const zCustomerPortalPublicQuote = z.strictObject({
   currency: z.string(),
   subtotal: z.string(),
   vatAmount: z.string(),
+  giftCardAppliedAmount: z.string().optional(),
   total: z.string(),
   sentAt: z.string().nullable(),
   decidedAt: z.string().nullable(),
@@ -137,6 +139,7 @@ export const zCustomerPortalPublicOrder = z.strictObject({
   currency: z.string(),
   subtotal: z.string(),
   vatAmount: z.string(),
+  giftCardAppliedAmount: z.string().optional(),
   total: z.string(),
   paymentCode: z.string().nullable(),
   paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES),
@@ -230,6 +233,27 @@ export const zCustomerPortalPublicServicePack = z.strictObject({
 });
 export type CustomerPortalPublicServicePack = z.infer<typeof zCustomerPortalPublicServicePack>;
 
+export const zCustomerPortalPublicGiftCardHistoryEntry = z.strictObject({
+  entryKind: z.enum(GIFT_CARD_LEDGER_ENTRY_KINDS),
+  deltaAmount: z.string(),
+  balanceAfter: z.string(),
+  occurredAt: z.string(),
+});
+export type CustomerPortalPublicGiftCardHistoryEntry = z.infer<typeof zCustomerPortalPublicGiftCardHistoryEntry>;
+
+export const zCustomerPortalPublicGiftCard = z.strictObject({
+  kind: z.enum(GIFT_CARD_KINDS),
+  code: z.string(),
+  currency: z.string(),
+  initialAmount: z.string(),
+  balanceAmount: z.string(),
+  status: z.enum(['active', 'depleted', 'expired']),
+  issuedAt: z.string(),
+  expiresAt: z.string().nullable(),
+  recentHistory: z.array(zCustomerPortalPublicGiftCardHistoryEntry),
+});
+export type CustomerPortalPublicGiftCard = z.infer<typeof zCustomerPortalPublicGiftCard>;
+
 export const zCustomerPortalPublicHub = z.strictObject({
   localizationPack: zLocalizationPack,
   seller: zCustomerPortalPublicSeller,
@@ -240,6 +264,7 @@ export const zCustomerPortalPublicHub = z.strictObject({
   bookings: z.array(zCustomerPortalPublicBooking),
   referral: zCustomerPortalPublicReferral.nullable().optional(),
   servicePacks: z.array(zCustomerPortalPublicServicePack).default([]),
+  giftCards: z.array(zCustomerPortalPublicGiftCard).default([]),
 });
 export type CustomerPortalPublicHub = z.infer<typeof zCustomerPortalPublicHub>;
 

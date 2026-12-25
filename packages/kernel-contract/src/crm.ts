@@ -4,6 +4,11 @@ import { z } from 'zod';
 import { isTimeZone } from './calendar.ts';
 import { zPublicUtmInputShape } from './crm-attribution.ts';
 import { zPublicVerifiedTestimonial } from './crm-feedback.ts';
+import {
+  GROUP_SESSION_MAX_ATTENDEES_MAX,
+  GROUP_SESSION_MAX_ATTENDEES_MIN,
+  zPublicGroupSession,
+} from './crm-group-sessions.ts';
 import { DEAL_STAGE_KINDS } from './crm-deals.ts';
 import { zPublicPaymentCollectionView } from './payment-collection.ts';
 import { zId } from './schemas.ts';
@@ -80,6 +85,9 @@ const zEventTypeBase = z.strictObject({
   depositAmount: zBookingDepositVndInt.nullable().optional(),
   depositCurrency: z.literal('VND').optional(),
   depositHoldMinutes: z.number().int().min(BOOKING_DEPOSIT_HOLD_MIN).max(BOOKING_DEPOSIT_HOLD_MAX).optional(),
+  // Opt-in group class / workshop capacity & waitlist settings (#12628, Wave H2): defaults to 1-on-1 (maxAttendees = 1, waitlistEnabled = false).
+  maxAttendees: z.number().int().min(GROUP_SESSION_MAX_ATTENDEES_MIN).max(GROUP_SESSION_MAX_ATTENDEES_MAX).optional(),
+  waitlistEnabled: z.boolean().optional(),
 });
 
 function validateEventTypeDeposit(
@@ -96,6 +104,14 @@ function validateEventTypeDeposit(
     }
   } else if (val.depositAmount !== undefined && val.depositAmount !== null) {
     ctx.addIssue({ code: 'custom', path: ['depositAmount'], message: 'depositAmount must be omitted when depositRequired is false' });
+  }
+  const maxAttendees = val.maxAttendees ?? 1;
+  if (val.waitlistEnabled === true && maxAttendees <= 1) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['waitlistEnabled'],
+      message: 'waitlistEnabled requires maxAttendees > 1',
+    });
   }
 }
 
@@ -240,8 +256,12 @@ export const zBookingPage = z.strictObject({
     depositAmount: z.string().nullable().optional(),
     depositCurrency: z.string().nullable().optional(),
     depositHoldMinutes: z.number().int().optional(),
+    maxAttendees: z.number().int().min(GROUP_SESSION_MAX_ATTENDEES_MIN).max(GROUP_SESSION_MAX_ATTENDEES_MAX).optional(),
+    waitlistEnabled: z.boolean().optional(),
   }),
   slots: z.array(z.strictObject({ start: z.string(), end: z.string() })),
+  // Upcoming scheduled group sessions with remaining seat counts only (zero attendee PII, #12628, Wave H2).
+  sessions: z.array(zPublicGroupSession).optional(),
   // Verified owner-approved 4-5 star testimonials with explicit public consent (#12508, Wave G4).
   testimonials: z.array(zPublicVerifiedTestimonial).optional(),
 });

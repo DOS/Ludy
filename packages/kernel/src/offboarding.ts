@@ -262,6 +262,9 @@ export const EXPORT_TABLES = {
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.
   'crm.booking': { from: 'ludy_crm.booking', omit: ['request_token_sha256'] },
+  // Group classes and capacity-capped event sessions with waitlist (#12628, Wave H2); omit public registration token hash.
+  'crm.group_session': { from: 'ludy_crm.group_session', omit: [] },
+  'crm.group_session_registration': { from: 'ludy_crm.group_session_registration', omit: ['request_token_sha256'] },
   'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
@@ -271,6 +274,9 @@ export const EXPORT_TABLES = {
   'crm.service_pack_template': { from: 'ludy_crm.service_pack_template', omit: [] },
   'crm.customer_service_pack': { from: 'ludy_crm.customer_service_pack', omit: [] },
   'crm.session_credit_ledger': { from: 'ludy_crm.session_credit_ledger', omit: [] },
+  // Digital gift cards, store credit wallets, and append-only ledger (#12629, Wave H3); token_sha256 is a public credential hash and stays out.
+  'crm.gift_card': { from: 'ludy_crm.gift_card', omit: ['token_sha256'] },
+  'crm.gift_card_ledger': { from: 'ludy_crm.gift_card_ledger', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.price_list': { from: 'ludy_crm.price_list', omit: [] },
   'crm.price_list_item': { from: 'ludy_crm.price_list_item', omit: [] },

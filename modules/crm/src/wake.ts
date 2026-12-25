@@ -128,10 +128,18 @@ export const crmWakeFacts = defineQuery({
       SELECT q.id AS quote_id,
              q.deal_id,
              q.valid_until::text AS valid_until,
-             pg_catalog.trim_scale(q.total)::text AS amount,
+             pg_catalog.trim_scale(
+               CASE
+                 WHEN q.status = 'accepted' AND lo.id IS NOT NULL
+                   THEN GREATEST(lo.total - COALESCE(lo.gift_card_applied_amount, 0), 0)
+                 ELSE GREATEST(q.total - COALESCE(q.gift_card_applied_amount, 0), 0)
+               END
+             )::text AS amount,
              q.currency
       FROM ludy_crm.quote q
       JOIN ludy_crm.deal d ON d.org_id = q.org_id AND d.id = q.deal_id
+      LEFT JOIN ludy_crm.sales_order lo
+        ON lo.org_id = q.org_id AND lo.quote_id = q.id AND lo.status <> 'cancelled'
       WHERE q.org_id = ${ctx.orgId}::uuid
         AND q.status IN ('sent', 'accepted')
         AND q.payment_status = 'unpaid'
@@ -146,6 +154,13 @@ export const crmWakeFacts = defineQuery({
             WHERE o.org_id = q.org_id AND o.quote_id = q.id AND (o.status = 'cancelled' OR o.payment_status <> 'unpaid')
           )
         )
+        AND (
+          CASE
+            WHEN q.status = 'accepted' AND lo.id IS NOT NULL
+              THEN GREATEST(lo.total - COALESCE(lo.gift_card_applied_amount, 0), 0)
+            ELSE GREATEST(q.total - COALESCE(q.gift_card_applied_amount, 0), 0)
+          END
+        ) > 0
       ORDER BY q.valid_until DESC, q.id
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
 
@@ -153,7 +168,7 @@ export const crmWakeFacts = defineQuery({
     const unpaidOrders = await sql<{ order_id: string; confirmed_on: string; amount: string; currency: string }>`
       SELECT o.id AS order_id,
              (o.confirmed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS confirmed_on,
-             pg_catalog.trim_scale(o.total)::text AS amount,
+             pg_catalog.trim_scale(GREATEST(o.total - COALESCE(o.gift_card_applied_amount, 0), 0))::text AS amount,
              o.currency
       FROM ludy_crm.sales_order o
       LEFT JOIN ludy_crm.quote q
@@ -163,6 +178,7 @@ export const crmWakeFacts = defineQuery({
         AND o.payment_status = 'unpaid'
         AND o.total > 0
         AND (q.id IS NULL OR q.payment_status = 'unpaid')
+        AND GREATEST(o.total - COALESCE(o.gift_card_applied_amount, 0), 0) > 0
         AND NOT EXISTS (
           SELECT 1 FROM ludy_crm.sales_order_payment_milestone m
           WHERE m.org_id = o.org_id AND m.order_id = o.id
