@@ -51,6 +51,7 @@ import {
 } from './interface.ts';
 import { createLiveNoteQueue, type LiveNoteQueue } from './live-note-queue.ts';
 import { createDesktopLiveSender, type LocalRecordingStore, type RecordingMeta } from './live-sender.ts';
+import { rankMeetingWindows } from './meeting-detector.ts';
 import { sanitizePastedJoinUrl, type OfferedWindow } from './windows.ts';
 
 export const DESKTOP_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -107,6 +108,10 @@ export interface ConsentWindowViewState {
   suggestedEventId: string | null;
   /** Optional event preselected when launched from Home's upcoming list (still requires explicit consent). */
   preselectedEventId?: string | null;
+  /** Optional detected active-call PID preselected when launched from a detected-meeting quick-start action (#12818). */
+  preselectedPid?: number | null;
+  /** Optional sanitized label for the detected active call shown in Consent (#12818). */
+  detectedMeetingLabel?: string | null;
   /** True once: the window drops its drop-down choice (the server refused the event). */
   clearEventSelection: boolean;
   /** Optional active projects and recently linked customers the member may pre-tag this meeting with (#8723). */
@@ -119,6 +124,19 @@ export interface ConsentWindowViewState {
   noticeVersion: string;
   noticeText: { vi: string; en: string };
 }
+
+export type PillMarkerTagId = 'decision' | 'pricing' | 'action' | 'risk' | 'question' | 'note' | 'bookmark';
+
+export interface PillRecentMarker {
+  id: string;
+  elapsedSeconds: number;
+  tagId: PillMarkerTagId;
+  label: string;
+  preview: string;
+  status: 'saved' | 'queued';
+}
+
+export const MAX_PILL_RECENT_MARKERS = 5;
 
 export interface PillViewState {
   meetingId: string;
@@ -136,12 +154,16 @@ export interface PillViewState {
   audioHealth?: CaptureAudioHealth;
   /** Number of timestamped bookmarks and quick notes saved during this recording session. */
   notesCount?: number;
-  /** True while the collapsible 2-row Quick Note bar is expanded below the pill bar. */
+  /** True while the collapsible Quick Note bar is expanded below the pill bar. */
   notesExpanded?: boolean;
   /** Short transient status feedback for the latest bookmark or quick note action. */
   noteStatus?: string | null;
   /** True when noteStatus describes a permanent error rather than a saved confirmation or queued retry. */
   noteStatusError?: boolean;
+  /** In-memory-only recent live markers for this recording session (wiped on stop/meeting switch, never persisted or logged, #12818). */
+  recentMarkers?: readonly PillRecentMarker[];
+  /** Number of queued live markers/notes awaiting retry sync in memory. */
+  pendingNotesCount?: number;
 }
 
 export interface PillNoteResult {
@@ -151,6 +173,8 @@ export interface PillNoteResult {
   statusText?: string;
   code?: string;
   queued?: boolean;
+  recentMarkers?: readonly PillRecentMarker[];
+  pendingNotesCount?: number;
 }
 
 export interface AgendaSuggestionView {
@@ -158,17 +182,32 @@ export interface AgendaSuggestionView {
   suggestedId: string | null;
 }
 
-/** Pill window height: base bar, plus optional live audio health row, expanded 2-row Quick Note bar and status line, calendar event row, warning allowance, and optional macOS settings button. */
+/** Pill window height: base bar, plus optional live audio health row, expanded Quick Note bar, recent markers strip, status line, calendar event row, warning allowance, and optional macOS settings button. */
 export function pillWindowHeight(
   state: Pick<
     PillViewState,
-    'warning' | 'eventTitle' | 'macAudioSettingsAvailable' | 'notesExpanded' | 'noteStatus' | 'audioHealth'
+    | 'warning'
+    | 'eventTitle'
+    | 'macAudioSettingsAvailable'
+    | 'notesExpanded'
+    | 'noteStatus'
+    | 'audioHealth'
+    | 'recentMarkers'
+    | 'pendingNotesCount'
   >,
 ): number {
+  const recentCount = state.notesExpanded && Array.isArray(state.recentMarkers) ? state.recentMarkers.length : 0;
+  const recentStripHeight = recentCount > 0 ? 22 + Math.min(3, recentCount) * 20 : 0;
+  const syncBadgeHeight =
+    state.notesExpanded && recentCount === 0 && typeof state.pendingNotesCount === 'number' && state.pendingNotesCount > 0
+      ? 20
+      : 0;
   return (
     68 +
     (state.audioHealth ? 28 : 0) +
     (state.notesExpanded ? 64 : 0) +
+    recentStripHeight +
+    syncBadgeHeight +
     (state.noteStatus ? 24 : 0) +
     (state.eventTitle ? 56 : 0) +
     (state.warning ? 64 : 0) +
@@ -183,7 +222,14 @@ export function pillWindowBounds(
   workArea: { x: number; y: number; width: number; height: number },
   state: Pick<
     PillViewState,
-    'warning' | 'eventTitle' | 'macAudioSettingsAvailable' | 'notesExpanded' | 'noteStatus' | 'audioHealth'
+    | 'warning'
+    | 'eventTitle'
+    | 'macAudioSettingsAvailable'
+    | 'notesExpanded'
+    | 'noteStatus'
+    | 'audioHealth'
+    | 'recentMarkers'
+    | 'pendingNotesCount'
   >,
 ): { x: number; y: number; width: number; height: number } {
   const desiredWidth = PILL_WINDOW_WIDTH;
@@ -292,6 +338,43 @@ function truncateUtf16Safe(value: string, maxLength: number): string {
     }
   }
   return value.slice(0, end);
+}
+
+const MAX_MARKER_PREVIEW_CHARS = 64;
+const CANONICAL_MARKER_TAGS: ReadonlyArray<{ readonly tagId: PillMarkerTagId; readonly label: string }> = [
+  { tagId: 'decision', label: 'Quyết định' },
+  { tagId: 'pricing', label: 'Giá/Chốt' },
+  { tagId: 'action', label: 'Việc cần làm' },
+  { tagId: 'risk', label: 'Rủi ro' },
+  { tagId: 'question', label: 'Câu hỏi' },
+];
+const CANONICAL_MARKER_PREFIX_RE = /^\[(Quyết định|Giá\/Chốt|Việc cần làm|Rủi ro|Câu hỏi)\](?:\s+(.*))?$/;
+
+export function parsePillMarkerEntry(
+  text: string | undefined,
+  isBookmark: boolean,
+): { tagId: PillMarkerTagId; label: string; preview: string } {
+  if (isBookmark) {
+    return { tagId: 'bookmark', label: 'Đánh dấu', preview: '' };
+  }
+  const clean = typeof text === 'string' ? sanitizeQuickNoteText(text) : '';
+  const match = CANONICAL_MARKER_PREFIX_RE.exec(clean);
+  if (match?.[1]) {
+    const found = CANONICAL_MARKER_TAGS.find((item) => item.label === match[1]);
+    if (found) {
+      const rest = (match[2] ?? '').trim();
+      return {
+        tagId: found.tagId,
+        label: found.label,
+        preview: rest ? truncateUtf16Safe(rest, MAX_MARKER_PREVIEW_CHARS).trimEnd() : '',
+      };
+    }
+  }
+  return {
+    tagId: 'note',
+    label: 'Ghi chú',
+    preview: clean ? truncateUtf16Safe(clean, MAX_MARKER_PREVIEW_CHARS).trimEnd() : '',
+  };
 }
 
 export function sanitizeQuickNoteText(rawText: string): string {
@@ -564,6 +647,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     noteStatus: string | null;
     noteStatusError: boolean;
     noteStatusUntil: number | null;
+    recentMarkers: PillRecentMarker[];
+    markerSeq: number;
     pauseTransition: Promise<void> | null;
     stopPromise: Promise<void> | null;
     pumpPromise: Promise<void> | null;
@@ -637,7 +722,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const seq = ++windowsRefreshSeq;
     const nextWindows = await deps.listWindows().catch(() => []);
     if (shuttingDown || seq !== windowsRefreshSeq) return windows;
-    windows = nextWindows;
+    windows = rankMeetingWindows(nextWindows);
     const primary = windows[0] ?? null;
     notifyTrayState({ detectedApp: primary?.appName ?? null });
     return windows;
@@ -775,23 +860,65 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     }
   };
 
-  const pillView = (run: NonNullable<typeof active>, elapsedMs: number): PillViewState => ({
-    meetingId: run.meetingId,
-    title: run.title,
-    elapsedMs,
-    ...(run.paused ? { paused: true } : {}),
-    warning: run.warning,
-    eventTitle: run.eventTitle,
-    eventDetached: run.eventDetached,
-    ...(run.macAudioSettingsAvailable ? { macAudioSettingsAvailable: true } : {}),
-    audioHealth: { ...run.audioHealth },
-    ...(run.notesCount > 0 ? { notesCount: run.notesCount } : {}),
-    ...(run.notesExpanded ? { notesExpanded: true } : {}),
-    ...(run.noteStatus ? { noteStatus: run.noteStatus } : {}),
-    ...(run.noteStatus && run.noteStatusError ? { noteStatusError: true } : {}),
-  });
+  const recordRecentMarker = (
+    run: NonNullable<typeof active>,
+    entry: { elapsedSeconds: number; text?: string; isBookmark: boolean },
+    status: 'saved' | 'queued',
+  ): void => {
+    const parsed = parsePillMarkerEntry(entry.text, entry.isBookmark);
+    if (status === 'saved') {
+      const existingQueued = run.recentMarkers.find(
+        (item) =>
+          item.status === 'queued' &&
+          item.elapsedSeconds === entry.elapsedSeconds &&
+          item.tagId === parsed.tagId &&
+          item.preview === parsed.preview,
+      );
+      if (existingQueued) {
+        existingQueued.status = 'saved';
+        return;
+      }
+    }
+    run.markerSeq += 1;
+    run.recentMarkers.push({
+      id: `m-${run.markerSeq}`,
+      elapsedSeconds: entry.elapsedSeconds,
+      tagId: parsed.tagId,
+      label: parsed.label,
+      preview: parsed.preview,
+      status,
+    });
+    if (run.recentMarkers.length > MAX_PILL_RECENT_MARKERS) {
+      run.recentMarkers.splice(0, run.recentMarkers.length - MAX_PILL_RECENT_MARKERS);
+    }
+  };
 
-  async function openConsent(options?: { preselectedEventId?: string | null }): Promise<ConsentWindowViewState> {
+  const pillView = (run: NonNullable<typeof active>, elapsedMs: number): PillViewState => {
+    const pendingNotesCount = run.noteQueue.pendingCount();
+    return {
+      meetingId: run.meetingId,
+      title: run.title,
+      elapsedMs,
+      ...(run.paused ? { paused: true } : {}),
+      warning: run.warning,
+      eventTitle: run.eventTitle,
+      eventDetached: run.eventDetached,
+      ...(run.macAudioSettingsAvailable ? { macAudioSettingsAvailable: true } : {}),
+      audioHealth: { ...run.audioHealth },
+      ...(run.notesCount > 0 ? { notesCount: run.notesCount } : {}),
+      ...(run.notesExpanded ? { notesExpanded: true } : {}),
+      ...(run.noteStatus ? { noteStatus: run.noteStatus } : {}),
+      ...(run.noteStatus && run.noteStatusError ? { noteStatusError: true } : {}),
+      ...(run.recentMarkers.length > 0 ? { recentMarkers: run.recentMarkers.map((item) => ({ ...item })) } : {}),
+      ...(pendingNotesCount > 0 ? { pendingNotesCount } : {}),
+    };
+  };
+
+  async function openConsent(options?: {
+    preselectedEventId?: string | null;
+    preselectedPid?: number | null;
+    detectedMeetingLabel?: string | null;
+  }): Promise<ConsentWindowViewState> {
     if (shuttingDown || (phase !== 'idle' && phase !== 'consent')) {
       return currentView();
     }
@@ -836,7 +963,25 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       agendaEvents.some((e) => e.id === requestedId)
         ? requestedId
         : null;
-    const view = currentView({ preselectedEventId, summaryTemplate: rememberedSummaryTemplate });
+    const requestedPid =
+      typeof options?.preselectedPid === 'number' &&
+      Number.isInteger(options.preselectedPid) &&
+      options.preselectedPid >= 1 &&
+      options.preselectedPid <= 0x7fffffff
+        ? options.preselectedPid
+        : null;
+    const preselectedPid = requestedPid !== null && windows.some((w) => w.pid === requestedPid) ? requestedPid : null;
+    const cleanedDetectedLabel =
+      typeof options?.detectedMeetingLabel === 'string'
+        ? truncateUtf16Safe(sanitizeQuickNoteText(options.detectedMeetingLabel), 120).trim()
+        : '';
+    const detectedMeetingLabel = preselectedPid !== null && cleanedDetectedLabel.length > 0 ? cleanedDetectedLabel : null;
+    const view = currentView({
+      preselectedEventId,
+      ...(preselectedPid !== null ? { preselectedPid } : {}),
+      ...(detectedMeetingLabel !== null ? { detectedMeetingLabel } : {}),
+      summaryTemplate: rememberedSummaryTemplate,
+    });
     safeUpdateConsentState(view);
     return view;
   }
@@ -1322,10 +1467,14 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         onSaved: (entry) => {
           if (!active || active.meetingId !== created.meetingId) return;
           active.notesCount += 1;
+          recordRecentMarker(active, entry, 'saved');
           if (active.stopPromise !== null) return;
+          const parsed = parsePillMarkerEntry(entry.text, entry.isBookmark);
           active.noteStatus = entry.isBookmark
             ? `Đã đánh dấu ${formatNoteClock(entry.elapsedSeconds)}`
-            : `Đã lưu ghi chú ${formatNoteClock(entry.elapsedSeconds)}`;
+            : parsed.tagId !== 'note' && parsed.preview === ''
+              ? `Đã gắn mốc ${parsed.label} ${formatNoteClock(entry.elapsedSeconds)}`
+              : `Đã lưu ghi chú ${formatNoteClock(entry.elapsedSeconds)}`;
           active.noteStatusError = false;
           const savedAt = now();
           active.noteStatusUntil = Number.isFinite(savedAt) ? savedAt + NOTE_STATUS_TTL_MS : null;
@@ -1372,6 +1521,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         noteStatus: null,
         noteStatusError: false,
         noteStatusUntil: null,
+        recentMarkers: [],
+        markerSeq: 0,
         pauseTransition: null,
         stopPromise: null,
         pumpPromise: null,
@@ -1424,6 +1575,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           clearTimer(failedRun.heartbeatTimer);
           clearTimer(failedRun.elapsedTimer);
           failedRun.noteQueue.clear();
+          failedRun.recentMarkers.length = 0;
         } catch {
           // ignore timer/note cleanup error on start failure
         }
@@ -1688,17 +1840,24 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       return { ok: false, code: 'NOT_RECORDING' };
     }
     const elapsedSeconds = Math.min(86_400, Math.max(0, Math.floor(elapsedMsOf(run) / 1000)));
-    const outcome = await run.noteQueue.enqueue({ elapsedSeconds, isBookmark: true });
+    const entry = { elapsedSeconds, isBookmark: true } as const;
+    const outcome = await run.noteQueue.enqueue(entry);
+    const pendingNotesCount = run.noteQueue.pendingCount();
     if (outcome.ok) {
       return {
         ok: true,
         elapsedSeconds,
         notesCount: run.notesCount,
         statusText: `Đã đánh dấu ${formatNoteClock(elapsedSeconds)}`,
+        ...(run.recentMarkers.length > 0 ? { recentMarkers: run.recentMarkers.map((item) => ({ ...item })) } : {}),
+        ...(pendingNotesCount > 0 ? { pendingNotesCount } : {}),
       };
     }
     const statusText = mapLiveNoteErrorVi(outcome.code, outcome.transient);
     if (active === run && run.stopPromise === null) {
+      if (outcome.transient) {
+        recordRecentMarker(run, entry, 'queued');
+      }
       run.noteStatus = statusText;
       run.noteStatusError = !outcome.transient;
       const statusAt = now();
@@ -1712,6 +1871,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       statusText,
       code: outcome.code,
       ...(outcome.transient ? { queued: true } : {}),
+      ...(run.recentMarkers.length > 0 ? { recentMarkers: run.recentMarkers.map((item) => ({ ...item })) } : {}),
+      ...(pendingNotesCount > 0 ? { pendingNotesCount } : {}),
     };
   }
 
@@ -1728,17 +1889,28 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       typeof capturedElapsedSeconds === 'number' && Number.isFinite(capturedElapsedSeconds)
         ? Math.min(86_400, Math.max(0, Math.floor(capturedElapsedSeconds)))
         : currentElapsed;
-    const outcome = await run.noteQueue.enqueue({ elapsedSeconds, text, isBookmark: false });
+    const entry = { elapsedSeconds, text, isBookmark: false } as const;
+    const outcome = await run.noteQueue.enqueue(entry);
+    const pendingNotesCount = run.noteQueue.pendingCount();
+    const parsed = parsePillMarkerEntry(text, false);
     if (outcome.ok) {
       return {
         ok: true,
         elapsedSeconds,
         notesCount: run.notesCount,
-        statusText: `Đã lưu ghi chú ${formatNoteClock(elapsedSeconds)}`,
+        statusText:
+          parsed.tagId !== 'note' && parsed.preview === ''
+            ? `Đã gắn mốc ${parsed.label} ${formatNoteClock(elapsedSeconds)}`
+            : `Đã lưu ghi chú ${formatNoteClock(elapsedSeconds)}`,
+        ...(run.recentMarkers.length > 0 ? { recentMarkers: run.recentMarkers.map((item) => ({ ...item })) } : {}),
+        ...(pendingNotesCount > 0 ? { pendingNotesCount } : {}),
       };
     }
     const statusText = mapLiveNoteErrorVi(outcome.code, outcome.transient);
     if (active === run && run.stopPromise === null) {
+      if (outcome.transient) {
+        recordRecentMarker(run, entry, 'queued');
+      }
       run.noteStatus = statusText;
       run.noteStatusError = !outcome.transient;
       const statusAt = now();
@@ -1752,6 +1924,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       statusText,
       code: outcome.code,
       ...(outcome.transient ? { queued: true } : {}),
+      ...(run.recentMarkers.length > 0 ? { recentMarkers: run.recentMarkers.map((item) => ({ ...item })) } : {}),
+      ...(pendingNotesCount > 0 ? { pendingNotesCount } : {}),
     };
   }
 
@@ -1825,6 +1999,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         // Flush pending or transiently deferred quick notes/bookmarks BEFORE uploadDesktopMedia or recordingStopped sets ended_at.
         await run.noteQueue.flush(AbortSignal.timeout(NOTE_FLUSH_TIMEOUT_MS)).catch(() => undefined);
         run.noteQueue.clear();
+        run.recentMarkers.length = 0;
 
         // Re-read stopReason after capture.stop() and pumpPromise finish so storage_full during final flush is preserved.
         const finalStopReason = run.stopReason ?? 'user';
@@ -1906,6 +2081,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           clearTimer(run.heartbeatTimer);
           clearTimer(run.elapsedTimer);
           run.noteQueue.clear();
+          run.recentMarkers.length = 0;
         } catch {
           // ignore defensive timer/note cleanup error
         }

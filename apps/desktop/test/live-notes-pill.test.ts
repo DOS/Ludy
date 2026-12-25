@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   createCaptureController,
+  pillWindowBounds,
   pillWindowHeight,
   type CaptureDraft,
   type CaptureSessionInfo,
@@ -211,6 +212,26 @@ describe('capture controller live quick notes, pill height, and stop flush (#882
         noteStatus: 'Đã lưu',
       }),
     ).toBe(68 + 28 + 64 + 24);
+    // Expanded pill with 5 recent markers fits comfortably inside both 720p (680px) and 1080p (1040px) work areas.
+    const fiveMarkers = Array.from({ length: 5 }, (_, idx) => ({
+      id: `m-${idx + 1}`,
+      elapsedSeconds: idx * 30,
+      tagId: 'decision' as const,
+      label: 'Quyết định',
+      preview: 'Chốt tiến độ',
+      status: 'saved' as const,
+    }));
+    const expandedWithMarkers = pillWindowHeight({
+      warning: null,
+      eventTitle: 'Họp giao ban',
+      audioHealth: { app: 'active', mic: 'active' },
+      notesExpanded: true,
+      noteStatus: 'Đã lưu',
+      recentMarkers: fiveMarkers,
+    });
+    expect(expandedWithMarkers).toBe(68 + 28 + 64 + 22 + 3 * 20 + 24 + 28);
+    expect(pillWindowBounds({ x: 0, y: 0, width: 1280, height: 680 }, expandedWithMarkers).height).toBeLessThanOrEqual(680 - 32);
+    expect(pillWindowBounds({ x: 0, y: 0, width: 1920, height: 1040 }, expandedWithMarkers).height).toBe(expandedWithMarkers);
 
     const root = await mkdtemp(join(tmpdir(), 'ludy-live-notes-'));
     try {
@@ -292,15 +313,47 @@ describe('capture controller live quick notes, pill height, and stop flush (#882
       expect(controller.setPillNotesExpanded(true)).toEqual({ ok: true, expanded: true });
       expect(pillUpdates.at(-1)?.notesExpanded).toBe(true);
 
-      // 1-click bookmark at 01:05.
+      // 1-click bookmark at 01:05 updates in-memory recentMarkers cleanly.
       currentNow += 65_000;
       const bm = await controller.appendBookmark();
-      expect(bm).toEqual({ ok: true, elapsedSeconds: 65, notesCount: 1, statusText: 'Đã đánh dấu 01:05' });
+      expect(bm).toEqual({
+        ok: true,
+        elapsedSeconds: 65,
+        notesCount: 1,
+        statusText: 'Đã đánh dấu 01:05',
+        recentMarkers: [
+          {
+            id: 'm-1',
+            elapsedSeconds: 65,
+            tagId: 'bookmark',
+            label: 'Đánh dấu',
+            preview: '',
+            status: 'saved',
+          },
+        ],
+      });
 
-      // Quick note hits transient 503s and is queued for stop-time flush.
+      // 1-click canonical pricing marker parses tagId + preview cleanly.
+      const priced = await controller.appendQuickNote('[Giá/Chốt] Chốt gói 15tr', 68);
+      expect(priced.ok).toBe(true);
+      expect(priced.recentMarkers?.at(-1)).toMatchObject({
+        elapsedSeconds: 68,
+        tagId: 'pricing',
+        label: 'Giá/Chốt',
+        preview: 'Chốt gói 15tr',
+        status: 'saved',
+      });
+
+      // Quick note hits transient 503s and is queued for stop-time flush with pendingNotesCount === 1.
       currentNow += 15_000;
       const deferred = await controller.appendQuickNote('SECRET_PRICE_NOTE', 70);
-      expect(deferred).toMatchObject({ ok: false, queued: true, elapsedSeconds: 70 });
+      expect(deferred).toMatchObject({ ok: false, queued: true, elapsedSeconds: 70, pendingNotesCount: 1 });
+      expect(deferred.recentMarkers?.at(-1)).toMatchObject({
+        elapsedSeconds: 70,
+        tagId: 'note',
+        preview: 'SECRET_PRICE_NOTE',
+        status: 'queued',
+      });
 
       // Stop capture: flush runs BEFORE uploadMedia so meeting.ended_at is still NULL on the server.
       await controller.stopCapture('user');
@@ -309,8 +362,9 @@ describe('capture controller live quick notes, pill height, and stop flush (#882
       expect(lastAppendIdx).toBeGreaterThan(-1);
       expect(uploadIdx).toBeGreaterThan(lastAppendIdx);
 
-      // Logs NEVER contain private note text.
+      // Logs NEVER contain private note text or marker preview text.
       expect(logs.join('\n')).not.toContain('SECRET_PRICE_NOTE');
+      expect(logs.join('\n')).not.toContain('Chốt gói 15tr');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

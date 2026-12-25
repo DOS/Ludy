@@ -4,6 +4,7 @@ import type {
   HomeAction,
   HomeAgendaPrep,
   HomeAgendaPrepActionItem,
+  HomeDetectedMeeting,
   HomeMacPermissions,
   HomeRecentFilterId,
   HomeRecentMeeting,
@@ -434,6 +435,12 @@ export interface HomeDomElements {
   readonly recentRefreshBtn?: HTMLButtonElement | null;
   readonly macPermsSection?: HTMLElement | null;
   readonly macPermsList?: HTMLElement | null;
+  readonly detectedSection?: HTMLElement | null;
+  readonly detectedTitle?: HTMLElement | null;
+  readonly detectedBadge?: HTMLElement | null;
+  readonly detectedDetail?: HTMLElement | null;
+  readonly detectedRecordBtn?: HTMLButtonElement | null;
+  readonly detectedSnoozeBtn?: HTMLButtonElement | null;
 }
 
 export interface HomeCallbacks {
@@ -1838,6 +1845,27 @@ function snapshotMacPermissions(rawPerms: unknown): HomeMacPermissions | null {
   };
 }
 
+function snapshotDetectedMeeting(raw: unknown): HomeDetectedMeeting | null {
+  if (!isObjectRecord(raw)) return null;
+  const rawPid = safeProp(raw, 'pid');
+  if (typeof rawPid !== 'number' || !Number.isInteger(rawPid) || rawPid < 1 || rawPid > 0xffffffff) return null;
+  const rawKey = snapshotBoundedString(safeProp(raw, 'key'));
+  const key = rawKey ? cleanInlineTextLocal(rawKey, 64) : '';
+  if (!key) return null;
+  const rawAppName = snapshotBoundedString(safeProp(raw, 'appName'));
+  const appName = rawAppName ? cleanInlineTextLocal(rawAppName, 80) : '';
+  if (!appName) return null;
+  const rawLabel = snapshotBoundedString(safeProp(raw, 'label'));
+  const label = (rawLabel ? cleanInlineTextLocal(rawLabel, 120) : '') || appName;
+  return {
+    key,
+    pid: rawPid,
+    appName,
+    label,
+    activeCall: safeProp(raw, 'activeCall') === true,
+  };
+}
+
 function snapshotHomeViewState(raw: unknown): HomeViewState | null {
   if (!isObjectRecord(raw)) return null;
   const rawIcon = safeProp(raw, 'icon');
@@ -1849,6 +1877,7 @@ function snapshotHomeViewState(raw: unknown): HomeViewState | null {
     const bounded = snapshotBoundedString(line);
     if (bounded !== null) statusLines.push(bounded);
   }
+  const detectedMeeting = snapshotDetectedMeeting(safeProp(raw, 'detectedMeeting'));
   return {
     icon,
     statusLines,
@@ -1860,7 +1889,45 @@ function snapshotHomeViewState(raw: unknown): HomeViewState | null {
     recentRefreshing: safeProp(raw, 'recentRefreshing') === true,
     canRecord: safeProp(raw, 'canRecord') === true,
     macPermissions: snapshotMacPermissions(safeProp(raw, 'macPermissions')),
+    ...(detectedMeeting ? { detectedMeeting } : {}),
   };
+}
+
+function renderDetectedMeeting(
+  elements: HomeDomElements,
+  detected: HomeDetectedMeeting | null,
+  canRecord: boolean,
+  prevKey: string | null,
+): string {
+  const section = elements.detectedSection;
+  if (!section) return prevKey ?? '';
+  const visible = canRecord && detected !== null;
+  const nextKey = visible ? safeStringifyKey(detected) : 'hidden';
+  if (nextKey === prevKey) return prevKey;
+  if (!visible || !detected) {
+    section.classList.add('hidden');
+    if (elements.detectedDetail) elements.detectedDetail.textContent = '';
+    return nextKey;
+  }
+  if (elements.detectedTitle) {
+    elements.detectedTitle.textContent = detected.activeCall
+      ? 'Phát hiện cuộc họp đang diễn ra'
+      : 'Phát hiện ứng dụng họp đang mở';
+  }
+  if (elements.detectedBadge) {
+    elements.detectedBadge.textContent = detected.activeCall ? 'Đang gọi' : detected.appName;
+  }
+  if (elements.detectedDetail) {
+    elements.detectedDetail.textContent = detected.label;
+  }
+  if (elements.detectedRecordBtn) {
+    elements.detectedRecordBtn.disabled = false;
+  }
+  if (elements.detectedSnoozeBtn) {
+    elements.detectedSnoozeBtn.disabled = false;
+  }
+  section.classList.remove('hidden');
+  return nextKey;
 }
 
 export function createHomeApplier(
@@ -1876,6 +1943,7 @@ export function createHomeApplier(
   let prevUpcoming: UpcomingRenderResult | null = null;
   let prevRecentKey: string | null = null;
   let prevMacPermsKey: string | null = null;
+  let prevDetectedKey: string | null = null;
   let latestState: HomeViewState | null = null;
   let activeRecentFilter: HomeRecentFilterId = 'all';
   let latestRecentItems: readonly HomeRecentMeeting[] = [];
@@ -1951,6 +2019,7 @@ export function createHomeApplier(
         (elements.statusSection as HTMLElement).classList.toggle('hidden', statusLines.length === 0);
       }
     }
+    prevDetectedKey = renderDetectedMeeting(elements, state.detectedMeeting ?? null, state.canRecord, prevDetectedKey);
     prevPrimaryKey = renderButtons(elements.primaryBox, state.primaryActions, callbacks.onAction, prevPrimaryKey, doc);
     prevUpcoming = renderUpcoming(
       elements,
@@ -2316,6 +2385,12 @@ export function bootHomeUi(): void {
   const permsRefresh = document.getElementById('home-perms-refresh');
   const permsToggle = document.getElementById('home-perms-toggle');
   const macPermsBody = document.getElementById('home-mac-perms-body');
+  const detectedSection = document.getElementById('home-detected');
+  const detectedTitle = document.getElementById('home-detected-title');
+  const detectedBadge = document.getElementById('home-detected-badge');
+  const detectedDetail = document.getElementById('home-detected-detail');
+  const detectedRecordBtn = document.getElementById('home-detected-record') as HTMLButtonElement | null;
+  const detectedSnoozeBtn = document.getElementById('home-detected-snooze') as HTMLButtonElement | null;
   if (!statusList || !primaryBox || !secondaryBox) return;
 
   const disclosureDisposers: Array<() => void> = [];
@@ -2372,6 +2447,12 @@ export function bootHomeUi(): void {
       recentRefreshBtn: recentRefresh,
       macPermsSection,
       macPermsList,
+      detectedSection,
+      detectedTitle,
+      detectedBadge,
+      detectedDetail,
+      detectedRecordBtn,
+      detectedSnoozeBtn,
     },
     {
       onAction: (id) => {
@@ -2408,9 +2489,17 @@ export function bootHomeUi(): void {
   const onPermsRefreshClick = (): void => {
     runGuardedIpc('refresh-permissions', () => invokeBridge('homeRefreshPermissions'));
   };
+  const onDetectedRecordClick = (): void => {
+    runGuardedIpc('action:record-detected', () => invokeBridge('homeAction', 'record-detected'));
+  };
+  const onDetectedSnoozeClick = (): void => {
+    runGuardedIpc('action:snooze-detected-meeting', () => invokeBridge('homeAction', 'snooze-detected-meeting'));
+  };
   upcomingRefresh?.addEventListener('click', onUpcomingRefreshClick);
   recentRefresh?.addEventListener('click', onRecentRefreshClick);
   permsRefresh?.addEventListener('click', onPermsRefreshClick);
+  detectedRecordBtn?.addEventListener('click', onDetectedRecordClick);
+  detectedSnoozeBtn?.addEventListener('click', onDetectedSnoozeClick);
 
   const countdownTicker = createVisibilityCountdownTicker({
     intervalMs: HOME_COUNTDOWN_TICK_MS,
@@ -2485,6 +2574,8 @@ export function bootHomeUi(): void {
     upcomingRefresh?.removeEventListener?.('click', onUpcomingRefreshClick);
     recentRefresh?.removeEventListener?.('click', onRecentRefreshClick);
     permsRefresh?.removeEventListener?.('click', onPermsRefreshClick);
+    detectedRecordBtn?.removeEventListener?.('click', onDetectedRecordClick);
+    detectedSnoozeBtn?.removeEventListener?.('click', onDetectedSnoozeClick);
     for (const disposeDisclosure of disclosureDisposers) {
       try {
         disposeDisclosure();

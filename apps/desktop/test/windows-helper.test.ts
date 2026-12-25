@@ -1418,4 +1418,70 @@ describe('windows helper path resolution, bounded exec, and join URL sanitizatio
       },
     ]);
   });
+
+  it('recognizes active browser Google Meet / Zoom / Teams call windows, demotes idle lobbies, and keeps meetingKey absent (#12818)', () => {
+    expect(
+      classifyMeetingWindow({
+        hwnd: '0x70',
+        pid: 700,
+        exe: 'chrome.exe',
+        title: 'Meet - abc-defg-hij - Google Chrome',
+      }),
+    ).toEqual({
+      hwnd: '0x70',
+      pid: 700,
+      client: 'browser',
+      appName: 'Google Meet',
+      title: 'Meet - abc-defg-hij - Google Chrome',
+    });
+
+    expect(
+      classifyMeetingWindow({
+        hwnd: '0x71',
+        pid: 701,
+        exe: 'msedge.exe',
+        title: 'Zoom Meeting - Microsoft Edge',
+      }),
+    ).toEqual({
+      hwnd: '0x71',
+      pid: 701,
+      client: 'browser',
+      appName: 'Zoom (Web)',
+      title: 'Zoom Meeting - Microsoft Edge',
+    });
+
+    expect(
+      classifyMeetingWindow({
+        hwnd: '0x72',
+        pid: 702,
+        exe: 'brave.exe',
+        title: 'Daily Standup Call | Microsoft Teams - Brave',
+      }),
+    ).toEqual({
+      hwnd: '0x72',
+      pid: 702,
+      client: 'browser',
+      appName: 'Microsoft Teams (Web)',
+      title: 'Daily Standup Call | Microsoft Teams - Brave',
+    });
+
+    // Bare landing/lobby pages remain ignored so idle tabs never trigger false detections.
+    expect(classifyMeetingWindow({ hwnd: '0x73', pid: 703, exe: 'chrome.exe', title: 'Google Meet' })).toBeNull();
+    expect(
+      classifyMeetingWindow({ hwnd: '0x74', pid: 704, exe: 'chrome.exe', title: 'Chat | Microsoft Teams - Google Chrome' }),
+    ).toBeNull();
+
+    // selectOfferedWindows stably demotes explicit idle lobbies behind active call windows.
+    const offered = selectOfferedWindows([
+      { hwnd: '0x80', pid: 800, exe: 'Zoom.exe', title: 'Zoom Workplace' },
+      { hwnd: '0x81', pid: 801, exe: 'ms-teams.exe', title: 'Chat | Microsoft Teams' },
+      { hwnd: '0x82', pid: 802, exe: 'chrome.exe', title: 'Meet - xyz-abcd-efg - Google Chrome' },
+      { hwnd: '0x83', pid: 803, exe: 'Zoom.exe', title: 'Zoom Meeting' },
+    ]);
+    expect(offered.map((w) => w.pid)).toEqual([802, 803, 800, 801]);
+    for (const w of offered) {
+      expect('meetingKey' in w).toBe(false);
+      expect('joinUrl' in w).toBe(false);
+    }
+  });
 });

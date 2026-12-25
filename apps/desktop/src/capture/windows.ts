@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listMacMeetingApps } from './macos.ts';
+import { classifyBrowserMeetingWindow, isExplicitIdleLobbyTitle } from './meeting-detector.ts';
 
 export interface NativeWindowInfo {
   hwnd: string;
@@ -14,7 +15,7 @@ export interface NativeWindowInfo {
   title: string;
 }
 
-export type MeetingClientKind = 'zoom' | 'teams' | 'zalo' | 'slack';
+export type MeetingClientKind = 'zoom' | 'teams' | 'zalo' | 'slack' | 'browser';
 
 export interface OfferedWindow {
   hwnd: string;
@@ -32,7 +33,7 @@ const KNOWN_EXECUTABLES = new Map<string, { client: MeetingClientKind; appName: 
   ['slack.exe', { client: 'slack', appName: 'Slack' }],
 ]);
 
-const KNOWN_CLIENTS: ReadonlySet<MeetingClientKind> = new Set(['zoom', 'teams', 'zalo', 'slack']);
+const KNOWN_CLIENTS: ReadonlySet<MeetingClientKind> = new Set(['zoom', 'teams', 'zalo', 'slack', 'browser']);
 const IGNORED_TITLES = new Set(['msctfime ui', 'default ime', 'program manager']);
 const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
 const DISALLOWED_INVISIBLE_OR_CONTROL_RE =
@@ -246,18 +247,29 @@ export function classifyMeetingWindow(win: NativeWindowInfo): OfferedWindow | nu
   const rawPid = pidRead.value;
   const rawHwnd = hwndRead.value;
   if (typeof rawExe !== 'string' || typeof rawTitle !== 'string') return null;
-  const exeKey = rawExe.trim().toLowerCase();
-  const match = KNOWN_EXECUTABLES.get(exeKey);
-  if (!match || !isValidPid(rawPid)) return null;
+  if (!isValidPid(rawPid)) return null;
   const cleanHwnd = sanitizeHwnd(rawHwnd);
   if (!cleanHwnd) return null;
   const cleanTitle = sanitizeWindowTitle(rawTitle);
   if (!cleanTitle || IGNORED_TITLES.has(cleanTitle.toLowerCase())) return null;
+  const exeKey = rawExe.trim().toLowerCase();
+  const match = KNOWN_EXECUTABLES.get(exeKey);
+  if (match) {
+    return {
+      hwnd: cleanHwnd,
+      pid: rawPid,
+      client: match.client,
+      appName: match.appName,
+      title: cleanTitle,
+    };
+  }
+  const browserMatch = classifyBrowserMeetingWindow(exeKey, cleanTitle);
+  if (!browserMatch) return null;
   return {
     hwnd: cleanHwnd,
     pid: rawPid,
-    client: match.client,
-    appName: match.appName,
+    client: browserMatch.client,
+    appName: browserMatch.appName,
     title: cleanTitle,
   };
 }
@@ -271,9 +283,10 @@ export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): Offe
     return [];
   }
   const seenPids = new Set<number>();
-  const out: OfferedWindow[] = [];
+  const primary: OfferedWindow[] = [];
+  const lobbies: OfferedWindow[] = [];
   for (let i = 0; i < rawLimit; i += 1) {
-    if (out.length >= MAX_OFFERED_WINDOWS) break;
+    if (primary.length + lobbies.length >= MAX_OFFERED_WINDOWS) break;
     let rawWin: NativeWindowInfo;
     try {
       if (!Object.hasOwn(windows, i)) continue;
@@ -284,9 +297,13 @@ export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): Offe
     const offered = classifyMeetingWindow(rawWin);
     if (!offered || seenPids.has(offered.pid)) continue;
     seenPids.add(offered.pid);
-    out.push(offered);
+    if (isExplicitIdleLobbyTitle(offered.client, offered.title)) {
+      lobbies.push(offered);
+    } else {
+      primary.push(offered);
+    }
   }
-  return out;
+  return lobbies.length === 0 ? primary : [...primary, ...lobbies];
 }
 
 function sanitizeOfferedWindow(raw: unknown): OfferedWindow | null {

@@ -34,6 +34,10 @@ export interface ConsentViewState {
   suggestedEventId?: string | null;
   /** Optional event preselected when launched from Home's upcoming list (still requires explicit consent). */
   preselectedEventId?: string | null;
+  /** Optional detected active-call PID preselected when launched from a detected-meeting quick-start (#12818). */
+  preselectedPid?: number | null;
+  /** Optional sanitized detected call label for banner feedback in Consent (#12818). */
+  detectedMeetingLabel?: string | null;
   /** Set when the server refused the chosen event: the drop-down goes back to none. */
   clearEventSelection?: boolean;
   /** Optional active projects and recently linked customers (#8723). */
@@ -765,6 +769,7 @@ export function bootConsentUi(): () => void {
 
   const heading = doc.getElementById('heading');
   const form = doc.getElementById('consent-form') as HTMLFormElement | null;
+  const detectedCallBanner = doc.getElementById('detected-call-banner');
   const windowSelect = doc.getElementById('window-select') as HTMLSelectElement | null;
   const agendaWrap = doc.getElementById('agenda-wrap');
   const agendaSelect = doc.getElementById('agenda-select') as HTMLSelectElement | null;
@@ -865,6 +870,7 @@ export function bootConsentUi(): () => void {
   let noticeLang: 'vi' | 'en' = 'vi';
   let lastAudioSource = '';
   let appliedPreselectId: string | null = null;
+  let appliedPreselectedPid: number | null = null;
   let lastAutoFilledTitle: string | null = null;
   let summaryTemplateUserChanged = false;
   let submitting = false;
@@ -1281,6 +1287,16 @@ export function bootConsentUi(): () => void {
       preselectRead.ok && preselectRead.present && typeof preselectRead.value === 'string'
         ? preselectRead.value
         : null;
+    const preselectedPidRead = readOwnSafe(state, 'preselectedPid');
+    const preselectedPid =
+      preselectedPidRead.ok && preselectedPidRead.present && isValidPid(preselectedPidRead.value)
+        ? preselectedPidRead.value
+        : null;
+    const detectedLabelRead = readOwnSafe(state, 'detectedMeetingLabel');
+    const detectedMeetingLabel =
+      detectedLabelRead.ok && detectedLabelRead.present && typeof detectedLabelRead.value === 'string'
+        ? cleanSingleLine(detectedLabelRead.value, CONSENT_TITLE_MAX_CHARS) || null
+        : null;
     const summaryTemplateRead = readOwnSafe(state, 'summaryTemplate');
     const stateSummaryTemplate = normalizeSummaryTemplate(
       summaryTemplateRead.ok && summaryTemplateRead.present ? summaryTemplateRead.value : undefined,
@@ -1308,6 +1324,7 @@ export function bootConsentUi(): () => void {
     if (clearEventSelection) {
       answeredSuggestions.clear();
       appliedPreselectId = null;
+      appliedPreselectedPid = null;
       lastAutoFilledTitle = null;
       copySeq += 1;
       copying = false;
@@ -1356,12 +1373,26 @@ export function bootConsentUi(): () => void {
     micOpt.value = 'mic-only';
     micOpt.textContent = 'Ghi âm trực tiếp (Micro)';
     windowSelect.appendChild(micOpt);
-    if (prevWin && Array.from(windowSelect.options).some((o) => o.value === prevWin)) {
+    const preselectWinValue =
+      preselectedPid !== null && preselectedPid !== appliedPreselectedPid ? `pid:${preselectedPid}` : null;
+    if (preselectWinValue && Array.from(windowSelect.options).some((o) => o.value === preselectWinValue)) {
+      windowSelect.value = preselectWinValue;
+      appliedPreselectedPid = preselectedPid;
+    } else if (prevWin && Array.from(windowSelect.options).some((o) => o.value === prevWin)) {
       windowSelect.value = prevWin;
     } else if (windowSelect.options.length > 0) {
       const firstOption = windowSelect.options[0];
       if (firstOption) {
         windowSelect.value = firstOption.value;
+      }
+    }
+    if (detectedCallBanner) {
+      if (detectedMeetingLabel && preselectedPid !== null && windowSelect.value === `pid:${preselectedPid}`) {
+        detectedCallBanner.textContent = `Đã phát hiện cuộc họp đang diễn ra: ${detectedMeetingLabel}`;
+        detectedCallBanner.classList.remove('hidden');
+      } else {
+        detectedCallBanner.textContent = '';
+        detectedCallBanner.classList.add('hidden');
       }
     }
     if (lastAudioSource !== '' && windowSelect.value !== lastAudioSource) {
@@ -1473,6 +1504,8 @@ export function bootConsentUi(): () => void {
       agendaEvents: normalizedAgendaEvents,
       suggestedEventId,
       preselectedEventId,
+      ...(preselectedPid !== null ? { preselectedPid } : {}),
+      ...(detectedMeetingLabel !== null ? { detectedMeetingLabel } : {}),
       clearEventSelection,
       ...(normalizedLinkTargets !== undefined ? { linkTargets: normalizedLinkTargets } : {}),
       clearLinkSelection,
@@ -1615,6 +1648,10 @@ export function bootConsentUi(): () => void {
     if (windowSelect.value !== lastAudioSource) {
       fallbackConfirm.checked = false;
       lastAudioSource = windowSelect.value;
+      if (detectedCallBanner && current?.preselectedPid && windowSelect.value !== `pid:${current.preselectedPid}`) {
+        detectedCallBanner.textContent = '';
+        detectedCallBanner.classList.add('hidden');
+      }
     }
     setFieldInvalid(fallbackConfirm, false);
     if (errorBox.textContent === SYSTEM_FALLBACK_REQUIRED_ERROR) {

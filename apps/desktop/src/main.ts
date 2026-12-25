@@ -48,11 +48,13 @@ import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge
 import { createDiskRecordingStore } from './capture/live-sender.ts';
 import {
   isMacOsCoreAudioSupported,
+  listMacMeetingAppsWithSignals,
   MAC_AUDIO_CAPTURE_SETTINGS_URL,
   macPrivacySettingsUrl,
   normalizeMacMicAccessStatus,
   resolveMacHelperPath,
 } from './capture/macos.ts';
+import { createActiveMeetingDetector, type DetectedMeetingCandidate } from './capture/meeting-detector.ts';
 import { createMeetingReminderPoller } from './capture/meeting-reminder.ts';
 import { createRecentMeetingsRefresher, createRecentMeetingsStore, recentMeetingsKeyFor, type RecentMeetingItem } from './capture/recent-meetings.ts';
 import { createRecordingHotkeysManager, formatRecordingHotkeysError } from './capture/recording-hotkeys.ts';
@@ -378,17 +380,24 @@ async function main(): Promise<void> {
     log,
   });
 
+  type ConsentOpenOptions = {
+    preselectedEventId?: string | null;
+    preselectedPid?: number | null;
+    detectedMeetingLabel?: string | null;
+  };
   let consentWindow: BrowserWindow | null = null;
   let openingConsent: Promise<void> | null = null;
-  let pendingConsentOptions: { preselectedEventId?: string | null } | null = null;
+  let pendingConsentOptions: ConsentOpenOptions | null = null;
   let pillWindow: BrowserWindow | null = null;
   let lastConsentView: ConsentWindowViewState | null = null;
   let lastPillView: PillViewState | null = null;
   let allowPillClose = false;
 
-  const ensureConsentWindow = (options?: { preselectedEventId?: string | null }): Promise<void> => {
+  const ensureConsentWindow = (options?: ConsentOpenOptions): Promise<void> => {
     if (openingConsent) {
-      if (options?.preselectedEventId) pendingConsentOptions = options;
+      if (options?.preselectedEventId || options?.preselectedPid || options?.detectedMeetingLabel) {
+        pendingConsentOptions = options;
+      }
       return openingConsent;
     }
     const run = (async () => {
@@ -1082,6 +1091,8 @@ async function main(): Promise<void> {
   let homeRecentLoadSeq = 0;
   let homeRecentRefreshing = false;
   let cachedMacPermissions: HomeMacPermissions | null = null;
+  let detectedMeetingCandidate: DetectedMeetingCandidate | null = null;
+  let detectedMeetingSessionKey: string | null = null;
 
   const homeSessionKeyOf = (): string | null => {
     const sess = desktop.currentSession();
@@ -1121,6 +1132,18 @@ async function main(): Promise<void> {
     const hasRecentSession = recentSessionKeyOf() !== null;
     const recentMeetings = hasRecentSession ? homeRecentMeetings : [];
     const recentRefreshing = hasRecentSession ? homeRecentRefreshing : false;
+    const detectedMeeting =
+      detectedMeetingCandidate !== null &&
+      controller.phase() === 'idle' &&
+      Boolean(desktop.currentSession()?.meetingsEnabled)
+        ? {
+            key: detectedMeetingCandidate.key,
+            pid: detectedMeetingCandidate.pid,
+            appName: detectedMeetingCandidate.appName,
+            label: detectedMeetingCandidate.label,
+            activeCall: detectedMeetingCandidate.activity === 'active-call',
+          }
+        : null;
     return buildHomeViewState(spec, {
       agendaEnabled,
       upcomingEvents: agendaEnabled ? homeUpcomingEvents : [],
@@ -1128,6 +1151,7 @@ async function main(): Promise<void> {
       recentMeetings,
       recentRefreshing,
       macPermissions,
+      ...(detectedMeeting ? { detectedMeeting } : {}),
       ...(agendaEnabled && homeUpcomingEvents.length > 0 ? { nowMs: Date.now() } : {}),
     });
   };
@@ -1353,10 +1377,33 @@ async function main(): Promise<void> {
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
   });
 
+  const activeMeetingDetector = createActiveMeetingDetector({
+    listWindows: async () => {
+      if (isDarwin) {
+        const res = await listMacMeetingAppsWithSignals();
+        return { windows: res.apps, activeCallClients: res.activeCallClients };
+      }
+      return await listMeetingWindows({ exePath: helperExe });
+    },
+    isIdle: () => Boolean(desktop.currentSession()?.meetingsEnabled && controller.phase() === 'idle'),
+    platform: process.platform,
+    intervalMs: 10_000,
+    cooldownMs: 30 * 60_000,
+    onChange: (state) => {
+      detectedMeetingCandidate = state.candidate;
+      if (controller.phase() === 'idle') {
+        desktop.setCaptureState({ detectedApp: state.windows[0]?.appName ?? null });
+      }
+      pushHomeState();
+    },
+    log,
+  });
+
   powerMonitor.on('suspend', () => {
     notificationPoller.suspend();
     meetingReminderPoller.suspend();
     recentMeetingsRefresher.suspend();
+    activeMeetingDetector.suspend();
     if (homeRecentRefreshing) {
       homeRecentRefreshing = false;
       pushHomeState();
@@ -1366,6 +1413,7 @@ async function main(): Promise<void> {
     notificationPoller.resume();
     meetingReminderPoller.resume();
     recentMeetingsRefresher.resume();
+    activeMeetingDetector.resume();
   });
 
   const icons = new Map<TrayIcon, Electron.NativeImage>();
@@ -1441,7 +1489,15 @@ async function main(): Promise<void> {
     'sign-in': () => void desktop.signIn(),
     'cancel-sign-in': () => desktop.cancelSignIn(),
     'sign-out': () => void desktop.signOut(),
-    record: () => void ensureConsentWindow(),
+    record: () =>
+      void ensureConsentWindow(
+        detectedMeetingCandidate
+          ? {
+              preselectedPid: detectedMeetingCandidate.pid,
+              detectedMeetingLabel: detectedMeetingCandidate.label,
+            }
+          : undefined,
+      ),
     'pause-record': () => void controller.pauseCapture(),
     'resume-record': () => void controller.resumeCapture(),
     'stop-record': () => void controller.stopCapture('user'),
@@ -1479,6 +1535,17 @@ async function main(): Promise<void> {
       
     }
     syncHomeRecentMeetings();
+    const currentCaptureKey = (() => {
+      const sess = desktop.currentSession();
+      return sess && sess.meetingsEnabled
+        ? `${sess.ludyUrl}|${sess.apiUrl ?? sess.ludyUrl}|${sess.orgId ?? ''}|${sess.userId ?? ''}`
+        : null;
+    })();
+    if (currentCaptureKey !== detectedMeetingSessionKey) {
+      detectedMeetingSessionKey = currentCaptureKey;
+      detectedMeetingCandidate = null;
+      activeMeetingDetector.resetForSessionChange();
+    }
     meetingReminderPoller.refreshConfig();
     pushHomeState();
   };
@@ -1492,7 +1559,22 @@ async function main(): Promise<void> {
     return buildCurrentHomeViewState();
   });
   ipcMain.handle('desktop:home-action', (ev, id: unknown) => {
-    if (!isHomeSender(ev) || typeof id !== 'string' || !Object.hasOwn(actions, id)) return false;
+    if (!isHomeSender(ev) || typeof id !== 'string') return false;
+    if (id === 'snooze-detected-meeting') {
+      if (detectedMeetingCandidate === null) return false;
+      activeMeetingDetector.snooze(detectedMeetingCandidate.key);
+      return true;
+    }
+    if (id === 'record-detected') {
+      const canRecord = lastSpec.items.some((item) => item.kind === 'action' && item.id === 'record' && item.enabled);
+      if (!canRecord || detectedMeetingCandidate === null) return false;
+      void ensureConsentWindow({
+        preselectedPid: detectedMeetingCandidate.pid,
+        detectedMeetingLabel: detectedMeetingCandidate.label,
+      });
+      return true;
+    }
+    if (!Object.hasOwn(actions, id)) return false;
     const actionId = id as Extract<TrayItem, { kind: 'action' }>['id'];
     const enabled = lastSpec.items.some((item) => item.kind === 'action' && item.id === actionId && item.enabled);
     if (!enabled) return false;
@@ -1633,12 +1715,7 @@ async function main(): Promise<void> {
   render();
   smoke?.start();
 
-  const windowPoll = setInterval(() => {
-    const sess = desktop.currentSession();
-    if (sess?.meetingsEnabled && controller.phase() === 'idle') {
-      void controller.refreshWindows();
-    }
-  }, 10_000);
+  activeMeetingDetector.start();
 
   tray.on('click', () => tray.popUpContextMenu());
   app.on('activate', () => {
@@ -1683,7 +1760,7 @@ async function main(): Promise<void> {
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
     if (getWorkspaceWindow() && !getWorkspaceWindow()!.isDestroyed()) getWorkspaceWindow()!.close();
     
-    clearInterval(windowPoll);
+    activeMeetingDetector.stop();
     notificationPoller.stop();
     meetingReminderPoller.stop();
     recentMeetingsRefresher.stop();

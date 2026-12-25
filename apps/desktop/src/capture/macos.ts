@@ -341,6 +341,54 @@ export function createExecPs(
 
 const defaultExecPs: ExecPs = createExecPs();
 
+// Zoom spawns CptHost inside its Frameworks bundle only while a live meeting call is active.
+const ZOOM_ACTIVE_CALL_HELPER_SEGMENT = '/zoom.us.app/contents/frameworks/cpthost.app/contents/macos/cpthost';
+
+export interface MacMeetingScanResult {
+  readonly apps: OfferedWindow[];
+  readonly activeCallClients: ReadonlySet<MeetingClientKind>;
+}
+
+/**
+ * Inspects shell-free `ps -axo pid=,comm=` output for helper processes that indicate an active call
+ * (zero Accessibility prompt, bounded to MAX_MAC_PS_LINES / MAX_MAC_PS_LINE_LENGTH).
+ */
+export function detectMacActiveCallClients(psOutput: string): Set<MeetingClientKind> {
+  const active = new Set<MeetingClientKind>();
+  if (typeof psOutput !== 'string' || psOutput.length === 0) return active;
+
+  let cursor = 0;
+  let scannedLines = 0;
+  const totalLength = psOutput.length;
+
+  while (cursor < totalLength && scannedLines < MAX_MAC_PS_LINES) {
+    const lineStart = cursor;
+    const nextNewline = psOutput.indexOf('\n', lineStart);
+    const lineEnd = nextNewline === -1 ? totalLength : nextNewline;
+    cursor = nextNewline === -1 ? totalLength : nextNewline + 1;
+    scannedLines += 1;
+
+    const hasTrailingCr = nextNewline !== -1 && lineEnd > lineStart && psOutput.charCodeAt(lineEnd - 1) === 0x0d;
+    const effectiveEnd = hasTrailingCr ? lineEnd - 1 : lineEnd;
+    const rawLen = effectiveEnd - lineStart;
+    if (rawLen === 0 || rawLen > MAX_MAC_PS_LINE_LENGTH) continue;
+
+    const rawLine = psOutput.slice(lineStart, effectiveEnd);
+    if (hasUnsafeMacUnicode(rawLine)) continue;
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^(\d+) +(.+)$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid > MAX_MAC_PID) continue;
+    const commLower = (match[2] ?? '').trim().normalize('NFC').toLowerCase();
+    if (commLower.includes(ZOOM_ACTIVE_CALL_HELPER_SEGMENT)) {
+      active.add('zoom');
+    }
+  }
+  return active;
+}
+
 export function selectMacMeetingApps(psOutput: string): OfferedWindow[] {
   if (typeof psOutput !== 'string' || psOutput.length === 0) return [];
   const seenPids = new Set<number>();
@@ -387,36 +435,56 @@ export function selectMacMeetingApps(psOutput: string): OfferedWindow[] {
     byClient.set(app.client, { index: out.length, isBundle });
     out.push(app);
   }
-  return out;
+  if (out.length <= 1) return out;
+  const activeClients = detectMacActiveCallClients(psOutput);
+  if (activeClients.size === 0) return out;
+  const activeApps: OfferedWindow[] = [];
+  const otherApps: OfferedWindow[] = [];
+  for (const app of out) {
+    if (activeClients.has(app.client)) activeApps.push(app);
+    else otherApps.push(app);
+  }
+  return activeApps.length === 0 ? out : [...activeApps, ...otherApps];
 }
 
-export async function listMacMeetingApps(
+export async function listMacMeetingAppsWithSignals(
   options: { execPs?: ExecPs; platform?: NodeJS.Platform } = {},
-): Promise<OfferedWindow[]> {
-  if (!isOptionsRecord(options)) return [];
+): Promise<MacMeetingScanResult> {
+  const empty: MacMeetingScanResult = { apps: [], activeCallClients: new Set() };
+  if (!isOptionsRecord(options)) return empty;
 
   const execPsRead = readOwnPropertySafe(options, 'execPs');
-  if (!execPsRead.ok) return [];
+  if (!execPsRead.ok) return empty;
   const rawExecPs = execPsRead.value;
-  if (rawExecPs !== undefined && typeof rawExecPs !== 'function') return [];
+  if (rawExecPs !== undefined && typeof rawExecPs !== 'function') return empty;
 
   const hasInjectedExecPs = typeof rawExecPs === 'function';
   if (!hasInjectedExecPs) {
     const platformRead = readOwnPropertySafe(options, 'platform');
-    if (!platformRead.ok) return [];
-    if (platformRead.value !== undefined && typeof platformRead.value !== 'string') return [];
+    if (!platformRead.ok) return empty;
+    if (platformRead.value !== undefined && typeof platformRead.value !== 'string') return empty;
     const platform = platformRead.value ?? process.platform;
-    if (platform !== 'darwin') return [];
+    if (platform !== 'darwin') return empty;
   }
 
   const execPs: ExecPs = hasInjectedExecPs ? (rawExecPs as ExecPs) : defaultExecPs;
   try {
     const result: unknown = await execPs('ps', ['-axo', 'pid=,comm=']);
-    if (!isOptionsRecord(result)) return [];
+    if (!isOptionsRecord(result)) return empty;
     const stdoutRead = readOwnPropertySafe(result, 'stdout');
-    if (!stdoutRead.ok || typeof stdoutRead.value !== 'string') return [];
-    return selectMacMeetingApps(stdoutRead.value);
+    if (!stdoutRead.ok || typeof stdoutRead.value !== 'string') return empty;
+    return {
+      apps: selectMacMeetingApps(stdoutRead.value),
+      activeCallClients: detectMacActiveCallClients(stdoutRead.value),
+    };
   } catch {
-    return [];
+    return empty;
   }
+}
+
+export async function listMacMeetingApps(
+  options: { execPs?: ExecPs; platform?: NodeJS.Platform } = {},
+): Promise<OfferedWindow[]> {
+  const { apps } = await listMacMeetingAppsWithSignals(options);
+  return apps;
 }

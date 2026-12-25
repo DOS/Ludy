@@ -6,6 +6,17 @@ export interface PillAudioHealth {
   mic: 'active' | 'silent' | 'missing' | 'off';
 }
 
+export type PillMarkerTagId = 'decision' | 'pricing' | 'action' | 'risk' | 'question' | 'note' | 'bookmark';
+
+export interface PillRecentMarkerView {
+  id: string;
+  elapsedSeconds: number;
+  tagId: PillMarkerTagId;
+  label: string;
+  preview: string;
+  status: 'saved' | 'queued';
+}
+
 export interface PillViewPayload {
   meetingId: string;
   title: string;
@@ -20,6 +31,8 @@ export interface PillViewPayload {
   notesExpanded?: boolean;
   noteStatus?: string | null;
   noteStatusError?: boolean;
+  recentMarkers?: readonly PillRecentMarkerView[];
+  pendingNotesCount?: number;
 }
 
 export interface PillNoteResponse {
@@ -29,21 +42,68 @@ export interface PillNoteResponse {
   statusText?: string;
   code?: string;
   queued?: boolean;
+  recentMarkers?: readonly PillRecentMarkerView[];
+  pendingNotesCount?: number;
 }
 
-export type PillQuickTagId = 'decision' | 'action' | 'question';
+export type PillQuickTagId = 'decision' | 'pricing' | 'action' | 'risk' | 'question';
 
 export interface PillQuickTag {
   readonly id: PillQuickTagId;
   readonly elementId: string;
   readonly label: string;
   readonly prefix: string;
+  readonly shortcut: string;
+  readonly digit: string;
+  readonly code: string;
 }
 
 export const PILL_QUICK_TAGS: readonly PillQuickTag[] = Object.freeze([
-  Object.freeze({ id: 'decision', elementId: 'pill-tag-decision', label: 'Quyết định', prefix: '[Quyết định] ' }),
-  Object.freeze({ id: 'action', elementId: 'pill-tag-action', label: 'Việc cần làm', prefix: '[Việc cần làm] ' }),
-  Object.freeze({ id: 'question', elementId: 'pill-tag-question', label: 'Câu hỏi', prefix: '[Câu hỏi] ' }),
+  Object.freeze({
+    id: 'decision',
+    elementId: 'pill-tag-decision',
+    label: 'Quyết định',
+    prefix: '[Quyết định] ',
+    shortcut: 'Alt+1',
+    digit: '1',
+    code: 'Digit1',
+  }),
+  Object.freeze({
+    id: 'pricing',
+    elementId: 'pill-tag-pricing',
+    label: 'Giá/Chốt',
+    prefix: '[Giá/Chốt] ',
+    shortcut: 'Alt+2',
+    digit: '2',
+    code: 'Digit2',
+  }),
+  Object.freeze({
+    id: 'action',
+    elementId: 'pill-tag-action',
+    label: 'Việc cần làm',
+    prefix: '[Việc cần làm] ',
+    shortcut: 'Alt+3',
+    digit: '3',
+    code: 'Digit3',
+  }),
+  Object.freeze({
+    id: 'risk',
+    elementId: 'pill-tag-risk',
+    label: 'Rủi ro',
+    prefix: '[Rủi ro] ',
+    shortcut: 'Alt+4',
+    digit: '4',
+    code: 'Digit4',
+  }),
+  Object.freeze({
+    id: 'question',
+    elementId: 'pill-tag-question',
+    label: 'Câu hỏi',
+    prefix: '[Câu hỏi] ',
+    shortcut: 'Alt+5',
+    digit: '5',
+    code: 'Digit5',
+  }),
 ]);
 
 export const PILL_STOP_LABEL = 'Dừng ghi';
@@ -70,6 +130,9 @@ const MAX_PILL_EVENT_TITLE_CP = 200;
 const MAX_PILL_NOTE_STATUS_CP = 200;
 const MAX_PILL_NOTE_TEXT_CP = 500;
 const MAX_PILL_NOTES_COUNT_DISPLAY = 999;
+const MAX_PILL_RECENT_MARKERS_DISPLAY = 5;
+const MAX_PILL_MARKER_LABEL_CP = 32;
+const MAX_PILL_MARKER_PREVIEW_CP = 64;
 const PILL_LINE_SEPARATOR_RE = /[\r\n\t\v\f\u0085\u2028\u2029]+/g;
 const PILL_INVISIBLE_AND_CONTROL_RE =
   /(?:(?!\u200D)[\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}])+/gu;
@@ -199,7 +262,44 @@ export function formatPillNoteToggleAriaLabel(expanded: boolean, count: number):
   return `${action} (${countLabel} ghi chú)`;
 }
 
-const LEADING_QUICK_TAG_RE = /^\s*\[(Quyết định|Việc cần làm|Câu hỏi)\](?:\s+|$)/;
+const LEADING_QUICK_TAG_RE = /^\s*\[(Quyết định|Giá\/Chốt|Việc cần làm|Rủi ro|Câu hỏi)\](?:\s+|$)/;
+
+/** Matches IME-safe Alt+1..5 marker shortcuts (supporting macOS Option+Digit via event.code and rejecting Numpad keys). */
+export function matchPillMarkerShortcut(ev: {
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  repeat?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+  key?: string;
+  code?: string;
+}): PillQuickTag | null {
+  if (!ev || typeof ev !== 'object') return null;
+  if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.repeat) return null;
+  if (ev.isComposing || ev.keyCode === 229 || ev.key === 'Process') return null;
+  const code = typeof ev.code === 'string' ? ev.code : '';
+  if (code.startsWith('Numpad')) return null;
+  if (code) {
+    const byCode = PILL_QUICK_TAGS.find((tag) => tag.code === code);
+    if (byCode) return byCode;
+  }
+  const key = typeof ev.key === 'string' ? ev.key : '';
+  if (key) {
+    const byDigit = PILL_QUICK_TAGS.find((tag) => tag.digit === key);
+    if (byDigit) return byDigit;
+  }
+  return null;
+}
+
+/** Builds the canonical 1-click marker payload: "[Tag]" when empty/tag-only, or "[Tag] <note>" when body text is present. */
+export function buildPillMarkerPayload(currentValue: string, tag: PillQuickTag): string {
+  if (hasPillNoteBody(currentValue)) {
+    return sanitizePillText(applyPillQuickTagPrefix(currentValue, tag.prefix), MAX_PILL_NOTE_TEXT_CP);
+  }
+  return `[${tag.label}]`;
+}
 
 /** Returns true when the note draft has non-empty content beyond any leading quick-tag prefix. */
 export function hasPillNoteBody(value: unknown): boolean {
@@ -351,6 +451,9 @@ export function bootPillUi(): () => void {
   const noteInputEl = doc.getElementById('pill-note-input') as HTMLInputElement | null;
   const noteSaveBtn = doc.getElementById('pill-note-save') as HTMLButtonElement | null;
   const noteStatusEl = doc.getElementById('pill-note-status');
+  const syncBadgeEl = doc.getElementById('pill-sync-badge');
+  const recentMarkersEl = doc.getElementById('pill-recent-markers');
+  const recentMarkersListEl = doc.getElementById('pill-recent-markers-list');
   const audioHealthEl = doc.getElementById('pill-audio-health');
   const healthAppEl = doc.getElementById('pill-health-app');
   const healthMicEl = doc.getElementById('pill-health-mic');
@@ -405,11 +508,17 @@ export function bootPillUi(): () => void {
   let lastServerNoteStatus: { text: string; isError: boolean } | null = null;
   let lastAudioHealth: PillAudioHealth | null = null;
   let lastAudioHealthKey: string | null = null;
+  let currentRecentMarkers: PillRecentMarkerView[] = [];
+  let currentPendingNotesCount = 0;
+  let lastRecentMarkersKey = '';
+  let lastSyncBadgeKey = '';
 
   const dispose = () => {
     if (disposed) return;
     disposed = true;
     composing = false;
+    currentRecentMarkers = [];
+    currentPendingNotesCount = 0;
     if (activeDisposersByWindow.get(winObj) === dispose) {
       activeDisposersByWindow.delete(winObj);
     }
@@ -574,6 +683,125 @@ export function bootPillUi(): () => void {
     }
   };
 
+  const renderSyncBadge = () => {
+    if (!syncBadgeEl) return;
+    const pending = currentPendingNotesCount > 0 ? currentPendingNotesCount : 0;
+    const savedTotal = Math.max(currentNotesCount, currentRecentMarkers.filter((m) => m.status === 'saved').length);
+    let nextKey = 'hidden';
+    let nextText = '';
+    let nextState = 'saved';
+    if (pending > 0) {
+      nextState = 'queued';
+      nextText = `Chờ đồng bộ (${pending})`;
+      nextKey = `queued:${pending}`;
+    } else if (savedTotal > 0) {
+      nextState = 'saved';
+      const displayCount = savedTotal > MAX_PILL_NOTES_COUNT_DISPLAY ? `${MAX_PILL_NOTES_COUNT_DISPLAY}+` : String(savedTotal);
+      nextText = `Đã lưu (${displayCount})`;
+      nextKey = `saved:${displayCount}`;
+    }
+    if (nextKey === lastSyncBadgeKey) return;
+    lastSyncBadgeKey = nextKey;
+    if (nextKey === 'hidden') {
+      syncBadgeEl.classList.add('hidden');
+      syncBadgeEl.textContent = '';
+      syncBadgeEl.setAttribute?.('data-state', 'saved');
+      return;
+    }
+    syncBadgeEl.textContent = nextText;
+    if ('dataset' in syncBadgeEl && syncBadgeEl.dataset) syncBadgeEl.dataset.state = nextState;
+    syncBadgeEl.setAttribute?.('data-state', nextState);
+    syncBadgeEl.classList.remove('hidden');
+  };
+
+  const sanitizeRecentMarkers = (raw: unknown): PillRecentMarkerView[] => {
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const out: PillRecentMarkerView[] = [];
+    const start = Math.max(0, raw.length - MAX_PILL_RECENT_MARKERS_DISPLAY);
+    for (let i = start; i < raw.length; i += 1) {
+      const item = raw[i];
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Partial<PillRecentMarkerView>;
+      const id = sanitizePillText(rec.id, 32) || `m-${i}`;
+      const elapsedSeconds = sanitizeElapsedSeconds(typeof rec.elapsedSeconds === 'number' ? rec.elapsedSeconds : 0);
+      const label = sanitizePillText(rec.label, MAX_PILL_MARKER_LABEL_CP) || 'Ghi chú';
+      const preview = sanitizePillText(rec.preview, MAX_PILL_MARKER_PREVIEW_CP);
+      const status: 'saved' | 'queued' = rec.status === 'queued' ? 'queued' : 'saved';
+      const tagId: PillMarkerTagId =
+        rec.tagId === 'decision' ||
+        rec.tagId === 'pricing' ||
+        rec.tagId === 'action' ||
+        rec.tagId === 'risk' ||
+        rec.tagId === 'question' ||
+        rec.tagId === 'bookmark'
+          ? rec.tagId
+          : 'note';
+      out.push({ id, elapsedSeconds, tagId, label, preview, status });
+    }
+    return out;
+  };
+
+  const renderRecentMarkers = (rawMarkers: unknown, rawPendingCount?: unknown) => {
+    if (rawMarkers !== undefined) {
+      currentRecentMarkers = sanitizeRecentMarkers(rawMarkers);
+    }
+    if (rawPendingCount !== undefined) {
+      currentPendingNotesCount =
+        typeof rawPendingCount === 'number' && Number.isFinite(rawPendingCount) && rawPendingCount > 0
+          ? Math.floor(rawPendingCount)
+          : 0;
+    }
+    renderSyncBadge();
+    if (!recentMarkersEl || !recentMarkersListEl) return;
+    const key = currentRecentMarkers
+      .map((m) => `${m.id}|${m.elapsedSeconds}|${m.tagId}|${m.label}|${m.preview}|${m.status}`)
+      .join('\n');
+    if (key === lastRecentMarkersKey) return;
+    lastRecentMarkersKey = key;
+    recentMarkersListEl.textContent = '';
+    if (currentRecentMarkers.length === 0) {
+      recentMarkersEl.classList.add('hidden');
+      return;
+    }
+    if (typeof doc.createElement !== 'function') {
+      recentMarkersEl.classList.remove('hidden');
+      return;
+    }
+    recentMarkersEl.classList.remove('hidden');
+    for (let i = currentRecentMarkers.length - 1; i >= 0; i -= 1) {
+      const marker = currentRecentMarkers[i]!;
+      const li = doc.createElement('li');
+      li.className = 'pill-recent-marker-item';
+      li.setAttribute?.('data-tag-id', marker.tagId);
+      li.setAttribute?.('data-status', marker.status);
+
+      const timeEl = doc.createElement('span');
+      timeEl.className = 'pill-recent-marker-time';
+      timeEl.textContent = formatPillFrozenTimestamp(marker.elapsedSeconds);
+      li.appendChild(timeEl);
+
+      const tagEl = doc.createElement('span');
+      tagEl.className = 'pill-recent-marker-tag';
+      tagEl.textContent = marker.label;
+      li.appendChild(tagEl);
+
+      if (marker.preview) {
+        const previewEl = doc.createElement('span');
+        previewEl.className = 'pill-recent-marker-preview';
+        previewEl.textContent = marker.preview;
+        previewEl.setAttribute?.('title', marker.preview);
+        li.appendChild(previewEl);
+      }
+
+      const syncEl = doc.createElement('span');
+      syncEl.className = 'pill-recent-marker-sync';
+      syncEl.textContent = marker.status === 'queued' ? 'Chờ' : 'Đã lưu';
+      li.appendChild(syncEl);
+
+      recentMarkersListEl.appendChild(li);
+    }
+  };
+
   const renderNoteCount = (count: number) => {
     const safeCount = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
     currentNotesCount = safeCount;
@@ -588,6 +816,7 @@ export function bootPillUi(): () => void {
       }
     }
     syncNoteToggleAriaLabel();
+    renderSyncBadge();
   };
 
   const renderNoteStatus = (status: string | null | undefined, isError = false) => {
@@ -682,6 +911,16 @@ export function bootPillUi(): () => void {
       lastServerNoteStatus = null;
       lastAudioHealth = null;
       lastAudioHealthKey = null;
+      currentRecentMarkers = [];
+      currentPendingNotesCount = 0;
+      lastRecentMarkersKey = '';
+      lastSyncBadgeKey = '';
+      if (recentMarkersListEl) recentMarkersListEl.textContent = '';
+      recentMarkersEl?.classList.add('hidden');
+      if (syncBadgeEl) {
+        syncBadgeEl.textContent = '';
+        syncBadgeEl.classList.add('hidden');
+      }
       if (noteInputEl) noteInputEl.value = '';
       detachStatus.textContent = '';
     }
@@ -715,6 +954,7 @@ export function bootPillUi(): () => void {
       }
     }
     renderNoteCount(state.notesCount ?? 0);
+    renderRecentMarkers(state.recentMarkers ?? [], state.pendingNotesCount ?? 0);
     const serverExpanded = state.notesExpanded === true;
     if (pendingExpandTarget === null) {
       lastConfirmedExpanded = serverExpanded;
@@ -767,11 +1007,11 @@ export function bootPillUi(): () => void {
     }
   };
 
-  const submitQuickNote = () => {
+  const dispatchQuickNotePayload = (payloadText: string, clearInputOnSuccess: boolean) => {
     const quickNote = bridge.pillQuickNote;
-    if (disposed || !noteInputEl || !quickNote || savingNote || stopping) return;
-    const text = sanitizePillText(noteInputEl.value, MAX_PILL_NOTE_TEXT_CP);
-    if (!text || !hasPillNoteBody(text)) return;
+    if (disposed || !quickNote || savingNote || stopping) return;
+    const text = sanitizePillText(payloadText, MAX_PILL_NOTE_TEXT_CP);
+    if (!text) return;
     clearLocalNoteStatus();
     const elapsedSeconds = capturedNoteSeconds ?? currentElapsedSeconds();
     const reqGen = meetingGen;
@@ -787,6 +1027,9 @@ export function bootPillUi(): () => void {
         const safeRes: PillNoteResponse =
           res && typeof res === 'object' ? res : { ok: false, statusText: PILL_NOTE_FAILED_TEXT };
         if (typeof safeRes.notesCount === 'number') renderNoteCount(safeRes.notesCount);
+        if (safeRes.recentMarkers !== undefined || safeRes.pendingNotesCount !== undefined) {
+          renderRecentMarkers(safeRes.recentMarkers, safeRes.pendingNotesCount);
+        }
         const sanitizedStatus = sanitizePillText(safeRes.statusText, MAX_PILL_NOTE_STATUS_CP);
         const statusText =
           sanitizedStatus || (!safeRes.ok && !safeRes.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
@@ -802,14 +1045,28 @@ export function bootPillUi(): () => void {
             renderNoteStatus(statusText, isError);
           }
         }
-        if (safeRes.ok || safeRes.queued) {
+        if (clearInputOnSuccess && noteInputEl && (safeRes.ok || safeRes.queued)) {
           noteInputEl.value = '';
           capturedNoteSeconds = null;
         }
         syncControls();
         syncNoteComposerUi();
-        if (notesExpanded && !stopping) noteInputEl.focus?.();
+        if (notesExpanded && noteInputEl && !stopping) noteInputEl.focus?.();
       });
+  };
+
+  const submitQuickNote = () => {
+    if (disposed || !noteInputEl || !bridge.pillQuickNote || savingNote || stopping) return;
+    const text = sanitizePillText(noteInputEl.value, MAX_PILL_NOTE_TEXT_CP);
+    if (!text || !hasPillNoteBody(text)) return;
+    dispatchQuickNotePayload(text, true);
+  };
+
+  const submitMarkerTag = (tag: PillQuickTag) => {
+    if (disposed || !bridge.pillQuickNote || savingNote || stopping) return;
+    const rawDraft = noteInputEl ? noteInputEl.value : '';
+    const payload = buildPillMarkerPayload(rawDraft, tag);
+    dispatchQuickNotePayload(payload, true);
   };
 
   bindDomListener(bookmarkBtn, 'click', () => {
@@ -828,6 +1085,9 @@ export function bootPillUi(): () => void {
         const safeRes: PillNoteResponse =
           res && typeof res === 'object' ? res : { ok: false, statusText: PILL_NOTE_FAILED_TEXT };
         if (typeof safeRes.notesCount === 'number') renderNoteCount(safeRes.notesCount);
+        if (safeRes.recentMarkers !== undefined || safeRes.pendingNotesCount !== undefined) {
+          renderRecentMarkers(safeRes.recentMarkers, safeRes.pendingNotesCount);
+        }
         const sanitizedStatus = sanitizePillText(safeRes.statusText, MAX_PILL_NOTE_STATUS_CP);
         const statusText =
           sanitizedStatus || (!safeRes.ok && !safeRes.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
@@ -936,14 +1196,8 @@ export function bootPillUi(): () => void {
 
   for (const { tag, el } of tagButtons) {
     bindDomListener(el, 'click', () => {
-      if (disposed || !noteInputEl || savingNote || stopping) return;
-      clearLocalNoteStatus();
-      if (capturedNoteSeconds === null) capturedNoteSeconds = currentElapsedSeconds();
-      noteInputEl.value = applyPillQuickTagPrefix(noteInputEl.value, tag.prefix);
-      syncNoteComposerUi();
-      noteInputEl.focus?.();
-      const end = noteInputEl.value.length;
-      noteInputEl.setSelectionRange?.(end, end);
+      if (disposed || composing || savingNote || stopping) return;
+      submitMarkerTag(tag);
     });
     bindDomListener(el, 'keydown', (ev: KeyboardEvent) => {
       if (disposed || composing || isImeComposing(ev)) return;
@@ -951,6 +1205,20 @@ export function bootPillUi(): () => void {
         ev.preventDefault();
         requestExpand(false, 'toggle');
       }
+    });
+  }
+
+  const onWindowKeydown = (ev: KeyboardEvent) => {
+    if (disposed || composing || isImeComposing(ev) || savingNote || stopping) return;
+    const matchedTag = matchPillMarkerShortcut(ev);
+    if (!matchedTag) return;
+    ev.preventDefault?.();
+    submitMarkerTag(matchedTag);
+  };
+  if (typeof win.addEventListener === 'function') {
+    win.addEventListener('keydown', onWindowKeydown);
+    unsubscribers.push(() => {
+      win.removeEventListener?.('keydown', onWindowKeydown);
     });
   }
 

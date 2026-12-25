@@ -20,10 +20,12 @@ import {
   PILL_STOP_LABEL,
   applyPillQuickTagPrefix,
   bootPillUi,
+  buildPillMarkerPayload,
   detectPillQuickTagId,
   formatPillAudioHealth,
   formatPillClock,
   formatPillFrozenTimestamp,
+  matchPillMarkerShortcut,
   sanitizePillText,
   type PillAudioHealth,
   type PillNoteResponse,
@@ -177,12 +179,21 @@ describe('pill-ui DOM and styles', () => {
     }
   });
 
-  it('inserts and replaces quick-tag prefixes cleanly without stacking duplicates and formats frozen timestamps (#9702)', () => {
-    expect(PILL_QUICK_TAGS.map((t) => t.label)).toEqual(['Quyết định', 'Việc cần làm', 'Câu hỏi']);
+  it('supports all 5 canonical markers, non-stacking prefixes, Alt+1..5 shortcuts, and frozen timestamps (#9702, #12818)', () => {
+    expect(PILL_QUICK_TAGS.map((t) => t.label)).toEqual([
+      'Quyết định',
+      'Giá/Chốt',
+      'Việc cần làm',
+      'Rủi ro',
+      'Câu hỏi',
+    ]);
+    expect(PILL_QUICK_TAGS.map((t) => t.shortcutDigit)).toEqual(['1', '2', '3', '4', '5']);
 
     expect(applyPillQuickTagPrefix('', '[Quyết định] ')).toBe('[Quyết định] ');
-    expect(applyPillQuickTagPrefix('   ', '[Quyết định] ')).toBe('[Quyết định] ');
+    expect(applyPillQuickTagPrefix('   ', '[Giá/Chốt] ')).toBe('[Giá/Chốt] ');
     expect(applyPillQuickTagPrefix('Chốt giá 15tr', '[Quyết định] ')).toBe('[Quyết định] Chốt giá 15tr');
+    expect(applyPillQuickTagPrefix('[Quyết định] Chốt giá 15tr', '[Giá/Chốt] ')).toBe('[Giá/Chốt] Chốt giá 15tr');
+    expect(applyPillQuickTagPrefix('[Giá/Chốt] Chốt giá 15tr', '[Rủi ro] ')).toBe('[Rủi ro] Chốt giá 15tr');
     expect(applyPillQuickTagPrefix('[Quyết định] Chốt giá 15tr', '[Việc cần làm] ')).toBe('[Việc cần làm] Chốt giá 15tr');
     expect(applyPillQuickTagPrefix('[Quyết định] Chốt giá 15tr', '[Quyết định] ')).toBe('[Quyết định] Chốt giá 15tr');
     expect(applyPillQuickTagPrefix('[Quyết định]', '[Câu hỏi] ')).toBe('[Câu hỏi] ');
@@ -191,10 +202,33 @@ describe('pill-ui DOM and styles', () => {
     expect(applyPillQuickTagPrefix('[Q4] Chốt kế hoạch', '[Quyết định] ')).toBe('[Quyết định] [Q4] Chốt kế hoạch');
 
     expect(detectPillQuickTagId('[Quyết định] Chốt giá')).toBe('decision');
+    expect(detectPillQuickTagId('[Giá/Chốt] 15 triệu')).toBe('pricing');
     expect(detectPillQuickTagId('[Việc cần làm] ')).toBe('action');
+    expect(detectPillQuickTagId('[Rủi ro] Trễ tiến độ')).toBe('risk');
     expect(detectPillQuickTagId('[Câu hỏi] Khi nào giao?')).toBe('question');
     expect(detectPillQuickTagId('[Q4] Không phải thẻ nhanh')).toBeNull();
     expect(detectPillQuickTagId('')).toBeNull();
+
+    // 1-click marker payload helper sends canonical [Tag] on empty/tag-only draft and prefixes typed text cleanly.
+    expect(buildPillMarkerPayload('', PILL_QUICK_TAGS[0]!)).toBe('[Quyết định]');
+    expect(buildPillMarkerPayload('[Câu hỏi]  ', PILL_QUICK_TAGS[1]!)).toBe('[Giá/Chốt]');
+    expect(buildPillMarkerPayload('Giảm 10%', PILL_QUICK_TAGS[1]!)).toBe('[Giá/Chốt] Giảm 10%');
+    expect(buildPillMarkerPayload('[Quyết định] Chậm giao hàng', PILL_QUICK_TAGS[3]!)).toBe('[Rủi ro] Chậm giao hàng');
+
+    // Alt+1..5 shortcut matcher handles Windows/Linux keys and macOS Option Digit1..Digit5, rejecting Numpad/IME/repeat/modifiers.
+    expect(matchPillMarkerShortcut({ altKey: true, key: '1' })?.id).toBe('decision');
+    expect(matchPillMarkerShortcut({ altKey: true, key: '™', code: 'Digit2' })?.id).toBe('pricing');
+    expect(matchPillMarkerShortcut({ altKey: true, key: '3', code: 'Digit3' })?.id).toBe('action');
+    expect(matchPillMarkerShortcut({ altKey: true, key: '¢', code: 'Digit4' })?.id).toBe('risk');
+    expect(matchPillMarkerShortcut({ altKey: true, key: '5' })?.id).toBe('question');
+    expect(matchPillMarkerShortcut({ altKey: true, key: '1', code: 'Numpad1' })).toBeNull();
+    expect(matchPillMarkerShortcut({ altKey: true, ctrlKey: true, key: '1' })).toBeNull();
+    expect(matchPillMarkerShortcut({ altKey: true, metaKey: true, key: '2' })).toBeNull();
+    expect(matchPillMarkerShortcut({ altKey: true, shiftKey: true, key: '3' })).toBeNull();
+    expect(matchPillMarkerShortcut({ altKey: true, key: '1', repeat: true })).toBeNull();
+    expect(matchPillMarkerShortcut({ altKey: true, key: '1', isComposing: true })).toBeNull();
+    expect(matchPillMarkerShortcut({ altKey: true, key: '1', keyCode: 229 })).toBeNull();
+    expect(matchPillMarkerShortcut({ altKey: false, key: '1' })).toBeNull();
 
     expect(formatPillFrozenTimestamp(0)).toBe('[00:00]');
     expect(formatPillFrozenTimestamp(65)).toBe('[01:05]');
@@ -204,16 +238,55 @@ describe('pill-ui DOM and styles', () => {
     expect(formatPillFrozenTimestamp(Number.NaN)).toBe('[00:00]');
   });
 
-  it('wires quick-tag chips, focus, non-stacking prefix replacement, and frozen [mm:ss] badge matching submitted elapsedSeconds (#9702)', async () => {
+  it('wires 1-click 5-marker chips, Alt+1..5 shortcuts, recent markers strip, sync badge, and frozen [mm:ss] badge (#9702, #12818)', async () => {
     const focusState: { active: string | null } = { active: null };
-    const selectionCalls: Array<{ start: number; end: number }> = [];
+    interface FakeChildNode {
+      tag: string;
+      className: string;
+      textContent: string;
+      attrs: Map<string, string>;
+      children: FakeChildNode[];
+      setAttribute(k: string, v: string): void;
+      appendChild(c: FakeChildNode): FakeChildNode;
+    }
+    const makeDomNode = (tag: string): FakeChildNode => {
+      const attrs = new Map<string, string>();
+      const children: FakeChildNode[] = [];
+      return {
+        tag,
+        className: '',
+        textContent: '',
+        attrs,
+        children,
+        setAttribute: (k, v) => {
+          attrs.set(k, v);
+        },
+        appendChild: (c) => {
+          children.push(c);
+          return c;
+        },
+      };
+    };
     const makeInteractiveEl = (id: string) => {
       const listeners = new Map<string, Array<(ev: { key?: string; preventDefault(): void }) => void>>();
       const classes = new Set<string>();
       const attrs = new Map<string, string>();
+      const children: FakeChildNode[] = [];
+      let textVal = '';
       return {
         id,
-        textContent: '',
+        get textContent() {
+          return textVal;
+        },
+        set textContent(v: string) {
+          textVal = v;
+          if (v === '') children.length = 0;
+        },
+        children,
+        appendChild: (c: FakeChildNode) => {
+          children.push(c);
+          return c;
+        },
         value: '',
         disabled: false,
         dataset: {} as Record<string, string | undefined>,
@@ -227,9 +300,7 @@ describe('pill-ui DOM and styles', () => {
         focus: () => {
           focusState.active = id;
         },
-        setSelectionRange: (start: number, end: number) => {
-          selectionCalls.push({ start, end });
-        },
+        setSelectionRange: () => undefined,
         addEventListener(type: string, cb: (ev: { key?: string; preventDefault(): void }) => void) {
           const list = listeners.get(type) ?? [];
           list.push(cb);
@@ -257,13 +328,21 @@ describe('pill-ui DOM and styles', () => {
       'pill-note-input',
       'pill-note-save',
       'pill-note-status',
+      'pill-sync-badge',
+      'pill-recent-markers',
+      'pill-recent-markers-list',
       'pill-tag-decision',
+      'pill-tag-pricing',
       'pill-tag-action',
+      'pill-tag-risk',
       'pill-tag-question',
     ];
     const byId = new Map(ids.map((id) => [id, makeInteractiveEl(id)]));
     byId.get('pill-note-bar')!.classList.add('hidden');
+    byId.get('pill-sync-badge')!.classList.add('hidden');
+    byId.get('pill-recent-markers')!.classList.add('hidden');
 
+    const winListeners = new Map<string, Set<(ev: Record<string, unknown>) => void>>();
     let pushUpdate: (state: PillViewPayload) => void = () => {};
     const submitted: Array<{ text: string; elapsedSeconds?: number }> = [];
     let resolveNote!: (res: PillNoteResponse) => void;
@@ -272,8 +351,19 @@ describe('pill-ui DOM and styles', () => {
     const prevWindow = g.window;
     const prevDocument = g.document;
     try {
-      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.document = {
+        getElementById: (id: string) => byId.get(id) ?? null,
+        createElement: (tag: string) => makeDomNode(tag),
+      };
       g.window = {
+        addEventListener: (type: string, cb: (ev: Record<string, unknown>) => void) => {
+          const set = winListeners.get(type) ?? new Set();
+          set.add(cb);
+          winListeners.set(type, set);
+        },
+        removeEventListener: (type: string, cb: (ev: Record<string, unknown>) => void) => {
+          winListeners.get(type)?.delete(cb);
+        },
         ludyDesktopBridge: {
           pillInit: async (): Promise<PillViewPayload> => ({
             meetingId: 'm-9702',
@@ -302,8 +392,13 @@ describe('pill-ui DOM and styles', () => {
 
       const tsBadge = byId.get('pill-note-timestamp')!;
       const input = byId.get('pill-note-input')!;
+      const syncBadge = byId.get('pill-sync-badge')!;
+      const recentStrip = byId.get('pill-recent-markers')!;
+      const recentList = byId.get('pill-recent-markers-list')!;
       const decisionChip = byId.get('pill-tag-decision')!;
+      const pricingChip = byId.get('pill-tag-pricing')!;
       const actionChip = byId.get('pill-tag-action')!;
+      const riskChip = byId.get('pill-tag-risk')!;
       const questionChip = byId.get('pill-tag-question')!;
 
       // Expand note bar at 01:05 -> badge freezes at [01:05].
@@ -316,70 +411,86 @@ describe('pill-ui DOM and styles', () => {
       expect(tsBadge.textContent).toBe('[01:05]');
       expect(tsBadge.dataset.frozen).toBe('true');
 
-      // Clicking Quyết định prepends prefix, sets aria-pressed, and focuses input.
+      // 1-click marker chip on empty input immediately sends canonical [Quyết định] at frozen 65s.
       decisionChip.dispatch('click');
-      expect(input.value).toBe('[Quyết định] ');
-      expect(decisionChip.getAttribute('aria-pressed')).toBe('true');
-      expect(actionChip.getAttribute('aria-pressed')).toBe('false');
-      expect(focusState.active).toBe('pill-note-input');
-      expect(selectionCalls.at(-1)).toEqual({ start: input.value.length, end: input.value.length });
-
-      // User types note body, then switches chip to Việc cần làm -> replaces prefix without stacking, preserves text and frozen [01:05].
-      input.value = '[Quyết định] Gửi báo giá thứ 6';
-      input.dispatch('input');
-      actionChip.dispatch('click');
-      expect(input.value).toBe('[Việc cần làm] Gửi báo giá thứ 6');
-      expect(decisionChip.getAttribute('aria-pressed')).toBe('false');
-      expect(actionChip.getAttribute('aria-pressed')).toBe('true');
-      expect(tsBadge.textContent).toBe('[01:05]');
-      expect(focusState.active).toBe('pill-note-input');
-
-      // Submit via Enter -> exact frozen elapsedSeconds (65) is sent via bridge.pillQuickNote.
-      input.dispatch('keydown', 'Enter');
-      expect(submitted).toEqual([{ text: '[Việc cần làm] Gửi báo giá thứ 6', elapsedSeconds: 65 }]);
+      expect(submitted).toEqual([{ text: '[Quyết định]', elapsedSeconds: 65 }]);
       expect(decisionChip.disabled).toBe(true);
+      expect(pricingChip.disabled).toBe(true);
       expect(actionChip.disabled).toBe(true);
+      expect(riskChip.disabled).toBe(true);
+      expect(questionChip.disabled).toBe(true);
 
-      // On save success, draft & chip state reset and badge refreshes to current elapsed [01:35] (unfrozen).
-      resolveNote({ ok: true, elapsedSeconds: 65, notesCount: 1, statusText: 'Đã lưu ghi chú 01:05' });
+      resolveNote({
+        ok: true,
+        elapsedSeconds: 65,
+        notesCount: 1,
+        statusText: 'Đã lưu ghi chú 01:05',
+        recentMarkers: [{ id: 'm-1', elapsedSeconds: 65, tagId: 'decision', label: 'Quyết định', preview: '', status: 'saved' }],
+        pendingNotesCount: 0,
+      });
       await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(input.value).toBe('');
-      expect(actionChip.getAttribute('aria-pressed')).toBe('false');
-      expect(actionChip.disabled).toBe(false);
+      expect(decisionChip.disabled).toBe(false);
       expect(tsBadge.textContent).toBe('[01:35]');
       expect(tsBadge.dataset.frozen).toBe('false');
+      expect(syncBadge.classList.contains('hidden')).toBe(false);
+      expect(syncBadge.textContent).toBe('Đã lưu (1)');
+      expect(recentStrip.classList.contains('hidden')).toBe(false);
+      expect(recentList.children).toHaveLength(1);
+      expect(recentList.children[0]?.attrs.get('data-tag-id')).toBe('decision');
 
-      // Starting a second note via Câu hỏi chip freezes the new timestamp [01:35] even as clock advances to 01:50.
-      questionChip.dispatch('click');
-      expect(input.value).toBe('[Câu hỏi] ');
-      expect(questionChip.getAttribute('aria-pressed')).toBe('true');
-      expect(tsBadge.textContent).toBe('[01:35]');
-      expect(tsBadge.dataset.frozen).toBe('true');
-
+      // User types text, then clicks Việc cần làm -> prefixes & sends immediately at frozen [01:35].
+      input.value = 'Gửi báo giá thứ 6';
+      input.dispatch('input');
       pushUpdate({ meetingId: 'm-9702', title: 'Họp chốt kế hoạch', elapsedMs: 110_000, warning: null, notesExpanded: true, notesCount: 1 });
       expect(tsBadge.textContent).toBe('[01:35]');
-      input.value = '[Câu hỏi] Khi nào nghiệm thu?';
-      input.dispatch('input');
-      byId.get('pill-note-save')!.dispatch('click');
-      expect(submitted[1]).toEqual({ text: '[Câu hỏi] Khi nào nghiệm thu?', elapsedSeconds: 95 });
+      actionChip.dispatch('click');
+      expect(submitted[1]).toEqual({ text: '[Việc cần làm] Gửi báo giá thứ 6', elapsedSeconds: 95 });
 
-      // Failed save preserves draft text, chip state, and frozen [01:35] anchor so user can retry.
+      // Queued response clears input and updates sync badge to queued state.
+      resolveNote({
+        ok: false,
+        queued: true,
+        elapsedSeconds: 95,
+        notesCount: 2,
+        statusText: 'Đang chờ mạng để gửi lại ghi chú.',
+        recentMarkers: [
+          { id: 'm-1', elapsedSeconds: 65, tagId: 'decision', label: 'Quyết định', preview: '', status: 'saved' },
+          { id: 'm-2', elapsedSeconds: 95, tagId: 'action', label: 'Việc cần làm', preview: 'Gửi báo giá thứ 6', status: 'queued' },
+        ],
+        pendingNotesCount: 1,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(input.value).toBe('');
+      expect(syncBadge.textContent).toBe('Chờ đồng bộ (1)');
+      expect(syncBadge.dataset.state).toBe('queued');
+      expect(recentList.children).toHaveLength(2);
+
+      // Alt+2 (macOS Option+2 Digit2) sends 1-click [Giá/Chốt] marker cleanly.
+      let shortcutPrevented = false;
+      for (const cb of winListeners.get('keydown') ?? []) {
+        cb({
+          altKey: true,
+          key: '™',
+          code: 'Digit2',
+          preventDefault: () => {
+            shortcutPrevented = true;
+          },
+        });
+      }
+      expect(shortcutPrevented).toBe(true);
+      expect(submitted[2]).toEqual({ text: '[Giá/Chốt]', elapsedSeconds: 110 });
+
+      // Failed save preserves draft/frozen anchor and clears cleanly once user edits.
+      input.value = '[Câu hỏi] Khi nào nghiệm thu?';
       resolveNote({ ok: false, statusText: 'Chưa lưu được ghi chú, thử lại sau.' });
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(input.value).toBe('[Câu hỏi] Khi nào nghiệm thu?');
-      expect(questionChip.getAttribute('aria-pressed')).toBe('true');
-      expect(tsBadge.textContent).toBe('[01:35]');
-      expect(tsBadge.dataset.frozen).toBe('true');
 
-      // Clearing draft unfreezes timestamp and resumes ticking with live clock updates.
-      input.value = '';
-      input.dispatch('input');
-      expect(questionChip.getAttribute('aria-pressed')).toBe('false');
-      expect(tsBadge.textContent).toBe('[01:50]');
-      expect(tsBadge.dataset.frozen).toBe('false');
-      pushUpdate({ meetingId: 'm-9702', title: 'Họp chốt kế hoạch', elapsedMs: 120_000, warning: null, notesExpanded: true, notesCount: 1 });
-      expect(tsBadge.textContent).toBe('[02:00]');
-      expect(tsBadge.dataset.frozen).toBe('false');
+      // Switching meetingId wipes recent markers strip and sync badge completely.
+      pushUpdate({ meetingId: 'm-next-9702', title: 'Cuộc họp mới', elapsedMs: 5_000, warning: null, notesExpanded: true });
+      expect(recentStrip.classList.contains('hidden')).toBe(true);
+      expect(recentList.children).toHaveLength(0);
+      expect(syncBadge.classList.contains('hidden')).toBe(true);
 
       // Pressing Escape on a quick-tag chip collapses the note bar and returns focus to toggle.
       decisionChip.dispatch('keydown', 'Escape');
@@ -394,8 +505,13 @@ describe('pill-ui DOM and styles', () => {
     const pillSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/pill-ui.ts', import.meta.url)), 'utf8');
     const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
     expect(pillHtml).toContain('id="pill-tag-decision"');
+    expect(pillHtml).toContain('id="pill-tag-pricing"');
     expect(pillHtml).toContain('id="pill-tag-action"');
+    expect(pillHtml).toContain('id="pill-tag-risk"');
     expect(pillHtml).toContain('id="pill-tag-question"');
+    expect(pillHtml).toContain('id="pill-sync-badge"');
+    expect(pillHtml).toContain('id="pill-recent-markers"');
+    expect(pillHtml).toContain('id="pill-recent-markers-list"');
     expect(pillHtml).toContain('id="pill-note-timestamp"');
     expect(pillHtml).toContain('aria-describedby="pill-note-timestamp"');
     expect(pillHtml).not.toMatch(/\sstyle=/);
@@ -403,6 +519,8 @@ describe('pill-ui DOM and styles', () => {
     expect(pillSrc).not.toContain('\u2014');
     expect(stripTypeScriptTypes(pillSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
     expect(css).toContain('.pill-tag-chip');
+    expect(css).toContain('.pill-sync-badge');
+    expect(css).toContain('.pill-recent-markers');
     expect(css).toContain('.pill-note-timestamp');
     expect(css).toMatch(/input\[type='text'\]\.pill-note-input\s*\{[^}]*min-height:\s*24px;/s);
   });
@@ -3486,13 +3604,20 @@ describe('pill-ui DOM and styles', () => {
       // Unknown audioHealth failed closed so the health row stays hidden.
       expect(audioHealthEl.classList.contains('hidden')).toBe(true);
 
-      // Expand composer, compose NFD draft, verify aria-pressed and non-stacking replacement.
+      // Expand composer, compose NFD draft, verify aria-pressed and 1-click non-stacking marker dispatch.
       byId.get('pill-note-toggle')!.dispatch('click');
       input.value = '[Quyết định] Chốt hạn'.normalize('NFD');
       input.dispatch('input');
       expect(decisionChip.getAttribute('aria-pressed')).toBe('true');
       actionChip.dispatch('click');
-      expect(input.value).toBe('[Việc cần làm] Chốt hạn');
+      await flush();
+      expect(submittedNotes).toEqual([{ text: '[Việc cần làm] Chốt hạn', elapsedSeconds: 40 }]);
+      expect(input.value).toBe('');
+      submittedNotes.length = 0;
+
+      // Compose a new draft at 00:40 and verify whitespace/invisible-wrapped same meetingId does NOT reset draft or pause state.
+      input.value = '[Việc cần làm] Chốt hạn';
+      input.dispatch('input');
       expect(actionChip.getAttribute('aria-pressed')).toBe('true');
 
       // Whitespace/invisible-wrapped same meetingId or blank meetingId must NOT reset draft or pause state.
