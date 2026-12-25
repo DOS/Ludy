@@ -97,7 +97,7 @@ export function ExternalAccountantReviewHub({
   onSelectCrossAudit,
 }: ExternalAccountantReviewHubProps) {
   const t = useTranslations('financeMonthEndHub.periodReview');
-  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const locale: 'en' | 'vi' = useLocale() === 'en' ? 'en' : 'vi';
   const live = useStreamLive();
 
   const subjectId = useId();
@@ -179,7 +179,7 @@ export function ExternalAccountantReviewHub({
       setVoucherId('');
       setBankLineId('');
       setFormError(null);
-      toast.success(t('queries.createdToast'));
+      toast(t('queries.createdToast'), 'success');
       invalidateSummary();
     },
     onError: (err) => {
@@ -197,7 +197,7 @@ export function ExternalAccountantReviewHub({
     onSuccess: (_data, vars) => {
       setReplyDrafts((prev) => ({ ...prev, [vars.queryId]: '' }));
       setFormError(null);
-      toast.success(t('queries.repliedToast'));
+      toast(t('queries.repliedToast'), 'success');
       invalidateSummary();
     },
     onError: (err) => {
@@ -214,7 +214,7 @@ export function ExternalAccountantReviewHub({
       }),
     onSuccess: (_data, vars) => {
       setFormError(null);
-      toast.success(vars.reopen ? t('queries.reopenedToast') : t('queries.resolvedToast'));
+      toast(vars.reopen ? t('queries.reopenedToast') : t('queries.resolvedToast'), 'success');
       invalidateSummary();
     },
     onError: (err) => {
@@ -232,7 +232,7 @@ export function ExternalAccountantReviewHub({
       }),
     onSuccess: () => {
       setFormError(null);
-      toast.success(t('signoff.savedToast'));
+      toast(t('signoff.savedToast'), 'success');
       invalidateSummary();
     },
     onError: (err) => {
@@ -585,7 +585,7 @@ export function ExternalAccountantReviewHub({
 
         <div className="mt-4 space-y-3" data-testid="period-review-query-list">
           {visibleQueries.length === 0 ? (
-            <Empty>{t('queries.empty')}</Empty>
+            <Empty title={t('queries.empty')} />
           ) : (
             visibleQueries.map((q) => {
               const draft = replyDrafts[q.id] ?? '';

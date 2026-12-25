@@ -393,7 +393,7 @@ export const periodReviewSummary = defineQuery({
       },
       taxRisk: {
         applicable: !isGlobal,
-        band: taxRiskAudit ? taxRiskAudit.band : null,
+        band: taxRiskAudit ? taxRiskAudit.riskBand : null,
         hardBlockerCount,
         highCount,
         mediumCount,
@@ -646,6 +646,7 @@ export const periodReviewSignoffSet = defineCommand({
       );
     }
 
+    const reviewerUserId = ctx.actor.userId;
     const now = new Date();
     const normalizedNotes = input.notes && input.notes.trim().length > 0 ? input.notes.trim() : null;
 
@@ -656,7 +657,7 @@ export const periodReviewSignoffSet = defineCommand({
         legal_entity_id: legalEntityId,
         period_ym: input.periodYm,
         status: input.status,
-        reviewer_user_id: ctx.actor.userId,
+        reviewer_user_id: reviewerUserId,
         reviewer_role: standing.effectiveRole,
         notes: normalizedNotes,
         signed_at: now,
@@ -665,7 +666,7 @@ export const periodReviewSignoffSet = defineCommand({
       .onConflict((oc) =>
         oc.columns(['org_id', 'legal_entity_id', 'period_ym']).doUpdateSet({
           status: input.status,
-          reviewer_user_id: ctx.actor.userId,
+          reviewer_user_id: reviewerUserId,
           reviewer_role: standing.effectiveRole,
           notes: normalizedNotes,
           signed_at: now,

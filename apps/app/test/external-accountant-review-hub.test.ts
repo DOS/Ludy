@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import type { PeriodReviewQueryRow } from '@ludy/kernel-contract';
 import { filterPeriodReviewQueries } from '../src/components/finance/external-accountant-review-hub.tsx';

@@ -58553,6 +58553,13 @@ export const vi = {
       partner_reconciliation: {
         apply: 'Áp dụng đối chiếu ngân hàng do đối tác kế toán đề xuất',
       },
+      period_review: {
+        summary: 'Xem tổng hợp soát xét kỳ kế toán',
+        query_create: 'Tạo câu hỏi soát xét kỳ kế toán',
+        query_reply: 'Phản hồi câu hỏi soát xét kỳ kế toán',
+        query_resolve: 'Đóng hoặc mở lại câu hỏi soát xét kỳ kế toán',
+        signoff_set: 'Ghi nhận xác nhận soát xét kỳ kế toán',
+      },
       document_request: {
         create: 'Tạo yêu cầu chứng từ',
         cancel: 'Hủy yêu cầu',

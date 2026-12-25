@@ -58520,6 +58520,13 @@ export const en = {
       partner_reconciliation: {
         apply: 'Apply an approved accounting partner bank reconciliation',
       },
+      period_review: {
+        summary: 'View external accountant period review summary',
+        query_create: 'Create period review query',
+        query_reply: 'Reply to period review query',
+        query_resolve: 'Resolve or reopen period review query',
+        signoff_set: 'Record period review sign-off',
+      },
       document_request: {
         create: 'Create document request',
         cancel: 'Cancel request',
