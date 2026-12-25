@@ -171,10 +171,22 @@ export async function resolveLifecyclePartyIds(
 ): Promise<string[]> {
   if (!ctx.installed('crm')) return [];
   if (ctx.appEnabled && !(await ctx.appEnabled('crm'))) return [];
+  const collected: string[] = [];
+  let afterPartyId: string | undefined = input.afterPartyId;
+  const maxPages = 20;
   try {
-    const res = await ctx.query<CrmSegmentLifecyclePartiesResult>('crm.segment.lifecycle_parties', input);
-    if (res.status !== 'ok') return [];
-    return res.value.partyIds;
+    for (let page = 0; page < maxPages; page += 1) {
+      const res = await ctx.query<CrmSegmentLifecyclePartiesResult>(
+        'crm.segment.lifecycle_parties',
+        afterPartyId !== undefined ? { ...input, afterPartyId } : input,
+      );
+      if (res.status !== 'ok') return [];
+      collected.push(...res.value.partyIds);
+      const next = res.value.nextAfterPartyId ?? null;
+      if (!next) break;
+      afterPartyId = next;
+    }
+    return collected;
   } catch (error) {
     if (error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN')) {
       return [];

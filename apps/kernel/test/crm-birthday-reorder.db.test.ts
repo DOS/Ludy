@@ -632,6 +632,16 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
       { actor: asMfa(owner), orgId },
     );
 
+    // Add an older unsubscribed/unlinked email contact point on reorderParty to verify enroll_sequence picks the
+    // subscribed contact point matching the sequence's topic rather than blindly taking the oldest contact point.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, source_trust, created_at)
+         VALUES ($1::uuid, $2::uuid, 'email', $3, 'user', now() - interval '60 days')`,
+        [orgId, reorderParty, `old-unsub-${randomUUID().slice(0, 6)}@lifecycle-flow.test`],
+      ),
+    );
+
     const enrolled = await rt.execute<LifecycleEnrollSequenceResult>(
       'crm.lifecycle.enroll_sequence',
       {

@@ -245,6 +245,7 @@ export type LifecycleSuggestBirthdayCampaignResult = z.infer<typeof zLifecycleSu
 export const zCrmSegmentLifecyclePartiesInput = z.strictObject({
   birthdayMonth: z.union([z.literal('current'), z.number().int().min(1).max(12)]).optional(),
   reorderDue: z.boolean().optional(),
+  afterPartyId: zId.optional(),
 }).refine((v) => v.birthdayMonth !== undefined || v.reorderDue === true, {
   message: 'birthdayMonth or reorderDue is required',
 });
@@ -252,6 +253,7 @@ export type CrmSegmentLifecyclePartiesInput = z.infer<typeof zCrmSegmentLifecycl
 
 export const zCrmSegmentLifecyclePartiesResult = z.strictObject({
   partyIds: z.array(zId),
+  nextAfterPartyId: zId.nullable().optional(),
 });
 export type CrmSegmentLifecyclePartiesResult = z.infer<typeof zCrmSegmentLifecyclePartiesResult>;
 

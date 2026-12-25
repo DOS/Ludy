@@ -862,146 +862,6 @@ export async function queryDueReorders(
   });
 }
 
-async function queryReorderDuePartyIds(ctx: DbReader, now: Date, limit = 5000): Promise<string[]> {
-  const todayVn = vietnamToday(now);
-  const lookbackStart = addDaysYmd(todayVn, -REORDER_LOOKBACK_DAYS);
-  const { rows } = await sql<{ party_id: string }>`
-    WITH matched_paid AS (
-      SELECT
-        COALESCE(p0.duplicate_of, p0.id) AS party_id,
-        qp.id AS quote_preset_id,
-        qp.reorder_cycle_days,
-        so.id AS order_id,
-        COALESCE(so.payment_paid_at, so.confirmed_at, so.created_at) AS paid_at
-      FROM ludy_crm.quote_preset qp
-      JOIN ludy_crm.sales_order_line sol
-        ON sol.org_id = qp.org_id
-       AND sol.kind = 'item'
-       AND (
-         sol.quote_preset_id = qp.id
-         OR (
-           sol.quote_preset_id IS NULL
-           AND pg_catalog.lower(pg_catalog.btrim(sol.description)) IN (
-             pg_catalog.lower(pg_catalog.btrim(qp.name)),
-             pg_catalog.lower(pg_catalog.btrim(qp.description))
-           )
-         )
-       )
-      JOIN ludy_crm.sales_order so
-        ON so.org_id = sol.org_id
-       AND so.id = sol.order_id
-       AND so.status = 'confirmed'
-       AND so.payment_status = 'paid'
-       AND so.party_id IS NOT NULL
-       AND COALESCE(so.payment_paid_at, so.confirmed_at, so.created_at)
-           >= ((${todayVn}::date - (qp.reorder_cycle_days + ${REORDER_LOOKBACK_DAYS} + 2))::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
-      JOIN ludy_kernel.party p0
-        ON p0.org_id = so.org_id
-       AND p0.id = so.party_id
-      WHERE qp.org_id = ${ctx.orgId}::uuid
-        AND qp.active = true
-        AND qp.reorder_cycle_days IS NOT NULL
-    ),
-    latest_paid AS (
-      SELECT DISTINCT ON (party_id, quote_preset_id)
-        party_id,
-        quote_preset_id,
-        order_id AS source_order_id,
-        paid_at,
-        ((paid_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + reorder_cycle_days) AS due_on
-      FROM matched_paid
-      ORDER BY party_id, quote_preset_id, paid_at DESC, order_id DESC
-    ),
-    in_window AS (
-      SELECT DISTINCT lp.party_id
-      FROM latest_paid lp
-      JOIN ludy_kernel.party p
-        ON p.org_id = ${ctx.orgId}::uuid
-       AND p.id = lp.party_id
-      LEFT JOIN ludy_crm.party_profile pp
-        ON pp.org_id = p.org_id
-       AND pp.party_id = p.id
-      LEFT JOIN LATERAL (
-        SELECT lr.id, lr.action_kind, lr.snoozed_until
-        FROM ludy_crm.lifecycle_reminder lr
-        JOIN ludy_kernel.party lrp
-          ON lrp.org_id = lr.org_id
-         AND lrp.id = lr.party_id
-        WHERE lr.org_id = ${ctx.orgId}::uuid
-          AND COALESCE(lrp.duplicate_of, lrp.id) = lp.party_id
-          AND lr.kind = 'reorder'
-          AND lr.cycle_key = (lp.quote_preset_id::text || ':' || lp.source_order_id::text)
-        ORDER BY
-          (lr.action_kind = 'message_sent') DESC,
-          (lr.action_kind = 'sequence_enrolled') DESC,
-          lr.updated_at DESC
-        LIMIT 1
-      ) lr ON true
-      WHERE p.erased_at IS NULL
-        AND pp.archived_at IS NULL
-        AND lp.due_on <= ${todayVn}::date
-        AND lp.due_on >= ${lookbackStart}::date
-        AND (
-          lr.id IS NULL
-          OR lr.action_kind = 'voucher_issued'
-          OR (lr.action_kind = 'snoozed' AND lr.snoozed_until IS NOT NULL AND lr.snoozed_until <= ${now}::timestamptz)
-        )
-        AND NOT EXISTS (
-          SELECT 1
-          FROM ludy_crm.sales_order so2
-          JOIN ludy_kernel.party p2
-            ON p2.org_id = so2.org_id
-           AND p2.id = so2.party_id
-          JOIN ludy_crm.sales_order_line sol2
-            ON sol2.org_id = so2.org_id
-           AND sol2.order_id = so2.id
-           AND sol2.kind = 'item'
-          JOIN ludy_crm.quote_preset qp2
-            ON qp2.org_id = ${ctx.orgId}::uuid
-           AND qp2.id = lp.quote_preset_id
-          WHERE so2.org_id = ${ctx.orgId}::uuid
-            AND so2.id <> lp.source_order_id
-            AND so2.status IN ('confirmed', 'pending_confirmation')
-            AND COALESCE(p2.duplicate_of, p2.id) = lp.party_id
-            AND COALESCE(so2.payment_paid_at, so2.confirmed_at, so2.created_at) > lp.paid_at
-            AND (
-              sol2.quote_preset_id = qp2.id
-              OR (
-                sol2.quote_preset_id IS NULL
-                AND pg_catalog.lower(pg_catalog.btrim(sol2.description)) IN (
-                  pg_catalog.lower(pg_catalog.btrim(qp2.name)),
-                  pg_catalog.lower(pg_catalog.btrim(qp2.description))
-                )
-              )
-            )
-        )
-    ),
-    party_members AS (
-      SELECT DISTINCT
-        iw.party_id AS canonical_party_id,
-        pm.id AS member_party_id,
-        pm.email AS member_email
-      FROM in_window iw
-      JOIN ludy_kernel.party pm
-        ON pm.org_id = ${ctx.orgId}::uuid
-       AND pm.erased_at IS NULL
-       AND (
-         COALESCE(pm.duplicate_of, pm.id) = iw.party_id
-         OR pm.company_id = iw.party_id
-       )
-    )
-    SELECT iw.party_id
-    FROM in_window iw
-    WHERE true
-      ${subscribedEmailMarketingSql(ctx, sql.raw('iw.party_id'))}
-      ${notUnsubscribedEmailSql(ctx, sql.raw('iw.party_id'))}
-      ${mailSuppressionSql(ctx.orgId, true, 'iw.party_id')}
-    ORDER BY iw.party_id ASC
-    LIMIT ${limit}
-  `.execute(ctx.trx);
-  return rows.map((r) => r.party_id);
-}
-
 export async function queryLifecycleDueSummary(
   ctx: DbReader,
   opts: { now?: Date; includeMailSuppression?: boolean } = {},
@@ -1458,23 +1318,89 @@ export const lifecycleEnrollSequence = defineCommand({
 
     const verified = await resolveVerifiedLifecycleCycle(ctx, party.canonicalId, input);
 
-    const cp = await ctx.trx
-      .selectFrom('ludy_kernel.contact_point')
-      .select(['id'])
+    const seq = await ctx.trx
+      .selectFrom('ludy_email.sequence')
+      .select(['id', 'topic_id'])
       .where('org_id', '=', ctx.orgId)
-      .where('party_id', '=', party.canonicalId)
-      .where('kind', '=', 'email')
-      .where('erased_at', 'is', null)
-      .where('value_norm', 'is not', null)
-      .orderBy('created_at', 'asc')
+      .where('id', '=', input.sequenceId)
       .executeTakeFirst();
-    if (!cp) {
-      throw new DomainError('LIFECYCLE_NO_EMAIL', 422, 'Khách hàng chưa có email hợp lệ để đưa vào chuỗi Email');
+    if (!seq) {
+      throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email này');
+    }
+
+    const preferredEmailNorm = party.email?.trim().toLowerCase() || null;
+    // Prefer a canonical email contact_point subscribed to this sequence's exact topic (email.sequence.enroll
+    // requires canonical party ownership + status = 'subscribed' for seq.topic_id).
+    const subscribedCpRes = await sql<{ id: string }>`
+      SELECT cp.id
+      FROM ludy_kernel.contact_point cp
+      JOIN ludy_email.subscription s
+        ON s.org_id = cp.org_id
+       AND s.contact_point_id = cp.id
+       AND s.topic_id = ${seq.topic_id}::uuid
+       AND s.status = 'subscribed'
+      WHERE cp.org_id = ${ctx.orgId}::uuid
+        AND cp.party_id = ${party.canonicalId}::uuid
+        AND cp.kind = 'email'
+        AND cp.erased_at IS NULL
+        AND cp.value_norm IS NOT NULL
+        AND pg_catalog.btrim(cp.value_norm) <> ''
+      ORDER BY
+        (${preferredEmailNorm !== null}::boolean AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${preferredEmailNorm}) DESC,
+        s.updated_at DESC
+      LIMIT 1
+    `.execute(ctx.trx);
+
+    let contactPointId = subscribedCpRes.rows[0]?.id ?? null;
+    if (!contactPointId) {
+      // Check if a merged duplicate holds the subscribed email for this sequence's topic so callers get an
+      // explicit error rather than a misleading "no email" error.
+      const dupSubscribedRes = await sql<{ id: string }>`
+        SELECT cp.id
+        FROM ludy_kernel.party p
+        JOIN ludy_kernel.contact_point cp
+          ON cp.org_id = p.org_id
+         AND cp.party_id = p.id
+         AND cp.kind = 'email'
+         AND cp.erased_at IS NULL
+         AND cp.value_norm IS NOT NULL
+        JOIN ludy_email.subscription s
+          ON s.org_id = cp.org_id
+         AND s.contact_point_id = cp.id
+         AND s.topic_id = ${seq.topic_id}::uuid
+         AND s.status = 'subscribed'
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND p.duplicate_of = ${party.canonicalId}::uuid
+          AND p.erased_at IS NULL
+        LIMIT 1
+      `.execute(ctx.trx);
+      if (dupSubscribedRes.rows[0]) {
+        throw new DomainError(
+          'CONTACT_MERGED_SUBSCRIPTION',
+          409,
+          'Địa chỉ email đã đăng ký nằm trên hồ sơ trùng đã gộp; vui lòng cập nhật email trên liên hệ chính trước khi đưa vào chuỗi',
+        );
+      }
+
+      const fallbackCp = await ctx.trx
+        .selectFrom('ludy_kernel.contact_point')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('party_id', '=', party.canonicalId)
+        .where('kind', '=', 'email')
+        .where('erased_at', 'is', null)
+        .where('value_norm', 'is not', null)
+        .orderBy('created_at', 'desc')
+        .executeTakeFirst();
+      if (!fallbackCp) {
+        throw new DomainError('LIFECYCLE_NO_EMAIL', 422, 'Khách hàng chưa có email hợp lệ để đưa vào chuỗi Email');
+      }
+      contactPointId = fallbackCp.id;
     }
 
     const enrollRes = await ctx.run<{ enrolled?: boolean; alreadyEnrolled?: boolean }>('email.sequence.enroll', {
       sequenceId: input.sequenceId,
-      contactPointId: cp.id,
+      contactPointId,
     });
 
     const upserted = await sql<{ id: string }>`
@@ -1975,7 +1901,8 @@ export const crmMcpLifecycleDue = defineQuery({
 });
 
 // Cross-module Email segment query bridge (`crm.segment.lifecycle_parties`):
-// Resolves party IDs matching `birthdayMonth` ('current' or 1..12) and/or `reorderDue = true` using partial indexes.
+// Resolves opted-in, unsuppressed canonical party IDs matching `birthdayMonth` ('current' or 1..12) and/or
+// `reorderDue = true` with deterministic `afterPartyId`/`nextAfterPartyId` cursor paging (5,000 per page).
 export const crmSegmentLifecycleParties = defineQuery({
   name: 'crm.segment.lifecycle_parties',
   input: zCrmSegmentLifecyclePartiesInput,
@@ -1983,77 +1910,206 @@ export const crmSegmentLifecycleParties = defineQuery({
   handler: async (ctx, input): Promise<CrmSegmentLifecyclePartiesResult> => {
     const now = new Date();
     const todayVn = vietnamToday(now);
-    const sets: Array<Set<string>> = [];
+    const lookbackStart = addDaysYmd(todayVn, -REORDER_LOOKBACK_DAYS);
+    const pageSize = 5000;
+    const afterPartyId = input.afterPartyId ?? null;
+    const wantBirthday = input.birthdayMonth !== undefined;
+    const targetMonth =
+      input.birthdayMonth === undefined
+        ? null
+        : input.birthdayMonth === 'current'
+          ? Number(todayVn.slice(5, 7))
+          : input.birthdayMonth;
+    const wantReorder = input.reorderDue === true;
 
-    if (input.birthdayMonth !== undefined) {
-      const month = input.birthdayMonth === 'current' ? Number(todayVn.slice(5, 7)) : input.birthdayMonth;
-      const { rows } = await sql<{ party_id: string }>`
-        WITH preferred_profiles AS (
-          SELECT DISTINCT ON (COALESCE(p0.duplicate_of, p0.id))
-            COALESCE(p0.duplicate_of, p0.id) AS party_id,
-            pp.birth_month
-          FROM ludy_crm.party_profile pp
-          JOIN ludy_kernel.party p0
-            ON p0.org_id = pp.org_id
-           AND p0.id = pp.party_id
-          JOIN ludy_kernel.party p
-            ON p.org_id = p0.org_id
-           AND p.id = COALESCE(p0.duplicate_of, p0.id)
-          LEFT JOIN ludy_crm.party_profile kp
-            ON kp.org_id = p.org_id
-           AND kp.party_id = p.id
-          WHERE pp.org_id = ${ctx.orgId}::uuid
-            AND pp.birth_month IS NOT NULL
-            AND pp.birth_day IS NOT NULL
-            AND pp.archived_at IS NULL
-            AND kp.archived_at IS NULL
-            AND p.erased_at IS NULL
-            AND p.kind = 'person'
-          ORDER BY COALESCE(p0.duplicate_of, p0.id), (p0.duplicate_of IS NULL) DESC, pp.updated_at DESC
-        )
-        candidates AS (
-          SELECT party_id
-          FROM preferred_profiles
-          WHERE birth_month = ${month}::smallint
-        ),
-        party_members AS (
-          SELECT DISTINCT
-            c.party_id AS canonical_party_id,
-            pm.id AS member_party_id,
-            pm.email AS member_email
-          FROM candidates c
-          JOIN ludy_kernel.party pm
-            ON pm.org_id = ${ctx.orgId}::uuid
-           AND pm.erased_at IS NULL
-           AND (
-             COALESCE(pm.duplicate_of, pm.id) = c.party_id
-             OR pm.company_id = c.party_id
+    if (!wantBirthday && !wantReorder) {
+      return zCrmSegmentLifecyclePartiesResult.parse({ partyIds: [], nextAfterPartyId: null });
+    }
+
+    const { rows } = await sql<{ party_id: string }>`
+      WITH preferred_profiles AS (
+        SELECT DISTINCT ON (COALESCE(p0.duplicate_of, p0.id))
+          COALESCE(p0.duplicate_of, p0.id) AS party_id,
+          pp.birth_month
+        FROM ludy_crm.party_profile pp
+        JOIN ludy_kernel.party p0
+          ON p0.org_id = pp.org_id
+         AND p0.id = pp.party_id
+        JOIN ludy_kernel.party p
+          ON p.org_id = p0.org_id
+         AND p.id = COALESCE(p0.duplicate_of, p0.id)
+        LEFT JOIN ludy_crm.party_profile kp
+          ON kp.org_id = p.org_id
+         AND kp.party_id = p.id
+        WHERE ${wantBirthday}::boolean
+          AND pp.org_id = ${ctx.orgId}::uuid
+          AND pp.birth_month IS NOT NULL
+          AND pp.birth_day IS NOT NULL
+          AND pp.archived_at IS NULL
+          AND kp.archived_at IS NULL
+          AND p.erased_at IS NULL
+          AND p.kind = 'person'
+        ORDER BY COALESCE(p0.duplicate_of, p0.id), (p0.duplicate_of IS NULL) DESC, pp.updated_at DESC
+      ),
+      birthday_candidates AS (
+        SELECT party_id
+        FROM preferred_profiles
+        WHERE birth_month = ${targetMonth}::smallint
+      ),
+      matched_paid AS (
+        SELECT
+          COALESCE(p0.duplicate_of, p0.id) AS party_id,
+          qp.id AS quote_preset_id,
+          qp.reorder_cycle_days,
+          so.id AS order_id,
+          COALESCE(so.payment_paid_at, so.confirmed_at, so.created_at) AS paid_at
+        FROM ludy_crm.quote_preset qp
+        JOIN ludy_crm.sales_order_line sol
+          ON sol.org_id = qp.org_id
+         AND sol.kind = 'item'
+         AND (
+           sol.quote_preset_id = qp.id
+           OR (
+             sol.quote_preset_id IS NULL
+             AND pg_catalog.lower(pg_catalog.btrim(sol.description)) IN (
+               pg_catalog.lower(pg_catalog.btrim(qp.name)),
+               pg_catalog.lower(pg_catalog.btrim(qp.description))
+             )
            )
-        )
-        SELECT c.party_id
+         )
+        JOIN ludy_crm.sales_order so
+          ON so.org_id = sol.org_id
+         AND so.id = sol.order_id
+         AND so.status = 'confirmed'
+         AND so.payment_status = 'paid'
+         AND so.party_id IS NOT NULL
+         AND COALESCE(so.payment_paid_at, so.confirmed_at, so.created_at)
+             >= ((${todayVn}::date - (qp.reorder_cycle_days + ${REORDER_LOOKBACK_DAYS} + 2))::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        JOIN ludy_kernel.party p0
+          ON p0.org_id = so.org_id
+         AND p0.id = so.party_id
+        WHERE ${wantReorder}::boolean
+          AND qp.org_id = ${ctx.orgId}::uuid
+          AND qp.active = true
+          AND qp.reorder_cycle_days IS NOT NULL
+      ),
+      latest_paid AS (
+        SELECT DISTINCT ON (party_id, quote_preset_id)
+          party_id,
+          quote_preset_id,
+          order_id AS source_order_id,
+          paid_at,
+          ((paid_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + reorder_cycle_days) AS due_on
+        FROM matched_paid
+        ORDER BY party_id, quote_preset_id, paid_at DESC, order_id DESC
+      ),
+      reorder_candidates AS (
+        SELECT DISTINCT lp.party_id
+        FROM latest_paid lp
+        JOIN ludy_kernel.party p
+          ON p.org_id = ${ctx.orgId}::uuid
+         AND p.id = lp.party_id
+        LEFT JOIN ludy_crm.party_profile pp
+          ON pp.org_id = p.org_id
+         AND pp.party_id = p.id
+        LEFT JOIN LATERAL (
+          SELECT lr.id, lr.action_kind, lr.snoozed_until
+          FROM ludy_crm.lifecycle_reminder lr
+          JOIN ludy_kernel.party lrp
+            ON lrp.org_id = lr.org_id
+           AND lrp.id = lr.party_id
+          WHERE lr.org_id = ${ctx.orgId}::uuid
+            AND COALESCE(lrp.duplicate_of, lrp.id) = lp.party_id
+            AND lr.kind = 'reorder'
+            AND lr.cycle_key = (lp.quote_preset_id::text || ':' || lp.source_order_id::text)
+          ORDER BY
+            (lr.action_kind = 'message_sent') DESC,
+            (lr.action_kind = 'sequence_enrolled') DESC,
+            lr.updated_at DESC
+          LIMIT 1
+        ) lr ON true
+        WHERE p.erased_at IS NULL
+          AND pp.archived_at IS NULL
+          AND lp.due_on <= ${todayVn}::date
+          AND lp.due_on >= ${lookbackStart}::date
+          AND (
+            lr.id IS NULL
+            OR lr.action_kind = 'voucher_issued'
+            OR (lr.action_kind = 'snoozed' AND lr.snoozed_until IS NOT NULL AND lr.snoozed_until <= ${now}::timestamptz)
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ludy_crm.sales_order so2
+            JOIN ludy_kernel.party p2
+              ON p2.org_id = so2.org_id
+             AND p2.id = so2.party_id
+            JOIN ludy_crm.sales_order_line sol2
+              ON sol2.org_id = so2.org_id
+             AND sol2.order_id = so2.id
+             AND sol2.kind = 'item'
+            JOIN ludy_crm.quote_preset qp2
+              ON qp2.org_id = ${ctx.orgId}::uuid
+             AND qp2.id = lp.quote_preset_id
+            WHERE so2.org_id = ${ctx.orgId}::uuid
+              AND so2.id <> lp.source_order_id
+              AND so2.status IN ('confirmed', 'pending_confirmation')
+              AND COALESCE(p2.duplicate_of, p2.id) = lp.party_id
+              AND COALESCE(so2.payment_paid_at, so2.confirmed_at, so2.created_at) > lp.paid_at
+              AND (
+                sol2.quote_preset_id = qp2.id
+                OR (
+                  sol2.quote_preset_id IS NULL
+                  AND pg_catalog.lower(pg_catalog.btrim(sol2.description)) IN (
+                    pg_catalog.lower(pg_catalog.btrim(qp2.name)),
+                    pg_catalog.lower(pg_catalog.btrim(qp2.description))
+                  )
+                )
+              )
+          )
+      ),
+      candidates AS (
+        SELECT bc.party_id
+        FROM birthday_candidates bc
+        WHERE ${wantBirthday}::boolean AND NOT ${wantReorder}::boolean
+        UNION
+        SELECT rc.party_id
+        FROM reorder_candidates rc
+        WHERE NOT ${wantBirthday}::boolean AND ${wantReorder}::boolean
+        UNION
+        SELECT bc.party_id
+        FROM birthday_candidates bc
+        JOIN reorder_candidates rc ON rc.party_id = bc.party_id
+        WHERE ${wantBirthday}::boolean AND ${wantReorder}::boolean
+      ),
+      party_members AS (
+        SELECT DISTINCT
+          c.party_id AS canonical_party_id,
+          pm.id AS member_party_id,
+          pm.email AS member_email
         FROM candidates c
-        WHERE true
-          ${subscribedEmailMarketingSql(ctx, sql.raw('c.party_id'))}
-          ${notUnsubscribedEmailSql(ctx, sql.raw('c.party_id'))}
-          ${mailSuppressionSql(ctx.orgId, true, 'c.party_id')}
-        ORDER BY c.party_id ASC
-        LIMIT 5000
-      `.execute(ctx.trx);
-      sets.push(new Set(rows.map((r) => r.party_id)));
-    }
+        JOIN ludy_kernel.party pm
+          ON pm.org_id = ${ctx.orgId}::uuid
+         AND pm.erased_at IS NULL
+         AND (
+           COALESCE(pm.duplicate_of, pm.id) = c.party_id
+           OR pm.company_id = c.party_id
+         )
+      )
+      SELECT c.party_id
+      FROM candidates c
+      WHERE (${afterPartyId}::uuid IS NULL OR c.party_id > ${afterPartyId}::uuid)
+        ${subscribedEmailMarketingSql(ctx, sql.raw('c.party_id'))}
+        ${notUnsubscribedEmailSql(ctx, sql.raw('c.party_id'))}
+        ${mailSuppressionSql(ctx.orgId, true, 'c.party_id')}
+      ORDER BY c.party_id ASC
+      LIMIT ${pageSize + 1}
+    `.execute(ctx.trx);
 
-    if (input.reorderDue === true) {
-      const dueIds = await queryReorderDuePartyIds(ctx, now, 5000);
-      sets.push(new Set(dueIds));
-    }
-
-    if (sets.length === 0) return zCrmSegmentLifecyclePartiesResult.parse({ partyIds: [] });
-    let result = [...sets[0]!];
-    for (let i = 1; i < sets.length; i += 1) {
-      const s = sets[i]!;
-      result = result.filter((id) => s.has(id));
-    }
-    return zCrmSegmentLifecyclePartiesResult.parse({ partyIds: result });
+    const hasMore = rows.length > pageSize;
+    const pageRows = hasMore ? rows.slice(0, pageSize) : rows;
+    const partyIds = pageRows.map((r) => r.party_id);
+    const nextAfterPartyId = hasMore ? (partyIds[partyIds.length - 1] ?? null) : null;
+    return zCrmSegmentLifecyclePartiesResult.parse({ partyIds, nextAfterPartyId });
   },
 });
 
