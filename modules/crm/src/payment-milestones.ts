@@ -739,9 +739,30 @@ export const salesOrderSetMilestones = defineCommand({
   target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
   handler: async (ctx, input): Promise<SalesOrder> => {
     const userId = userEditorOf(ctx.actor);
+    const orderRef = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['id', 'quote_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.orderId)
+      .executeTakeFirst();
+    if (!orderRef) throw orderNotFound();
+
+    // Lock linked quote before sales_order to match quoteConfirmPayment / quoteSyncPaymentMatches lock order
+    // and prevent AB-BA deadlocks while serializing milestone edits against quote payment transitions.
+    let linkedQuote: { id: string; payment_status: string } | undefined;
+    if (orderRef.quote_id !== null) {
+      linkedQuote = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['id', 'payment_status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', orderRef.quote_id)
+        .forUpdate()
+        .executeTakeFirst();
+    }
+
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
-      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'total', 'payment_status', 'version', 'gift_card_id', 'gift_card_applied_amount'])
+      .select(['id', 'deal_id', 'party_id', 'quote_id', 'status', 'currency', 'total', 'payment_status', 'version', 'gift_card_id', 'gift_card_applied_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.orderId)
       .forUpdate()
@@ -758,6 +779,13 @@ export const salesOrderSetMilestones = defineCommand({
         'MILESTONE_SCHEDULE_LOCKED',
         409,
         'Đơn hàng đã có thanh toán hoặc đề xuất thanh toán nên không thể thay đổi lịch chia đợt',
+      );
+    }
+    if (order.quote_id !== null && (!linkedQuote || linkedQuote.id !== order.quote_id || linkedQuote.payment_status !== 'unpaid')) {
+      throw new DomainError(
+        'MILESTONE_SCHEDULE_LOCKED',
+        409,
+        'Báo giá liên kết đã có thanh toán hoặc đề xuất thanh toán nên không thể thay đổi lịch chia đợt',
       );
     }
     if (input.milestones.length > 0 && (order.gift_card_id !== null || money(order.gift_card_applied_amount).gt(0))) {
@@ -785,7 +813,15 @@ export const salesOrderSetMilestones = defineCommand({
 
     const { rows: collRows } = await sql<{ collected: boolean | null }>`
       SELECT ludy_crm.sales_order_has_collection(${ctx.orgId}::uuid, ${order.id}::uuid) AS collected`.execute(ctx.trx);
-    if (collRows[0]?.collected === true) {
+    const collected = collRows[0]?.collected ?? null;
+    if (collected === null) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Bạn không có quyền xem khoản thu của pháp nhân bán đơn hàng này nên không thể sửa lịch chia đợt',
+      );
+    }
+    if (collected !== false) {
       throw new DomainError(
         'ORDER_PAYMENT_PROPOSED',
         409,

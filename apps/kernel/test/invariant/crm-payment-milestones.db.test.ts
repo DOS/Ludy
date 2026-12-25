@@ -762,4 +762,75 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
     expect(delQuoteMs).toBeGreaterThan(-1);
     expect(delQuote).toBeGreaterThan(delQuoteMs);
   });
+
+  it('fails closed on crm.sales_order.set_milestones when caller lacks legal-entity collection visibility (#12627)', async () => {
+    const s = await seedOrg();
+    const branchId = await admin((c) =>
+      c
+        .query<{ id: string }>(
+          "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhanh Inv 12627', 'branch', $2) RETURNING id",
+          [s.orgId, s.owner],
+        )
+        .then((r) => r.rows[0]!.id),
+    );
+    const scopedMember = await upsertIdentity(db, {
+      issuer: 'inv-milestone-12627',
+      subject: `scoped-${randomUUID()}`,
+      email: `scoped-${randomUUID().slice(0, 8)}@inv-milestone.test`,
+      name: null,
+    });
+    await admin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [
+        s.orgId,
+        scopedMember,
+      ]);
+      await c.query(
+        "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)",
+        [s.orgId, scopedMember, branchId, s.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status)
+         VALUES ($1, $2, $3, 'tingee', 'sales_order', $4, 2200000, 500000, 'VND', 'partial')`,
+        [s.orgId, randomUUID(), s.legalEntityId, s.order.id],
+      );
+    });
+
+    // Legal-entity-scoped member receives NULL from sales_order_has_collection and must be refused 403 FORBIDDEN.
+    await expect(
+      rt.execute(
+        'crm.sales_order.set_milestones',
+        {
+          orderId: s.order.id,
+          version: s.order.version,
+          milestones: [
+            { label: 'Overwrite 1', percent: '40', amount: '880000', dueDate: vietnamToday() },
+            { label: 'Overwrite 2', percent: '60', amount: '1320000', dueDate: '2027-07-15' },
+          ],
+        },
+        { actor: asUser(scopedMember), orgId: s.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Owner with collection visibility sees partial collection and is refused 409 ORDER_PAYMENT_PROPOSED.
+    await expect(
+      rt.execute(
+        'crm.sales_order.set_milestones',
+        {
+          orderId: s.order.id,
+          version: s.order.version,
+          milestones: [],
+        },
+        { actor: asUser(s.owner), orgId: s.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ORDER_PAYMENT_PROPOSED', status: 409 });
+
+    // Existing milestones remain untouched.
+    const unchanged = await rt.query<SalesOrder>(
+      'crm.sales_order.get',
+      { orderId: s.order.id },
+      { actor: asUser(s.owner), orgId: s.orgId },
+    );
+    expect(unchanged.milestones?.map((m) => m.amount)).toEqual(['1100000', '1100000']);
+  });
 });

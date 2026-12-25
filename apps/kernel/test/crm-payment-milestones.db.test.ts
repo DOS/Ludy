@@ -14,6 +14,7 @@
 // Set LUDY_TEST_ADMIN_URL or CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { upsertIdentity } from '@ludy/kernel';
 import {
   MILESTONE_PAYMENT_CODE_PATTERN,
   vietnamToday,
@@ -26,6 +27,7 @@ import {
   type QuoteDocument,
   type QuoteLinkCreated,
   type QuoteSent,
+  type QuoteSyncPaymentMatchesResult,
   type SalesOrder,
 } from '@ludy/kernel-contract';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -444,5 +446,158 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules end-to-end (#12627)', 
     expect(paid2.milestoneSummary?.paidCount).toBe(2);
     expect(paid2.milestoneSummary?.remainingAmount).toBe('0');
     expect(paid2.milestoneSummary?.nextUnpaidPosition).toBeNull();
+  });
+
+  it('fails closed on sales_order.set_milestones when caller lacks collection visibility or order has a partial collection', async () => {
+    const branchId = (
+      await h.q<{ id: string }>(
+        "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhanh H1 Guard', 'branch', $2) RETURNING id",
+        [h.orgId, h.owner],
+      )
+    ).rows[0]!.id;
+    const scopedMember = await upsertIdentity(h.db, {
+      issuer: 'crm-milestones-guard',
+      subject: `scoped-${randomUUID()}`,
+      email: `scoped-${randomUUID().slice(0, 8)}@milestones-guard.test`,
+      name: 'Scoped Member',
+    });
+    await h.q("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [
+      h.orgId,
+      scopedMember,
+    ]);
+    await h.q(
+      "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)",
+      [h.orgId, scopedMember, branchId, h.owner],
+    );
+
+    const order = await exec<SalesOrder>('crm.sales_order.create_direct', {
+      partyId,
+      currency: 'VND',
+      lines: [{ kind: 'item', description: 'Goi thu guard', unit: 'goi', quantity: '1', unitPrice: '2000000', vatRate: 'KCT' }],
+      milestones: [
+        { label: 'Dot 1', percent: '50', amount: '1000000', dueDate: vietnamToday() },
+        { label: 'Dot 2', percent: '50', amount: '1000000', dueDate: '2027-08-15' },
+      ],
+    });
+    await h.q(
+      `INSERT INTO ludy_finance.payment_collection_intent
+         (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status)
+       VALUES ($1, $2, $3, 'tingee', 'sales_order', $4, 2000000, 500000, 'VND', 'partial')`,
+      [h.orgId, randomUUID(), entityId, order.id],
+    );
+
+    // Caller scoped to another legal entity gets NULL from sales_order_has_collection -> must fail closed with 403 FORBIDDEN.
+    await expect(
+      h.runtime.execute(
+        'crm.sales_order.set_milestones',
+        {
+          orderId: order.id,
+          version: order.version,
+          milestones: [
+            { label: 'Overwrite 1', percent: '40', amount: '800000', dueDate: vietnamToday() },
+            { label: 'Overwrite 2', percent: '60', amount: '1200000', dueDate: '2027-08-20' },
+          ],
+        },
+        { actor: h.person(scopedMember), orgId: h.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Owner with collection visibility sees collected=true -> rejected with 409 ORDER_PAYMENT_PROPOSED.
+    await expect(
+      exec('crm.sales_order.set_milestones', {
+        orderId: order.id,
+        version: order.version,
+        milestones: [],
+      }),
+    ).rejects.toMatchObject({ code: 'ORDER_PAYMENT_PROPOSED', status: 409 });
+
+    // Schedule remains untouched.
+    const unchanged = await query<SalesOrder>('crm.sales_order.get', { orderId: order.id });
+    expect(unchanged.milestones?.map((m) => m.amount)).toEqual(['1000000', '1000000']);
+  });
+
+  it('blocks sales_order.set_milestones when linked quote is already paid or has a payment proposal', async () => {
+    const today = vietnamToday();
+
+    // Case 1: Linked quote is already marked paid via crm.quote.confirm_payment while sales_order.payment_status is still unpaid.
+    const draft1 = await exec<Quote>('crm.quote.save', {
+      dealId,
+      lines: [{ kind: 'item', description: 'Goi da thu qua bao gia', unit: 'goi', quantity: '1', unitPrice: '3000000', vatRate: 'KCT' }],
+    });
+    const sent1 = await exec<QuoteSent>('crm.quote.send', { quoteId: draft1.id, version: draft1.version, via: 'link' });
+    const accepted1 = await exec<QuoteDecided>('crm.quote.accept', {
+      quoteId: sent1.quote.id,
+      version: sent1.quote.version,
+      acceptedOn: today,
+      acceptedVia: 'in_person',
+    });
+    const quote1AfterAccept = await query<Quote>('crm.quote.get', { quoteId: sent1.quote.id });
+    await exec<Quote>('crm.quote.confirm_payment', {
+      quoteId: quote1AfterAccept.id,
+      version: quote1AfterAccept.version,
+      mode: 'manual',
+    });
+    const order1 = await query<SalesOrder>('crm.sales_order.get', { orderId: accepted1.orderId! });
+    expect(order1.paymentStatus).toBe('unpaid');
+
+    await expect(
+      exec('crm.sales_order.set_milestones', {
+        orderId: order1.id,
+        version: order1.version,
+        milestones: [
+          { label: 'Dot 1', percent: '50', amount: '1500000', dueDate: today },
+          { label: 'Dot 2', percent: '50', amount: '1500000', dueDate: '2027-09-01' },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'MILESTONE_SCHEDULE_LOCKED', status: 409 });
+
+    // Case 2: Linked quote has a staged payment proposal ('proposed') while sales_order.payment_status is still unpaid.
+    const draft2 = await exec<Quote>('crm.quote.save', {
+      dealId,
+      lines: [{ kind: 'item', description: 'Goi dang de xuat bao gia', unit: 'goi', quantity: '1', unitPrice: '4000000', vatRate: 'KCT' }],
+    });
+    const sent2 = await exec<QuoteSent>('crm.quote.send', { quoteId: draft2.id, version: draft2.version, via: 'link' });
+    const accepted2 = await exec<QuoteDecided>('crm.quote.accept', {
+      quoteId: sent2.quote.id,
+      version: sent2.quote.version,
+      acceptedOn: today,
+      acceptedVia: 'in_person',
+    });
+    const quote2AfterAccept = await query<Quote>('crm.quote.get', { quoteId: sent2.quote.id });
+    expect(quote2AfterAccept.paymentCode).toBeTruthy();
+    await addBankLine(`CK bao gia ${quote2AfterAccept.paymentCode}`, '4000000', today);
+    const quoteSync = await exec<QuoteSyncPaymentMatchesResult>('crm.quote.sync_payment_matches', {
+      quoteId: quote2AfterAccept.id,
+    });
+    expect(quoteSync.proposed).toBe(1);
+
+    const order2 = await query<SalesOrder>('crm.sales_order.get', { orderId: accepted2.orderId! });
+    expect(order2.paymentStatus).toBe('unpaid');
+    await expect(
+      exec('crm.sales_order.set_milestones', {
+        orderId: order2.id,
+        version: order2.version,
+        milestones: [
+          { label: 'Dot 1', percent: '50', amount: '2000000', dueDate: today },
+          { label: 'Dot 2', percent: '50', amount: '2000000', dueDate: '2027-09-01' },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'MILESTONE_SCHEDULE_LOCKED', status: 409 });
+
+    // Once the quote's payment proposal is dismissed back to unpaid, setting milestones on the linked order succeeds.
+    const quote2Proposed = await query<Quote>('crm.quote.get', { quoteId: quote2AfterAccept.id });
+    await exec<Quote>('crm.quote.dismiss_payment_proposal', {
+      quoteId: quote2Proposed.id,
+      version: quote2Proposed.version,
+    });
+    const order2WithMs = await exec<SalesOrder>('crm.sales_order.set_milestones', {
+      orderId: order2.id,
+      version: order2.version,
+      milestones: [
+        { label: 'Dot 1', percent: '50', amount: '2000000', dueDate: today },
+        { label: 'Dot 2', percent: '50', amount: '2000000', dueDate: '2027-09-01' },
+      ],
+    });
+    expect(order2WithMs.milestones?.map((m) => m.amount)).toEqual(['2000000', '2000000']);
   });
 });
