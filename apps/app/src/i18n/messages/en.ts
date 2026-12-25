@@ -24270,6 +24270,8 @@ export const en = {
     resolutionNoteLabel: 'Internal resolution note',
     resolutionNotePlaceholder: 'Record the resolution decision, exchange plan, or rejection reason...',
     replacementLinked: 'Replacement draft created: {number} (Pending confirmation, 0 payable)',
+    replacementLinkedConfirmed: 'Replacement order confirmed: {number} (0 payable)',
+    replacementLinkedCancelled: 'Replacement order cancelled: {number}',
     openReplacementOrder: 'Open draft order',
     manualRefundFinanceHint: 'Refund approved. Record the cash payout or credit note manually in Accounting; CRM never auto-posts to the ledger.',
     draftTriageButton: '{sales} triage & reply draft',

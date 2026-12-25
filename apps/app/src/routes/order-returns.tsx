@@ -210,7 +210,11 @@ function ClaimRowCard({
       {item.replacementOrderNumber && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
           <span className="text-foreground">
-            {t('replacementLinked', { number: item.replacementOrderNumber })}
+            {item.replacementOrderStatus === 'confirmed'
+              ? t('replacementLinkedConfirmed', { number: item.replacementOrderNumber })
+              : item.replacementOrderStatus === 'cancelled'
+                ? t('replacementLinkedCancelled', { number: item.replacementOrderNumber })
+                : t('replacementLinked', { number: item.replacementOrderNumber })}
           </span>
           <Link
             to="/$slug/orders"

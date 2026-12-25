@@ -457,14 +457,29 @@ suite('Sales Order Returns, Exchanges & Warranty Claims product flows (#12631)',
       ),
     ).rejects.toMatchObject({ code: 'CLAIM_QUANTITY_EXCEEDS_DELIVERED' });
 
-    // 10. Confirming a 0-total replacement order never triggers engage.order_unpaid (>24h),
-    // and rejects manual payment confirmation & payment reminders with ORDER_PAYMENT_NOT_ALLOWED.
+    // 10. Public order link works on a 0-total VND replacement order both before and after confirmation
+    // without triggering ORDER_FROZEN or allocating a payment code; confirming it never triggers
+    // engage.order_unpaid (>24h), and rejects manual payment confirmation & payment reminders.
+    const replLinkPending = await rt.execute<OrderLinkCreated>(
+      'crm.sales_order.link_create',
+      { orderId: repl.replacementOrderId },
+      { actor: asUser(member), orgId },
+    );
+    expect(replLinkPending.paymentCode).toBeNull();
+
     const confirmedRepl = await rt.execute<{ status: string; version: number }>(
       'crm.sales_order.confirm',
       { orderId: repl.replacementOrderId, version: replOrder.version },
       { actor: asUser(member), orgId },
     );
     expect(confirmedRepl.status).toBe('confirmed');
+
+    const replLinkConfirmed = await rt.execute<OrderLinkCreated>(
+      'crm.sales_order.link_create',
+      { orderId: repl.replacementOrderId, rotate: true },
+      { actor: asUser(member), orgId },
+    );
+    expect(replLinkConfirmed.paymentCode).toBeNull();
     await expect(
       rt.execute(
         'crm.sales_order.confirm_payment',

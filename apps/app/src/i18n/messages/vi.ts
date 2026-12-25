@@ -24299,6 +24299,8 @@ export const vi = {
     resolutionNoteLabel: 'Ghi chú xử lý nội bộ',
     resolutionNotePlaceholder: 'Ghi rõ hướng xử lý, hẹn giao đổi hàng hoặc lý do từ chối...',
     replacementLinked: 'Đã tạo đơn nháp đổi/bảo hành: {number} (Chờ xác nhận, 0 đồng)',
+    replacementLinkedConfirmed: 'Đơn đổi/bảo hành đã xác nhận: {number} (0 đồng)',
+    replacementLinkedCancelled: 'Đơn đổi/bảo hành đã hủy: {number}',
     openReplacementOrder: 'Mở đơn nháp',
     manualRefundFinanceHint: 'Yêu cầu đã duyệt hoàn tiền. Vui lòng tạo phiếu chi hoặc hóa đơn điều chỉnh thủ công bên Kế toán; CRM không tự ghi sổ cái.',
     draftTriageButton: '{sales} phân loại & soạn phản hồi',

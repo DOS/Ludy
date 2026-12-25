@@ -873,11 +873,15 @@ export function InboxDirectOrderSection({
         return;
       }
       const warrantyRaw = line.warrantyMonths.trim();
-      const warrantyParsed = warrantyRaw === '' ? null : Number(warrantyRaw);
-      const warrantyMonths =
-        warrantyParsed !== null && Number.isInteger(warrantyParsed) && warrantyParsed >= 1 && warrantyParsed <= 120
-          ? warrantyParsed
-          : null;
+      let warrantyMonths: number | null = null;
+      if (warrantyRaw !== '') {
+        const warrantyParsed = /^\d{1,3}$/.test(warrantyRaw) ? Number(warrantyRaw) : Number.NaN;
+        if (!Number.isInteger(warrantyParsed) || warrantyParsed < 1 || warrantyParsed > 120) {
+          setValidationError(t('lineNumbersInvalid'));
+          return;
+        }
+        warrantyMonths = warrantyParsed;
+      }
       prepared.push({
         kind: 'item',
         description: desc,

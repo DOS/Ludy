@@ -195,7 +195,7 @@ export async function createSalesOrderLinkInTx(
   const userId = assertUserEditor(ctx.actor);
   const order = await ctx.trx
     .selectFrom('ludy_crm.sales_order')
-    .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'payment_code', 'version'])
+    .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'total', 'payment_code', 'version'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', input.orderId)
     .forUpdate()
@@ -205,9 +205,10 @@ export async function createSalesOrderLinkInTx(
     throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ tạo được liên kết thanh toán và theo dõi cho đơn hàng đang hoạt động');
   }
 
-  // Lazily allocate a unique LDYDH transfer code for legacy VND confirmed orders created before #12303.
+  // Lazily allocate a unique LDYDH transfer code for legacy VND confirmed payable orders created before #12303.
+  // Skip pending_confirmation drafts (sales_order_guard blocks updating payment_code before confirm) and 0-total replacement orders.
   let paymentCode = order.payment_code;
-  if (order.currency === 'VND' && paymentCode === null) {
+  if (order.status === 'confirmed' && order.currency === 'VND' && paymentCode === null && money(order.total).greaterThan(0)) {
     paymentCode = await allocateOrderPaymentCode(ctx);
     await ctx.trx
       .updateTable('ludy_crm.sales_order')

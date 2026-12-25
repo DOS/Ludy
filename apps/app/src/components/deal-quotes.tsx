@@ -246,6 +246,14 @@ function fromQuote(quote: Quote): LineDraft[] {
   }));
 }
 
+function isWarrantyMonthsValid(raw: string | undefined): boolean {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return true;
+  if (!/^\d{1,3}$/.test(trimmed)) return false;
+  const parsed = Number(trimmed);
+  return parsed >= 1 && parsed <= 120;
+}
+
 function parseWarrantyMonths(raw: string | undefined): number | null {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return null;
@@ -978,7 +986,9 @@ export function QuoteEditor({
       setPriceResolveError(flushed.error);
       return;
     }
-    const bad = flushed.lines.findIndex((l) => !zQuoteLineInput.safeParse(toInput(l)).success);
+    const bad = flushed.lines.findIndex(
+      (l) => (l.kind === 'item' && !isWarrantyMonthsValid(l.warrantyMonths)) || !zQuoteLineInput.safeParse(toInput(l)).success,
+    );
     setInvalid(bad < 0 ? null : bad + 1);
     if (bad >= 0) return;
     save.mutate(buildSavePayload(removePromoFlag, flushed.lines));
