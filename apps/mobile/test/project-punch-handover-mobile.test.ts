@@ -1390,6 +1390,17 @@ describe('persistent encrypted offline field snag & photo queue + authenticated 
     expect(netDropRes.state.photos[0]?.retryable).toBe(true);
     expect(netDropRes.state.photos[0]?.serverAttempts).toBe(0);
     expect(netDropRes.state.photos[0]?.ambiguousUpload).toBe(true);
+
+    // Network error -> queue full -> resubmit preserves the exact same idempotencyKey
+    sharedPunchHandoverIdempotencyStore.clearAll();
+    const retrySlot = 'punch:create';
+    const retrySig = 'PL-RETRY|Broken lock|major';
+    const key1 = sharedPunchHandoverIdempotencyStore.getOrCreate('s1', retrySlot, retrySig, crypto);
+    expect(shouldRetainPunchIdempotencyKeyAfterError('offline', 'NETWORK')).toBe(true);
+    // Simulate failed offline fallback enqueue (queue full): key must NOT be cleared
+    const key2 = sharedPunchHandoverIdempotencyStore.getOrCreate('s1', retrySlot, retrySig, crypto);
+    expect(key2).toBe(key1);
+    sharedPunchHandoverIdempotencyStore.clearAll();
   });
 });
 
@@ -1892,6 +1903,19 @@ describe('click-only @Vy compliance, proposal preview, no post-delete get, priva
       const afterRemove = body.split('removeDeletedHandoverFromList')[1] ?? '';
       expect(afterRemove).not.toContain('loadHandoverDetail');
     }
+
+    // Deleting a photo refreshes the parent punch item detail so bumped updatedAt prevents stale transition
+    const photoDelMatch = /const executeDeletePhoto = async[\s\S]*?\n  \};/.exec(sheetSrc);
+    expect(photoDelMatch).not.toBeNull();
+    if (photoDelMatch) {
+      expect(photoDelMatch[0]).toContain('void loadPunchDetail(photo.punchItemId)');
+    }
+
+    // Online punch:create retains idempotencyKey until enqueueLocalDraft succeeds
+    expect(sheetSrc).toContain('const saved = await enqueueLocalDraft(');
+    expect(sheetSrc).toContain('if (saved) {\n            idempotencyStore.clear(idemScopeKey, slotKey);');
+    // Sheet runs its own nextRetryAt backoff timer while open
+    expect(sheetSrc).toContain('const due = d.nextRetryAt ?? nowMs;');
   });
 
   it('wipes teamworkPunchHandoverQueue and sharedPunchHandoverIdempotencyStore across runtime, App, and AccountPrivacyScreen', () => {

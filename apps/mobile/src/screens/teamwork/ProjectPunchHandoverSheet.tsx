@@ -296,6 +296,8 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
   const [punchLimit, setPunchLimit] = useState<number>(PUNCH_ITEM_LIST_STEP);
 
   const [punchItems, setPunchItems] = useState<PunchItemView[]>([]);
+  const punchItemsRef = useRef<PunchItemView[]>([]);
+  punchItemsRef.current = punchItems;
   const [summary, setSummary] = useState<PunchListSummary | null>(null);
   const [selectedPunchId, setSelectedPunchId] = useState<string | null>(null);
   const [selectedPunchDetail, setSelectedPunchDetail] = useState<PunchItemDetailApiResult | null>(
@@ -654,7 +656,20 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
   const loadPunchDetail = useCallback(
     async (punchItemId: string) => {
       if (isOfflineOrReadOnly) {
-        if (canStillApply()) setLoadingDetail(false);
+        if (canStillApply()) {
+          setLoadingDetail(false);
+          setSelectedPunchDetail((prev) => {
+            if (prev && prev.item.id === punchItemId) return prev;
+            const cached = punchItemsRef.current.find((it) => it.id === punchItemId);
+            if (!cached) return prev;
+            return {
+              item: cached,
+              photos: [],
+              canEdit: effectiveCanWrite,
+              canManage: effectiveCanManage,
+            };
+          });
+        }
         return;
       }
       const token = detailFenceRef.current.next(`${scopeKey}|${punchItemId}`, projectId);
@@ -697,6 +712,8 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
       statusFilter,
       severityFilter,
       isOfflineOrReadOnly,
+      effectiveCanWrite,
+      effectiveCanManage,
       canStillApply,
       mapErrorText,
     ],
@@ -786,6 +803,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
         }
         setNeedsMfa(false);
         setSelectedHandoverDetail(outcome.value);
+        setSummary(outcome.value.punchSummary);
         setHandovers((prev) =>
           applyMutatedHandoverToList(prev, outcome.value.handover, handoverStatusFilter),
         );
@@ -1055,6 +1073,30 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
       }
     }
   }, [isOfflineOrReadOnly, queueScope, queuedDrafts, queuedPhotos, runFlushQueue]);
+
+  // Automatic backoff timer while sheet stays open so retryable drafts/photos flush on schedule
+  useEffect(() => {
+    if (isOfflineOrReadOnly || !queueScope || syncingQueue) return;
+    const nowMs = Date.now();
+    let earliestDue: number | null = null;
+    for (const d of queuedDrafts) {
+      if (!isQueuedPunchDraftAutoRetryEligible(d, nowMs)) continue;
+      if (punchQueue.isEditing(d.id)) continue;
+      const due = d.nextRetryAt ?? nowMs;
+      if (earliestDue === null || due < earliestDue) earliestDue = due;
+    }
+    for (const p of queuedPhotos) {
+      if (!isQueuedPunchPhotoAutoRetryEligible(p)) continue;
+      const due = p.nextRetryAt ?? nowMs;
+      if (earliestDue === null || due < earliestDue) earliestDue = due;
+    }
+    if (earliestDue === null) return;
+    const delayMs = Math.max(250, earliestDue - nowMs);
+    const timer = setTimeout(() => {
+      void runFlushQueue({ forceRetry: false, showFeedback: false });
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [isOfflineOrReadOnly, queueScope, syncingQueue, queuedDrafts, queuedPhotos, punchQueue, runFlushQueue]);
 
   // -------------------------------------------------------------------------
   // Punch Item Form Handlers (Create online / offline, Edit online, Edit queued)
@@ -1344,10 +1386,10 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
       idempotencyKey?: string;
       outcomeUnknown: boolean;
       toastKey: 'teamwork.punchHandover.queue.savedOffline' | 'teamwork.punchHandover.queue.networkFallbackSaved';
-    }) => {
+    }): Promise<boolean> => {
       if (!queueScope) {
         setPunchFormError(t('teamwork.punchHandover.offlineWriteBlocked', { gm: gmName }));
-        return;
+        return false;
       }
       const queued = await punchQueue.enqueueDraft(
         queueScope,
@@ -1375,7 +1417,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
         { crypto },
         { isScopeStillActive: () => canStillApply() },
       );
-      if (!canStillApply()) return;
+      if (!canStillApply()) return false;
       if (!queued.ok) {
         if (queued.reason === 'queue_full') {
           setPunchFormError(
@@ -1388,11 +1430,12 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
         } else {
           setPunchFormError(t('teamwork.punchHandover.error.generic'));
         }
-        return;
+        return false;
       }
       closePunchForm();
       setFeedback({ tone: 'info', text: t(opts.toastKey) });
       void refreshQueueState();
+      return true;
     };
 
     try {
@@ -1426,7 +1469,6 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
       });
       if (
         outcome.ok ||
-        (outcome.kind === 'offline' && queueScope) ||
         !shouldRetainPunchIdempotencyKeyAfterError(outcome.kind, outcome.code)
       ) {
         idempotencyStore.clear(idemScopeKey, slotKey);
@@ -1434,11 +1476,14 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
       if (!canStillApply()) return;
       if (!outcome.ok) {
         if (outcome.kind === 'offline' && queueScope) {
-          await enqueueLocalDraft({
+          const saved = await enqueueLocalDraft({
             idempotencyKey,
             outcomeUnknown: true,
             toastKey: 'teamwork.punchHandover.queue.networkFallbackSaved',
           });
+          if (saved) {
+            idempotencyStore.clear(idemScopeKey, slotKey);
+          }
           return;
         }
         if (outcome.kind === 'mfa') setNeedsMfa(true);
@@ -1704,8 +1749,9 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
     const item = selectedPunchDetail?.item;
     if (!item || !queueScope) return;
     const itemQueuedCount = queuedPhotos.filter((p) => p.punchItemId === item.id).length;
+    const knownServerPhotoCount = Math.max(selectedPhotos.length, item.photoCount);
     if (
-      !canUploadPunchPhoto(item, selectedPhotos.length + itemQueuedCount, {
+      !canUploadPunchPhoto(item, knownServerPhotoCount + itemQueuedCount, {
         canWrite: effectiveCanWrite,
         projectStatus,
       })
@@ -1759,7 +1805,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
           caption: uploadPhotoCaption.trim().slice(0, PUNCH_PHOTO_CAPTION_MAX),
           asset: pick.asset,
           sha256,
-          existingServerPhotoCount: selectedPhotos.length,
+          existingServerPhotoCount: knownServerPhotoCount,
         },
         { crypto },
         { isScopeStillActive: () => canStillApply() },
@@ -1902,6 +1948,11 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
         ),
       );
       setFeedback({ tone: 'info', text: t('teamwork.punchHandover.photos.deleted') });
+      // Server bumps parent punch item's updated_at on photo delete; refresh parent detail so
+      // subsequent edits/transitions carry the latest expectedUpdatedAt.
+      if (selectedPunchId === photo.punchItemId) {
+        void loadPunchDetail(photo.punchItemId);
+      }
     } finally {
       actionLockRef.current.release(lockKey);
       syncBusyKeys();
@@ -2233,7 +2284,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
   const handleConfirmMarkReady = async () => {
     const handover = selectedHandoverDetail?.handover;
     if (!handover) return;
-    const effectiveSummary = selectedHandoverDetail?.punchSummary ?? summary;
+    const effectiveSummary = summary ?? selectedHandoverDetail?.punchSummary;
     if (requiresOpenCriticalAck(effectiveSummary) && !markReadyAckCritical) {
       setMarkReadyError(t('teamwork.punchHandover.error.openCriticalRequired'));
       return;
@@ -2274,6 +2325,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
       if (!outcome.ok) {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
         if (outcome.kind === 'stale') setMarkReadyStale(true);
+        if (outcome.kind === 'open-critical') void loadHandoverDetail(handover.id);
         setMarkReadyError(mapErrorText(outcome, 'handover'));
         return;
       }
@@ -2319,7 +2371,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
       setSignError(t('teamwork.punchHandover.error.signedByRequired'));
       return;
     }
-    const effectiveSummary = selectedHandoverDetail?.punchSummary ?? summary;
+    const effectiveSummary = summary ?? selectedHandoverDetail?.punchSummary;
     if (requiresOpenCriticalAck(effectiveSummary) && !signAckCritical) {
       setSignError(t('teamwork.punchHandover.error.openCriticalRequired'));
       return;
@@ -2357,6 +2409,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
       if (!outcome.ok) {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
         if (outcome.kind === 'stale') setSignStale(true);
+        if (outcome.kind === 'open-critical') void loadHandoverDetail(handover.id);
         setSignError(mapErrorText(outcome, 'handover'));
         return;
       }
@@ -2561,7 +2614,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
     }
   };
 
-  const activeHandoverSummary = selectedHandoverDetail?.punchSummary ?? summary;
+  const activeHandoverSummary = summary ?? selectedHandoverDetail?.punchSummary;
   const openCriticalCount = activeHandoverSummary?.openCriticalCount ?? 0;
   const isAnyFormBusy =
     busyKeys.has('punch:create') ||
@@ -2973,7 +3026,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
                       });
                   const canUploadPhotoNow = canUploadPunchPhoto(
                     item,
-                    selectedPhotos.length + activeItemQueuedPhotos.length,
+                    Math.max(selectedPhotos.length, item.photoCount) + activeItemQueuedPhotos.length,
                     { canWrite: effectiveCanWrite, projectStatus },
                   );
 
