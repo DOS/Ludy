@@ -25,6 +25,7 @@ import {
   escapeOpeningBalanceCsvCell,
   filterOpeningBalanceRows,
   formatOpeningBalanceCsvDecimalCell,
+  isNonZeroOpeningAmount,
   localCalendarTodayIso,
   neutralizeOpeningBalanceCsvText,
   normalizeOpeningBalanceSearchText,
@@ -311,6 +312,28 @@ describe('opening-balance-csv pure date parity, search, filters, decimal totals,
     expect(filterOpeningBalanceRows(rows, { query: '0101234564' }).map((r) => r.rowNo)).toEqual([2]);
     expect(filterOpeningBalanceRows(rows, { query: 'ncc-2025-09' }).map((r) => r.rowNo)).toEqual([3]);
     expect(filterOpeningBalanceRows(rows, { status: 'valid', query: 'nguyen duc' })).toEqual([]);
+
+    // Realistic >120-char Vietnamese AR row must NOT truncate trailing partyName or invoiceNumber.
+    const longRow = makeRow({
+      rowNo: 5,
+      accountCode: '131',
+      accountName: 'Phải thu của khách hàng',
+      partyTaxCode: '0101234564-001',
+      partyName: 'Công ty TNHH Thương mại Dịch vụ Sản xuất Thiết bị Việt Nam Thịnh Vượng',
+      invoiceNumber: 'HD-2025-0088',
+      errors: [],
+    });
+    expect(filterOpeningBalanceRows([longRow], { query: 'HD-2025-0088' }).map((r) => r.rowNo)).toEqual([5]);
+    expect(filterOpeningBalanceRows([longRow], { query: 'thinh vuong' }).map((r) => r.rowNo)).toEqual([5]);
+    expect(filterOpeningBalanceRows([longRow], { query: '131 viet nam hd-2025-0088' }).map((r) => r.rowNo)).toEqual([5]);
+
+    // Zero display helper treats '0', '0.00', '-0.000', null, and empty as zero.
+    expect(isNonZeroOpeningAmount('0')).toBe(false);
+    expect(isNonZeroOpeningAmount('0.00')).toBe(false);
+    expect(isNonZeroOpeningAmount('-0.000')).toBe(false);
+    expect(isNonZeroOpeningAmount(null)).toBe(false);
+    expect(isNonZeroOpeningAmount('0.01')).toBe(true);
+    expect(isNonZeroOpeningAmount('1250.50')).toBe(true);
   });
 
   it('computes exact decimal.js totals and out-of-balance across 0dp (VND/JPY), 2dp (USD), and 3dp (KWD) currencies', () => {

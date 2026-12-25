@@ -34,6 +34,7 @@ import {
   countOpeningBalanceRows,
   downloadOpeningBalanceCsv,
   filterOpeningBalanceRows,
+  isNonZeroOpeningAmount,
   localCalendarTodayIso,
   MAX_OPENING_BALANCE_SEARCH_LENGTH,
   normalizeOpeningBalanceSearchText,
@@ -686,10 +687,10 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
                                 )}
                               </TableCell>
                               <TableCell data-label={t('columns.debit')} className="text-right tabular-nums">
-                                {r.debit && r.debit !== '0' ? f.money(r.debit, bookCurrency) : ''}
+                                {isNonZeroOpeningAmount(r.debit) ? f.money(r.debit, bookCurrency) : ''}
                               </TableCell>
                               <TableCell data-label={t('columns.credit')} className="text-right tabular-nums">
-                                {r.credit && r.credit !== '0' ? f.money(r.credit, bookCurrency) : ''}
+                                {isNonZeroOpeningAmount(r.credit) ? f.money(r.credit, bookCurrency) : ''}
                               </TableCell>
                               <TableCell data-label={t('columns.status')} className="min-w-0 break-words">
                                 {r.errors.length === 0 ? (

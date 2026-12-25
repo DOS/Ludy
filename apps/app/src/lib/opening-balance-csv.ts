@@ -157,20 +157,35 @@ export function openingBalanceCurrencyMinorUnits(
   return isGlobal ? 2 : 0;
 }
 
-/**
- * Normalizes Vietnamese and Latin text for diacritic-insensitive live search:
- * NFD decomposition, combining mark removal, đ/Đ -> d, lowercasing, and whitespace collapse.
- */
-export function normalizeOpeningBalanceSearchText(raw: string | null | undefined): string {
-  return (raw ?? '')
-    .slice(0, MAX_OPENING_BALANCE_SEARCH_LENGTH * 2)
+function foldSearchText(raw: string): string {
+  return raw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase()
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_OPENING_BALANCE_SEARCH_LENGTH);
+    .trim();
+}
+
+/**
+ * Normalizes Vietnamese and Latin text for diacritic-insensitive live search:
+ * NFD decomposition, combining mark removal, đ/Đ -> d, lowercasing, and whitespace collapse.
+ */
+export function normalizeOpeningBalanceSearchText(
+  raw: string | null | undefined,
+  maxLength: number = MAX_OPENING_BALANCE_SEARCH_LENGTH,
+): string {
+  const safeMax = Number.isInteger(maxLength) && maxLength > 0 ? maxLength : MAX_OPENING_BALANCE_SEARCH_LENGTH;
+  return foldSearchText((raw ?? '').slice(0, safeMax * 2)).slice(0, safeMax);
+}
+
+/**
+ * Returns true when a decimal string represents a non-zero opening balance cell (treats '0', '0.00', '-0.000' as zero).
+ */
+export function isNonZeroOpeningAmount(raw: string | null | undefined): boolean {
+  if (raw === null || raw === undefined) return false;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && !/^-?0+(?:\.0+)?$/.test(trimmed);
 }
 
 /**
@@ -226,7 +241,7 @@ export function filterOpeningBalanceRows<
 
     if (tokens.length === 0) return true;
 
-    const haystack = normalizeOpeningBalanceSearchText(
+    const haystack = foldSearchText(
       [
         row.accountCode,
         row.accountName,
@@ -468,7 +483,7 @@ export function sanitizeOpeningBalanceFilenameSegment(
   maxLength = 48,
 ): string {
   const withoutInvisible = (raw ?? '').replace(INVISIBLE_FILENAME_CHARS_RE, '');
-  const cleaned = normalizeOpeningBalanceSearchText(withoutInvisible)
+  const cleaned = normalizeOpeningBalanceSearchText(withoutInvisible, maxLength)
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, maxLength)
