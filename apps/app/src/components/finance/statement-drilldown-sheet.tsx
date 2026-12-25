@@ -4,10 +4,11 @@
 // CoworkerAttribution card only, zero conversational chat controls, 100% deterministic AI-off fallback).
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ACCOUNTING_STANDARD_META,
+  DRILLDOWN_VOUCHER_SOURCE_KINDS,
   STATEMENT_DRILLDOWN_LIMIT_DEFAULT,
   isInternationalRegime,
   type AccountingRegime,
@@ -20,12 +21,27 @@ import {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat, useOrgCurrency } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { orpc } from '../../lib/api.ts';
 import { formatMoney } from '../../lib/format.ts';
+import {
+  DRILLDOWN_VOUCHER_SORT_OPTIONS,
+  buildStatementDrilldownWorkpaperCsv,
+  countDrilldownVoucherSourceKinds,
+  downloadStatementDrilldownCsv,
+  filterAndSortDrilldownVouchers,
+  normalizeDrilldownCurrency,
+  statementDrilldownCsvFilename,
+  summarizeDrilldownVouchers,
+  type DrilldownSourceKindFilter,
+  type DrilldownVoucherSort,
+} from '../../lib/statement-drilldown-csv.ts';
 import {
   formatDeltaMoney,
   formatDeltaPct,
@@ -136,9 +152,35 @@ export function StatementDrilldownSheet({
   const tc = useTranslations('common');
   const f = useFormat();
   const orgCurrency = useOrgCurrency();
-  const bookCurrency = target?.currency ?? orgCurrency;
+  const bookCurrency = normalizeDrilldownCurrency(target?.currency, orgCurrency);
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const canOpen = open && orgMatchesSlug && target !== null;
+
+  const targetStatement = target?.statement ?? null;
+  const targetLineCode = target?.lineCode ?? null;
+  const scopeKey = `${slug}|${legalEntityId ?? ''}|${targetStatement ?? ''}|${targetLineCode ?? ''}`;
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sourceKindFilter, setSourceKindFilter] = useState<DrilldownSourceKindFilter>('all');
+  const [voucherSort, setVoucherSort] = useState<DrilldownVoucherSort>('amount_desc');
+  const [csvStatus, setCsvStatus] = useState<
+    | { readonly scopeKey: string; readonly kind: 'exported'; readonly count: number }
+    | { readonly scopeKey: string; readonly kind: 'failed' }
+    | null
+  >(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const latestSearchQueryRef = useRef('');
+
+  useEffect(() => {
+    setSearchQuery('');
+    latestSearchQueryRef.current = '';
+    if (searchInputRef.current) {
+      searchInputRef.current.value = '';
+    }
+    setSourceKindFilter('all');
+    setVoucherSort('amount_desc');
+    setCsvStatus(null);
+  }, [slug, legalEntityId, targetStatement, targetLineCode]);
 
   const queryInput = useMemo(
     () =>
@@ -195,6 +237,145 @@ export function StatementDrilldownSheet({
       : t('drilldown.periodRange', { from: f.date(target.fromDate), to: f.date(target.toDate) })
     : undefined;
 
+  const allVouchers = data?.vouchers ?? [];
+  const sourceKindCounts = useMemo(
+    () => countDrilldownVoucherSourceKinds(allVouchers),
+    [allVouchers],
+  );
+  const visibleVouchers = useMemo(
+    () =>
+      filterAndSortDrilldownVouchers(allVouchers, {
+        query: searchQuery,
+        sourceKind: sourceKindFilter,
+        sort: voucherSort,
+      }),
+    [allVouchers, searchQuery, sourceKindFilter, voucherSort],
+  );
+  const voucherSubtotal = useMemo(
+    () => summarizeDrilldownVouchers(visibleVouchers, allVouchers.length),
+    [visibleVouchers, allVouchers.length],
+  );
+  const hasActiveVoucherFilters =
+    searchQuery.trim() !== '' || sourceKindFilter !== 'all' || voucherSort !== 'amount_desc';
+  const activeCsvStatus = csvStatus?.scopeKey === scopeKey ? csvStatus : null;
+  const canExportCsv = canOpen && data !== undefined;
+
+  const handleResetVoucherFilters = () => {
+    setSearchQuery('');
+    latestSearchQueryRef.current = '';
+    if (searchInputRef.current) {
+      searchInputRef.current.value = '';
+    }
+    setSourceKindFilter('all');
+    setVoucherSort('amount_desc');
+    setCsvStatus(null);
+  };
+
+  const handleExportCsv = () => {
+    if (!canExportCsv || !data || !target) return;
+    // Read live search text synchronously at click time so rapid typing before state flush is never dropped.
+    const liveQuery =
+      searchInputRef.current && typeof searchInputRef.current.value === 'string'
+        ? searchInputRef.current.value
+        : latestSearchQueryRef.current;
+    const exportVouchers = filterAndSortDrilldownVouchers(data.vouchers, {
+      query: liveQuery,
+      sourceKind: sourceKindFilter,
+      sort: voucherSort,
+    });
+    const exportSubtotal = summarizeDrilldownVouchers(exportVouchers, data.vouchers.length);
+    const activeSourceLabel =
+      sourceKindFilter === 'all'
+        ? t('drilldown.filter.sourceAll', { count: String(sourceKindCounts.all) })
+        : t(`drilldown.sourceKinds.${sourceKindFilter}`);
+    const activeSortLabel = t(`drilldown.sort.${voucherSort}`);
+    const trimmedLiveQuery = liveQuery.trim();
+
+    const csv = buildStatementDrilldownWorkpaperCsv({
+      data,
+      vouchers: exportVouchers,
+      subtotal: exportSubtotal,
+      currency: bookCurrency,
+      regime: effectiveRegime,
+      compareLabel: target.compareLabel,
+      filterState: {
+        query: liveQuery,
+        sourceKind: sourceKindFilter,
+        sort: voucherSort,
+      },
+      labels: {
+        headers: {
+          section: t('drilldown.csv.headers.section'),
+          statement: t('drilldown.csv.headers.statement'),
+          standard: t('drilldown.csv.headers.standard'),
+          lineCode: t('drilldown.csv.headers.lineCode'),
+          reference: t('drilldown.csv.headers.reference'),
+          date: t('drilldown.csv.headers.date'),
+          sourceKind: t('drilldown.csv.headers.sourceKind'),
+          partyOrAccount: t('drilldown.csv.headers.partyOrAccount'),
+          glAccounts: t('drilldown.csv.headers.glAccounts'),
+          amount: t('drilldown.csv.headers.amount'),
+          priorAmount: t('drilldown.csv.headers.priorAmount'),
+          deltaAmount: t('drilldown.csv.headers.deltaAmount'),
+          deltaPct: t('drilldown.csv.headers.deltaPct'),
+          currency: t('drilldown.csv.headers.currency'),
+          notes: t('drilldown.csv.headers.notes'),
+        },
+        sections: {
+          lineSummary: t('drilldown.csv.sections.lineSummary'),
+          glAccount: t('drilldown.csv.sections.glAccount'),
+          voucher: t('drilldown.csv.sections.voucher'),
+          filteredSubtotal: t('drilldown.csv.sections.filteredSubtotal'),
+          truncationNotice: t('drilldown.csv.sections.truncationNotice'),
+        },
+        statementBadge: statementCodeLabel,
+        sourceKinds: {
+          invoice: t('drilldown.sourceKinds.invoice'),
+          cash_bank: t('drilldown.sourceKinds.cash_bank'),
+          payroll: t('drilldown.sourceKinds.payroll'),
+          manual: t('drilldown.sourceKinds.manual'),
+          opening: t('drilldown.sourceKinds.opening'),
+          other: t('drilldown.sourceKinds.other'),
+        },
+        sortLabel: activeSortLabel,
+        reversalTag: t('drilldown.csv.reversalTag'),
+        filterSummaryAll: t('drilldown.csv.filterSummaryAll'),
+        filterSummaryActive: t('drilldown.csv.filterSummaryActive', {
+          shown: String(exportSubtotal.matchingCount),
+          total: String(exportSubtotal.totalCount),
+          source: activeSourceLabel,
+          sort: activeSortLabel,
+        }),
+        filterSummarySearch: trimmedLiveQuery
+          ? t('drilldown.csv.filterSummarySearch', { query: trimmedLiveQuery })
+          : undefined,
+        subtotalNote: t('drilldown.csv.subtotalNote', {
+          shown: String(exportSubtotal.matchingCount),
+          total: String(exportSubtotal.totalCount),
+          reversals: String(exportSubtotal.reversalCount),
+        }),
+        truncationNote: t('drilldown.csv.truncationNote', {
+          count: String(data.vouchers.length),
+        }),
+      },
+    });
+
+    const filename = statementDrilldownCsvFilename({
+      orgSlug: slug,
+      statement: data.statement,
+      regime: effectiveRegime,
+      lineCode: data.lineCode,
+      toDate: data.toDate,
+      currency: bookCurrency,
+    });
+
+    if (downloadStatementDrilldownCsv(filename, csv)) {
+      setCsvStatus({ scopeKey, kind: 'exported', count: exportSubtotal.matchingCount });
+    } else {
+      setCsvStatus({ scopeKey, kind: 'failed' });
+    }
+  };
+
   return (
     <PeekSheet
       open={canOpen}
@@ -240,6 +421,20 @@ export function StatementDrilldownSheet({
       actions={
         <>
           {target ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2"
+              disabled={!canExportCsv}
+              aria-label={t('drilldown.csv.exportAria', { line: target.lineLabel })}
+              onClick={handleExportCsv}
+              data-testid="statement-drilldown-export-csv"
+            >
+              {t('drilldown.csv.export')}
+            </Button>
+          ) : null}
+          {target ? (
             <Link
               to="/$slug/journal"
               params={{ slug }}
@@ -273,6 +468,23 @@ export function StatementDrilldownSheet({
           />
         ) : data ? (
           <>
+            {activeCsvStatus ? (
+              <p
+                role={activeCsvStatus.kind === 'failed' ? 'alert' : 'status'}
+                className={cn(
+                  'rounded-lg border px-3 py-2 text-xs',
+                  activeCsvStatus.kind === 'failed'
+                    ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                    : 'border-border bg-muted/40 text-foreground',
+                )}
+                data-testid="statement-drilldown-csv-status"
+              >
+                {activeCsvStatus.kind === 'exported'
+                  ? t('drilldown.csv.exported', { count: String(activeCsvStatus.count) })
+                  : t('drilldown.csv.failed')}
+              </p>
+            ) : null}
+
             {/* Summary KPI Strip */}
             <div
               className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4"
@@ -390,13 +602,13 @@ export function StatementDrilldownSheet({
             </section>
 
             {/* Top Contributing Vouchers (NEVER displays raw Postgres UUIDs) */}
-            <section className="space-y-2.5" aria-labelledby={`${sheetId}-vouchers-heading`}>
+            <section className="space-y-3" aria-labelledby={`${sheetId}-vouchers-heading`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 id={`${sheetId}-vouchers-heading`} className="text-sm font-semibold text-foreground">
                   {t('drilldown.vouchersTitle')}
                 </h3>
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {t('drilldown.vouchersCount', { count: String(data.vouchers.length) })}
+                <span className="text-xs text-muted-foreground tabular-nums" data-testid="statement-drilldown-vouchers-count">
+                  {t('drilldown.vouchersCount', { count: String(visibleVouchers.length) })}
                 </span>
               </div>
               {data.truncated ? (
@@ -407,62 +619,217 @@ export function StatementDrilldownSheet({
               {data.vouchers.length === 0 ? (
                 <Empty title={t('drilldown.vouchersEmpty')} hint={t('drilldown.vouchersEmptyHint')} />
               ) : (
-                <ul className="space-y-2" data-testid="statement-drilldown-vouchers">
-                  {data.vouchers.map((voucher, index) => (
-                    <li
-                      key={voucher.entryId}
-                      className="rounded-lg border border-border bg-card p-3 space-y-2"
-                      data-testid={`statement-drilldown-voucher-${index}`}
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <CodeText className="text-xs font-semibold text-foreground">
-                              {voucher.voucherLabel}
-                            </CodeText>
-                            <Badge variant="secondary" className={WRAP_BADGE_CLASS}>
-                              {t(`drilldown.sourceKinds.${voucher.sourceKind}`)}
-                            </Badge>
-                            {voucher.reversal ? (
-                              <Badge variant="warning" className={WRAP_BADGE_CLASS}>
-                                {t('reversalBadge')}
-                              </Badge>
-                            ) : null}
-                          </div>
-                          <p className="text-sm text-foreground break-words">{voucher.description}</p>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                            <span className="tabular-nums">{f.date(voucher.entryDate)}</span>
-                            {voucher.partyName ? (
-                              <span className="min-w-0 break-words">{voucher.partyName}</span>
-                            ) : null}
-                            {voucher.accountCodes.length > 0 ? (
-                              <CodeText className="text-xs">
-                                {t('drilldown.voucherAccounts', { codes: voucher.accountCodes.join(', ') })}
-                              </CodeText>
-                            ) : null}
-                          </div>
-                        </div>
-                        <div className="flex flex-col items-end gap-2">
-                          <MoneyText className="text-sm font-semibold text-foreground">
-                            {formatMoney(voucher.amountVnd, locale, bookCurrency)}
-                          </MoneyText>
-                          <Link
-                            to="/$slug/journal"
-                            params={{ slug }}
-                            search={{ from: voucher.entryDate, to: voucher.entryDate }}
-                            hash={`entry-${voucher.entryId}`}
-                            onClick={onClose}
-                            className={ACTION_LINK_CLASS}
-                            aria-label={t('drilldown.openVoucherAria', { label: voucher.voucherLabel })}
-                            data-testid={`statement-drilldown-voucher-link-${index}`}
-                          >
-                            {t('drilldown.openVoucher')}
-                          </Link>
-                        </div>
+                <>
+                  {/* Voucher Search, Source-Kind Filter & Exposure/Date Sort */}
+                  <div
+                    className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-12"
+                    data-testid="statement-drilldown-voucher-controls"
+                  >
+                    <div className="min-w-0 space-y-1 sm:col-span-2 lg:col-span-5">
+                      <Label
+                        htmlFor={`${sheetId}-voucher-search`}
+                        className="text-xs font-medium text-muted-foreground"
+                      >
+                        {t('drilldown.search.label')}
+                      </Label>
+                      <Input
+                        ref={searchInputRef}
+                        id={`${sheetId}-voucher-search`}
+                        type="search"
+                        value={searchQuery}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          latestSearchQueryRef.current = next;
+                          setSearchQuery(next);
+                          setCsvStatus(null);
+                        }}
+                        placeholder={t('drilldown.search.placeholder')}
+                        className="min-h-11 w-full"
+                        data-testid="statement-drilldown-voucher-search"
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-1 lg:col-span-4">
+                      <Label
+                        htmlFor={`${sheetId}-voucher-source`}
+                        className="text-xs font-medium text-muted-foreground"
+                      >
+                        {t('drilldown.filter.sourceLabel')}
+                      </Label>
+                      <NativeSelect
+                        id={`${sheetId}-voucher-source`}
+                        value={sourceKindFilter}
+                        onChange={(e) => {
+                          setSourceKindFilter(e.target.value as DrilldownSourceKindFilter);
+                          setCsvStatus(null);
+                        }}
+                        className="w-full [&_select]:min-h-11"
+                        data-testid="statement-drilldown-voucher-source-filter"
+                      >
+                        <NativeSelectOption value="all">
+                          {t('drilldown.filter.sourceAll', { count: String(sourceKindCounts.all) })}
+                        </NativeSelectOption>
+                        {DRILLDOWN_VOUCHER_SOURCE_KINDS.map((kind) => (
+                          <NativeSelectOption key={kind} value={kind}>
+                            {t('drilldown.filter.sourceOption', {
+                              label: t(`drilldown.sourceKinds.${kind}`),
+                              count: String(sourceKindCounts[kind]),
+                            })}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                    <div className="min-w-0 space-y-1 lg:col-span-3">
+                      <Label
+                        htmlFor={`${sheetId}-voucher-sort`}
+                        className="text-xs font-medium text-muted-foreground"
+                      >
+                        {t('drilldown.sort.label')}
+                      </Label>
+                      <NativeSelect
+                        id={`${sheetId}-voucher-sort`}
+                        value={voucherSort}
+                        onChange={(e) => {
+                          setVoucherSort(e.target.value as DrilldownVoucherSort);
+                          setCsvStatus(null);
+                        }}
+                        className="w-full [&_select]:min-h-11"
+                        data-testid="statement-drilldown-voucher-sort"
+                      >
+                        {DRILLDOWN_VOUCHER_SORT_OPTIONS.map((option) => (
+                          <NativeSelectOption key={option} value={option}>
+                            {t(`drilldown.sort.${option}`)}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                  </div>
+
+                  {/* Filtered Voucher Subtotal Bar */}
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2.5"
+                    data-testid="statement-drilldown-subtotal-bar"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs text-muted-foreground tabular-nums" data-testid="statement-drilldown-matching-summary">
+                        {t('drilldown.subtotal.matching', {
+                          shown: String(voucherSubtotal.matchingCount),
+                          total: String(voucherSubtotal.totalCount),
+                        })}
+                      </p>
+                      {voucherSubtotal.reversalCount > 0 ? (
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          {t('drilldown.subtotal.reversals', {
+                            count: String(voucherSubtotal.reversalCount),
+                          })}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="text-right">
+                        <p className="text-xs text-muted-foreground">{t('drilldown.subtotal.label')}</p>
+                        <p
+                          className="text-sm font-semibold text-foreground tabular-nums"
+                          data-testid="statement-drilldown-filtered-subtotal"
+                        >
+                          <MoneyText>{formatMoney(voucherSubtotal.netAmount, locale, bookCurrency)}</MoneyText>
+                        </p>
                       </div>
-                    </li>
-                  ))}
-                </ul>
+                      {hasActiveVoucherFilters ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-auto min-h-11 pointer-coarse:min-h-11 whitespace-normal py-2"
+                          aria-label={t('drilldown.filter.resetAria')}
+                          onClick={handleResetVoucherFilters}
+                          data-testid="statement-drilldown-reset-filters"
+                        >
+                          {t('drilldown.filter.reset')}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {visibleVouchers.length === 0 ? (
+                    <div data-testid="statement-drilldown-no-matches">
+                      <Empty
+                        compact
+                        title={t('drilldown.search.noMatches')}
+                        hint={t('drilldown.search.noMatchesHint')}
+                        action={
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-auto min-h-11 pointer-coarse:min-h-11 whitespace-normal py-2"
+                            aria-label={t('drilldown.filter.resetAria')}
+                            onClick={handleResetVoucherFilters}
+                            data-testid="statement-drilldown-empty-reset"
+                          >
+                            {t('drilldown.filter.reset')}
+                          </Button>
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <ul className="space-y-2" data-testid="statement-drilldown-vouchers">
+                      {visibleVouchers.map((voucher, index) => (
+                        <li
+                          key={voucher.entryId}
+                          className="rounded-lg border border-border bg-card p-3 space-y-2"
+                          data-testid={`statement-drilldown-voucher-${index}`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <CodeText className="text-xs font-semibold text-foreground">
+                                  {voucher.voucherLabel}
+                                </CodeText>
+                                <Badge variant="secondary" className={WRAP_BADGE_CLASS}>
+                                  {t(`drilldown.sourceKinds.${voucher.sourceKind}`)}
+                                </Badge>
+                                {voucher.reversal ? (
+                                  <Badge variant="warning" className={WRAP_BADGE_CLASS}>
+                                    {t('reversalBadge')}
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              <p className="text-sm text-foreground break-words">{voucher.description}</p>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                                <span className="tabular-nums">{f.date(voucher.entryDate)}</span>
+                                {voucher.partyName ? (
+                                  <span className="min-w-0 break-words">{voucher.partyName}</span>
+                                ) : null}
+                                {voucher.accountCodes.length > 0 ? (
+                                  <CodeText className="text-xs">
+                                    {t('drilldown.voucherAccounts', { codes: voucher.accountCodes.join(', ') })}
+                                  </CodeText>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="flex flex-col items-end gap-2">
+                              <MoneyText className="text-sm font-semibold text-foreground">
+                                {formatMoney(voucher.amountVnd, locale, bookCurrency)}
+                              </MoneyText>
+                              <Link
+                                to="/$slug/journal"
+                                params={{ slug }}
+                                search={{ from: voucher.entryDate, to: voucher.entryDate }}
+                                hash={`entry-${voucher.entryId}`}
+                                onClick={onClose}
+                                className={ACTION_LINK_CLASS}
+                                aria-label={t('drilldown.openVoucherAria', { label: voucher.voucherLabel })}
+                                data-testid={`statement-drilldown-voucher-link-${index}`}
+                              >
+                                {t('drilldown.openVoucher')}
+                              </Link>
+                            </div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
               )}
             </section>
           </>
@@ -488,7 +855,7 @@ function buildDeterministicHighlight(
   mover: StatementTopMover,
   locale: 'vi' | 'en',
   t: ReturnType<typeof useTranslations<'ledger'>>,
-  currency: string = 'VND',
+  currency: string,
   isIntl: boolean = false,
 ): string {
   const statementCode = isIntl
@@ -549,7 +916,7 @@ export function StatementVarianceCommentaryCard({
   const t = useTranslations('ledger');
   const f = useFormat();
   const orgCurrency = useOrgCurrency();
-  const bookCurrency = currency ?? orgCurrency;
+  const bookCurrency = normalizeDrilldownCurrency(currency, orgCurrency);
   const isIntl = isInternationalRegime(regime);
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const ai = useAiAvailability('finance', { enabled: orgMatchesSlug });
