@@ -48,7 +48,7 @@ export interface CitEvidenceCsvLabels extends CitEvidenceRowText {
   readonly itemState: (state: CitEvidenceItem['state']) => string;
   readonly legalBasis: (legalRefId: string, invoiceDate: string) => string;
   readonly filteredTotal: string;
-  /** Set when the server stopped at its scan cap, so the file never reads as the whole period. */
+  /** Set when the server hit any scan cap (invoices or evidence), so the file never reads as complete. */
   readonly truncatedWarning?: string | undefined;
 }
 
