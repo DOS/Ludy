@@ -340,6 +340,12 @@ function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
+function selectedOptionValue(selectNode: FakeDomNode | null): string | undefined {
+  if (!selectNode) return undefined;
+  const selected = selectNode.options.find((opt) => opt.selected);
+  return selected?.value ?? selectNode.value;
+}
+
 async function flushAsync(): Promise<void> {
   await act(async () => {
     for (let i = 0; i < 6; i += 1) {
@@ -902,7 +908,9 @@ describe('StatementDrilldownSheet live search, filter, sort, subtotal, CSV expor
 
       expect(downloadedFilenames).toEqual(['acme-us-is-line-revenue-usd-2026-09-30-workpaper.csv']);
       expect(createdBlobs).toHaveLength(1);
-      const exportedText = await createdBlobs[0]!.text();
+      const exportedBytes = new Uint8Array(await createdBlobs[0]!.arrayBuffer());
+      expect(Array.from(exportedBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      const exportedText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(exportedBytes);
       expect(exportedText.startsWith(STATEMENT_DRILLDOWN_CSV_UTF8_BOM)).toBe(true);
       expect(exportedText).toContain('Northwind Holdings');
       expect(exportedText).not.toContain('Acme Buyer, Corp');
@@ -921,8 +929,8 @@ describe('StatementDrilldownSheet live search, filter, sort, subtotal, CSV expor
       // 1. Change lineCode -> resets search, filter, sort, status
       await renderGlobal({ lineCode: 'cost_of_goods_sold' });
       expect(container.querySelector('[data-testid="statement-drilldown-voucher-search"]')?.value).toBe('');
-      expect(container.querySelector('[data-testid="statement-drilldown-voucher-source-filter"]')?.value).toBe('all');
-      expect(container.querySelector('[data-testid="statement-drilldown-voucher-sort"]')?.value).toBe('amount_desc');
+      expect(selectedOptionValue(container.querySelector('[data-testid="statement-drilldown-voucher-source-filter"]'))).toBe('all');
+      expect(selectedOptionValue(container.querySelector('[data-testid="statement-drilldown-voucher-sort"]'))).toBe('amount_desc');
       expect(container.querySelector('[data-testid="statement-drilldown-csv-status"]')).toBeNull();
 
       // 2. Change statement -> resets state
@@ -937,14 +945,16 @@ describe('StatementDrilldownSheet live search, filter, sort, subtotal, CSV expor
         setControlValue(container.querySelector('[data-testid="statement-drilldown-voucher-source-filter"]')!, 'cash_bank');
       });
       await renderGlobal({ statement: 'b01', lineCode: 'cost_of_goods_sold', legalEntityId: ENTITY_B });
-      expect(container.querySelector('[data-testid="statement-drilldown-voucher-source-filter"]')?.value).toBe('all');
+      expect(selectedOptionValue(container.querySelector('[data-testid="statement-drilldown-voucher-source-filter"]'))).toBe('all');
 
-      // 4. Change slug -> resets state
+      // 4. Change slug -> refetches under org-scoped query key and resets sort state & order
       await act(async () => {
         setControlValue(container.querySelector('[data-testid="statement-drilldown-voucher-sort"]')!, 'amount_asc');
       });
+      expect(container.querySelector('[data-testid="statement-drilldown-voucher-0"]')?.textContent).toContain('BANK-2026-009');
       await renderGlobal({ slug: 'acme-uk', statement: 'b01', lineCode: 'cost_of_goods_sold', legalEntityId: ENTITY_B });
-      expect(container.querySelector('[data-testid="statement-drilldown-voucher-sort"]')?.value).toBe('amount_desc');
+      expect(selectedOptionValue(container.querySelector('[data-testid="statement-drilldown-voucher-sort"]'))).toBe('amount_desc');
+      expect(container.querySelector('[data-testid="statement-drilldown-voucher-0"]')?.textContent).toContain('INV-2026-001');
 
       // 5. Fail-closed orgMatchesSlug=false -> sheet closes, zero new RPC calls
       const callsBeforeBlock = testState.drilldownCalls.length;
@@ -1031,15 +1041,21 @@ describe('Wave 23-4 guardrails: i18n parity, SPDX, zero em dashes, zero VND drif
       expect(viKeys, `ledger.drilldown.${sub}`).toEqual(enKeys);
     }
 
-    const files = [
+    const prodFiles = [
       join(import.meta.dirname, '..', 'src', 'lib', 'statement-drilldown-csv.ts'),
       join(import.meta.dirname, '..', 'src', 'components', 'finance', 'statement-drilldown-sheet.tsx'),
+    ];
+    const allFiles = [
+      ...prodFiles,
       join(import.meta.dirname, '..', 'test', 'statement-drilldown-csv-filter.test.tsx'),
     ];
-    for (const file of files) {
+    for (const file of allFiles) {
       const src = readFileSync(file, 'utf8');
       expect(src.startsWith('// SPDX-License-Identifier: AGPL-3.0-only'), file).toBe(true);
       expect(src, file).not.toContain('\u2014');
+    }
+    for (const file of prodFiles) {
+      const src = readFileSync(file, 'utf8');
       expect(src, file).not.toMatch(/An Nhan|An Nhân|DOS Cloud/i);
     }
 

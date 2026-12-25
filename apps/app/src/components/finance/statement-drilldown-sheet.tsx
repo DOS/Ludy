@@ -14,6 +14,7 @@ import {
   type AccountingRegime,
   type StatementKind,
   type StatementLineDrilldown,
+  type StatementLineDrilldownVoucher,
   type StatementsVariance,
   type StatementTopMover,
   type StatementVarianceCommentaryOut,
@@ -63,6 +64,7 @@ import {
 
 const NUM = 'text-right tabular-nums';
 const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left leading-snug';
+const EMPTY_VOUCHERS: readonly StatementLineDrilldownVoucher[] = [];
 const ACTION_LINK_CLASS =
   'inline-flex min-h-11 max-w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-link whitespace-normal break-words transition-colors motion-reduce:transition-none hover:bg-muted/60 hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50';
 
@@ -205,8 +207,10 @@ export function StatementDrilldownSheet({
     [legalEntityId, target],
   );
 
+  const baseDrilldownOptions = orpc.ledger.statementLineDrilldown.queryOptions({ input: queryInput });
   const drilldownQuery = useQuery<StatementLineDrilldown>({
-    ...orpc.ledger.statementLineDrilldown.queryOptions({ input: queryInput }),
+    ...baseDrilldownOptions,
+    queryKey: [...baseDrilldownOptions.queryKey, slug],
     enabled: canOpen,
   });
 
@@ -237,7 +241,7 @@ export function StatementDrilldownSheet({
       : t('drilldown.periodRange', { from: f.date(target.fromDate), to: f.date(target.toDate) })
     : undefined;
 
-  const allVouchers = data?.vouchers ?? [];
+  const allVouchers = data?.vouchers ?? EMPTY_VOUCHERS;
   const sourceKindCounts = useMemo(
     () => countDrilldownVoucherSourceKinds(allVouchers),
     [allVouchers],
@@ -622,10 +626,10 @@ export function StatementDrilldownSheet({
                 <>
                   {/* Voucher Search, Source-Kind Filter & Exposure/Date Sort */}
                   <div
-                    className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-12"
+                    className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
                     data-testid="statement-drilldown-voucher-controls"
                   >
-                    <div className="min-w-0 space-y-1 sm:col-span-2 lg:col-span-5">
+                    <div className="min-w-0 space-y-1 sm:col-span-2">
                       <Label
                         htmlFor={`${sheetId}-voucher-search`}
                         className="text-xs font-medium text-muted-foreground"
@@ -648,7 +652,7 @@ export function StatementDrilldownSheet({
                         data-testid="statement-drilldown-voucher-search"
                       />
                     </div>
-                    <div className="min-w-0 space-y-1 lg:col-span-4">
+                    <div className="min-w-0 space-y-1">
                       <Label
                         htmlFor={`${sheetId}-voucher-source`}
                         className="text-xs font-medium text-muted-foreground"
@@ -678,7 +682,7 @@ export function StatementDrilldownSheet({
                         ))}
                       </NativeSelect>
                     </div>
-                    <div className="min-w-0 space-y-1 lg:col-span-3">
+                    <div className="min-w-0 space-y-1">
                       <Label
                         htmlFor={`${sheetId}-voucher-sort`}
                         className="text-xs font-medium text-muted-foreground"
@@ -725,7 +729,7 @@ export function StatementDrilldownSheet({
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
-                      <div className="text-right">
+                      <div className="text-left sm:text-right">
                         <p className="text-xs text-muted-foreground">{t('drilldown.subtotal.label')}</p>
                         <p
                           className="text-sm font-semibold text-foreground tabular-nums"
