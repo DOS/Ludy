@@ -189,7 +189,7 @@ export function ConversationCommentAutomationCard() {
           linkKind,
           linkSlug,
           enabled: shouldEnable,
-          approveNow: form.approveNow,
+          reapprove: form.approveNow,
         });
       } else {
         await client.conversations.createCommentRule({

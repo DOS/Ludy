@@ -641,7 +641,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     expect(autoHideBegin.action).toBe('call');
     await workerRt.execute(
       'kernel.conversation.hide_record',
-      { messageId: firstCandidate.inboundMessageId, callKey: autoHideBegin.callKey!, result: { kind: 'ok', hidden: true } },
+      { messageId: firstCandidate.inboundMessageId, callKey: autoHideBegin.callKey!, result: { kind: 'done' } },
       { actor: asSystem, orgId: o.orgId },
     );
     await rt.execute(
@@ -657,7 +657,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     expect(unhideBegin.action).toBe('call');
     await workerRt.execute(
       'kernel.conversation.hide_record',
-      { messageId: firstCandidate.inboundMessageId, callKey: unhideBegin.callKey!, result: { kind: 'ok', hidden: false } },
+      { messageId: firstCandidate.inboundMessageId, callKey: unhideBegin.callKey!, result: { kind: 'done' } },
       { actor: asSystem, orgId: o.orgId },
     );
     const msgAfterUnhide = await withAdmin(async (c) =>
