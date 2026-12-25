@@ -50,7 +50,15 @@ import {
   type ServicePackStatus,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { createMailMessage, isEmailUnsubscribed, isSuppressed, mailAddressHash } from '@ludy/kernel';
+import {
+  createMailMessage,
+  isEmailUnsubscribed,
+  isSuppressed,
+  mailAddressHash,
+  mailAddressHashes,
+  suppressedEmailHashes,
+  unsubscribedEmails,
+} from '@ludy/kernel';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { redeemPackInTrx, undoPackInTrx } from './service-packs.ts';
@@ -917,6 +925,21 @@ export const crmWakeGroupSessions = defineQuery({
       }
     }
 
+    const allCandidates: Array<{ email: string; partyId: string | null }> = [];
+    for (const list of candidatesBySession.values()) {
+      for (const cand of list) allCandidates.push({ email: cand.email, partyId: cand.party_id });
+    }
+    const emailHashMap =
+      allCandidates.length > 0 ? await mailAddressHashes(ctx, allCandidates.map((c) => c.email)) : new Map<string, string>();
+    const suppressedSet =
+      emailHashMap.size > 0
+        ? await suppressedEmailHashes(ctx, [...emailHashMap.values()], ['transactional', 'marketing'], ctx.now)
+        : new Set<string>();
+    const unsub =
+      allCandidates.length > 0
+        ? await unsubscribedEmails(ctx, allCandidates)
+        : { emails: new Set<string>(), partyIds: new Set<string>() };
+
     const openings: EngageWakeGroupSessions['openings'] = [];
     const underbooked48h: EngageWakeGroupSessions['underbooked48h'] = [];
 
@@ -929,11 +952,13 @@ export const crmWakeGroupSessions = defineQuery({
       if (unofferedSeats > 0) {
         const candidates = candidatesBySession.get(row.session_id) ?? [];
         for (const cand of candidates) {
-          const emailHash = await mailAddressHash(ctx, cand.email);
+          const emailHash = emailHashMap.get(cand.email);
+          const normEmail = cand.email.trim().toLowerCase();
           const suppressed =
-            (await isSuppressed(ctx, emailHash, 'transactional', ctx.now)) ||
-            (await isSuppressed(ctx, emailHash, 'marketing', ctx.now)) ||
-            (await isEmailUnsubscribed(ctx, cand.email, cand.party_id ?? undefined));
+            !emailHash ||
+            suppressedSet.has(emailHash) ||
+            unsub.emails.has(normEmail) ||
+            (cand.party_id !== null && unsub.partyIds.has(cand.party_id));
           if (!suppressed) {
             openings.push({
               sessionId: row.session_id,
@@ -1939,15 +1964,21 @@ export const groupSessionMarkDepositPaid = defineCommand({
       session.status === 'scheduled' &&
       lockedReg.status === 'cancelled' &&
       lockedReg.cancel_reason === 'hold_expired';
-    const needsSeatRestore = wasExpiredHoldCancel || holdExpired;
-    if (needsSeatRestore) {
+    let restoreSeat = wasExpiredHoldCancel || holdExpired;
+    let recordExpiredWithoutSeat = false;
+    if (restoreSeat) {
       const confirmedCount = await countConfirmedSeats(ctx, session.id, ctx.now);
       if (confirmedCount >= session.max_attendees) {
-        throw new DomainError(
-          'GROUP_SESSION_DEPOSIT_HOLD_EXPIRED',
-          409,
-          'Giữ chỗ đặt cọc đã hết hạn hoặc bị hủy và buổi học hiện đã đủ người; cần hoàn tiền cho khách hàng',
-        );
+        if (input.waive === true) {
+          throw new DomainError(
+            'GROUP_SESSION_DEPOSIT_HOLD_EXPIRED',
+            409,
+            'Giữ chỗ đặt cọc đã hết hạn hoặc bị hủy và buổi học hiện đã đủ người; cần hoàn tiền cho khách hàng',
+          );
+        }
+        // Record late bank transfer as paid on the cancelled expired-hold row without overselling so refunds stay tracked.
+        restoreSeat = false;
+        recordExpiredWithoutSeat = true;
       }
     }
 
@@ -1957,7 +1988,11 @@ export const groupSessionMarkDepositPaid = defineCommand({
       updated = await ctx.trx
         .updateTable('ludy_crm.group_session_registration')
         .set({
-          ...(needsSeatRestore ? { status: 'confirmed', cancelled_at: null, cancelled_by: null, cancel_reason: null } : {}),
+          ...(restoreSeat
+            ? { status: 'confirmed', cancelled_at: null, cancelled_by: null, cancel_reason: null }
+            : recordExpiredWithoutSeat
+              ? { status: 'cancelled', cancelled_at: lockedReg.cancelled_at ?? ctx.now, cancel_reason: 'hold_expired' }
+              : {}),
           deposit_status: nextStatus,
           deposit_paid_at: nextStatus === 'paid' ? ctx.now : null,
           deposit_expires_at: null,

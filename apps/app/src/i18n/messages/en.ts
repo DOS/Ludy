@@ -14870,6 +14870,8 @@ export const en = {
       maxSeatsSummary: 'Up to {count} attendees',
       pickSession: 'Choose an upcoming class or workshop',
       noUpcomingSessions: 'There are no upcoming sessions open for registration right now.',
+      previousPeriod: 'Previous',
+      nextPeriod: 'Next',
       remainingSeats: '{remaining}/{max} seats left',
       fullWaitlistBadge: 'Full · Waitlist open',
       fullClosedBadge: 'Full',

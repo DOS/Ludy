@@ -743,23 +743,46 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(reg3!.status).toBe('confirmed');
 
     // Now session is full (reg2 + reg3 = 2/2) and reg1 was auto-cancelled on expiry.
-    // Marking reg1 deposit paid must fail with 409 GROUP_SESSION_DEPOSIT_HOLD_EXPIRED instead of overselling!
+    // Waiving reg1 while session is full must fail with 409 GROUP_SESSION_DEPOSIT_HOLD_EXPIRED instead of overselling!
     await expect(
-      rt.execute('crm.group_session.mark_deposit_paid', { registrationId: reg1!.registrationId }, { actor, orgId }),
+      rt.execute('crm.group_session.mark_deposit_paid', { registrationId: reg1!.registrationId, waive: true }, { actor, orgId }),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_DEPOSIT_HOLD_EXPIRED', status: 409 });
 
-    // Free 1 seat by cancelling reg3 -> marking reg1 paid now restores reg1's seat cleanly without overselling.
-    await groupSessionPublicCancel(rt, slug, groupType.slug, { sessionToken: reg3!.token, action: 'cancel' });
-    const restored = await rt.execute<GroupSessionRegistrationView>(
+    // Recording a real late bank transfer on reg1 while session is full records depositStatus = 'paid'
+    // on the cancelled expired-hold row without overselling so refunds are tracked cleanly.
+    const latePaidFull = await rt.execute<GroupSessionRegistrationView>(
       'crm.group_session.mark_deposit_paid',
       { registrationId: reg1!.registrationId },
+      { actor, orgId },
+    );
+    expect(latePaidFull.status).toBe('cancelled');
+    expect(latePaidFull.depositStatus).toBe('paid');
+
+    // Expire reg3's hold and free a seat by cancelling reg2 -> marking reg3 paid now restores reg3 cleanly without overselling.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.group_session_registration
+            SET deposit_expires_at = pg_catalog.now() - interval '10 minutes'
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, reg3!.registrationId],
+      );
+    });
+    await groupSessionPublicCancel(rt, slug, groupType.slug, { sessionToken: reg2!.token, action: 'cancel' });
+    const restored = await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.mark_deposit_paid',
+      { registrationId: reg3!.registrationId },
       { actor, orgId },
     );
     expect(restored.status).toBe('confirmed');
     expect(restored.cancelledAt).toBeNull();
     expect(restored.depositStatus).toBe('paid');
 
-    // Add two waitlisted guests (w1, w2), then cancel reg2 so exactly 1 seat opens.
+    // Fill the second seat back with a staff attendee so session is 2/2, then add w1/w2 and free 1 seat.
+    const filler = await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.register_staff',
+      { sessionId: session.id, visitorName: 'Seat Filler', email: 'filler@guards.test' },
+      { actor, orgId },
+    );
     const w1 = await rt.execute<GroupSessionRegistrationView>(
       'crm.group_session.register_staff',
       { sessionId: session.id, visitorName: 'Wait 1', email: 'w1@guards.test', allowWaitlist: true },
@@ -770,7 +793,7 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
       { sessionId: session.id, visitorName: 'Wait 2', email: 'w2@guards.test', allowWaitlist: true },
       { actor, orgId },
     );
-    await groupSessionPublicCancel(rt, slug, groupType.slug, { sessionToken: reg2!.token, action: 'cancel' });
+    await rt.execute('crm.group_session.cancel_registration', { registrationId: filler.id }, { actor, orgId });
 
     const companyGrantId = randomUUID();
     await admin(async (c) => {
@@ -816,18 +839,25 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     const wakeAfter = await rt.query<EngageWakeGroupSessions>('crm.wake.group_sessions', {}, { actor: mcpActor, orgId });
     expect(wakeAfter.openings).toHaveLength(0);
 
-    // Rescheduling the session via crm.group_session.update updates title/startsAt/endsAt in public status polling.
-    const rescheduledStart = new Date(Date.now() + 9 * 86_400_000).toISOString();
-    const rescheduledEnd = new Date(Date.now() + 9 * 86_400_000 + 90 * 60_000).toISOString();
+    // Rescheduling the session via crm.group_session.update updates title/startsAt/endsAt in public status polling,
+    // and a 30-day public bookingPage window returns sessions more than 7 days out (> 7d).
+    const rescheduledStart = new Date(Date.now() + 14 * 86_400_000).toISOString();
+    const rescheduledEnd = new Date(Date.now() + 14 * 86_400_000 + 90 * 60_000).toISOString();
     await rt.execute(
       'crm.group_session.update',
       { sessionId: session.id, title: 'Deposit Guard Rescheduled', startsAt: rescheduledStart, endsAt: rescheduledEnd },
       { actor, orgId },
     );
-    const rescheduledStatus = await groupSessionPublicStatus(rt, slug, groupType.slug, { sessionToken: reg1!.token });
+    const rescheduledStatus = await groupSessionPublicStatus(rt, slug, groupType.slug, { sessionToken: reg3!.token });
     expect(rescheduledStatus?.title).toBe('Deposit Guard Rescheduled');
     expect(rescheduledStatus?.startsAt).toBe(rescheduledStart);
     expect(rescheduledStatus?.endsAt).toBe(rescheduledEnd);
+
+    const monthPage = await bookingView(rt, slug, groupType.slug, {
+      from: new Date().toISOString(),
+      to: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+    });
+    expect(monthPage?.sessions?.some((s) => s.id === session.id && s.title === 'Deposit Guard Rescheduled')).toBe(true);
 
     // Guest who self-cancels after deposit expiry (cancel_reason = 'guest') is NOT re-confirmed by mark_deposit_paid.
     const reg4 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
@@ -895,7 +925,7 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
       ),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_NOT_SCHEDULED', status: 409 });
 
-    // Once the session starts (starts_at <= now()), public self-cancellation is refused with 409 GROUP_SESSION_CLOSED.
+    // Once the session starts (starts_at <= now()), public bookingPage omits it and public self-cancellation returns 409 GROUP_SESSION_CLOSED.
     await admin(async (c) => {
       await c.query(
         `UPDATE ludy_crm.group_session
@@ -905,8 +935,13 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
         [orgId, session.id],
       );
     });
+    const inProgressPage = await bookingView(rt, slug, groupType.slug, {
+      from: new Date(Date.now() - 3_600_000).toISOString(),
+      to: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+    });
+    expect(inProgressPage?.sessions?.some((s) => s.id === session.id)).toBe(false);
     await expect(
-      groupSessionPublicCancel(rt, slug, groupType.slug, { sessionToken: reg1!.token, action: 'cancel' }),
+      groupSessionPublicCancel(rt, slug, groupType.slug, { sessionToken: reg3!.token, action: 'cancel' }),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_CLOSED', status: 409 });
   });
 });

@@ -104,6 +104,119 @@ export async function isSuppressed(ctx: Pick<CommandContext, 'trx' | 'orgId'>, h
   return stream === 'marketing' && softBouncePaused(ctx, hash, now);
 }
 
+// Batched suppression check matching isSuppressed() across a list of hashed addresses (zero N+1 loops).
+export async function suppressedEmailHashes(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  hashes: readonly string[],
+  streams: readonly MailStream[],
+  now: Date = new Date(),
+  source: string | null = null,
+): Promise<Set<string>> {
+  const unique = [...new Set(hashes)];
+  const suppressed = new Set<string>();
+  if (unique.length === 0) return suppressed;
+  const scopeSet = new Set<MailScope>(['all']);
+  if (streams.includes('marketing')) scopeSet.add('marketing');
+  for (const s of suppressionScopesForSource(source)) scopeSet.add(s);
+  const scopes = [...scopeSet];
+
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.mail_suppression')
+    .select('to_hash')
+    .distinct()
+    .where('org_id', '=', ctx.orgId)
+    .where('to_hash', 'in', unique)
+    .where('scope', 'in', scopes)
+    .where('lifted_at', 'is', null)
+    .execute();
+  for (const r of rows) suppressed.add(r.to_hash);
+
+  if (streams.includes('marketing')) {
+    const remaining = unique.filter((h) => !suppressed.has(h));
+    if (remaining.length > 0) {
+      const since = new Date(now.getTime() - SOFT_BOUNCE_PAUSE_MS - SOFT_BOUNCE_WINDOW_MS);
+      const { rows: bounceRows } = await sql<{ to_hash: string; at: Date }>`
+        SELECT m.to_hash, e.occurred_at AS at
+          FROM ludy_kernel.mail_event e
+          JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
+         WHERE e.org_id = ${ctx.orgId}::uuid
+           AND m.to_hash = ANY(${remaining}::text[])
+           AND e.kind = 'bounce_soft'
+           AND e.occurred_at >= ${since}
+         ORDER BY m.to_hash, e.occurred_at ASC`.execute(ctx.trx);
+      const byHash = new Map<string, Date[]>();
+      for (const br of bounceRows) {
+        const list = byHash.get(br.to_hash) ?? [];
+        list.push(br.at instanceof Date ? br.at : new Date(br.at));
+        byHash.set(br.to_hash, list);
+      }
+      for (const [hash, times] of byHash.entries()) {
+        const paused = times.some(
+          (at, i) =>
+            i >= SOFT_BOUNCE_LIMIT - 1 &&
+            at.getTime() >= now.getTime() - SOFT_BOUNCE_PAUSE_MS &&
+            at.getTime() - (times[i - SOFT_BOUNCE_LIMIT + 1]?.getTime() ?? Number.NEGATIVE_INFINITY) < SOFT_BOUNCE_WINDOW_MS,
+        );
+        if (paused) suppressed.add(hash);
+      }
+    }
+  }
+  return suppressed;
+}
+
+// Batched fail-closed unsubscribe check matching isEmailUnsubscribed() for email/party pairs (zero N+1 loops).
+export async function unsubscribedEmails(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  candidates: ReadonlyArray<{ email: string; partyId?: string | null }>,
+): Promise<{ emails: Set<string>; partyIds: Set<string> }> {
+  const uniqueEmails = [...new Set(candidates.map((c) => c.email.trim().toLowerCase()).filter(Boolean))];
+  const uniquePartyIds = [...new Set(candidates.map((c) => c.partyId).filter((id): id is string => Boolean(id)))];
+  const emails = new Set<string>();
+  const partyIds = new Set<string>();
+  if (uniqueEmails.length === 0 && uniquePartyIds.length === 0) return { emails, partyIds };
+  const { rows } = await sql<{
+    value_norm: string;
+    party_id: string | null;
+    canonical_party_id: string | null;
+    company_id: string | null;
+  }>`
+    SELECT DISTINCT cp.value_norm,
+           p.id AS party_id,
+           COALESCE(p.duplicate_of, p.id) AS canonical_party_id,
+           p.company_id
+      FROM ludy_kernel.contact_point cp
+      JOIN ludy_email.subscription sub
+        ON sub.org_id = cp.org_id
+       AND sub.contact_point_id = cp.id
+       AND sub.status = 'unsubscribed'
+      LEFT JOIN ludy_kernel.party p
+        ON p.org_id = cp.org_id
+       AND p.id = cp.party_id
+       AND p.erased_at IS NULL
+     WHERE cp.org_id = ${ctx.orgId}::uuid
+       AND cp.kind = 'email'
+       AND cp.erased_at IS NULL
+       AND (
+         (${uniqueEmails.length > 0} AND cp.value_norm = ANY(${uniqueEmails}::text[]))
+         OR (
+           ${uniquePartyIds.length > 0}
+           AND p.id IS NOT NULL
+           AND (
+             p.id = ANY(${uniquePartyIds}::uuid[])
+             OR COALESCE(p.duplicate_of, p.id) = ANY(${uniquePartyIds}::uuid[])
+             OR p.company_id = ANY(${uniquePartyIds}::uuid[])
+           )
+         )
+       )`.execute(ctx.trx);
+  for (const r of rows) {
+    emails.add(r.value_norm);
+    if (r.party_id) partyIds.add(r.party_id);
+    if (r.canonical_party_id) partyIds.add(r.canonical_party_id);
+    if (r.company_id) partyIds.add(r.company_id);
+  }
+  return { emails, partyIds };
+}
+
 // Returns the subset of canonical party IDs that have at least one unsubscribed Email subscription
 // (checked only when the Email module is installed, under the caller's tenant RLS; #6831).
 export async function unsubscribedEmailPartyIds(

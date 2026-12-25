@@ -1163,10 +1163,14 @@ function PublicGroupSessionDepositPanel({
 
 // Public group session picker, registration form, and self-service status/cancel view (#12628, Wave H2).
 // Displays strictly remaining seat counts (remainingSeats/maxAttendees), never other attendees' PII.
+const GROUP_WINDOW_DAYS = 30;
+const GROUP_WINDOW_CHUNKS = 2;
+const GROUP_MAX_WINDOW_INDEX = 5;
+
 function GroupSessionBook({
   path,
   zone,
-  sessions,
+  sessions: initialSessions,
   siteKey,
   onRefresh,
 }: {
@@ -1179,6 +1183,8 @@ function GroupSessionBook({
   const t = useTranslations('booking');
   const { locale } = useLocaleSetting();
   const storageKey = `ludy:gs:${path}`;
+  const [now] = useState(() => Date.now());
+  const [windowIndex, setWindowIndex] = useState(0);
   const [selected, setSelected] = useState<PublicGroupSession | null>(null);
   const [form, setForm] = useState({ name: '', email: '', phone: '', note: '' });
   const [check, setCheck] = useState<string | null>(null);
@@ -1191,6 +1197,30 @@ function GroupSessionBook({
       return null;
     }
   });
+
+  // Fetch successive 30-day windows (strictly within the API's 31-day cap) so classes scheduled
+  // more than 7 days out are immediately visible and visitors can browse further ahead.
+  const sessionsQuery = useQuery({
+    queryKey: ['public-group-sessions', path, windowIndex],
+    queryFn: async (): Promise<PublicGroupSession[]> => {
+      const dayMs = 86_400_000;
+      const baseMs = now + windowIndex * GROUP_WINDOW_CHUNKS * GROUP_WINDOW_DAYS * dayMs;
+      const chunks = Array.from({ length: GROUP_WINDOW_CHUNKS }, (_, idx) => {
+        const from = new Date(baseMs + idx * GROUP_WINDOW_DAYS * dayMs).toISOString();
+        const to = new Date(baseMs + (idx + 1) * GROUP_WINDOW_DAYS * dayMs).toISOString();
+        return call<Page>(`${path}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+      });
+      const pages = await Promise.all(chunks);
+      const seen = new Map<string, PublicGroupSession>();
+      for (const p of pages) {
+        for (const s of p?.sessions ?? []) {
+          seen.set(s.id, s);
+        }
+      }
+      return [...seen.values()].sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
+    },
+  });
+  const sessions = sessionsQuery.data ?? (windowIndex === 0 ? initialSessions : []);
 
   const fields = useFieldErrors<'name' | 'email'>((field) => {
     if (field === 'name') return form.name.trim() ? null : t('nameRequired');
@@ -1207,6 +1237,7 @@ function GroupSessionBook({
         } catch {
           // Ignore storage errors in restricted browsing modes.
         }
+        void sessionsQuery.refetch();
         onRefresh();
       }
     },
@@ -1237,6 +1268,7 @@ function GroupSessionBook({
       post<PublicGroupSessionCancelResult>(path, { sessionToken, action: 'cancel' }),
     onSuccess: () => {
       void statusQuery.refetch();
+      void sessionsQuery.refetch();
       onRefresh();
     },
   });
@@ -1350,6 +1382,7 @@ function GroupSessionBook({
               } catch {
                 // Ignore storage errors.
               }
+              void sessionsQuery.refetch();
               onRefresh();
             }}
           >
@@ -1453,8 +1486,38 @@ function GroupSessionBook({
 
   return (
     <div className="space-y-3" data-testid="public-group-session-list">
-      <p className="text-sm font-medium text-foreground">{t('groupSessions.pickSession')}</p>
-      {sessions.length === 0 ? (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-medium text-foreground">{t('groupSessions.pickSession')}</p>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            disabled={windowIndex === 0}
+            onClick={() => setWindowIndex((w) => Math.max(0, w - 1))}
+            data-testid="public-group-session-prev-period"
+          >
+            {t('groupSessions.previousPeriod')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            disabled={windowIndex >= GROUP_MAX_WINDOW_INDEX}
+            onClick={() => setWindowIndex((w) => Math.min(GROUP_MAX_WINDOW_INDEX, w + 1))}
+            data-testid="public-group-session-next-period"
+          >
+            {t('groupSessions.nextPeriod')}
+          </Button>
+        </div>
+      </div>
+      {sessionsQuery.isLoading && sessions.length === 0 ? (
+        <SlotsSkeleton />
+      ) : sessionsQuery.error && sessions.length === 0 ? (
+        <RetryError error={sessionsQuery.error} onRetry={() => void sessionsQuery.refetch()} />
+      ) : sessions.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('groupSessions.noUpcomingSessions')}</p>
       ) : (
         <ul className="space-y-2">

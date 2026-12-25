@@ -272,7 +272,7 @@ BEGIN
         AND gs.status = 'scheduled'
         AND gs.starts_at >= p_from
         AND gs.starts_at < p_to
-        AND gs.ends_at > pg_catalog.now()
+        AND gs.starts_at > pg_catalog.now()
       ORDER BY gs.starts_at ASC, gs.id ASC
       LIMIT 60
     ) s;

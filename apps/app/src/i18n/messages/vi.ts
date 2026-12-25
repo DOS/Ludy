@@ -14899,6 +14899,8 @@ export const vi = {
       maxSeatsSummary: 'Tối đa {count} học viên',
       pickSession: 'Chọn buổi học / workshop sắp diễn ra',
       noUpcomingSessions: 'Hiện chưa có buổi học nào đang mở đăng ký.',
+      previousPeriod: 'Kỳ trước',
+      nextPeriod: 'Kỳ sau',
       remainingSeats: 'Còn {remaining}/{max} chỗ',
       fullWaitlistBadge: 'Hết chỗ · Danh sách chờ',
       fullClosedBadge: 'Đã đủ chỗ',

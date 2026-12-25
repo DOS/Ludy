@@ -586,6 +586,83 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     // Revoked capability token no longer works on public status lookup.
     expect(await groupSessionPublicStatus(rt, orgErase.slug, et.slug, { sessionToken: reg!.token })).toBeNull();
 
+    // Unlinked public waitlisted guest (party_id IS NULL, no matching party or booking) with a pending waitlist offer proposal:
+    // PDPL erasure must scrub PII, cancel the waitlisted row so it cannot block open seats, AND invoke engage_proposal_erase_gone()
+    // so the pending proposal payload becomes {"erased": true} and status becomes 'rejected'.
+    const regFiller = await groupSessionPublicRegister(rt, orgErase.slug, et.slug, {
+      sessionId: session.id,
+      name: 'Seat Two Guest',
+      email: 'seat-two@pdpl.test',
+    });
+    expect(regFiller?.status).toBe('confirmed');
+    const unlinkedEmail = 'unlinked-waitlist@pdpl.test';
+    const regWaitUnlinked = await groupSessionPublicRegister(rt, orgErase.slug, et.slug, {
+      sessionId: session.id,
+      name: 'Unlinked Waitlist Guest',
+      email: unlinkedEmail,
+    });
+    expect(regWaitUnlinked?.status).toBe('waitlisted');
+
+    const proposalId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
+         VALUES ($1::uuid, $2::uuid, 'crm.group_session_waitlist_offer', 'crm.group_session.send_waitlist_offer_approved', 'pending', 'Waitlist Offer', $3::jsonb, ARRAY[$4::uuid], '[]'::jsonb)`,
+        [
+          orgErase.orgId,
+          proposalId,
+          JSON.stringify({
+            registrationId: regWaitUnlinked!.registrationId,
+            subject: 'Private waitlist offer subject',
+            body: 'Private waitlist offer body',
+          }),
+          orgErase.owner,
+        ],
+      );
+    });
+
+    await rt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: unlinkedEmail, idempotencyKey: randomUUID() },
+      { actor: asUser(orgErase.owner, true), orgId: orgErase.orgId },
+    );
+
+    await admin(async (c) => {
+      const waitRow = await c.query<{
+        status: string;
+        waitlist_position: number | null;
+        cancel_reason: string | null;
+        email: string | null;
+        request_token_sha256: Buffer | null;
+      }>(
+        `SELECT status, waitlist_position, cancel_reason, email, request_token_sha256
+           FROM ludy_crm.group_session_registration
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgErase.orgId, regWaitUnlinked!.registrationId],
+      );
+      expect(waitRow.rows[0]?.status).toBe('cancelled');
+      expect(waitRow.rows[0]?.waitlist_position).toBeNull();
+      expect(waitRow.rows[0]?.cancel_reason).toBe('erased');
+      expect(waitRow.rows[0]?.email).toBeNull();
+      expect(waitRow.rows[0]?.request_token_sha256).toBeNull();
+
+      const propRow = await c.query<{ status: string; payload: unknown }>(
+        `SELECT status, payload FROM ludy_kernel.proposal WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgErase.orgId, proposalId],
+      );
+      expect(propRow.rows[0]?.status).toBe('rejected');
+      expect(propRow.rows[0]?.payload).toEqual({ erased: true });
+    });
+
+    // Freeing a seat after erasing the waitlisted guest allows a new public guest to get a confirmed seat directly.
+    await groupSessionPublicCancel(rt, orgErase.slug, et.slug, { sessionToken: regFiller!.token, action: 'cancel' });
+    const regAfterErase = await groupSessionPublicRegister(rt, orgErase.slug, et.slug, {
+      sessionId: session.id,
+      name: 'Fresh Guest',
+      email: 'fresh-guest@pdpl.test',
+    });
+    expect(regAfterErase?.status).toBe('confirmed');
+
     // org_purge deletes group_session_registration and group_session for purged org only.
     const dayMs = 86_400_000;
     await admin(async (c) => {
@@ -617,7 +694,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
         `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
       );
       expect(r.rows[0]?.outcome).toBe('ok');
-      expect(r.rows[0]?.counts.deleted['ludy_crm.group_session_registration']).toBe(1);
+      expect(r.rows[0]?.counts.deleted['ludy_crm.group_session_registration']).toBe(4);
       expect(r.rows[0]?.counts.deleted['ludy_crm.group_session']).toBe(1);
       await wClient.query('COMMIT');
     } finally {
