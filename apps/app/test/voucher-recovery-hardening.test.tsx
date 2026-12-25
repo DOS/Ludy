@@ -454,6 +454,27 @@ describe('voucher recovery multi-currency exposure, deterministic sort, and Glob
     ]);
     // Input array was never mutated
     expect(input).toEqual(snapshot);
+
+    // Identical instants in different timezone representations fall through to amount tie-breaker
+    const sameInstantUtc = makeItem({
+      id: '0190a000-0000-7000-8000-000000000104',
+      reference: 'INV-SAME-SMALL',
+      amount: '100',
+      reversedDate: '2026-11-22',
+      reversedAt: '2026-11-22T08:00:00.000Z',
+    });
+    const sameInstantPlus7 = makeItem({
+      id: '0190a000-0000-7000-8000-000000000105',
+      reference: 'INV-SAME-BIG',
+      amount: '500',
+      reversedDate: '2026-11-22',
+      reversedAt: '2026-11-22T15:00:00.000+07:00',
+    });
+    expect(
+      sortVoucherRecoveryItems([sameInstantUtc, sameInstantPlus7], 'newestReversed').map(
+        (i) => i.reference,
+      ),
+    ).toEqual(['INV-SAME-BIG', 'INV-SAME-SMALL']);
   });
 
   it('uses local calendar ISO date for Global org CSV filenames while preserving vietnamToday() for VN orgs', () => {

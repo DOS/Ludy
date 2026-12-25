@@ -180,7 +180,7 @@ function compareTimestampDesc(a: string, b: string): number {
   const parsedB = Date.parse(b);
   const aFinite = Number.isFinite(parsedA);
   const bFinite = Number.isFinite(parsedB);
-  if (aFinite && bFinite && parsedA !== parsedB) {
+  if (aFinite && bFinite) {
     return parsedB - parsedA;
   }
   if (aFinite && !bFinite) return -1;
