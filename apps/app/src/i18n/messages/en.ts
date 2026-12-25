@@ -64043,6 +64043,7 @@ export const en = {
       submittingButton: 'Cloning...',
       successToast: 'Cloned contract for the new counterparty. Review draft before sending.',
       draftCreatedUnchangedToast: 'Draft created. Edit recipients in draft before sending.',
+      resumingDraftNotice: 'Draft already created. Retry now to finish swapping the counterparty, or close to review it in envelopes.',
       partialWarningToast: 'Draft created, but counterparty swap was incomplete. Check signers in draft.',
     },
     renewalCompare: {

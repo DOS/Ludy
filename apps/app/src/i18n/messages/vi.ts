@@ -64076,6 +64076,7 @@ export const vi = {
       submittingButton: 'Đang tạo bản sao...',
       successToast: 'Đã tạo bản sao cho đối tác mới. Vui lòng kiểm tra trước khi gửi ký.',
       draftCreatedUnchangedToast: 'Đã tạo bản nháp mới. Hãy chỉnh người nhận trong bản nháp trước khi gửi.',
+      resumingDraftNotice: 'Bản nháp đã được tạo. Thử lại để hoàn tất đổi đối tác, hoặc đóng để mở bản nháp trong danh sách.',
       partialWarningToast: 'Đã tạo bản nháp nhưng chưa đổi xong đối tác. Hãy kiểm tra người ký trong bản nháp.',
     },
     renewalCompare: {

@@ -27,7 +27,7 @@ import {
   validateVietnamMst,
   type VietnamMstErrorCode,
 } from '../../features/sign/vietnam-mst.ts';
-import { errorMessage, getCurrentOrg } from '../../lib/api.ts';
+import { errorMessage, getCurrentOrg, queryClient } from '../../lib/api.ts';
 import {
   formatSignSessionError,
   readVerifiedSession,
@@ -46,10 +46,6 @@ import {
 import type { SignDeliveryMode } from '../../lib/sign-fields.ts';
 import { neutralizeClientContractText } from '../../lib/sign-starter-pdf.ts';
 import { ErrorText } from '../ui.tsx';
-
-export const CLONE_COUNTERPARTY_ELIGIBLE_STATUSES = ['sent', 'in_progress', 'completed'] as const;
-
-export type CloneCounterpartyEligibleStatus = (typeof CLONE_COUNTERPARTY_ELIGIBLE_STATUSES)[number];
 
 export interface CloneForCounterpartyCompletedResult {
   readonly envelopeId: string;
@@ -71,13 +67,6 @@ export interface CloneForCounterpartyModalProps {
   fields: readonly SignFieldRecord[];
   onCompleted: (result: CloneForCounterpartyCompletedResult) => void;
 }
-
-export type CloneCounterpartyFieldError =
-  | 'title_required'
-  | 'name_required'
-  | 'email_required'
-  | 'email_invalid'
-  | `mst_${VietnamMstErrorCode}`;
 
 export interface CloneCounterpartyFormValues {
   readonly title: string;
@@ -101,8 +90,16 @@ export interface CloneCounterpartyValidationResult {
 
 const PHONE_MIN_CHARS = 6;
 const PHONE_MAX_CHARS = 32;
-const INLINE_MST_PAREN_RE = /\s*\(\s*MST\s*[:\-.]?\s*\d{10}(?:-\d{3})?\s*\)/gi;
-const INLINE_MST_SEGMENT_RE = /\s*(?:[-/,|]\s*)?\bMST\s*[:\-.]?\s*\d{10}(?:-\d{3})?\b/gi;
+const MST_PREFIX_SRC = '(?:mst|mã\\s*số\\s*thuế|ma\\s*so\\s*thue|tax\\s*(?:code|id))';
+const MST_DIGITS_SRC = '(?:\\d[\\s.-]?){9}\\d(?:[\\s.-]?(?:\\d[\\s.-]?){2}\\d)?';
+const INLINE_MST_PAREN_RE = new RegExp(
+  `\\s*\\(\\s*${MST_PREFIX_SRC}\\s*[:\\-.]?\\s*${MST_DIGITS_SRC}\\s*\\)`,
+  'giu',
+);
+const INLINE_MST_SEGMENT_RE = new RegExp(
+  `\\s*(?:[-/,|]\\s*)?(?<![\\p{L}\\p{N}_])${MST_PREFIX_SRC}\\s*[:\\-.]?\\s*${MST_DIGITS_SRC}(?![\\d])`,
+  'giu',
+);
 const COUNTERPARTY_ROLE_HINT_RE =
   /(?<![\p{L}\p{N}_])(bên\s*b|ben\s*b|khách\s*hàng|khach\s*hang|đối\s*tác|doi\s*tac|nhà\s*cung\s*cấp|nha\s*cung\s*cap|party\s*b|customer|client|vendor|supplier|counterparty)(?![\p{L}\p{N}_])/iu;
 
@@ -679,6 +676,11 @@ export function CloneForCounterpartyModal({
 
   const handleClose = () => {
     if (submitting) return;
+    if (createdDraftIdRef.current) {
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+      createdDraftIdRef.current = null;
+      setResumingDraftId(null);
+    }
     openGenRef.current += 1;
     onOpenChange(false);
     window.setTimeout(() => {
@@ -691,7 +693,7 @@ export function CloneForCounterpartyModal({
   const handleNameChange = (nextName: string) => {
     setName(nextName);
     setSubmitError(null);
-    if (!titleEdited) {
+    if (!titleEdited && resumingDraftId === null) {
       setTitle(buildFreshCounterpartyDefaultTitle(envelopeTitle, nextName, locale));
     }
   };
@@ -1084,6 +1086,12 @@ export function CloneForCounterpartyModal({
                 </div>
               </div>
             </div>
+          ) : null}
+
+          {resumingDraftId ? (
+            <Alert data-testid="sign-clone-cp-resuming-notice">
+              <AlertDescription>{t('resumingDraftNotice')}</AlertDescription>
+            </Alert>
           ) : null}
 
           {submitError ? <ErrorText>{submitError}</ErrorText> : null}

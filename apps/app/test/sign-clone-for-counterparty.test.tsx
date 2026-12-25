@@ -150,6 +150,10 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
   it('strips old counterparty MST (including hand-typed variants) from role label so previous MST never leaks', () => {
     expect(buildFreshCounterpartyRoleLabel('Bên B (MST 0312345678)', '')).toBe('Bên B');
     expect(buildFreshCounterpartyRoleLabel('Bên B - MST: 0312345678', '')).toBe('Bên B');
+    expect(buildFreshCounterpartyRoleLabel('Bên B (Mã số thuế 0312345678)', '')).toBe('Bên B');
+    expect(buildFreshCounterpartyRoleLabel('Bên B - MST: 0312 345 678', '0123456787')).toBe(
+      'Bên B (MST 0123456787)',
+    );
     expect(buildFreshCounterpartyRoleLabel('Bên B (MST: 0312345678-001)', '0123456787')).toBe(
       'Bên B (MST 0123456787)',
     );
