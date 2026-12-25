@@ -455,6 +455,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle.update',
       'projects.dependency.add',
       'projects.dependency.remove',
+      'projects.equipment_advisor.apply_proposal',
       'projects.equipment_asset.create',
       'projects.equipment_asset.delete',
       'projects.equipment_asset.update',
@@ -756,6 +757,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle_summary_source',
       'projects.dependency.list',
       'projects.embeds.resolve',
+      'projects.equipment_advisor.source',
       'projects.equipment_asset.get',
       'projects.equipment_asset.list',
       'projects.equipment_checkout.get',
@@ -1018,6 +1020,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.subcontract.apply_proposal' ||
         command.name === 'projects.material_receipt.apply_proposal' ||
         command.name === 'projects.punch_handover.apply_proposal' ||
+        command.name === 'projects.equipment_advisor.apply_proposal' ||
         command.name === 'projects.warranty.request_retention_release' ||
         command.name === 'projects.warranty.spawn_maintenance_task'
       ) {
