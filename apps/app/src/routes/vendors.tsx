@@ -563,7 +563,7 @@ function VendorsPageBody({
         </div>
       </div>
       <p className="sr-only" role="status" aria-live="polite" data-testid="vendors-live-status">
-        {!showSkeleton && !vendors.error && rows.length === 0
+        {!showSkeleton && !orgFailed && !vendors.error && rows.length === 0
           ? isGlobalOrg
             ? t('filters.summaryAllGlobal', { count: 0, missingTaxCount: 0, missingAccountCount: 0 })
             : t('filters.summaryAll', { count: 0, missingTaxCount: 0, missingAccountCount: 0 })
