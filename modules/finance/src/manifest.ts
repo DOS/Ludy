@@ -140,6 +140,9 @@ export const financeManifest = defineModule({
       // Recurring fixed-expense voucher generation log and templates (#7929, Wave 65a; Refs #7892): label is the owner's own words and may name a person (landlord, contractor), so it is classified pii.
       recurring_expense_generation: columns(['org_id', 'id', 'legal_entity_id', 'template_id', 'period_ym', 'proposal_id', 'created_by', 'created_at']),
       recurring_expense_template: columns(['org_id', 'id', 'legal_entity_id', 'category', 'voucher_type', 'amount', 'party_id', 'expense_account', 'cash_account', 'day_of_month', 'active', 'created_by', 'created_at', 'updated_at'], { label: 'pii' }),
+      // Recurring customer invoice templates and append-only period generation log (#12904, Wave 25-5): label is the owner's own words and may name a person, so it is classified pii.
+      recurring_invoice_generation: columns(['org_id', 'id', 'legal_entity_id', 'template_id', 'period_ym', 'einvoice_draft_id', 'payment_collection_intent_id', 'created_by', 'created_at']),
+      recurring_invoice_template: columns(['org_id', 'id', 'legal_entity_id', 'party_id', 'frequency', 'day_of_month', 'currency', 'lines_json', 'auto_payment_link', 'active', 'created_by', 'created_at', 'updated_at'], { label: 'pii' }),
       // Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099): name, buyer details, and note may name a person and are classified accordingly.
       recurring_sales_invoice: columns(['org_id', 'id', 'legal_entity_id', 'status', 'cadence', 'day_of_month', 'start_date', 'end_date', 'next_run_on', 'last_run_on', 'series_id', 'currency', 'buyer_kind', 'buyer_party_id', 'lines', 'created_by', 'created_at', 'updated_at'], { name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_name: 'pii', buyer_address: 'contact', buyer_email: 'contact', note: 'pii' }),
       recurring_sales_invoice_run: columns(['org_id', 'id', 'legal_entity_id', 'schedule_id', 'billing_period', 'run_date', 'trigger_kind', 'status', 'einvoice_draft_id', 'error_code', 'created_by', 'created_at']),
@@ -214,6 +217,8 @@ export const financeManifest = defineModule({
     { type: 'finance.payment_reminder_log', table: 'payment_reminder_log', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.period_carry_forward', table: 'period_carry_forward', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.recurring_invoice_template', table: 'recurring_invoice_template', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.recurring_invoice_generation', table: 'recurring_invoice_generation', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.recurring_sales_invoice', table: 'recurring_sales_invoice', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.recurring_sales_invoice_run', table: 'recurring_sales_invoice_run', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_item', table: 'stock_item', legalEntityScoped: true, audit: 'command' },
