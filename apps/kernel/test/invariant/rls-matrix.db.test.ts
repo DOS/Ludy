@@ -233,6 +233,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_crm.affiliate_partner',
   // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table.
   'ludy_crm.lifecycle_reminder',
+  // #12849 (Wave I5, Step 0): opted-in contacts waiting for a sold-out mini-catalog item. Lands before its table.
+  'ludy_crm.restock_waitlist',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -270,13 +272,12 @@ const PENDING_TABLES = new Set<string>([
   // #10102 (Wave 5C-B1, Step 0 #10109 -> Slice 1; Refs #10099): ludy_finance.employee_advance, ludy_finance.expense_claim, and ludy_finance.expense_claim_line graduated to active RLS checks.
   // #10100 (Wave 5C-A1, Step 1; Refs #10099): ludy_finance.recurring_sales_invoice and ludy_finance.recurring_sales_invoice_run graduated to active RLS checks in Step 1.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_finance.partner_access_audit graduated to active APPEND_ONLY RLS checks.
-  // #12907 (Wave 25-0 Step 0): pre-registered Wave 25-1 (#12908 Tingee live payment collection hooks & notices), Wave 25-5 (#12904 recurring customer invoices), and Wave 25-6 (#12905 external accountant period review hub). Land before their tables.
+  // #12907 (Wave 25-0 Step 0): pre-registered Wave 25-1 (#12908 Tingee live payment collection hooks & notices) and Wave 25-6 (#12905 external accountant period review hub). Land before their tables.
+  // #12904 (Wave 25-5): ludy_finance.recurring_invoice_template and ludy_finance.recurring_invoice_generation graduated to active RLS checks.
   'ludy_finance.payment_collection_hook',
   'ludy_finance.payment_collection_webhook_notice',
   'ludy_finance.period_review_query',
   'ludy_finance.period_review_signoff',
-  'ludy_finance.recurring_invoice_generation',
-  'ludy_finance.recurring_invoice_template',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -4053,6 +4054,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'salutation = salutation' },
+  },
+  // #12849 (Wave I5, Step 0): one opted-in contact waiting for a sold-out mini-catalog item (org_id, PRIMARY KEY (org_id, id), composite FKs, contact details only on the linked
+  // party, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.restock_waitlist': {
+    make: (o) => {
+      const page = socialLandingPageRow(o);
+      const item = randomUUID();
+      const party = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: party, name: 'RLS restock waitlist party' } },
+          { table: 'ludy_social.landing_page', values: page },
+          {
+            table: 'ludy_social.landing_page_catalog_item',
+            values: { org_id: o.id, id: item, page_id: page.id, source_kind: 'custom', display_title: 'RLS restock item', unit_price: '100000', created_by: o.owner },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, catalog_item_id: item, party_id: party, status: 'waiting', consent_version: 'v1-draft-pending-62' },
+      };
+    },
+    update: { set: 'status = status' },
   },
   // #12304 (Wave E2, graduated from Step 0 #12317): recurring CRM retainers linked to a won deal or confirmed sales order (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.retainer': {

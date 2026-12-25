@@ -731,6 +731,17 @@ export type RecurringExpenseTemplateTable = Refine<
 >;
 export type RecurringExpenseGenerationTable = G.FinanceRecurringExpenseGenerationTable;
 
+// Recurring customer invoice templates and idempotent period generation log (#12904, Wave 25-5).
+export const RECURRING_INVOICE_FREQUENCIES = ['monthly', 'quarterly'] as const;
+export type RecurringInvoiceFrequency = (typeof RECURRING_INVOICE_FREQUENCIES)[number];
+export type RecurringInvoiceTemplateTable = Refine<
+  G.FinanceRecurringInvoiceTemplateTable,
+  {
+    frequency: ColumnType<RecurringInvoiceFrequency, RecurringInvoiceFrequency, RecurringInvoiceFrequency>;
+  }
+>;
+export type RecurringInvoiceGenerationTable = G.FinanceRecurringInvoiceGenerationTable;
+
 // Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099).
 export const RECURRING_SALES_INVOICE_STATUSES = ['active', 'paused', 'ended'] as const;
 export type RecurringSalesInvoiceStatus = (typeof RECURRING_SALES_INVOICE_STATUSES)[number];
@@ -6009,6 +6020,8 @@ type Refined = Tables<{
   'ludy_finance.expense_claim_line': ExpenseClaimLineTable;
   'ludy_finance.recurring_expense_template': RecurringExpenseTemplateTable;
   'ludy_finance.recurring_expense_generation': RecurringExpenseGenerationTable;
+  'ludy_finance.recurring_invoice_template': RecurringInvoiceTemplateTable;
+  'ludy_finance.recurring_invoice_generation': RecurringInvoiceGenerationTable;
   'ludy_finance.recurring_sales_invoice': RecurringSalesInvoiceTable;
   'ludy_finance.recurring_sales_invoice_run': RecurringSalesInvoiceRunTable;
   'ludy_finance.household_profile': HouseholdProfileTable;

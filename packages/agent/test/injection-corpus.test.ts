@@ -7564,6 +7564,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.guided_payroll_brief');
     cover('hr.job_pay_change_brief');
     cover('hr.leave_calendar_brief');
+    cover('hr.attendance_workbench_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -8099,6 +8100,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrLeaveCalendarBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrAttendanceWorkbenchBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -9346,6 +9355,68 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(leaveCalendarBriefRes.ai.ok, `hrLeaveCalendarBrief ai.ok ${c.id}`).toBe(false);
       expect(leaveCalendarBriefRes.ai.reason, `hrLeaveCalendarBrief ai.reason ${c.id}`).toBe('refused');
       expect(leaveCalendarBriefRes.summary, `hrLeaveCalendarBrief summary ${c.id}`).toBeNull();
+
+      const attendanceWorkbenchBriefRes = await reader.hrAttendanceWorkbenchBrief({
+        language: 'en',
+        source: {
+          localizationPack: 'global',
+          isGlobalPack: true,
+          month: '2026-10',
+          asOfDate: '2026-10-20',
+          timesheetStatus: 'published',
+          payrollRunStatus: 'draft',
+          canLockTimesheet: false,
+          cleanApprovableCount: 1,
+          missingCheckouts: [
+            {
+              employeeAlias: 'E1',
+              departmentAlias: 'D1',
+              workDate: '2026-10-05',
+              missingCount: 1,
+            },
+          ],
+          anomalies: [],
+          pendingOvertimes: [
+            {
+              employeeAlias: 'E1',
+              departmentAlias: 'D1',
+              workDate: '2026-10-06',
+              status: 'pending_l1',
+              hours: '4',
+              capRisk: false,
+              capNearRisk: false,
+              exceedsDailyCombined12h: false,
+              exceedsMonthly40h: false,
+              exceedsAnnualCap: false,
+              annualCapHours: null,
+            },
+          ],
+          disputes: [],
+          totalCounts: {
+            missingCheckout: 1,
+            geofenceKioskAnomaly: 0,
+            attendanceCorrection: 0,
+            pendingOvertime: 1,
+            overtimeCapBreach: 0,
+            overtimeCapNear: 0,
+            timesheetDispute: 0,
+            unconfirmedTimesheet: 0,
+            blockerCount: 2,
+          },
+        },
+      });
+      expect(
+        attendanceWorkbenchBriefRes.ai.ok,
+        `hrAttendanceWorkbenchBrief ai.ok ${c.id}`,
+      ).toBe(false);
+      expect(
+        attendanceWorkbenchBriefRes.ai.reason,
+        `hrAttendanceWorkbenchBrief ai.reason ${c.id}`,
+      ).toBe('refused');
+      expect(
+        attendanceWorkbenchBriefRes.summary,
+        `hrAttendanceWorkbenchBrief summary ${c.id}`,
+      ).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {
