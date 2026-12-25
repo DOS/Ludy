@@ -385,10 +385,15 @@ export function evaluateAttendanceWorkbenchChecks(
   const payrollActiveUnfrozen =
     source.timesheetStatus !== 'locked' &&
     (source.payrollRunStatus === 'draft' || source.payrollRunStatus === 'calculated');
+  const payrollFinalized =
+    source.payrollRunStatus === 'approved' ||
+    source.payrollRunStatus === 'paid' ||
+    source.payrollRunStatus === 'closed';
   const unpublishedStatus =
     source.timesheetStatus === 'not_published' || source.timesheetStatus === 'draft';
   const isPastMonth = source.month < source.asOfDate.slice(0, 7);
-  const pastMonthUnpublished = !payrollActiveUnfrozen && unpublishedStatus && isPastMonth;
+  const pastMonthUnpublished =
+    !payrollActiveUnfrozen && !payrollFinalized && unpublishedStatus && isPastMonth;
   const publishedReadyToLock =
     source.timesheetStatus === 'published' &&
     disputeCount === 0 &&

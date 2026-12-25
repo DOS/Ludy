@@ -2335,7 +2335,7 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
         )
         .where('e.erased_at', 'is', null)
         .where(legalEntityScopeSql('kop.legal_entity_id'))
-        .groupBy([kioskMonthExpr, 'kop.legal_entity_id'])
+        .groupBy([sql`1`, 'kop.legal_entity_id'])
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.attendance_correction_request as c')
@@ -2490,6 +2490,7 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
       const isPrior = m === priorMonth;
       let monthExceptions = 0;
       let monthPrePayroll = 0;
+      let monthPrePayrollHasBlockers = false;
 
       for (const leId of entitiesByMonth.get(m) ?? []) {
         const k = keyOf(m, leId);
@@ -2522,16 +2523,20 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
           Math.max(missing, snapshotMissing) + geofence + kiosk + corr + ot + disputed + unconfirmed;
         if (entityBlockers > 0) {
           monthPrePayroll += entityBlockers;
-          prePayrollHasBlockers = true;
+          monthPrePayrollHasBlockers = true;
         } else {
           monthPrePayroll += 1;
         }
       }
 
       if (monthExceptions > 0 && exceptionsMonth === null) exceptionsMonth = m;
-      if (monthPrePayroll > 0 && prePayrollMonth === null) prePayrollMonth = m;
       exceptionsPendingCount += monthExceptions;
-      prePayrollUnfrozenCount += monthPrePayroll;
+      // Keep prePayrollUnfrozenCount aligned 1:1 with the oldest blocking prePayrollMonth shown in the watch title.
+      if (monthPrePayroll > 0 && prePayrollMonth === null) {
+        prePayrollMonth = m;
+        prePayrollUnfrozenCount = monthPrePayroll;
+        prePayrollHasBlockers = monthPrePayrollHasBlockers;
+      }
     }
 
     const resolvedExceptionsMonth = exceptionsMonth ?? currentMonth;
