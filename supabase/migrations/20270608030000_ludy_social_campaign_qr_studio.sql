@@ -156,6 +156,19 @@ BEGIN
     WHERE p.slug = p_key
       AND p.status = 'published';
     RETURN v_org;
+  ELSIF p_kind = 'web_chat' THEN
+    IF p_key IS NULL OR p_key !~ '^wc_[a-f0-9]{32}$' THEN
+      RETURN NULL;
+    END IF;
+    SELECT t.org_id INTO v_org
+    FROM ludy_kernel.web_chat_widget w
+    JOIN ludy_kernel.tenant t
+      ON t.org_id = w.org_id
+     AND t.status = 'active'
+     AND ludy_kernel.org_app_on(t.org_id, 'social')
+    WHERE w.widget_key = p_key
+      AND w.enabled;
+    RETURN v_org;
   ELSIF p_kind = 'calendar_feed' THEN
     IF p_key IS NULL OR p_key !~ '^[A-Za-z0-9_-]{43}$' THEN
       RETURN NULL;
@@ -196,8 +209,7 @@ CREATE OR REPLACE FUNCTION ludy_social.campaign_qr_resolve(
 )
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  v_qr ludy_social.campaign_qr;
-  v_org_slug text;
+  v_qr record;
   v_target_path text;
   v_fragment text := NULL;
   v_day date;
@@ -206,7 +218,7 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  SELECT q.*, t.slug INTO v_qr, v_org_slug
+  SELECT q.*, t.slug AS org_slug INTO v_qr
   FROM ludy_social.campaign_qr q
   JOIN ludy_kernel.tenant t
     ON t.org_id = q.org_id
@@ -242,8 +254,8 @@ BEGIN
   ELSIF v_qr.target_kind = 'booking_page' THEN
     IF NOT coalesce(p_crm_entitled, false)
        OR NOT ludy_kernel.org_app_on(v_qr.org_id, 'crm')
-       OR v_org_slug IS NULL
-       OR v_org_slug !~ '^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$' THEN
+       OR v_qr.org_slug IS NULL
+       OR v_qr.org_slug !~ '^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$' THEN
       RETURN NULL;
     END IF;
     IF NOT EXISTS (
@@ -254,7 +266,7 @@ BEGIN
     ) THEN
       RETURN NULL;
     END IF;
-    v_target_path := '/-/b/' || v_org_slug || '/' || v_qr.target_slug;
+    v_target_path := '/-/b/' || v_qr.org_slug || '/' || v_qr.target_slug;
   ELSIF v_qr.target_kind = 'feedback' THEN
     IF EXISTS (
       SELECT 1 FROM ludy_social.landing_page lp

@@ -111,6 +111,14 @@ describe('social.campaign_qr_copy_draft security invariants (#12630)', () => {
       }),
     ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
 
+    // Stealth BOM / line separator control characters rejected even before whitespace normalization
+    expect(
+      validateCampaignQrCopyDraft({
+        headline: 'Quét\uFEFFmã tại quầy',
+        ctaText: 'Quét mã ngay',
+      }),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
     // Too long headline (> 120 chars)
     expect(
       validateCampaignQrCopyDraft({

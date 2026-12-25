@@ -149,7 +149,7 @@ suite('offline-to-online campaign QR studio end-to-end attribution (#12630)', ()
     expect(targets.targets.some((t) => t.targetKind === 'landing_page' && t.slug === lpSlug)).toBe(true);
 
     // 2. Create a counter standee QR code
-    const qr = await rt.execute<CampaignQrSummary>(
+    const { item: qr } = await rt.execute<{ item: CampaignQrSummary }>(
       'social.campaign_qr.create',
       {
         name: 'Standee Quầy Khai Trương',
@@ -259,14 +259,20 @@ suite('offline-to-online campaign QR studio end-to-end attribution (#12630)', ()
       {
         slug: 'tu-van-tai-quay',
         title: 'Tư vấn tại quầy',
+        description: null,
         durationMin: 30,
+        bufferBeforeMin: 0,
+        bufferAfterMin: 0,
+        minNoticeMin: 120,
+        horizonDays: 30,
+        dailyLimit: null,
         hostUserId: owner,
         locationKind: 'in_person',
         locationValue: 'Quầy chính',
       },
       { actor: asUser(owner), orgId },
     );
-    const bookingQr = await rt.execute<CampaignQrSummary>(
+    const { item: bookingQr } = await rt.execute<{ item: CampaignQrSummary }>(
       'social.campaign_qr.create',
       {
         name: 'QR Đặt lịch tại quầy',

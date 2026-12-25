@@ -3,7 +3,8 @@
 // - Builds /q/<code> public URLs on the Ludy server origin.
 // - Renders QR SVG & PNG locally via @ludy/l10n-vn (zero external QR SaaS URLs).
 // - Builds self-contained @media print HTML for A6 packaging cards and folded counter table-tents.
-import { qrPng, safeQrSvgPath } from '@ludy/l10n-vn';
+import type { CampaignQrSummary } from '@ludy/kernel-contract';
+import { money, qrPng, safeQrSvgPath, toMoney } from '@ludy/l10n-vn';
 import { serverOrigin } from './api-base.ts';
 import {
   STANDEE_DEFAULT_ACCENT,
@@ -60,6 +61,70 @@ export interface CampaignQrCardPrintInput {
   readonly format: CampaignQrPrintFormat;
   readonly locale: 'vi' | 'en';
   readonly accentColor?: string | null | undefined;
+}
+
+/**
+ * Opens a self-contained printable QR HTML document in a new tab without passing `noopener` in
+ * `window.open()` features (which returns `null` per HTML spec even when the tab succeeds).
+ * Clears `win.opener = null` before navigating to the blob URL and revokes the blob after 60 s.
+ */
+export function openCampaignQrPrintHtml(html: string): boolean {
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  const win = window.open('', '_blank');
+  if (!win) {
+    URL.revokeObjectURL(blobUrl);
+    return false;
+  }
+  win.opener = null;
+  win.location.replace(blobUrl);
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+  return true;
+}
+
+/**
+ * Aggregates QR Studio header stats across QR codes:
+ * - Scans (`totalScans`, `scans30d`) are summed per QR code.
+ * - Attributed leads, won deals, and confirmed revenue are deduplicated by `utmCampaign`
+ *   (case-insensitive) so multiple QR codes sharing one campaign never double-count money.
+ */
+export function summarizeCampaignQrTotals(items: readonly CampaignQrSummary[]): {
+  totalScans: number;
+  scans30d: number;
+  leads: number;
+  wonDeals: number;
+  revenueCurrencies: ReadonlyArray<readonly [string, string]>;
+} {
+  let totalScans = 0;
+  let scans30d = 0;
+  let leads = 0;
+  let wonDeals = 0;
+  const seenUtm = new Set<string>();
+  const revMap = new Map<string, ReturnType<typeof money>>();
+  for (const item of items) {
+    totalScans += item.totalScans;
+    scans30d += item.scans30d;
+    const utmKey = item.utmCampaign.trim().toLowerCase();
+    if (seenUtm.has(utmKey)) continue;
+    seenUtm.add(utmKey);
+    leads += item.leadsCount;
+    wonDeals += item.wonDealsCount;
+    for (const rev of item.revenueByCurrency) {
+      try {
+        const prev = revMap.get(rev.currency) ?? money('0');
+        revMap.set(rev.currency, prev.plus(money(rev.revenue)));
+      } catch {
+        // Ignore malformed revenue strings defensively.
+      }
+    }
+  }
+  return {
+    totalScans,
+    scans30d,
+    leads,
+    wonDeals,
+    revenueCurrencies: Array.from(revMap.entries()).map(([currency, dec]) => [currency, toMoney(dec)] as const),
+  };
 }
 
 /**

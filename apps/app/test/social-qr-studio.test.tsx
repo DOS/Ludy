@@ -2,10 +2,11 @@
 // Unit tests for Offline-to-Online Campaign QR Studio helpers, local QR SVG/PNG rendering,
 // printable A6/table-tent HTML sanitization, i18n coverage, and Vy-only coworker rule (#12630, Wave H4).
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildDeterministicCampaignQrCopy,
   normalizeCampaignQrUtm,
+  type CampaignQrSummary,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -14,7 +15,14 @@ import {
   buildCampaignQrPngBytes,
   buildCampaignQrSvgMarkup,
   campaignQrPublicUrl,
+  openCampaignQrPrintHtml,
+  summarizeCampaignQrTotals,
 } from '../src/lib/social-campaign-qr.ts';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe('Campaign QR Studio helpers and printable cards (#12630)', () => {
   it('builds canonical /q/<code> public URLs and strips unsafe characters', () => {
@@ -106,5 +114,82 @@ describe('Campaign QR Studio helpers and printable cards (#12630)', () => {
     expect(routeSource).not.toMatch(/Hỏi\s+Uy|Ask\s+Uy/i);
     expect(JSON.stringify(viMessages.social.qrStudio)).not.toMatch(/Hỏi\s+\{marketing\}|Hỏi\s+Uy/i);
     expect(JSON.stringify(en.social.qrStudio)).not.toMatch(/Ask\s+\{marketing\}|Ask\s+Uy/i);
+  });
+
+  it('opens printable HTML safely without noopener-returning-null bug and handles popup blocking', () => {
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:ludy-qr-print');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const replace = vi.fn();
+    const fakeWin = { opener: {} as unknown, location: { replace } };
+    const setTimeoutSpy = vi.fn();
+    const openSuccess = vi.fn().mockReturnValue(fakeWin);
+    vi.stubGlobal('window', { open: openSuccess, setTimeout: setTimeoutSpy });
+
+    expect(openCampaignQrPrintHtml('<html><body>QR</body></html>')).toBe(true);
+    expect(openSuccess).toHaveBeenCalledWith('', '_blank');
+    expect(fakeWin.opener).toBeNull();
+    expect(replace).toHaveBeenCalledWith('blob:ludy-qr-print');
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+
+    // Blocked popup returns false and immediately revokes blob URL.
+    const openBlocked = vi.fn().mockReturnValue(null);
+    vi.stubGlobal('window', { open: openBlocked, setTimeout: setTimeoutSpy });
+    expect(openCampaignQrPrintHtml('<html><body>QR</body></html>')).toBe(false);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:ludy-qr-print');
+    expect(createObjectURL).toHaveBeenCalledTimes(2);
+  });
+
+  it('sums scans per QR code while deduplicating attributed leads, won deals, and revenue across codes sharing utmCampaign', () => {
+    const base: CampaignQrSummary = {
+      id: '11111111-1111-4111-8111-111111111111',
+      code: 'QrOne1234',
+      name: 'Standee Quầy',
+      placement: 'counter_standee',
+      targetKind: 'landing_page',
+      targetSlug: 'tet-2027',
+      targetPath: '/p/tet-2027',
+      publicPath: '/q/QrOne1234',
+      utmCampaign: 'tet-2027',
+      headline: 'Quét mã',
+      ctaText: 'Xem ngay',
+      status: 'active',
+      archivedAt: null,
+      totalScans: 40,
+      scans30d: 15,
+      leadsCount: 6,
+      wonDealsCount: 2,
+      revenueByCurrency: [{ currency: 'VND', revenue: '3000000', wonDeals: 2 }],
+      createdAt: '2026-12-25T00:00:00.000Z',
+      updatedAt: '2026-12-25T00:00:00.000Z',
+    };
+    const siblingSameUtm: CampaignQrSummary = {
+      ...base,
+      id: '22222222-2222-4222-8222-222222222222',
+      code: 'QrTwo5678',
+      name: 'Thẻ Hộp Hàng',
+      placement: 'packaging_card',
+      publicPath: '/q/QrTwo5678',
+      totalScans: 25,
+      scans30d: 10,
+    };
+    const distinctUtm: CampaignQrSummary = {
+      ...base,
+      id: '33333333-3333-4333-8333-333333333333',
+      code: 'QrThr9012',
+      utmCampaign: 'su-kien-t12',
+      totalScans: 12,
+      scans30d: 12,
+      leadsCount: 3,
+      wonDealsCount: 1,
+      revenueByCurrency: [{ currency: 'VND', revenue: '1500000', wonDeals: 1 }],
+    };
+
+    const summary = summarizeCampaignQrTotals([base, siblingSameUtm, distinctUtm]);
+    expect(summary.totalScans).toBe(77);
+    expect(summary.scans30d).toBe(37);
+    expect(summary.leads).toBe(9);
+    expect(summary.wonDeals).toBe(3);
+    expect(summary.revenueCurrencies).toEqual([['VND', '4500000']]);
   });
 });

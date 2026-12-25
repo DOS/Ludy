@@ -37,7 +37,6 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
-import { money, toMoney } from '@ludy/l10n-vn';
 import { ErrorText, MoneyText, PageHeader, Spinner } from '../components/ui.tsx';
 import { brandFileName } from '../i18n/brand.ts';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -48,6 +47,8 @@ import {
   buildCampaignQrPngBytes,
   buildCampaignQrSvgMarkup,
   campaignQrPublicUrl,
+  openCampaignQrPrintHtml,
+  summarizeCampaignQrTotals,
   type CampaignQrPrintFormat,
 } from '../lib/social-campaign-qr.ts';
 
@@ -89,18 +90,6 @@ function downloadBlob(filename: string, blob: Blob): void {
   URL.revokeObjectURL(url);
 }
 
-function openPrintHtml(html: string): boolean {
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const blobUrl = URL.createObjectURL(blob);
-  const win = window.open(blobUrl, '_blank', 'noopener,noreferrer');
-  if (!win) {
-    URL.revokeObjectURL(blobUrl);
-    return false;
-  }
-  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-  return true;
-}
-
 function QrPreviewSvg({ url, label, size = 180 }: { url: string; label: string; size?: number }) {
   const encoded = useMemo(() => safeQrSvgPath(url, 2), [url]);
   if (!encoded.ok) {
@@ -111,7 +100,7 @@ function QrPreviewSvg({ url, label, size = 180 }: { url: string; label: string; 
     );
   }
   return (
-    <div className="inline-flex items-center justify-center rounded-xl border border-border bg-background p-3 shadow-xs">
+    <div className="inline-flex items-center justify-center rounded-xl border border-border bg-image-surface p-3 text-foreground shadow-xs dark:text-background">
       <svg
         xmlns="http://www.w3.org/2000/svg"
         viewBox={encoded.viewBox}
@@ -120,10 +109,8 @@ function QrPreviewSvg({ url, label, size = 180 }: { url: string; label: string; 
         role="img"
         aria-label={label}
         shapeRendering="crispEdges"
-        className="text-foreground"
       >
-        <rect width="100%" height="100%" className="fill-background" />
-        <path d={encoded.d} className="fill-foreground" />
+        <path d={encoded.d} fill="currentColor" />
       </svg>
     </div>
   );
@@ -178,34 +165,7 @@ export function SocialQrStudioPage() {
     return items[0] ?? null;
   }, [items, selectedId]);
 
-  const totals = useMemo(() => {
-    let totalScans = 0;
-    let scans30d = 0;
-    let leads = 0;
-    let wonDeals = 0;
-    const revMap = new Map<string, ReturnType<typeof money>>();
-    for (const item of items) {
-      totalScans += item.totalScans;
-      scans30d += item.scans30d;
-      leads += item.leadsCount;
-      wonDeals += item.wonDealsCount;
-      for (const rev of item.revenueByCurrency) {
-        try {
-          const prev = revMap.get(rev.currency) ?? money('0');
-          revMap.set(rev.currency, prev.plus(money(rev.revenue)));
-        } catch {
-          // Ignore malformed revenue values defensively.
-        }
-      }
-    }
-    return {
-      totalScans,
-      scans30d,
-      leads,
-      wonDeals,
-      revenueCurrencies: Array.from(revMap.entries()).map(([currency, dec]) => [currency, toMoney(dec)] as const),
-    };
-  }, [items]);
+  const totals = useMemo(() => summarizeCampaignQrTotals(items), [items]);
 
   const invalidateList = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.social.campaignQr.list.key() });
@@ -364,7 +324,7 @@ export function SocialQrStudioPage() {
       format,
       locale,
     });
-    const opened = openPrintHtml(html);
+    const opened = openCampaignQrPrintHtml(html);
     setPrintPopupBlocked(!opened);
   };
 

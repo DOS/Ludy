@@ -89,10 +89,6 @@ function shiftIsoDay(day: string, deltaDays: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-function isPgUniqueViolation(error: unknown): boolean {
-  return Boolean(error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === '23505');
-}
-
 function targetPathOf(
   targetKind: SocialCampaignQrTargetKind,
   targetSlug: string,
@@ -529,6 +525,7 @@ export const campaignQrCreate = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<{ item: CampaignQrSummary }> => {
     const userId = userOf(ctx.actor);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_social.campaign_qr:${ctx.orgId}`}, 0))`.execute(ctx.trx);
 
     const activeRes = await ctx.trx
       .selectFrom('ludy_social.campaign_qr')
@@ -563,49 +560,43 @@ export const campaignQrCreate = defineCommand({
         input.utmCampaign ??
         normalizeCampaignQrUtm(input.name) ??
         `qr-${code.toLowerCase()}`;
-      try {
-        inserted = await ctx.trx
-          .insertInto('ludy_social.campaign_qr')
-          .values({
-            org_id: ctx.orgId,
-            code,
-            name: input.name,
-            placement: input.placement,
-            target_kind: input.targetKind,
-            target_slug: input.targetSlug,
-            utm_campaign: utmCampaign,
-            headline,
-            cta_text: ctaText,
-            status: 'active',
-            archived_at: null,
-            created_by: userId,
-            updated_by: userId,
-            created_at: ctx.now,
-            updated_at: ctx.now,
-          })
-          .returning([
-            'id',
-            'code',
-            'name',
-            'placement',
-            'target_kind',
-            'target_slug',
-            'utm_campaign',
-            'headline',
-            'cta_text',
-            'status',
-            'archived_at',
-            'created_at',
-            'updated_at',
-          ])
-          .executeTakeFirstOrThrow();
-        break;
-      } catch (error: unknown) {
-        if (isPgUniqueViolation(error) && attempt < 5) {
-          continue;
-        }
-        throw error;
-      }
+      inserted = await ctx.trx
+        .insertInto('ludy_social.campaign_qr')
+        .values({
+          org_id: ctx.orgId,
+          code,
+          name: input.name,
+          placement: input.placement,
+          target_kind: input.targetKind,
+          target_slug: input.targetSlug,
+          utm_campaign: utmCampaign,
+          headline,
+          cta_text: ctaText,
+          status: 'active',
+          archived_at: null,
+          created_by: userId,
+          updated_by: userId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .onConflict((oc) => oc.column('code').doNothing())
+        .returning([
+          'id',
+          'code',
+          'name',
+          'placement',
+          'target_kind',
+          'target_slug',
+          'utm_campaign',
+          'headline',
+          'cta_text',
+          'status',
+          'archived_at',
+          'created_at',
+          'updated_at',
+        ])
+        .executeTakeFirst();
+      if (inserted) break;
     }
     if (!inserted) {
       throw new DomainError('CAMPAIGN_QR_CODE_CONFLICT', 500, 'Không thể tạo mã QR ngắn duy nhất, vui lòng thử lại');
@@ -761,6 +752,7 @@ export const campaignQrArchive = defineCommand({
     }
 
     if (!input.archived && existing.status === 'archived') {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_social.campaign_qr:${ctx.orgId}`}, 0))`.execute(ctx.trx);
       const activeRes = await ctx.trx
         .selectFrom('ludy_social.campaign_qr')
         .select((eb) => eb.fn.countAll<string>().as('cnt'))

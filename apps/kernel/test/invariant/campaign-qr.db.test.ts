@@ -80,6 +80,16 @@ describe('buildSafeCampaignQrRedirect open-redirect prevention (#12630)', () => 
         placement: 'counter_standee',
       }),
     ).toBe('/-/b/tiem-banh/tu-van?utm_source=qr&utm_medium=offline&utm_campaign=dat-lich-quay&utm_content=counter_standee');
+
+    expect(
+      buildSafeCampaignQrRedirect({
+        targetKind: 'feedback',
+        targetPath: '/b/tiem-banh',
+        utmCampaign: 'gop-y-hop',
+        placement: 'packaging_card',
+        fragment: 'inquiry',
+      }),
+    ).toBe('/b/tiem-banh?utm_source=qr&utm_medium=offline&utm_campaign=gop-y-hop&utm_content=feedback#inquiry');
   });
 
   it('rejects external URLs, protocol-relative URLs, path traversal, CRLF, javascript:, and non-whitelisted paths', () => {
@@ -132,10 +142,19 @@ describe('buildSafeCampaignQrRedirect open-redirect prevention (#12630)', () => 
     expect(
       buildSafeCampaignQrRedirect({
         targetKind: 'feedback',
-        targetPath: '/-/feedback',
+        targetPath: '/b/tiem-banh',
         utmCampaign: 'safe-utm',
         placement: 'packaging_card',
         fragment: 'bad\r\nheader',
+      }),
+    ).toBeNull();
+    expect(
+      buildSafeCampaignQrRedirect({
+        targetKind: 'landing_page',
+        targetPath: '/p/valid',
+        utmCampaign: 'safe-utm',
+        placement: 'counter_standee',
+        fragment: 'inquiry',
       }),
     ).toBeNull();
   });
@@ -275,6 +294,15 @@ suite('campaign QR studio public edge & DB security invariants (#12630)', () => 
         [tenantRole],
       );
       expect(privs.rows[0]).toEqual({ sel: true, ins: false, upd: false, del: false });
+
+      // Regression guard: restated ludy_social.public_page_org preserves every SocialPublicPageKind including web_chat (#12307).
+      for (const kind of ['review_link', 'report_link', 'short_link', 'bio', 'landing_page', 'web_chat', 'calendar_feed', 'campaign_qr']) {
+        const res = await c.query<{ org_id: string | null }>(
+          `SELECT ludy_social.public_page_org($1, 'invalid-key') AS org_id`,
+          [kind],
+        );
+        expect(res.rows[0]?.org_id, `public_page_org(${kind}) should return null, not 22023`).toBeNull();
+      }
     });
   });
 
@@ -315,7 +343,7 @@ suite('campaign QR studio public edge & DB security invariants (#12630)', () => 
     ).rejects.toMatchObject({ status: 403 });
 
     // Owner creates active QR
-    const qr = await rt.execute<CampaignQrSummary>(
+    const { item: qr } = await rt.execute<{ item: CampaignQrSummary }>(
       'social.campaign_qr.create',
       {
         name: 'Standee Quầy A',
@@ -365,7 +393,7 @@ suite('campaign QR studio public edge & DB security invariants (#12630)', () => 
     });
     expect(botHit.status).toBe(302);
 
-    const detailAfterHits = await rt.query<CampaignQrDetail>(
+    const { item: detailAfterHits } = await rt.query<{ item: CampaignQrDetail }>(
       'social.campaign_qr.get',
       { id: qr.id },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },

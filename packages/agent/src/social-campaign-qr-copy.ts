@@ -108,10 +108,12 @@ function normalizeClean(
   value: string,
   max: number,
 ): { ok: true; text: string } | { ok: false; code: CampaignQrCopyAiDraftFailureCode } {
+  // Check stealth/invisible controls on raw input before whitespace normalization (\s matches \uFEFF/\u2028/\u2029).
+  if (hasStealthControls(value) || hasInvisibleFormat(value)) return { ok: false, code: 'AI_OUTPUT_UNSAFE' };
   const cleaned = value.replace(/\s+/g, ' ').trim();
   if (!cleaned) return { ok: false, code: 'EMPTY' };
   if (isUnsafeQrCopyText(cleaned)) return { ok: false, code: 'AI_OUTPUT_UNSAFE' };
-  if ([...cleaned].length > max) return { ok: false, code: 'TOO_LONG' };
+  if (cleaned.length > max || [...cleaned].length > max) return { ok: false, code: 'TOO_LONG' };
   return { ok: true, text: cleaned };
 }
 

@@ -16,8 +16,12 @@ import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
 
 export const CAMPAIGN_QR_HITS_PER_MINUTE = 120;
 
-const ALLOWED_INTERNAL_PATH_RE =
-  /^\/(?:p\/[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?|b\/[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?|-\/b\/[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?\/[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?)$/;
+const ALLOWED_TARGET_PATH_BY_KIND: Readonly<Record<string, RegExp>> = {
+  landing_page: /^\/p\/[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/,
+  bio_page: /^\/b\/[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/,
+  booking_page: /^\/-\/b\/[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?\/[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/,
+  feedback: /^\/(?:p|b)\/[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/,
+};
 const ALLOWED_PLACEMENTS = new Set<string>(CAMPAIGN_QR_PLACEMENTS);
 const ALLOWED_TARGET_KINDS = new Set<string>(CAMPAIGN_QR_TARGET_KINDS);
 const ALLOWED_FRAGMENTS = new Set<string>(['inquiry']);
@@ -42,20 +46,28 @@ export function buildSafeCampaignQrRedirect(raw: CampaignQrResolveRow | null | u
   const targetKind = typeof raw.targetKind === 'string' ? raw.targetKind : '';
   const utmCampaign = typeof raw.utmCampaign === 'string' ? raw.utmCampaign : '';
   const placement = typeof raw.placement === 'string' ? raw.placement : '';
-  const fragment = typeof raw.fragment === 'string' ? raw.fragment : null;
+  const fragment = raw.fragment === null || raw.fragment === undefined ? null : typeof raw.fragment === 'string' ? raw.fragment : false;
 
   if (!ALLOWED_TARGET_KINDS.has(targetKind)) return null;
   if (!ALLOWED_PLACEMENTS.has(placement)) return null;
   if (!CAMPAIGN_QR_UTM_CAMPAIGN_RE.test(utmCampaign)) return null;
+  if (fragment === false) return null;
+  const pathPattern = ALLOWED_TARGET_PATH_BY_KIND[targetKind];
   if (
+    !pathPattern ||
     !targetPath ||
     targetPath.startsWith('//') ||
     targetPath.includes('\\') ||
     targetPath.includes('..') ||
     /[\r\n\0]/.test(targetPath) ||
-    !ALLOWED_INTERNAL_PATH_RE.test(targetPath)
+    !pathPattern.test(targetPath)
   ) {
     return null;
+  }
+  if (fragment !== null) {
+    if (!ALLOWED_FRAGMENTS.has(fragment) || targetKind !== 'feedback' || !targetPath.startsWith('/b/')) {
+      return null;
+    }
   }
 
   const utmContent = targetKind === 'feedback' ? 'feedback' : placement;
@@ -65,7 +77,7 @@ export function buildSafeCampaignQrRedirect(raw: CampaignQrResolveRow | null | u
     utm_campaign: utmCampaign,
     utm_content: utmContent,
   });
-  const suffix = fragment && ALLOWED_FRAGMENTS.has(fragment) ? `#${fragment}` : '';
+  const suffix = fragment !== null ? `#${fragment}` : '';
   const relativeUrl = `${targetPath}?${params.toString()}${suffix}`;
 
   try {
