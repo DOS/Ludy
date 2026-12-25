@@ -42,6 +42,7 @@ import {
   type DebtOffsetCsvLabels,
 } from '../src/lib/debt-offset-csv.ts';
 import type { JournalCopy } from '../src/lib/journal-voucher.ts';
+import { formatMoney } from '../src/lib/format.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const testState = vi.hoisted(() => ({
@@ -793,8 +794,12 @@ describe('DebtOffsetAdvancePanel SSR & mounted DOM (#12785)', () => {
       });
       expect(rootNode.querySelector('[data-testid="debt-offset-amount-error"]')).toBeNull();
       expect(rootNode.querySelector('[data-testid="debt-offset-mode-badge"]')?.textContent).toBe('Partial netting');
-      expect(rootNode.querySelector('[data-testid="debt-offset-preview-ar"]')?.textContent).toBe('$1,050.20');
-      expect(rootNode.querySelector('[data-testid="debt-offset-preview-ap"]')?.textContent).toBe('$450.05');
+      expect(rootNode.querySelector('[data-testid="debt-offset-preview-ar"]')?.textContent).toBe(
+        formatMoney('1050.2', 'en', 'USD'),
+      );
+      expect(rootNode.querySelector('[data-testid="debt-offset-preview-ap"]')?.textContent).toBe(
+        formatMoney('450.05', 'en', 'USD'),
+      );
       expect(submitBtn?.disabled).toBe(false);
 
       // Submit partial amount -> typed RPC invoked with canonical amount, journal voucher panel opens for human review.
