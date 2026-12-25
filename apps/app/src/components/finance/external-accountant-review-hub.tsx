@@ -96,7 +96,7 @@ export function ExternalAccountantReviewHub({
   orgMatchesSlug,
   onSelectCrossAudit,
 }: ExternalAccountantReviewHubProps) {
-  const t = useTranslations('monthEndHub.periodReview');
+  const t = useTranslations('financeMonthEndHub.periodReview');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const live = useStreamLive();
 

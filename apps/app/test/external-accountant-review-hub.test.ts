@@ -91,13 +91,13 @@ describe('ExternalAccountantReviewHub helpers & i18n', () => {
   });
 
   it('keeps EN and VI periodReview i18n keys 1:1 and 100% vendor-neutral', () => {
-    const enKeys = flattenKeys(en.monthEndHub.periodReview as unknown as Record<string, unknown>);
-    const viKeys = flattenKeys(vi.monthEndHub.periodReview as unknown as Record<string, unknown>);
+    const enKeys = flattenKeys(en.financeMonthEndHub.periodReview as unknown as Record<string, unknown>);
+    const viKeys = flattenKeys(vi.financeMonthEndHub.periodReview as unknown as Record<string, unknown>);
     expect(enKeys).toEqual(viKeys);
 
     const serialized = JSON.stringify({
-      en: en.monthEndHub.periodReview,
-      vi: vi.monthEndHub.periodReview,
+      en: en.financeMonthEndHub.periodReview,
+      vi: vi.financeMonthEndHub.periodReview,
     });
     expect(serialized).not.toMatch(/\bDOS\b|An Nhan|An Nhân|annhan/i);
   });

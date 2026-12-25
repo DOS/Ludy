@@ -93,7 +93,7 @@ REVOKE ALL ON FUNCTION ludy_finance.period_review_query_bank_line_guard()
 
 DROP TRIGGER IF EXISTS period_review_query_bank_line_guard ON ludy_finance.period_review_query;
 CREATE TRIGGER period_review_query_bank_line_guard
-  BEFORE INSERT ON ludy_finance.period_review_query
+  BEFORE INSERT OR UPDATE OF bank_line_id, legal_entity_id ON ludy_finance.period_review_query
   FOR EACH ROW EXECUTE FUNCTION ludy_finance.period_review_query_bank_line_guard();
 
 -- ---------------------------------------------------------------------------
@@ -115,9 +115,6 @@ CREATE TABLE IF NOT EXISTS ludy_finance.period_review_signoff (
   CONSTRAINT period_review_signoff_period_uq UNIQUE (org_id, legal_entity_id, period_ym),
   CONSTRAINT period_review_signoff_entity_fk FOREIGN KEY (org_id, legal_entity_id) REFERENCES ludy_kernel.legal_entity (org_id, id)
 );
-
-CREATE INDEX IF NOT EXISTS period_review_signoff_entity_idx
-  ON ludy_finance.period_review_signoff (org_id, legal_entity_id, period_ym);
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_finance.period_review_signoff', true);
 

@@ -2317,7 +2317,7 @@ export function InternationalMonthEndHubView({
   }, [slug, legalEntityId, activeTab]);
   const currentTab: IntlMonthEndTab = activeTab ?? internalTab;
   const handleTabChange = (next: string) => {
-    if (next !== 'checklist' && next !== 'carry_forward' && next !== 'dossier') return;
+    if (next !== 'checklist' && next !== 'carry_forward' && next !== 'dossier' && next !== 'period_review') return;
     if (onTabChange) onTabChange(next);
     else setInternalTab(next);
   };

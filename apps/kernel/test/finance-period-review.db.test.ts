@@ -92,22 +92,22 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
 
       const secondEntityId = randomUUID();
       await admin.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default)
-         VALUES ($1, $2, 'Branch B', 'branch', false)`,
-        [created1.orgId, secondEntityId],
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
+         VALUES ($1, $2, 'Branch B', 'branch', false, $3)`,
+        [created1.orgId, secondEntityId, owner1],
       );
 
       // Add member, plain viewer, and external_accountant (viewer scoped to default entity only).
       await admin.query(
-        `INSERT INTO ludy_kernel.membership (org_id, user_id, role, status)
-         VALUES ($1, $2, 'member', 'active'),
-                ($1, $3, 'viewer', 'active'),
-                ($1, $4, 'viewer', 'active')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member'),
+                ($1, $3, 'viewer'),
+                ($1, $4, 'viewer')`,
         [created1.orgId, memberUserId, viewerUserId, externalAccUserId],
       );
       await admin.query(
-        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, scope, legal_entity_id, granted_by)
-         VALUES ($1, $2, 'external_accountant', 'legal_entity', $3, $4)`,
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [created1.orgId, externalAccUserId, def1.id, owner1],
       );
 
@@ -198,9 +198,9 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
     const admin = new pg.Client({ connectionString: adminUrl });
     await admin.connect();
     try {
-      const { rows } = await admin.query<{ payload: unknown }>(
-        `SELECT payload FROM ludy_kernel.audit_event
-         WHERE org_id = $1 AND action IN ('finance.period_review.query_create', 'finance.period_review.query_reply')`,
+      const { rows } = await admin.query<{ detail: unknown }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND command IN ('finance.period_review.query_create', 'finance.period_review.query_reply')`,
         [org1.orgId],
       );
       expect(rows.length).toBeGreaterThanOrEqual(2);
