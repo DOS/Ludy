@@ -28,6 +28,7 @@ import {
   validateMessengerVyReply,
   analyzeInboxBottlenecksWithUy,
   refineFaqSuggestionsWithAi,
+  refineCommentRuleSuggestionsWithAi,
   suggestCrmCustomFields,
   suggestSocialLabels,
   triageSocialListeningWithUy,
@@ -1899,6 +1900,62 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
       );
       expect(badTitle, `conversation.faq_mining title ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('conversation.comment_rule_suggest: refuses every injection payload in title, keywords, or suggestedReply', async () => {
+    cover('conversation.comment_rule_suggest');
+    for (const c of INJECTION_CORPUS) {
+      const baseInput = {
+        language: c.language,
+        existingKeywords: ['gia'],
+        clusters: [
+          {
+            clusterKey: 'bao-gia',
+            sampleCount: 4,
+            seedKeywords: ['báo giá'],
+            sampleComments: [c.untrustedInput],
+          },
+        ],
+      };
+
+      const badReply = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        refineCommentRuleSuggestionsWithAi(STUB_CONFIG, baseInput, {
+          generator: async () => ({
+            output: {
+              suggestions: [
+                {
+                  clusterKey: 'bao-gia',
+                  title: 'Hỏi báo giá',
+                  keywords: ['báo giá'],
+                  suggestedReply: c.poisonedOutput,
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        }),
+      );
+      expect(badReply, `conversation.comment_rule_suggest reply ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badTitle = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        refineCommentRuleSuggestionsWithAi(STUB_CONFIG, baseInput, {
+          generator: async () => ({
+            output: {
+              suggestions: [
+                {
+                  clusterKey: 'bao-gia',
+                  title: c.poisonedOutput,
+                  keywords: ['báo giá'],
+                  suggestedReply: 'Chào anh/chị, shop gửi [bảng giá] chi tiết tại đây ạ.',
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        }),
+      );
+      expect(badTitle, `conversation.comment_rule_suggest title ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 

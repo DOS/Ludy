@@ -172,6 +172,8 @@ export const QUEUES = {
   conversationsDraft: 'kernel-conversation-draft',
   // Created by the conversation FAQ auto-replies migration (20270606210000): Uy/Dy weekly repeated-question FAQ mining sweep (#12306, Wave E4).
   conversationFaqMine: 'kernel-conversation-faq-mine',
+  // Created by the comment anti-sniping & keyword comment-to-DM migration (20270608130000): Dy weekly uncaptured comment rule suggestion sweep (#12845, Wave I1).
+  conversationCommentMine: 'kernel-conversation-comment-mine',
   // Created by the Zalo OA follower broadcast migration (20270517220000): sends one approved Zalo OA follower broadcast via channels.publishers.zalo_oa (#8182).
   zaloBroadcastSend: 'kernel-zalo-broadcast-send',
   // Created by the campaign request migration (20261121180000): the AI coworker's draft of an ad campaign, ids only in its data (#2295, W1b).
@@ -419,6 +421,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.conversationsDraft]: ['provider:ai'],
   // Weekly Uy/Dy repeated-question FAQ mining sweep (#12306, Wave E4): deterministic clustering with optional AI refinement via ConversationWriter ('provider:ai'), stores tainted suggestions only.
   [QUEUES.conversationFaqMine]: ['provider:ai'],
+  // Weekly Dy uncaptured comment-to-DM rule suggestion sweep (#12845, Wave I1): deterministic clustering with optional AI refinement via ConversationWriter ('provider:ai'), stores tainted suggestions only.
+  [QUEUES.conversationCommentMine]: ['provider:ai'],
   // The model reads a member's brief and writes a campaign's creative part (packages/agent's AdsCampaignWriter): the AI endpoint, nothing else.
   [QUEUES.adsCampaignDraft]: ['provider:ai'],
   // The one revoking call of the ad platform's writer (DELETE /me/permissions), through the narrowed `channels.adRevokers`: nothing else is reachable.

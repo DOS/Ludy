@@ -133,6 +133,7 @@ export * from './contact-company.ts';
 export * from './contact-import.ts';
 export * from './contact-profile.ts';
 export * from './conversations.ts';
+export * from './conversation-comment-automation.ts';
 export * from './engage-wake.ts';
 export * from './mail-address.ts';
 export * from './signals.ts';

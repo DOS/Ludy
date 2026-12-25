@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { isMailAddress } from './mail-address.ts';
 import { phoneKey } from './phone.ts';
 import { zId, zTaskStatus } from './schemas.ts';
+import { zConversationCommentAutoCandidate } from './conversation-comment-automation.ts';
 
 export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email', 'lead'] as const;
 export type ConversationKind = (typeof CONVERSATION_KINDS)[number];
@@ -519,6 +520,8 @@ export const zConversationIngested = z.strictObject({
   awayReplyCandidates: z.array(zConversationAwayReplyEnqueue).optional(),
   // Live inbound direct messages that may qualify for an owner-approved fixed keyword/FAQ auto-reply via kernel.conversation.faq_reply_enqueue (#12306).
   faqReplyCandidates: z.array(zConversationFaqReplyEnqueue).optional(),
+  // Live inbound FB/IG comments that may qualify for anti-sniping phone auto-hide and/or keyword comment-to-DM private reply (#12845).
+  commentAutoCandidates: z.array(zConversationCommentAutoCandidate).optional(),
 });
 export type ConversationIngested = z.infer<typeof zConversationIngested>;
 
@@ -677,10 +680,12 @@ export const zConversationMessage = z.strictObject({
   removed: z.boolean(),
   // Fixed Zalo OA share-info card template marker (#8183) when this outbound message is a share-info card.
   templateKind: z.enum(['zalo_share_info']).nullable().optional(),
-  // Auto-reply metadata (#6830, #12306) so the thread timeline clearly marks owner-approved fixed automated replies.
+  // Auto-reply metadata (#6830, #12306, #12845) so the thread timeline clearly marks owner-approved fixed automated replies.
   isAutoReply: z.boolean().optional(),
-  autoReplyKind: z.enum(['away', 'faq']).nullable().optional(),
+  autoReplyKind: z.enum(['away', 'faq', 'comment_keyword']).nullable().optional(),
   autoReplyRuleId: zId.nullable().optional(),
+  // Reason a comment was automatically hidden by anti-sniping automation (#12845), cleared on manual unhide.
+  autoHiddenReason: z.enum(['vn_phone']).nullable().optional(),
   // The private-reply conversation started from this comment (CV4, #2308), when the reader may see it.
   privateReplyConversationId: zId.nullable().optional(),
 });

@@ -26,6 +26,7 @@ export const ENGAGE_WAKE_READ_NAMES = [
   'kernel.wake.channels',
   'kernel.wake.leads',
   'kernel.wake.contact_shares',
+  'kernel.wake.comment_leads',
   'crm.wake.facts',
   'crm.wake.signals',
   'crm.wake.shipments',
@@ -551,6 +552,13 @@ export const zEngageWakeContactShares = z.strictObject({
 });
 export type EngageWakeContactShares = z.infer<typeof zEngageWakeContactShares>;
 
+// kernel.wake.comment_leads (#12845, Wave I1): zero-PII company-grant wake read for FB/IG comments auto-hidden
+// because they contained a Vietnamese phone number and still await human follow-up (ids and timestamp only).
+export const zEngageWakeCommentLeads = z.strictObject({
+  leads: z.array(z.strictObject({ logId: zId, conversationId: zId, detectedAt: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCommentLeads = z.infer<typeof zEngageWakeCommentLeads>;
+
 // ads.wake.autoboost_refusals (#8427): ids-only company-grant wake read for posts refused by an active automated Boost rule
 // for an actionable reason (`link_needed` or `missing_field`) in the last 7 days. Never returns post text, headlines, links, or account names.
 export const ADS_AUTOBOOST_ACTIONABLE_REFUSALS = ['link_needed', 'missing_field'] as const;
@@ -651,6 +659,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.lead_new', scope: 'ludy.engage.write' },
   { type: 'engage.review_ask_due', scope: 'ludy.engage.write' },
   { type: 'engage.contact_shared', scope: 'ludy.engage.write' },
+  { type: 'engage.comment_phone_lead', scope: 'ludy.engage.write' },
   { type: 'engage.customer_due_back', scope: 'ludy.engage.write' },
   { type: 'engage.referral_won', scope: 'ludy.engage.write' },
   { type: 'engage.referral_reward_earned', scope: 'ludy.engage.write' },

@@ -41,6 +41,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
 const stub = (name: string) => () => <div data-card={name} />;
 vi.mock('../src/components/conversation-retention.tsx', () => ({ ConversationRetentionCard: stub('conversation-retention') }));
 vi.mock('../src/components/conversation-faq-card.tsx', () => ({ ConversationFaqCard: stub('conversation-faq') }));
+vi.mock('../src/components/conversation-comment-automation-card.tsx', () => ({ ConversationCommentAutomationCard: stub('conversation-comment-automation') }));
 vi.mock('../src/components/conversation-routing-card.tsx', () => ({ ConversationRoutingCard: stub('conversation-routing') }));
 vi.mock('../src/components/engage-wake-rules.tsx', () => ({ EngageWakeRulesCard: stub('engage-wake-rules') }));
 vi.mock('../src/components/extension-devices.tsx', () => ({ ExtensionDevices: stub('extension-devices') }));

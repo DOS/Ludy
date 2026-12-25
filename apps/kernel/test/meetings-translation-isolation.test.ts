@@ -529,6 +529,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_group_sessions_waitlist.sql',
       // #12629 (Wave H3 digital gift cards & prepaid store credit wallets VND): org_purge restates the full table list adding ludy_crm.gift_card_ledger and ludy_crm.gift_card ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
       'ludy_crm_gift_cards_store_credit.sql',
+      // #12845 (Wave I1 comment anti-sniping auto-hide & keyword comment-to-DM funnel): org_purge restates the full table list adding ludy_kernel.conversation_comment_log, conversation_comment_suggestion, conversation_comment_opt_out, and conversation_comment_rule ahead of conversation_message/conversation_identity/conversation, preserving the meetings translation policy intact.
+      'ludy_kernel_conversation_comment_automation.sql',
     ]);
   });
 });

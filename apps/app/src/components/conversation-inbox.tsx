@@ -3149,7 +3149,11 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
             <div className="flex flex-wrap items-center gap-1.5">
               {m.isAutoReply && (
                 <Badge variant="outline" data-testid="conversation-auto-reply-badge">
-                  {m.autoReplyKind === 'faq' ? t('autoReplyBadge.faq') : t('autoReplyBadge.away')}
+                  {m.autoReplyKind === 'faq'
+                    ? t('autoReplyBadge.faq')
+                    : m.autoReplyKind === 'comment_keyword'
+                      ? t('autoReplyBadge.commentKeyword')
+                      : t('autoReplyBadge.away')}
                 </Badge>
               )}
               {m.templateKind === 'zalo_share_info' && (
@@ -3182,6 +3186,8 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               )}
               {m.hideUncertain ? (
                 <Badge variant="outline" data-testid="conversation-hide-uncertain">{t('hideUncertain')}</Badge>
+              ) : m.hidden && m.autoHiddenReason === 'vn_phone' ? (
+                <Badge variant="secondary" data-testid="conversation-auto-hidden-phone">{t('autoHiddenPhoneBadge')}</Badge>
               ) : (
                 m.hidden && <Badge variant="outline">{t('hidden')}</Badge>
               )}
@@ -3203,7 +3209,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
                   size="sm"
                   className={cn(
                     'h-6 px-2 text-xs text-muted-foreground hover:text-foreground',
-                    !hide.isPending && !m.hideErrorCode && !m.hideUncertain && !spamSuggested && 'hover-reveal',
+                    !hide.isPending && !m.hideErrorCode && !m.hideUncertain && !spamSuggested && !(m.hidden && m.autoHiddenReason === 'vn_phone') && 'hover-reveal',
                     TOUCH_BUTTON,
                   )}
                   variant="ghost"

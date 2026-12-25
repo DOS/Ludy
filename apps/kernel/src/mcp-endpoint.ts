@@ -3598,6 +3598,76 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
             rows: (value) => Math.max(1, rowCount(value.accounts)),
           },
           {
+            name: 'ludy_comment_automation',
+            title: 'Comment anti-sniping and keyword comment-to-DM overview',
+            description:
+              'Returns org-level Facebook/Instagram comment anti-sniping and keyword comment-to-DM settings, rule metadata (id, name, matchMode, keywordCount, channels, linkKind, enabled, approved), 7-day aggregate counts (autoHidden7d, privateReplies7d, pendingPhoneLeads, pendingSuggestions, optOutCount), and pending hidden-phone lead IDs (logId, conversationId, detectedAt). Strictly ZERO PII: never returns raw phone numbers, commenter names, external user IDs, or raw comment bodies. Read only; company grant with ludy.read.',
+            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+            argsSchema: z.strictObject({}),
+            outputSchema: {
+              type: 'object',
+              properties: {
+                tainted: { enum: [true] },
+                settings: {
+                  type: 'object',
+                  properties: {
+                    autoHidePhoneEnabled: { type: 'boolean' },
+                    autoDmEnabled: { type: 'boolean' },
+                    cooldownHours: { type: 'integer' },
+                    miningLastWeek: NS,
+                  },
+                  required: ['autoHidePhoneEnabled', 'autoDmEnabled', 'cooldownHours', 'miningLastWeek'],
+                },
+                counts: {
+                  type: 'object',
+                  properties: {
+                    activeRules: { type: 'integer' },
+                    totalRules: { type: 'integer' },
+                    autoHidden7d: { type: 'integer' },
+                    privateReplies7d: { type: 'integer' },
+                    pendingPhoneLeads: { type: 'integer' },
+                    pendingSuggestions: { type: 'integer' },
+                    optOutCount: { type: 'integer' },
+                  },
+                  required: ['activeRules', 'totalRules', 'autoHidden7d', 'privateReplies7d', 'pendingPhoneLeads', 'pendingSuggestions', 'optOutCount'],
+                },
+                rules: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      id: { type: 'string' },
+                      name: { type: 'string' },
+                      matchMode: { enum: ['contains', 'exact'] },
+                      keywordCount: { type: 'integer' },
+                      channels: { type: 'array', items: { enum: ['facebook_page', 'instagram'] } },
+                      linkKind: NS,
+                      enabled: { type: 'boolean' },
+                      approved: { type: 'boolean' },
+                    },
+                    required: ['id', 'name', 'matchMode', 'keywordCount', 'channels', 'linkKind', 'enabled', 'approved'],
+                  },
+                },
+                pendingPhoneLeads: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      logId: { type: 'string' },
+                      conversationId: { type: 'string' },
+                      detectedAt: { type: 'string' },
+                    },
+                    required: ['logId', 'conversationId', 'detectedAt'],
+                  },
+                },
+              },
+              required: ['tainted', 'settings', 'counts', 'rules', 'pendingPhoneLeads'],
+            },
+            annotations: READ_ONLY,
+            read: run('kernel.mcp.comment_automation'),
+            rows: (value) => Math.max(1, rowCount(value.rules) + rowCount(value.pendingPhoneLeads)),
+          },
+          {
             name: 'ludy_saved_replies',
             // Offered with the Engage writes it serves (#6609): a company grant that holds `ludy.engage.write` (which always comes with `ludy.read`, so the query it runs is reachable); any other grant never sees it.
             writeScope: 'ludy.engage.write',

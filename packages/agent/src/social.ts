@@ -55,6 +55,11 @@ import {
   type InboxFaqMiningInput,
 } from './inbox-faq-mining.ts';
 import {
+  refineCommentRuleSuggestionsWithAi,
+  type InboxCommentMiningCheckResult,
+  type InboxCommentMiningInput,
+} from './inbox-comment-mining.ts';
+import {
   suggestSocialLabels,
   type SocialLabelSuggestGenerator,
   type SocialLabelSuggestInput,
@@ -562,6 +567,11 @@ export class SocialWriter {
   // Uy/Dy weekly repeated-question FAQ mining refiner (#12306, Wave E4): PII-scrubbed cluster samples only.
   mineFaqSuggestions(input: InboxFaqMiningInput): Promise<InboxFaqMiningCheckResult> {
     return refineFaqSuggestionsWithAi(this.aiConfig, input);
+  }
+
+  // Dy weekly uncaptured comment-to-DM rule suggestion refiner (#12845, Wave I1): PII-scrubbed comment clusters only.
+  mineCommentRuleSuggestions(input: InboxCommentMiningInput): Promise<InboxCommentMiningCheckResult> {
+    return refineCommentRuleSuggestionsWithAi(this.aiConfig, input);
   }
 
   // Uy's structured copy draft for one campaign landing page (#12123): strictly outside DB transactions, metered under

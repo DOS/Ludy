@@ -62,8 +62,8 @@ import {
   type ReplyDraftResult,
   type TranscribeConfig,
 } from '@ludy/agent';
-import type { AttachmentAiSource, AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits, UsageReserveResult } from '@ludy/kernel';
-import type { ConversationAwayReplyEnqueue, ConversationFaqReplyEnqueue } from '@ludy/kernel-contract';
+import { isCommentDmOptOutText, type AttachmentAiSource, type AttachmentSource, type DraftSource, type HideWork, type HistoryWork, type ProfileWork, type ReplyWork, type TelegramChatWork, type UsageLimits, type UsageReserveResult } from '@ludy/kernel';
+import type { ConversationAwayReplyEnqueue, ConversationCommentAutoCandidate, ConversationFaqReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import type { MediaMeasurer } from './meetings-measure.ts';
 import { AVATAR_FETCH_TIMEOUT_MS, AVATAR_RAW_DATA_URL_FIT_BYTES, encodeVerifiedAvatarBytes, fetchChannelAvatarResult, type FetchAvatarDeps } from './channel-avatar-fetch.ts';
@@ -1093,6 +1093,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             deferred?: number;
             awayReplyCandidates?: ConversationAwayReplyEnqueue[];
             faqReplyCandidates?: ConversationFaqReplyEnqueue[];
+            commentAutoCandidates?: ConversationCommentAutoCandidate[];
           }>(
             'kernel.conversation.ingest',
             {
@@ -1119,6 +1120,46 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                   else failed = true;
                 }
               }
+            }
+          }
+          // Facebook Page / Instagram explicit STOP / opt-out reply (#12845): record keyed-hash comment-DM opt-out fail-closed.
+          if (notice.provider === 'facebook_page' || notice.provider === 'instagram') {
+            for (const ev of parsed.events) {
+              if (ev.direction === 'in' && ev.contact?.id && typeof ev.text === 'string' && isCommentDmOptOutText(ev.text)) {
+                try {
+                  await deps.runtime.execute(
+                    'kernel.conversation.comment_opt_out_record_system',
+                    { channelConnectionId: target.connectionId, externalUserId: ev.contact.id, reason: 'stop_request' },
+                    { actor: SYSTEM, orgId: target.orgId },
+                  );
+                } catch (optOutError) {
+                  if (isPermanent(optOutError)) log(`comment dm stop opt-out refused (${(optOutError as DomainError).code})`);
+                  else failed = true;
+                }
+              }
+            }
+          }
+          // Facebook Page / Instagram post-ingest comment anti-sniping auto-hide + keyword comment-to-DM funnel (#12845).
+          for (const candidate of done.commentAutoCandidates ?? []) {
+            try {
+              await deps.runtime.execute(
+                'kernel.conversation.comment_auto_hide_enqueue',
+                candidate,
+                { actor: SYSTEM, orgId: target.orgId },
+              );
+            } catch (hideError) {
+              const code = hideError instanceof DomainError ? hideError.code : 'UNKNOWN';
+              log(`comment auto-hide enqueue skipped (${notice.provider}, ${code})`);
+            }
+            try {
+              await deps.runtime.execute(
+                'kernel.conversation.comment_auto_dm_enqueue',
+                candidate,
+                { actor: SYSTEM, orgId: target.orgId },
+              );
+            } catch (dmError) {
+              const code = dmError instanceof DomainError ? dmError.code : 'UNKNOWN';
+              log(`comment auto-dm enqueue skipped (${notice.provider}, ${code})`);
             }
           }
           const faqRepliedConversations = new Set<string>();

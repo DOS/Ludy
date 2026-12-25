@@ -158,6 +158,21 @@
       "outputSchemaSha256": "e4ac54dad77ba6d6af4929aeef401dedca74fc8a9f5f0910441f5b442f273141"
     },
     {
+      "name": "ludy_comment_automation",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "da88bdb60fc6031663daa5f162649c20cb217ad407f6d0d6bae682901f026716"
+    },
+    {
       "name": "ludy_conversation",
       "module": null,
       "writeScope": null,
@@ -1798,6 +1813,21 @@
       "required": [],
       "inputSchemaSha256": "1e2fd88fbc97d84d70d1c7107e41d869fa2fb7fc2ce7a416291c08e921c44c0e",
       "outputSchemaSha256": "e4ac54dad77ba6d6af4929aeef401dedca74fc8a9f5f0910441f5b442f273141"
+    },
+    {
+      "name": "ludy_comment_automation",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "da88bdb60fc6031663daa5f162649c20cb217ad407f6d0d6bae682901f026716"
     },
     {
       "name": "ludy_conversation",
