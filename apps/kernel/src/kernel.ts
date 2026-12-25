@@ -1753,6 +1753,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           })(),
           ...(stream ? { stream } : {}),
           ...(resolved.externalAgentChat ? { externalAgentChat: resolved.externalAgentChat } : {}),
+          ...(resolved.agentProvisioning ? { agentProvisioning: resolved.agentProvisioning } : {}),
           ...(resolved.externalAgentConnectors ? { externalAgentConnectors: resolved.externalAgentConnectors } : {}),
           // An API process of its own waits in /readyz for its workers' build (#1952); the single "all" process is its
           // own worker, so it has none to wait for.
@@ -1764,6 +1765,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         console.log(`[api] listening on ${config.HOST}:${config.PORT}`);
         stops.push(async () => {
           await resolved.externalAgentChat?.close?.();
+          await resolved.agentProvisioning?.close?.();
           await resolved.externalAgentConnectors?.close?.();
           await new Promise<void>((resolve) => server.close(() => resolve()));
         });

@@ -8041,6 +8041,7 @@ export interface KernelOrgCoworkerEntitlementTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
   external_grant_mode: Generated<string>;
+  removal_pending: Generated<boolean>;
 }
 
 /** ludy_kernel.org_external_link */
