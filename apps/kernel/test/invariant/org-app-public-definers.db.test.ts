@@ -81,6 +81,28 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr_resolve(text,boolean,boolean) graduated to CHECKED below.
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim_submit and customer_portal_return_claim_submit graduated to CHECKED below.
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card_link_view graduated to CHECKED below.
+  {
+    fn: 'ludy_finance.payment_collection_hook_lookup(text,text)',
+    app: 'finance',
+    mode: 'direct',
+    entitlement: 'worker_gate',
+    callerFile: 'payment-collection-hook.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection webhook hookKey lookup definer)',
+    expires: '2027-06-30',
+  },
+  {
+    fn: 'ludy_finance.payment_collection_hook_put_notice(uuid,text,text,text,text,text)',
+    app: 'finance',
+    mode: 'direct',
+    entitlement: 'worker_gate',
+    callerFile: 'payment-collection-hook.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection webhook notice parking definer)',
+    expires: '2027-06-30',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -118,6 +140,21 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_messenger.can_bootstrap_channel_creator(uuid,uuid)',
     'transaction-scoped sealed-context RLS helper allowing a brand-new private/DM channel creator to insert their initial owner membership in the creating transaction only (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core RLS helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_finance.payment_collection_hook_set(uuid,text)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#12908)',
+    { reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection hook key create/rotate definer)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_finance.payment_collection_hook_status(uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#12908)',
+    { reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection hook status definer)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_finance.personal_data_erase_payment_collection_notice(text,text)',
+    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off (#12908)',
+    { reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection notice PDPL erasure definer)', expires: '2027-06-30' },
   ],
   [
     'ludy_messenger.can_manage_channel_members(uuid,uuid)',
@@ -1672,6 +1709,12 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         expect(workerSrc).toMatch(/\brunMarketplacePoll\s*\(/);
         expect(runMarketplacePollBlock?.body, 'runMarketplacePoll must enforce finance runtime gate').toMatch(
           /runtime\.(?:execute|query)\s*(?:<[^>]+>\s*)?\(\s*'finance\.marketplace_connection\./,
+        );
+      } else if (bareName.startsWith('payment_collection_')) {
+        expect(workerSrc).toMatch(/\brelayPaymentCollectionHookBatches\s*\(/);
+        const paymentCollectionWorkerSrc = readStrippedSrc('payment-collection-worker.ts', srcCache);
+        expect(paymentCollectionWorkerSrc, 'payment-collection-worker.ts must enforce finance runtime gate').toMatch(
+          /runtime\.execute\s*(?:<[^>]+>\s*)?\(\s*'finance\.payment_collection\.record_webhook_payment'/,
         );
       } else {
         expect.unreachable(`unhandled worker_gate definer: ${entry.fn}`);
