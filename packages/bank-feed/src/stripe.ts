@@ -20,7 +20,9 @@ const PAGE_SIZE = 100;
 // Pages one pull reads at most: 2500 transactions, at most two lines each, within the 5000 lines one stored page takes.
 const MAX_PAGES = 25;
 const FIRST_PULL_DAYS = 31;
-// A pull that reaches the present leaves the cursor this far back when it can, so a transaction listed late is caught (its id keys it).
+const MAX_WINDOW_DAYS = FIRST_PULL_DAYS + 1;
+// A pull that reaches the present leaves the cursor this far back, so a transaction listed late is caught (its id keys it). An account with more than one pull's worth inside these days goes on from the newest transaction it
+// read instead: going back would read the same pages for ever.
 const OVERLAP_DAYS = 2;
 const MAX_ANSWER_BYTES = 4_000_000;
 const DAY_MS = 86_400_000;
@@ -181,9 +183,10 @@ export function stripeBankFeed(options: StripeOptions): BankFeedProvider {
 
       // From the start of a day: windows of whole days, each walked back from its newest transaction (Stripe lists no other way), halved when it holds more than one pull may carry.
       const from = Date.parse(`${at.day}T00:00:00Z`);
-      for (let days = FIRST_PULL_DAYS + 1; ; days = Math.max(1, Math.floor(days / 2))) {
+      for (let days = MAX_WINDOW_DAYS; ; days = Math.max(1, Math.floor(days / 2))) {
         const end = from + days * DAY_MS;
-        const bounded = end <= present;
+        // A first try that would end within the overlap goes on to the present, so the cursor it leaves is still OVERLAP_DAYS back.
+        const bounded = end <= (days === MAX_WINDOW_DAYS ? settled : present);
         const entries: Entry[] = [];
         let more = true;
         for (let n = 0; n < MAX_PAGES && more; n++) {

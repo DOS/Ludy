@@ -52,7 +52,8 @@ export interface GetOptions {
   maxBytes: number;
   // The keys whose JSON numbers are kept as the text the provider wrote: money (never a JS number) and ids that may pass 2^53.
   textKeys: ReadonlySet<string>;
-  fail: (kind: BankFeedErrorKind, message: string) => BankFeedError;
+  // `status` is the HTTP status, when the answer was refused by one.
+  fail: (kind: BankFeedErrorKind, message: string, status?: number) => BankFeedError;
 }
 
 // The JSON of one GET, or null when the answer is larger than `maxBytes`. 401 and 403 are `credentials`: the token is refused or may not read this, and only the owner can change that.
@@ -66,7 +67,7 @@ export async function getJson(options: GetOptions): Promise<{ value: unknown } |
   }
   if (response.status !== 200) {
     await response.body?.cancel().catch(() => undefined);
-    if (response.status === 401 || response.status === 403) throw fail('credentials', `${name} refused the credential (HTTP ${response.status})`);
+    if (response.status === 401 || response.status === 403) throw fail('credentials', `${name} refused the credential (HTTP ${response.status})`, response.status);
     if (response.status === 429) throw fail('rate_limited', `${name}: too many requests (HTTP 429)`);
     throw fail('upstream', `${name}: HTTP ${response.status}`);
   }

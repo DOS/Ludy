@@ -152,7 +152,7 @@ describe('pull', () => {
     expect(pull).toMatchObject({ cursor: '2026-11-04|txn_issuing', more: false });
   });
 
-  it('goes on after the token, page by page, oldest first, and leaves the cursor on a settled transaction', async () => {
+  it('goes on after the token, page by page, oldest first, and reads on from where it stopped', async () => {
     const start = Date.parse('2026-11-10T00:00:00Z');
     // 3000 transactions, one every five minutes: past one pull's 2500.
     const items = Array.from({ length: 3000 }, (_, i) => txn(new Date(start + i * 288_000).toISOString(), 100 + i));
@@ -172,6 +172,14 @@ describe('pull', () => {
     const three = await adapter.pull(SECRET, 'balance:USD', two.cursor);
     expect(three.transactions.map((t) => t.reference)).toContain('txn_late');
     expect(three.transactions).toHaveLength(items.length - 1 - items.indexOf(kept));
+  });
+
+  it('stays two days back after a resume whose first window ends close to the present', async () => {
+    // 32 days from 2026-10-18 end on 2026-11-19, inside the overlap: one window goes on to the present.
+    const { adapter } = setup([txn('2026-11-17T01:00:00Z', 100, { id: 'txn_settled' }), txn('2026-11-19T12:00:00Z', 100)]);
+    const pull = await adapter.pull(SECRET, 'balance:USD', '2026-10-18|');
+    expect(pull).toMatchObject({ cursor: '2026-11-17|txn_settled', more: false });
+    expect(pull.transactions).toHaveLength(2);
   });
 
   it('keeps the cursor when nothing new has settled, and moves an empty account on by day', async () => {

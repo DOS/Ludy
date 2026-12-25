@@ -4,11 +4,11 @@
 // balance's statement in a window. It calls nothing else, and only with GET: the interface has no capability that moves money, and this file names no path of Wise's transfers, quotes or recipients.
 // Every call goes through the fetch it is given, which the caller binds to one host below (allowlistedFetch).
 // A Wise balance holds one currency, so each balance is one account. Its line is Wise's COMPACT statement line: one per transaction.
-// Statements are behind strong customer authentication for profiles outside US, AU, NZ, SG, CA and MY, and a personal token of an EU or UK profile may not read them at all: Wise answers 403, reported as `credentials`.
+// Statements are behind strong customer authentication for profiles outside US, AU, NZ, SG, CA and MY, and a personal token of an EU or UK profile may not read them at all: Wise answers 403, reported as `upstream` on that account alone.
 // To confirm in a sandbox run, as the pages leave it open: whether a compact line's amount includes `totalFees` (the ledger's running-balance check shows it if not), the order of the lines, and whether the end of the
 // interval is inclusive (windows share their boundary instant, so either reading loses nothing).
 import { Decimal } from '@ludy/l10n-vn';
-import { cleanText, getJson, isRecord, readApiToken } from './answer.ts';
+import { cleanText, getJson, isRecord, readApiToken, type GetOptions } from './answer.ts';
 import { calendarDay, parseIsoInstant } from './cursor.ts';
 import { BankFeedError, type BankFeedErrorKind } from './error.ts';
 import type { BankFeedAccount, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
@@ -99,7 +99,7 @@ export function wiseBankFeed(options: WiseOptions): BankFeedProvider {
   const host = options.host ?? WISE_PRODUCTION_HOST;
   if (host !== WISE_PRODUCTION_HOST && host !== WISE_SANDBOX_HOST) throw fail('config', "wise: that host is not Wise's");
 
-  const call = (apiToken: string, path: string, query: Record<string, string> = {}) => {
+  const call = (apiToken: string, path: string, query: Record<string, string> = {}, refuse: GetOptions['fail'] = fail) => {
     const search = new URLSearchParams(query).toString();
     return getJson({
       name: 'wise',
@@ -108,7 +108,7 @@ export function wiseBankFeed(options: WiseOptions): BankFeedProvider {
       headers: { authorization: `Bearer ${apiToken}` },
       maxBytes: MAX_ANSWER_BYTES,
       textKeys: TEXT_KEYS,
-      fail,
+      fail: refuse,
     });
   };
   const list = async (apiToken: string, path: string, query?: Record<string, string>): Promise<unknown[]> => {
@@ -157,13 +157,16 @@ export function wiseBankFeed(options: WiseOptions): BankFeedProvider {
       // A cursor at or after this clock (it was set back): nothing to ask for yet.
       if (from >= present) return { transactions: [], cursor: new Date(from).toISOString(), more: false };
       for (let days = MAX_WINDOW_DAYS; ; days = Math.max(1, Math.floor(days / 2))) {
-        const end = Math.min(from + days * DAY_MS, present);
-        const answer = await call(apiToken, `/profiles/${profileId}/balance-statements/${balanceId}/statement.json`, {
-          currency,
-          intervalStart: new Date(from).toISOString(),
-          intervalEnd: new Date(end).toISOString(),
-          type: 'COMPACT',
-        });
+        // A first try that would end within the overlap goes on to the present, so the cursor it leaves is still OVERLAP_DAYS back.
+        const reach = from + days * DAY_MS;
+        const end = reach > (days === MAX_WINDOW_DAYS ? present - OVERLAP_DAYS * DAY_MS : present) ? present : reach;
+        const answer = await call(
+          apiToken,
+          `/profiles/${profileId}/balance-statements/${balanceId}/statement.json`,
+          { currency, intervalStart: new Date(from).toISOString(), intervalEnd: new Date(end).toISOString(), type: 'COMPACT' },
+          // One profile's statements may be closed to a token that reads another's: a 403 here is this account's, not the whole connection's.
+          (kind, message, status) => fail(status === 403 ? 'upstream' : kind, message),
+        );
         if (answer !== null && (!isRecord(answer.value) || !Array.isArray(answer.value.transactions))) throw fail('upstream', 'wise: the answer has an unexpected shape');
         const items = answer === null ? null : ((answer.value as Record<string, unknown>).transactions as unknown[]);
         if (items === null || items.length > MAX_LINES_PER_PULL) {

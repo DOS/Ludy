@@ -146,6 +146,11 @@ describe('pull', () => {
     expect(cursor).toBe('2026-11-18T03:00:00.000Z');
   });
 
+  it('stays two days back after a resume whose first window ends close to the present', async () => {
+    const { adapter } = setup([line('2026-11-19T12:00:00.000Z', '1')]);
+    expect(await adapter.pull(SECRET, ACCOUNT, '2026-10-18T00:00:00.000Z')).toMatchObject({ cursor: '2026-11-18T03:00:00.000Z', more: false, transactions: [{ date: '2026-11-19' }] });
+  });
+
   it('halves a window that holds too much, down to a day', async () => {
     const busy = Array.from({ length: 5001 }, (_, i) => line(new Date(Date.parse('2026-11-10T00:00:00Z') + i * 20_000).toISOString(), '1'));
     const { adapter, calls } = setup(busy);
@@ -200,6 +205,13 @@ describe('refusals', () => {
     const error = await failure(() => adapter.accounts(SECRET));
     expect(error.kind).toBe(kind);
     expect(error.message).not.toContain('secret body');
+  });
+
+  it('keeps a statement closed to the token on its own account, and a refused token on the connection', async () => {
+    for (const [status, kind] of [[403, 'upstream'], [401, 'credentials']] as const) {
+      const { adapter } = setup([], { answer: () => new Response('{}', { status }) });
+      expect((await failure(() => adapter.pull(SECRET, ACCOUNT, null))).kind).toBe(kind);
+    }
   });
 
   it('reports an answer it cannot read, or none at all, as upstream', async () => {

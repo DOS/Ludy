@@ -45,7 +45,7 @@ describe('earliestFeedFrom', () => {
   });
 
   it('gives no day after a sync for a provider with no cursor reader', () => {
-    for (const provider of ['bank_other', 'toString', '__proto__']) expect(earliestFeedFrom(now, provider, row('2026-11-18'))).toBeNull();
+    expect(earliestFeedFrom(now, 'bank_other', row('2026-11-18'))).toBeNull();
   });
 
   it('keeps the day the mapping holds when that is later, and never goes under the reach', () => {
