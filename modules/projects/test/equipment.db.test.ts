@@ -281,11 +281,8 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
     const viewer = await newPerson('viewer');
     const outsider = await newPerson('outsider');
 
-    const { orgId } = await createOrg(db, { name: 'Cong Ty Thiet Bi A', ownerUserId: owner.userId });
-    const { orgId: otherOrgId } = await createOrg(db, {
-      name: 'Cong Ty Khac B',
-      ownerUserId: outsider.userId,
-    });
+    const { orgId } = await createOrg(rt, asUser(owner.userId), 'Cong Ty Thiet Bi A');
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(outsider.userId), 'Cong Ty Khac B');
 
     await inviteAndAccept(owner.userId, orgId, admin.email, admin.userId, 'admin');
     await inviteAndAccept(owner.userId, orgId, pmMember.email, pmMember.userId, 'member');
@@ -311,16 +308,17 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
       {
         name: 'Du an Rieng tu Bi mat',
         visibility: 'private',
-        memberIds: [owner.userId],
+        memberUserIds: [owner.userId],
         budgetCurrency: 'VND',
       },
     );
-    const templateProject = await exec<{ projectId: string }>(
+    const templateProject = await exec<{ templateId: string }>(
       orgId,
       owner.userId,
       'projects.template.create',
       {
         name: 'Mau du an chuan',
+        tasks: [{ title: 'Kiem tra thiet bi' }],
       },
     );
 
@@ -446,7 +444,7 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
     // Template project rejects checkouts.
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.equipment_checkout.create', {
-        projectId: templateProject.projectId,
+        projectId: templateProject.templateId,
         assetId: drillCreated.asset.id,
       }),
       'PROJECT_TEMPLATE_FORBIDDEN',
@@ -972,12 +970,30 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
     // -----------------------------------------------------------------------
     // 7. PDPL Personal-Data Erasure
     // -----------------------------------------------------------------------
-    const eraseRes = await rt.execute<{ totalUpdated: number }>(
+    const eraseRes = await rt.execute<{
+      erased: Array<{ column: string; rows: number }>;
+      kept: Array<{ column: string; rows: number; reason: string }>;
+    }>(
       'kernel.personal_data.erase',
-      { email: 'tech.lead@example.com' },
+      { value: 'tech.lead@example.com' },
       { actor: asMfa(owner.userId), orgId, idempotencyKey: randomUUID() },
     );
-    expect(eraseRes.totalUpdated).toBeGreaterThanOrEqual(3);
+    expect(
+      eraseRes.erased.some(
+        (e) => e.column === 'ludy_projects.project_equipment_assets.notes' && e.rows >= 1,
+      ),
+    ).toBe(true);
+    expect(
+      eraseRes.erased.some(
+        (e) =>
+          e.column === 'ludy_projects.project_equipment_checkouts.custodian_name' && e.rows >= 1,
+      ),
+    ).toBe(true);
+    expect(
+      eraseRes.erased.some(
+        (e) => e.column === 'ludy_projects.project_equipment_photos.caption' && e.rows >= 1,
+      ),
+    ).toBe(true);
 
     const assetAfterErase = zProjectEquipmentAssetDetail.parse(
       await query<ProjectEquipmentAssetDetail>(orgId, owner.userId, 'projects.equipment_asset.get', {

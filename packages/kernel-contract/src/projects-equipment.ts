@@ -2,9 +2,10 @@
 // Projects Wave 43B Slice 1 (#12912): Project Equipment, Machinery & Shared
 // Tool Check-Out / Return Log contracts.
 import { z } from 'zod';
-import { zId, zInstant, zLocalDate } from './schemas.ts';
+import { zId, zLocalDate } from './schemas.ts';
 
 const noNul = (s: string) => !s.includes('\u0000');
+const zInstant = z.iso.datetime({ offset: true });
 
 export const PROJECT_EQUIPMENT_ASSET_CODE_MAX = 64;
 export const PROJECT_EQUIPMENT_ASSET_NAME_MAX = 200;

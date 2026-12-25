@@ -1812,6 +1812,14 @@ export const projectEquipmentCheckoutReturn = defineCommand({
         'Thời điểm trả thiết bị không được sớm hơn thời điểm xuất mượn',
       );
     }
+    const maxAllowedReturnMs = ctx.now.getTime() + 5 * 60 * 1000;
+    if (returnedAt.getTime() > maxAllowedReturnMs) {
+      throw new DomainError(
+        'INVALID',
+        422,
+        'Thời điểm trả thiết bị không được nằm trong tương lai',
+      );
+    }
 
     const rentalDays =
       input.rentalDays !== undefined
