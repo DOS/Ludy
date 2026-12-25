@@ -491,8 +491,8 @@ BEGIN
   LEFT JOIN ludy_kernel.channel_connection c
     ON c.org_id = h.org_id AND c.id = h.channel_connection_id AND c.status = 'active'
   LEFT JOIN ludy_kernel.tenant t
-    ON t.org_id = h.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance')
-  WHERE t.org_id IS NOT NULL;
+    ON t.org_id = c.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance')
+  WHERE c.id IS NOT NULL AND t.org_id IS NOT NULL;
 END $$;
 
 CREATE OR REPLACE FUNCTION ludy_finance.disbursement_hook_reject(p_hook uuid, p_generation integer)
@@ -1091,6 +1091,12 @@ BEGIN
   DELETE FROM ludy_finance.recurring_sales_invoice rsi WHERE rsi.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_sales_invoice', v_n);
+  DELETE FROM ludy_finance.recurring_invoice_generation rig WHERE rig.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_invoice_generation', v_n);
+  DELETE FROM ludy_finance.recurring_invoice_template rit WHERE rit.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_invoice_template', v_n);
   DELETE FROM ludy_finance.einvoice_draft_line l WHERE l.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.einvoice_draft_line', v_n);

@@ -531,6 +531,9 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_gift_cards_store_credit.sql',
       // #12912 (Projects Wave 43B Slice 1): org_purge restates the full table list adding ludy_projects.project_equipment_photos, project_equipment_checkouts, and project_equipment_assets ahead of project_expense and project, preserving the meetings translation policy intact.
       'ludy_projects_equipment.sql',
+      // #12904 (Wave 25-5 recurring customer invoices): org_purge restates the full table list adding ludy_finance.recurring_invoice_generation and ludy_finance.recurring_invoice_template ahead of ludy_finance.einvoice_draft, preserving the meetings translation policy intact.
+      'ludy_finance_recurring_invoices.sql',
+      // #12946 (Wave 26-1 Tingee supplier batch payout): org_purge restates the full table list adding the 6 ludy_finance.disbursement_* tables ahead of supplier_payment, preserving the meetings translation policy intact.
       'ludy_finance_supplier_disbursement.sql',
     ]);
   });

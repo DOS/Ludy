@@ -204,7 +204,8 @@ export function liveApprovalCommands(): string[] {
 // 47: the proposal-only twin that queues one grounded service pack renewal email (and optional draft renewal quote) after human confirmation (crm.service_pack.send_renewal_approved, #12506, Wave G2, in ENGAGE_PROPOSALS) was given its approval policy.
 // 48: the proposal-only twin that queues one group session waitlist seat-opening offer email after human confirmation (crm.group_session.send_waitlist_offer_approved, #12628, Wave H2, in ENGAGE_PROPOSALS) was given its approval policy.
 // 49: the proposal-only twin that queues one grounded gift card or store credit expiry reminder email after human confirmation (crm.gift_card.send_expiry_reminder_approved, #12629, Wave H3, in ENGAGE_PROPOSALS) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 49;
+// 50: isolated Tingee supplier batch payout dispatch (finance.disbursement_batch.approve_dispatch, #12946) was given its approval policy (supplier payment's).
+export const APPROVAL_POLICY_VERSION = 50;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

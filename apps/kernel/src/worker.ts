@@ -3849,46 +3849,50 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         `.execute(deps.workerDb);
 
         for (const notice of notices) {
-          const provider = disbursementProviders[notice.provider];
-          if (!provider) continue;
-          let secret = '';
-          if (notice.provider === 'disbursement_tingee') {
-            const sealed = await deps.runtime.query<SealedChannelCredential>(
-              'kernel.channel.credential',
-              { connectionId: notice.connection_id },
+          try {
+            const provider = disbursementProviders[notice.provider];
+            if (!provider) continue;
+            let secret = '';
+            if (notice.provider === 'disbursement_tingee') {
+              const sealed = await deps.runtime.query<SealedChannelCredential>(
+                'kernel.channel.credential',
+                { connectionId: notice.connection_id },
+                { actor: DISBURSEMENT_SYSTEM, orgId: notice.org_id },
+              );
+              secret = disbursementBroker.open(
+                { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+                { orgId: notice.org_id, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+              );
+            }
+            const verdict = provider.verifyWebhook(secret, {
+              timestamp: notice.notice_timestamp,
+              signature: notice.signature,
+              rawBody: notice.body,
+            });
+            if (!verdict.ok) {
+              await sql`SELECT ludy_finance.disbursement_hook_reject(${notice.hook_id}::uuid, ${notice.generation}::int)`.execute(
+                deps.workerDb,
+              );
+              continue;
+            }
+            await deps.runtime.execute(
+              'finance.disbursement.reconcile_status',
+              {
+                provider: notice.provider as 'disbursement_tingee' | 'disbursement_sandbox',
+                idempotencyKey: verdict.event.idempotencyKey,
+                status: verdict.event.status,
+                reportedAmount: verdict.event.amount,
+                providerTxId: verdict.event.externalTxId,
+                providerCode: verdict.event.providerCode,
+                settledAt: verdict.event.settledAt,
+                externalTxId: verdict.event.externalTxId,
+                signatureSha512: verdict.event.signatureSha512,
+              },
               { actor: DISBURSEMENT_SYSTEM, orgId: notice.org_id },
             );
-            secret = disbursementBroker.open(
-              { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
-              { orgId: notice.org_id, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
-            );
+          } catch (error) {
+            console.error('[payment-disbursement-reconcile] notice failed:', error instanceof Error ? error.name : 'error');
           }
-          const verdict = provider.verifyWebhook(secret, {
-            timestamp: notice.notice_timestamp,
-            signature: notice.signature,
-            rawBody: notice.body,
-          });
-          if (!verdict.ok) {
-            await sql`SELECT ludy_finance.disbursement_hook_reject(${notice.hook_id}::uuid, ${notice.generation}::int)`.execute(
-              deps.workerDb,
-            );
-            continue;
-          }
-          await deps.runtime.execute(
-            'finance.disbursement.reconcile_status',
-            {
-              provider: notice.provider as 'disbursement_tingee' | 'disbursement_sandbox',
-              idempotencyKey: verdict.event.idempotencyKey,
-              status: verdict.event.status,
-              reportedAmount: verdict.event.amount,
-              providerTxId: verdict.event.externalTxId,
-              providerCode: verdict.event.providerCode,
-              settledAt: verdict.event.settledAt,
-              externalTxId: verdict.event.externalTxId,
-              signatureSha512: verdict.event.signatureSha512,
-            },
-            { actor: DISBURSEMENT_SYSTEM, orgId: notice.org_id },
-          );
         }
 
         // 2. Recover stale submitting items (>2 minutes) -> ambiguous via Runtime.execute() without blind re-posting.
@@ -3916,43 +3920,48 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
         let stillInFlight = false;
         for (const item of inFlight) {
-          const provider = disbursementProviders[item.provider];
-          if (!provider) continue;
-          let secret = '';
-          if (item.provider === 'disbursement_tingee') {
-            if (!isLiveTingeeDisbursementEnabled()) continue;
-            const { connectionId } = await deps.runtime.query<{ connectionId: string | null }>(
-              'finance.disbursement.active_connection',
-              { provider: 'disbursement_tingee' },
-              { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
-            );
-            if (!connectionId) continue;
-            const sealed = await deps.runtime.query<SealedChannelCredential>(
-              'kernel.channel.credential',
-              { connectionId },
-              { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
-            );
-            secret = disbursementBroker.open(
-              { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
-              { orgId: item.org_id, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
-            );
-          }
-          const polled = await provider.getDisbursementStatus(secret, item.idempotency_key);
-          if (polled.status === 'succeeded' || polled.status === 'failed') {
-            await deps.runtime.execute(
-              'finance.disbursement.reconcile_status',
-              {
-                provider: item.provider,
-                idempotencyKey: item.idempotency_key,
-                status: polled.status,
-                providerTxId: polled.providerTxId,
-                providerCode: polled.providerCode,
-                settledAt: polled.settledAt,
-              },
-              { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
-            );
-          } else {
+          try {
+            const provider = disbursementProviders[item.provider];
+            if (!provider) continue;
+            let secret = '';
+            if (item.provider === 'disbursement_tingee') {
+              if (!isLiveTingeeDisbursementEnabled()) continue;
+              const { connectionId } = await deps.runtime.query<{ connectionId: string | null }>(
+                'finance.disbursement.active_connection',
+                { provider: 'disbursement_tingee' },
+                { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
+              );
+              if (!connectionId) continue;
+              const sealed = await deps.runtime.query<SealedChannelCredential>(
+                'kernel.channel.credential',
+                { connectionId },
+                { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
+              );
+              secret = disbursementBroker.open(
+                { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+                { orgId: item.org_id, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+              );
+            }
+            const polled = await provider.getDisbursementStatus(secret, item.idempotency_key);
+            if (polled.status === 'succeeded' || polled.status === 'failed') {
+              await deps.runtime.execute(
+                'finance.disbursement.reconcile_status',
+                {
+                  provider: item.provider,
+                  idempotencyKey: item.idempotency_key,
+                  status: polled.status,
+                  providerTxId: polled.providerTxId,
+                  providerCode: polled.providerCode,
+                  settledAt: polled.settledAt,
+                },
+                { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
+              );
+            } else {
+              stillInFlight = true;
+            }
+          } catch (error) {
             stillInFlight = true;
+            console.error('[payment-disbursement-reconcile] poll failed:', error instanceof Error ? error.name : 'error');
           }
         }
         if (stillInFlight) {
