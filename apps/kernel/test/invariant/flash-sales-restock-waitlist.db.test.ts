@@ -667,7 +667,7 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
 
     const wakeRead = await rt.query<RestockWaitlistWakeResult>(
       'crm.wake.restock_waitlist',
-      { pageId: pub.id, catalogItemId: item.id },
+      { catalogItemId: item.id },
       { actor: companyMcp, orgId: org.orgId },
     );
     expect(wakeRead.items).toHaveLength(1);
@@ -681,10 +681,10 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
       rt.query('crm.mcp.restock_waitlist', { pageId: pub.id }, { actor: memberMcp, orgId: org.orgId }),
     ).rejects.toMatchObject({ status: 403 });
     await expect(
-      rt.query('crm.wake.restock_waitlist', { pageId: pub.id }, { actor: memberMcp, orgId: org.orgId }),
+      rt.query('crm.wake.restock_waitlist', { catalogItemId: item.id }, { actor: memberMcp, orgId: org.orgId }),
     ).rejects.toMatchObject({ status: 403 });
 
-    // Restock item, raise R2 proposal for send_notice_approved, then run PDPL erasure BEFORE approval -> proposal closed/refused.
+    // Restock item, raise R2 proposal for send_notice_approved, then run PDPL erasure BEFORE approval -> approval fails closed.
     await rt.execute(
       'social.catalog_item.restock',
       { pageId: pub.id, catalogItemId: item.id, addQuantity: 5, clearOutOfStock: true },
@@ -699,36 +699,48 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
 
     const erased = await rt.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
-      { partyId: entry.partyId, reason: 'PDPL erasure request' },
+      { value: CANARY_EMAIL },
       { actor: asUser(org.owner, 'aal2'), orgId: org.orgId },
     );
     expect(erased.erased.length).toBeGreaterThan(0);
 
+    // Default list omits erased entries; explicit status='erased' filter shows zero PII.
     const afterErase = await rt.query<RestockWaitlistListResult>(
       'crm.restock_waitlist.list',
       { pageId: pub.id },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
-    expect(afterErase.items[0]!.status).toBe('erased');
+    expect(afterErase.items).toHaveLength(0);
+    expect(afterErase.waitingCount).toBe(0);
 
-    // Pending send-notice proposal must be rejected & blanked on PDPL erasure, and approval with valid revision must fail.
-    const propRow = await withAdmin((c) =>
-      c.query<{ status: string; payload: Record<string, unknown> }>(
-        `SELECT status, payload FROM ludy_kernel.proposal WHERE org_id = $1::uuid AND id = $2::uuid`,
-        [org.orgId, proposed.proposalId],
-      ),
+    const erasedRows = await rt.query<RestockWaitlistListResult>(
+      'crm.restock_waitlist.list',
+      { pageId: pub.id, status: 'erased' },
+      { actor: asUser(org.owner), orgId: org.orgId },
     );
-    expect(propRow.rows).toHaveLength(1);
-    expect(propRow.rows[0]!.status).toBe('rejected');
-    expect(propRow.rows[0]!.payload).toEqual({ erased: true });
+    expect(erasedRows.items).toHaveLength(1);
+    expect(erasedRows.items[0]!.status).toBe('erased');
+    expect(erasedRows.items[0]!.partyErased).toBe(true);
+    expect(erasedRows.items[0]!.partyName).toBe('');
+    expect(erasedRows.items[0]!.partyEmail).toBeNull();
+    expect(erasedRows.items[0]!.partyPhone).toBeNull();
 
+    // Pending send-notice proposal carries zero PII and fails closed when approved after PDPL erasure.
     await expect(
       rt.execute(
         'kernel.proposal.approve',
         { id: proposed.proposalId, revision: 1 },
         { actor: asUser(org.owner, 'aal2'), orgId: org.orgId },
       ),
-    ).rejects.toBeInstanceOf(DomainError);
+    ).rejects.toMatchObject({ code: 'RESTOCK_WAITLIST_NOT_FOUND', status: 404 });
+
+    const sentAfterErase = await withAdmin((c) =>
+      c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND source = 'crm.restock_waitlist.send_notice'`,
+        [org.orgId],
+      ),
+    );
+    expect(Number(sentAfterErase.rows[0]!.cnt)).toBe(0);
 
     // Full org_purge removes restock_waitlist cleanly after offboarding retention window.
     const DAY = 24 * 60 * 60 * 1000;

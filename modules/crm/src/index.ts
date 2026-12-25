@@ -533,6 +533,7 @@ export {
   crmAttributionBriefSource,
   crmAttributionRecord,
   crmAttributionReport,
+  crmCampaignWorkspaceRoi,
   deriveSourceKindFromConversation,
   loadAttributionReport,
   parseStoredAttributionJson,
@@ -540,6 +541,8 @@ export {
   snapshotDealAttribution,
   type AttributionBriefAggregateRow,
   type AttributionBriefSourceOutput,
+  type CrmCampaignWorkspacePromoItem,
+  type CrmCampaignWorkspaceRoiResult,
   type RecordPartyTouchParams,
   type SnapshotDealAttributionParams,
 } from './attribution.ts';

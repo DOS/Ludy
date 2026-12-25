@@ -201,6 +201,14 @@ services:
       AGENT_GATEWAY_CLIENT_ID: ${AGENT_GATEWAY_CLIENT_ID:-}
       AGENT_GATEWAY_KEY_ID: ${AGENT_GATEWAY_KEY_ID:-}
       AGENT_GATEWAY_PRIVATE_KEY_PEM: ${AGENT_GATEWAY_PRIVATE_KEY_PEM:-}
+      # Vendor-neutral signed HTTP billing entitlements and usage reporting (#12738): off by default when unset (selfHostBilling).
+      BILLING_ENTITLEMENTS_URL: ${BILLING_ENTITLEMENTS_URL:-}
+      BILLING_ENTITLEMENTS_KEY_ID: ${BILLING_ENTITLEMENTS_KEY_ID:-}
+      BILLING_ENTITLEMENTS_SECRET: ${BILLING_ENTITLEMENTS_SECRET:-}
+      BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID: ${BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID:-}
+      BILLING_ENTITLEMENTS_PREVIOUS_SECRET: ${BILLING_ENTITLEMENTS_PREVIOUS_SECRET:-}
+      BILLING_AI_CURRENCY: ${BILLING_AI_CURRENCY:-}
+      BILLING_USAGE_REPORT_URL: ${BILLING_USAGE_REPORT_URL:-}
       # Speech to text for meeting notes (#2578): off unless MEETINGS_TRANSCRIBE=on with a provider; the meetings module works without it.
       MEETINGS_TRANSCRIBE: ${MEETINGS_TRANSCRIBE:-off}
       # The recorder's Vy summarizing a meeting (#2580), and any reader's Vy translating the summary they read (#3184): off unless MEETINGS_SUMMARY=on; the meetings module works without it.

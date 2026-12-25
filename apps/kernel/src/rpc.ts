@@ -141,6 +141,10 @@ import {
   type EmailWriterBlock,
   type CampaignQrCopyAiDraftCheckResult,
   type CampaignQrCopyAiDraftInput,
+  type MarketingCampaignKitAiInput,
+  type MarketingCampaignKitCheckResult,
+  type MarketingCampaignRoiBriefCheckResult,
+  type MarketingCampaignRoiBriefInput,
   type LandingCatalogCopyAiDraftCheckResult,
   type LandingCatalogCopyAiDraftInput,
   type LandingFlashCopyAiDraftCheckResult,
@@ -170,11 +174,14 @@ import {
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
 import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
+  buildDeterministicCampaignKit,
   buildDeterministicCampaignQrCopy,
   type LandingPageDetail,
+  type MarketingCampaignDetail,
+  type MarketingCampaignPreset,
   type SocialListeningSource,
 } from '@ludy/kernel-contract';
-import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type LabelSuggestContext, type PeriodSummaryData } from '@ludy/mod-social';
+import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type CampaignRoiBriefSourceOutput, type LabelSuggestContext, type PeriodSummaryData } from '@ludy/mod-social';
 import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
   TAX_LOOKUP_TIMEOUT_MS,
@@ -1034,6 +1041,10 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftLandingFlashCopy?: (input: LandingFlashCopyAiDraftInput) => Promise<LandingFlashCopyAiDraftCheckResult>;
     // Uy's placement-matched print-card headline & CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4).
     draftCampaignQrCopy?: (input: CampaignQrCopyAiDraftInput) => Promise<CampaignQrCopyAiDraftCheckResult>;
+    // Uy's multi-channel starter campaign kit draft (#12848, Wave I4), strictly draft-only.
+    draftMarketingCampaignKit?: (input: MarketingCampaignKitAiInput) => Promise<MarketingCampaignKitCheckResult>;
+    // Uy's zero-PII post-campaign combined ROI brief (#12848, Wave I4).
+    summarizeMarketingCampaignRoi?: (input: MarketingCampaignRoiBriefInput) => Promise<MarketingCampaignRoiBriefCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
     // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
@@ -8830,6 +8841,453 @@ export function createRpcHandler(
               }
               console.error('[social-ai] campaign QR copy draft failed', error instanceof Error ? error.name : typeof error);
               return { state: 'failed' as const, draft: null, fallback };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
+      },
+      campaigns: {
+        list: os.social.campaigns.list.handler(socialQuery('social.campaign.list')),
+        get: os.social.campaigns.get.handler(socialQuery('social.campaign.get')),
+        assetOptions: os.social.campaigns.assetOptions.handler(socialQuery('social.campaign.asset_options')),
+        create: os.social.campaigns.create.handler(socialCommand('social.campaign.create')),
+        update: os.social.campaigns.update.handler(socialCommand('social.campaign.update')),
+        archive: os.social.campaigns.archive.handler(socialCommand('social.campaign.archive')),
+        linkItem: os.social.campaigns.linkItem.handler(socialCommand('social.campaign.link_item')),
+        unlinkItem: os.social.campaigns.unlinkItem.handler(socialCommand('social.campaign.unlink_item')),
+        draftKit: os.social.campaigns.draftKit.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới dùng được bộ bản nháp chiến dịch bằng AI');
+            }
+            const status = await runtime.query<{
+              campaignId: string;
+              campaignName: string;
+              status: 'draft' | 'ready' | 'active' | 'completed' | 'archived';
+              utmCampaign: string;
+              occasionPreset: MarketingCampaignPreset | null;
+              goalSummary: string | null;
+              aiStopped: boolean;
+              aiAutoDraftOff: boolean;
+              aiBudgetSpent: boolean;
+              brandVoice: { description: string; useWords: string[]; avoidWords: string[] } | null;
+            }>('social.campaign.ai_status', { campaignId: input.campaignId }, { actor, orgId });
+            if (status.status === 'archived') {
+              throw new DomainError('CAMPAIGN_ARCHIVED', 409, 'Chiến dịch đã lưu trữ không thể soạn thêm bộ bản nháp');
+            }
+            const fallback = buildDeterministicCampaignKit({
+              campaignName: status.campaignName,
+              utmCampaign: status.utmCampaign,
+              occasionPreset: status.occasionPreset,
+              goalSummary: status.goalSummary,
+              offerHint: input.offerHint ?? null,
+              language: input.language,
+            });
+            if (!socialWriter?.draftMarketingCampaignKit) {
+              return { state: 'off' as const, draft: null, fallback };
+            }
+            if (status.aiStopped || status.aiAutoDraftOff) {
+              return { state: 'paused' as const, draft: null, fallback };
+            }
+            if (status.aiBudgetSpent) {
+              return { state: 'budget' as const, draft: null, fallback };
+            }
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, draft: null, fallback };
+            }
+            try {
+              const res = await socialWriter.draftMarketingCampaignKit({
+                campaignName: status.campaignName,
+                utmCampaign: status.utmCampaign,
+                occasionPreset: status.occasionPreset,
+                goalSummary: status.goalSummary,
+                offerHint: input.offerHint ?? null,
+                language: input.language,
+                brandVoice: status.brandVoice,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, draft: null, fallback };
+              }
+              return { state: 'ok' as const, draft: res.draft, fallback };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, draft: null, fallback };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[social-ai] marketing campaign kit draft failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, draft: null, fallback };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
+        saveKitDrafts: os.social.campaigns.saveKitDrafts.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới lưu được bộ bản nháp chiến dịch');
+            }
+            const { item: campaign } = await runtime.query<{ item: MarketingCampaignDetail }>(
+              'social.campaign.get',
+              { id: input.campaignId },
+              { actor, orgId },
+            );
+            if (campaign.status === 'archived') {
+              throw new DomainError('CAMPAIGN_ARCHIVED', 409, 'Chiến dịch đã lưu trữ không thể lưu thêm bản nháp');
+            }
+
+            // Server-derived AI origin (fail-closed): never trust a client-supplied originAi=false unless
+            // the submitted kit matches the server's exact deterministic non-AI template.
+            const deterministicTemplate = buildDeterministicCampaignKit({
+              campaignName: campaign.name,
+              utmCampaign: campaign.utmCampaign,
+              occasionPreset: campaign.occasionPreset,
+              goalSummary: campaign.goalSummary,
+              offerHint: input.offerHint ?? null,
+              language: input.language,
+            });
+            const isAiOrigin =
+              input.originAi !== false || JSON.stringify(input.kit) !== JSON.stringify(deterministicTemplate);
+
+            // Separate per-step payload hashes scoped by client requestId so retries of the same
+            // submission are idempotent while later re-saves create fresh drafts instead of replaying stale keys.
+            const reqScope = input.requestId ?? randomBytes(12).toString('hex');
+            const hashPayload = (payload: unknown): string =>
+              createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
+
+            const channelIds = [...new Set(input.socialChannelIds ?? [])].sort();
+            const willCreateLp = input.createLandingPage && (role === 'owner' || role === 'admin');
+            const willCreatePosts = channelIds.length > 0;
+            const willCreateEmail = Boolean(input.emailTopicId && input.emailAudienceId);
+            const plannedItemCount =
+              (willCreateLp ? 1 : 0) +
+              (willCreatePosts ? input.kit.socialPosts.length : 0) +
+              (willCreateEmail ? 1 : 0);
+            if (plannedItemCount > 0) {
+              // Run an idempotent upfront capacity pre-check once per requestId so an over-capacity
+              // request fails fast with zero drafts written, while a retry of the same requestId near
+              // the 100-item limit replays this check instead of double-counting already-linked items.
+              // (This does not hold a cross-request lock; each link_item still enforces the 100-item
+              // cap under a row lock, and any concurrent cap hit is reported cleanly in skippedReasons.)
+              const capHash = hashPayload({
+                campaignId: campaign.id,
+                reqScope,
+                plannedItemCount,
+                willCreateLp,
+                channelIds,
+                emailTopicId: willCreateEmail ? input.emailTopicId : null,
+                emailAudienceId: willCreateEmail ? input.emailAudienceId : null,
+              });
+              await runtime.execute(
+                'social.campaign.assert_kit_capacity',
+                { campaignId: campaign.id, plannedItemCount },
+                { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${capHash}:capacity` },
+              );
+            }
+
+            let createdLandingPageId: string | null = null;
+            let createdLandingPageSlug: string | null = null;
+            const createdSocialPostIds: string[] = [];
+            let createdEmailCampaignId: string | null = null;
+            const skippedReasons: string[] = [];
+
+            // 1. Landing Page draft (strictly draft status, never auto-published).
+            if (input.createLandingPage) {
+              if (role !== 'owner' && role !== 'admin') {
+                skippedReasons.push('Trang đích chỉ do chủ sở hữu hoặc quản trị viên tạo; đã bỏ qua tạo bản nháp trang đích.');
+              } else {
+                const rawBase = campaign.utmCampaign
+                  .toLowerCase()
+                  .replace(/[^a-z0-9-]+/g, '-')
+                  .replace(/-{2,}/g, '-')
+                  .replace(/^-+|-+$/g, '')
+                  .slice(0, 48)
+                  .replace(/-+$/g, '');
+                const cleanBase = rawBase.length >= 3 ? rawBase : `cd-${rawBase || 'campaign'}`;
+                const lpPayloadBase = {
+                  title: input.kit.landingPage.title.slice(0, 120),
+                  headline: input.kit.landingPage.headline.slice(0, 160),
+                  subheadline: input.kit.landingPage.subheadline.slice(0, 400),
+                  offerTitle: input.kit.landingPage.offerTitle.slice(0, 120),
+                  offerHighlight: input.kit.landingPage.offerHighlight.slice(0, 120),
+                  ctaLabel: input.kit.landingPage.ctaLabel.slice(0, 60),
+                  allowPromoCode: true,
+                  sourceTag: campaign.utmCampaign.slice(0, 80),
+                  tainted: isAiOrigin,
+                };
+                const lpHash = hashPayload({ campaignId: campaign.id, reqScope, lpPayloadBase });
+                let createdPage: LandingPageDetail | null = null;
+                for (let attempt = 0; attempt < 3; attempt += 1) {
+                  const suffix = hashPayload({ lpHash, attempt }).slice(0, 6);
+                  const candidateSlug =
+                    attempt === 0
+                      ? cleanBase
+                      : `${cleanBase.slice(0, 50).replace(/-+$/g, '')}-${suffix}`;
+                  try {
+                    createdPage = await runtime.execute<LandingPageDetail>(
+                      'social.landing_page.create',
+                      { slug: candidateSlug, ...lpPayloadBase },
+                      { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${lpHash}:lp:${attempt}` },
+                    );
+                    break;
+                  } catch (error: unknown) {
+                    if (
+                      error instanceof DomainError &&
+                      (error.code === 'LANDING_PAGE_SLUG_TAKEN' || error.code === 'LANDING_PAGE_SLUG_RESERVED') &&
+                      attempt < 2
+                    ) {
+                      continue;
+                    }
+                    throw error;
+                  }
+                }
+                if (createdPage) {
+                  createdLandingPageId = createdPage.id;
+                  createdLandingPageSlug = createdPage.slug;
+                  try {
+                    await runtime.execute(
+                      'social.campaign.link_item',
+                      { campaignId: campaign.id, assetKind: 'landing_page', assetId: createdPage.id },
+                      { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${lpHash}:lp-link:${createdPage.id}` },
+                    );
+                  } catch (error: unknown) {
+                    if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED') {
+                      // Idempotent retry: already linked.
+                    } else if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEMS_LIMIT_REACHED') {
+                      skippedReasons.push(
+                        'Đã tạo bản nháp trang đích nhưng không thể gắn vào chiến dịch vì chiến dịch vừa chạm giới hạn 100 tài sản.',
+                      );
+                    } else {
+                      throw error;
+                    }
+                  }
+                }
+              }
+            }
+
+            // Resolve canonical landing page URL (newly created in step 1 or already linked to this campaign)
+            // so both social post drafts and the email CTA button carry the tagged campaign landing link.
+            const existingLpPath =
+              campaign.items.find(
+                (it) =>
+                  it.assetKind === 'landing_page' &&
+                  typeof it.slugOrCode === 'string' &&
+                  it.slugOrCode.startsWith('/p/'),
+              )?.slugOrCode ?? null;
+            const lpPath = createdLandingPageSlug ? `/p/${createdLandingPageSlug}` : existingLpPath;
+            const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
+            let landingPageUrl: string | null = null;
+            if (lpPath && /^https?:\/\//i.test(rawOrigin)) {
+              try {
+                const parsed = new URL(`${rawOrigin}${lpPath}`);
+                if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                  landingPageUrl = parsed.toString();
+                }
+              } catch {
+                landingPageUrl = null;
+              }
+            }
+            let socialPostLinkUrl: string | null = null;
+            if (landingPageUrl) {
+              try {
+                const tagged = new URL(landingPageUrl);
+                tagged.searchParams.set('utm_campaign', campaign.utmCampaign);
+                socialPostLinkUrl = tagged.toString().slice(0, 2048);
+              } catch {
+                socialPostLinkUrl = null;
+              }
+            }
+
+            // 2. Social Post drafts (up to 3 posts, strictly draft status awaiting human approval).
+            if (!willCreatePosts) {
+              skippedReasons.push('Chưa chọn kênh mạng xã hội; đã bỏ qua tạo bài đăng nháp.');
+            } else {
+              for (let postIndex = 0; postIndex < input.kit.socialPosts.length; postIndex += 1) {
+                const postDraft = input.kit.socialPosts[postIndex]!;
+                const postPayload = {
+                  title: postDraft.title.slice(0, 500),
+                  body: postDraft.body.slice(0, 100_000),
+                  ...(socialPostLinkUrl ? { linkUrl: socialPostLinkUrl } : {}),
+                  channels: channelIds.map((connectionId) => ({ connectionId })),
+                  origin: isAiOrigin ? 'ai' : 'human',
+                  ...(isAiOrigin ? { aiAssisted: true as const } : {}),
+                };
+                const postHash = hashPayload({ campaignId: campaign.id, reqScope, postIndex, postPayload });
+                try {
+                  const createdPost = await runtime.execute<{ postId: string }>(
+                    'social.post.create',
+                    postPayload,
+                    { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post:${postIndex}` },
+                  );
+                  createdSocialPostIds.push(createdPost.postId);
+                  try {
+                    await runtime.execute(
+                      'social.campaign.link_item',
+                      { campaignId: campaign.id, assetKind: 'social_post', assetId: createdPost.postId },
+                      { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post-link:${createdPost.postId}` },
+                    );
+                  } catch (error: unknown) {
+                    if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED') {
+                      // Idempotent retry: already linked.
+                    } else if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEMS_LIMIT_REACHED') {
+                      skippedReasons.push(
+                        'Đã tạo bài đăng nháp nhưng không thể gắn thêm vào chiến dịch vì chiến dịch vừa chạm giới hạn 100 tài sản.',
+                      );
+                      break;
+                    } else {
+                      throw error;
+                    }
+                  }
+                } catch (error: unknown) {
+                  if (error instanceof DomainError && (createdLandingPageId !== null || createdSocialPostIds.length > 0)) {
+                    skippedReasons.push(`Không thể tạo thêm bài đăng nháp (${error.message}).`);
+                    break;
+                  }
+                  throw error;
+                }
+              }
+            }
+
+            // 3. Email Campaign draft (strictly draft status, never scheduled or sent).
+            if (!willCreateEmail) {
+              skippedReasons.push('Chưa chọn chủ đề hoặc nhóm nhận email; đã bỏ qua tạo email chiến dịch nháp.');
+            } else {
+              try {
+                const emailBlocks: Array<
+                  | { type: 'heading'; level: 2; text: string }
+                  | { type: 'text'; text: string; promotional: true }
+                  | { type: 'button'; label: string; url: string; promotional: true }
+                > = [
+                  { type: 'heading', level: 2, text: input.kit.email.subject.slice(0, 500) },
+                  { type: 'text', text: input.kit.email.bodyParagraph.slice(0, 5000), promotional: true },
+                ];
+                if (landingPageUrl && input.kit.email.ctaLabel.trim().length > 0) {
+                  emailBlocks.push({
+                    type: 'button',
+                    label: input.kit.email.ctaLabel.trim().slice(0, 120),
+                    url: landingPageUrl.slice(0, 1000),
+                    promotional: true,
+                  });
+                }
+                const emailPayload = {
+                  name: input.kit.email.name.slice(0, 120),
+                  topicId: input.emailTopicId!,
+                  audienceId: input.emailAudienceId!,
+                  subject: input.kit.email.subject.slice(0, 240),
+                  preheader: input.kit.email.preheader.slice(0, 240),
+                  blocks: emailBlocks,
+                  aiDrafted: isAiOrigin,
+                  utmEnabled: true,
+                  utmCampaign: campaign.utmCampaign.slice(0, 80),
+                };
+                const emailHash = hashPayload({ campaignId: campaign.id, reqScope, emailPayload });
+                const createdEmail = await runtime.execute<{ id: string }>(
+                  'email.campaign.create',
+                  emailPayload,
+                  { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${emailHash}:email` },
+                );
+                createdEmailCampaignId = createdEmail.id;
+                try {
+                  await runtime.execute(
+                    'social.campaign.link_item',
+                    { campaignId: campaign.id, assetKind: 'email_campaign', assetId: createdEmail.id },
+                    { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${emailHash}:email-link:${createdEmail.id}` },
+                  );
+                } catch (error: unknown) {
+                  if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED') {
+                    // Idempotent retry: already linked.
+                  } else if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEMS_LIMIT_REACHED') {
+                    skippedReasons.push(
+                      'Đã tạo bản nháp email nhưng không thể gắn vào chiến dịch vì chiến dịch vừa chạm giới hạn 100 tài sản.',
+                    );
+                  } else {
+                    throw error;
+                  }
+                }
+              } catch (error: unknown) {
+                if (
+                  error instanceof DomainError &&
+                  (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED' || error.code === 'UNKNOWN_COMMAND')
+                ) {
+                  skippedReasons.push('Ứng dụng Email chưa được bật trong tổ chức; đã bỏ qua tạo email chiến dịch nháp.');
+                } else if (
+                  error instanceof DomainError &&
+                  (createdLandingPageId !== null || createdSocialPostIds.length > 0)
+                ) {
+                  skippedReasons.push(`Không thể tạo email chiến dịch nháp (${error.message}).`);
+                } else {
+                  throw error;
+                }
+              }
+            }
+
+            // 4. Promo code is never auto-created or activated; owner creates it manually in CRM Promo Codes.
+            return {
+              createdLandingPageId,
+              createdSocialPostIds,
+              createdEmailCampaignId,
+              skippedReasons,
+              promoSuggestion: input.kit.promoSuggestion,
+            };
+          }),
+        ),
+        roiBrief: os.social.campaigns.roiBrief.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới tạo được tóm tắt hiệu quả chiến dịch');
+            }
+            const source = await runtime.query<CampaignRoiBriefSourceOutput>(
+              'social.campaign.roi_brief_source',
+              input,
+              { actor, orgId },
+            );
+            const fallback = {
+              summary: source.deterministicSummary,
+              takeaways: source.deterministicTakeaways,
+            };
+            if (!socialWriter?.summarizeMarketingCampaignRoi) {
+              return { state: 'off' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+            }
+            if (source.aiStopped || source.aiAutoDraftOff) {
+              return { state: 'paused' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+            }
+            if (source.aiBudgetSpent) {
+              return { state: 'budget' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+            }
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+            }
+            try {
+              const res = await socialWriter.summarizeMarketingCampaignRoi({
+                campaignName: source.campaignName,
+                utmCampaign: source.utmCampaign,
+                fromDay: source.roi.fromDay,
+                toDay: source.roi.toDay,
+                language: source.language,
+                warningCount: source.warningCount,
+                roi: source.roi,
+                allowedFigures: source.allowedFigures,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+              }
+              return { state: 'ok' as const, summary: res.summary, takeaways: res.takeaways, tainted: true };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[social-ai] marketing campaign ROI brief failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
             } finally {
               ticket.release();
             }
@@ -19626,6 +20084,7 @@ export function createRpcHandler(
               actor,
               envelopeId: input.envelopeId,
               ...(input.pages ? { pages: input.pages } : {}),
+              ...(input.visionPages ? { visionPages: input.visionPages } : {}),
               meter: 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
             }),

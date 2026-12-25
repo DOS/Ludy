@@ -387,13 +387,13 @@ suite('Time-boxed flash sales, limited-quantity drops & restock waitlist end-to-
     expect(handedOver).toHaveLength(1);
 
     const wakeDelivery = await admin((c) =>
-      c.query<{ event_type: string; body: Record<string, unknown> }>(
-        `SELECT event_type, body FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1::uuid AND id = $2::uuid`,
+      c.query<{ type: string; body: Record<string, unknown> }>(
+        `SELECT type, body FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1::uuid AND id = $2::uuid`,
         [org.orgId, handedOver[0]!.id],
       ),
     );
     expect(wakeDelivery.rows).toHaveLength(1);
-    expect(wakeDelivery.rows[0]!.event_type).toBe(CATALOG_RESTOCKED_WAKE_TYPE);
+    expect(wakeDelivery.rows[0]!.type).toBe(CATALOG_RESTOCKED_WAKE_TYPE);
     expect(wakeDelivery.rows[0]!.body).toMatchObject({
       type: CATALOG_RESTOCKED_WAKE_TYPE,
       data: { page_id: pub.id, catalog_item_id: item.id },

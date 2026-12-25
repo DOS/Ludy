@@ -925,16 +925,16 @@ async function replaceCatalogItemsInTrx(
 
   const removedRows = ownedRows.filter((r) => !reusedIds.has(r.id));
   const waitlistItemIds = new Set<string>();
-  const maybeWaitlisted = removedRows.some((r) => r.quantity_sold === 0 && !r.out_of_stock);
-  if (maybeWaitlisted && ctx.installed('crm')) {
+  const candidateRemoved = removedRows.filter((r) => r.quantity_sold === 0 && !r.out_of_stock);
+  if (candidateRemoved.length > 0 && ctx.installed('crm')) {
     try {
-      const wl = await ctx.query<RestockWaitlistListResult>('crm.restock_waitlist.list', {
-        pageId: input.pageId,
-        limit: 200,
-      });
-      if (wl.status === 'ok') {
-        for (const entry of wl.value.items) {
-          waitlistItemIds.add(entry.catalogItemId);
+      for (const candidate of candidateRemoved) {
+        const wl = await ctx.query<RestockWaitlistListResult>('crm.restock_waitlist.list', {
+          catalogItemId: candidate.id,
+          limit: 1,
+        });
+        if (wl.status === 'ok' && wl.value.items.length > 0) {
+          waitlistItemIds.add(candidate.id);
         }
       }
     } catch (error) {

@@ -323,6 +323,7 @@ describe('sign-bulk-archive Google Drive import progress, retry, and extraction 
       extractedFiles: 1,
       totalObligations: 1,
       failedFiles: 0,
+      scanManualFiles: 0,
       blockedReason: null,
     });
     expect(state[0]?.extractStatus).toBe('extracted');
