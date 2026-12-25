@@ -10,6 +10,7 @@ import type { SignCounterpartyGroup } from '@ludy/kernel-contract';
 import type { SignEnvelopeSummary } from '../src/lib/sign-api.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 
 vitest.mock('@ludy/ui/components/sheet', () => ({
   Sheet: ({ open = true, children }: { open?: boolean; children?: ReactNode }) =>
@@ -80,7 +81,7 @@ function renderWithProviders(locale: 'vi' | 'en', node: ReactNode): string {
     createElement(
       QueryClientProvider,
       { client: qc },
-      createElement(IntlProvider, { locale, messages: locale === 'en' ? en : viCatalog }, node),
+      createElement(IntlProvider, { locale, messages: catalog(locale), timeZone: 'Asia/Ho_Chi_Minh' }, node),
     ),
   );
 }
