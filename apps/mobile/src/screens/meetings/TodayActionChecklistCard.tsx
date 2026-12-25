@@ -47,6 +47,8 @@ export interface TodayActionChecklistCardProps {
   openActions: readonly OpenActionItemRow[];
   fetchedOpenActions?: readonly OpenActionItemRow[];
   mineOpenActions?: readonly OpenActionItemRow[] | null;
+  fetchedMineOpenActions?: readonly OpenActionItemRow[] | null;
+  mineTotalOpenCount?: number | null;
   mineLoading?: boolean;
   totalOpenCount?: number | null;
   serverOverdueCount?: number | null;
@@ -84,6 +86,8 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
     openActions,
     fetchedOpenActions,
     mineOpenActions = null,
+    fetchedMineOpenActions = null,
+    mineTotalOpenCount = null,
     mineLoading = false,
     totalOpenCount = null,
     serverOverdueCount = null,
@@ -187,11 +191,17 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
             optimisticMap: optimisticStatuses,
           })
         : localCounts.overdue;
-    const mineCount = normalizedMineActions
-      ? countTodayChecklistBadges(normalizedMineActions, userId).all
-      : hasMoreOpenActions
-        ? null
-        : localCounts.mine;
+    const completedFetchedMine = (fetchedMineOpenActions ?? []).filter((row) =>
+      isActionRowOptimisticallyDone(row, optimisticStatuses),
+    ).length;
+    const mineCount =
+      typeof mineTotalOpenCount === 'number' && Number.isFinite(mineTotalOpenCount)
+        ? Math.max(0, Math.floor(mineTotalOpenCount) - completedFetchedMine)
+        : normalizedMineActions
+          ? countTodayChecklistBadges(normalizedMineActions, userId).all
+          : hasMoreOpenActions
+            ? null
+            : localCounts.mine;
     return {
       all: accurateAll,
       overdue: accurateOverdue,
@@ -200,6 +210,8 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
   }, [
     normalizedActions,
     normalizedMineActions,
+    fetchedMineOpenActions,
+    mineTotalOpenCount,
     userId,
     fetchedOpenActions,
     openActions,
@@ -392,6 +404,12 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
               expanded={expandedTodayMeetings}
               onPress={() => setExpandedTodayMeetings((prev) => !prev)}
             />
+          ) : null}
+
+          {today?.moreEvents === true ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {copy.moreEventsTruncatedNotice}
+            </Text>
           ) : null}
         </View>
       ) : null}

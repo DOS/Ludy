@@ -6,6 +6,7 @@
 
 import type { SessionState } from '../../auth/session.ts';
 import type { KeyValue } from '../../auth/vault.ts';
+import { vietnamDayOfMs } from './daily-ritual-model.ts';
 import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import type {
   MeetingBriefFacts,
@@ -719,14 +720,35 @@ export function createTodayChecklistCache(store: KeyValue): TodayChecklistCache 
         return null;
       }
 
+      const todayDay = vietnamDayOfMs(nowMs);
+      let newlyOverdueDelta = 0;
+      const refreshedOpenActions = openActionsExpired
+        ? []
+        : snapshot.openActions.map((row) => {
+            if (
+              !row.overdue &&
+              typeof row.whenDate === 'string' &&
+              /^\d{4}-\d{2}-\d{2}$/.test(row.whenDate) &&
+              row.whenDate < todayDay
+            ) {
+              newlyOverdueDelta += 1;
+              return { ...row, overdue: true };
+            }
+            return row;
+          });
+      const refreshedOverdueInRows = refreshedOpenActions.filter((r) => r.overdue).length;
+      const refreshedOverdueCount = openActionsExpired
+        ? 0
+        : Math.max(refreshedOverdueInRows, snapshot.overdueCount + newlyOverdueDelta);
+
       return {
         ...snapshot,
         today: todayExpired ? null : snapshot.today,
         todaySavedAt: todayExpired ? null : snapshot.todaySavedAt,
-        openActions: openActionsExpired ? [] : snapshot.openActions,
+        openActions: refreshedOpenActions,
         openActionsSavedAt: openActionsExpired ? null : snapshot.openActionsSavedAt,
         totalOpen: openActionsExpired ? 0 : snapshot.totalOpen,
-        overdueCount: openActionsExpired ? 0 : snapshot.overdueCount,
+        overdueCount: refreshedOverdueCount,
       };
     } catch {
       return null;

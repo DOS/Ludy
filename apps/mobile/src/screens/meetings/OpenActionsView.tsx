@@ -1510,11 +1510,14 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         onKernelError: (err) => reportFencedKernelError(activeScope, startEpoch, err),
       });
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      if (!isSameTenantSessionEpoch(startEpoch) || scopeRef.current !== activeScope) {
         return;
       }
 
       if (!outcome.ok) {
+        if (!mountedRef.current) {
+          return;
+        }
         setOptimisticStatuses((prev) =>
           revertOptimisticTaskStatusMap(prev, row.id, previousOptimistic),
         );
@@ -1548,7 +1551,30 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         return;
       }
 
-      if (isSameTenantEpoch(activeScope, startEpoch)) {
+      if (nextStatus === 'done') {
+        const checklistCache = getRegisteredTodayChecklistCache();
+        if (checklistCache && userId) {
+          const checklistEpoch = checklistCache.epoch();
+          void checklistCache
+            .removeOpenAction({
+              serverUrl,
+              orgSlug,
+              userId,
+              itemId: row.id,
+              savedAt: Date.now(),
+              expectedEpoch: checklistEpoch,
+              isSessionStillActive: () => isActiveBoundSession(),
+            })
+            .then((saved) => {
+              if (saved && isSameTenantEpoch(activeScope, startEpoch)) {
+                setCachedChecklist(saved);
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      if (mountedRef.current) {
         resetFocusState();
         setOptimisticStatuses((prev) => nextOptimisticTaskStatusMap(prev, row.id, nextStatus));
         setAcceptedTaskIds((prev) => ({ ...prev, [row.id]: outcome.taskId }));
@@ -1556,33 +1582,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         const nextDropped = new Set(confirmedDroppedRef.current);
         nextDropped.delete(row.id);
         confirmedDroppedRef.current = nextDropped;
-        if (nextStatus === 'done') {
-          if (activeFilterKeyRef.current === filterKeyAtStart) {
-            setRetainedCompletedRows((prev) => ({
-              ...prev,
-              [row.id]: { ...rowWithTaskId, assigned: true, taskId: outcome.taskId },
-            }));
-          }
-          const checklistCache = getRegisteredTodayChecklistCache();
-          if (checklistCache && userId) {
-            const checklistEpoch = checklistCache.epoch();
-            void checklistCache
-              .removeOpenAction({
-                serverUrl,
-                orgSlug,
-                userId,
-                itemId: row.id,
-                savedAt: Date.now(),
-                expectedEpoch: checklistEpoch,
-                isSessionStillActive: () => isActiveBoundSession(),
-              })
-              .then((saved) => {
-                if (saved && isSameTenantEpoch(activeScope, startEpoch)) {
-                  setCachedChecklist(saved);
-                }
-              })
-              .catch(() => undefined);
-          }
+        if (nextStatus === 'done' && activeFilterKeyRef.current === filterKeyAtStart) {
+          setRetainedCompletedRows((prev) => ({
+            ...prev,
+            [row.id]: { ...rowWithTaskId, assigned: true, taskId: outcome.taskId },
+          }));
         }
         setItemFeedback((prev) => ({
           ...prev,

@@ -39,6 +39,7 @@ import {
   mergeRetainedCompletedRows,
   nextOptimisticTaskStatusMap,
   reconcileOptimisticCompletedAfterFetch,
+  resolveChecklistMinePreviewRows,
   revertOptimisticTaskStatusMap,
 } from '../src/screens/meetings/today-checklist-model.ts';
 
@@ -573,6 +574,27 @@ describe('Quick filters, live badge counters, and optimistic Complete/Reopen tra
     });
     expect(orphanCleaned.changed).toBe(true);
     expect(orphanCleaned.retainedMap[ITEM_1]).toBeUndefined();
+
+    // 7. 31 -> 30 -> 29 transition: once hasMore becomes false, stale Mine query data is ignored.
+    const staleMineRows = [completedRow];
+    expect(
+      resolveChecklistMinePreviewRows({
+        hasMore: true,
+        mineFetchedRows: staleMineRows,
+        retainedCompleted: {},
+        optimisticStatus: {},
+        userId: USER_A,
+      })?.map((r) => r.id),
+    ).toEqual([ITEM_1]);
+    expect(
+      resolveChecklistMinePreviewRows({
+        hasMore: false,
+        mineFetchedRows: staleMineRows,
+        retainedCompleted: {},
+        optimisticStatus: {},
+        userId: USER_A,
+      }),
+    ).toBeNull();
   });
 
   it('extracts optional taskId and formats due labels safely', () => {
@@ -902,6 +924,21 @@ describe('createTodayChecklistCache & bindTodayChecklistCacheSessionWipe', () =>
     expect(afterRemove?.openActions.map((r) => r.id)).toEqual([ITEM_2]);
     expect(afterRemove?.totalOpen).toBe(1);
     expect(afterRemove?.overdueCount).toBe(0);
+
+    // Offline overdue recomputation: item due tomorrow becomes overdue when loaded 2 days later.
+    await cache.upsertOpenActions({
+      serverUrl: SERVER_A,
+      orgSlug: 'acme',
+      userId: USER_A,
+      savedAt: NOW_MS,
+      rows: [makeActionRow({ id: ITEM_2, whenDate: '2026-12-26', overdue: false })],
+      totalOpen: 1,
+      overdueCount: 0,
+    });
+    const twoDaysLater = NOW_MS + 2 * 24 * 60 * 60 * 1000;
+    const loadedOfflineLater = await cache.load(SERVER_A, 'acme', USER_A, { now: twoDaysLater });
+    expect(loadedOfflineLater?.openActions[0]?.overdue).toBe(true);
+    expect(loadedOfflineLater?.overdueCount).toBe(1);
   });
 
   it('bounds max 20 today events and max 50 open action items', async () => {

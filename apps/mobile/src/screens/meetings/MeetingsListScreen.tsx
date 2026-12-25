@@ -150,6 +150,7 @@ import {
   mergeRetainedCompletedRows,
   nextOptimisticTaskStatusMap,
   reconcileOptimisticCompletedAfterFetch,
+  resolveChecklistMinePreviewRows,
   revertOptimisticTaskStatusMap,
   type AcceptedTaskRecord,
   type MobileActionTaskToggleStatus,
@@ -1149,10 +1150,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   }, [qc, openActionsMinePreviewQueryKey]);
 
   useEffect(() => {
-    if (isReadOnly || listScopeBlocked) {
+    if (isReadOnly || listScopeBlocked || !openActionsHasMore) {
       qc.removeQueries({ queryKey: openActionsMinePreviewQueryKey, exact: true });
     }
-  }, [qc, openActionsMinePreviewQueryKey, isReadOnly, listScopeBlocked]);
+  }, [qc, openActionsMinePreviewQueryKey, isReadOnly, listScopeBlocked, openActionsHasMore]);
 
   const fetchedChecklistPreviewRows = openActionsPreviewQuery?.data?.result?.rows ?? null;
   const fetchedChecklistPreviewUpdatedAt = openActionsPreviewQuery?.dataUpdatedAt ?? 0;
@@ -2454,20 +2455,21 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             checklistRetainedCompleted,
             checklistOptimisticStatus,
           );
+  const rawChecklistFetchedMineActions: readonly OpenActionItemRow[] | null =
+    !isOffline && !isBlocked && role !== 'viewer' && openActionsHasMore
+      ? (openActionsMinePreviewQuery?.data?.result?.rows ?? null)
+      : null;
   const checklistMineOpenActions: readonly OpenActionItemRow[] | null =
-    !isOffline && !isBlocked && role !== 'viewer' && openActionsMinePreviewQuery?.data?.result?.rows
-      ? mergeRetainedCompletedRows(
-          openActionsMinePreviewQuery.data.result.rows,
-          Object.fromEntries(
-            Object.entries(checklistRetainedCompleted).filter(
-              ([, item]) =>
-                typeof userId === 'string' &&
-                typeof item.whoUserId === 'string' &&
-                item.whoUserId.trim().toLowerCase() === userId.trim().toLowerCase(),
-            ),
-          ),
-          checklistOptimisticStatus,
-        )
+    resolveChecklistMinePreviewRows({
+      hasMore: !isOffline && !isBlocked && role !== 'viewer' && openActionsHasMore,
+      mineFetchedRows: rawChecklistFetchedMineActions,
+      retainedCompleted: checklistRetainedCompleted,
+      optimisticStatus: checklistOptimisticStatus,
+      userId,
+    });
+  const checklistMineTotalOpenCount =
+    !isOffline && !isBlocked && role !== 'viewer' && openActionsHasMore
+      ? (openActionsMinePreviewQuery?.data?.result?.totalOpen ?? null)
       : null;
   const checklistTotalOpenCount = isOffline
     ? (cachedTodayChecklist?.totalOpen ?? null)
@@ -2639,6 +2641,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 openActions={checklistOpenActions}
                 fetchedOpenActions={rawChecklistFetchedOpenActions}
                 mineOpenActions={checklistMineOpenActions}
+                fetchedMineOpenActions={rawChecklistFetchedMineActions}
+                mineTotalOpenCount={checklistMineTotalOpenCount}
                 mineLoading={
                   !isOffline &&
                   checklistQuickFilter === 'mine' &&

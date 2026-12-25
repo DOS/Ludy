@@ -127,6 +127,7 @@ export interface TodayChecklistCopy {
   readonly taskHiddenError: string;
   readonly updateFailedError: string;
   readonly moreTodayMeetingsHint: (extraCount: number) => string;
+  readonly moreEventsTruncatedNotice: string;
   readonly emptyActionsAll: string;
   readonly emptyActionsMine: string;
   readonly emptyActionsMineMore: string;
@@ -204,6 +205,7 @@ const TODAY_CHECKLIST_COPY: Readonly<Record<Locale, TodayChecklistCopy>> = {
     taskHiddenError: 'Bạn không có quyền truy cập công việc liên kết này.',
     updateFailedError: 'Không thể cập nhật trạng thái công việc. Hãy thử lại.',
     moreTodayMeetingsHint: (extraCount) => `Còn ${extraCount} cuộc họp khác hôm nay.`,
+    moreEventsTruncatedNotice: 'Hôm nay còn thêm cuộc họp khác vượt giới hạn hiển thị nhanh.',
     emptyActionsAll: 'Chưa có việc sau họp nào đang mở.',
     emptyActionsMine: 'Bạn không có việc sau họp nào đang mở.',
     emptyActionsMineMore: 'Danh sách việc có nhiều mục hơn bản xem nhanh. Chọn "Xem tất cả việc" để lọc theo Của tôi.',
@@ -281,6 +283,7 @@ const TODAY_CHECKLIST_COPY: Readonly<Record<Locale, TodayChecklistCopy>> = {
     updateFailedError: 'Could not update task status. Please try again.',
     moreTodayMeetingsHint: (extraCount) =>
       `${extraCount} more meeting${extraCount === 1 ? '' : 's'} scheduled today.`,
+    moreEventsTruncatedNotice: 'More meetings are scheduled today beyond this preview limit.',
     emptyActionsAll: 'No open post-meeting action items.',
     emptyActionsMine: 'No open post-meeting action items assigned to you.',
     emptyActionsMineMore: 'More action items exist beyond this preview. Tap "View all actions" to filter Mine.',
@@ -753,6 +756,34 @@ export function computeLiveOpenActionsOverdueCount(input: {
     }
   }
   return Math.max(0, baseOverdue - completedOverdueDelta);
+}
+
+/**
+ * Resolves the Mine-scoped preview rows for TodayActionChecklistCard.
+ * Only uses the dedicated Mine query while `hasMore` is true; as soon as the main list fits
+ * in one page (`hasMore === false`), returns null so the card filters the fresh complete list.
+ */
+export function resolveChecklistMinePreviewRows(input: {
+  hasMore: boolean;
+  mineFetchedRows: readonly OpenActionItemRow[] | null | undefined;
+  retainedCompleted?: RetainedCompletedRowsMap | null;
+  optimisticStatus?: OptimisticTaskStatusMap | null;
+  userId: string | null;
+}): OpenActionItemRow[] | null {
+  if (!input.hasMore || !input.mineFetchedRows) {
+    return null;
+  }
+  const retainedMine: Record<string, OpenActionItemRow & { taskId?: string | null }> = {};
+  if (input.retainedCompleted) {
+    for (const id of Object.keys(input.retainedCompleted)) {
+      if (!Object.hasOwn(input.retainedCompleted, id)) continue;
+      const item = input.retainedCompleted[id];
+      if (item && isActionRowMine(item, input.userId)) {
+        retainedMine[id] = item;
+      }
+    }
+  }
+  return mergeRetainedCompletedRows(input.mineFetchedRows, retainedMine, input.optimisticStatus);
 }
 
 /** Extracts an optional UUID `taskId` from an OpenActionItemRow (forward-compatible with 4J-2). */
