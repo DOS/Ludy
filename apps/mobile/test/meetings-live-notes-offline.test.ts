@@ -1707,4 +1707,349 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
     const persistedOnUnmount = await flushStore.load(SCOPE_A);
     expect(persistedOnUnmount?.draftText).toBe('Lưu ngay khi unmount');
   });
+
+  it('preserves Keychain notes on failed stop, orphaned recorder idle, and held recording until saved', async () => {
+    // 1) Failed stop (ok: false) persists latest draft and surfaces Restore/Discard recovery card.
+    const failedStopStore = createLiveRecordingNotesOfflineStore(memoryStore());
+    const activeStore1 = createActiveRecordingStore();
+    activeStore1.set(
+      makeActiveMeta({
+        title: 'Failed stop meeting',
+        pendingNotes: [{ elapsedSeconds: 20, text: '[Rủi ro] Giữ lại khi dừng lỗi' }],
+      }),
+    );
+    const failRecorder = createFakeRecorder({
+      state: 'recording',
+      durationMs: 20_000,
+      canPause: true,
+      backgroundEnabled: true,
+    });
+    failRecorder.port.stop = vi.fn(async () => ({ ok: false as const, reason: 'failed' as const }));
+
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: failRecorder.port,
+        activeStore: activeStore1,
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: failedStopStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    let tree = await activeDriver.settle();
+    const input1 = findElementsByType(tree, stubComponents.TextInput).find(
+      (el) => el.props['accessibilityLabel'] === tVi('meetings.record.quickNoteLabel'),
+    );
+    (input1!.props['onChangeText'] as (v: string) => void)('Nháp cuối trước khi stop lỗi');
+    tree = activeDriver.flushDirty();
+
+    const stopBtn1 = findElementsByType(tree, stubComponents.PrimaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.stopButton'),
+    );
+    (stopBtn1!.props['onPress'] as () => void)();
+    tree = await activeDriver.settle();
+
+    const afterFail = await failedStopStore.load(SCOPE_A);
+    expect(afterFail?.pendingNotes).toEqual([{ elapsedSeconds: 20, text: '[Rủi ro] Giữ lại khi dừng lỗi' }]);
+    expect(afterFail?.draftText).toBe('Nháp cuối trước khi stop lỗi');
+    expect(collectText(tree)).toContain(liveNotesText('vi', 'recovery.heading'));
+
+    // 2) Recorder goes idle unexpectedly (orphan) -> persists latest draft without wiping Keychain.
+    activeDriver.unmount();
+    activeDriver = null;
+    const orphanStore = createLiveRecordingNotesOfflineStore(memoryStore());
+    const activeStore2 = createActiveRecordingStore();
+    activeStore2.set(
+      makeActiveMeta({
+        title: 'Orphaned recorder meeting',
+        pendingNotes: [{ elapsedSeconds: 35, text: '[Câu hỏi] Recorder tự ngắt' }],
+      }),
+    );
+    const orphanRecorder = createFakeRecorder({
+      state: 'idle',
+      durationMs: 0,
+      canPause: false,
+      backgroundEnabled: false,
+    });
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: orphanRecorder.port,
+        activeStore: activeStore2,
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: orphanStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    tree = await activeDriver.settle();
+    expect(activeStore2.get()).toBeNull();
+    const afterOrphan = await orphanStore.load(SCOPE_A);
+    expect(afterOrphan?.pendingNotes).toEqual([{ elapsedSeconds: 35, text: '[Câu hỏi] Recorder tự ngắt' }]);
+    expect(collectText(tree)).toContain(liveNotesText('vi', 'recovery.heading'));
+
+    // 3) Held recording (queue_full) keeps Keychain intact until handleSaveHeld succeeds.
+    activeDriver.unmount();
+    activeDriver = null;
+    const heldOfflineStore = createLiveRecordingNotesOfflineStore(memoryStore());
+    const activeStore3 = createActiveRecordingStore();
+    const heldStore3 = createHeldRecordingStore();
+    activeStore3.set(
+      makeActiveMeta({
+        title: 'Held queue meeting',
+        pendingNotes: [{ elapsedSeconds: 40, text: '[Giá/Chốt] Giữ khi hàng đợi đầy' }],
+      }),
+    );
+    const holdRecorder = createFakeRecorder({
+      state: 'recording',
+      durationMs: 40_000,
+      canPause: true,
+      backgroundEnabled: true,
+    });
+    const holdCtrl = createFakeController();
+    let enqueueCalls = 0;
+    holdCtrl.enqueue = vi.fn(async () => {
+      enqueueCalls += 1;
+      if (enqueueCalls === 1) {
+        return { ok: false as const, reason: 'queue_full' as const, items: [] };
+      }
+      return { ok: true as const, item: {} as QueuedMeetingRecording, items: [] };
+    });
+
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: holdRecorder.port,
+        controller: holdCtrl,
+        activeStore: activeStore3,
+        heldStore: heldStore3,
+        liveNotesOfflineStore: heldOfflineStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    tree = await activeDriver.settle();
+    const stopBtn3 = findElementsByType(tree, stubComponents.PrimaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.stopButton'),
+    );
+    (stopBtn3!.props['onPress'] as () => void)();
+    tree = await activeDriver.settle();
+
+    expect(heldStore3.get()).not.toBeNull();
+    // Keychain copy is still preserved while the recording is held.
+    const whileHeld = await heldOfflineStore.load(SCOPE_A);
+    expect(whileHeld?.pendingNotes).toEqual([{ elapsedSeconds: 40, text: '[Giá/Chốt] Giữ khi hàng đợi đầy' }]);
+
+    // Saving the held recording succeeds -> now wipes Keychain.
+    const saveHeldBtn = findElementsByType(tree, stubComponents.PrimaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.held.saveButton'),
+    );
+    expect(saveHeldBtn).toBeDefined();
+    (saveHeldBtn!.props['onPress'] as () => void)();
+    await activeDriver.settle();
+    expect(heldStore3.get()).toBeNull();
+    expect(await heldOfflineStore.load(SCOPE_A)).toBeNull();
+  });
+
+  it('blocks early Start tap during pending/failing Keychain load, supports retry, and surfaces save failure in offline pill', async () => {
+    // 1) Delayed load() + early Start tap with prefilled title cannot overwrite persisted crash notes.
+    const loadResolvers: Array<
+      (
+        value: {
+          startedAtMs: number;
+          title: string;
+          pendingNotes: { elapsedSeconds: number; text: string }[];
+          draftText: string;
+          updatedAtMs: number;
+        } | null,
+      ) => void
+    > = [];
+    const persistedCrash = {
+      startedAtMs: 1_700_000_090_000,
+      title: 'Crashed session notes',
+      pendingNotes: [{ elapsedSeconds: 18, text: '[Quyết định] Không được ghi đè' }],
+      draftText: 'Nháp quan trọng',
+      updatedAtMs: 1_700_000_090_500,
+    };
+    const delayedStore: ReturnType<typeof createLiveRecordingNotesOfflineStore> = {
+      epoch: () => 0,
+      load: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            loadResolvers.push(resolve);
+          }),
+      ),
+      save: vi.fn(async () => false),
+      clearScope: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    };
+    const startSpyRecorder = createFakeRecorder({
+      state: 'idle',
+      durationMs: 0,
+      canPause: false,
+      backgroundEnabled: false,
+    });
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        initialPrefill: { title: 'Prefilled agenda meeting', agendaId: null },
+        recorderPort: startSpyRecorder.port,
+        activeStore: createActiveRecordingStore(),
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: delayedStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    let tree = await activeDriver.settle();
+
+    // Start button is disabled while Keychain load is pending.
+    const startBtnPending = findElementsByType(tree, stubComponents.PrimaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.startButton'),
+    );
+    expect(startBtnPending?.props['disabled']).toBe(true);
+
+    // Even if onPress is invoked early while load() is pending, it awaits load and refuses to start/overwrite.
+    (startBtnPending!.props['onPress'] as () => void)();
+    while (loadResolvers.length > 0) {
+      loadResolvers.shift()!(persistedCrash);
+    }
+    tree = await activeDriver.settle();
+    expect(startSpyRecorder.port.start).not.toHaveBeenCalled();
+    expect(delayedStore.save).not.toHaveBeenCalled();
+    expect(collectText(tree)).toContain(liveNotesText('vi', 'recovery.heading'));
+
+    // 2) Keychain read error rejects load(), blocks Start, shows error + Retry button, and recovers on retry.
+    activeDriver.unmount();
+    activeDriver = null;
+    let shouldFailRead = true;
+    const flakyKvBacking = new Map<string, string>();
+    const flakyKv: KeyValue = {
+      async get(key) {
+        if (shouldFailRead) throw new Error('keychain locked');
+        return flakyKvBacking.get(key) ?? null;
+      },
+      async set(key, value) {
+        flakyKvBacking.set(key, value);
+      },
+      async remove(key) {
+        flakyKvBacking.delete(key);
+      },
+    };
+    const flakyStore = createLiveRecordingNotesOfflineStore(flakyKv);
+    shouldFailRead = false;
+    await flakyStore.save(SCOPE_A, persistedCrash);
+    shouldFailRead = true;
+
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        initialPrefill: { title: 'Prefilled agenda meeting', agendaId: null },
+        recorderPort: createFakeRecorder({
+          state: 'idle',
+          durationMs: 0,
+          canPause: false,
+          backgroundEnabled: false,
+        }).port,
+        activeStore: createActiveRecordingStore(),
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: flakyStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    tree = await activeDriver.settle();
+    expect(collectText(tree)).toContain(liveNotesText('vi', 'recovery.loadError'));
+    const retryBtn = findElementsByType(tree, stubComponents.Pressable).find(
+      (el) => el.props['accessibilityLabel'] === liveNotesText('vi', 'recovery.retryButtonA11y'),
+    );
+    expect(retryBtn).toBeDefined();
+
+    // Retry once Keychain is readable again -> surfaces recovery card.
+    shouldFailRead = false;
+    (retryBtn!.props['onPress'] as () => void)();
+    tree = await activeDriver.settle();
+    expect(collectText(tree)).toContain(liveNotesText('vi', 'recovery.heading'));
+
+    // 3) Keychain write failure (save() returns false) flips offline status pill to error state.
+    activeDriver.unmount();
+    activeDriver = null;
+    const failingSaveStore: ReturnType<typeof createLiveRecordingNotesOfflineStore> = {
+      epoch: () => 0,
+      load: vi.fn(async () => null),
+      save: vi.fn(async () => false),
+      clearScope: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    };
+    const activeStoreErr = createActiveRecordingStore();
+    activeStoreErr.set(makeActiveMeta());
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: createFakeRecorder({
+          state: 'recording',
+          durationMs: 15_000,
+          canPause: true,
+          backgroundEnabled: true,
+        }).port,
+        activeStore: activeStoreErr,
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: failingSaveStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    tree = await activeDriver.settle();
+    const riskBtn = findElementsByType(tree, stubComponents.Pressable).find(
+      (el) => el.props['accessibilityLabel'] === liveNotesText('vi', 'tagA11y', { tag: 'Rủi ro', time: '[00:15]' }),
+    );
+    (riskBtn!.props['onPress'] as () => void)();
+    tree = await activeDriver.settle();
+    expect(collectText(tree)).toContain(liveNotesText('vi', 'offlineStatusError'));
+  });
+
+  it('keeps META_KEY/CLEANUP_KEY intact when Keychain read or chunk remove fails during wipe and retries cleanup on next launch', async () => {
+    const backing = new Map<string, string>();
+    let failMetaGet = false;
+    let failChunkRemove = false;
+    const kv: KeyValue = {
+      async get(key) {
+        if (failMetaGet && key.includes('.meta.')) throw new Error('read failed');
+        return backing.get(key) ?? null;
+      },
+      async set(key, value) {
+        backing.set(key, value);
+      },
+      async remove(key) {
+        if (failChunkRemove && key.includes('.chunk.')) throw new Error('chunk remove failed');
+        backing.delete(key);
+      },
+    };
+    const store = createLiveRecordingNotesOfflineStore(kv);
+    await store.save(SCOPE_A, {
+      startedAtMs: 1_700_000_095_000,
+      title: 'Cleanup durability check',
+      pendingNotes: [{ elapsedSeconds: 10, text: '[Rủi ro] Không bỏ sót chunk' }],
+      draftText: 'Nháp',
+      updatedAtMs: 1_700_000_095_100,
+    });
+
+    // If META_KEY read throws during wipe, META_KEY must NOT be deleted (prevents orphaned chunks).
+    failMetaGet = true;
+    await store.clear();
+    failMetaGet = false;
+    expect(await store.load(SCOPE_A)).not.toBeNull();
+
+    // If chunk deletion throws during wipe, CLEANUP_KEY keeps the chunk entry and next launch load() cleans it.
+    failChunkRemove = true;
+    await store.clear();
+    expect(Array.from(backing.keys()).some((k) => k.includes('.cleanup.'))).toBe(true);
+    expect(Array.from(backing.keys()).some((k) => k.includes('.chunk.'))).toBe(true);
+
+    failChunkRemove = false;
+    expect(await store.load(SCOPE_A)).toBeNull();
+    expect(Array.from(backing.keys()).some((k) => k.includes('.chunk.'))).toBe(false);
+    expect(Array.from(backing.keys()).some((k) => k.includes('.cleanup.'))).toBe(false);
+  });
 });

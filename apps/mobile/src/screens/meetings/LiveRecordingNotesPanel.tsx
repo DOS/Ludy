@@ -49,6 +49,7 @@ export interface LiveRecordingNotesPanelProps {
   momentFeedback: string | null;
   noteError: string | null;
   rehydratedFromOffline: boolean;
+  offlineSaveError?: boolean;
   activeFilter: LiveNoteFilterKey;
   lastRemovedNote: RemovedPendingNoteRecord | null;
   controlsDisabled: boolean;
@@ -95,6 +96,7 @@ export function renderLiveRecordingNotesPanel(
     momentFeedback,
     noteError,
     rehydratedFromOffline,
+    offlineSaveError = false,
     activeFilter,
     lastRemovedNote,
     controlsDisabled,
@@ -114,7 +116,10 @@ export function renderLiveRecordingNotesPanel(
   const categoryCounts = countLiveTimelineCategories(pendingNotes);
   const visibleEntries = filterLiveTimelineEntries(allEntries, activeFilter);
 
-  const offlinePillText = liveNotesText(locale, 'offlineStatusPill');
+  const offlinePillText = liveNotesText(
+    locale,
+    offlineSaveError ? 'offlineStatusError' : 'offlineStatusPill',
+  );
   const helperButtons: readonly {
     kind: ScratchpadHelperKind;
     label: string;
@@ -140,16 +145,24 @@ export function renderLiveRecordingNotesPanel(
   return (
     <View style={{ gap: 8, paddingTop: 4 }}>
       <View
-        accessibilityLiveRegion="polite"
+        accessibilityLiveRegion={offlineSaveError ? 'assertive' : 'polite'}
+        {...(offlineSaveError ? { accessibilityRole: 'alert' as const } : {})}
         style={{
           borderRadius: 8,
-          backgroundColor: palette.badgeBg,
+          backgroundColor: offlineSaveError ? palette.warningBg : palette.badgeBg,
           paddingHorizontal: 10,
           paddingVertical: 6,
           alignSelf: 'flex-start',
         }}
       >
-        <Text style={[styles.badgeText, { color: palette.badgeText }]}>{offlinePillText}</Text>
+        <Text
+          style={[
+            styles.badgeText,
+            { color: offlineSaveError ? palette.warning : palette.badgeText },
+          ]}
+        >
+          {offlinePillText}
+        </Text>
       </View>
 
       {rehydratedFromOffline ? (

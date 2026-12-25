@@ -81,6 +81,7 @@ export type RestorePendingNoteResult =
 export const LIVE_NOTES_MESSAGES = {
   vi: {
     offlineStatusPill: 'Đã lưu trên máy · Tự động đồng bộ khi dừng ghi',
+    offlineStatusError: 'Chưa lưu được trên máy · Hãy giữ màn hình mở đến khi dừng ghi',
     rehydratedNotice: 'Đã khôi phục ghi chú đang ghi từ bộ nhớ an toàn trên máy.',
     'tag.important': 'Quan trọng',
     'tag.action': 'Việc cần làm',
@@ -97,6 +98,7 @@ export const LIVE_NOTES_MESSAGES = {
     'helper.todoA11y': 'Chèn ô việc cần làm vào ghi chú nhanh',
     'helper.timestamp': '⏱ {time}',
     'helper.timestampA11y': 'Chèn mốc thời gian {time} vào ghi chú nhanh',
+    'helper.limitReached': 'Ghi chú đã gần đủ {max} ký tự, không thể chèn thêm.',
     'filter.all': 'Tất cả ({count})',
     'filter.category': '{label} ({count})',
     'filter.a11y': 'Lọc ghi chú theo {label}, {count} mục',
@@ -117,9 +119,14 @@ export const LIVE_NOTES_MESSAGES = {
     'recovery.discardButtonA11y': 'Xóa ghi chú chưa lưu từ cuộc ghi bị gián đoạn',
     'recovery.attachedNotice': 'Đã gắn ghi chú đã lưu vào lần ghi tiếp theo.',
     'recovery.resolveBeforeStart': 'Hãy chọn giữ lại hoặc xóa ghi chú đã lưu trước khi bắt đầu ghi mới.',
+    'recovery.loadError': 'Không đọc được ghi chú đã lưu trên máy. Hãy thử đọc lại trước khi ghi mới.',
+    'recovery.retryButton': 'Thử đọc lại',
+    'recovery.retryButtonA11y': 'Thử đọc lại ghi chú đã lưu từ bộ nhớ an toàn trên máy',
+    'recovery.checkingBeforeStart': 'Đang kiểm tra ghi chú đã lưu trên máy...',
   },
   en: {
     offlineStatusPill: 'Saved on device · Auto-syncs when stopped',
+    offlineStatusError: 'Could not save on device · Keep screen open until stopped',
     rehydratedNotice: 'Restored live recording notes from secure device storage.',
     'tag.important': 'Important',
     'tag.action': 'Action',
@@ -136,6 +143,7 @@ export const LIVE_NOTES_MESSAGES = {
     'helper.todoA11y': 'Insert checklist prefix into quick note',
     'helper.timestamp': '⏱ {time}',
     'helper.timestampA11y': 'Insert timestamp {time} into quick note',
+    'helper.limitReached': 'Note is near the {max}-character limit; cannot insert helper.',
     'filter.all': 'All ({count})',
     'filter.category': '{label} ({count})',
     'filter.a11y': 'Filter notes by {label}, {count} items',
@@ -156,6 +164,10 @@ export const LIVE_NOTES_MESSAGES = {
     'recovery.discardButtonA11y': 'Discard unsaved notes from interrupted recording',
     'recovery.attachedNotice': 'Attached saved notes to your next recording.',
     'recovery.resolveBeforeStart': 'Choose to restore or discard saved notes before starting a new recording.',
+    'recovery.loadError': 'Could not read saved notes from device storage. Retry before starting a new recording.',
+    'recovery.retryButton': 'Retry load',
+    'recovery.retryButtonA11y': 'Retry loading saved notes from secure device storage',
+    'recovery.checkingBeforeStart': 'Checking saved notes on device...',
   },
 } as const;
 
@@ -406,62 +418,89 @@ export function appendLiveMomentNote(
   };
 }
 
+export interface ApplyScratchpadHelperResult {
+  draft: string;
+  overflowed: boolean;
+}
+
 /**
  * Applies a 1-tap quick scratchpad helper (`bullet` -> `- `, `todo` -> `- [ ] `,
  * `timestamp` -> `[mm:ss] `) while keeping output Hermes-safe and bounded by
- * `NOTES_APPEND_TEXT_MAX` (500 UTF-16 code units, surrogate-pair safe).
+ * `NOTES_APPEND_TEXT_MAX` (500 UTF-16 code units). If inserting the helper would
+ * exceed the limit, returns the sanitized draft unchanged with `overflowed: true`
+ * rather than silently deleting the user's trailing text.
  */
-export function applyScratchpadHelper(
+export function applyScratchpadHelperWithStatus(
   draft: string,
   kind: ScratchpadHelperKind,
   durationMs: number,
-): string {
+): ApplyScratchpadHelperResult {
   const cleaned = sanitizeLiveDraftText(typeof draft === 'string' ? draft : '');
   const trimmedStart = cleaned.replace(/^\s+/, '');
 
   if (kind === 'bullet') {
-    if (trimmedStart.length === 0) return '- ';
+    if (trimmedStart.length === 0) return { draft: '- ', overflowed: false };
     if (trimmedStart.startsWith('- [ ] ')) {
-      return truncateUtf16Safe(`- ${trimmedStart.slice(6)}`, NOTES_APPEND_TEXT_MAX);
+      return { draft: `- ${trimmedStart.slice(6)}`, overflowed: false };
     }
     if (trimmedStart.startsWith('- ')) {
-      return truncateUtf16Safe(trimmedStart, NOTES_APPEND_TEXT_MAX);
+      return { draft: trimmedStart, overflowed: false };
     }
-    return truncateUtf16Safe(`- ${trimmedStart}`, NOTES_APPEND_TEXT_MAX);
+    const next = `- ${trimmedStart}`;
+    if (next.length > NOTES_APPEND_TEXT_MAX) {
+      return { draft: cleaned, overflowed: true };
+    }
+    return { draft: next, overflowed: false };
   }
 
   if (kind === 'todo') {
-    if (trimmedStart.length === 0) return '- [ ] ';
+    if (trimmedStart.length === 0) return { draft: '- [ ] ', overflowed: false };
     if (trimmedStart.startsWith('- [ ] ')) {
-      return truncateUtf16Safe(trimmedStart, NOTES_APPEND_TEXT_MAX);
+      return { draft: trimmedStart, overflowed: false };
     }
-    if (trimmedStart.startsWith('- ')) {
-      return truncateUtf16Safe(`- [ ] ${trimmedStart.slice(2)}`, NOTES_APPEND_TEXT_MAX);
+    const next = trimmedStart.startsWith('- ')
+      ? `- [ ] ${trimmedStart.slice(2)}`
+      : `- [ ] ${trimmedStart}`;
+    if (next.length > NOTES_APPEND_TEXT_MAX) {
+      return { draft: cleaned, overflowed: true };
     }
-    return truncateUtf16Safe(`- [ ] ${trimmedStart}`, NOTES_APPEND_TEXT_MAX);
+    return { draft: next, overflowed: false };
   }
 
   // kind === 'timestamp'
   const stamp = formatNoteTimestamp(elapsedSecondsFromDurationMs(durationMs));
   const trimmedEnd = cleaned.replace(/\s+$/, '');
   if (trimmedEnd.length === 0) {
-    return truncateUtf16Safe(`${stamp} `, NOTES_APPEND_TEXT_MAX);
+    return { draft: `${stamp} `, overflowed: false };
   }
   if (trimmedEnd.endsWith(stamp)) {
-    return truncateUtf16Safe(`${trimmedEnd} `, NOTES_APPEND_TEXT_MAX);
+    const withSpace = `${trimmedEnd} `;
+    return {
+      draft: withSpace.length <= NOTES_APPEND_TEXT_MAX ? withSpace : trimmedEnd,
+      overflowed: false,
+    };
   }
-  const candidate = `${trimmedEnd} ${stamp} `;
-  if (candidate.length <= NOTES_APPEND_TEXT_MAX) {
-    return candidate;
+  const withTrailingSpace = `${trimmedEnd} ${stamp} `;
+  if (withTrailingSpace.length <= NOTES_APPEND_TEXT_MAX) {
+    return { draft: withTrailingSpace, overflowed: false };
   }
-  // Keep the trailing timestamp visible if appending would cross NOTES_APPEND_TEXT_MAX.
-  const suffix = ` ${stamp}`;
-  if (trimmedEnd.length + suffix.length <= NOTES_APPEND_TEXT_MAX) {
-    return `${trimmedEnd}${suffix}`;
+  const withoutTrailingSpace = `${trimmedEnd} ${stamp}`;
+  if (withoutTrailingSpace.length <= NOTES_APPEND_TEXT_MAX) {
+    return { draft: withoutTrailingSpace, overflowed: false };
   }
-  const maxHead = Math.max(0, NOTES_APPEND_TEXT_MAX - suffix.length);
-  const head = truncateUtf16Safe(trimmedEnd, maxHead).replace(/\s+$/, '');
-  return head.length > 0 ? `${head}${suffix}` : truncateUtf16Safe(stamp, NOTES_APPEND_TEXT_MAX);
+  return { draft: cleaned, overflowed: true };
+}
+
+/**
+ * Convenience wrapper returning the updated draft string (unchanged when the helper
+ * would exceed `NOTES_APPEND_TEXT_MAX`, never silently deleting user text).
+ */
+export function applyScratchpadHelper(
+  draft: string,
+  kind: ScratchpadHelperKind,
+  durationMs: number,
+): string {
+  return applyScratchpadHelperWithStatus(draft, kind, durationMs).draft;
 }
 
 /**

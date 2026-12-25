@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   appendLiveMomentNote,
   applyScratchpadHelper,
+  applyScratchpadHelperWithStatus,
   buildLiveTimelineEntries,
   categorizePendingNote,
   countCodePoints,
@@ -189,16 +190,32 @@ describe('Quick Scratchpad helpers (Bullet / Todo / Timestamp) (#12747)', () => 
     // Hours formatting when >= 3600s.
     expect(applyScratchpadHelper('', 'timestamp', 3_661_000)).toBe('[1:01:01] ');
 
-    // Surrogate-safe bound at NOTES_APPEND_TEXT_MAX.
-    const longEmoji = '🔥'.repeat(260);
-    const withTodo = applyScratchpadHelper(longEmoji, 'todo', 10_000);
-    expect(withTodo.length).toBeLessThanOrEqual(NOTES_APPEND_TEXT_MAX);
-    expect(withTodo.startsWith('- [ ] ')).toBe(true);
-    expect(countCodePoints(withTodo)).toBeLessThanOrEqual(NOTES_APPEND_TEXT_MAX);
+    // Near NOTES_APPEND_TEXT_MAX: helpers never silently delete user text; return unchanged with overflowed: true.
+    const nearLimit = 'x'.repeat(NOTES_APPEND_TEXT_MAX - 2);
+    expect(applyScratchpadHelperWithStatus(nearLimit, 'todo', 10_000)).toEqual({
+      draft: nearLimit,
+      overflowed: true,
+    });
+    expect(applyScratchpadHelper(nearLimit, 'todo', 10_000)).toBe(nearLimit);
 
-    const withStamp = applyScratchpadHelper('x'.repeat(NOTES_APPEND_TEXT_MAX), 'timestamp', 125_000);
-    expect(withStamp.length).toBeLessThanOrEqual(NOTES_APPEND_TEXT_MAX);
-    expect(withStamp.endsWith(' [02:05]')).toBe(true);
+    const atLimit = 'x'.repeat(NOTES_APPEND_TEXT_MAX);
+    expect(applyScratchpadHelperWithStatus(atLimit, 'bullet', 10_000)).toEqual({
+      draft: atLimit,
+      overflowed: true,
+    });
+    expect(applyScratchpadHelperWithStatus(atLimit, 'timestamp', 125_000)).toEqual({
+      draft: atLimit,
+      overflowed: true,
+    });
+    expect(applyScratchpadHelper(atLimit, 'timestamp', 125_000)).toBe(atLimit);
+
+    // Surrogate-safe sanitization still bounds oversized emoji input cleanly when prefix fits.
+    const fitsEmoji = '🔥'.repeat(240);
+    const withTodo = applyScratchpadHelperWithStatus(fitsEmoji, 'todo', 10_000);
+    expect(withTodo.overflowed).toBe(false);
+    expect(withTodo.draft.length).toBeLessThanOrEqual(NOTES_APPEND_TEXT_MAX);
+    expect(withTodo.draft.startsWith('- [ ] ')).toBe(true);
+    expect(countCodePoints(withTodo.draft)).toBeLessThanOrEqual(NOTES_APPEND_TEXT_MAX);
 
     // Sanitizes BiDi/control/lone surrogates while keeping user-typed trailing space.
     expect(sanitizeLiveDraftText('\u202EChốt\u0007 giá\ud800 ')).toBe('Chốt giá ');

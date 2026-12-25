@@ -373,68 +373,105 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
     return false;
   }
 
-  async function readMeta(): Promise<StoredMeta | null> {
+  type KvReadResult<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+  async function readMetaResult(): Promise<KvReadResult<StoredMeta | null>> {
+    let raw: string | null;
     try {
-      const raw = await kv.get(META_KEY);
-      if (!raw) return null;
+      raw = await kv.get(META_KEY);
+    } catch (error) {
+      return { ok: false, error };
+    }
+    if (!raw) return { ok: true, value: null };
+    try {
       const parsed: unknown = JSON.parse(raw);
-      return isStoredMeta(parsed) ? parsed : null;
+      return { ok: true, value: isStoredMeta(parsed) ? parsed : null };
     } catch {
-      return null;
+      return { ok: true, value: null };
     }
   }
 
-  async function readStage(): Promise<StoredStage | null> {
+  async function readStageResult(): Promise<KvReadResult<StoredStage | null>> {
+    let raw: string | null;
     try {
-      const raw = await kv.get(STAGE_KEY);
-      if (!raw) return null;
+      raw = await kv.get(STAGE_KEY);
+    } catch (error) {
+      return { ok: false, error };
+    }
+    if (!raw) return { ok: true, value: null };
+    try {
       const parsed: unknown = JSON.parse(raw);
-      return isStoredStage(parsed) ? parsed : null;
+      return { ok: true, value: isStoredStage(parsed) ? parsed : null };
     } catch {
-      return null;
+      return { ok: true, value: null };
     }
   }
 
-  async function readCleanup(): Promise<CleanupEntry[]> {
+  async function readCleanupResult(): Promise<KvReadResult<CleanupEntry[]>> {
+    let raw: string | null;
     try {
-      const raw = await kv.get(CLEANUP_KEY);
-      if (!raw) return [];
+      raw = await kv.get(CLEANUP_KEY);
+    } catch (error) {
+      return { ok: false, error };
+    }
+    if (!raw) return { ok: true, value: [] };
+    try {
       const parsed: unknown = JSON.parse(raw);
-      return isCleanupList(parsed) ? parsed : [];
+      return { ok: true, value: isCleanupList(parsed) ? parsed : [] };
     } catch {
-      return [];
+      return { ok: true, value: [] };
     }
   }
 
-  async function removeChunks(gen: number, count: number): Promise<void> {
-    if (count <= 0) return;
+  async function removeChunks(gen: number, count: number): Promise<boolean> {
+    if (count <= 0) return true;
+    let allRemoved = true;
     await Promise.all(
-      Array.from({ length: count }, (_, idx) => kv.remove(chunkKey(gen, idx)).catch(() => undefined)),
+      Array.from({ length: count }, (_, idx) =>
+        kv.remove(chunkKey(gen, idx)).catch(() => {
+          allRemoved = false;
+        }),
+      ),
     );
+    return allRemoved;
   }
 
-  async function flushCleanup(entries: readonly CleanupEntry[], skipGen?: number): Promise<void> {
-    if (entries.length === 0) return;
+  async function flushCleanup(entries: readonly CleanupEntry[], skipGen?: number): Promise<boolean> {
+    if (entries.length === 0) return true;
     const remaining: CleanupEntry[] = [];
     for (const entry of entries) {
       if (skipGen !== undefined && entry.gen === skipGen) {
         remaining.push(entry);
         continue;
       }
-      await removeChunks(entry.gen, entry.chunks);
+      const removed = await removeChunks(entry.gen, entry.chunks);
+      if (!removed) {
+        remaining.push(entry);
+      }
     }
     if (remaining.length === 0) {
-      await kv.remove(CLEANUP_KEY).catch(() => undefined);
-    } else {
-      await kv.set(CLEANUP_KEY, JSON.stringify(remaining)).catch(() => undefined);
+      try {
+        await kv.remove(CLEANUP_KEY);
+        return true;
+      } catch {
+        return false;
+      }
     }
+    await kv.set(CLEANUP_KEY, JSON.stringify(remaining)).catch(() => undefined);
+    return false;
   }
 
   async function wipeAllUnlocked(): Promise<void> {
-    const meta = await readMeta();
-    const stage = await readStage();
-    const pending = await readCleanup();
-    const toClean: CleanupEntry[] = [...pending];
+    const metaRes = await readMetaResult();
+    const stageRes = await readStageResult();
+    const cleanupRes = await readCleanupResult();
+    // Never delete META_KEY or CLEANUP_KEY when Keychain reads fail, or chunks would be orphaned without their index.
+    if (!metaRes.ok || !stageRes.ok || !cleanupRes.ok) {
+      return;
+    }
+    const meta = metaRes.value;
+    const stage = stageRes.value;
+    const toClean: CleanupEntry[] = [...cleanupRes.value];
     if (meta && !toClean.some((e) => e.gen === meta.gen)) {
       toClean.push({ gen: meta.gen, chunks: meta.chunks });
     }
@@ -442,11 +479,20 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
       toClean.push({ gen: stage.gen, chunks: stage.chunks });
     }
     if (toClean.length > 0) {
-      await kv.set(CLEANUP_KEY, JSON.stringify(toClean)).catch(() => undefined);
+      try {
+        await kv.set(CLEANUP_KEY, JSON.stringify(toClean));
+      } catch {
+        // Keep META_KEY intact if CLEANUP_KEY could not be durably recorded first.
+        return;
+      }
     }
-    await kv.remove(META_KEY).catch(() => undefined);
     await kv.remove(STAGE_KEY).catch(() => undefined);
-    await flushCleanup(toClean);
+    const cleaned = await flushCleanup(toClean);
+    if (cleaned || toClean.length > 0) {
+      // Safe to remove META_KEY: either every chunk is confirmed removed, or CLEANUP_KEY holds
+      // the remaining chunk index for retry on next launch.
+      await kv.remove(META_KEY).catch(() => undefined);
+    }
   }
 
   return {
@@ -458,7 +504,16 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
       const canonical = canonicalizeScope(scope);
       if (canonical === null) return Promise.resolve(null);
       return serialize(async () => {
-        const meta = await readMeta();
+        const metaRes = await readMetaResult();
+        if (!metaRes.ok) {
+          throw metaRes.error;
+        }
+        const meta = metaRes.value;
+        // Opportunistically retry any leftover chunk cleanup from a prior interrupted wipe.
+        const cleanupRes = await readCleanupResult();
+        if (cleanupRes.ok && cleanupRes.value.length > 0) {
+          await flushCleanup(cleanupRes.value, meta?.gen);
+        }
         if (!meta) return null;
         const metaScope = canonicalizeScope({
           serverUrl: meta.serverUrl,
@@ -468,15 +523,16 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
         if (metaScope === null || !scopesMatch(metaScope, canonical)) {
           return null;
         }
-        try {
-          const parts: string[] = [];
-          for (let i = 0; i < meta.chunks; i += 1) {
-            const part = await kv.get(chunkKey(meta.gen, i));
-            if (part === null || utf8ByteLength(part) > LIVE_NOTES_CHUNK_MAX_BYTES) {
-              return null;
-            }
-            parts.push(part);
+        const parts: string[] = [];
+        for (let i = 0; i < meta.chunks; i += 1) {
+          // Let Keychain read errors reject so callers never mistake a transient read failure for "no notes".
+          const part = await kv.get(chunkKey(meta.gen, i));
+          if (part === null || utf8ByteLength(part) > LIVE_NOTES_CHUNK_MAX_BYTES) {
+            return null;
           }
+          parts.push(part);
+        }
+        try {
           const parsed: unknown = JSON.parse(parts.join(''));
           return validateAndSanitizePayload(parsed, canonical);
         } catch {
@@ -517,9 +573,15 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
 
       return serialize(async () => {
         if (isWriteStale(options)) return false;
-        const previous = await readMeta();
-        const staged = await readStage();
-        const pendingCleanup = await readCleanup();
+        const metaRes = await readMetaResult();
+        const stageRes = await readStageResult();
+        const cleanupRes = await readCleanupResult();
+        if (!metaRes.ok || !stageRes.ok || !cleanupRes.ok) {
+          return false;
+        }
+        const previous = metaRes.value;
+        const staged = stageRes.value;
+        const pendingCleanup = cleanupRes.value;
         const maxCleanupGen = pendingCleanup.reduce((acc, entry) => Math.max(acc, entry.gen), 0);
         const nextGen = (Math.max(previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
 
@@ -592,7 +654,9 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
       if (canonical === null) return Promise.resolve();
       clearEpoch += 1;
       return serialize(async () => {
-        const meta = await readMeta();
+        const metaRes = await readMetaResult();
+        if (!metaRes.ok) return;
+        const meta = metaRes.value;
         if (!meta) {
           await wipeAllUnlocked();
           return;
@@ -757,3 +821,6 @@ export function getDefaultLiveRecordingNotesOfflineStore(): LiveRecordingNotesOf
   }
   return defaultOfflineStore;
 }
+
+// Pre-warm lazy secure-store resolution so initial recovery checks settle promptly.
+void resolveSecureKeyValueLazy();
