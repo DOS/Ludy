@@ -535,11 +535,38 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
       metaRemoved = false;
     }
     if (metaRemoved && cleaned) {
-      await kv.remove(WIPE_PENDING_KEY).catch(() => undefined);
-      wipePending = false;
-      return true;
+      try {
+        await kv.remove(WIPE_PENDING_KEY);
+        wipePending = false;
+        return true;
+      } catch {
+        return false;
+      }
     }
     return false;
+  }
+
+  async function rollbackStagedWriteUnlocked(
+    gen: number,
+    writtenChunks: number,
+    existingCleanup: readonly CleanupEntry[],
+  ): Promise<void> {
+    const removedAll = await removeChunks(gen, writtenChunks);
+    if (removedAll) {
+      await kv.remove(STAGE_KEY).catch(() => undefined);
+      return;
+    }
+    // At least one staged chunk failed to delete: record it in CLEANUP_KEY before removing STAGE_KEY
+    // (or leave STAGE_KEY intact if persisting CLEANUP_KEY also fails) so future wipes never orphan it.
+    const nextCleanup: CleanupEntry[] = existingCleanup.some((e) => e.gen === gen)
+      ? [...existingCleanup]
+      : [...existingCleanup, { gen, chunks: writtenChunks }];
+    try {
+      await kv.set(CLEANUP_KEY, JSON.stringify(nextCleanup));
+      await kv.remove(STAGE_KEY).catch(() => undefined);
+    } catch {
+      // Leave STAGE_KEY intact so the next wipe or save retries removing these chunks.
+    }
   }
 
   async function retryPendingWipeIfNeeded(): Promise<'none' | 'completed' | 'failed'> {
@@ -562,21 +589,32 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
       const canonical = canonicalizeScope(scope);
       if (canonical === null) return Promise.resolve(null);
       return serialize(async () => {
-        const wipeStatus = await retryPendingWipeIfNeeded();
-        if (wipeStatus === 'failed') {
-          throw new Error('pending live notes wipe incomplete');
+        let hasTombstone = wipePending;
+        let metaRes: KvReadResult<StoredMeta | null> | null = null;
+        let cleanupRes: KvReadResult<CleanupEntry[]> | null = null;
+        if (!hasTombstone) {
+          const [rawWipe, nextMetaRes, nextCleanupRes] = await Promise.all([
+            kv.get(WIPE_PENDING_KEY),
+            readMetaResult(),
+            readCleanupResult(),
+          ]);
+          hasTombstone = rawWipe !== null;
+          metaRes = nextMetaRes;
+          cleanupRes = nextCleanupRes;
         }
-        if (wipeStatus === 'completed') {
+        if (hasTombstone) {
+          const done = await wipeAllUnlocked();
+          if (!done) {
+            throw new Error('pending live notes wipe incomplete');
+          }
           return null;
         }
-        const metaRes = await readMetaResult();
-        if (!metaRes.ok) {
-          throw metaRes.error;
+        if (!metaRes || !metaRes.ok) {
+          throw metaRes?.error ?? new Error('live notes meta read failed');
         }
         const meta = metaRes.value;
         // Opportunistically retry any leftover chunk cleanup from a prior interrupted wipe.
-        const cleanupRes = await readCleanupResult();
-        if (cleanupRes.ok && cleanupRes.value.length > 0) {
+        if (cleanupRes?.ok && cleanupRes.value.length > 0) {
           await flushCleanup(cleanupRes.value, meta?.gen);
         }
         if (!meta) return null;
@@ -690,8 +728,7 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
           for (let i = 0; i < chunks.length; i += 1) {
             const chunk = chunks[i];
             if (chunk === undefined) {
-              await removeChunks(nextGen, writtenChunks);
-              await kv.remove(STAGE_KEY).catch(() => undefined);
+              await rollbackStagedWriteUnlocked(nextGen, writtenChunks, pendingCleanup);
               return false;
             }
             await kv.set(chunkKey(nextGen, i), chunk);
@@ -699,8 +736,7 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
           }
 
           if (isWriteStale(options)) {
-            await removeChunks(nextGen, writtenChunks);
-            await kv.remove(STAGE_KEY).catch(() => undefined);
+            await rollbackStagedWriteUnlocked(nextGen, writtenChunks, pendingCleanup);
             return false;
           }
 
@@ -717,8 +753,7 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
           await flushCleanup(toClean, nextGen);
           return true;
         } catch {
-          await removeChunks(nextGen, writtenChunks);
-          await kv.remove(STAGE_KEY).catch(() => undefined);
+          await rollbackStagedWriteUnlocked(nextGen, writtenChunks, pendingCleanup);
           return false;
         }
       });
@@ -733,7 +768,6 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
         if (!metaRes.ok) return;
         const meta = metaRes.value;
         if (!meta) {
-          await wipeAllUnlocked();
           return;
         }
         const metaScope = canonicalizeScope({
@@ -741,7 +775,7 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
           orgId: meta.orgId,
           userId: meta.userId,
         });
-        if (metaScope === null || scopesMatch(metaScope, canonical)) {
+        if (metaScope !== null && scopesMatch(metaScope, canonical)) {
           await wipeAllUnlocked();
         }
       });
@@ -774,6 +808,7 @@ export function bindLiveNotesSessionWipe(
     return () => {};
   }
 
+  const readSessionState = sessionSource.state;
   const readBoundUserId = (): string | null => {
     const raw = typeof sessionSource.boundUserId === 'function' ? sessionSource.boundUserId() : null;
     const normalized = normalizeNonEmptyString(raw);
@@ -782,7 +817,7 @@ export function bindLiveNotesSessionWipe(
   const readCanonicalServerUrl = (raw: string): string | null =>
     canonicalizeServerUrl(raw) ?? normalizeNonEmptyString(raw);
 
-  const initial = sessionSource.state();
+  const initial = readSessionState.call(sessionSource);
   let prevServerUrl: string | null =
     initial.status === 'active' ? readCanonicalServerUrl(initial.serverUrl) : null;
   let prevOrgSlug: string | null =
@@ -796,7 +831,7 @@ export function bindLiveNotesSessionWipe(
   };
 
   return sessionSource.subscribe(() => {
-    const nextState = sessionSource.state();
+    const nextState = readSessionState.call(sessionSource);
     if (nextState.status === 'signed-out') {
       prevServerUrl = null;
       prevOrgSlug = null;
@@ -871,6 +906,9 @@ function isVitestRuntime(): boolean {
 }
 
 function resolveSecureKeyValueLazy(): Promise<KeyValue | null> {
+  if (isVitestRuntime()) {
+    return Promise.resolve(null);
+  }
   if (cachedSecureKvPromise === null) {
     cachedSecureKvPromise = import('../../platform/secure-store.ts')
       .then((mod) => {
@@ -889,27 +927,38 @@ function resolveSecureKeyValueLazy(): Promise<KeyValue | null> {
 }
 
 const lazySecureKeyValue: KeyValue = {
-  async get(key) {
-    const kv = await resolveSecureKeyValueLazy();
-    if (!kv) {
-      if (isVitestRuntime()) return null;
-      throw new Error('secure-store unavailable');
+  get(key) {
+    if (isVitestRuntime()) {
+      return Promise.resolve(null);
     }
-    return kv.get(key);
+    return resolveSecureKeyValueLazy().then((kv) => {
+      if (!kv) {
+        throw new Error('secure-store unavailable');
+      }
+      return kv.get(key);
+    });
   },
-  async set(key, value) {
-    const kv = await resolveSecureKeyValueLazy();
-    if (!kv) {
-      throw new Error('secure-store unavailable');
+  set(key, value) {
+    if (isVitestRuntime()) {
+      return Promise.resolve();
     }
-    await kv.set(key, value);
+    return resolveSecureKeyValueLazy().then((kv) => {
+      if (!kv) {
+        throw new Error('secure-store unavailable');
+      }
+      return kv.set(key, value);
+    });
   },
-  async remove(key) {
-    const kv = await resolveSecureKeyValueLazy();
-    if (!kv) {
-      throw new Error('secure-store unavailable');
+  remove(key) {
+    if (isVitestRuntime()) {
+      return Promise.resolve();
     }
-    await kv.remove(key);
+    return resolveSecureKeyValueLazy().then((kv) => {
+      if (!kv) {
+        throw new Error('secure-store unavailable');
+      }
+      return kv.remove(key);
+    });
   },
 };
 
@@ -920,5 +969,7 @@ export function getDefaultLiveRecordingNotesOfflineStore(): LiveRecordingNotesOf
   return defaultOfflineStore;
 }
 
-// Pre-warm lazy secure-store resolution so initial recovery checks settle promptly.
-void resolveSecureKeyValueLazy();
+// Pre-warm lazy secure-store resolution on native devices so initial recovery checks settle promptly.
+if (!isVitestRuntime()) {
+  void resolveSecureKeyValueLazy();
+}

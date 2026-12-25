@@ -106,6 +106,7 @@ import {
   MEETING_TITLE_MAX,
   momentTagLabelKey,
   normalizeSummaryTemplate,
+  NOTES_APPEND_TEXT_MAX,
   NOTES_BODY_MAX,
   RECORDING_NOTICE_TEXT,
   releaseQueueItemLock,
@@ -942,10 +943,26 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   const projectTargets = !isReadOnly && hasUserId ? (linkTargetsQuery.data?.projects ?? []) : [];
   const partyTargets = !isReadOnly && hasUserId ? (linkTargetsQuery.data?.parties ?? []) : [];
+  const restoredProjectId =
+    recoveredCarryoverAccepted && recoveredOfflineNotes?.projectId
+      ? recoveredOfflineNotes.projectId
+      : null;
+  const restoredPartyId =
+    recoveredCarryoverAccepted && recoveredOfflineNotes?.partyId
+      ? recoveredOfflineNotes.partyId
+      : null;
   const effectiveProjectId =
-    selectedProjectId && projectTargets.some((p) => p.id === selectedProjectId) ? selectedProjectId : null;
+    selectedProjectId &&
+    (projectTargets.some((p) => p.id === selectedProjectId) ||
+      (restoredProjectId !== null && selectedProjectId === restoredProjectId))
+      ? selectedProjectId
+      : null;
   const effectivePartyId =
-    selectedPartyId && partyTargets.some((p) => p.id === selectedPartyId) ? selectedPartyId : null;
+    selectedPartyId &&
+    (partyTargets.some((p) => p.id === selectedPartyId) ||
+      (restoredPartyId !== null && selectedPartyId === restoredPartyId))
+      ? selectedPartyId
+      : null;
   const effectivePartyName =
     effectivePartyId
       ? (partyTargets.find((p) => p.id === effectivePartyId)?.name ?? null)
@@ -1501,6 +1518,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       // load and merge any unhydrated Keychain draft/notes for this exact active recording so nothing is lost.
       let effectiveMeta = activeMeta;
       let effectiveDraftToFlush = draftToFlush;
+      let preHydrationLoadFailed = false;
       if (
         !sessionMoved() &&
         activeMeta &&
@@ -1509,13 +1527,16 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         !draftUserEditedRef.current &&
         effectiveDraftToFlush.trim().length === 0
       ) {
-        const persisted = await offlineNotesStore
-          .load({
+        let persisted: PersistedLiveRecordingNotes | null = null;
+        try {
+          persisted = await offlineNotesStore.load({
             serverUrl: activeMeta.serverUrl,
             orgId: activeMeta.orgId,
             userId: activeMeta.userId,
-          })
-          .catch(() => null);
+          });
+        } catch {
+          preHydrationLoadFailed = true;
+        }
         if (
           persisted &&
           (!activeMeta.startedAtMs ||
@@ -1626,9 +1647,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
 
-      // Queue item (including pendingNotes) is durably persisted: now safe to clear activeStore and wipe Keychain.
+      // Queue item (including pendingNotes) is durably persisted: now safe to clear activeStore and wipe Keychain,
+      // unless a pre-hydration Keychain read failed (keep unread Keychain copy for idle recovery rather than deleting it).
       activeStore.clear();
-      wipeOfflineLiveNotes();
+      if (!preHydrationLoadFailed) {
+        wipeOfflineLiveNotes();
+      }
       if (mountedRef.current && !sessionMoved()) {
         resetFormAfterSave();
         setFeedback({
@@ -1667,6 +1691,13 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       if (stale) {
         if (enqueued.ok && heldStore.get() === targetHeld) {
           heldStore.clear();
+          void offlineNotesStore
+            .clearScope({
+              serverUrl: targetScope.serverUrl,
+              orgId: targetScope.orgId,
+              userId: targetScope.userId,
+            })
+            .catch(() => undefined);
         }
         return;
       }

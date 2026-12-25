@@ -29,6 +29,7 @@ import {
   LIVE_NOTES_CHUNK_MAX_BYTES,
   LIVE_NOTES_MAX_CHUNKS,
   type LiveRecordingNotesScope,
+  type PersistedLiveRecordingNotes,
 } from '../src/screens/meetings/live-notes-offline-store.ts';
 import { extractNoteBookmarks, type MeetingLinkTargets } from '../src/screens/meetings/model.ts';
 import {
@@ -649,8 +650,8 @@ function createScreenDriver() {
   }
 
   async function settle(): Promise<ReactElement<Record<string, unknown>>> {
-    for (let round = 0; round < 10; round += 1) {
-      for (let tick = 0; tick < 6; tick += 1) {
+    for (let round = 0; round < 12; round += 1) {
+      for (let tick = 0; tick < 60; tick += 1) {
         await Promise.resolve();
       }
       if (!hookDriver.dirty) break;
@@ -1376,7 +1377,7 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
       epoch: () => 0,
       load: vi.fn(
         () =>
-          new Promise((resolve) => {
+          new Promise<PersistedLiveRecordingNotes | null>((resolve) => {
             loadGate.resolve = resolve;
           }),
       ),
@@ -1417,7 +1418,11 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
     // Delete the note while offlineStore.load() is still in flight.
     const removeBtn = findElementsByType(tree, stubComponents.Pressable).find(
       (el) =>
-        el.props['accessibilityLabel'] === liveNotesText('vi', 'removeButtonA11y', { time: '[00:12]' }),
+        el.props['accessibilityLabel'] ===
+        liveNotesText('vi', 'removeButtonA11y', {
+          time: '[00:12]',
+          summary: '[Rủi ro] Cần xóa ngay',
+        }),
     );
     expect(removeBtn).toBeDefined();
     (removeBtn!.props['onPress'] as () => void)();
@@ -1460,7 +1465,7 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
       epoch: () => 0,
       load: vi.fn(
         () =>
-          new Promise((resolve) => {
+          new Promise<PersistedLiveRecordingNotes | null>((resolve) => {
             loadGate.resolve = resolve;
           }),
       ),
@@ -1591,6 +1596,8 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
     expect(started?.language).toBe('en');
     expect(started?.visibility).toBe('org');
     expect(started?.summaryTemplate).toBe('customer');
+    expect(started?.projectId).toBe(projectId);
+    expect(started?.partyId).toBe(partyId);
     expect(started?.agendaId).toBe(agendaId);
     expect(started?.pendingNotes).toEqual([{ elapsedSeconds: 50, text: '[Giá/Chốt] Đề xuất giảm 5%' }]);
     const input = findElementsByType(tree, stubComponents.TextInput).find(
@@ -1725,7 +1732,7 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
       canPause: true,
       backgroundEnabled: true,
     });
-    failRecorder.port.stop = vi.fn(async () => ({ ok: false as const, reason: 'failed' as const }));
+    failRecorder.port.stop = vi.fn(async () => ({ ok: false as const, reason: 'error' as const }));
 
     activeDriver = createScreenDriver();
     activeDriver.render(
@@ -1952,7 +1959,7 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
       epoch: () => 0,
       load: vi.fn(
         () =>
-          new Promise((resolve) => {
+          new Promise<PersistedLiveRecordingNotes | null>((resolve) => {
             loadResolvers.push(resolve);
           }),
       ),
@@ -2159,8 +2166,8 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
     const gatedStore1: ReturnType<typeof createLiveRecordingNotesOfflineStore> = {
       epoch: () => realStore1.epoch(),
       load: vi.fn(
-        (scope) =>
-          new Promise((resolve, reject) => {
+        (scope: LiveRecordingNotesScope) =>
+          new Promise<PersistedLiveRecordingNotes | null>((resolve, reject) => {
             gate1.release = () => {
               void realStore1.load(scope).then(resolve, reject);
             };
@@ -2259,10 +2266,10 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
     });
     const gatedStore3: ReturnType<typeof createLiveRecordingNotesOfflineStore> = {
       epoch: () => realStore3.epoch(),
-      load: vi.fn((scope) => {
+      load: vi.fn((scope: LiveRecordingNotesScope) => {
         // Delay first mount load, resolve direct Stop load immediately.
         if ((gatedStore3.load as ReturnType<typeof vi.fn>).mock.calls.length === 1) {
-          return new Promise(() => undefined);
+          return new Promise<PersistedLiveRecordingNotes | null>(() => undefined);
         }
         return realStore3.load(scope);
       }),
