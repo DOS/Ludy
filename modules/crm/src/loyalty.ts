@@ -157,7 +157,10 @@ export function buildCompactLoyaltyQuery(
           WHERE ${config.windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
         )::int AS window_order_count
       FROM ludy_crm.sales_order so
-      JOIN pg_catalog.unnest(${memberIds}::uuid[], ${memberCanonicalIds}::uuid[]) AS cm(member_id, canonical_id)
+      JOIN ROWS FROM (
+        pg_catalog.unnest(${memberIds}::uuid[]),
+        pg_catalog.unnest(${memberCanonicalIds}::uuid[])
+      ) AS cm(member_id, canonical_id)
         ON cm.member_id = so.party_id
       WHERE so.org_id = ${orgId}::uuid
         AND so.party_id = ANY(${memberIds}::uuid[])
