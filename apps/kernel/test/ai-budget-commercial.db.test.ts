@@ -92,9 +92,11 @@ suite('open-core AiMeter commercial ceiling and overage reporting on PostgreSQL 
     currency?: 'VND' | 'USD';
     kind?: 'fresh' | 'stale';
     billingPeriod?: string;
+    fetchedAt?: number;
   }): BillingSnapshotForAi {
     return {
       kind: params.kind ?? 'fresh',
+      ...(params.fetchedAt !== undefined ? { fetchedAt: params.fetchedAt } : {}),
       snapshot: {
         aiBudget: {
           currency: params.currency ?? 'VND',
@@ -592,10 +594,15 @@ suite('open-core AiMeter commercial ceiling and overage reporting on PostgreSQL 
     // right after reporting while a cached snapshot fetched before reporting is still in use).
     const oRoll = await createTestOrg();
     const preReportFetchedAt = Date.now() - 5_000;
-    snapshots.set(oRoll.orgId, {
-      ...makeCommercialSnapshot({ monthlyCap: '100.000000', topUpBalance: '50.000000', topUpDeductedThisPeriod: '0.000000' }),
-      fetchedAt: preReportFetchedAt,
-    });
+    snapshots.set(
+      oRoll.orgId,
+      makeCommercialSnapshot({
+        monthlyCap: '100.000000',
+        topUpBalance: '50.000000',
+        topUpDeductedThisPeriod: '0.000000',
+        fetchedAt: preReportFetchedAt,
+      }),
+    );
     await admin(async (c) => {
       const usageId = randomUUID();
       await c.query(
