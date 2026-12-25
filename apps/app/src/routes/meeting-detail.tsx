@@ -744,6 +744,7 @@ interface MeetingSyncedMediaColumnProps {
   onMediaPlayKind: (kind: 'audio' | 'video') => void;
   onDeepLinkMediaLoaded?: ((kind: 'audio' | 'video') => void) | undefined;
   onDeepLinkMediaPlay?: ((kind: 'audio' | 'video') => void) | undefined;
+  onNativeMediaSeeking?: ((kind: 'audio' | 'video') => void) | undefined;
   onUserMediaScrub?: (() => void) | undefined;
 }
 
@@ -786,6 +787,7 @@ function MeetingSyncedMediaColumn({
   onMediaPlayKind,
   onDeepLinkMediaLoaded,
   onDeepLinkMediaPlay,
+  onNativeMediaSeeking,
   onUserMediaScrub,
 }: MeetingSyncedMediaColumnProps) {
   const t = useTranslations('meetings');
@@ -981,6 +983,9 @@ function MeetingSyncedMediaColumn({
                         onDeepLinkMediaPlay?.('audio');
                         onMediaPlayKind('audio');
                       }}
+                      onSeeking={() => {
+                        onNativeMediaSeeking?.('audio');
+                      }}
                     />
                   )}
                 </CardContent>
@@ -1016,6 +1021,9 @@ function MeetingSyncedMediaColumn({
                       onPlay={() => {
                         onDeepLinkMediaPlay?.('video');
                         onMediaPlayKind('video');
+                      }}
+                      onSeeking={() => {
+                        onNativeMediaSeeking?.('video');
                       }}
                       onError={() => videoPlayer.current?.mediaError()}
                     />
@@ -1175,6 +1183,10 @@ export function MeetingDetailPage() {
     videoTookOver: false,
     userTookOver: false,
   });
+  const programmaticSeekTargetRef = useRef<{
+    audio: { second: number; at: number } | null;
+    video: { second: number; at: number } | null;
+  }>({ audio: null, video: null });
   const selectTab = (next: string) => {
     if (!isMeetingDetailTab(next)) return;
     syncMeetingDetailTabUrl(next);
@@ -1307,6 +1319,8 @@ export function MeetingDetailPage() {
     };
     setJump(undefined);
     setExternalSeek(undefined);
+    setCockpitLiveAnnouncement({ message: '', seq: 0 });
+    programmaticSeekTargetRef.current = { audio: null, video: null };
     setRoadmapSignalOpen(false);
     setContextSuggestDismissed(false);
     setCockpitCollapsed(false);
@@ -1561,6 +1575,7 @@ export function MeetingDetailPage() {
         if (!fromLoadedMetadata && !(el.readyState >= 1)) return;
         const sourceKey = `${deepLinkSeekTarget.key}:${kind}:${url}`;
         if (state[kind] === sourceKey) return;
+        programmaticSeekTargetRef.current[kind] = { second: deepLinkSeekTarget.second, at: Date.now() };
         if (seekPlayers([el], deepLinkSeekTarget.second)) {
           state[kind] = sourceKey;
           if (state.announced !== deepLinkSeekTarget.key) {
@@ -1573,6 +1588,8 @@ export function MeetingDetailPage() {
             handleCockpitAnnounce(announcement);
             toast(announcement, 'success');
           }
+        } else {
+          programmaticSeekTargetRef.current[kind] = null;
         }
       };
       if (targetKind === 'audio' || targetKind === 'both') trySeekOne('audio');
@@ -1636,6 +1653,21 @@ export function MeetingDetailPage() {
     },
     [deepLinkSeekTarget, audioUrl, videoUrl, primeDeepLinkSeek],
   );
+  const handleNativeMediaSeeking = useCallback((kind: 'audio' | 'video') => {
+    const pending = programmaticSeekTargetRef.current[kind];
+    programmaticSeekTargetRef.current[kind] = null;
+    const el = kind === 'audio' ? audioRef.current : videoRef.current;
+    if (
+      pending &&
+      el &&
+      Number.isFinite(el.currentTime) &&
+      Math.abs(el.currentTime - pending.second) <= 1.5 &&
+      Date.now() - pending.at < 2000
+    ) {
+      return;
+    }
+    primedDeepLinkSecondKeyRef.current.userTookOver = true;
+  }, []);
   const handleUserMediaScrub = useCallback(() => {
     primedDeepLinkSecondKeyRef.current.userTookOver = true;
   }, []);
@@ -2735,6 +2767,7 @@ export function MeetingDetailPage() {
             onMediaPlayKind={handleMediaPlayKind}
             onDeepLinkMediaLoaded={handleDeepLinkMediaLoaded}
             onDeepLinkMediaPlay={handleDeepLinkMediaPlay}
+            onNativeMediaSeeking={handleNativeMediaSeeking}
             onUserMediaScrub={handleUserMediaScrub}
           />
           </div>

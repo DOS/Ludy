@@ -147,7 +147,7 @@ function KnowledgeHitCard({
           )}
           {timeText !== null && (
             <span
-              className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground tabular-nums"
+              className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-medium text-foreground tabular-nums"
               data-testid="knowledge-timestamp-pill"
             >
               [{timeText}]

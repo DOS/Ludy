@@ -1314,6 +1314,46 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
       });
       expect(audio7b.currentTime).toBe(0);
       expect(view7.container.querySelector('[data-testid="meeting-detail-cockpit-live"]')?.textContent ?? '').toBe('');
+
+      await domHarness.teardownScopedDom();
+
+      // Case 8: Native <audio> scrub while paused before ?seg= transcript arrives cancels pending deep-link seek.
+      seedMeetingDetailQueries(makeMeetingDetail({ id: M1, hasAudio: true, hasVideo: false }), []);
+      state.search = { seg: SEG2 };
+      (globalThis as unknown as { location: { origin: string; pathname: string; search: string; hash: string } }).location = {
+        origin: 'https://app.ludy.vn',
+        pathname: `/acme/meetings/${M1}`,
+        search: `?seg=${SEG2}`,
+        hash: '',
+      };
+
+      const view8 = mount(<MeetingDetailPage />);
+      await view8.render();
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      const audioEl8 = view8.container.querySelector('audio')!;
+      const { audio: audio8 } = attachFakeAudio(audioEl8, 240);
+      await act(async () => {
+        audio8.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      });
+      // User scrubs native audio control to 120s while paused before transcript loads.
+      await act(async () => {
+        audio8.currentTime = 120;
+        audio8.dispatchEvent({ type: 'seeking', bubbles: false });
+      });
+      // Transcript now arrives with SEG2 at 64s: user's 120s position must NOT be overridden.
+      await act(async () => {
+        state.queryClient.setQueryData(['meetings', 'transcript', 'get', { meetingId: M1 }], {
+          meetingId: M1,
+          isRecorder: true,
+          stage: 'published',
+          segments: [makeSegment(SEG2, 64, 80, 'Nam', 'Đoạn chốt thanh toán')],
+        });
+        await flushMicrotasks();
+      });
+      expect(audio8.currentTime).toBe(120);
     } finally {
       URL.createObjectURL = savedCreateObjectURL;
       URL.revokeObjectURL = savedRevokeObjectURL;

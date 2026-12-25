@@ -156,7 +156,7 @@ function Hit({
           {!hideMeetingTitle && <span className="min-w-0 break-words font-semibold text-foreground">{hit.meetingTitle}</span>}
           {!hideMeetingTitle && heldDate !== '' && <span>{heldDate}</span>}
           <span
-            className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground tabular-nums"
+            className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-medium text-foreground tabular-nums"
             data-testid="meeting-search-timestamp"
           >
             [<span>{time}</span>]
