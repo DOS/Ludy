@@ -1013,7 +1013,7 @@ export async function handleProjectPunchItemPhotoDownload(deps: {
     });
   }
   if (!UUID_RE.test(deps.photoId)) {
-    throw new DomainError('PROJECT_PUNCH_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
+    throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
   }
   const meta = await deps.runtime.query<ProjectPunchItemPhotoDownloadMeta>(
     'projects.punch_item.photo_download_meta',
@@ -1030,7 +1030,7 @@ export async function handleProjectPunchItemPhotoDownload(deps: {
     );
   } catch (error) {
     if (error instanceof BlobNotFoundError) {
-      throw new DomainError('PROJECT_PUNCH_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
+      throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
     }
     throw error;
   }

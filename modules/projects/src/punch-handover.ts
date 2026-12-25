@@ -159,6 +159,7 @@ async function validateOptionalSignEnvelope(
   ctx: CommandContext,
   project: Pick<ProjectRow, 'id' | 'visibility'>,
   signEnvelopeId: string | null | undefined,
+  requireCompleted = false,
 ): Promise<void> {
   if (!signEnvelopeId) return;
   if (project.visibility === 'private') {
@@ -196,6 +197,16 @@ async function validateOptionalSignEnvelope(
     );
   }
   const envelope = (lookup.value as SignEnvelopeLookupResult).envelope;
+  if (requireCompleted) {
+    if (envelope.status !== 'completed') {
+      throw new DomainError(
+        'PROJECT_HANDOVER_SIGN_ENVELOPE_INVALID',
+        422,
+        'Hồ sơ eSign đính kèm phải ở trạng thái đã hoàn tất ký trước khi xác nhận ký biên bản bàn giao',
+      );
+    }
+    return;
+  }
   if (TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(envelope.status)) {
     throw new DomainError(
       'PROJECT_HANDOVER_SIGN_ENVELOPE_INVALID',
@@ -778,7 +789,7 @@ export const projectPunchItemPhotoDownloadMeta = defineQuery({
         }
       | undefined;
     if (!row || !row.content_type || row.size_bytes === null || !row.sha256) {
-      throw punchPhotoNotFound();
+      throw punchItemPhotoNotFound();
     }
 
     // Ensure caller can view the parent project (enforces non-template and visibility).
@@ -850,6 +861,14 @@ export const projectPunchItemCreate = defineCommand({
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
+
+    if (
+      existing.severity === 'critical' &&
+      input.severity !== undefined &&
+      input.severity !== 'critical'
+    ) {
+      assertCanManage(ctx, project, userId);
+    }
 
     await validatePunchItemLinks(ctx.trx, ctx.orgId, project.id, {
       assigneeMemberId: input.assigneeMemberId,
@@ -965,6 +984,14 @@ export const projectPunchItemUpdate = defineCommand({
         409,
         'Hạng mục đã nghiệm thu hoặc đã miễn trừ không thể chỉnh sửa trực tiếp; hãy mở lại nếu cần cập nhật',
       );
+    }
+
+    if (
+      existing.severity === 'critical' &&
+      input.severity !== undefined &&
+      input.severity !== 'critical'
+    ) {
+      assertCanManage(ctx, project, userId);
     }
 
     await validatePunchItemLinks(ctx.trx, ctx.orgId, project.id, {
@@ -1885,6 +1912,7 @@ export const projectHandoverSign = defineCommand({
       'signed_at',
       'sign_envelope_id',
       'portal_visible',
+      'open_critical_acknowledged',
       'updated_at',
     ]),
   ],
@@ -1923,7 +1951,7 @@ export const projectHandoverSign = defineCommand({
     }
 
     const punchSummary = await loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id, ctx.now);
-    if (punchSummary.openCriticalCount > 0 && !existing.open_critical_acknowledged) {
+    if (punchSummary.openCriticalCount > 0 && !input.acknowledgeOpenCritical) {
       throw new DomainError(
         'PROJECT_HANDOVER_OPEN_CRITICAL_PUNCH_ITEMS',
         409,
@@ -1933,7 +1961,7 @@ export const projectHandoverSign = defineCommand({
 
     const effectiveSignEnvelopeId =
       input.signEnvelopeId !== undefined ? input.signEnvelopeId : existing.sign_envelope_id;
-    await validateOptionalSignEnvelope(ctx, project, effectiveSignEnvelopeId);
+    await validateOptionalSignEnvelope(ctx, project, effectiveSignEnvelopeId, true);
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_handovers')
@@ -1941,6 +1969,8 @@ export const projectHandoverSign = defineCommand({
         status: 'signed',
         signed_by_client_name: input.signedByClientName,
         signed_at: ctx.now,
+        open_critical_acknowledged:
+          existing.open_critical_acknowledged || input.acknowledgeOpenCritical,
         ...(input.signEnvelopeId !== undefined ? { sign_envelope_id: input.signEnvelopeId } : {}),
         ...(input.portalVisible !== undefined ? { portal_visible: input.portalVisible } : {}),
         updated_at: nextMonotonicTimestamp(ctx.now, existing.updated_at),
@@ -1960,6 +1990,8 @@ export const projectHandoverSign = defineCommand({
       signedByClientName: auditValue(HANDOVER_COLS, 'signed_by_client_name', updated.signed_by_client_name),
       signEnvelopeId: updated.sign_envelope_id,
       portalVisible: updated.portal_visible,
+      openCriticalCount: punchSummary.openCriticalCount,
+      openCriticalAcknowledged: updated.open_critical_acknowledged,
     });
     await ctx.emit('projects.handover.signed', {
       projectId: project.id,

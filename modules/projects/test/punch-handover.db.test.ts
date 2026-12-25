@@ -378,6 +378,16 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       'PROJECT_PUNCH_ITEM_STALE',
     );
 
+    // Non-manager member cannot downgrade a critical punch item's severity to bypass handover readiness.
+    await expectErrorCode(
+      exec(orgId, member.userId, 'projects.punch_item.update', {
+        projectId: project.projectId,
+        punchItemId: criticalCreated.item.id,
+        severity: 'minor',
+      }),
+      'FORBIDDEN',
+    );
+
     const updatedCrit = zProjectPunchItemMutateResult.parse(
       await exec<ProjectPunchItemMutateResult>(orgId, member.userId, 'projects.punch_item.update', {
         projectId: project.projectId,
@@ -551,7 +561,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     expect(detailRes.photos[0]!.id).toBe(verifyPhotoId);
     expect(detailRes.canEdit).toBe(false);
 
-    // Download metadata query returns verified metadata for readers.
+    // Download metadata query returns verified metadata for readers and 404 for unknown/cross-org IDs.
     const downloadMeta = await query<{ photoId: string; storageKey: string; sha256: string }>(
       orgId,
       viewer.userId,
@@ -561,6 +571,19 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     expect(downloadMeta.photoId).toBe(verifyPhotoId);
     expect(downloadMeta.storageKey).toBe(verifyStorageKey);
     expect(downloadMeta.sha256).toBe('b'.repeat(64));
+
+    await expectErrorCode(
+      query(orgId, viewer.userId, 'projects.punch_item.photo_download_meta', {
+        photoId: randomUUID(),
+      }),
+      'PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND',
+    );
+    await expectErrorCode(
+      query(otherOrgId, outsider.userId, 'projects.punch_item.photo_download_meta', {
+        photoId: verifyPhotoId,
+      }),
+      'PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND',
+    );
 
     // List + summary queries with search filter.
     const listRes = zProjectPunchItemListResult.parse(
@@ -657,7 +680,8 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       'PROJECT_HANDOVER_OPEN_CRITICAL_PUNCH_ITEMS',
     );
 
-    // Explicit acknowledgement overrides open-critical block and records audit flag.
+    // Explicit acknowledgement overrides open-critical block on mark_ready,
+    // but signing while critical items remain open STILL requires a fresh acknowledgeOpenCritical=true at sign time.
     const ho1Ready = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.mark_ready', {
         projectId: project.projectId,
@@ -667,6 +691,15 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     );
     expect(ho1Ready.handover.status).toBe('ready');
     expect(ho1Ready.handover.openCriticalAcknowledged).toBe(true);
+
+    await expectErrorCode(
+      exec(orgId, owner.userId, 'projects.handover.sign', {
+        projectId: project.projectId,
+        handoverId: ho1.handover.id,
+        signedByClientName: 'Tran Van An',
+      }),
+      'PROJECT_HANDOVER_OPEN_CRITICAL_PUNCH_ITEMS',
+    );
 
     // Void HO-001 -> clears portalVisible to false; cannot edit or delete once voided.
     const ho1Voided = zProjectHandoverMutateResult.parse(
@@ -1052,16 +1085,20 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     });
 
     const workerClient = await workerPool!.connect();
-    let purgeResult: { outcome: string; deleted: Record<string, number>; blob_keys: string[] };
+    let purgeResult: {
+      outcome: string;
+      counts: { deleted?: Record<string, number> };
+      blob_keys: string[];
+    };
     try {
       await workerClient.query('BEGIN');
       try {
         await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
         const res = await workerClient.query<{
           outcome: string;
-          deleted: Record<string, number>;
+          counts: { deleted?: Record<string, number> };
           blob_keys: string[];
-        }>(`SELECT outcome, deleted, blob_keys FROM ludy_kernel.org_purge(30)`);
+        }>(`SELECT outcome, counts, blob_keys FROM ludy_kernel.org_purge(30)`);
         await workerClient.query('COMMIT');
         purgeResult = res.rows[0]!;
       } catch (err) {
@@ -1073,6 +1110,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     }
 
     expect(purgeResult.outcome).toBe('ok');
+    expect(purgeResult.counts.deleted?.['ludy_projects.project_handovers']).toBeGreaterThanOrEqual(1);
     expect(purgeResult.blob_keys).toContain(verifyStorageKey);
 
     const remaining = await withAdmin((c) =>

@@ -715,6 +715,7 @@ export const zProjectHandoverSignInput = z.strictObject({
     .max(PROJECT_HANDOVER_SIGNED_BY_MAX)
     .refine(noNul, 'NUL is not allowed'),
   signEnvelopeId: zId.nullable().optional(),
+  acknowledgeOpenCritical: z.boolean().default(false),
   portalVisible: z.boolean().optional(),
 });
 export type ProjectHandoverSignInput = z.input<typeof zProjectHandoverSignInput>;

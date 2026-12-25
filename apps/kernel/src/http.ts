@@ -11353,7 +11353,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
       const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
       if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
-        throw new DomainError('PROJECT_PUNCH_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
+        throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
       }
       return await handleProjectPunchItemPhotoDownload({
         runtime,
