@@ -145,6 +145,20 @@ export function MeetingReelPage() {
     enabled: allowed && activeView === 'library',
   });
 
+  const hasTargetScope = Boolean(search.targetKind && search.targetId);
+  const scopedMeetingsInput = useMemo(() => {
+    if (!search.targetKind || !search.targetId) return { limit: 200 };
+    if (search.targetKind === 'party') return { limit: 200, partyId: search.targetId };
+    if (search.targetKind === 'deal') return { limit: 200, dealId: search.targetId };
+    return { limit: 200, projectId: search.targetId };
+  }, [search.targetKind, search.targetId]);
+
+  const scopedMeetingsQuery = useQuery({
+    ...orpc.meetings.list.queryOptions({ input: scopedMeetingsInput }),
+    ...REEL_QUERY_POLICY,
+    enabled: allowed && activeView === 'library' && hasTargetScope,
+  });
+
   const meQuery = useQuery({
     ...orpc.me.get.queryOptions(),
     enabled: allowed && activeView === 'library' && includePrivateMarkers,
@@ -179,9 +193,33 @@ export function MeetingReelPage() {
     queryClient.getQueryCache().find({ queryKey, exact: true })?.setState({ data: undefined });
   }, [reelFailed, queryClient, rpcInput]);
 
-  const meetings = useMemo(
+  const baseMeetings = useMemo(
     () => (Array.isArray(meetingsQuery.data) ? meetingsQuery.data : []),
     [meetingsQuery.data],
+  );
+  const scopedMeetings = useMemo(
+    () => (hasTargetScope && Array.isArray(scopedMeetingsQuery.data) ? scopedMeetingsQuery.data : []),
+    [hasTargetScope, scopedMeetingsQuery.data],
+  );
+  const meetings = useMemo(() => {
+    if (scopedMeetings.length === 0) return baseMeetings;
+    const seen = new Set<string>();
+    const merged = [];
+    for (const m of scopedMeetings) {
+      seen.add(m.id);
+      merged.push(m);
+    }
+    for (const m of baseMeetings) {
+      if (!seen.has(m.id)) merged.push(m);
+    }
+    return merged;
+  }, [baseMeetings, scopedMeetings]);
+  const serverScopedMeetingIds = useMemo(
+    () =>
+      hasTargetScope && scopedMeetings.length > 0
+        ? new Set(scopedMeetings.map((m) => m.id.trim().toLowerCase()))
+        : undefined,
+    [hasTargetScope, scopedMeetings],
   );
   const currentUserId = meQuery.data?.userId ?? null;
 
@@ -193,16 +231,17 @@ export function MeetingReelPage() {
   const recorderMeetingIds = useMemo(
     () =>
       selectRecorderOwnedMeetingIdsForPrivateNotes(
-        meetings,
+        hasTargetScope ? scopedMeetings : meetings,
         currentUserId,
         PRIVATE_NOTES_FETCH_MAX,
         {
           targetKind: search.targetKind,
           targetId: search.targetId,
           meetingIds: parsedMeetingIds.length > 0 ? parsedMeetingIds : undefined,
+          serverScoped: hasTargetScope,
         },
       ),
-    [meetings, currentUserId, search.targetKind, search.targetId, parsedMeetingIds],
+    [hasTargetScope, scopedMeetings, meetings, currentUserId, search.targetKind, search.targetId, parsedMeetingIds],
   );
 
   // Opt-in recorder-only private notes fetch: capped at 15 meetings, concurrency 3, AbortSignal, zero cache persistence.
@@ -253,7 +292,7 @@ export function MeetingReelPage() {
           return;
         }
         setPrivateNotesByMeeting(notesMap);
-        if (failedCount >= recorderMeetingIds.length && notesMap.size === 0) {
+        if (failedCount > 0) {
           setPrivateNotesError(firstFailure ?? new Error('Failed to load private markers'));
         } else {
           setPrivateNotesError(null);
@@ -332,13 +371,15 @@ export function MeetingReelPage() {
   const handleRetryPrivateMarkers = useCallback(() => {
     if (meQuery.error) void meQuery.refetch();
     if (meetingsQuery.error) void meetingsQuery.refetch();
+    if (hasTargetScope && scopedMeetingsQuery.error) void scopedMeetingsQuery.refetch();
     setPrivateNotesError(null);
     setPrivateNotesRetryNonce((n) => n + 1);
-  }, [meQuery, meetingsQuery]);
+  }, [meQuery, meetingsQuery, hasTargetScope, scopedMeetingsQuery]);
 
   const handleRetryMeetingsLinks = useCallback(() => {
     if (meetingsQuery.error) void meetingsQuery.refetch();
-  }, [meetingsQuery]);
+    if (hasTargetScope && scopedMeetingsQuery.error) void scopedMeetingsQuery.refetch();
+  }, [meetingsQuery, hasTargetScope, scopedMeetingsQuery]);
 
   const items = useMemo(() => reelQuery.data?.items ?? [], [reelQuery.data?.items]);
 
@@ -492,16 +533,22 @@ export function MeetingReelPage() {
               privateMarkersLoading={privateMarkersLoading}
               privateMarkersError={
                 includePrivateMarkers
-                  ? (meQuery.error ?? meetingsQuery.error ?? privateNotesError)
+                  ? (meQuery.error ??
+                    (hasTargetScope ? scopedMeetingsQuery.error : null) ??
+                    meetingsQuery.error ??
+                    privateNotesError)
                   : null
               }
               onRetryPrivateMarkers={handleRetryPrivateMarkers}
-              meetingsLinksError={meetingsQuery.error}
+              meetingsLinksError={
+                meetingsQuery.error ?? (hasTargetScope ? scopedMeetingsQuery.error : null)
+              }
               onRetryMeetingsLinks={handleRetryMeetingsLinks}
               truncated={reelQuery.data?.truncated === true}
               crmEnabled={crmEnabled}
               canWrite={!isViewer}
-              serverScopedTargetMatchesHighlights={Boolean(search.targetKind && search.targetId)}
+              serverScopedTargetMatchesHighlights={hasTargetScope}
+              serverScopedMeetingIds={serverScopedMeetingIds}
             />
           ) : items.length === 0 ? (
             <Empty

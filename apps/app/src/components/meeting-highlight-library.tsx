@@ -68,6 +68,7 @@ export interface MeetingHighlightLibraryProps {
   readonly crmEnabled: boolean;
   readonly canWrite: boolean;
   readonly serverScopedTargetMatchesHighlights?: boolean | undefined;
+  readonly serverScopedMeetingIds?: ReadonlySet<string> | undefined;
   readonly origin?: string | undefined;
 }
 
@@ -93,6 +94,7 @@ export function MeetingHighlightLibrary({
   crmEnabled,
   canWrite,
   serverScopedTargetMatchesHighlights = false,
+  serverScopedMeetingIds,
   origin,
 }: MeetingHighlightLibraryProps) {
   const locale = resolveReelLocale(useLocale());
@@ -190,8 +192,8 @@ export function MeetingHighlightLibrary({
   );
 
   const filterOptions = useMemo(
-    () => ({ serverScopedTargetMatchesHighlights }),
-    [serverScopedTargetMatchesHighlights],
+    () => ({ serverScopedTargetMatchesHighlights, serverScopedMeetingIds }),
+    [serverScopedTargetMatchesHighlights, serverScopedMeetingIds],
   );
 
   const kindCounts = useMemo(
@@ -227,6 +229,7 @@ export function MeetingHighlightLibrary({
 
   const hasActiveFilters =
     Boolean(search.targetKind && search.targetId) ||
+    parsedMeetingIds.length > 0 ||
     mineOnly ||
     activeKind !== 'all' ||
     activeRange !== 'all' ||
@@ -237,7 +240,12 @@ export function MeetingHighlightLibrary({
       nextRaw === 'party' || nextRaw === 'deal' || nextRaw === 'project' ? nextRaw : 'all';
     onScopeKindChange(nextScope);
     if (nextScope === 'all') {
-      onUpdateSearch({ targetKind: undefined, targetId: undefined, clip: undefined });
+      onUpdateSearch({
+        targetKind: undefined,
+        targetId: undefined,
+        meetingIds: undefined,
+        clip: undefined,
+      });
       return;
     }
     if (search.targetKind !== nextScope) {
@@ -270,6 +278,7 @@ export function MeetingHighlightLibrary({
     onUpdateSearch({
       targetKind: undefined,
       targetId: undefined,
+      meetingIds: undefined,
       mine: undefined,
       kind: undefined,
       range: undefined,

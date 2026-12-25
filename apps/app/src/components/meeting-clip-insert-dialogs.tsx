@@ -184,6 +184,11 @@ export function InsertClipToQuoteDialog({
       if (clip) {
         initializedQuoteKeyRef.current = `${clip.id}:${updated.id}:v${updated.version}`;
       }
+      // Update the cached quote detail immediately so consecutive saves use the incremented optimistic version.
+      queryClient.setQueryData(
+        orpc.crm.quotes.get.queryOptions({ input: { quoteId: updated.id } }).queryKey,
+        updated,
+      );
       setNotesDraft(updated.notes ?? '');
       setNotesDoesNotFit(false);
       setSavedQuote(updated);

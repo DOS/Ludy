@@ -1247,7 +1247,7 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     expect(findByTestId(notesFailMount.container, 'highlight-library-private-error')).not.toBeNull();
 
     state.notesGetError = null;
-    state.notesByMeeting = { [MEETING_1]: '[01:10] [Hỏi đáp] Phục hồi sau khi thử lại' };
+    state.notesByMeeting = { [MEETING_1]: '[01:10] [Câu hỏi] Phục hồi sau khi thử lại' };
     act(() => {
       clickNode(findByTestId(notesFailMount.container, 'highlight-library-private-retry')!);
     });
@@ -1279,23 +1279,7 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
       notes: 'G'.repeat(QUOTE_TEXT_MAX - 5),
     });
     state.quotesByDealData = {
-      [DEAL_1]: [
-        {
-          id: QUOTE_DRAFT_1,
-          dealId: DEAL_1,
-          quoteNumber: 'BG-2026-009',
-          status: 'draft',
-          currency: 'VND',
-          total: '15592500.00',
-          validUntil: '2027-01-15',
-          version: 4,
-          sentAt: null,
-          acceptedAt: null,
-          rejectedAt: null,
-          createdAt: '2026-12-19T03:00:00.000Z',
-          updatedAt: '2026-12-19T03:00:00.000Z',
-        },
-      ],
+      [DEAL_1]: [nearlyFullQuote],
     };
     state.quotesGetData = { [QUOTE_DRAFT_1]: nearlyFullQuote };
     const clip: HighlightLibraryClip = {
@@ -1317,7 +1301,7 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
       markedBy: null,
       hasAudio: true,
       hasVideo: false,
-      links: [{ targetKind: 'deal', targetId: DEAL_1, label: 'Hợp đồng Minh Phát' }],
+      links: [{ kind: 'deal', id: DEAL_1, name: 'Hợp đồng Minh Phát' }],
     };
 
     const mounted = mount(
@@ -1334,7 +1318,7 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     await flushMicrotasks();
 
     expect(findByTestId(mounted.container, 'quote-insert-does-not-fit')).not.toBeNull();
-    const saveBtn = findByTestId(mounted.container, 'quote-insert-save-button')!;
+    const saveBtn = findByTestId(mounted.container, 'quote-insert-save-btn')!;
     expect(saveBtn.disabled).toBe(true);
     const notesTextarea = findByTestId(mounted.container, 'quote-insert-notes-textarea')!;
     expect(notesTextarea.value).toBe('G'.repeat(QUOTE_TEXT_MAX - 5));

@@ -120,6 +120,11 @@ export interface HighlightLibraryFilterOptions {
    * via `meetings.highlight.listReel`, so meetings with >10 display links are never falsely dropped client-side.
    */
   readonly serverScopedTargetMatchesHighlights?: boolean | undefined;
+  /**
+   * Lowercased meeting IDs returned by a server-scoped `meetings.list({ partyId | dealId | projectId })` query,
+   * ensuring private markers on meetings older than the 200-row unscoped list or with >10 links are retained.
+   */
+  readonly serverScopedMeetingIds?: ReadonlySet<string> | undefined;
 }
 
 export type HighlightKindCounts = Readonly<Record<MeetingReelClipKindFilter, number>>;
@@ -720,7 +725,9 @@ function matchesNonKindFilters(
     const targetIdLower = filter.targetId.trim().toLowerCase();
     const trustServerHighlightScope =
       options?.serverScopedTargetMatchesHighlights === true && clip.source === 'highlight';
-    if (!trustServerHighlightScope) {
+    const inServerScopedMeetings =
+      options?.serverScopedMeetingIds?.has(clip.meetingId.trim().toLowerCase()) === true;
+    if (!trustServerHighlightScope && !inServerScopedMeetings) {
       const hasLink = clip.links.some(
         (l) => l.kind === filter.targetKind && l.id.trim().toLowerCase() === targetIdLower,
       );
@@ -1075,6 +1082,8 @@ export function selectRecorderOwnedMeetingIdsForPrivateNotes(
     readonly targetKind?: HighlightReelTargetKind | undefined;
     readonly targetId?: string | undefined;
     readonly meetingIds?: readonly string[] | undefined;
+    /** True when `meetings` was already filtered server-side by `partyId`/`dealId`/`projectId`. */
+    readonly serverScoped?: boolean | undefined;
   },
 ): string[] {
   if (!currentUserId || currentUserId.trim() === '') return [];
@@ -1091,7 +1100,7 @@ export function selectRecorderOwnedMeetingIdsForPrivateNotes(
   return meetings
     .filter((m) => {
       if (m.recorderUserId.trim().toLowerCase() !== normalizedUser) return false;
-      if (scope?.targetKind && targetIdLower !== '') {
+      if (scope?.targetKind && targetIdLower !== '' && scope?.serverScoped !== true) {
         return (m.links ?? []).some(
           (l) => l.kind === scope.targetKind && l.id.trim().toLowerCase() === targetIdLower,
         );
