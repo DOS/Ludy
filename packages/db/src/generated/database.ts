@@ -69,6 +69,7 @@ export interface LudyCrmSchema {
   'ludy_crm.item_bundle': CrmItemBundleTable;
   'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
+  'ludy_crm.order_return_claim': CrmOrderReturnClaimTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
   'ludy_crm.party_loyalty': CrmPartyLoyaltyTable;
@@ -1713,6 +1714,38 @@ export interface CrmLoyaltyTierTable {
   price_list_id: string | null;
 }
 
+/** ludy_crm.order_return_claim */
+export interface CrmOrderReturnClaimTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  sales_order_id: ColumnType<string, string, NotGranted>;
+  line_no: ColumnType<number, number, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  stock_item_id: ColumnType<string | null, string | null, NotGranted>;
+  claim_type: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  final_decision: string | null;
+  quantity: ColumnType<string, string | undefined, NotGranted>;
+  reason: string;
+  evidence_note: string | null;
+  source_channel: ColumnType<string, string | undefined, NotGranted>;
+  warranty_months_snapshot: ColumnType<number | null, number | null, NotGranted>;
+  delivered_on: ColumnType<string | null, string | null, NotGranted>;
+  warranty_expires_on: ColumnType<string | null, string | null, NotGranted>;
+  warranty_valid_at_claim: ColumnType<boolean | null, boolean | null, NotGranted>;
+  resolution_note: string | null;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  closed_by: string | null;
+  closed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  replacement_order_id: string | null;
+  tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.order_zns_template */
 export interface CrmOrderZnsTemplateTable {
   org_id: string;
@@ -1967,6 +2000,7 @@ export interface CrmQuoteLineTable {
   tainted: Generated<boolean>;
   optional: Generated<boolean>;
   selected: Generated<boolean>;
+  warranty_months: number | null;
 }
 
 /** ludy_crm.quote_link */
@@ -2231,6 +2265,7 @@ export interface CrmSalesOrderLineTable {
   amount: ColumnType<string, string | undefined, NotGranted>;
   vat_amount: ColumnType<string, string | undefined, NotGranted>;
   stock_item_id: ColumnType<string | null, string | null, NotGranted>;
+  warranty_months: ColumnType<number | null, number | null, NotGranted>;
 }
 
 /** ludy_crm.sales_order_link */

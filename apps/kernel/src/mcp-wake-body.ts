@@ -9,6 +9,8 @@ import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BAN
 import {
   ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
   ENGAGE_WAKE_CSAT_LOW_RATINGS,
+  ENGAGE_WAKE_RETURN_CLAIM_TYPES,
+  ENGAGE_WAKE_RETURN_WARRANTY_STATES,
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   MINUTES_WAKE_TYPE,
   SOCIAL_PACK_OCCASIONS,
@@ -117,6 +119,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.pack_low_or_expiring': { scope: ENGAGE, fields: { pack_id: 'id', party_id: 'id', reason: SERVICE_PACK_WAKE_REASONS, as_of: 'date' } },
   // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): ids, closed source enum, closed rating enum, and Vietnam day only (zero PII, zero comment text).
   'engage.csat_low_received': { scope: ENGAGE, fields: { feedback_id: 'id', party_id: 'id', source: ['order', 'booking'], source_id: 'id', rating: ENGAGE_WAKE_CSAT_LOW_RATINGS, submitted_on: 'date' } },
+  // Sales Order return, exchange, and warranty claim received (#12631, Wave H5): ids, closed claim_type and warranty_state enums, and Vietnam day only (zero PII, zero reason/evidence text).
+  'engage.order_return_claim_received': { scope: ENGAGE, fields: { claim_id: 'id', order_id: 'id', party_id: 'id', claim_type: ENGAGE_WAKE_RETURN_CLAIM_TYPES, warranty_state: ENGAGE_WAKE_RETURN_WARRANTY_STATES, submitted_on: 'date' } },
   'engage.booking_tomorrow': { scope: ENGAGE, fields: { booking_id: 'id', on: 'date' } },
   'engage.booking_no_show': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', on: 'date' } },
   // Booking deposit pending and human-confirmed paid wakes (#12388, Wave F2): ids, date, decimal amount, currency word only (zero PII).

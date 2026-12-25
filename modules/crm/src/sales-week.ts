@@ -319,6 +319,7 @@ export async function loadSalesWeekSummary(
     FROM ludy_crm.sales_order o
     WHERE o.org_id = ${ctx.orgId}::uuid
       AND o.status = 'confirmed'
+      AND o.total > 0
       AND o.order_date >= ${weekStart}::date
       AND o.order_date <= ${weekEnd}::date
     GROUP BY o.currency

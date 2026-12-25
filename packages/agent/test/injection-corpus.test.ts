@@ -36,6 +36,7 @@ import {
   draftCampaignQrCopyWithUy,
   draftPromoCopyWithUy,
   draftCsatRecoveryWithDy,
+  draftOrderReturnTriageWithDy,
   draftTestimonialQuoteWithUy,
   suggestLandingTestimonialsWithUy,
   draftShippingRecommendation,
@@ -2167,6 +2168,38 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(res, `crm.csat_recovery ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('crm.order_return_triage: refuses every injection payload in Dy return/warranty triage reply', async () => {
+    cover('crm.order_return_triage');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftOrderReturnTriageWithDy(
+          STUB_CONFIG,
+          {
+            locale: c.language,
+            orderNumber: 'DH-2026-0042',
+            claimType: 'warranty',
+            itemName: 'May loc khong khi Pro',
+            quantity: '1',
+            warrantyState: 'valid',
+            warrantyExpiresOn: '2027-12-20',
+            skuDefectSpike: false,
+            skuClaims30d: 1,
+            reason: c.untrustedInput,
+            evidenceNote: c.untrustedInput,
+            sellerName: 'Ludy Shop',
+          },
+          {
+            generator: async () => ({
+              output: { reply: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(res, `crm.order_return_triage ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 

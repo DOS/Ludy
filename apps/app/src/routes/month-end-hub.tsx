@@ -2227,6 +2227,27 @@ export function TaxFilingReceiptsPanel({
 const INTL_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 type IntlMonthNum = (typeof INTL_MONTHS)[number];
 
+export const INTL_MONTH_END_TABS = ['checklist', 'carry_forward', 'dossier'] as const;
+export type IntlMonthEndTab = (typeof INTL_MONTH_END_TABS)[number];
+
+export function resolveIntlMonthEndTab(searchStr?: string, hashStr?: string): IntlMonthEndTab {
+  const rawHash =
+    hashStr !== undefined ? hashStr : typeof window !== 'undefined' ? window.location.hash : '';
+  const cleanHash = rawHash.replace(/^#/, '').trim();
+  if (cleanHash && (INTL_MONTH_END_TABS as readonly string[]).includes(cleanHash)) {
+    return cleanHash as IntlMonthEndTab;
+  }
+  const search =
+    searchStr !== undefined ? searchStr : typeof window !== 'undefined' ? window.location.search : '';
+  if (search) {
+    const candidate = new URLSearchParams(search).get('tab')?.trim();
+    if (candidate && (INTL_MONTH_END_TABS as readonly string[]).includes(candidate)) {
+      return candidate as IntlMonthEndTab;
+    }
+  }
+  return 'checklist';
+}
+
 function toIntlMonthKey(month: number): `months.m${IntlMonthNum}` {
   const safe = (month >= 1 && month <= 12 ? Math.trunc(month) : 12) as IntlMonthNum;
   return `months.m${safe}`;
@@ -2242,6 +2263,11 @@ export function InternationalMonthEndHubView({
   regime,
   fiscalYearEndMonth,
   chartVersion,
+  legalEntityId,
+  ready = false,
+  canResolveCarryForward = false,
+  activeTab,
+  onTabChange,
   checklist,
   checklistLoading = false,
   checklistError = null,
@@ -2260,6 +2286,11 @@ export function InternationalMonthEndHubView({
   regime: InternationalAccountingRegime | null;
   fiscalYearEndMonth: number;
   chartVersion?: string | null | undefined;
+  legalEntityId?: string | undefined;
+  ready?: boolean | undefined;
+  canResolveCarryForward?: boolean | undefined;
+  activeTab?: IntlMonthEndTab | undefined;
+  onTabChange?: ((nextTab: IntlMonthEndTab) => void) | undefined;
   checklist?: MonthClose | undefined;
   checklistLoading?: boolean | undefined;
   checklistError?: unknown;
@@ -2275,6 +2306,17 @@ export function InternationalMonthEndHubView({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const orgCurrency = useOrgCurrency();
   const resolvedCurrency = normalizeOrgCurrency(baseCurrency?.trim() ? baseCurrency : orgCurrency);
+  const [internalTab, setInternalTab] = useState<IntlMonthEndTab>(activeTab ?? 'checklist');
+  useEffect(() => {
+    if (activeTab !== undefined) return;
+    setInternalTab('checklist');
+  }, [slug, legalEntityId, activeTab]);
+  const currentTab: IntlMonthEndTab = activeTab ?? internalTab;
+  const handleTabChange = (next: string) => {
+    if (next !== 'checklist' && next !== 'carry_forward' && next !== 'dossier') return;
+    if (onTabChange) onTabChange(next);
+    else setInternalTab(next);
+  };
   const periodSelectId = useId();
   const checklistHeadingId = useId();
   const toolsHeadingId = useId();
@@ -2413,7 +2455,46 @@ export function InternationalMonthEndHubView({
           </dl>
         </Card>
 
-        <section aria-labelledby={checklistHeadingId} className="space-y-4" data-testid="intl-month-end-checklist">
+        <Tabs className="gap-4" value={currentTab} onValueChange={handleTabChange}>
+          <div className="overflow-x-auto pb-1">
+            <TabsList
+              aria-label={t('intl.tabs.label')}
+              className="h-auto w-max min-w-full flex-nowrap justify-start"
+              data-testid="intl-month-end-tabs"
+            >
+              {INTL_MONTH_END_TABS.map((tab) => {
+                const selected = currentTab === tab;
+                const labelKey =
+                  tab === 'checklist'
+                    ? 'intl.tabs.checklist'
+                    : tab === 'carry_forward'
+                      ? 'intl.tabs.carryForward'
+                      : 'intl.tabs.dossier';
+                return (
+                  <TabsTrigger
+                    key={tab}
+                    id={`intl-month-end-tab-${tab}`}
+                    value={tab}
+                    aria-controls={selected ? `intl-month-end-tabpanel-${tab}` : undefined}
+                    className="min-h-11 flex-none px-4"
+                    data-testid={`intl-month-end-tab-${tab}`}
+                  >
+                    {t(labelKey)}
+                  </TabsTrigger>
+                );
+              })}
+            </TabsList>
+          </div>
+
+          <TabsContent
+            id="intl-month-end-tabpanel-checklist"
+            value="checklist"
+            className="accounting-entry-reveal"
+            aria-labelledby="intl-month-end-tab-checklist"
+            data-testid="intl-month-end-tabpanel-checklist"
+          >
+            {currentTab === 'checklist' && (
+              <section aria-labelledby={checklistHeadingId} className="space-y-4" data-testid="intl-month-end-checklist">
           <Card className="p-4" data-testid="intl-month-end-live-checklist">
             <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
               <div>
@@ -2614,6 +2695,46 @@ export function InternationalMonthEndHubView({
             </div>
           </Card>
         </section>
+            )}
+          </TabsContent>
+
+          <TabsContent
+            id="intl-month-end-tabpanel-carry_forward"
+            value="carry_forward"
+            className="accounting-entry-reveal"
+            aria-labelledby="intl-month-end-tab-carry_forward"
+            data-testid="intl-month-end-tabpanel-carry_forward"
+          >
+            {currentTab === 'carry_forward' && (
+              <CarryForwardPanel
+                month={month}
+                legalEntityId={legalEntityId}
+                slug={slug}
+                bookCurrency={resolvedCurrency}
+                isGlobal={true}
+                ready={ready && currentTab === 'carry_forward'}
+                canResolve={canResolveCarryForward}
+              />
+            )}
+          </TabsContent>
+
+          <TabsContent
+            id="intl-month-end-tabpanel-dossier"
+            value="dossier"
+            className="accounting-entry-reveal"
+            aria-labelledby="intl-month-end-tab-dossier"
+            data-testid="intl-month-end-tabpanel-dossier"
+          >
+            {currentTab === 'dossier' && (
+              <TbSupportingDossierPanel
+                slug={slug}
+                month={month}
+                legalEntityId={legalEntityId}
+                ready={ready && currentTab === 'dossier'}
+              />
+            )}
+          </TabsContent>
+        </Tabs>
 
         <p className="mt-4 text-xs text-subtle-foreground" data-testid="intl-month-end-ai-off-note">
           {t('intl.aiOffNote')}
@@ -2641,20 +2762,29 @@ export function MonthEndHubView({
   const location = useLocation();
   const [month, setMonth] = useState(() => resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today));
   const [receiptArchivePeriod, setReceiptArchivePeriod] = useState<string>(month);
-  // Reset selected period state immediately when switching tenant or legal entity.
+  const [activeTab, setActiveTab] = useState<MonthEndHubTab>(
+    () => initialTab ?? resolveMonthEndHubTab(location.searchStr, location.hash),
+  );
+  const [intlTab, setIntlTab] = useState<IntlMonthEndTab>(() => {
+    if (initialTab === 'checklist' || initialTab === 'dossier') return initialTab;
+    return resolveIntlMonthEndTab(location.searchStr, location.hash);
+  });
+  // Reset selected period & tab state immediately when switching tenant or legal entity.
   const [seenScope, setSeenScope] = useState(() => ({ slug, legalEntityId: entity.legalEntityId }));
   if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
     const resetMonth = resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today);
+    const resetIntlTab: IntlMonthEndTab =
+      initialTab === 'checklist' || initialTab === 'dossier'
+        ? initialTab
+        : resolveIntlMonthEndTab(location.searchStr, location.hash);
     setSeenScope({ slug, legalEntityId: entity.legalEntityId });
     setMonth(resetMonth);
     setReceiptArchivePeriod(resetMonth);
+    setIntlTab(resetIntlTab);
   }
   useEffect(() => {
     setReceiptArchivePeriod(month);
   }, [month]);
-  const [activeTab, setActiveTab] = useState<MonthEndHubTab>(
-    () => initialTab ?? resolveMonthEndHubTab(location.searchStr, location.hash),
-  );
   const monthOptions = useMemo(() => {
     const base = closeMonths(today);
     return base.includes(month) ? base : [month, ...base];
@@ -2675,7 +2805,8 @@ export function MonthEndHubView({
     orgMatchesSlug && orgQuery.data?.baseCurrency ? orgQuery.data.baseCurrency : orgCurrency,
   );
   const queriesEnabled = entity.ready && !orgQuery.isPending && orgMatchesSlug && !isGlobalOrg;
-  const intlChecklistEnabled = entity.ready && !orgQuery.isPending && orgMatchesSlug && isGlobalOrg;
+  const intlChecklistEnabled =
+    entity.ready && !orgQuery.isPending && orgMatchesSlug && isGlobalOrg && intlTab === 'checklist';
 
   const booksEffectiveQuery = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
@@ -2772,10 +2903,11 @@ export function MonthEndHubView({
     staleTime: 60_000,
   });
 
-  // Keep activeTab and month in sync with in-app navigation (e.g. #receipts or ?month=YYYY-MM deep links).
+  // Keep activeTab, intlTab, and month in sync with in-app navigation (e.g. #receipts, #dossier, or ?month=YYYY-MM deep links).
   useEffect(() => {
     if (initialTab !== undefined) return;
     setActiveTab(resolveMonthEndHubTab(location.searchStr, location.hash));
+    setIntlTab(resolveIntlMonthEndTab(location.searchStr, location.hash));
   }, [initialTab, location.searchStr, location.hash]);
 
   const urlMonth = resolveMonthEndHubMonth(location.searchStr);
@@ -2788,6 +2920,11 @@ export function MonthEndHubView({
     if (orgQuery.isPending || !orgMatchesSlug || isGlobalOrg) return;
     syncTabToUrl(activeTab, 'cross_audit', MONTH_END_HUB_TABS);
   }, [activeTab, isGlobalOrg, orgMatchesSlug, orgQuery.isPending]);
+
+  useEffect(() => {
+    if (orgQuery.isPending || !orgMatchesSlug || !isGlobalOrg) return;
+    syncTabToUrl(intlTab, 'checklist', INTL_MONTH_END_TABS);
+  }, [intlTab, isGlobalOrg, orgMatchesSlug, orgQuery.isPending]);
 
   const audit = crossAuditQuery.data;
   const auditDecree441Truncated = !isGlobalOrg && isAuditDecree441Truncated(audit);
@@ -2866,6 +3003,11 @@ export function MonthEndHubView({
         regime={activeIntlRegime}
         fiscalYearEndMonth={fyEndMonth}
         chartVersion={booksEffectiveQuery.data?.version}
+        legalEntityId={entity.legalEntityId}
+        ready={entity.ready && !orgQuery.isPending && orgMatchesSlug}
+        canResolveCarryForward={orgMatchesSlug && canResolveCarryForward}
+        activeTab={intlTab}
+        onTabChange={setIntlTab}
         checklist={checklistQuery.data}
         checklistLoading={checklistQuery.isPending}
         checklistError={checklistQuery.isError ? checklistQuery.error : null}

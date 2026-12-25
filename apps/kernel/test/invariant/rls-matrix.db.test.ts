@@ -222,8 +222,7 @@ const PENDING_TABLES = new Set<string>([
   // #12628 (Wave H2, Step 0): group classes, workshops, and capacity-capped event registrations with waitlist. Land before their tables.
   'ludy_crm.group_session',
   'ludy_crm.group_session_registration',
-  // #12631 (Wave H5, Step 0): order-bound returns, exchanges, and warranty claims table (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, REVOKE DELETE, column-level GRANT UPDATE, RESTRICTIVE human/system policies).
-  'ludy_crm.order_return_claim',
+  // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim graduated to active RLS checks.
   // #12627 (Wave H1, Step 0): split-milestone and deposit VietQR payment schedules on quotes and sales orders (org_id, PRIMARY KEY (org_id, id), NUMERIC(20,4) amounts, apply_tenant_rls). Lands before their tables.
   'ludy_crm.quote_payment_milestone',
   'ludy_crm.sales_order_payment_milestone',

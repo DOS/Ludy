@@ -1969,6 +1969,35 @@ export type CrmCustomerFeedbackTable = Refine<
     recovery_status: Generated<(typeof CRM_FEEDBACK_RECOVERY_STATUSES)[number]>;
   }
 >;
+// Sales order returns, exchanges, and warranty claims (#12631, Wave H5).
+export const CRM_ORDER_RETURN_CLAIM_TYPES = ['return', 'exchange', 'warranty'] as const;
+export const CRM_ORDER_RETURN_CLAIM_STATUSES = [
+  'submitted',
+  'reviewing',
+  'approved_exchange',
+  'approved_credit',
+  'approved_refund_pending',
+  'warranty_repair',
+  'rejected',
+  'closed',
+] as const;
+export const CRM_ORDER_RETURN_CLAIM_FINAL_DECISIONS = [
+  'approved_exchange',
+  'approved_credit',
+  'approved_refund_pending',
+  'warranty_repair',
+  'rejected',
+] as const;
+export const CRM_ORDER_RETURN_CLAIM_SOURCE_CHANNELS = ['order_link', 'customer_portal', 'internal'] as const;
+export type CrmOrderReturnClaimTable = Refine<
+  G.CrmOrderReturnClaimTable,
+  {
+    claim_type: (typeof CRM_ORDER_RETURN_CLAIM_TYPES)[number];
+    status: Generated<(typeof CRM_ORDER_RETURN_CLAIM_STATUSES)[number]>;
+    final_decision: (typeof CRM_ORDER_RETURN_CLAIM_FINAL_DECISIONS)[number] | null;
+    source_channel: Generated<(typeof CRM_ORDER_RETURN_CLAIM_SOURCE_CHANNELS)[number]>;
+  }
+>;
 // Customer loyalty tiers and per-party repeat-buyer LTV projection (#12391, Wave F5).
 export const CRM_LOYALTY_WINDOW_MODES = ['rolling_12m', 'lifetime'] as const;
 export const CRM_LOYALTY_ACCENT_COLORS = ['slate', 'sky', 'amber', 'violet', 'emerald', 'rose'] as const;
@@ -5433,6 +5462,7 @@ type Refined = Tables<{
   'ludy_crm.item_bundle': CrmItemBundleTable;
   'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
+  'ludy_crm.order_return_claim': CrmOrderReturnClaimTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
   'ludy_crm.party_loyalty': CrmPartyLoyaltyTable;

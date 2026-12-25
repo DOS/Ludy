@@ -60,15 +60,26 @@ export const bankAccountSuggestion = defineQuery({
     const keyword = word ? (options.find((o) => o.code === word.code) ?? null) : null;
     const absAmount = amount.abs().toFixed();
     const confidence = learned
-      ? evaluateBankAccountSuggestionConfidence({ source: 'learned', amount: absAmount, isAmbiguous: line.ambiguous })
+      ? evaluateBankAccountSuggestionConfidence({
+          source: 'learned',
+          amount: absAmount,
+          bookCurrency,
+          isAmbiguous: line.ambiguous,
+        })
       : keyword
-        ? evaluateBankAccountSuggestionConfidence({ source: 'keyword', amount: absAmount, isAmbiguous: line.ambiguous })
+        ? evaluateBankAccountSuggestionConfidence({
+            source: 'keyword',
+            amount: absAmount,
+            bookCurrency,
+            isAmbiguous: line.ambiguous,
+          })
         : null;
     return {
       eligible: true,
       direction,
       description: line.description,
       amount: absAmount,
+      bookCurrency,
       ambiguous: line.ambiguous,
       options,
       learned,
