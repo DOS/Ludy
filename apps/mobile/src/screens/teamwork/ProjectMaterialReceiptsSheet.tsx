@@ -84,6 +84,7 @@ import {
   isBoqVarianceNegative,
   isMaterialReceiptBudgetLineArchived,
   isMaterialReceiptLocked,
+  isMaterialQueueIdempotencyExpired,
   isPositiveDecimalAmount,
   isQueuedMaterialReceiptAutoRetryEligible,
   isValidLocalDateString,
@@ -1438,6 +1439,12 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           setFormError(mapErrorToText(outcome));
           return;
         }
+        // Invalidate any in-flight list query so stale responses cannot restore old amounts/summary,
+        // apply the edited receipt locally right away, then refresh both list and detail cleanly.
+        listFenceRef.current.invalidate();
+        setLoadingList(false);
+        setRefreshing(false);
+        setLoadingMore(false);
         setItems((prevItems) =>
           applyDecidedReceiptToList(prevItems, outcome.value.receipt, statusFilter),
         );
@@ -1450,6 +1457,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         }
         setFormOpen(false);
         setFeedback({ tone: 'info', text: t('teamwork.materials.feedback.updated') });
+        void loadList({ isRefresh: true });
         void loadDetail(outcome.value.receipt.id);
       }
     } finally {
@@ -1616,6 +1624,10 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
       if (!outcome.ok) {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
         setFeedback({ tone: 'danger', text: mapErrorToText(outcome) });
+        if (outcome.kind === 'stale' || outcome.kind === 'locked') {
+          void loadDetail(receipt.id);
+          void loadList({ isRefresh: true });
+        }
         return;
       }
       // Invalidate in-flight list/detail queries so stale responses cannot resurrect the deleted
@@ -1752,6 +1764,9 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
               }
               void loadList({ isRefresh: true });
               void loadPickers();
+              if (selectedId) {
+                void loadDetail(selectedId);
+              }
               if (queuedItems.length > 0 && canMutate) {
                 void handleFlushQueue({ forceRetry: true, silentIfEmpty: true });
               }
@@ -1779,6 +1794,9 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                 onPress={() => {
                   void loadList({ isRefresh: true });
                   void loadPickers();
+                  if (selectedId) {
+                    void loadDetail(selectedId);
+                  }
                 }}
               />
             ) : null}
@@ -1899,7 +1917,12 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                   : t('teamwork.materials.queue.syncNow', { count: String(queuedItems.length) })
               }
               busy={syncingQueue}
-              disabled={syncingQueue || isOfflineOrReadOnly || !canMutate}
+              disabled={
+                syncingQueue ||
+                isOfflineOrReadOnly ||
+                !canMutate ||
+                !queuedItems.some((item) => !isMaterialQueueIdempotencyExpired(item))
+              }
               onPress={() => void handleFlushQueue({ forceRetry: true })}
             />
 
@@ -1952,7 +1975,12 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                     </Text>
                   ) : null}
 
-                  {queued.outcomeUnknown ? (
+                  {queued.lastErrorCode === 'IDEMPOTENCY_EXPIRED' ||
+                  isMaterialQueueIdempotencyExpired(queued) ? (
+                    <Text style={[styles.meta, { color: palette.danger }]}>
+                      {t('teamwork.materials.queue.idempotencyExpiredHint')}
+                    </Text>
+                  ) : queued.outcomeUnknown ? (
                     <Text style={[styles.meta, { color: palette.warning }]}>
                       {t('teamwork.materials.queue.outcomeUnknownHint')}
                     </Text>

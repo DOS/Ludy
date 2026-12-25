@@ -14,6 +14,7 @@ import {
   MATERIALS_MESSAGES_VI,
 } from '../src/screens/teamwork/i18n-materials.ts';
 import {
+  MAX_MATERIAL_IDEMPOTENCY_REPLAY_AGE_MS,
   MAX_MATERIAL_SYNC_ATTEMPTS,
   MAX_OFFLINE_MATERIAL_RECEIPTS,
   applyDecidedReceiptToList,
@@ -50,6 +51,7 @@ import {
   isMaterialReceiptLockedError,
   isMaterialReceiptStaleError,
   isMaterialReceiptZeroTotal,
+  isMaterialQueueIdempotencyExpired,
   isPositiveDecimalAmount,
   isQueuedMaterialReceiptAutoRetryEligible,
   isValidLocalDateString,
@@ -1460,6 +1462,101 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     unsub();
   });
 
+  it('refuses both automatic and forced replay of outcomeUnknown drafts past the 6-day idempotency retention limit', async () => {
+    const kv = makeMemoryKv();
+    const queue = createTeamworkMaterialReceiptsQueue(kv);
+    const scope = makeScope();
+    const crypto = fakeCrypto(43);
+
+    const t0 = 1_700_000_000_000;
+    const enq = await queue.enqueueBatch(
+      scope,
+      [
+        {
+          projectId: 'proj-1',
+          projectName: 'Site Retention',
+          materialName: 'Steel Beam',
+          unit: 'ton',
+          quantity: '2.0000',
+          unitCost: '19000000.00',
+          currency: 'VND',
+          supplierName: 'Hoa Phat',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: 'RET-01',
+          budgetLineId: null,
+          budgetLineLabel: null,
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'submitted',
+          notes: '',
+        },
+      ],
+      { crypto, now: () => t0 },
+    );
+    expect(enq.ok).toBe(true);
+    if (!enq.ok) return;
+    const item = enq.added[0]!;
+    expect(item.firstSentAt).toBeNull();
+
+    const client = makeMockClient();
+    const createMock = client.projects.materialReceipts.create as ReturnType<typeof vi.fn>;
+
+    // Attempt 1 at t0 + 1000 loses connection -> persists firstSentAt & outcomeUnknown = true
+    createMock.mockRejectedValueOnce(new TypeError('Network request failed'));
+    const r1 = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: false,
+      now: () => t0 + 1_000,
+    });
+    expect(r1.stoppedReason).toBe('offline');
+    expect(r1.items[0]?.outcomeUnknown).toBe(true);
+    expect(r1.items[0]?.firstSentAt).toBe(t0 + 1_000);
+    expect(isMaterialQueueIdempotencyExpired(r1.items[0]!, t0 + 10_000)).toBe(false);
+
+    // Jump clock past MAX_MATERIAL_IDEMPOTENCY_REPLAY_AGE_MS (6 days) -> server key may be purged at 7 days
+    const pastLimitNow = t0 + 1_000 + MAX_MATERIAL_IDEMPOTENCY_REPLAY_AGE_MS + 60_000;
+    expect(isMaterialQueueIdempotencyExpired(r1.items[0]!, pastLimitNow)).toBe(true);
+    expect(isQueuedMaterialReceiptAutoRetryEligible(r1.items[0]!, pastLimitNow)).toBe(false);
+
+    const callsBeforeExpired = createMock.mock.calls.length;
+
+    // Automatic flush refuses to send and marks IDEMPOTENCY_EXPIRED / retryable=false
+    const rAutoExpired = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: false,
+      now: () => pastLimitNow,
+    });
+    expect(createMock.mock.calls.length).toBe(callsBeforeExpired);
+    expect(rAutoExpired.syncedCount).toBe(0);
+    expect(rAutoExpired.items[0]?.syncStatus).toBe('failed');
+    expect(rAutoExpired.items[0]?.retryable).toBe(false);
+    expect(rAutoExpired.items[0]?.lastErrorCode).toBe('IDEMPOTENCY_EXPIRED');
+
+    // Manual forceRetry ALSO refuses to send (0 RPC calls) so duplicates can never be created
+    const rForcedExpired = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: true,
+      now: () => pastLimitNow + 10_000,
+    });
+    expect(createMock.mock.calls.length).toBe(callsBeforeExpired);
+    expect(rForcedExpired.syncedCount).toBe(0);
+    expect(rForcedExpired.items[0]?.lastErrorCode).toBe('IDEMPOTENCY_EXPIRED');
+
+    // User can still explicitly discard after inspecting the server list
+    const discardRes = await queue.remove(scope, item.id);
+    expect(discardRes).toEqual({ ok: true, items: [] });
+  });
+
   it('enforces queue cap and wipes encrypted queue + idempotency store on sign-out or org switch', async () => {
     const kv = makeMemoryKv();
     const queue = createTeamworkMaterialReceiptsQueue(kv);
@@ -1958,7 +2055,7 @@ describe('click-only @Vy compliance, no post-delete get, runtime/account wipe, a
     }
   });
 
-  it('verifies delete handler never refetches deleted receipt via get', () => {
+  it('verifies delete handler never refetches deleted receipt on success and refreshes detail on stale/locked conflict', () => {
     const sheetSrc = readFileSync(
       join(SRC_ROOT, 'screens/teamwork/ProjectMaterialReceiptsSheet.tsx'),
       'utf8',
@@ -1966,9 +2063,15 @@ describe('click-only @Vy compliance, no post-delete get, runtime/account wipe, a
     const delMatch = /const executeDeleteReceipt = async[\s\S]*?\n  \};/.exec(sheetSrc);
     expect(delMatch).not.toBeNull();
     if (delMatch) {
-      expect(delMatch[0]).not.toContain('getProjectMaterialReceiptOnServer');
-      expect(delMatch[0]).not.toContain('loadDetail');
-      expect(delMatch[0]).toContain('removeDeletedReceiptFromList');
+      const body = delMatch[0];
+      expect(body).not.toContain('getProjectMaterialReceiptOnServer');
+      expect(body).toContain('removeDeletedReceiptFromList');
+      // Success path (after `if (!outcome.ok) { ... return; }`) must never call loadDetail
+      const afterErrorBranch = body.split('removeDeletedReceiptFromList')[1] ?? '';
+      expect(afterErrorBranch).not.toContain('loadDetail');
+      // Stale/locked error path refreshes the still-existing detail so user is never stuck
+      expect(body).toContain("outcome.kind === 'stale' || outcome.kind === 'locked'");
+      expect(body).toContain('void loadDetail(receipt.id)');
     }
   });
 

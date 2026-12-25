@@ -141,6 +141,12 @@ export const MAX_MATERIAL_QUEUE_CHUNK_BYTES = 1600;
 export const MAX_MATERIAL_SYNC_ATTEMPTS = 5;
 export const BASE_MATERIAL_SYNC_BACKOFF_MS = 5_000;
 export const MAX_MATERIAL_SYNC_BACKOFF_MS = 300_000;
+/**
+ * Server purges idempotency keys 7 days after creation. Refuse replaying an `outcomeUnknown`
+ * draft once 6 days have elapsed since `firstSentAt` (24-hour safety margin) so stale replays
+ * can never create duplicate material receipts or double-counted expenses.
+ */
+export const MAX_MATERIAL_IDEMPOTENCY_REPLAY_AGE_MS = 6 * 24 * 60 * 60 * 1000;
 
 const YMD_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1133,6 +1139,8 @@ export interface QueuedMaterialReceiptItem {
   retryable: boolean;
   /** True when this idempotencyKey was already sent over the wire and server outcome is unknown (network/5xx). */
   outcomeUnknown: boolean;
+  /** Epoch ms when the current idempotencyKey was first sent over the wire; reset only on key rotation. */
+  firstSentAt: number | null;
   lastErrorCode: string | null;
   lastErrorMessage: string | null;
   createdAt: number;
@@ -1310,15 +1318,32 @@ export function computeMaterialSyncBackoffMs(attempt: number): number {
 }
 
 /**
+ * Returns true if an `outcomeUnknown` draft's idempotencyKey has exceeded the 6-day safe replay
+ * window (server purges idempotency keys after 7 days). Both auto-sync and manual forceRetry
+ * must refuse sending such drafts to prevent duplicate material receipts.
+ */
+export function isMaterialQueueIdempotencyExpired(
+  item: Pick<QueuedMaterialReceiptItem, 'outcomeUnknown' | 'firstSentAt' | 'createdAt'>,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!item.outcomeUnknown) return false;
+  const originMs = item.firstSentAt ?? item.createdAt;
+  return nowMs - originMs >= MAX_MATERIAL_IDEMPOTENCY_REPLAY_AGE_MS;
+}
+
+/**
  * Returns true if a queued material receipt is eligible for automatic background sync.
  * Connectivity losses keep `syncStatus === 'pending'` and `retryable === true` with capped
  * exponential backoff so drafts auto-sync whenever the network returns; real server 5xx/429
- * errors stop auto-retrying once `MAX_MATERIAL_SYNC_ATTEMPTS` is exhausted.
+ * errors stop auto-retrying once `MAX_MATERIAL_SYNC_ATTEMPTS` is exhausted, and expired
+ * `outcomeUnknown` drafts (>6 days) are never auto-replayed.
  */
 export function isQueuedMaterialReceiptAutoRetryEligible(
-  item: Pick<QueuedMaterialReceiptItem, 'syncStatus' | 'retryable'>,
+  item: Pick<QueuedMaterialReceiptItem, 'syncStatus' | 'retryable' | 'outcomeUnknown' | 'firstSentAt' | 'createdAt'>,
+  nowMs: number = Date.now(),
 ): boolean {
-  return item.syncStatus === 'pending' && item.retryable;
+  if (item.syncStatus !== 'pending' || !item.retryable) return false;
+  return !isMaterialQueueIdempotencyExpired(item, nowMs);
 }
 
 function isMaterialQueueMeta(raw: unknown): raw is MaterialQueueMeta {
@@ -1395,6 +1420,13 @@ function parseQueuedMaterialReceiptItem(
   // the item is NOT actively in-flight in this live queue instance (e.g. after app restart/kill).
   const isLiveInFlight = r.syncStatus === 'syncing' && Boolean(activeInFlightIds?.has(id));
   const isColdStartRecovered = r.syncStatus === 'syncing' && !isLiveInFlight;
+  const resolvedOutcomeUnknown = isColdStartRecovered ? true : r.outcomeUnknown === true;
+  const parsedFirstSentAt =
+    typeof r.firstSentAt === 'number' && Number.isFinite(r.firstSentAt)
+      ? r.firstSentAt
+      : resolvedOutcomeUnknown
+        ? r.createdAt
+        : null;
   return {
     id,
     idempotencyKey: r.idempotencyKey.trim(),
@@ -1423,7 +1455,8 @@ function parseQueuedMaterialReceiptItem(
     attempts: r.attempts,
     nextRetryAt,
     retryable: r.retryable !== false,
-    outcomeUnknown: isColdStartRecovered ? true : r.outcomeUnknown === true,
+    outcomeUnknown: resolvedOutcomeUnknown,
+    firstSentAt: parsedFirstSentAt,
     lastErrorCode: clipNullableText(r.lastErrorCode as string | null | undefined, 80),
     lastErrorMessage: clipNullableText(r.lastErrorMessage as string | null | undefined, 240),
     createdAt: r.createdAt,
@@ -1768,6 +1801,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
             nextRetryAt: null,
             retryable: true,
             outcomeUnknown: input.outcomeUnknown === true,
+            firstSentAt: input.outcomeUnknown === true ? nowMs : null,
             lastErrorCode: null,
             lastErrorMessage: null,
             createdAt: nowMs,
@@ -1886,10 +1920,10 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         const nowMs = (deps.now ?? Date.now)();
         // Keep idempotencyKey when payload is unchanged or never sent; rotate ONLY when payload
         // actually changed after a definitive server rejection (`attempts > 0 && !outcomeUnknown`).
-        const nextIdempotencyKey =
-          payloadChanged && existing.attempts > 0 && !existing.outcomeUnknown
-            ? createIdempotencyKey(deps.crypto)
-            : existing.idempotencyKey;
+        const keyRotated = payloadChanged && existing.attempts > 0 && !existing.outcomeUnknown;
+        const nextIdempotencyKey = keyRotated
+          ? createIdempotencyKey(deps.crypto)
+          : existing.idempotencyKey;
 
         const updatedItem: QueuedMaterialReceiptItem = {
           ...existing,
@@ -1915,6 +1949,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
           nextRetryAt: null,
           retryable: true,
           outcomeUnknown: payloadChanged ? false : existing.outcomeUnknown,
+          firstSentAt: keyRotated ? null : existing.firstSentAt,
           lastErrorCode: null,
           lastErrorMessage: null,
           updatedAt: nowMs,
@@ -2126,10 +2161,20 @@ export async function flushMaterialReceiptsQueue(
       };
     }
 
+    const currentNow = now();
     const candidateIds = matchingInitial
       .filter((item) => {
-        if (!forceRetry && !isQueuedMaterialReceiptAutoRetryEligible(item)) return false;
-        if (!forceRetry && item.nextRetryAt !== null && item.nextRetryAt > now()) return false;
+        // Include pending items whose idempotency replay window just expired so the claim step
+        // transitions them cleanly to `failed` / `IDEMPOTENCY_EXPIRED` without sending any request.
+        if (
+          item.syncStatus === 'pending' &&
+          item.retryable &&
+          isMaterialQueueIdempotencyExpired(item, currentNow)
+        ) {
+          return true;
+        }
+        if (!forceRetry && !isQueuedMaterialReceiptAutoRetryEligible(item, currentNow)) return false;
+        if (!forceRetry && item.nextRetryAt !== null && item.nextRetryAt > currentNow) return false;
         return true;
       })
       .map((item) => item.id);
@@ -2154,18 +2199,44 @@ export async function flushMaterialReceiptsQueue(
           if (projectId && target.projectId !== projectId) {
             return { items: curr, write: false };
           }
-          if (!forceRetry) {
-            if (!isQueuedMaterialReceiptAutoRetryEligible(target)) {
+          const claimNow = now();
+          // Refuse BOTH auto and forced replay once an `outcomeUnknown` key passes the 6-day
+          // safe retention limit (server purges keys after 7 days, so replay could duplicate).
+          if (isMaterialQueueIdempotencyExpired(target, claimNow)) {
+            if (
+              target.syncStatus === 'failed' &&
+              !target.retryable &&
+              target.lastErrorCode === 'IDEMPOTENCY_EXPIRED'
+            ) {
               return { items: curr, write: false };
             }
-            if (target.nextRetryAt !== null && target.nextRetryAt > now()) {
+            const expiredEntry: QueuedMaterialReceiptItem = {
+              ...target,
+              syncStatus: 'failed',
+              retryable: false,
+              nextRetryAt: null,
+              lastErrorCode: 'IDEMPOTENCY_EXPIRED',
+              lastErrorMessage: null,
+              updatedAt: claimNow,
+            };
+            return {
+              items: curr.map((entry) => (entry.id === itemId ? expiredEntry : entry)),
+              write: true,
+            };
+          }
+          if (!forceRetry) {
+            if (!isQueuedMaterialReceiptAutoRetryEligible(target, claimNow)) {
+              return { items: curr, write: false };
+            }
+            if (target.nextRetryAt !== null && target.nextRetryAt > claimNow) {
               return { items: curr, write: false };
             }
           }
-          syncingUpdatedAt = now();
+          syncingUpdatedAt = claimNow;
           const updatedEntry: QueuedMaterialReceiptItem = {
             ...target,
             syncStatus: 'syncing',
+            firstSentAt: target.firstSentAt ?? syncingUpdatedAt,
             updatedAt: syncingUpdatedAt,
           };
           claimedItem = updatedEntry;

@@ -73,6 +73,8 @@ const vi = {
   'teamwork.materials.queue.discardConfirm': 'Xóa khỏi hàng đợi',
   'teamwork.materials.queue.outcomeUnknownHint':
     'Lần gửi trước bị mất mạng chưa rõ kết quả máy chủ. Hãy bấm Đồng bộ trước để tránh tạo phiếu trùng.',
+  'teamwork.materials.queue.idempotencyExpiredHint':
+    'Khóa chống trùng trên máy chủ chỉ lưu trong 7 ngày và bản lưu này đã quá hạn an toàn 6 ngày. Hãy kiểm tra danh sách phiếu trên máy chủ rồi xóa bản lưu hoặc tạo lại thủ công để tránh trùng phiếu.',
   'teamwork.materials.queue.savedOffline':
     'Đã lưu {count} dòng vật tư vào hàng đợi ngoại tuyến. Hệ thống sẽ đồng bộ khi có mạng mà không tạo trùng.',
   'teamwork.materials.queue.networkFallbackSaved':
@@ -388,6 +390,8 @@ const en: Record<keyof typeof vi, string> = {
   'teamwork.materials.queue.discardConfirm': 'Discard draft',
   'teamwork.materials.queue.outcomeUnknownHint':
     'Previous submit lost connection before confirmation. Sync first before editing to avoid duplicates.',
+  'teamwork.materials.queue.idempotencyExpiredHint':
+    'Server idempotency keys expire after 7 days and this draft passed the 6-day safety limit. Check the server list first, then discard this draft or re-create manually to avoid duplicates.',
   'teamwork.materials.queue.savedOffline':
     'Saved {count} material line(s) to the offline queue. They will sync without duplicates when back online.',
   'teamwork.materials.queue.networkFallbackSaved':
