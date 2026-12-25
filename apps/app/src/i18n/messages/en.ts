@@ -66505,6 +66505,18 @@ export const en = {
       addendum: 'Addenda',
       clear: 'Clear view',
     },
+    mstSearch: {
+      inputLabel: 'Search contracts or tax code (MST)',
+      placeholder: 'Search title, code, counterparty, email, or 10/13-digit MST...',
+      clearButton: 'Clear',
+      matchCount: '{matched}/{total} matches',
+      totalCount: '{total} envelopes',
+      normalizedMstBadge: 'MST: {mst}',
+      emptyTitle: 'No contracts match "{query}"',
+      emptyHint: 'Try searching by title, contract code, email, or a 10/13-digit tax code.',
+      emptyResetButton: 'Clear search',
+      announceMatches: 'Showing {matched} of {total} contracts',
+    },
     sentDetailV2: {
       headlineInProgress: '{signed}/{total} signed',
       headlineCompleted: 'Completed ({signed}/{total} signatures)',
