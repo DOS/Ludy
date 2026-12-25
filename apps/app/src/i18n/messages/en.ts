@@ -3593,7 +3593,7 @@ export const en = {
         inflowLabel: 'Entered inflows',
         outflowLabel: 'Entered outflows',
         netLabel: 'Net entered impact',
-        count: '{count} items',
+        count: '{count} item(s)',
       },
       itemsFilter: {
         groupAria: 'Filter entered forecast items by direction',

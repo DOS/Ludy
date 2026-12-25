@@ -38,6 +38,7 @@ import { toast } from '../lib/toast.ts';
 import { isVoucherAmount, minorUnitsOf, normalizeAmount, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
 const WHOLE_AMOUNT = /^[1-9]\d{0,14}$/;
+const EMPTY_ITEMS: readonly CashForecastItemView[] = [];
 
 interface Draft {
   label: string;
@@ -332,7 +333,7 @@ export function CashForecastItems({
   useEffect(() => {
     resetRemoveError();
   }, [itemsScopeKey, resetRemoveError]);
-  const items = orgMatchesSlug ? (list.data?.items ?? []) : [];
+  const items = orgMatchesSlug ? (list.data?.items ?? EMPTY_ITEMS) : EMPTY_ITEMS;
   const summary = useMemo(() => summarizeCashForecastItems(items, bookCurrency), [items, bookCurrency]);
   const filteredItems = useMemo(
     () => filterCashForecastItemsByDirection(items, directionFilter),

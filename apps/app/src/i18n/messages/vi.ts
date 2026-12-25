@@ -3607,7 +3607,7 @@ export const vi = {
           netChangeFromOpening: 'Biến động thuần so với đầu kỳ: {delta}.',
           checkpointShortHorizon: 'Lấy từ chuỗi số dư từng ngày; tổng thu/chi lũy kế tính tại các mốc 30/60/90 ngày.',
           recurringAutoProjected: 'Tự động dự tính từ mẫu chi phí định kỳ đang bật (đã loại trừ khoản trùng).',
-          payrollBaselineDetail: 'Theo kỳ cơ sở {period}, ngày trả lương mùng {day} hàng tháng.',
+          payrollBaselineDetail: 'Theo kỳ cơ sở {period}, trả lương ngày {day} hằng tháng.',
           payrollAllDedupedDetail: 'Mức cơ sở {period} ({monthly}/tháng) đã được hạch toán hoặc nhập tay trong 90 ngày tới.',
           taxEstimateNote: 'Ước tính chỉ đọc suy ra từ số dư sổ cái đã ghi sổ.',
           taxMarkerNote: 'Chỉ là mốc nhắc lịch thuế; chưa tính số tiền thuế.',

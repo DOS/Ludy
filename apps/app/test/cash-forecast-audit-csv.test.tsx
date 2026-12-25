@@ -40,7 +40,7 @@ import {
   summarizeCashForecastItems,
   type BaselineRunwayCsvLabels,
 } from '../src/lib/cash-forecast-csv.ts';
-import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+import { createScopedDomHarness, type FakeDomNode } from './fake-dom.ts';
 
 const ENTITY_A = '0195f000-0000-7000-8000-0000000000a1';
 const ENTITY_B = '0195f000-0000-7000-8000-0000000000b2';
@@ -919,7 +919,9 @@ describe('Mounted CashForecastCard & CashForecastItems tenant hardening, CSV dow
     expect(container.querySelectorAll('[data-testid="cash-forecast-item"]')).toHaveLength(3);
 
     // Open Remove ConfirmDialog -> switch slug -> ConfirmDialog closes immediately
-    const removeButtons = container.querySelectorAll('button[aria-label^="Remove "]');
+    const removeButtons = container
+      .querySelectorAll('button')
+      .filter((btn) => (btn.getAttribute('aria-label') ?? '').startsWith('Remove '));
     expect(removeButtons.length).toBeGreaterThan(0);
     await act(async () => {
       clickNode(removeButtons[0]);

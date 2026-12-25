@@ -677,6 +677,7 @@ export function downloadCashForecastCsv(filename: string, csvContent: string): s
     anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = safeFilename;
+    anchor.rel = 'noopener noreferrer';
     anchor.style.display = 'none';
     document.body.appendChild(anchor);
     anchor.click();

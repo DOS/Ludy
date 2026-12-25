@@ -764,7 +764,7 @@ export function CashForecastView({
       const csv = buildCashForecastBaselineCsv({
         data,
         enteredItems,
-        enteredItemsUnavailable: enteredItemsQuery.isError,
+        enteredItemsUnavailable: enteredItemsQuery.isError || enteredItemsQuery.data === undefined,
         currency: bookCurrency,
         isGlobalOrg,
         labels: csvLabels,
@@ -805,7 +805,7 @@ export function CashForecastView({
           disabled={!orgMatchesSlug}
           onClick={handleExportBaselineCsv}
           aria-label={tBaselineCsv('exportAria')}
-          className="h-auto min-h-11 shrink-0 whitespace-normal px-3 py-2 text-left"
+          className="h-auto min-h-11 max-w-full shrink-0 whitespace-normal px-3 py-2 text-left"
           data-testid="cash-forecast-baseline-csv-btn"
         >
           <ProjectIcon name="download" className="size-4 shrink-0" />
