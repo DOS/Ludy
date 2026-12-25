@@ -1553,5 +1553,168 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
     expect(postProbRow[0]!.probation_role_tier).toBeNull();
     expect(postProbRow[0]!.probation_end_on).toBeNull();
     expect(postProbRow[0]!.probation_wage).toBeNull();
+
+    // 5. Mid-probation pay_basis switch (monthly -> hourly and hourly -> monthly) with probation_wage set is rejected
+    const basisConflictErr = { code: 'HR_LIFECYCLE_CHANGE_PROBATION_PAY_BASIS_CONFLICT', status: 422 };
+    await expect(
+      o.exec(o.owner, 'hr.job_pay_change.create', {
+        employeeId: emp2Id,
+        changeKind: 'pay_adjustment',
+        effectiveOn: '2026-07-30', // exact probationEndOn boundary: probation is still active
+        newPayBasis: 'hourly',
+        newHourlyRate: '120000',
+      }),
+    ).rejects.toMatchObject(basisConflictErr);
+
+    const empHourly = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Phạm Quốc Bảo',
+        jobTitle: 'Nhân viên Vận hành',
+        employment: {
+          effectiveFrom: '2026-06-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '15000000',
+          payBasis: 'hourly',
+          hourlyRate: '100000',
+          scheduledHoursPerDay: '8',
+          probationRoleTier: 'college_or_above',
+          probationEndOn: '2026-07-30',
+          probationWage: '90000',
+        },
+      },
+      asMfa(o.owner),
+    );
+    const empHourlyId = empHourly.employeeId as string;
+
+    await expect(
+      o.exec(o.owner, 'hr.job_pay_change.create', {
+        employeeId: empHourlyId,
+        changeKind: 'pay_adjustment',
+        effectiveOn: '2026-07-01',
+        newPayBasis: 'monthly',
+        newBaseWage: '18000000',
+      }),
+    ).rejects.toMatchObject(basisConflictErr);
+
+    // Explicit probation_conversion switching hourly -> monthly clears probation and succeeds
+    const convBasis = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+      employeeId: empHourlyId,
+      changeKind: 'probation_conversion',
+      effectiveOn: '2026-07-15',
+      newPayBasis: 'monthly',
+      newBaseWage: '18000000',
+    });
+    const appliedConvBasis = await o.exec<HrJobPayChangeView>(
+      o.admin,
+      'hr.job_pay_change.approve',
+      { changeId: convBasis.id },
+      asMfa(o.admin),
+    );
+    expect(appliedConvBasis.status).toBe('applied');
+    const { rows: convBasisRow } = await adminPool.query<{
+      pay_basis: string;
+      probation_role_tier: string | null;
+      probation_end_on: string | null;
+      probation_wage: string | null;
+    }>(
+      `SELECT pay_basis,
+              probation_role_tier,
+              to_char(probation_end_on, 'YYYY-MM-DD') AS probation_end_on,
+              probation_wage::text
+         FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, appliedConvBasis.appliedEmploymentId],
+    );
+    expect(convBasisRow[0]).toEqual({
+      pay_basis: 'monthly',
+      probation_role_tier: null,
+      probation_end_on: null,
+      probation_wage: null,
+    });
+
+    // 6. eSign-first sync path during active probation preserves probation fields (exact probationEndOn boundary)
+    const empEsign = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Đỗ Hải Đăng',
+        jobTitle: 'Chuyên viên Nhân sự',
+        employment: {
+          effectiveFrom: '2030-06-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '20000000',
+          probationRoleTier: 'college_or_above',
+          probationEndOn: '2030-07-30',
+          probationWage: '18000000',
+        },
+      },
+      asMfa(o.owner),
+    );
+    const empEsignId = empEsign.employeeId as string;
+
+    const scheduledWithAddendum = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+      employeeId: empEsignId,
+      changeKind: 'pay_adjustment',
+      effectiveOn: '2030-07-30',
+      newBaseWage: '21000000',
+      createAddendumDraft: true,
+    });
+    expect(scheduledWithAddendum.contractAddendumId).toBeTruthy();
+    const addendumId = scheduledWithAddendum.contractAddendumId!;
+
+    const approvedScheduled = await o.exec<HrJobPayChangeView>(
+      o.admin,
+      'hr.job_pay_change.approve',
+      { changeId: scheduledWithAddendum.id },
+      asMfa(o.admin),
+    );
+    expect(approvedScheduled.status).toBe('scheduled');
+
+    await o.exec(o.owner, 'hr.addendum.issue', { addendumId });
+    const env = await ingestAddendumPdfAndCreateEnvelope(o, o.owner, addendumId);
+    await o.exec(o.owner, 'hr.addendum.esign.link', {
+      addendumId,
+      signEnvelopeId: env.envelopeId,
+    });
+    await markEnvelopeCompleted(o.orgId, env.envelopeId, env.fileId);
+
+    const esignSync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
+      addendumId,
+    });
+    expect(esignSync.syncedCount).toBe(1);
+    const syncedEmpId = esignSync.items[0]!.syncedEmploymentId!;
+
+    const { rows: esignRow } = await adminPool.query<{
+      base_wage: string;
+      probation_role_tier: string | null;
+      probation_end_on: string | null;
+      probation_wage: string | null;
+    }>(
+      `SELECT base_wage::text,
+              probation_role_tier,
+              to_char(probation_end_on, 'YYYY-MM-DD') AS probation_end_on,
+              probation_wage::text
+         FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, syncedEmpId],
+    );
+    expect(esignRow[0]).toBeDefined();
+    expect(Number(esignRow[0]!.base_wage)).toBe(21000000);
+    expect(esignRow[0]!.probation_role_tier).toBe('college_or_above');
+    expect(esignRow[0]!.probation_end_on).toBe('2030-07-30');
+    expect(Number(esignRow[0]!.probation_wage)).toBe(18000000);
+
+    // Subsequent apply_due reuses the synced employment row without stripping probation
+    const dueResult = await withVietnamClock('2030-07-30', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        changeId: scheduledWithAddendum.id,
+      }),
+    );
+    expect(dueResult.appliedCount).toBe(1);
+    expect(dueResult.items[0]?.appliedEmploymentId).toBe(syncedEmpId);
   });
 });

@@ -874,6 +874,48 @@ async function computePreviewWithCalculations(
   return { preview, beforeCalc, afterCalc };
 }
 
+export function resolvePreservedProbationTerms(spec: {
+  changeKind: HrJobPayChangeKind | null | undefined;
+  effectiveOn: string;
+  baselinePayBasis: HrJobPayChangePayBasis;
+  nextPayBasis: HrJobPayChangePayBasis;
+  probationRoleTier: HrProbationRoleTier | null;
+  probationEndOn: Date | string | null;
+  probationWage: string | null;
+}): {
+  probationRoleTier: HrProbationRoleTier | null;
+  probationEndOn: string | null;
+  probationWage: string | null;
+} {
+  const baselineProbationEndOn = spec.probationEndOn !== null ? iso(spec.probationEndOn) : null;
+  const preserveProbation =
+    spec.changeKind !== 'probation_conversion' &&
+    baselineProbationEndOn !== null &&
+    baselineProbationEndOn >= spec.effectiveOn;
+
+  if (!preserveProbation) {
+    return {
+      probationRoleTier: null,
+      probationEndOn: null,
+      probationWage: null,
+    };
+  }
+
+  if (spec.nextPayBasis !== spec.baselinePayBasis && spec.probationWage !== null) {
+    throw new DomainError(
+      'HR_LIFECYCLE_CHANGE_PROBATION_PAY_BASIS_CONFLICT',
+      422,
+      'Không thể đổi hình thức trả lương khi đang trong thời gian thử việc có mức lương thử việc riêng; hãy chuyển chính thức trước hoặc tạo hợp đồng mới',
+    );
+  }
+
+  return {
+    probationRoleTier: spec.probationRoleTier,
+    probationEndOn: baselineProbationEndOn,
+    probationWage: spec.probationWage,
+  };
+}
+
 /**
  * Shared atomic application helper called from `hr.job_pay_change.approve` (when effective_on <= today)
  * and `hr.job_pay_change.apply_due`.
@@ -1000,12 +1042,15 @@ async function applyLifecycleChangeLocked(
       contractAnchorStart = art20?.activeContractStartDate ?? iso(baseline.effective_from);
     }
 
-    const baselineProbationEndOn =
-      baseline.probation_end_on !== null ? iso(baseline.probation_end_on) : null;
-    const preserveProbation =
-      change.change_kind !== 'probation_conversion' &&
-      baselineProbationEndOn !== null &&
-      baselineProbationEndOn >= effectiveOn;
+    const preservedProbation = resolvePreservedProbationTerms({
+      changeKind: change.change_kind as HrJobPayChangeKind,
+      effectiveOn,
+      baselinePayBasis: baseline.pay_basis,
+      nextPayBasis,
+      probationRoleTier: baseline.probation_role_tier,
+      probationEndOn: baseline.probation_end_on,
+      probationWage: baseline.probation_wage,
+    });
 
     const prepared = prepareEmploymentTerms(
       {
@@ -1025,9 +1070,7 @@ async function applyLifecycleChangeLocked(
         ...(baseline.term_months !== null ? { termMonths: baseline.term_months } : {}),
         ...(contractEndOn !== null ? { contractEndOn } : {}),
         ...(baseline.fixed_term_sequence !== null ? { fixedTermSequence: baseline.fixed_term_sequence } : {}),
-        probationRoleTier: preserveProbation ? baseline.probation_role_tier : null,
-        probationEndOn: preserveProbation ? baselineProbationEndOn : null,
-        probationWage: preserveProbation ? baseline.probation_wage : null,
+        ...preservedProbation,
       },
       baseline.pay_function,
       contractAnchorStart !== undefined ? { contractAnchorStart } : undefined,
@@ -1390,6 +1433,17 @@ export const jobPayChangeCreate = defineCommand({
       previousPieceRate: baseline.piece_rate,
       newPieceRate: effectivePieceRate,
     });
+    if (payChanged) {
+      resolvePreservedProbationTerms({
+        changeKind: input.changeKind,
+        effectiveOn: input.effectiveOn,
+        baselinePayBasis: baseline.pay_basis,
+        nextPayBasis: effectivePayBasis,
+        probationRoleTier: baseline.probation_role_tier,
+        probationEndOn: baseline.probation_end_on,
+        probationWage: baseline.probation_wage,
+      });
+    }
     const baseWageChanged =
       input.newBaseWage !== undefined &&
       input.newBaseWage !== null &&
