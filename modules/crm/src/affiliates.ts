@@ -1489,7 +1489,6 @@ export const affiliateSettleMonth = defineCommand({
       code: partner.code_norm,
       statementMonth: input.statementMonth,
       settledAmountVnd: trimDecimal(netPayable.toFixed(4)),
-      hasPayoutRef: input.payoutRef.trim().length > 0,
       crmOnlySettlement: true,
     });
     await ctx.activity(

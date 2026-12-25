@@ -42,6 +42,7 @@ import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeQueries } from '@ludy/mod-finance';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { affiliateAi, draftAffiliatePromoKit, draftAffiliateSettlementNotice } from '../src/affiliate-ai.ts';
+import { affiliateSettlementMailTemplate } from '../src/affiliate-settlement-mail.ts';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { campaignQrTarget } from '../src/campaign-qr-link.ts';
 import { customerPortalView } from '../src/customer-portal-link.ts';
@@ -93,7 +94,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       );
       const p2 = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
-         VALUES ($1::uuid, $2, 'person', $3, '0900000002')
+         VALUES ($1::uuid, $2, 'person', $3, '0900000005')
          RETURNING id`,
         [orgId, `KOC Minh ${tag}`, `${tag}-ctv2@affiliates.test`],
       );
@@ -541,7 +542,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     expect(ctv2Detail.partner.lifetimeSettledVnd).toBe('120000');
     expect(ctv2Detail.partner.outstandingVnd).toBe('0');
 
-    // 7. Quote-paid order manual attribution accrues immediately, and cancelling that order claws back the accrual.
+    // 7. Quote-paid order manual attribution accrues immediately, and a Wave H5 return on that quote-paid order claws back the accrual.
     const stages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor, orgId });
     const openStage = stages.find((s) => s.kind === 'open')!;
     const qDeal = await rt.execute<{ id: string }>(
@@ -565,14 +566,23 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       { actor, orgId },
     );
     expect(attrQuoteOrder.accruedEntry?.amount).toBe('50000');
-    const qOrderFresh = await rt.query<SalesOrder>('crm.sales_order.get', { orderId: accepted.orderId! }, { actor, orgId });
-    await rt.execute('crm.sales_order.cancel', { orderId: accepted.orderId!, version: qOrderFresh.version, reason: 'Huy don sau khi thanh toan bao gia' }, { actor, orgId });
-    const ctv2AfterQuoteCancel = await rt.query<AffiliatePartnerDetail>(
+    await rt.execute('crm.sales_order.deliver', { orderId: accepted.orderId!, lineNo: 1, quantity: '1' }, { actor, orgId });
+    const quoteReturnClaim = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      { salesOrderId: accepted.orderId!, lineNo: 1, claimType: 'return', quantity: '1', reason: 'Hoan toan bo don bao gia', evidenceNote: null },
+      { actor, orgId },
+    );
+    await rt.execute(
+      'crm.order_return_claim.decide',
+      { claimId: quoteReturnClaim.id, version: quoteReturnClaim.version, decision: 'approve', decisionNote: 'Duyet hoan don bao gia' },
+      { actor, orgId },
+    );
+    const ctv2AfterQuoteReturn = await rt.query<AffiliatePartnerDetail>(
       'crm.affiliate.partner_get',
       { affiliatePartnerId: ctv2.id },
       { actor, orgId },
     );
-    expect(ctv2AfterQuoteCancel.partner.outstandingVnd).toBe('0');
+    expect(ctv2AfterQuoteReturn.partner.outstandingVnd).toBe('0');
 
     // 8. Pre-accrual return (delivered unpaid order -> approved return -> then paid) applies accrual AND clawback atomically!
     const preReturnOrder = await createDirectOrder(orgId, owner, buyerPartyId, {
@@ -1042,6 +1052,29 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     );
     expect(sent.queuedTo).toBe('qr-ai-ctv1@affiliates.test');
     expect(sent.netPayableVnd).toBe('80000');
+
+    // Verify the real queued mail row renders cleanly via affiliateSettlementMailTemplate (without payload.subject).
+    const mailRow = await admin(async (c) => {
+      const res = await c.query<{ subject: string | null; payload: Record<string, unknown> }>(
+        `SELECT subject, payload FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, sent.mailId],
+      );
+      return res.rows[0]!;
+    });
+    expect(mailRow.subject).toBe(settleOn.subject);
+    expect(mailRow.payload).not.toHaveProperty('subject');
+    const rendered = await affiliateSettlementMailTemplate.render({
+      messageId: sent.mailId,
+      subject: mailRow.subject,
+      payload: mailRow.payload,
+      publicUrl: 'https://app.example.test',
+      inboundAddress: null,
+      brand: 'Ludy',
+    });
+    expect(rendered).not.toBeNull();
+    expect(rendered?.subject).toBe(settleOn.subject);
+    expect(rendered?.text).toContain('80.000');
+    expect(rendered?.html).toContain('80.000');
 
     // Settling the month flips settled from false -> true, so an older draft carrying expectedSettled: false is rejected as STALE!
     await rt.execute(

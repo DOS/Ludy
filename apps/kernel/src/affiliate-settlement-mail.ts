@@ -19,7 +19,7 @@ const zAffiliateSettlementMailPayload = z.object({
   settled: z.boolean(),
   payoutRef: z.string().nullable(),
   locale: z.enum(['vi', 'en']).default('vi'),
-  subject: z.string(),
+  subject: z.string().optional(),
   body: z.string(),
 });
 
@@ -35,7 +35,7 @@ const paragraphs = (value: string): string =>
 export const affiliateSettlementMailTemplate: MailTemplate = {
   async render(input) {
     const data = zAffiliateSettlementMailPayload.parse(input.payload);
-    const subject = (input.subject ?? data.subject).trim();
+    const subject = (input.subject ?? data.subject ?? '').trim();
     if (!subject) return null;
     const brand = input.brand ?? 'Ludy';
     const footer =

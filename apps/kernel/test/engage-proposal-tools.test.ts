@@ -573,6 +573,7 @@ describe('the Affiliate monthly settlement notice proposal tool (#12847)', () =>
     subject: 'Bang doi soat hoa hong CTV thang 2026-12',
     body: 'Chao anh/chi, ben em gui bang tong hop hoa hong CTV thang 2026-12 de doi soat a.',
     expectedNetPayableVnd: '350000',
+    expectedSettled: false,
     locale: 'vi' as const,
   };
   const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_crm_affiliate_send_settlement_notice');
@@ -589,6 +590,7 @@ describe('the Affiliate monthly settlement notice proposal tool (#12847)', () =>
       { affiliatePartnerId, statementMonth: '2026-12', subject: '' },
       { affiliatePartnerId, statementMonth: '2026-12', body: '' },
       { affiliatePartnerId, statementMonth: '2026-12', subject: 'Custom', body: 'Custom body' },
+      { affiliatePartnerId, statementMonth: '2026-12', subject: 'Custom', body: 'Custom body', expectedNetPayableVnd: '350000' },
       { affiliatePartnerId, statementMonth: '2026-12', extra: 'smuggled' },
     ]) {
       expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
