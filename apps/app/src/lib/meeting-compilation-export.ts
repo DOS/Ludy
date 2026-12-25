@@ -599,12 +599,30 @@ export function sanitizeCompilationMultiline(raw: string | null | undefined): st
   return lines.slice(start, end + 1).join('\n').trim();
 }
 
+const UUID_INLINE_RE = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/g;
+
 function isAsciiHex(code: number): boolean {
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
 }
 
 function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isEmailLocalChar(ch: number): boolean {
+  return (
+    isAsciiLetter(ch) ||
+    (ch >= 48 && ch <= 57) ||
+    ch === 46 ||
+    ch === 95 ||
+    ch === 37 ||
+    ch === 43 ||
+    ch === 45
+  );
+}
+
+function isEmailDomainChar(ch: number): boolean {
+  return isAsciiLetter(ch) || (ch >= 48 && ch <= 57) || ch === 46 || ch === 45;
 }
 
 function isUuidExact(token: string): boolean {
@@ -628,26 +646,93 @@ function isEmailExact(token: string): boolean {
   const lastDot = domain.lastIndexOf('.');
   if (lastDot <= 0 || domain.length - lastDot - 1 < 2) return false;
   for (let i = 0; i < local.length; i += 1) {
-    const ch = local.charCodeAt(i);
-    const ok =
-      isAsciiLetter(ch) ||
-      (ch >= 48 && ch <= 57) ||
-      ch === 46 ||
-      ch === 95 ||
-      ch === 37 ||
-      ch === 43 ||
-      ch === 45;
-    if (!ok) return false;
+    if (!isEmailLocalChar(local.charCodeAt(i))) return false;
   }
   for (let i = 0; i < domain.length; i += 1) {
-    const ch = domain.charCodeAt(i);
-    const ok = isAsciiLetter(ch) || (ch >= 48 && ch <= 57) || ch === 46 || ch === 45;
-    if (!ok) return false;
+    if (!isEmailDomainChar(domain.charCodeAt(i))) return false;
   }
   for (let i = lastDot + 1; i < domain.length; i += 1) {
     if (!isAsciiLetter(domain.charCodeAt(i))) return false;
   }
   return true;
+}
+
+function isMailtoEmail(token: string): boolean {
+  if (!token.toLowerCase().startsWith('mailto:')) return false;
+  const rest = token.slice(7);
+  const qIndex = rest.indexOf('?');
+  const addr = qIndex === -1 ? rest : rest.slice(0, qIndex);
+  return isEmailExact(addr);
+}
+
+function containsUuid(text: string): boolean {
+  if (text.length < 36 || !text.includes('-')) return false;
+  UUID_INLINE_RE.lastIndex = 0;
+  return UUID_INLINE_RE.test(text);
+}
+
+/**
+ * Finds the longest valid email span anchored at `at` (starting no earlier than `minLeft`).
+ * Handles suffixes glued directly to the TLD (e.g. `mai@example.com-0901234567`, `mai@example.com...word`)
+ * in a single linear pass with zero backtracking.
+ */
+function findEmailSpanAt(
+  text: string,
+  at: number,
+  minLeft: number,
+): { readonly left: number; readonly right: number } | null {
+  let left = at;
+  while (left > minLeft && isEmailLocalChar(text.charCodeAt(left - 1))) left -= 1;
+  if (left === at) return null;
+
+  let p = at + 1;
+  let labelIndex = 0;
+  let bestRight = -1;
+  while (p < text.length) {
+    const labelStart = p;
+    let alphaPrefixEnd = p;
+    while (alphaPrefixEnd < text.length && isAsciiLetter(text.charCodeAt(alphaPrefixEnd))) {
+      alphaPrefixEnd += 1;
+    }
+    while (p < text.length) {
+      const ch = text.charCodeAt(p);
+      if (isAsciiLetter(ch) || (ch >= 48 && ch <= 57) || ch === 45) {
+        p += 1;
+      } else {
+        break;
+      }
+    }
+    if (p === labelStart) break;
+    if (labelIndex >= 1) {
+      if (alphaPrefixEnd === p && p - labelStart >= 2) {
+        bestRight = p;
+      } else if (alphaPrefixEnd - labelStart >= 2 && text.charCodeAt(alphaPrefixEnd) === 45) {
+        bestRight = alphaPrefixEnd;
+      }
+    }
+    if (p < text.length && text.charCodeAt(p) === 46) {
+      p += 1;
+      labelIndex += 1;
+      continue;
+    }
+    break;
+  }
+
+  if (bestRight === -1) return null;
+  const candidate = text.slice(left, bestRight);
+  return isEmailExact(candidate) ? { left, right: bestRight } : null;
+}
+
+function containsEmail(text: string): boolean {
+  if (!text.includes('@')) return false;
+  let pos = 0;
+  while (pos < text.length) {
+    const at = text.indexOf('@', pos);
+    if (at === -1) return false;
+    if (findEmailSpanAt(text, at, pos) !== null) return true;
+    pos = at + 1;
+  }
+  return false;
 }
 
 function hasSensitiveQueryParam(token: string): boolean {
@@ -671,7 +756,8 @@ function isSensitiveUrlOrPath(token: string): boolean {
     lower.startsWith('/');
   if (!looksUrlOrPath) return false;
   if (lower.includes('/api/media/') || lower.includes('/api/stream/')) return true;
-  return hasSensitiveQueryParam(token);
+  if (hasSensitiveQueryParam(token)) return true;
+  return containsUuid(token) || containsEmail(token);
 }
 
 function stripOuterPunctuation(token: string): string {
@@ -699,7 +785,282 @@ function stripOuterPunctuation(token: string): string {
   return token.slice(start, end);
 }
 
-function scrubLineTokens(line: string): string {
+function isPathStartBoundary(ch: string): boolean {
+  return (
+    ch === ':' ||
+    ch === '=' ||
+    ch === '(' ||
+    ch === '<' ||
+    ch === '[' ||
+    ch === '{' ||
+    ch === '"' ||
+    ch === "'" ||
+    ch === ',' ||
+    ch === ';'
+  );
+}
+
+function isSchemelessHostPrefix(text: string): boolean {
+  if (text.length < 3 || !text.includes('.') || text.startsWith('.') || text.endsWith('.')) return false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (!isEmailDomainChar(text.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
+function trimTrailingSentencePunct(token: string, start: number, end: number): number {
+  let e = end;
+  while (e > start) {
+    const ch = token[e - 1]!;
+    if (ch === '.' || ch === '!' || ch === '?' || ch === ':' || ch === ',' || ch === ';') {
+      e -= 1;
+    } else {
+      break;
+    }
+  }
+  return e;
+}
+
+function findUrlCandidateEnd(token: string, start: number): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let j = start;
+  while (j < token.length) {
+    const ch = token[j]!;
+    if (ch === '>' || ch === '"' || ch === "'") break;
+    if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')') {
+      if (parenDepth === 0) break;
+      parenDepth -= 1;
+    } else if (ch === '[') {
+      bracketDepth += 1;
+    } else if (ch === ']') {
+      if (bracketDepth === 0) break;
+      bracketDepth -= 1;
+    } else if (ch === '{') {
+      braceDepth += 1;
+    } else if (ch === '}') {
+      if (braceDepth === 0) break;
+      braceDepth -= 1;
+    }
+    j += 1;
+  }
+  return trimTrailingSentencePunct(token, start, j);
+}
+
+function isWrappedPair(left: string, right: string): boolean {
+  return (left === '<' && right === '>') || (left === '(' && right === ')') || (left === '[' && right === ']');
+}
+
+function scrubInlineUrlsAndPaths(token: string): string {
+  const lower = token.toLowerCase();
+  if (!lower.includes('http://') && !lower.includes('https://') && !lower.includes('/')) {
+    return token;
+  }
+  let out = '';
+  let i = 0;
+  let safeSlashUntil = 0;
+  let segStart = 0;
+
+  while (i < token.length) {
+    const isHttp = lower.startsWith('http://', i) || lower.startsWith('https://', i);
+    const ch = token[i]!;
+
+    if (isHttp) {
+      const candEnd = findUrlCandidateEnd(token, i);
+      const candidate = token.slice(i, candEnd);
+      if (isSensitiveUrlOrPath(candidate)) {
+        if (out.length > 0 && candEnd < token.length && isWrappedPair(out[out.length - 1]!, token[candEnd]!)) {
+          out = out.slice(0, -1);
+          i = candEnd + 1;
+        } else {
+          i = candEnd;
+        }
+        segStart = i;
+        continue;
+      }
+      out += candidate;
+      i = candEnd;
+      segStart = i;
+      continue;
+    }
+
+    if (ch === '/' && i >= safeSlashUntil) {
+      const atBoundary = i === 0 || isPathStartBoundary(token[i - 1]!);
+      const isApiPath = lower.startsWith('/api/media/', i) || lower.startsWith('/api/stream/', i);
+      const hostPrefix = !atBoundary && !isApiPath ? token.slice(segStart, i) : '';
+      const hasHostPrefix = hostPrefix !== '' && isSchemelessHostPrefix(hostPrefix);
+
+      if (atBoundary || isApiPath || hasHostPrefix) {
+        const candEnd = findUrlCandidateEnd(token, i);
+        const candidate = token.slice(i, candEnd);
+        if (isSensitiveUrlOrPath(candidate)) {
+          if (hasHostPrefix && out.endsWith(hostPrefix)) {
+            out = out.slice(0, out.length - hostPrefix.length);
+          }
+          if (out.length > 0 && candEnd < token.length && isWrappedPair(out[out.length - 1]!, token[candEnd]!)) {
+            out = out.slice(0, -1);
+            i = candEnd + 1;
+          } else {
+            i = candEnd;
+          }
+          segStart = i;
+          continue;
+        }
+        // Monotonicity: if token.slice(i, candEnd) is not sensitive, no shorter suffix before candEnd can be.
+        safeSlashUntil = candEnd;
+      }
+    }
+
+    out += ch;
+    i += 1;
+    if (isPathStartBoundary(ch) || ch === '>' || ch === ')' || ch === ']' || ch === '}') {
+      segStart = i;
+    }
+  }
+  return out;
+}
+
+function scrubInlineEmails(token: string): string {
+  if (!token.includes('@')) return token;
+  let out = '';
+  let pos = 0;
+  while (pos < token.length) {
+    const at = token.indexOf('@', pos);
+    if (at === -1) {
+      out += token.slice(pos);
+      break;
+    }
+    const span = findEmailSpanAt(token, at, pos);
+    if (span !== null) {
+      let { left, right } = span;
+      if (left - pos >= 7 && token.slice(left - 7, left).toLowerCase() === 'mailto:') {
+        left -= 7;
+      }
+      if (left > pos && right < token.length && isWrappedPair(token[left - 1]!, token[right]!)) {
+        left -= 1;
+        right += 1;
+      }
+      out += token.slice(pos, left);
+      pos = right;
+      continue;
+    }
+    out += token.slice(pos, at + 1);
+    pos = at + 1;
+  }
+  return out;
+}
+
+function scrubInlineUuids(token: string): string {
+  if (token.length < 36 || !token.includes('-')) return token;
+  let out = '';
+  let pos = 0;
+  UUID_INLINE_RE.lastIndex = 0;
+  let match = UUID_INLINE_RE.exec(token);
+  while (match !== null) {
+    let left = match.index;
+    let right = left + 36;
+    if (left > pos && right < token.length && isWrappedPair(token[left - 1]!, token[right]!)) {
+      left -= 1;
+      right += 1;
+    }
+    out += token.slice(pos, left);
+    pos = right;
+    match = UUID_INLINE_RE.exec(token);
+  }
+  if (pos === 0) return token;
+  out += token.slice(pos);
+  return out;
+}
+
+function isSensitiveMarkdownTarget(rawTarget: string): boolean {
+  let dest = rawTarget.trim();
+  if (dest === '') return false;
+  if (dest.startsWith('<')) {
+    const closeAngle = dest.indexOf('>');
+    if (closeAngle !== -1) {
+      dest = dest.slice(1, closeAngle).trim();
+    }
+  } else {
+    const ws = dest.search(/\s/);
+    if (ws !== -1) {
+      dest = dest.slice(0, ws);
+    }
+  }
+  if (dest === '') return false;
+  if (dest.toLowerCase().startsWith('mailto:')) return true;
+  return (
+    isEmailExact(dest) ||
+    isUuidExact(dest) ||
+    isSensitiveUrlOrPath(dest) ||
+    containsEmail(dest) ||
+    containsUuid(dest)
+  );
+}
+
+function skipOptionalMarkdownTitleToCloseParen(line: string, start: number): number {
+  let i = start;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  if (i < line.length && (line[i] === '"' || line[i] === "'")) {
+    const quote = line[i]!;
+    i += 1;
+    while (i < line.length) {
+      if (line[i] === '\\' && i + 1 < line.length) {
+        i += 2;
+        continue;
+      }
+      if (line[i] === quote) {
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  }
+  return i < line.length && line[i] === ')' ? i : -1;
+}
+
+function findMarkdownLinkCloseParen(line: string, start: number): number {
+  let i = start;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  if (i < line.length && line[i] === '<') {
+    const closeAngle = line.indexOf('>', i + 1);
+    if (closeAngle !== -1) {
+      const closeAfterAngle = skipOptionalMarkdownTitleToCloseParen(line, closeAngle + 1);
+      if (closeAfterAngle !== -1) return closeAfterAngle;
+    }
+  }
+
+  let depth = 1;
+  let opensSeen = 0;
+  let firstClose = -1;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === '(') {
+      opensSeen += 1;
+      if (opensSeen > 8) {
+        return firstClose !== -1 ? firstClose : line.indexOf(')', i);
+      }
+      depth += 1;
+    } else if (ch === ')') {
+      if (firstClose === -1) firstClose = i;
+      depth -= 1;
+      if (depth === 0) return i;
+    } else if (ch === ' ' || ch === '\t') {
+      if (depth === 1) {
+        const afterTitle = skipOptionalMarkdownTitleToCloseParen(line, i);
+        if (afterTitle !== -1) return afterTitle;
+      }
+      return firstClose;
+    }
+    i += 1;
+  }
+  return firstClose;
+}
+
+function scrubPlainLineTokens(line: string): string {
   const tokens = line.split(/[ \t]+/);
   const kept: string[] = [];
   for (const rawToken of tokens) {
@@ -707,13 +1068,79 @@ function scrubLineTokens(line: string): string {
     const core = stripOuterPunctuation(rawToken);
     if (
       core !== '' &&
-      (isEmailExact(core) || isUuidExact(core) || isSensitiveUrlOrPath(core) || isSensitiveUrlOrPath(rawToken))
+      (isEmailExact(core) ||
+        isMailtoEmail(core) ||
+        isUuidExact(core) ||
+        isSensitiveUrlOrPath(core) ||
+        isSensitiveUrlOrPath(rawToken))
     ) {
       continue;
     }
-    kept.push(rawToken);
+    const scrubbed = scrubInlineUuids(scrubInlineEmails(scrubInlineUrlsAndPaths(rawToken)));
+    if (scrubbed !== '') {
+      kept.push(scrubbed);
+    }
   }
   return kept.join(' ').trim();
+}
+
+function scrubMarkdownLinks(line: string): string {
+  if (!line.includes('](')) return line;
+  let out = '';
+  let pos = 0;
+  while (pos < line.length) {
+    const sep = line.indexOf('](', pos);
+    if (sep === -1) {
+      out += line.slice(pos);
+      break;
+    }
+    let openBracket = -1;
+    for (let i = sep - 1; i >= pos; i -= 1) {
+      const ch = line[i]!;
+      if (ch === '[') {
+        openBracket = i;
+        break;
+      }
+      if (ch === ']') break;
+    }
+    if (openBracket === -1) {
+      out += line.slice(pos, sep + 2);
+      pos = sep + 2;
+      continue;
+    }
+    const closeParen = findMarkdownLinkCloseParen(line, sep + 2);
+    if (closeParen === -1) {
+      out += line.slice(pos, sep + 2);
+      pos = sep + 2;
+      continue;
+    }
+    const isImage = openBracket > pos && line[openBracket - 1] === '!';
+    const linkStart = isImage ? openBracket - 1 : openBracket;
+    const label = line.slice(openBracket + 1, sep);
+    const target = line.slice(sep + 2, closeParen);
+
+    out += line.slice(pos, linkStart);
+    if (isSensitiveMarkdownTarget(target)) {
+      const cleanLabel = scrubPlainLineTokens(label);
+      if (cleanLabel !== '') {
+        out += cleanLabel;
+      }
+    } else {
+      const cleanLabel = scrubPlainLineTokens(label);
+      const prefix = isImage ? '!' : '';
+      if (cleanLabel === '' && label.trim() !== '') {
+        out += target;
+      } else {
+        out += `${prefix}[${cleanLabel}](${target})`;
+      }
+    }
+    pos = closeParen + 1;
+  }
+  return out;
+}
+
+function scrubLineTokens(line: string): string {
+  return scrubPlainLineTokens(scrubMarkdownLinks(line));
 }
 
 /** Strips raw email addresses, UUIDs, and media/ticket URLs in linear time O(N) so no PII or tokens leak. */
@@ -736,7 +1163,12 @@ export function safeDisplayName(raw: string | null | undefined): string | null {
   if (clean === '') return null;
   if (isEmailExact(clean) || isUuidExact(clean)) return null;
   const scrubbed = stripSensitiveTokens(clean, false);
-  return scrubbed === '' ? null : scrubbed;
+  if (scrubbed === '') return null;
+  if (scrubbed !== clean) {
+    if (!/[\p{L}\p{N}]/u.test(scrubbed)) return null;
+    if (scrubbed.endsWith(':') && !scrubbed.includes(' ')) return null;
+  }
+  return scrubbed;
 }
 
 function resolveOwnerDisplayName(

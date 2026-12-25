@@ -281,6 +281,11 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
+  // #12845 (Wave I1, Step 0): org-scoped Facebook/Instagram comment anti-sniping auto-hide and keyword comment-to-DM funnel tables (user, system, or whole-org mcp_company read; owner/admin or system write). Land before their migration.
+  'ludy_kernel.conversation_comment_log',
+  'ludy_kernel.conversation_comment_opt_out',
+  'ludy_kernel.conversation_comment_rule',
+  'ludy_kernel.conversation_comment_suggestion',
   // #12306 (Wave E4, Step 0 #12319 -> Step 1): ludy_kernel.conversation_faq_hit, ludy_kernel.conversation_faq_rule, and ludy_kernel.conversation_faq_suggestion graduated to active RLS checks.
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_session (MACHINERY) and ludy_kernel.web_chat_widget graduated to active RLS checks.
   // #12196 (Phase A2, Step 0 #12197 -> Step 1): ludy_kernel.member_nav_prefs graduated to active RLS checks.
@@ -323,6 +328,10 @@ const PENDING_TABLES = new Set<string>([
   // #12415 Step 0 (#12380) -> Slice 1 (Wave 40B): ludy_projects.project_subcontract and project_subcontract_cert graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
+  // #12883 (Projects Wave 43B Step 0): org-wide project equipment catalog, project equipment check-out/return log, and condition verification photos. Land before their tables.
+  'ludy_projects.project_equipment_assets',
+  'ludy_projects.project_equipment_checkouts',
+  'ludy_projects.project_equipment_photos',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -489,6 +498,10 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.contact_share_consent', () => 'false'], // Reads through its conversation (#8183).
   ['ludy_kernel.conversation', () => 'false'], // The inbox is read per member.
   ['ludy_kernel.conversation_attachment', () => 'false'], // Reads through its conversation.
+  ['ludy_kernel.conversation_comment_log', () => 'false'], // Inbox comment anti-sniping auto-hide and keyword private-reply dedupe/cooldown log (#12845); closed to member_vy, mcp_member, and org-chart agents.
+  ['ludy_kernel.conversation_comment_opt_out', () => 'false'], // Inbox comment-to-DM keyed-hash opt-out ledger (#12845); closed to member_vy, mcp_member, and org-chart agents.
+  ['ludy_kernel.conversation_comment_rule', () => 'false'], // Inbox owner-approved fixed keyword comment-to-DM rules (#12845); closed to member_vy, mcp_member, and org-chart agents.
+  ['ludy_kernel.conversation_comment_suggestion', () => 'false'], // Inbox Dy weekly uncaptured high-intent comment rule suggestions (#12845); closed to member_vy, mcp_member, and org-chart agents.
   ['ludy_kernel.conversation_composing', () => 'false'], // Per member.
   ['ludy_kernel.conversation_draft', () => 'false'], // Per member.
   ['ludy_kernel.conversation_faq_hit', () => 'false'], // Inbox FAQ auto-reply cooldown log (#12306); read in user and system contexts only, agent contexts read none.
@@ -611,6 +624,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_deliverable_proof', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-project visual deliverable proof headers, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_pin', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-revision visual proofing markup pins, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_revision', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-proof file revisions, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_equipment_assets', () => 'false'], // Projects Wave 43B Step 0 (#12883); org-wide equipment, machinery & shared tool catalog, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_equipment_checkouts', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-project equipment check-out and return log, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_equipment_photos', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-checkout condition verification photos, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_expense', () => 'false'], // Projects Wave 25 Slice 1 (#9539 / #9538); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
@@ -1091,6 +1107,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_deliverable_proof',
   'ludy_projects.project_deliverable_proof_pin',
   'ludy_projects.project_deliverable_proof_revision',
+  'ludy_projects.project_equipment_checkouts',
+  'ludy_projects.project_equipment_photos',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_handover_pack',
@@ -1197,6 +1215,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_deliverable_proof', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_pin', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_revision', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_equipment_checkouts', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_equipment_photos', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_handover_pack', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1992,6 +2012,43 @@ const projectsDeliverableProofRevisionRow = (
     uploaded_by: o.owner,
   };
 };
+const projectsEquipmentAssetRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  code: `EQ-${tag()}`,
+  name: `RLS matrix excavator ${tag()}`,
+  category: 'machinery',
+  ownership_kind: 'owned',
+  serial_number: `SN-${tag()}`,
+  vendor_name: 'RLS Equipment Co',
+  daily_rental_rate: '500000.00',
+  currency: 'VND',
+  status: 'available',
+  notes: 'RLS matrix equipment asset',
+  created_by: o.owner,
+});
+const projectsEquipmentCheckoutRow = (o: { id: string; owner: string }, projectId: string, assetId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  asset_id: assetId,
+  project_id: projectId,
+  checkout_number: `EQC-${tag()}`,
+  status: 'returned',
+  custodian_name: 'RLS Site Engineer',
+  checked_out_at: '2026-12-24T08:00:00Z',
+  expected_return_date: '2026-12-26',
+  returned_at: '2026-12-25T10:00:00Z',
+  checkout_condition: 'good',
+  return_condition: 'good',
+  daily_rental_rate: '500000.00',
+  currency: 'VND',
+  rental_days: 1,
+  rental_total: '500000.00',
+  checkout_note: 'RLS matrix checkout',
+  return_note: 'RLS matrix return',
+  tainted: 'false',
+  created_by: o.owner,
+});
 const projectsPunchItemRow = (o: { id: string; owner: string }, projectId: string) => ({
   org_id: o.id,
   id: randomUUID(),
@@ -8825,6 +8882,82 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #12845 (Wave I1, Step 0): idempotent per-(org_id, action_kind, comment_external_id) log for FB/IG comment phone auto-hide and keyword private-reply actions plus hidden-phone lead follow-up queue (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_comment_log': {
+    make: (o) => {
+      const connection = channelConnectionRow(o);
+      const thread = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'comment_thread', external_thread_id: `rls-${tag()}` } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          action_kind: 'auto_hide',
+          comment_external_id: `cmt-${tag()}`,
+          conversation_id: thread,
+          channel_connection_id: connection.id,
+          status: 'queued',
+        },
+      };
+    },
+  },
+  // #12845 (Wave I1, Step 0): keyed-hash opt-out ledger for FB/IG comment-to-DM automation (no raw external user IDs; user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_comment_opt_out': {
+    make: (o) => {
+      const connection = channelConnectionRow(o);
+      return {
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          channel_connection_id: connection.id,
+          external_user_id_hash: hex64(),
+          reason: 'stop_request',
+        },
+      };
+    },
+  },
+  // #12845 (Wave I1, Step 0): org-scoped deterministic owner-approved fixed keyword comment-to-DM rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_comment_rule': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `Comment rule ${tag()}`,
+        priority: 100,
+        enabled: 'false',
+        match_mode: 'contains',
+        keywords: '{ib,"gia"}',
+        reply_text: 'Cam on ban da binh luan. Shop gui thong tin chi tiet trong tin nhan nhe.',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // #12845 (Wave I1, Step 0): org-scoped tainted Dy weekly uncaptured high-intent comment rule suggestions awaiting owner/admin approval (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_comment_suggestion': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        coworker: 'dy',
+        source: 'deterministic',
+        cluster_key: `cluster-${tag()}`,
+        title: `Comment intent ${tag()}`,
+        sample_count: 3,
+        keywords: '{ib,"gia"}',
+        match_mode: 'contains',
+        draft_reply_text: 'Shop gui bang gia chi tiet qua tin nhan cho ban nhe.',
+        tainted: 'true',
+        status: 'pending',
+        window_start: '2026-12-01T00:00:00Z',
+        window_end: '2026-12-08T00:00:00Z',
+      },
+    }),
+  },
   // The "you are replying" marker of a thread (CV3, #2306): who is typing a reply, for 60 seconds, read by those who read the thread (its own rule) and
   // written by a member who may write it, in their own name (the owner the member-context probes enter as). One per thread and member (a unique key), so
   // every row gets a fresh connection and thread. Its channel and kind are the thread's (composite foreign key). The update probes assign a column to itself.
@@ -11435,6 +11568,57 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_projects.project_deliverable_proof', values: proof },
         ],
         row: projectsDeliverableProofRevisionRow(o, project.id, proof.id),
+      };
+    },
+  },
+  // Projects Wave 43B Step 0 (#12883): org-wide equipment, machinery & shared tool catalog under user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_equipment_assets': {
+    update: { set: 'notes = notes', blindSet: "notes = 'RLS matrix equipment asset updated'" },
+    make: (o) => ({ row: projectsEquipmentAssetRow(o) }),
+  },
+  // Projects Wave 43B Step 0 (#12883): per-project equipment check-out and return log under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_equipment_checkouts': {
+    update: { set: 'checkout_note = checkout_note', blindSet: "checkout_note = 'RLS matrix checkout updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const asset = projectsEquipmentAssetRow(o);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_equipment_assets', values: asset },
+        ],
+        row: projectsEquipmentCheckoutRow(o, project.id, asset.id),
+      };
+    },
+  },
+  // Projects Wave 43B Step 0 (#12883): per-checkout condition verification photo under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_equipment_photos': {
+    update: { set: 'caption = caption', blindSet: "caption = 'RLS matrix equipment photo updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const asset = projectsEquipmentAssetRow(o);
+      const checkout = projectsEquipmentCheckoutRow(o, project.id, asset.id);
+      const id = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_equipment_assets', values: asset },
+          { table: 'ludy_projects.project_equipment_checkouts', values: checkout },
+        ],
+        row: {
+          org_id: o.id,
+          id,
+          project_id: project.id,
+          checkout_id: checkout.id,
+          kind: 'checkout',
+          storage_key: `projects/${o.id}/${id}`,
+          filename: 'equipment-checkout.jpg',
+          mime_type: 'image/jpeg',
+          byte_size: 1024,
+          sha256: hex64(),
+          caption: 'RLS matrix equipment photo',
+          created_by: o.owner,
+        },
       };
     },
   },
@@ -15707,6 +15891,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('server_url' in baseRow ? { server_url: `https://mcp-${tag()}.example.com/v1` } : {}),
               ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
               ...('cluster_key' in baseRow ? { cluster_key: `cluster-${tag()}` } : {}),
+              ...('comment_external_id' in baseRow ? { comment_external_id: `cmt-${tag()}` } : {}),
+              ...('external_user_id_hash' in baseRow ? { external_user_id_hash: hex64() } : {}),
               ...('seq_no' in baseRow
                 ? (() => {
                     const nextSeq = ++freshSeqNo;
@@ -15747,6 +15933,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_punch_items' && 'code' in baseRow ? { code: `PL-${String(++freshSeqNo).padStart(3, '0')}` } : {}),
               ...(table === 'ludy_projects.project_handovers' && 'handover_number' in baseRow
                 ? { handover_number: `HO-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_projects.project_equipment_checkouts' && 'checkout_number' in baseRow
+                ? { checkout_number: `EQC-${String(++freshSeqNo).padStart(3, '0')}` }
                 : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),

@@ -1914,6 +1914,17 @@ export const giftCardSendExpiryReminder = defineCommand({
 
     const party = await resolveCanonicalPartyForWrite(ctx, card.party_id);
     const email = party.email?.trim() ?? '';
+    const normalizedEmail = email.toLowerCase();
+    if (input.expectedRecipientEmail !== undefined) {
+      const expectedEmail = input.expectedRecipientEmail.trim().toLowerCase();
+      if (!normalizedEmail || normalizedEmail !== expectedEmail) {
+        throw new DomainError(
+          'GIFT_CARD_RECIPIENT_CHANGED',
+          409,
+          'Địa chỉ email nhận nhắc hạn của khách hàng đã thay đổi kể từ lúc tạo đề xuất; vui lòng tạo lại đề xuất mới',
+        );
+      }
+    }
     if (!email || !email.includes('@')) {
       throw new DomainError('GIFT_CARD_NO_EMAIL', 422, 'Khách hàng chưa có địa chỉ email để gửi nhắc hạn thẻ');
     }

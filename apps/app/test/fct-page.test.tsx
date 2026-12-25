@@ -207,7 +207,9 @@ async function renderFct(opts: {
   path?: string;
 }): Promise<string> {
   cache.current.clear();
-  cache.current.setQueryData(['org', 'get'], { role: opts.role ?? 'owner' });
+  const routePath = opts.path ?? '/acme/accounting/fct';
+  const routeSlug = routePath.split('/')[1] || 'acme';
+  cache.current.setQueryData(['org', 'get'], { slug: routeSlug, role: opts.role ?? 'owner' });
   cache.current.setQueryData(['financeTax', 'fctPeriod'], SAMPLE_REPORT);
   if (opts.suggest) {
     cache.current.setQueryData(['financeTax', 'fctSuggest'], opts.suggest);
