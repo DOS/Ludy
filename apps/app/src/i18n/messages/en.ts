@@ -57679,6 +57679,7 @@ export const en = {
         },
         entitlement: {
           list: "List the organization's AI coworker entitlements",
+          manage_check: "Check admin permission and current state of an organization's AI coworker entitlement before provisioning",
           set: "Update an organization's AI coworker entitlement",
         },
         kill_switch: {
@@ -57687,6 +57688,7 @@ export const en = {
         provision: {
           record: "Record that the gateway created or removed an organization's Gm agent (provisioning sweep)",
           notify: "Tell an organization's owners and admins that its Gm agent keeps failing to be made or ended, and take the notice back once it works (provisioning sweep)",
+          reconcile_due: "Check whether a booting AI coworker is still due for grant reconciliation before calling the gateway (provisioning sweep)",
           removal_due: "Check whether an organization's Gm agent is still due for removal before deleting it at the gateway (provisioning sweep)",
         },
         thread: {

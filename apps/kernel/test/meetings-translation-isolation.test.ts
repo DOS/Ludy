@@ -333,8 +333,6 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_export_template.sql',
       // #7291 (hand-off queue of gateway agents): org_purge restates the full table list, adding one statement that moves a held gateway agent id to ludy_kernel.coworker_agent_end before the rows go.
       'ludy_kernel_coworker_agent_end.sql',
-      // #7289 (multi-role coworker provisioning): org_purge restates the full table list to queue all 4 provisionable coworker roles (gm, finance, sales, marketing) into ludy_kernel.coworker_agent_end.
-      'ludy_kernel_coworker_provision_roles.sql',
       // #7659 (retry state of the org provisioning sweep): org_purge restates the full table list with ludy_kernel.coworker_provision_retry added.
       'ludy_kernel_coworker_provision_retry.sql',
       // #7656 (member notes metadata): org_purge restates the full table list with ludy_notes.note_meta added before ludy_notes.note.
@@ -517,6 +515,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_csat_testimonials.sql',
       // #12507 (Wave G3 customer referral codes & automated reward vouchers): org_purge restates the full table list adding ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program ahead of ludy_crm.promo_redemption, preserving the meetings translation policy intact.
       'ludy_crm_referral_rewards.sql',
+      // #7289 (multi-role coworker provisioning): org_purge restates the full table list to queue all 4 provisionable coworker roles (gm, finance, sales, marketing) into ludy_kernel.coworker_agent_end.
+      'ludy_kernel_coworker_provision_roles.sql',
     ]);
   });
 });

@@ -117,9 +117,9 @@ describe('turning a coworker on from the AI team screen (#7319)', () => {
       expect(html.match(/data-testid="coworker-entitlement-off"/g)).toHaveLength(2);
       expect(html).toContain(msgs.enable);
       expect(html).toContain(msgs.manualAdvanced);
-      // All 4 rows tuck manual UUID inputs inside a closed <details> disclosure by default.
+      // All 4 rows tuck manual UUID inputs inside a closed Collapsible disclosure by default.
       expect(html.match(/data-testid="coworker-entitlement-manual"/g)).toHaveLength(4);
-      expect(html).not.toContain('<details open');
+      expect(html).not.toContain('data-open');
     }
   });
 

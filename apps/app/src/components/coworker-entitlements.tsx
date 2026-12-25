@@ -11,6 +11,7 @@ import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@ludy/ui/components/collapsible';
 import { Input } from '@ludy/ui/components/input';
 import { ErrorText, LoadError } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -273,12 +274,14 @@ function EntitlementRow({
             {save.isSuccess && !save.isPending ? t('saved') : ''}
           </p>
           {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-          <details className="rounded-md border border-border/60 px-2.5 py-1.5" data-testid="coworker-entitlement-manual">
-            <summary className="flex min-h-11 cursor-pointer select-none items-center py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-0">
+          <Collapsible className="rounded-md border border-border/60 px-2.5 py-1.5" data-testid="coworker-entitlement-manual">
+            <CollapsibleTrigger className="flex min-h-11 w-full cursor-pointer select-none items-center justify-between py-1 text-left text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-0">
               {t('manualAdvanced')}
-            </summary>
-            <div className="pt-2">{manualForm}</div>
-          </details>
+            </CollapsibleTrigger>
+            <CollapsibleContent keepMounted>
+              <div className="pt-2">{manualForm}</div>
+            </CollapsibleContent>
+          </Collapsible>
         </div>
       ) : (
         manualForm

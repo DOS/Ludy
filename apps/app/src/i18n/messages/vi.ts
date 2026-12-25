@@ -57712,6 +57712,7 @@ export const vi = {
         },
         entitlement: {
           list: 'Xem danh sách kích hoạt đồng nghiệp AI của tổ chức',
+          manage_check: 'Kiểm tra quyền quản trị và trạng thái hiện tại của đồng nghiệp AI trước khi cấp phát',
           set: 'Cập nhật trạng thái kích hoạt đồng nghiệp AI của tổ chức',
         },
         kill_switch: {
@@ -57720,6 +57721,7 @@ export const vi = {
         provision: {
           record: 'Ghi nhận cổng AI đã tạo hoặc gỡ agent Gm của tổ chức (đợt quét cấp phát)',
           notify: 'Báo cho chủ sở hữu và quản trị viên của tổ chức rằng agent Gm cứ chưa tạo hoặc gỡ được, và rút thông báo khi đã được (đợt quét cấp phát)',
+          reconcile_due: 'Kiểm tra đồng nghiệp AI đang khởi tạo còn cần đồng bộ mã cấp quyền trước khi gọi cổng AI (đợt quét cấp phát)',
           removal_due: 'Kiểm tra agent Gm của tổ chức còn cần gỡ trước khi xóa ở cổng AI (đợt quét cấp phát)',
         },
         thread: {
