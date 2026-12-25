@@ -18,11 +18,11 @@ import {
   type HrAttendanceExceptionWorkbenchBatchApproveCleanResult,
   type HrAttendanceExceptionWorkbenchCapRiskDetail,
   type HrAttendanceExceptionWorkbenchItem,
-  type HrAttendanceExceptionWorkbenchPayrollStatus,
   type HrAttendanceExceptionWorkbenchReadInput,
   type HrAttendanceExceptionWorkbenchReadResult,
   type HrAttendanceExceptionWorkbenchSkippedItem,
-  type HrAttendanceExceptionWorkbenchTimesheetStatus,
+  type HrAttendanceWorkbenchPayrollStatus,
+  type HrAttendanceWorkbenchTimesheetStatus,
   type HrAttendanceWorkbenchViewerCapability,
   type LocalizationPack,
 } from '@ludy/kernel-contract';
@@ -42,6 +42,7 @@ import {
   loadShiftNormalHoursForEmployeeDates,
 } from './overtime-caps.ts';
 import { isoDate as iso, monthEnd, monthStart } from './payroll-dates.ts';
+import { lockOvertimeRun } from './payroll-run.ts';
 import { resolveSelfEmployee, STAFF_ROLES } from './self-helpers.ts';
 import { loadVisibleEmployees } from './shifts.ts';
 import { loadDepartmentNameMap } from './stage6b-shared.ts';
@@ -54,6 +55,7 @@ const MAX_BUCKET_ROWS = 200;
 const FINALIZED_PAYROLL_STATUSES = ['approved', 'paid', 'closed'] as const;
 const PENDING_CORRECTION_STATUSES = ['pending', 'pending_l1', 'pending_final'] as const;
 const PENDING_OT_STATUSES = ['pending_l1', 'pending_final'] as const;
+const GEOFENCE_ANOMALY_STATUSES = ['out_of_zone', 'unverified'] as const;
 const HR_OVERTIME_PHYSICAL_MONTH_MAX_HOURS = money(744);
 
 const forbiddenWorkbenchError = () =>
@@ -89,10 +91,25 @@ function shiftDateDays(isoDay: string, deltaDays: number): Date {
   return new Date(base.getTime() + deltaDays * 86_400_000);
 }
 
+// Matches canonical assertValidCheckPair in attendance-corrections.ts (0..24h inclusive).
 function isValidCheckPair(checkIn: Date | null, checkOut: Date | null): boolean {
   if (!checkIn || !checkOut) return true;
   const diffMs = checkOut.getTime() - checkIn.getTime();
-  return diffMs > 0 && diffMs <= 24 * 60 * 60 * 1000;
+  return diffMs >= 0 && diffMs <= 24 * 60 * 60 * 1000;
+}
+
+function isGeofenceAnomalyStatus(status: string | null | undefined): boolean {
+  return status === 'out_of_zone' || status === 'unverified';
+}
+
+async function lockOvertimeEmployeeYear(
+  trx: Trx,
+  orgId: string,
+  employeeId: string,
+  year: string,
+): Promise<void> {
+  const key = `hr_ot_emp_year:${orgId.toLowerCase()}:${employeeId.toLowerCase()}:${year}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
 interface TenantLocaleInfo {
@@ -145,7 +162,6 @@ async function resolveWorkbenchScope(
   options: {
     requestedEntityId?: string | undefined;
     requestedDepartmentId?: string | undefined;
-    todayDate: string;
     allowBranchManagerOnly: boolean;
   },
 ): Promise<WorkbenchCallerScope> {
@@ -156,6 +172,7 @@ async function resolveWorkbenchScope(
   }
   const isAdmin = role === 'owner' || role === 'admin';
 
+  // Match Postgres RLS `is_active_operational_l1_delegate` and `resolveOperationalL1Authority` date basis.
   const delegationToday = vietnamToday(ctx.now);
   const [leScope, selfEmp, directManagedDepts, activeDelegations, managedLocs] = await Promise.all([
     readCtxLeScope(ctx.trx),
@@ -367,7 +384,7 @@ function toCapRiskDetail(
   };
 }
 
-function normalizePayrollStatus(raw: string | undefined): HrAttendanceExceptionWorkbenchPayrollStatus {
+function normalizePayrollStatus(raw: string | undefined): HrAttendanceWorkbenchPayrollStatus {
   if (
     raw === 'draft' ||
     raw === 'calculated' ||
@@ -380,7 +397,7 @@ function normalizePayrollStatus(raw: string | undefined): HrAttendanceExceptionW
   return 'none';
 }
 
-function normalizeTimesheetStatus(raw: string | undefined): HrAttendanceExceptionWorkbenchTimesheetStatus {
+function normalizeTimesheetStatus(raw: string | undefined): HrAttendanceWorkbenchTimesheetStatus {
   if (raw === 'draft' || raw === 'published' || raw === 'locked') {
     return raw;
   }
@@ -407,12 +424,12 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
     const scope = await resolveWorkbenchScope(ctx, {
       requestedEntityId: parsed.legalEntityId,
       requestedDepartmentId: parsed.departmentId,
-      todayDate: todayInOrgTz,
       allowBranchManagerOnly: true,
     });
 
-    const deptFilterIds: string[] | null = parsed.departmentId
-      ? [parsed.departmentId]
+    const explicitDeptId = parsed.departmentId ?? null;
+    const deptBucketFilterIds: string[] | null = explicitDeptId
+      ? [explicitDeptId]
       : scope.isAdmin
         ? null
         : [...scope.actionableDeptIds];
@@ -432,6 +449,7 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       correctionRows,
       overtimeRows,
       visibleEmps,
+      entityAggregateCounts,
     ] = await Promise.all([
       readOvertimeSettings(ctx.trx, ctx.orgId),
       ctx.trx
@@ -451,56 +469,58 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
         .limit(1)
         .executeTakeFirst(),
       scope.isAdmin
-        ? ctx.trx
-            .selectFrom('ludy_hr.attendance_log as al')
-            .innerJoin('ludy_hr.payroll_employee as e', (join) =>
-              join.onRef('e.org_id', '=', 'al.org_id').onRef('e.id', '=', 'al.employee_id'),
-            )
-            .select([
-              'al.id',
-              'al.employee_id',
-              'al.work_date',
-              'al.checked_in_at',
-              'al.checked_out_at',
-              'al.status',
-              'al.geofence_status',
-              'al.checkout_geofence_status',
-              'al.exception_status',
-              'al.work_location_id',
-              'al.created_at',
-              'e.display_name',
-              'e.department_id',
-            ])
-            .where('al.org_id', '=', ctx.orgId)
-            .where('al.legal_entity_id', '=', scope.legalEntityId)
-            .where('al.work_date', '>=', start)
-            .where('al.work_date', '<=', end)
-            .where('e.erased_at', 'is', null)
-            .where((eb) =>
-              eb.or([
-                eb('al.status', '=', 'missing_checkout'),
-                eb.and([
-                  eb('al.checked_in_at', 'is not', null),
-                  eb('al.checked_out_at', 'is', null),
-                  eb('al.work_date', '<', todayInOrgTz),
-                ]),
-                eb('al.exception_status', '=', 'pending'),
-                eb.and([
-                  eb.or([
-                    eb('al.geofence_status', '=', 'outside'),
-                    eb('al.checkout_geofence_status', '=', 'outside'),
+        ? (async () => {
+            let q = ctx.trx
+              .selectFrom('ludy_hr.attendance_log as al')
+              .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+                join.onRef('e.org_id', '=', 'al.org_id').onRef('e.id', '=', 'al.employee_id'),
+              )
+              .select([
+                'al.id',
+                'al.employee_id',
+                'al.work_date',
+                'al.checked_in_at',
+                'al.checked_out_at',
+                'al.status',
+                'al.geofence_status',
+                'al.checkout_geofence_status',
+                'al.exception_status',
+                'al.work_location_id',
+                'al.created_at',
+                'e.display_name',
+                'e.department_id',
+              ])
+              .where('al.org_id', '=', ctx.orgId)
+              .where('al.legal_entity_id', '=', scope.legalEntityId)
+              .where('al.work_date', '>=', start)
+              .where('al.work_date', '<=', end)
+              .where('e.erased_at', 'is', null)
+              .where((eb) =>
+                eb.or([
+                  eb('al.status', '=', 'missing_checkout'),
+                  eb.and([
+                    eb('al.checked_in_at', 'is not', null),
+                    eb('al.checked_out_at', 'is', null),
+                    eb('al.work_date', '<', todayInOrgTz),
                   ]),
-                  eb.or([
-                    eb('al.exception_status', 'is', null),
-                    eb('al.exception_status', '=', 'pending'),
+                  eb('al.exception_status', '=', 'pending'),
+                  eb.and([
+                    eb.or([
+                      eb('al.geofence_status', 'in', [...GEOFENCE_ANOMALY_STATUSES]),
+                      eb('al.checkout_geofence_status', 'in', [...GEOFENCE_ANOMALY_STATUSES]),
+                    ]),
+                    eb.or([
+                      eb('al.exception_status', 'is', null),
+                      eb('al.exception_status', '=', 'pending'),
+                    ]),
                   ]),
                 ]),
-              ]),
-            )
-            .orderBy('al.work_date', 'desc')
-            .orderBy('al.id', 'asc')
-            .limit(MAX_BUCKET_ROWS * 2)
-            .execute()
+              );
+            if (explicitDeptId) {
+              q = q.where('e.department_id', '=', explicitDeptId);
+            }
+            return q.orderBy('al.work_date', 'desc').orderBy('al.id', 'asc').limit(MAX_BUCKET_ROWS * 2).execute();
+          })()
         : Promise.resolve([]),
       !scope.isAdmin && scope.managedLocationIds.size > 0
         ? ctx.trx
@@ -534,8 +554,8 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
                 eb('al.exception_status', '=', 'pending'),
                 eb.and([
                   eb.or([
-                    eb('al.geofence_status', '=', 'outside'),
-                    eb('al.checkout_geofence_status', '=', 'outside'),
+                    eb('al.geofence_status', 'in', [...GEOFENCE_ANOMALY_STATUSES]),
+                    eb('al.checkout_geofence_status', 'in', [...GEOFENCE_ANOMALY_STATUSES]),
                   ]),
                   eb.or([
                     eb('al.exception_status', 'is', null),
@@ -561,6 +581,7 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
                 'kop.employee_id',
                 'kop.punch_kind',
                 'kop.device_recorded_at',
+                'kop.pin_verified',
                 'kop.review_status',
                 'kop.created_at',
                 'kd.work_location_id',
@@ -599,8 +620,8 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
               .where('c.attendance_date', '>=', start)
               .where('c.attendance_date', '<=', end)
               .where('c.status', 'in', [...PENDING_CORRECTION_STATUSES]);
-            if (!scope.isAdmin) {
-              q = q.where('c.department_id', 'in', [...scope.actionableDeptIds]);
+            if (deptBucketFilterIds) {
+              q = q.where('c.department_id', 'in', deptBucketFilterIds);
             }
             return q.orderBy('c.attendance_date', 'desc').orderBy('c.id', 'asc').limit(MAX_BUCKET_ROWS).execute();
           })()
@@ -629,36 +650,108 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
               .where('ot.legal_entity_id', '=', scope.legalEntityId)
               .where('ot.month', '=', month)
               .where('ot.status', 'in', [...PENDING_OT_STATUSES]);
-            if (!scope.isAdmin) {
-              q = q.where('ot.department_id', 'in', [...scope.actionableDeptIds]);
+            if (deptBucketFilterIds) {
+              q = q.where('ot.department_id', 'in', deptBucketFilterIds);
             }
             return q.orderBy('ot.work_date', 'desc').orderBy('ot.id', 'asc').limit(MAX_BUCKET_ROWS).execute();
           })()
         : Promise.resolve([]),
       scope.isAdmin ? Promise.resolve([]) : loadVisibleEmployees(ctx.trx, ctx.orgId, scope.legalEntityId),
+      // Uncapped exact entity-level blocker aggregates for admin `canLockTimesheet` accuracy.
+      scope.isAdmin
+        ? Promise.all([
+            ctx.trx
+              .selectFrom('ludy_hr.attendance_log as al')
+              .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+                join.onRef('e.org_id', '=', 'al.org_id').onRef('e.id', '=', 'al.employee_id'),
+              )
+              .select([
+                sql<string>`count(*) FILTER (WHERE al.status = 'missing_checkout' OR (al.checked_in_at IS NOT NULL AND al.checked_out_at IS NULL AND al.work_date < ${todayInOrgTz}::date))`.as(
+                  'missing_checkout',
+                ),
+                sql<string>`count(*) FILTER (WHERE al.exception_status = 'pending' OR ((al.geofence_status IN ('out_of_zone', 'unverified') OR al.checkout_geofence_status IN ('out_of_zone', 'unverified')) AND (al.exception_status IS NULL OR al.exception_status = 'pending')))`.as(
+                  'geofence_anomaly',
+                ),
+              ])
+              .where('al.org_id', '=', ctx.orgId)
+              .where('al.legal_entity_id', '=', scope.legalEntityId)
+              .where('al.work_date', '>=', start)
+              .where('al.work_date', '<=', end)
+              .where('e.erased_at', 'is', null)
+              .executeTakeFirstOrThrow(),
+            ctx.trx
+              .selectFrom('ludy_hr.attendance_correction_request')
+              .select(sql<string>`count(*)`.as('n'))
+              .where('org_id', '=', ctx.orgId)
+              .where('legal_entity_id', '=', scope.legalEntityId)
+              .where('attendance_date', '>=', start)
+              .where('attendance_date', '<=', end)
+              .where('status', 'in', [...PENDING_CORRECTION_STATUSES])
+              .executeTakeFirstOrThrow(),
+            ctx.trx
+              .selectFrom('ludy_hr.overtime_request')
+              .select(sql<string>`count(*)`.as('n'))
+              .where('org_id', '=', ctx.orgId)
+              .where('legal_entity_id', '=', scope.legalEntityId)
+              .where('month', '=', month)
+              .where('status', 'in', [...PENDING_OT_STATUSES])
+              .executeTakeFirstOrThrow(),
+          ])
+        : Promise.resolve(null),
     ]);
 
-    const confirmationRows = periodRow && canReadDeptItems
-      ? await (async () => {
-          let q = ctx.trx
-            .selectFrom('ludy_hr.timesheet_confirmation as tc')
-            .select([
-              'tc.id',
-              'tc.employee_id',
-              'tc.department_id',
-              'tc.missing_checkout_count',
-              'tc.status',
-              'tc.disputed_at',
-              'tc.created_at',
-            ])
-            .where('tc.org_id', '=', ctx.orgId)
-            .where('tc.period_id', '=', periodRow.id);
-          if (!scope.isAdmin) {
-            q = q.where('tc.department_id', 'in', [...scope.actionableDeptIds]);
-          }
-          return q.orderBy('tc.created_at', 'desc').orderBy('tc.id', 'asc').limit(MAX_BUCKET_ROWS * 2).execute();
-        })()
-      : [];
+    const confirmationRows =
+      periodRow && canReadDeptItems
+        ? await (async () => {
+            if (scope.isAdmin) {
+              return ctx.trx
+                .selectFrom('ludy_hr.timesheet_confirmation as tc')
+                .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+                  join.onRef('e.org_id', '=', 'tc.org_id').onRef('e.id', '=', 'tc.employee_id'),
+                )
+                .select([
+                  'tc.id',
+                  'tc.employee_id',
+                  'tc.department_id',
+                  'tc.missing_checkout_count',
+                  'tc.status',
+                  'tc.disputed_at',
+                  'tc.created_at',
+                  'e.display_name as emp_display_name',
+                  'e.status as emp_status',
+                  'e.erased_at as emp_erased_at',
+                ])
+                .where('tc.org_id', '=', ctx.orgId)
+                .where('tc.period_id', '=', periodRow.id)
+                .orderBy('tc.created_at', 'desc')
+                .orderBy('tc.id', 'asc')
+                .execute();
+            }
+            const nonAdminRows = await ctx.trx
+              .selectFrom('ludy_hr.timesheet_confirmation as tc')
+              .select([
+                'tc.id',
+                'tc.employee_id',
+                'tc.department_id',
+                'tc.missing_checkout_count',
+                'tc.status',
+                'tc.disputed_at',
+                'tc.created_at',
+              ])
+              .where('tc.org_id', '=', ctx.orgId)
+              .where('tc.period_id', '=', periodRow.id)
+              .where('tc.department_id', 'in', deptBucketFilterIds ?? [...scope.actionableDeptIds])
+              .orderBy('tc.created_at', 'desc')
+              .orderBy('tc.id', 'asc')
+              .execute();
+            return nonAdminRows.map((r) => ({
+              ...r,
+              emp_display_name: null as string | null,
+              emp_status: 'active' as string,
+              emp_erased_at: null as Date | null,
+            }));
+          })()
+        : [];
 
     // Filter kiosk offline punches to the requested month in orgTimezone.
     const monthKioskPunches = kioskOfflineRows.filter(
@@ -676,6 +769,15 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
         departmentId: r.department_id,
         erased: false,
       });
+    }
+    for (const r of confirmationRows) {
+      if (r.emp_display_name !== null) {
+        empMeta.set(r.employee_id, {
+          displayName: r.emp_erased_at !== null ? HR_ERASED_NAME : r.emp_display_name,
+          departmentId: r.department_id,
+          erased: r.emp_erased_at !== null,
+        });
+      }
     }
     for (const r of correctionRows) {
       if (!empMeta.has(r.employee_id)) {
@@ -696,27 +798,40 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       }
     }
 
-    // Batch-resolve any remaining employee metadata for admin (kiosk punches + timesheet confirmations).
+    // Batch-resolve any remaining employee metadata for admin (kiosk punches) and pending_final correction logs.
     const missingEmpIds = new Set<string>();
     if (scope.isAdmin) {
       for (const r of monthKioskPunches) {
         if (!empMeta.has(r.employee_id)) missingEmpIds.add(r.employee_id);
       }
-      for (const r of confirmationRows) {
-        if (!empMeta.has(r.employee_id)) missingEmpIds.add(r.employee_id);
-      }
     }
+
+    const finalCorrectionEmpIds = scope.isAdmin
+      ? [...new Set(correctionRows.filter((c) => c.status === 'pending_final').map((c) => c.employee_id))]
+      : [];
+    const finalCorrectionDates = scope.isAdmin
+      ? [...new Set(correctionRows.filter((c) => c.status === 'pending_final').map((c) => iso(c.attendance_date)))]
+      : [];
 
     const otEmpIds = [...new Set(overtimeRows.map((r) => r.employee_id))];
     const otWorkDates = [...new Set(overtimeRows.map((r) => iso(r.work_date)))];
 
-    const [extraAdminEmps, approvedOtBaseline, shiftHoursMap] = await Promise.all([
+    const [extraAdminEmps, correctionExistingLogs, approvedOtBaseline, shiftHoursMap] = await Promise.all([
       scope.isAdmin && missingEmpIds.size > 0
         ? ctx.trx
             .selectFrom('ludy_hr.payroll_employee')
             .select(['id', 'display_name', 'department_id', 'erased_at'])
             .where('org_id', '=', ctx.orgId)
             .where('id', 'in', [...missingEmpIds])
+            .execute()
+        : Promise.resolve([]),
+      finalCorrectionEmpIds.length > 0 && finalCorrectionDates.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.attendance_log')
+            .select(['employee_id', 'work_date', 'checked_in_at', 'checked_out_at'])
+            .where('org_id', '=', ctx.orgId)
+            .where('employee_id', 'in', finalCorrectionEmpIds)
+            .where('work_date', 'in', finalCorrectionDates)
             .execute()
         : Promise.resolve([]),
       !locale.isGlobal && otEmpIds.length > 0
@@ -738,6 +853,10 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
         erased: e.erased_at !== null,
       });
     }
+
+    const corrLogByEmpDate = new Map(
+      correctionExistingLogs.map((l) => [`${l.employee_id}:${iso(l.work_date)}`, l]),
+    );
 
     const allDeptIds = new Set<string>();
     const allLocationIds = new Set<string>();
@@ -782,12 +901,15 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
     const payrollLocked = (FINALIZED_PAYROLL_STATUSES as readonly string[]).includes(payrollRunStatus);
 
     const allItems: HrAttendanceExceptionWorkbenchItem[] = [];
-    const entityMissingCheckoutIds = new Set<string>();
-    const entityAnomalyIds = new Set<string>();
 
-    const matchesDepartmentFilter = (deptId: string | null): boolean => {
-      if (!deptFilterIds) return true;
-      return deptId !== null && deptFilterIds.includes(deptId);
+    // Location-scoped rows (attendance_log & kiosk_offline_punch) filter by department ONLY when explicitly asked.
+    const matchesExplicitDeptFilter = (deptId: string | null): boolean =>
+      explicitDeptId === null || deptId === explicitDeptId;
+
+    // Department-scoped rows (corrections, OT, timesheet confirmations) enforce caller's department scope.
+    const matchesDeptBucketFilter = (deptId: string | null): boolean => {
+      if (!deptBucketFilterIds) return true;
+      return deptId !== null && deptBucketFilterIds.includes(deptId);
     };
 
     // 1 & 2. Missing checkout + Geofence/exception anomalies from attendance_log
@@ -809,8 +931,10 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       const isMissingCheckout =
         row.status === 'missing_checkout' ||
         (row.checked_in_at !== null && row.checked_out_at === null && workDate < todayInOrgTz);
+      const checkInGeoAnomaly = isGeofenceAnomalyStatus(row.geofence_status);
+      const checkOutGeoAnomaly = isGeofenceAnomalyStatus(row.checkout_geofence_status);
       const isGeofenceOutside =
-        (row.geofence_status === 'outside' || row.checkout_geofence_status === 'outside') &&
+        (checkInGeoAnomaly || checkOutGeoAnomaly) &&
         row.exception_status !== 'approved' &&
         row.exception_status !== 'rejected';
       const isExceptionPending = row.exception_status === 'pending';
@@ -819,77 +943,76 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       const locName = row.work_location_id ? (locationMap.get(row.work_location_id)?.name ?? null) : null;
       const deptName = row.resolvedDeptId ? (deptMap.get(row.resolvedDeptId)?.name ?? null) : null;
 
-      if (isMissingCheckout) {
-        entityMissingCheckoutIds.add(row.id);
+      if (isMissingCheckout && matchesExplicitDeptFilter(row.resolvedDeptId)) {
         missingCheckoutEmpIdsFromLogs.add(row.employee_id);
-        if (matchesDepartmentFilter(row.resolvedDeptId)) {
-          allItems.push({
-            id: `missing_checkout:${row.id}`,
-            bucket: 'missing_checkout',
-            sourceId: row.id,
-            employeeId: row.employee_id,
-            employeeName: row.resolvedName,
-            departmentId: row.resolvedDeptId,
-            departmentName: deptName,
-            workLocationId: row.work_location_id,
-            workLocationName: locName,
-            workDate,
-            status: row.status,
-            hours: null,
-            canAct: scope.isAdmin && !timesheetLocked && !payrollLocked,
-            isSelf,
-            batchEligible: false,
-            capRisk: false,
-            capNearRisk: false,
-            capRiskDetail: null,
-            anomalyKind: null,
-            correctionKind: null,
-            dayType: null,
-            isNight: null,
-            creditToCompOff: null,
-            cleanMatch: null,
-            missingCheckoutCount: 1,
-            checkedInAt: isoTsNullable(row.checked_in_at),
-            checkedOutAt: isoTsNullable(row.checked_out_at),
-            createdAt: isoTs(row.created_at),
-          });
-        }
+        allItems.push({
+          id: `missing_checkout:${row.id}`,
+          bucket: 'missing_checkout',
+          sourceId: row.id,
+          employeeId: row.employee_id,
+          employeeName: row.resolvedName,
+          departmentId: row.resolvedDeptId,
+          departmentName: deptName,
+          workLocationId: row.work_location_id,
+          workLocationName: locName,
+          workDate,
+          status: row.status,
+          hours: null,
+          canAct: scope.isAdmin && !timesheetLocked && !payrollLocked,
+          isSelf,
+          batchEligible: false,
+          capRisk: false,
+          capNearRisk: false,
+          capRiskDetail: null,
+          anomalyKind: null,
+          correctionKind: null,
+          dayType: null,
+          isNight: null,
+          creditToCompOff: null,
+          cleanMatch: null,
+          missingCheckoutCount: 1,
+          checkedInAt: isoTsNullable(row.checked_in_at),
+          checkedOutAt: isoTsNullable(row.checked_out_at),
+          createdAt: isoTs(row.created_at),
+        });
       }
 
-      if (isGeofenceOutside || isExceptionPending) {
-        entityAnomalyIds.add(`log:${row.id}`);
-        if (matchesDepartmentFilter(row.resolvedDeptId)) {
-          allItems.push({
-            id: `geofence_kiosk_anomaly:log:${row.id}`,
-            bucket: 'geofence_kiosk_anomaly',
-            sourceId: row.id,
-            employeeId: row.employee_id,
-            employeeName: row.resolvedName,
-            departmentId: row.resolvedDeptId,
-            departmentName: deptName,
-            workLocationId: row.work_location_id,
-            workLocationName: locName,
-            workDate,
-            status: row.exception_status ?? row.geofence_status,
-            hours: null,
-            canAct: scope.isAdmin && !isSelf && !timesheetLocked && !payrollLocked,
-            isSelf,
-            batchEligible: false,
-            capRisk: false,
-            capNearRisk: false,
-            capRiskDetail: null,
-            anomalyKind: isGeofenceOutside ? 'geofence_outside' : 'attendance_exception_pending',
-            correctionKind: null,
-            dayType: null,
-            isNight: null,
-            creditToCompOff: null,
-            cleanMatch: null,
-            missingCheckoutCount: null,
-            checkedInAt: isoTsNullable(row.checked_in_at),
-            checkedOutAt: isoTsNullable(row.checked_out_at),
-            createdAt: isoTs(row.created_at),
-          });
-        }
+      if ((isGeofenceOutside || isExceptionPending) && matchesExplicitDeptFilter(row.resolvedDeptId)) {
+        const anomalyStatusFallback = checkInGeoAnomaly
+          ? row.geofence_status
+          : checkOutGeoAnomaly && row.checkout_geofence_status
+            ? row.checkout_geofence_status
+            : row.geofence_status;
+        allItems.push({
+          id: `geofence_kiosk_anomaly:log:${row.id}`,
+          bucket: 'geofence_kiosk_anomaly',
+          sourceId: row.id,
+          employeeId: row.employee_id,
+          employeeName: row.resolvedName,
+          departmentId: row.resolvedDeptId,
+          departmentName: deptName,
+          workLocationId: row.work_location_id,
+          workLocationName: locName,
+          workDate,
+          status: row.exception_status ?? anomalyStatusFallback,
+          hours: null,
+          canAct: scope.isAdmin && !isSelf && !timesheetLocked && !payrollLocked,
+          isSelf,
+          batchEligible: false,
+          capRisk: false,
+          capNearRisk: false,
+          capRiskDetail: null,
+          anomalyKind: isGeofenceOutside ? 'geofence_outside' : 'attendance_exception_pending',
+          correctionKind: null,
+          dayType: null,
+          isNight: null,
+          creditToCompOff: null,
+          cleanMatch: null,
+          missingCheckoutCount: null,
+          checkedInAt: isoTsNullable(row.checked_in_at),
+          checkedOutAt: isoTsNullable(row.checked_out_at),
+          createdAt: isoTs(row.created_at),
+        });
       }
     }
 
@@ -899,7 +1022,7 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
         if (tc.missing_checkout_count <= 0) continue;
         if (missingCheckoutEmpIdsFromLogs.has(tc.employee_id)) continue;
         const deptId = resolveEmpDeptId(tc.employee_id, tc.department_id);
-        if (!matchesDepartmentFilter(deptId)) continue;
+        if (!matchesDeptBucketFilter(deptId)) continue;
         const isSelf = scope.callerEmployeeId !== null && tc.employee_id === scope.callerEmployeeId;
         allItems.push({
           id: `missing_checkout:tc:${tc.id}`,
@@ -934,13 +1057,14 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       }
     }
 
-    // 2b. Pending kiosk offline punches
+    // 2b. Pending kiosk offline punches (location-scoped; filter by department only if explicitly requested)
+    let entityMonthKioskPendingCount = 0;
     for (const punch of monthKioskPunches) {
       const empInfo = empMeta.get(punch.employee_id);
       if (empInfo?.erased) continue;
-      entityAnomalyIds.add(`kiosk:${punch.id}`);
+      entityMonthKioskPendingCount += 1;
       const deptId = resolveEmpDeptId(punch.employee_id);
-      if (!matchesDepartmentFilter(deptId)) continue;
+      if (!matchesExplicitDeptFilter(deptId)) continue;
       const isSelf = scope.callerEmployeeId !== null && punch.employee_id === scope.callerEmployeeId;
       const locName = punch.work_location_id ? (locationMap.get(punch.work_location_id)?.name ?? null) : null;
       const workDate = localDateInTimeZone(new Date(punch.device_recorded_at), locale.orgTimezone);
@@ -962,7 +1086,9 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
           !timesheetLocked &&
           !payrollLocked &&
           (scope.isAdmin ||
-            (punch.work_location_id !== null && scope.managedLocationIds.has(punch.work_location_id))),
+            (punch.pin_verified &&
+              punch.work_location_id !== null &&
+              scope.managedLocationIds.has(punch.work_location_id))),
         isSelf,
         batchEligible: false,
         capRisk: false,
@@ -982,11 +1108,9 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
     }
 
     // 3. Pending attendance corrections
-    let entityPendingCorrectionCount = 0;
     for (const row of correctionRows) {
-      entityPendingCorrectionCount += 1;
       const deptId = resolveEmpDeptId(row.employee_id, row.department_id);
-      if (!matchesDepartmentFilter(deptId)) continue;
+      if (!matchesDeptBucketFilter(deptId)) continue;
       const erased = row.employee_name === null;
       const isSelf = scope.callerEmployeeId !== null && row.employee_id === scope.callerEmployeeId;
       const isL1Status = row.status === 'pending' || row.status === 'pending_l1';
@@ -997,6 +1121,15 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
         !timesheetLocked &&
         !payrollLocked &&
         (scope.isAdmin || (isL1Status && hasDeptAuthority));
+
+      let validFinalPair = true;
+      if (canAct && scope.isAdmin && row.status === 'pending_final') {
+        const workDate = iso(row.attendance_date);
+        const existingLog = corrLogByEmpDate.get(`${row.employee_id}:${workDate}`);
+        const nextCheckIn = row.requested_check_in ?? existingLog?.checked_in_at ?? null;
+        const nextCheckOut = row.requested_check_out ?? existingLog?.checked_out_at ?? null;
+        validFinalPair = isValidCheckPair(nextCheckIn, nextCheckOut);
+      }
 
       allItems.push({
         id: `attendance_correction:${row.id}`,
@@ -1013,7 +1146,7 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
         hours: null,
         canAct,
         isSelf,
-        batchEligible: canAct,
+        batchEligible: canAct && validFinalPair,
         capRisk: false,
         capNearRisk: false,
         capRiskDetail: null,
@@ -1031,11 +1164,9 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
     }
 
     // 4. Pending overtime requests (with VN Art. 107 evaluation; suppressed on Global orgs)
-    let entityPendingOvertimeCount = 0;
     for (const row of overtimeRows) {
-      entityPendingOvertimeCount += 1;
       const deptId = resolveEmpDeptId(row.employee_id, row.department_id);
-      if (!matchesDepartmentFilter(deptId)) continue;
+      if (!matchesDeptBucketFilter(deptId)) continue;
       const erased = row.employee_name === null;
       const isSelf = scope.callerEmployeeId !== null && row.employee_id === scope.callerEmployeeId;
       const workDate = iso(row.work_date);
@@ -1099,22 +1230,38 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       });
     }
 
-    // 5. Timesheet disputes + unconfirmed counts
+    // 5. Timesheet disputes + unconfirmed counts + active stale-snapshot missing checkouts
     let entityDisputedCount = 0;
     let entityUnconfirmedCount = 0;
-    let entitySnapshotMissingCheckoutCount = 0;
+    let entityActiveSnapshotMissingCheckoutCount = 0;
     let scopedUnconfirmedCount = 0;
+    let scopedExtraSnapshotMissingCheckoutCount = 0;
+    let disputedEmitted = 0;
     for (const tc of confirmationRows) {
       const empInfo = empMeta.get(tc.employee_id);
-      if (empInfo?.erased) continue;
+      const isErased = tc.emp_erased_at !== null || empInfo?.erased === true;
+      if (isErased) continue;
       if (tc.status === 'disputed') entityDisputedCount += 1;
       if (tc.status === 'pending') entityUnconfirmedCount += 1;
-      if (tc.missing_checkout_count > 0) entitySnapshotMissingCheckoutCount += 1;
+      const isActiveEmp = tc.emp_status === 'active';
+      if (isActiveEmp && tc.missing_checkout_count > 0) {
+        entityActiveSnapshotMissingCheckoutCount += 1;
+      }
 
       const deptId = resolveEmpDeptId(tc.employee_id, tc.department_id);
-      if (!matchesDepartmentFilter(deptId)) continue;
+      if (!matchesDeptBucketFilter(deptId)) continue;
       if (tc.status === 'pending') scopedUnconfirmedCount += 1;
+      if (
+        scope.isAdmin &&
+        isActiveEmp &&
+        tc.missing_checkout_count > 0 &&
+        !missingCheckoutEmpIdsFromLogs.has(tc.employee_id)
+      ) {
+        scopedExtraSnapshotMissingCheckoutCount += 1;
+      }
       if (tc.status !== 'disputed') continue;
+      if (disputedEmitted >= MAX_BUCKET_ROWS) continue;
+      disputedEmitted += 1;
 
       const isSelf = scope.callerEmployeeId !== null && tc.employee_id === scope.callerEmployeeId;
       const hasDeptAuthority = deptId !== null && scope.actionableDeptIds.has(deptId);
@@ -1178,15 +1325,45 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       ? allItems.filter((item) => item.bucket === parsed.bucket)
       : allItems;
 
-    const scopedBlockerCount = counts.total + scopedUnconfirmedCount;
-    const entityBlockerCount =
-      entityMissingCheckoutIds.size +
-      entitySnapshotMissingCheckoutCount +
-      entityAnomalyIds.size +
-      entityPendingCorrectionCount +
-      entityPendingOvertimeCount +
-      entityDisputedCount +
-      entityUnconfirmedCount;
+    // Exact readiness counts: for unfiltered admin views, use uncapped SQL aggregates so
+    // `blockerCount` and `canLockTimesheet` stay 100% consistent even above MAX_BUCKET_ROWS.
+    const readinessMissingCheckout =
+      scope.isAdmin && !explicitDeptId && entityAggregateCounts
+        ? Number(entityAggregateCounts[0].missing_checkout) + scopedExtraSnapshotMissingCheckoutCount
+        : counts.missing_checkout + scopedExtraSnapshotMissingCheckoutCount;
+    const readinessGeofenceKiosk =
+      scope.isAdmin && !explicitDeptId && entityAggregateCounts
+        ? Number(entityAggregateCounts[0].geofence_anomaly) + entityMonthKioskPendingCount
+        : counts.geofence_kiosk_anomaly;
+    const readinessPendingCorrection =
+      scope.isAdmin && !explicitDeptId && entityAggregateCounts
+        ? Number(entityAggregateCounts[1].n)
+        : counts.attendance_correction;
+    const readinessPendingOvertime =
+      scope.isAdmin && !explicitDeptId && entityAggregateCounts
+        ? Number(entityAggregateCounts[2].n)
+        : counts.pending_overtime;
+    const readinessDisputed =
+      scope.isAdmin && !explicitDeptId ? entityDisputedCount : counts.timesheet_dispute;
+
+    const scopedBlockerCount =
+      readinessMissingCheckout +
+      readinessGeofenceKiosk +
+      readinessPendingCorrection +
+      readinessPendingOvertime +
+      readinessDisputed +
+      scopedUnconfirmedCount;
+
+    const entityBlockerCount = entityAggregateCounts
+      ? Number(entityAggregateCounts[0].missing_checkout) +
+        Number(entityAggregateCounts[0].geofence_anomaly) +
+        entityMonthKioskPendingCount +
+        Number(entityAggregateCounts[1].n) +
+        Number(entityAggregateCounts[2].n) +
+        entityActiveSnapshotMissingCheckoutCount +
+        entityDisputedCount +
+        entityUnconfirmedCount
+      : scopedBlockerCount;
 
     const canLockTimesheet =
       scope.isAdmin &&
@@ -1206,11 +1383,11 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       items: filteredItems,
       prePayrollReadiness: {
         blockerCount: scopedBlockerCount,
-        missingCheckoutCount: counts.missing_checkout,
-        geofenceKioskAnomalyCount: counts.geofence_kiosk_anomaly,
-        pendingCorrectionCount: counts.attendance_correction,
-        pendingOvertimeCount: counts.pending_overtime,
-        disputedTimesheetCount: counts.timesheet_dispute,
+        missingCheckoutCount: readinessMissingCheckout,
+        geofenceKioskAnomalyCount: readinessGeofenceKiosk,
+        pendingCorrectionCount: readinessPendingCorrection,
+        pendingOvertimeCount: readinessPendingOvertime,
+        disputedTimesheetCount: readinessDisputed,
         unconfirmedTimesheetCount: scopedUnconfirmedCount,
         timesheetPeriodId: periodRow?.id ?? null,
         timesheetStatus,
@@ -1236,17 +1413,21 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
   ): Promise<HrAttendanceExceptionWorkbenchBatchApproveCleanResult> => {
     const parsed = zHrAttendanceExceptionWorkbenchBatchApproveCleanInput.parse(input);
     const locale = await loadTenantLocaleInfo(ctx.trx, ctx.orgId);
-    const todayInOrgTz = localDateInTimeZone(ctx.now, locale.orgTimezone);
     const year = parsed.month.slice(0, 4);
 
     const scope = await resolveWorkbenchScope(ctx, {
       requestedEntityId: parsed.legalEntityId,
-      todayDate: todayInOrgTz,
       allowBranchManagerOnly: false,
     });
 
     const uniqueCorrectionIds = [...new Set(parsed.correctionIds)];
     const uniqueOvertimeIds = [...new Set(parsed.overtimeIds)];
+
+    // Acquire month-level OT run lock BEFORE reading OT rows or approved baselines so concurrent
+    // batch or single OT approvals cannot race past VN Art. 107 caps (matches lock order of approve_final).
+    if (uniqueOvertimeIds.length > 0) {
+      await lockOvertimeRun(ctx.trx, ctx.orgId, scope.legalEntityId, parsed.month);
+    }
 
     const [otSettings, periodRow, lockedPayrollRun, correctionRows, overtimeRows] = await Promise.all([
       readOvertimeSettings(ctx.trx, ctx.orgId),
@@ -1308,27 +1489,41 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
         : Promise.resolve([]),
     ]);
 
+    // Serialize annual Art. 107 cap checks across different months of the same year per employee (sorted order).
+    const otEmpIds = [...new Set(overtimeRows.map((o) => o.employee_id))].sort();
+    if (!locale.isGlobal && otEmpIds.length > 0) {
+      for (const empId of otEmpIds) {
+        await lockOvertimeEmployeeYear(ctx.trx, ctx.orgId, empId, year);
+      }
+    }
+
     const periodOrPayrollLocked = periodRow?.status === 'locked' || lockedPayrollRun !== undefined;
 
-    // Batch-load existing attendance logs for final-approval check-in/out validation (admin only).
+    // Batch-load existing attendance logs + employee current legal entities for final-approval validation (admin).
     const finalCorrectionEmpIds = scope.isAdmin
       ? [...new Set(correctionRows.filter((c) => c.status === 'pending_final').map((c) => c.employee_id))]
       : [];
     const finalCorrectionDates = scope.isAdmin
       ? [...new Set(correctionRows.filter((c) => c.status === 'pending_final').map((c) => iso(c.attendance_date)))]
       : [];
-
-    const otEmpIds = [...new Set(overtimeRows.map((o) => o.employee_id))];
     const otWorkDates = [...new Set(overtimeRows.map((o) => iso(o.work_date)))];
 
-    const [existingCorrectionLogs, approvedOtBaseline, shiftHoursMap] = await Promise.all([
+    const [existingCorrectionLogs, finalCorrectionEmps, approvedOtBaseline, shiftHoursMap] = await Promise.all([
       finalCorrectionEmpIds.length > 0 && finalCorrectionDates.length > 0
         ? ctx.trx
             .selectFrom('ludy_hr.attendance_log')
-            .select(['employee_id', 'work_date', 'checked_in_at', 'checked_out_at'])
+            .select(['employee_id', 'legal_entity_id', 'work_date', 'checked_in_at', 'checked_out_at'])
             .where('org_id', '=', ctx.orgId)
             .where('employee_id', 'in', finalCorrectionEmpIds)
             .where('work_date', 'in', finalCorrectionDates)
+            .execute()
+        : Promise.resolve([]),
+      finalCorrectionEmpIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.payroll_employee')
+            .select(['id', 'legal_entity_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', 'in', finalCorrectionEmpIds)
             .execute()
         : Promise.resolve([]),
       otEmpIds.length > 0
@@ -1343,6 +1538,28 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
         : Promise.resolve(new Map<string, DecimalValue>()),
     ]);
 
+    // Check finalized payroll runs across any transferred employee/log legal entities for final corrections.
+    const extraEntityIds = new Set<string>();
+    for (const e of finalCorrectionEmps) {
+      if (e.legal_entity_id !== scope.legalEntityId) extraEntityIds.add(e.legal_entity_id);
+    }
+    for (const l of existingCorrectionLogs) {
+      if (l.legal_entity_id !== scope.legalEntityId) extraEntityIds.add(l.legal_entity_id);
+    }
+    const lockedExtraEntities = new Set<string>();
+    if (extraEntityIds.size > 0) {
+      const extraRuns = await ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['legal_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', 'in', [...extraEntityIds])
+        .where('month', '=', parsed.month)
+        .where('status', 'in', [...FINALIZED_PAYROLL_STATUSES])
+        .execute();
+      for (const r of extraRuns) lockedExtraEntities.add(r.legal_entity_id);
+    }
+
+    const empCurrentEntityMap = new Map(finalCorrectionEmps.map((e) => [e.id, e.legal_entity_id]));
     const logByEmpDate = new Map(
       existingCorrectionLogs.map((l) => [`${l.employee_id}:${iso(l.work_date)}`, l]),
     );
@@ -1406,6 +1623,14 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
         approvedCorrectionIds.push(row.id);
       } else {
         const existingLog = logByEmpDate.get(`${row.employee_id}:${rowWorkDate}`);
+        const empEntityId = empCurrentEntityMap.get(row.employee_id);
+        if (
+          (empEntityId && lockedExtraEntities.has(empEntityId)) ||
+          (existingLog && lockedExtraEntities.has(existingLog.legal_entity_id))
+        ) {
+          skipped.push({ kind: 'attendance_correction', id, reason: 'period_or_payroll_locked' });
+          continue;
+        }
         const nextCheckIn = row.requested_check_in ?? existingLog?.checked_in_at ?? null;
         const nextCheckOut = row.requested_check_out ?? existingLog?.checked_out_at ?? null;
         if (!isValidCheckPair(nextCheckIn, nextCheckOut)) {

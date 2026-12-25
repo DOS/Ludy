@@ -160,6 +160,7 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
     const admin = await person('admin', `Admin ${tag}`);
     const mgrA = await person('mgra', `Truong Phong A ${tag}`);
     const mgrB = await person('mgrb', `Truong Phong B ${tag}`);
+    const branchMgr = await person('branchmgr', `Quan Ly Chi Nhanh ${tag}`);
     const delegateA = await person('dela', `Uy Quyen A ${tag}`);
     const staffA1 = await person('a1', `Nguyen Van An ${tag}`);
     const staffA2 = await person('a2', `Tran Thi Binh ${tag}`);
@@ -183,8 +184,9 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
               ($1, $6, 'member'),
               ($1, $7, 'member'),
               ($1, $8, 'member'),
-              ($1, $9, 'viewer')`,
-      [orgId, admin, mgrA, mgrB, delegateA, staffA1, staffA2, staffB1, viewer],
+              ($1, $9, 'member'),
+              ($1, $10, 'viewer')`,
+      [orgId, admin, mgrA, mgrB, branchMgr, delegateA, staffA1, staffA2, staffB1, viewer],
     );
 
     const legalEntityId = (
@@ -248,6 +250,7 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       admin,
       mgrA,
       mgrB,
+      branchMgr,
       delegateA,
       staffA1,
       staffA2,
@@ -301,13 +304,13 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       [o.orgId, o.legalEntityId, empA1],
     );
 
-    // 2a. Seed geofence outside anomaly on attendance_log for empA2 on 2026-04-09
+    // 2a. Seed geofence out_of_zone anomaly on attendance_log for empA2 on 2026-04-09
     await adminPool.query(
       `INSERT INTO ludy_hr.attendance_log (
          org_id, legal_entity_id, employee_id, work_date, checked_in_at, checked_out_at,
-         status, check_in_method, geofence_status, exception_status
+         worked_minutes, status, check_in_method, geofence_status, exception_status
        ) VALUES ($1, $2, $3, '2026-04-09', '2026-04-09T01:30:00Z', '2026-04-09T10:30:00Z',
-                 'present', 'mobile_gps', 'outside', 'pending')`,
+                 540, 'present', 'web', 'out_of_zone', 'pending')`,
       [o.orgId, o.legalEntityId, empA2],
     );
 
@@ -357,12 +360,13 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       asUser(o.staffA2),
     );
 
-    // 4b. Art. 107 monthly cap breach for empB1: seed 36h approved OT + submit 6h pending (42h > 40h)
+    // 4b. Art. 107 monthly cap breach for empB1: seed 36h approved OT (20h + 16h <= 24h CHECK) + submit 6h pending (42h > 40h)
     await adminPool.query(
       `INSERT INTO ludy_hr.overtime_request (
          org_id, legal_entity_id, employee_id, department_id, month, work_date, hours,
          day_type, is_night, status, reason
-       ) VALUES ($1, $2, $3, $4, '2026-04', '2026-04-04', '36.00', 'weekend', false, 'approved', 'Da duyet truoc')`,
+       ) VALUES ($1, $2, $3, $4, '2026-04', '2026-04-04', '20.00', 'weekend', false, 'approved', 'Da duyet dot 1'),
+                ($1, $2, $3, $4, '2026-04', '2026-04-05', '16.00', 'weekend', false, 'approved', 'Da duyet dot 2')`,
       [o.orgId, o.legalEntityId, empB1, deptB.departmentId],
     );
     const breachOt = await o.exec<HrSelfOvertimeSubmitResult>(
@@ -419,6 +423,15 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       timesheet_dispute: 1,
       total: 7,
       cleanApprovableCount: 2, // corr + cleanOt (breachOt excluded because capRisk=true)
+    });
+
+    const geoLogItem = full.items.find(
+      (i) => i.bucket === 'geofence_kiosk_anomaly' && i.employeeId === empA2,
+    );
+    expect(geoLogItem).toMatchObject({
+      anomalyKind: 'geofence_outside',
+      status: 'pending',
+      canAct: true,
     });
 
     const cleanOtItem = full.items.find((i) => i.sourceId === cleanOt.requestId);
@@ -573,13 +586,14 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       asUser(o.owner),
     );
 
-    // Seed 30h approved OT for empA1 in 2026-04.
+    // Seed 30h approved OT for empA1 in 2026-04 (15h + 15h respecting hours <= 24 CHECK).
     const alreadyApprovedOtId = (
       await adminPool.query<{ id: string }>(
         `INSERT INTO ludy_hr.overtime_request (
            org_id, legal_entity_id, employee_id, month, work_date, hours,
            day_type, is_night, status, reason
-         ) VALUES ($1, $2, $3, '2026-04', '2026-04-03', '30.00', 'weekend', false, 'approved', 'Da duyet')
+         ) VALUES ($1, $2, $3, '2026-04', '2026-04-03', '15.00', 'weekend', false, 'approved', 'Da duyet dot 1'),
+                  ($1, $2, $3, '2026-04', '2026-04-04', '15.00', 'weekend', false, 'approved', 'Da duyet dot 2')
          RETURNING id`,
         [o.orgId, o.legalEntityId, empA1],
       )
@@ -694,12 +708,13 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       baseWage: '5000',
     });
 
-    // Seed 38h approved OT + 8h pending OT (= 46h > 40h VN monthly cap) on Global US org.
+    // Seed 38h approved OT (20h + 18h <= 24h CHECK) + 8h pending OT (= 46h > 40h VN monthly cap) on Global US org.
     await adminPool.query(
       `INSERT INTO ludy_hr.overtime_request (
          org_id, legal_entity_id, employee_id, month, work_date, hours,
          day_type, is_night, status, reason
-       ) VALUES ($1, $2, $3, '2026-04', '2026-04-04', '38.00', 'weekend', false, 'approved', 'Prior OT')`,
+       ) VALUES ($1, $2, $3, '2026-04', '2026-04-04', '20.00', 'weekend', false, 'approved', 'Prior OT 1'),
+                ($1, $2, $3, '2026-04', '2026-04-05', '18.00', 'weekend', false, 'approved', 'Prior OT 2')`,
       [usOrg.orgId, usOrg.legalEntityId, usEmp],
     );
     const over40Ot = await usOrg.exec<HrSelfOvertimeSubmitResult>(
@@ -777,9 +792,49 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
 
     await o.addEmp({ name: 'Mgr A', userId: o.mgrA, departmentId: deptA.departmentId });
     await o.addEmp({ name: 'Delegate A', userId: o.delegateA, departmentId: deptA.departmentId });
-    await o.addEmp({ name: 'Staff A1', userId: o.staffA1, departmentId: deptA.departmentId });
+    const empA1 = await o.addEmp({ name: 'Staff A1', userId: o.staffA1, departmentId: deptA.departmentId });
     await o.addEmp({ name: 'Staff A2', userId: o.staffA2, departmentId: deptA.departmentId });
     await o.addEmp({ name: 'Staff B1', userId: o.staffB1, departmentId: deptB.departmentId });
+
+    // Branch work location managed by branchMgr (no managed departments) to verify branch_manager scope.
+    const branchLocId = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_hr.work_location (
+           org_id, legal_entity_id, code, name, manager_user_id
+         ) VALUES ($1, $2, 'BR1', 'Chi nhanh 1', $3)
+         RETURNING id`,
+        [o.orgId, o.legalEntityId, o.branchMgr],
+      )
+    ).rows[0]!.id;
+    const branchLogId = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_hr.attendance_log (
+           org_id, legal_entity_id, employee_id, work_location_id, work_date,
+           checked_in_at, checked_out_at, status, check_in_method
+         ) VALUES ($1, $2, $3, $4, '2026-04-08', '2026-04-08T01:30:00Z', NULL, 'missing_checkout', 'web')
+         RETURNING id`,
+        [o.orgId, o.legalEntityId, empA1, branchLocId],
+      )
+    ).rows[0]!.id;
+    const branchKioskId = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_hr.kiosk_device (
+           org_id, legal_entity_id, work_location_id, device_name, token_sha256, status
+         ) VALUES ($1, $2, $3, 'Kiosk CN1', $4, 'active')
+         RETURNING id`,
+        [o.orgId, o.legalEntityId, branchLocId, randomBytes(32).toString('hex')],
+      )
+    ).rows[0]!.id;
+    const branchPunchId = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_hr.kiosk_offline_punch (
+           org_id, legal_entity_id, kiosk_device_id, employee_id, client_punch_id,
+           punch_kind, device_recorded_at, server_received_at, clock_skew_seconds, pin_verified, review_status
+         ) VALUES ($1, $2, $3, $4, $5, 'check_in', '2026-04-10T01:15:00Z', '2026-04-10T02:00:00Z', 0, true, 'pending')
+         RETURNING id`,
+        [o.orgId, o.legalEntityId, branchKioskId, empA1, randomUUID()],
+      )
+    ).rows[0]!.id;
 
     // Active hr_operational delegation from mgrA -> delegateA spanning today.
     const todayVn = vietnamToday(new Date());
@@ -919,6 +974,31 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       )
     ).rows[0]?.status;
     expect(otAStatus).toBe('pending_final');
+
+    // 4b. Branch manager (managed location, zero managed departments) sees branch missing_checkout + kiosk offline punch
+    //     and cannot call batch_approve_clean (403).
+    const branchRead = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.branchMgr,
+      'hr.attendance.exception_workbench.read',
+      { month: '2026-04', legalEntityId: o.legalEntityId },
+    );
+    expect(branchRead.viewerCapability).toBe('branch_manager');
+    expect(branchRead.counts.missing_checkout).toBe(1);
+    expect(branchRead.counts.geofence_kiosk_anomaly).toBe(1);
+    expect(branchRead.items.map((i) => i.sourceId).sort()).toEqual([branchLogId, branchPunchId].sort());
+    const branchPunchItem = branchRead.items.find((i) => i.sourceId === branchPunchId);
+    expect(branchPunchItem).toMatchObject({
+      anomalyKind: 'kiosk_offline_pending',
+      canAct: true,
+    });
+    await expect(
+      o.exec(
+        o.branchMgr,
+        'hr.attendance.exception_workbench.batch_approve_clean',
+        { month: '2026-04', legalEntityId: o.legalEntityId, correctionIds: [corrA.requestId] },
+        asUser(o.branchMgr),
+      ),
+    ).rejects.toMatchObject({ status: 403 });
 
     // 5. le_scope isolation: create a branch legal entity and restrict admin ctx_le_scope to it.
     const branchLe = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {

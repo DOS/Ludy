@@ -153,7 +153,7 @@ export function localMonthInTimeZone(now: Date, timeZone: string): string {
   return localDateInTimeZone(now, timeZone).slice(0, 7);
 }
 
-export const zHrAttendanceExceptionWorkbenchReadInput = z.object({
+export const zHrAttendanceExceptionWorkbenchReadInput = z.strictObject({
   month: zHrWorkbenchMonth.optional(),
   legalEntityId: zId.optional(),
   departmentId: zId.optional(),
@@ -261,7 +261,7 @@ export const zHrAttendanceExceptionWorkbenchReadResult = z.object({
 export type HrAttendanceExceptionWorkbenchReadResult = z.infer<typeof zHrAttendanceExceptionWorkbenchReadResult>;
 
 export const zHrAttendanceExceptionWorkbenchBatchApproveCleanInput = z
-  .object({
+  .strictObject({
     month: zHrWorkbenchMonth,
     legalEntityId: zId.optional(),
     correctionIds: z.array(zId).max(HR_ATTENDANCE_WORKBENCH_BATCH_MAX_ITEMS).default([]),
