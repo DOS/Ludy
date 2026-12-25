@@ -216,7 +216,7 @@ suite(
         {
           code: 'EQ-RENT-01',
           name: 'Máy nén khí 50L',
-          category: 'compressor',
+          category: 'machinery',
           ownershipKind: 'rented',
           serialNumber: 'SECRET-SN-881122',
           vendorName: 'Thuê máy Hoàng Minh',
@@ -233,7 +233,7 @@ suite(
           projectId: proj.projectId,
           assetId: assetRented.asset.id,
           checkoutNumber: 'EQC-OVERDUE',
-          custodianName: 'Trần Văn Bảo 0988776655',
+          custodianName: 'Trần Văn Bảo 0987654321',
           checkedOutAt: checkedOut21DaysAgoIso,
           expectedReturnDate: fiveDaysAgo,
           checkoutCondition: 'good',
@@ -298,7 +298,7 @@ suite(
         {
           code: 'EQ-MNT-03',
           name: 'Máy phát điện 5kVA',
-          category: 'generator',
+          category: 'machinery',
           ownershipKind: 'owned',
           status: 'maintenance',
         },
@@ -347,7 +347,7 @@ suite(
       expect(serializedSource).not.toContain('SECRET-SN-881122');
       expect(serializedSource).not.toContain('SECRET-SN-992233');
       expect(serializedSource).not.toContain('Trần Văn Bảo');
-      expect(serializedSource).not.toContain('0988776655');
+      expect(serializedSource).not.toContain('0987654321');
       expect(serializedSource).not.toContain('bao@site.test');
       expect(serializedSource).not.toContain('0912345678');
       expect(serializedSource).not.toContain('tuan@vendor.test');

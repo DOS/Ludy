@@ -170,6 +170,7 @@ export async function prepareProjectEquipmentAdvisor(
     deterministicFindings: source.deterministicFindings,
     deterministicAuditChecklist: source.deterministicAuditChecklist,
     deterministicProposals: source.deterministicProposals,
+    notesEnabled: source.notesEnabled,
   };
 
   const buildResult = (

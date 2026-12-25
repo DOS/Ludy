@@ -259,6 +259,7 @@ export interface ProjectEquipmentAdvisorSource {
   deterministicFindings: ProjectEquipmentAdvisorFinding[];
   deterministicAuditChecklist: string;
   deterministicProposals: ProjectEquipmentAdvisorProposal[];
+  notesEnabled: boolean;
   aiAllowed: boolean;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
@@ -509,8 +510,9 @@ function amountFreeFindingTitleForTask(
 function buildDeterministicProposals(args: {
   locale: 'vi' | 'en';
   findings: readonly ProjectEquipmentAdvisorFinding[];
+  notesEnabled: boolean;
 }): ProjectEquipmentAdvisorProposal[] {
-  const { locale, findings } = args;
+  const { locale, findings, notesEnabled } = args;
   if (findings.length === 0) return [];
 
   const groups = new Map<
@@ -562,6 +564,7 @@ function buildDeterministicProposals(args: {
         : 'low';
 
     const isAuditNoteOnly =
+      notesEnabled &&
       categories.every(
         (c) =>
           c === 'idle_rental_burn' ||
@@ -894,8 +897,16 @@ export const projectEquipmentAdvisorSource = defineQuery({
             WHEN c.status = 'checked_out' AND a.ownership_kind = 'rented' THEN 2
             WHEN c.status = 'returned' AND c.return_condition = 'damaged' THEN 3
             WHEN c.status = 'returned' AND c.rental_total > 0 AND c.expense_id IS NULL THEN 4
-            WHEN c.status = 'checked_out' THEN 5
-            ELSE 6
+            WHEN c.status IN ('returned', 'lost_damaged') AND NOT EXISTS (
+              SELECT 1
+              FROM ludy_projects.project_equipment_photos p
+              WHERE p.org_id = c.org_id
+                AND p.project_id = c.project_id
+                AND p.checkout_id = c.id
+                AND p.kind IN ('return', 'damage')
+            ) THEN 5
+            WHEN c.status = 'checked_out' THEN 6
+            ELSE 7
           END ASC,
           c.expected_return_date ASC NULLS LAST,
           c.checked_out_at ASC,
@@ -1087,7 +1098,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
         accruedRentalBurn: accruedBurn,
         rentalTotal: canManage ? formatMoney2(money(row.rental_total)) : null,
         currency: row.currency,
-        hasExpense: row.expense_id !== null,
+        hasExpense: canManage ? row.expense_id !== null : false,
         checkoutPhotoCount: Number(row.checkout_photo_count ?? 0),
         returnPhotoCount: Number(row.return_photo_count ?? 0),
         damagePhotoCount: Number(row.damage_photo_count ?? 0),
@@ -1121,7 +1132,9 @@ export const projectEquipmentAdvisorSource = defineQuery({
     const rentedActiveCheckouts = Number(coStat?.rented_active_checkouts ?? 0);
     const missingPhotoCount = Number(coStat?.missing_photo_count ?? 0);
     const damagedOrLostCount = Number(coStat?.damaged_or_lost_count ?? 0);
-    const unrecordedRentalExpenseCount = Number(coStat?.unrecorded_rental_expense_count ?? 0);
+    const unrecordedRentalExpenseCount = canManage
+      ? Number(coStat?.unrecorded_rental_expense_count ?? 0)
+      : 0;
     const longMaintenanceAssetCount = Number(assetStat?.long_maintenance_asset_count ?? 0);
 
     // -------------------------------------------------------------------------
@@ -1239,7 +1252,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
         }
 
         const hasPositiveRentalTotal = rawRow ? money(rawRow.rental_total).greaterThan(ZERO) : false;
-        if (hasPositiveRentalTotal && !co.hasExpense) {
+        if (canManage && hasPositiveRentalTotal && !co.hasExpense) {
           const amountClauseEn =
             canManage && co.rentalTotal !== null
               ? ` (${co.rentalTotal} ${co.currency})`
@@ -1343,6 +1356,9 @@ export const projectEquipmentAdvisorSource = defineQuery({
       infoCount,
     };
 
+    const notesEnabled =
+      ctx.installed('notes') && (!ctx.appEnabled || (await ctx.appEnabled('notes')));
+
     const deterministicSummary = buildDeterministicSummary({ locale, verdict, stats });
     const deterministicHighlights = buildDeterministicHighlights({
       locale,
@@ -1360,6 +1376,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
     const deterministicProposals = buildDeterministicProposals({
       locale,
       findings: boundedFindings,
+      notesEnabled,
     });
 
     return {
@@ -1380,6 +1397,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
       deterministicFindings: boundedFindings,
       deterministicAuditChecklist,
       deterministicProposals,
+      notesEnabled,
       aiAllowed: aiAccess.reason !== 'forbidden',
       aiStopped: aiAccess.reason === 'paused' || aiMeta.aiStopped,
       aiBudgetSpent: aiAccess.reason === 'budget' || aiMeta.aiBudgetSpent,

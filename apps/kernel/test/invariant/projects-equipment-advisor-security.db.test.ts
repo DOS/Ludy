@@ -291,7 +291,7 @@ suite(
           vendorName: 'Cửa hàng Minh Trí',
           dailyRentalRate: '350000.00',
           currency: 'VND',
-          notes: 'Liên hệ anh Hùng 0901122334 hung@secret.test',
+          notes: 'Liên hệ anh Hùng 0900000001 hung@secret.test',
         },
       );
       const assetB = await exec<ProjectEquipmentAssetMutateResult>(
@@ -312,7 +312,7 @@ suite(
         {
           code: 'EQ-OTH-1',
           name: 'Máy phát điện Org B',
-          category: 'generator',
+          category: 'machinery',
           ownershipKind: 'rented',
           dailyRentalRate: '500000.00',
           currency: 'VND',
@@ -327,7 +327,7 @@ suite(
           projectId: projA.projectId,
           assetId: assetA.asset.id,
           checkoutNumber: 'EQC-INV-A1',
-          custodianName: 'Nguyễn Minh Quân 0911223344',
+          custodianName: 'Nguyễn Minh Quân 0912345678',
           checkedOutAt: checkedOut21DaysAgoIso,
           expectedReturnDate: fiveDaysAgo,
           checkoutCondition: 'good',
@@ -450,14 +450,17 @@ suite(
         deterministicAuditChecklist: memberSource.deterministicAuditChecklist,
         deterministicProposals: memberSource.deterministicProposals,
       });
+      expect(memberSource.stats.unrecordedRentalExpenseCount).toBe(0);
+      expect(memberSource.verifiedCategories).not.toContain('unrecorded_rental_expense');
+      expect(memberSource.checkouts.every((c) => c.hasExpense === false)).toBe(true);
       for (const secret of [
         '350000',
         '7350000',
         'INV-SECRET-SERIAL-778899',
         'Nguyễn Minh Quân',
-        '0911223344',
+        '0912345678',
         'quan@site.test',
-        '0901122334',
+        '0900000001',
         'hung@secret.test',
       ]) {
         expect(JSON.stringify(memberSource)).not.toContain(secret);
@@ -543,9 +546,9 @@ suite(
       for (const secret of [
         'INV-SECRET-SERIAL-778899',
         'Nguyễn Minh Quân',
-        '0911223344',
+        '0912345678',
         'quan@site.test',
-        '0901122334',
+        '0900000001',
         'hung@secret.test',
       ]) {
         expect(JSON.stringify(ownerSource)).not.toContain(secret);
