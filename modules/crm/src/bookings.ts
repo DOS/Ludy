@@ -478,7 +478,7 @@ export const bookingConfirm = defineCommand({
       return { bookingId: booking.id, status: 'refused', refusal };
     };
 
-    if (hosts.length === 0 || !booking.visitor_name || !booking.email) return refuse('unavailable');
+    if (type.max_attendees > 1 || hosts.length === 0 || !booking.visitor_name || !booking.email) return refuse('unavailable');
     const start = new Date(booking.starts_at).getTime();
     const end = new Date(booking.ends_at).getTime();
     const picked = await checkAndPickHosts(ctx, type, hosts, start, end);
@@ -1127,6 +1127,9 @@ export const bookingCreate = defineCommand({
     const type = await ctx.trx.selectFrom('ludy_crm.event_type').selectAll().where('org_id', '=', ctx.orgId).where('id', '=', input.eventTypeId).executeTakeFirst();
     if (!type) throw new DomainError('EVENT_TYPE_NOT_FOUND', 404, 'Không tìm thấy loại lịch hẹn này');
     if (!type.active) throw new DomainError('BOOKING_TIME_UNAVAILABLE', 409, 'Loại lịch hẹn này đã ngừng nhận đặt lịch');
+    if (type.max_attendees > 1) {
+      throw new DomainError('BOOKING_TIME_UNAVAILABLE', 409, 'Loại lịch hẹn nhóm cần đăng ký trực tiếp qua buổi học nhóm');
+    }
     if (ctx.role !== 'owner' && ctx.role !== 'admin' && type.host_user_id !== userId) {
       throw new DomainError('BOOKING_HOST_FORBIDDEN', 403, 'Bạn chỉ tạo được lịch hẹn cho loại lịch hẹn do chính mình chủ trì');
     }

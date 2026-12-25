@@ -416,6 +416,18 @@ function createStubRuntime() {
       output: { lead: 'Da em gui anh/chi thong tin goi dich vu hien tai a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
     }),
+    groupSessionWaitlistOffer: async () => ({
+      output: { lead: 'Da em xin bao tin vui la lop hoc dang co cho trong a.', closing: 'Anh/chi phan hoi som de ben em giu suat nhe.' },
+      usage: zeroUsage,
+    }),
+    giftCardExpiry: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin the qua tang sap het han a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
+    giftCardPromo: async () => ({
+      output: { headline: 'Tang the qua tang dien tu tinh te', bodyLead: 'Lua chon qua tang thiet thuc, de su dung trong dip dac biet.', cta: 'Nhan tin dat the ngay' },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
@@ -2039,6 +2051,14 @@ function createStubRuntime() {
         summary: 'The raise for E1 takes effect on 2026-10-01: gross pay goes from 4000.00 USD to 5000.00 USD.',
         highlights: ['E1 moves from D1 to D2 and gross pay rises by 25.00%.'],
         nextActions: ['Review the change for E1 before approval.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrLeaveCalendarBrief: async () => ({
+      output: {
+        summary: 'From 2026-10-01 to 2026-10-14, D1 drops to 50% coverage on 2026-10-05 with 2 of 4 teammates out.',
+        highlights: ['E1 in D1 has waited 54h and starts on 2026-10-03.'],
+        nextActions: ['Review pending request for E1 and arrange backup coverage in D1.'],
       },
       usage: zeroUsage,
     }),

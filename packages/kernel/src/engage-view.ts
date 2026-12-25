@@ -124,6 +124,10 @@ export async function engageAboutOf(
       return crmRetainerRenewalAbout(trx, orgId, p);
     case 'crm.service_pack.send_renewal_approved':
       return crmServicePackRenewalAbout(trx, orgId, p);
+    case 'crm.group_session.send_waitlist_offer_approved':
+      return crmGroupSessionWaitlistOfferAbout(trx, orgId, p);
+    case 'crm.gift_card.send_expiry_reminder_approved':
+      return crmGiftCardExpiryReminderAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -1595,6 +1599,108 @@ async function crmServicePackRenewalAbout(trx: Transaction<Database>, orgId: str
   push(out, 'servicePack', `${row.name}${row.status !== 'active' ? ` [${row.status}]` : ''}`, 160);
   push(out, 'servicePackRemaining', `${row.remaining_sessions}/${row.total_sessions}`, 40);
   if (row.expires_at) push(out, 'servicePackExpiresAt', row.expires_at.slice(0, 10), 40);
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  push(out, 'partyEmail', row.party_email);
+  if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  return out;
+}
+
+// Group session waitlist seat-opening offer (#12628, Wave H2): reads the authoritative session title, start time,
+// current confirmed/max capacity, and waitlisted attendee contact from the database for human approval.
+async function crmGroupSessionWaitlistOfferAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const registrationId = idOf(p.registrationId);
+  if (!registrationId) return [];
+  const { rows } = await sql<{
+    session_title: string;
+    session_status: string;
+    starts_at: string;
+    max_attendees: number;
+    confirmed_count: number;
+    visitor_name: string | null;
+    email: string | null;
+    reg_status: string;
+    party_erased_at: Date | string | null;
+  }>`
+    SELECT gs.title AS session_title,
+           gs.status AS session_status,
+           to_char(gs.starts_at AT TIME ZONE 'UTC', ${ISO_UTC}) AS starts_at,
+           gs.max_attendees,
+           (
+             SELECT count(*)::int
+               FROM ludy_crm.group_session_registration c
+              WHERE c.org_id = gs.org_id
+                AND c.session_id = gs.id
+                AND c.status IN ('confirmed', 'checked_in', 'no_show')
+                AND NOT (
+                  c.status = 'confirmed'
+                  AND c.deposit_status = 'pending'
+                  AND c.deposit_expires_at IS NOT NULL
+                  AND c.deposit_expires_at <= pg_catalog.now()
+                )
+           ) AS confirmed_count,
+           r.visitor_name,
+           r.email,
+           r.status AS reg_status,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.group_session_registration r
+      JOIN ludy_crm.group_session gs ON gs.org_id = r.org_id AND gs.id = r.session_id
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = r.org_id AND pt0.id = r.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE r.org_id = ${orgId}::uuid
+       AND r.id = ${registrationId}::uuid
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'groupSession', `${row.session_title}${row.session_status !== 'scheduled' ? ` [${row.session_status}]` : ''}`, 160);
+  push(out, 'groupSessionStartsAt', row.starts_at, 40);
+  push(out, 'groupSessionCapacity', `${row.confirmed_count}/${row.max_attendees}`, 40);
+  if (row.visitor_name) {
+    const suffix = row.party_erased_at ? ' [WARNING: erased]' : row.reg_status !== 'waitlisted' ? ` [${row.reg_status}]` : '';
+    push(out, 'guest', `${row.visitor_name}${suffix}`);
+  }
+  push(out, 'guestEmail', row.email);
+  return out;
+}
+
+async function crmGiftCardExpiryReminderAbout(trx: Transaction<Database>, orgId: string, payload: Record<string, unknown>): Promise<About> {
+  const giftCardId = idOf(payload.giftCardId);
+  if (!giftCardId) return [];
+  const { rows } = await sql<{
+    kind: string;
+    code_norm: string;
+    balance_amount: string;
+    currency: string;
+    status: string;
+    expires_at: string | null;
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: Date | string | null;
+  }>`
+    SELECT gc.kind,
+           gc.code_norm,
+           pg_catalog.trim_scale(gc.balance_amount)::text AS balance_amount,
+           gc.currency,
+           gc.status,
+           CASE WHEN gc.expires_at IS NOT NULL THEN to_char(gc.expires_at AT TIME ZONE 'UTC', ${ISO_UTC}) ELSE NULL END AS expires_at,
+           pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.gift_card gc
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = gc.org_id AND pt0.id = gc.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE gc.org_id = ${orgId}::uuid
+       AND gc.id = ${giftCardId}::uuid
+       AND gc.erased_at IS NULL
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'giftCard', `${row.code_norm} (${row.kind === 'store_credit' ? 'store_credit' : 'gift_card'})${row.status !== 'active' ? ` [${row.status}]` : ''}`, 160);
+  push(out, 'giftCardBalance', `${row.balance_amount} ${row.currency}`, 60);
+  if (row.expires_at) push(out, 'giftCardExpiresAt', row.expires_at.slice(0, 10), 40);
   if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
   push(out, 'partyEmail', row.party_email);
   if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');

@@ -10,8 +10,10 @@ import {
   type HrAddendumEsignSyncResult,
   type HrAddendumSyncItem,
   type HrAddendumView,
+  type HrJobPayChangeKind,
   type HrJobPayChangePayBasis,
   type HrJobPayChangeStatus,
+  type HrProbationRoleTier,
 } from '@ludy/kernel-contract';
 import { analyzeContractRenewalHistory, money } from '@ludy/l10n-vn';
 import {
@@ -37,6 +39,7 @@ import {
   assertValidManagerAssignment,
   lockManagerGraph,
   resolvePayrollEffectiveMonth,
+  resolvePreservedProbationTerms,
   rowHasPayChange,
 } from './job-pay-changes.ts';
 import { hrManifest } from './manifest.ts';
@@ -262,6 +265,7 @@ async function applyCompletedAddendum(
   },
   nextPdfFileId: string | null,
   linkedPayOverride?: {
+    changeKind?: HrJobPayChangeKind | null;
     payBasis: HrJobPayChangePayBasis | null;
     baseWage: string | null;
     hourlyRate: string | null;
@@ -298,7 +302,9 @@ async function applyCompletedAddendum(
       'term_months',
       'contract_end_on',
       'fixed_term_sequence',
+      'probation_role_tier',
       'probation_end_on',
+      'probation_wage',
       'region',
       'base_wage',
       'pay_function',
@@ -392,6 +398,15 @@ async function applyCompletedAddendum(
       historyUpToBase.length > 0 ? analyzeContractRenewalHistory(historyUpToBase) : null;
     contractAnchorStart = art20?.activeContractStartDate ?? iso(base.effective_from);
   }
+  const preservedProbation = resolvePreservedProbationTerms({
+    changeKind: linkedPayOverride?.changeKind,
+    effectiveOn,
+    baselinePayBasis: base.pay_basis,
+    nextPayBasis: payBasis,
+    probationRoleTier: base.probation_role_tier as HrProbationRoleTier | null,
+    probationEndOn: base.probation_end_on,
+    probationWage: base.probation_wage,
+  });
   const prepared = prepareEmploymentTerms(
     {
       effectiveFrom: effectiveOn,
@@ -408,9 +423,7 @@ async function applyCompletedAddendum(
       ...(base.term_months !== null ? { termMonths: base.term_months } : {}),
       ...(contractEndOn !== null ? { contractEndOn } : {}),
       ...(base.fixed_term_sequence !== null ? { fixedTermSequence: base.fixed_term_sequence } : {}),
-      probationRoleTier: null,
-      probationEndOn: null,
-      probationWage: null,
+      ...preservedProbation,
     },
     base.pay_function,
     contractAnchorStart !== undefined ? { contractAnchorStart } : undefined,
@@ -692,6 +705,7 @@ export const addendumEsignSync = defineCommand({
             .selectFrom('ludy_hr.employee_lifecycle_change')
             .select([
               'id',
+              'change_kind',
               'effective_on',
               'status',
               'applied_employment_id',
@@ -1038,6 +1052,7 @@ export const addendumEsignSync = defineCommand({
             nextPdfFileId,
             linkedChange
               ? {
+                  changeKind: linkedChange.change_kind as HrJobPayChangeKind,
                   payBasis: linkedChange.new_pay_basis as HrJobPayChangePayBasis | null,
                   baseWage: linkedChange.new_base_wage,
                   hourlyRate: linkedChange.new_hourly_rate,

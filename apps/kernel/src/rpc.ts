@@ -151,6 +151,8 @@ import {
   type PromoCopyAiDraftInput,
   type TestimonialQuoteCheckResult,
   type TestimonialQuoteDraftInput,
+  type WorkshopPromoAiDraftCheckResult,
+  type WorkshopPromoAiDraftInput,
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
@@ -291,6 +293,11 @@ import {
   hrJobPayChangeAi,
   type HrJobPayChangeBriefPorts,
 } from './hr-job-pay-change-ai.ts';
+import {
+  generateHrLeaveCalendarBrief,
+  hrLeaveCalendarAi,
+  type HrLeaveCalendarBriefPorts,
+} from './hr-leave-calendar-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -493,6 +500,7 @@ import type {
   HrGlobalPayrollBriefSourceData,
   HrGuidedPayrollBriefSourceData,
   HrJobPayChangeBriefSourceData,
+  HrTeamLeaveCalendarBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -668,6 +676,8 @@ import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
 import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booking-deposit-ai.ts';
 import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
+import { draftGroupSessionPromo, draftGroupSessionWaitlistOffer, groupSessionAi } from './group-session-ai.ts';
+import { draftGiftCardExpiryReminder, draftGiftCardPromoCopy, giftCardAi } from './gift-card-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   crmFeedbackAi,
@@ -988,6 +998,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftTestimonialQuote?: (input: TestimonialQuoteDraftInput) => Promise<TestimonialQuoteCheckResult>;
     // Uy's top verified testimonials picker for the Landing Page editor (#12508, Wave G4).
     suggestLandingTestimonials?: (input: LandingTestimonialsSuggestInput) => Promise<LandingTestimonialsCheckResult>;
+    // Uy's workshop and group class invite/promo copy draft (#12628, Wave H2).
+    draftWorkshopPromo?: (input: WorkshopPromoAiDraftInput) => Promise<WorkshopPromoAiDraftCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -1941,6 +1953,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const leaveCalendarAi = hrLeaveCalendarAi(
+    conversationReader?.hrLeaveCalendarBrief
+      ? { hrLeaveCalendarBrief: conversationReader.hrLeaveCalendarBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -2295,6 +2313,30 @@ export function createRpcHandler(
   const servicePackCoworker = servicePackAi(
     conversationReader?.servicePackRenewalWords
       ? { servicePackRenewalWords: conversationReader.servicePackRenewalWords.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const groupSessionCoworker = groupSessionAi(
+    {
+      groupSessionWaitlistOfferWords: conversationReader?.groupSessionWaitlistOfferWords
+        ? conversationReader.groupSessionWaitlistOfferWords.bind(conversationReader)
+        : null,
+      draftWorkshopPromo: socialWriter?.draftWorkshopPromo
+        ? socialWriter.draftWorkshopPromo.bind(socialWriter)
+        : null,
+    },
+    suggestionBudget(),
+  );
+  const giftCardCoworker = giftCardAi(
+    conversationReader?.giftCardExpiryWords || conversationReader?.giftCardPromoWords
+      ? {
+          ...(conversationReader.giftCardExpiryWords
+            ? { giftCardExpiryWords: conversationReader.giftCardExpiryWords.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.giftCardPromoWords
+            ? { giftCardPromoWords: conversationReader.giftCardPromoWords.bind(conversationReader) }
+            : {}),
+        }
       : null,
     suggestionBudget(),
   );
@@ -3202,6 +3244,23 @@ export function createRpcHandler(
       (await runtime.query<{ aiStopped: boolean }>('hr.payroll.guided.ai_status', {}, { actor, orgId }))
         .aiStopped,
     record: (input) => runtime.execute('hr.job_pay_change.brief_audit', input, { actor, orgId }),
+  });
+  const hrLeaveCalendarPorts = (orgId: string, actor: UserActor): HrLeaveCalendarBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrTeamLeaveCalendarBriefSourceData>('hr.team.leave_calendar.brief_read', input, {
+        actor,
+        orgId,
+      }),
+    isAiStopped: async (statusInput) =>
+      (
+        await runtime.query<{ aiStopped: boolean }>(
+          'hr.team.leave_calendar.ai_status',
+          statusInput,
+          { actor, orgId },
+        )
+      ).aiStopped,
+    record: (input) =>
+      runtime.execute('hr.team.leave_calendar.brief_audit', input, { actor, orgId }),
   });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
@@ -4471,6 +4530,23 @@ export function createRpcHandler(
         ),
         leaveCalendar: {
           read: os.hr.team.leaveCalendar.read.handler(hrQuery('hr.team.leave_calendar.read')),
+          aiStatus: os.hr.team.leaveCalendar.aiStatus.handler(
+            hrQuery('hr.team.leave_calendar.ai_status'),
+          ),
+          brief: os.hr.team.leaveCalendar.brief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrLeaveCalendarBrief(
+                leaveCalendarAi,
+                hrLeaveCalendarPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
         managerConsole: {
           read: os.hr.team.managerConsole.read.handler(hrQuery('hr.team.manager_console.read')),
@@ -6700,6 +6776,60 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => draftServicePackRenewalForPack(runtime, servicePackCoworker, orgId, actor, input)),
         ),
         sendRenewal: os.crm.servicePacks.sendRenewal.handler(crmCommand('crm.service_pack.send_renewal')),
+      },
+      groupSessions: {
+        list: os.crm.groupSessions.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.group_session.list', input, { actor, orgId })),
+        ),
+        get: os.crm.groupSessions.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.group_session.get', input, { actor, orgId })),
+        ),
+        create: os.crm.groupSessions.create.handler(crmCommand('crm.group_session.create')),
+        update: os.crm.groupSessions.update.handler(crmCommand('crm.group_session.update')),
+        cancel: os.crm.groupSessions.cancel.handler(crmCommand('crm.group_session.cancel')),
+        registerStaff: os.crm.groupSessions.registerStaff.handler(crmCommand('crm.group_session.register_staff')),
+        cancelRegistration: os.crm.groupSessions.cancelRegistration.handler(
+          crmCommand('crm.group_session.cancel_registration'),
+        ),
+        checkIn: os.crm.groupSessions.checkIn.handler(crmCommand('crm.group_session.check_in')),
+        promoteWaitlist: os.crm.groupSessions.promoteWaitlist.handler(crmCommand('crm.group_session.promote_waitlist')),
+        markDepositPaid: os.crm.groupSessions.markDepositPaid.handler(crmCommand('crm.group_session.mark_deposit_paid')),
+        draftWaitlistOffer: os.crm.groupSessions.draftWaitlistOffer.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftGroupSessionWaitlistOffer(runtime, groupSessionCoworker, orgId, actor, input)),
+        ),
+        sendWaitlistOffer: os.crm.groupSessions.sendWaitlistOffer.handler(
+          crmCommand('crm.group_session.send_waitlist_offer'),
+        ),
+        draftPromo: os.crm.groupSessions.draftPromo.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftGroupSessionPromo(runtime, groupSessionCoworker, orgId, actor, input)),
+        ),
+      },
+      giftCards: {
+        list: os.crm.giftCards.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.gift_card.list', input, { actor, orgId })),
+        ),
+        get: os.crm.giftCards.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.gift_card.get', input, { actor, orgId })),
+        ),
+        ledgerList: os.crm.giftCards.ledgerList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.gift_card.ledger_list', input, { actor, orgId })),
+        ),
+        partySummary: os.crm.giftCards.partySummary.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.gift_card.party_summary', input, { actor, orgId })),
+        ),
+        issue: os.crm.giftCards.issue.handler(crmCommand('crm.gift_card.issue')),
+        redeem: os.crm.giftCards.redeem.handler(crmCommand('crm.gift_card.redeem')),
+        restore: os.crm.giftCards.restore.handler(crmCommand('crm.gift_card.restore')),
+        void: os.crm.giftCards.void.handler(crmCommand('crm.gift_card.void')),
+        linkCreate: os.crm.giftCards.linkCreate.handler(crmCommand('crm.gift_card.link_create')),
+        linkRevoke: os.crm.giftCards.linkRevoke.handler(crmCommand('crm.gift_card.revoke_link')),
+        draftExpiryReminder: os.crm.giftCards.draftExpiryReminder.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftGiftCardExpiryReminder(runtime, giftCardCoworker, orgId, actor, input)),
+        ),
+        sendExpiryReminder: os.crm.giftCards.sendExpiryReminder.handler(crmCommand('crm.gift_card.send_expiry_reminder')),
+        draftPromoCopy: os.crm.giftCards.draftPromoCopy.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftGiftCardPromoCopy(runtime, giftCardCoworker, orgId, actor, input)),
+        ),
       },
       customerPortal: {
         listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>

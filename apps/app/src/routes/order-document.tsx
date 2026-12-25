@@ -10,10 +10,12 @@ import {
   isSafeHttpsUrl,
   ORDER_RETURN_CLAIM_EVIDENCE_MAX,
   ORDER_RETURN_CLAIM_REASON_MAX,
+  vietnamDayOf,
   type OrderPublicDocument,
   type OrderReturnClaimPublicSubmitResult,
   type OrderReturnClaimType,
 } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -830,6 +832,21 @@ function OrderDocumentView({ token }: { token: string | null }) {
             <dd className="border-t border-border pt-1.5 text-right font-semibold text-foreground" data-testid="order-document-grand-total">
               {money(doc.total)}
             </dd>
+            {doc.giftCardAppliedAmount && new Decimal(doc.giftCardAppliedAmount).gt(0) && (
+              <>
+                <dt className="text-muted-foreground">
+                  {t('totals.giftCardCredit')}
+                  {doc.giftCardCode ? ` (${doc.giftCardCode})` : ''}
+                </dt>
+                <dd className="text-right text-success" data-testid="order-document-gift-card-credit">
+                  -{money(doc.giftCardAppliedAmount)}
+                </dd>
+                <dt className="border-t border-border pt-1.5 font-semibold text-foreground">{t('totals.amountDue')}</dt>
+                <dd className="border-t border-border pt-1.5 text-right font-semibold text-foreground" data-testid="order-document-amount-due">
+                  {money(Decimal.max(new Decimal(doc.total).minus(new Decimal(doc.giftCardAppliedAmount)), new Decimal(0)).toFixed())}
+                </dd>
+              </>
+            )}
           </dl>
         </section>
 
@@ -871,7 +888,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
                       )}
                       {shipment.expectedDeliveryAt && (
                         <p className="text-muted-foreground">
-                          {t('fulfillment.expectedDelivery', { date: f.date(shipment.expectedDeliveryAt.slice(0, 10)) })}
+                          {t('fulfillment.expectedDelivery', { date: f.date(vietnamDayOf(shipment.expectedDeliveryAt)) })}
                         </p>
                       )}
                     </div>

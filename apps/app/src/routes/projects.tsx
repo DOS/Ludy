@@ -235,6 +235,11 @@ const LazyProjectSnagsWarrantyPanel = lazy(() =>
     default: m.ProjectSnagsWarrantyPanel,
   })),
 );
+const LazyProjectPunchHandoverPanel = lazy(() =>
+  import('../components/projects/project-punch-handover-panel.tsx').then((m) => ({
+    default: m.ProjectPunchHandoverPanel,
+  })),
+);
 const LazyProjectSubcontractsPanel = lazy(() =>
   import('../components/projects/project-subcontracts-panel.tsx').then((m) => ({
     default: m.ProjectSubcontractsPanel,
@@ -2086,7 +2091,12 @@ export function ProjectDetailView({
   });
   const timeTasksQuery = useQuery({
     ...orpc.projects.board.queryOptions({ input: { projectId: id } }),
-    enabled: view === 'time' || view === 'portal' || view === 'proofs' || view === 'snags_warranty',
+    enabled:
+      view === 'time' ||
+      view === 'portal' ||
+      view === 'proofs' ||
+      view === 'snags_warranty' ||
+      view === 'punch_handover',
     retry: false,
   });
   const projectTriageBadgeQuery = useQuery(
@@ -3370,7 +3380,9 @@ export function ProjectDetailView({
                   ? t('detail.viewSiteLogs')
                   : effectiveView === 'snags_warranty'
                     ? t('detail.viewSnagsWarranty')
-                    : effectiveView === 'subcontracts'
+                    : effectiveView === 'punch_handover'
+                      ? t('detail.viewPunchHandover')
+                      : effectiveView === 'subcontracts'
                       ? t('detail.viewSubcontracts')
                       : effectiveView === 'material-receipts'
                         ? t('detail.viewMaterialReceipts')
@@ -3640,6 +3652,7 @@ export function ProjectDetailView({
     effectiveView === 'proofs' ||
     effectiveView === 'site_logs' ||
     effectiveView === 'snags_warranty' ||
+    effectiveView === 'punch_handover' ||
     (effectiveView === 'subcontracts' && project.canManage) ||
     (effectiveView === 'material-receipts' && project.canManage) ||
     effectiveView === 'automations';
@@ -3977,6 +3990,18 @@ export function ProjectDetailView({
                   >
                     <span>{t('detail.viewSnagsWarranty')}</span>
                     {view === 'snags_warranty' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('punch_handover')}
+                    data-testid="view-toggle-punch-handover"
+                    aria-current={view === 'punch_handover' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'punch_handover' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewPunchHandover')}</span>
+                    {view === 'punch_handover' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
                   {project.canManage && (
                     <DropdownMenuItem
@@ -5185,6 +5210,31 @@ export function ProjectDetailView({
               unfilteredTasks: timeTasksQuery.data?.tasks,
             })}
             members={members}
+            onOpenTask={(taskId) => {
+              handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+            }}
+            onOpenPortalTab={() => handleViewChange('portal')}
+          />
+        </Suspense>
+      ) : view === 'punch_handover' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectPunchHandoverPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectVisibility={project.visibility}
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            currentUserId={currentUserId}
+            tasks={resolveTimeTabTasks({
+              boardFiltered,
+              boardTasks: board.tasks,
+              unfilteredTasks: timeTasksQuery.data?.tasks,
+            })}
+            members={members}
+            signAppEnabled={signAppEnabled}
             onOpenTask={(taskId) => {
               handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
             }}

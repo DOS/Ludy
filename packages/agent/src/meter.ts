@@ -38,6 +38,8 @@ export const AI_FEATURES = {
   'social.landing_catalog_copy_draft': 'social',
   // Uy operational coworker promo & voucher campaign copy draft (#12387, Wave F1): margin-safe headline/post/chat/CTA tainted draft, zero DB writes or auto-sends.
   'social.promo_copy_draft': 'social',
+  // Uy operational coworker workshop / group class invite & promo copy draft (#12628, Wave H2): tainted social/email draft, zero DB writes or auto-sends, deterministic AI-off fallback.
+  'social.workshop_promo_draft': 'social',
   // Uy operational coworker Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4): tainted draft, human approves before publishing.
   'social.testimonial_quote': 'social',
   // Uy operational coworker verified testimonials picker for Landing Page editor (#12508, Wave G4): strict allowlist ID intersection over owner-approved 4-5 star testimonials, deterministic AI-off fallback.
@@ -207,6 +209,12 @@ export const AI_FEATURES = {
   'crm.booking_deposit_reminder': 'crm',
   // Dy's prepaid service pack renewal reminder lead-in and closing (Wave G2, #12506): told no pack names, session counts, prices, expiry dates, links, or customer PII; exact balance facts are composed by code with deterministic AI-off fallback.
   'crm.service_pack_renewal': 'crm',
+  // Dy's group session waitlist seat-opening offer lead-in and closing (Wave H2, #12628): told no session names, seat counts, times, locations, links, or attendee PII; exact session facts are composed by code with deterministic AI-off fallback.
+  'crm.group_session_waitlist_offer': 'crm',
+  // Dy's digital gift card / prepaid store credit expiry reminder lead-in and closing (Wave H3, #12629): told zero card codes, balances, expiry dates, links, or customer PII; exact balance facts are composed by code with deterministic AI-off fallback.
+  'crm.gift_card_expiry_reminder': 'crm',
+  // Uy's seasonal Vietnamese digital gift-card promotional copy draft (Wave H3, #12629): told only closed occasion/locale enums (zero digits, prices, links, or PII); preset VND denominations are composed by code with deterministic AI-off fallback.
+  'crm.gift_card_promo_copy': 'crm',
   // Dy's inbox reply wording suggesting a customer's active self-service portal hub link (Wave F3, #12389): told only locale and inquiry topic categories (zero PII, messages, numbers, or URLs), with deterministic AI-off fallback.
   'crm.customer_portal_suggest': 'crm',
   // Dy's grounded R2 apology & recovery reply draft for low 1-3 star CSAT feedback (#12508, Wave G4): fenced untrusted comment, forbids inventing refunds/discounts/links, deterministic VI/EN AI-off fallback, human approves before sending.
@@ -531,6 +539,8 @@ export const AI_FEATURES = {
   'hr.guided_payroll_brief': 'hr',
   // Ly's pseudonymized Stage 43 job and pay change risk brief (#12519 Stage 43 S43-2): reads E/D/L aliases, ISO 4217 currency code, localization pack, decimal totals, percentages, ISO dates and closed enum codes only (0 names, 0 job titles, 0 notes, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
   'hr.job_pay_change_brief': 'hr',
+  // Ly's pseudonymized Stage 44 leave calendar coverage and risk brief (#12704 Stage 44 S44-2): reads E1..En / D1..Dn aliases, localization pack, ISO dates/months, decimal days, and integer counts/percentages only (0 names, 0 reasons, 0 medical/BHXH details, 0 salaries, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
+  'hr.leave_calendar_brief': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

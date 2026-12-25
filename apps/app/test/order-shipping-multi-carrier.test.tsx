@@ -139,6 +139,27 @@ describe('Multi-carrier OrderShippingPanel (#12305 Wave E3)', () => {
     expect(html).not.toContain('Ask Dy');
   });
 
+  it.each([
+    ['the other carrier gives no delivery time', null],
+    ['both deliver on the same Vietnam day', '2026-12-25T12:00:00.000Z'],
+  ])('gives no fastest badge when %s (#12424)', (_label, expectedDeliveryAt) => {
+    const html = renderPanel(
+      [carrierConfig('ghn'), carrierConfig('ghtk')],
+      [
+        shipmentRow('ghn', { quotedFeeVnd: '32000.00', expectedDeliveryAt: '2026-12-25T09:00:00.000Z' }),
+        shipmentRow('ghtk', { quotedFeeVnd: '24000.00', expectedDeliveryAt }),
+      ],
+    );
+    expect(html).toContain('data-testid="badge-recommended-ghtk"');
+    expect(html).not.toContain('data-testid="badge-fastest-');
+  });
+
+  it('tells a person to quote again when the carrier settings changed after approval (#12424)', () => {
+    const html = renderPanel([carrierConfig('ghtk')], [shipmentRow('ghtk', { status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED' })], 'owner');
+    expect(html).not.toContain('CARRIER_CONFIG_CHANGED');
+    expect(html).toContain(viMessages.quotes.orders.shipping.shipmentConfigChanged);
+  });
+
   it('shows cancel button on created shipments and hides it for member role', () => {
     const created = shipmentRow('ghtk', { status: 'created', trackingCode: 'S123456.BO.MN1', actualFeeVnd: '24000.00' });
     const ownerHtml = renderPanel([carrierConfig('ghtk')], [created], 'owner');

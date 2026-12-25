@@ -235,13 +235,13 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
 
     // Carrier connection test flow.
     await app.execute('crm.shipping.carrier_test_request', { carrier: 'ghtk' }, { actor: asUser(a.owner), orgId: a.orgId });
-    const testPayload = await worker.query<{ carrier: string; channelConnectionId: string } | null>(
+    const testPayload = await worker.query<{ carrier: string; channelConnectionId: string; configVersion: string } | null>(
       'crm.shipping.carrier_test_read',
       { carrier: 'ghtk' },
       { actor: SYSTEM, orgId: a.orgId },
     );
     expect(testPayload?.carrier).toBe('ghtk');
-    await worker.execute('crm.shipping.carrier_test_record', { carrier: 'ghtk', status: 'ok', errorCode: null }, { actor: SYSTEM, orgId: a.orgId });
+    await worker.execute('crm.shipping.carrier_test_record', { carrier: 'ghtk', configVersion: testPayload!.configVersion, status: 'ok', errorCode: null }, { actor: SYSTEM, orgId: a.orgId });
     const afterTest = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(a.owner), orgId: a.orgId });
     expect(afterTest.find((c) => c.carrier === 'ghtk')?.lastTestStatus).toBe('ok');
 
@@ -253,6 +253,17 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     );
     const afterRotate = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(a.owner), orgId: a.orgId });
     expect(afterRotate.find((c) => c.carrier === 'ghtk')?.lastTestStatus).toBeNull();
+
+    // A test that was still running when the config changed must not write its result onto the new config (#12424).
+    expect(
+      await worker.execute<{ updated: boolean }>(
+        'crm.shipping.carrier_test_record',
+        { carrier: 'ghtk', configVersion: testPayload!.configVersion, status: 'ok', errorCode: null },
+        { actor: SYSTEM, orgId: a.orgId },
+      ),
+    ).toEqual({ updated: false });
+    const afterLateResult = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(afterLateResult.find((c) => c.carrier === 'ghtk')?.lastTestStatus).toBeNull();
 
     // Parallel quote comparison across all 3 enabled carriers.
     const order1 = await a.makeOrder();
@@ -588,5 +599,86 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     );
     expect(mcpOrder4.recommendation.comparedCount).toBe(1);
     expect(mcpOrder4.recommendation.recommendedCarrier).toBe('viettel_post');
+  });
+
+  it('refuses to dispatch a queued shipment after its carrier config changed, and sends only item lines to the carrier (#12424)', async () => {
+    const a = await setupOrg('multi-stale');
+    const ghtkConnId = await a.connectCarrier('ghtk', 'pick-1');
+    const orderId = await a.makeOrder();
+    // 50 text notes ahead of a second item: they must neither count as units nor push the item past the 50-line limit.
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order_line (org_id, id, order_id, line_no, kind, description, amount, vat_amount)
+         SELECT $1::uuid, gen_random_uuid(), $2::uuid, n, 'text', 'Ghi chu ' || n, 0, 0 FROM generate_series(2, 51) AS n`,
+        [a.orgId, orderId],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order_line (org_id, id, order_id, line_no, kind, description, quantity, unit_price, vat_rate, amount, vat_amount)
+         VALUES ($1, $2, $3, 52, 'item', 'San pham hai', 3, 1000, '0%', 3000, 0)`,
+        [a.orgId, randomUUID(), orderId],
+      );
+    });
+
+    const queueShipment = async (): Promise<string> => {
+      const { shipmentId } = await app.execute<{ shipmentId: string }>(
+        'crm.order.shipment_quote_request',
+        {
+          orderId,
+          carrier: 'ghtk',
+          recipientName: 'Khach Stale',
+          recipientPhone: '0901234567',
+          recipientAddress: '10 Le Loi',
+          toProvince: 'Hà Nội',
+          toDistrict: 'Quận Cầu Giấy',
+          weightGrams: 800,
+          codAmountVnd: '0.00',
+        },
+        { actor: asUser(a.owner), orgId: a.orgId },
+      );
+      await worker.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'quoted', quotedFeeVnd: '26000.00' }, { actor: SYSTEM, orgId: a.orgId });
+      await app.execute('crm.order.shipment_create', { orderId, shipmentId }, { actor: asUser(a.owner), orgId: a.orgId });
+      return shipmentId;
+    };
+    const claim = (shipmentId: string) =>
+      worker.execute<{ claimed: boolean; configChanged?: true }>(
+        'crm.order.shipment_claim',
+        { shipmentId, expectedStatus: 'queued' },
+        { actor: SYSTEM, orgId: a.orgId },
+      );
+
+    const staleId = await queueShipment();
+    const payload = await worker.query<{ items: Array<{ name: string; quantity: number; weight: number }> } | null>(
+      'crm.order.shipment_send_read',
+      { shipmentId: staleId, expectedStatus: 'queued' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    expect(payload?.items).toEqual([
+      { name: 'San pham Multi', quantity: 1, weight: 200 },
+      { name: 'San pham hai', quantity: 3, weight: 200 },
+    ]);
+
+    // Same channel connection, new pickup address, saved after the person approved the fee.
+    await new Promise((r) => setTimeout(r, 5));
+    await app.execute(
+      'crm.shipping.carrier_config_set',
+      { carrier: 'ghtk', channelConnectionId: ghtkConnId, shopId: 'pick-1', enabled: true, fromAddress: '99 Hai Ba Trung', fromProvince: 'Hà Nội' },
+      { actor: asUser(a.owner, true), orgId: a.orgId },
+    );
+    expect(await claim(staleId)).toEqual({ claimed: false, configChanged: true });
+
+    // What the worker does next: settle as failed, which frees the order for a new quote.
+    await worker.execute(
+      'crm.order.shipment_settle',
+      { shipmentId: staleId, status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED', onlyUnclaimed: true },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    const rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId }, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(rows.find((r) => r.id === staleId)).toMatchObject({ status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED' });
+    expect(await claim(staleId)).toEqual({ claimed: false });
+
+    await new Promise((r) => setTimeout(r, 5));
+    const freshId = await queueShipment();
+    expect(await claim(freshId)).toEqual({ claimed: true });
+    expect(await claim(freshId)).toEqual({ claimed: false });
   });
 });

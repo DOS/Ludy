@@ -615,6 +615,7 @@ export function QuoteEditor({
   const [invalid, setInvalid] = useState<number | null>(null);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [giftCardCodeInput, setGiftCardCodeInput] = useState('');
   // What the form held when it opened: a send is of what was saved, so it waits while the form differs.
   const [opened] = useState(() =>
     JSON.stringify([initialCurrency, quote.validUntil, (quote.notes ?? '').trim(), (quote.terms ?? '').trim(), fromQuote(quote).map(toInput)]),
@@ -885,6 +886,23 @@ export function QuoteEditor({
     return preview ?? { amount: '0', vatAmount: '0' };
   });
   const totals = sumLineTotals(computed.filter((_, i) => lines[i]?.kind === 'item' && lines[i]?.selected !== false));
+  const applyGiftCard = useMutation({
+    mutationFn: (code: string) => client.crm.giftCards.redeem({ code, quoteId: quote.id }),
+    onSuccess: () => {
+      setGiftCardCodeInput('');
+      void refreshQuotes();
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.giftCards.key() });
+    },
+  });
+  const giftCardApplied = useMemo(() => {
+    const raw = quote.giftCardAppliedAmount ?? '0';
+    try {
+      const dec = new Decimal(raw);
+      return dec.isFinite() && dec.greaterThan(0) ? dec : new Decimal(0);
+    } catch {
+      return new Decimal(0);
+    }
+  }, [quote.giftCardAppliedAmount]);
   const promoDiscount = useMemo(() => {
     const raw = quote.promoDiscountAmount ?? '0';
     try {
@@ -1580,6 +1598,21 @@ export function QuoteEditor({
                 <dd className="border-t border-border pt-2 text-right font-semibold text-foreground">
                   <MoneyText>{money(displayTotal)}</MoneyText>
                 </dd>
+                {!dirty && giftCardApplied.greaterThan(0) && (
+                  <>
+                    <dt className="text-muted-foreground">
+                      {t('editor.giftCardApplied')}
+                      {quote.giftCardCode ? ` (${quote.giftCardCode})` : ''}
+                    </dt>
+                    <dd className="text-right text-foreground" data-testid="quote-gift-card-applied">
+                      <MoneyText>-{money(giftCardApplied.toFixed())}</MoneyText>
+                    </dd>
+                    <dt className="font-semibold text-foreground">{t('editor.amountDue')}</dt>
+                    <dd className="text-right font-semibold text-foreground" data-testid="quote-gift-card-amount-due">
+                      <MoneyText>{money(Decimal.max(0, new Decimal(displayTotal).minus(giftCardApplied)).toFixed())}</MoneyText>
+                    </dd>
+                  </>
+                )}
               </dl>
               {!readOnly && (
                 <div className="space-y-1.5 border-t border-border pt-2.5" data-testid="quote-promo-controls">
@@ -1636,6 +1669,41 @@ export function QuoteEditor({
                   {(applyPromo.error || removePromo.error) && (
                     <ErrorText>{errorMessage(applyPromo.error ?? removePromo.error)}</ErrorText>
                   )}
+                  <div className="pt-1.5" data-testid="quote-gift-card-controls">
+                    {quote.giftCardCode ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <Badge variant="outline" data-testid="quote-gift-card-badge">
+                          {quote.giftCardCode}
+                        </Badge>
+                        <span className="text-muted-foreground">{t('editor.giftCardAppliedHint')}</span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          aria-label={t('editor.giftCardLabel')}
+                          placeholder={t('editor.giftCardPlaceholder')}
+                          maxLength={32}
+                          disabled={dirty || applyGiftCard.isPending}
+                          value={giftCardCodeInput}
+                          onChange={(e) => setGiftCardCodeInput(e.target.value.toUpperCase())}
+                          data-testid="quote-gift-card-input"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={PHONE_TARGET}
+                          loading={applyGiftCard.isPending}
+                          disabled={dirty || giftCardCodeInput.trim().length < 4}
+                          onClick={() => applyGiftCard.mutate(giftCardCodeInput.trim().toUpperCase())}
+                          data-testid="quote-gift-card-apply"
+                        >
+                          {t('editor.giftCardApply')}
+                        </Button>
+                      </div>
+                    )}
+                    {applyGiftCard.error && <ErrorText>{errorMessage(applyGiftCard.error)}</ErrorText>}
+                  </div>
                 </div>
               )}
               {!readOnly && quote.status === 'draft' && (

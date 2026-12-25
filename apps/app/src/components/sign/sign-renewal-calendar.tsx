@@ -40,7 +40,9 @@ import {
   downloadRenewalRegisterCsv,
   summarizeRenewalExportScope,
 } from '../../lib/sign-renewal-export.ts';
+import { buildExpiryAlertDigest } from '../../features/sign/expiry-alert-digest.ts';
 import { toast } from '../../lib/toast.ts';
+import { ExpiryAlertDigestDrawer } from './expiry-alert-digest-drawer.tsx';
 import { RenewalQuickActions } from './renewal-quick-actions.tsx';
 
 /** Rows shown per period before "show more". */
@@ -117,11 +119,13 @@ export function SignRenewalCalendar({
   onAddendum,
 }: SignRenewalCalendarProps) {
   const t = useTranslations('sign.renewalCalendar');
+  const tDigest = useTranslations('sign.expiryAlertDigest');
   const localeRaw = useLocale();
   const locale: RenewalCalendarLocale = localeRaw === 'en' ? 'en' : 'vi';
   const [mode, setMode] = useState<RenewalCalendarMode>(initialMode);
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [showAllGroups, setShowAllGroups] = useState(false);
+  const [expiryDigestOpen, setExpiryDigestOpen] = useState(false);
 
   const calendar = useMemo(
     () => buildRenewalCalendar({ renewals, deposits, installments, todayYmd, mode }),
@@ -137,6 +141,10 @@ export function SignRenewalCalendar({
   }, [renewals]);
 
   const exportScope = useMemo(() => summarizeRenewalExportScope(renewals, todayYmd), [renewals, todayYmd]);
+  const expiryDigestCount = useMemo(
+    () => buildExpiryAlertDigest(renewals, { todayYmd }).totalCount,
+    [renewals, todayYmd],
+  );
   const renewalsAtSourceCap = (renewals?.length ?? 0) >= RENEWAL_CALENDAR_SOURCE_LIMIT;
 
   const handleExportCsv = () => {
@@ -261,6 +269,19 @@ export function SignRenewalCalendar({
               </Button>
             ))}
           </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 text-xs"
+            data-testid="sign-renewal-calendar-expiry-digest-btn"
+            disabled={isLoading || isError || renewalsError}
+            onClick={() => setExpiryDigestOpen(true)}
+          >
+            {expiryDigestCount > 0
+              ? tDigest('openButtonWithCount', { count: String(expiryDigestCount) })
+              : tDigest('openButton')}
+          </Button>
           <Button
             type="button"
             size="sm"
@@ -674,6 +695,33 @@ export function SignRenewalCalendar({
           </>
         )}
       </CardContent>
+      {expiryDigestOpen ? (
+        <ExpiryAlertDigestDrawer
+          open={expiryDigestOpen}
+          onOpenChange={setExpiryDigestOpen}
+          renewals={renewals}
+          todayYmd={todayYmd}
+          slug={slug}
+          truncated={renewalsAtSourceCap}
+          canCreateFollowupFor={canCreateFollowupFor}
+          onRenew={
+            onRenew
+              ? (entry) => {
+                  setExpiryDigestOpen(false);
+                  onRenew(entry);
+                }
+              : undefined
+          }
+          onAddendum={
+            onAddendum
+              ? (entry) => {
+                  setExpiryDigestOpen(false);
+                  onAddendum(entry);
+                }
+              : undefined
+          }
+        />
+      ) : null}
     </Card>
   );
 }

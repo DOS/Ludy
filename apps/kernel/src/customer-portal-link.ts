@@ -75,6 +75,7 @@ export async function customerPortalView(runtime: Runtime, body: unknown): Promi
         : sanitizePublicOrderVietQr(rawVietQr, {
             currency: rest.currency,
             total: rest.total,
+            giftCardAppliedAmount: rest.giftCardAppliedAmount,
             status: rest.status,
             paymentStatus: rest.paymentStatus,
           });

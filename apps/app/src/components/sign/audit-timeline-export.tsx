@@ -192,7 +192,7 @@ export function AuditTimelineExport({
   }
 
   return (
-    <div className="space-y-2.5 border-t pt-2.5" data-testid="sign-audit-timeline-export">
+    <div className="min-w-0 space-y-2.5 border-t pt-2.5" data-testid="sign-audit-timeline-export">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           role="group"
@@ -285,7 +285,7 @@ export function AuditTimelineExport({
         aria-live="polite"
         data-testid="sign-audit-export-status"
         className={cn(
-          'text-xs text-foreground transition-opacity',
+          'text-xs text-foreground transition-opacity [overflow-wrap:anywhere]',
           liveMessage ? 'opacity-100' : 'sr-only opacity-0',
         )}
       >
@@ -294,7 +294,7 @@ export function AuditTimelineExport({
 
       {actorFilteredEvents.length === 0 ? (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded border border-dashed bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-dashed bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground [overflow-wrap:anywhere]"
           data-testid="sign-audit-actor-empty"
         >
           <span>{t('evidence.actorFilterEmpty')}</span>

@@ -6,6 +6,8 @@ import {
   BOOKING_DEPOSIT_HOLD_MIN,
   EVENT_TYPE_CO_HOSTS_MAX,
   EVENT_TYPE_DUE_BACK_DAYS_MAX,
+  GROUP_SESSION_MAX_ATTENDEES_MAX,
+  GROUP_SESSION_MAX_ATTENDEES_MIN,
   slugOf,
   type EventType,
   type EventTypeAssignment,
@@ -44,6 +46,9 @@ export interface EventTypeDraft {
   depositRequired: boolean;
   depositAmount: string;
   depositHoldMinutes: string;
+  // Opt-in group class / workshop capacity & waitlist settings (#12628, Wave H2).
+  maxAttendees: string;
+  waitlistEnabled: boolean;
 }
 
 const stripZeroDecimals = (value: string | null | undefined): string =>
@@ -71,6 +76,8 @@ export function draftOf(type: EventType | null, hostUserId: string): EventTypeDr
       depositRequired: false,
       depositAmount: '',
       depositHoldMinutes: String(BOOKING_DEPOSIT_HOLD_DEFAULT),
+      maxAttendees: '1',
+      waitlistEnabled: false,
     };
   }
   return {
@@ -93,6 +100,8 @@ export function draftOf(type: EventType | null, hostUserId: string): EventTypeDr
     depositRequired: type.depositRequired === true,
     depositAmount: stripZeroDecimals(type.depositAmount),
     depositHoldMinutes: String(type.depositHoldMinutes ?? BOOKING_DEPOSIT_HOLD_DEFAULT),
+    maxAttendees: String(type.maxAttendees ?? 1),
+    waitlistEnabled: (type.maxAttendees ?? 1) > 1 && type.waitlistEnabled === true,
   };
 }
 
@@ -139,6 +148,7 @@ export const EVENT_TYPE_CHECKED_FIELDS = [
   'dueBackDays',
   'depositAmount',
   'depositHoldMinutes',
+  'maxAttendees',
   'coHostUserIds',
 ] as const;
 export type EventTypeCheckedField = (typeof EVENT_TYPE_CHECKED_FIELDS)[number];
@@ -161,6 +171,11 @@ export function eventTypeFieldInvalid(draft: EventTypeDraft, field: EventTypeChe
       if (!draft.depositRequired) return false;
       const n = whole(draft.depositHoldMinutes);
       return n === null || n < BOOKING_DEPOSIT_HOLD_MIN || n > BOOKING_DEPOSIT_HOLD_MAX;
+    }
+    case 'maxAttendees': {
+      if (draft.maxAttendees.trim() === '') return false;
+      const n = whole(draft.maxAttendees);
+      return n === null || n < GROUP_SESSION_MAX_ATTENDEES_MIN || n > GROUP_SESSION_MAX_ATTENDEES_MAX;
     }
     case 'coHostUserIds':
       return draft.assignment !== 'single' && draft.coHostUserIds.length === 0;
@@ -187,6 +202,8 @@ export function inputOf(draft: EventTypeDraft): { input: EventTypeInput } | { in
   const depositHoldMinutes = draft.depositRequired
     ? (whole(draft.depositHoldMinutes) ?? BOOKING_DEPOSIT_HOLD_DEFAULT)
     : BOOKING_DEPOSIT_HOLD_DEFAULT;
+  const maxAttendees = draft.maxAttendees.trim() === '' ? 1 : (whole(draft.maxAttendees) ?? 1);
+  const waitlistEnabled = maxAttendees > 1 ? draft.waitlistEnabled : false;
   return {
     input: {
       slug: draft.slug.trim(),
@@ -209,6 +226,8 @@ export function inputOf(draft: EventTypeDraft): { input: EventTypeInput } | { in
       depositAmount,
       depositCurrency: 'VND',
       depositHoldMinutes,
+      maxAttendees,
+      waitlistEnabled,
     },
   };
 }

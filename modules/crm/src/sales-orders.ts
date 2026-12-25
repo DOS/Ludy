@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { recordPartyAttributionTouch } from './attribution.ts';
+import { restoreGiftCardForTarget } from './gift-cards.ts';
 import { loadCompactLoyaltyByPartyIds, loadEffectiveLoyaltyConfig, recomputePartyLoyaltyInTrx } from './loyalty.ts';
 import { evaluateAndIssueReferralRewardInTrx, revokeReferralRewardOnOrderCancelInTrx } from './referrals.ts';
 import {
@@ -75,6 +76,7 @@ import { computeLineTotals, Decimal, money, normalizeVatRate, sumLineTotals, typ
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import { allocateOrderPaymentCode } from './order-payments.ts';
+import { maskGiftCardCode } from './gift-cards.ts';
 import { ORDER_ZNS_AUTO_TRIGGER_EVENT } from './order-zns.ts';
 import { insertPromoRedemptionRow, releasePromoRedemption, reservePromoCode, transferQuotePromoToOrder } from './promo-codes.ts';
 import { getAttestedSentQuoteLogoPdf } from './quote-pdf.ts';
@@ -122,6 +124,9 @@ interface QuoteForDecision {
   promo_code_id: string | null;
   promo_code: string | null;
   promo_discount_amount: string;
+  gift_card_id: string | null;
+  gift_card_code: string | null;
+  gift_card_applied_amount: string;
   issuer_entity_id: string | null;
   sent_at: Date | null;
   sent_pdf_sha256: string | null;
@@ -136,7 +141,7 @@ interface QuoteForDecision {
 async function loadQuoteForDecision(ctx: Pick<CommandContext, 'trx' | 'orgId'>, quoteId: string): Promise<QuoteForDecision> {
   const quote = await ctx.trx
     .selectFrom('ludy_crm.quote')
-    .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'promo_code_id', 'promo_code', 'promo_discount_amount', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
+    .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'promo_code_id', 'promo_code', 'promo_discount_amount', 'gift_card_id', 'gift_card_code', 'gift_card_applied_amount', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', quoteId)
     .forUpdate()
@@ -281,6 +286,14 @@ export const quoteAccept = defineCommand({
         }
       }
     }
+    // Lock gift_card before numbering.allocate to match landing_page_checkout lock order and avoid deadlocks.
+    if (quote.gift_card_id) {
+      await sql`
+        SELECT id FROM ludy_crm.gift_card
+        WHERE org_id = ${ctx.orgId}::uuid AND id = ${quote.gift_card_id}::uuid
+        FOR UPDATE
+      `.execute(ctx.trx);
+    }
     // The kernel's gapless yearly series of the issuing entity; the number is given back if anything below fails (the last step before the order's insert).
     const orderId = randomUUID();
     const allocated = await ctx.numbering.allocate({ legalEntityId: quote.issuer_entity_id, docType: 'crm.sales_order', documentDate: acceptedOn, targetType: 'crm.sales_order', targetId: orderId });
@@ -309,6 +322,9 @@ export const quoteAccept = defineCommand({
         promo_code_id: quote.promo_code_id,
         promo_code: quote.promo_code,
         promo_discount_amount: quote.promo_discount_amount,
+        gift_card_id: quote.gift_card_id,
+        gift_card_code: quote.gift_card_code,
+        gift_card_applied_amount: quote.gift_card_applied_amount,
         payment_code: paymentCode,
         accepted_via: input.acceptedVia ?? null,
         conversation_id: null,
@@ -415,6 +431,16 @@ export const quoteDecline = defineCommand({
       releasedBy: userId,
       reason: 'quote_declined',
     });
+    if (quote.gift_card_id && money(quote.gift_card_applied_amount).gt(0)) {
+      await restoreGiftCardForTarget(ctx, {
+        giftCardId: quote.gift_card_id,
+        amount: quote.gift_card_applied_amount,
+        quoteId: quote.id,
+        partyId: quote.party_id,
+        actorUserId: userId,
+        note: 'Restored after declining quote',
+      });
+    }
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({ status: 'declined', decided_at: ctx.now, decline_reason: reason, version: quote.version + 1, updated_by: userId, updated_at: ctx.now })
@@ -460,6 +486,9 @@ interface SelfAcceptedQuoteRow {
   promo_code_id: string | null;
   promo_code: string | null;
   promo_discount_amount: string;
+  gift_card_id: string | null;
+  gift_card_code: string | null;
+  gift_card_applied_amount: string;
   accepted_line_nos: number[] | null;
   accepted_at: Date | null;
   decided_at: Date | null;
@@ -546,6 +575,23 @@ async function ensurePublicAcceptedSalesOrder(
   const orderLines = lines.filter((l) => l.kind === 'text' || selectedSet.has(l.line_no));
   const ownerUserId = quote.updated_by ?? quote.created_by;
   const orderId = randomUUID();
+
+  const quoteGiftCardApplied = quote.gift_card_id ? money(quote.gift_card_applied_amount ?? '0') : money('0');
+  const orderGiftCardApplied =
+    quote.gift_card_id && quoteGiftCardApplied.gt(0) && expectedTotal.gt(0)
+      ? (quoteGiftCardApplied.gt(expectedTotal) ? expectedTotal : quoteGiftCardApplied)
+      : money('0');
+  const orderGiftCardExcess = quoteGiftCardApplied.minus(orderGiftCardApplied);
+
+  // Lock gift_card before number_allocate to match landing_page_checkout lock order and avoid deadlocks.
+  if (quote.gift_card_id) {
+    await sql`
+      SELECT id FROM ludy_crm.gift_card
+      WHERE org_id = ${ctx.orgId}::uuid AND id = ${quote.gift_card_id}::uuid
+      FOR UPDATE
+    `.execute(ctx.trx);
+  }
+
   const allocated = await ctx.numbering.allocate({
     legalEntityId: quote.issuer_entity_id,
     docType: 'crm.sales_order',
@@ -579,6 +625,9 @@ async function ensurePublicAcceptedSalesOrder(
       promo_code_id: quote.promo_code_id,
       promo_code: quote.promo_code,
       promo_discount_amount: promoDiscount.toFixed(),
+      gift_card_id: orderGiftCardApplied.gt(0) ? quote.gift_card_id : null,
+      gift_card_code: orderGiftCardApplied.gt(0) ? quote.gift_card_code : null,
+      gift_card_applied_amount: orderGiftCardApplied.toFixed(4),
       payment_code: paymentCode,
       accepted_via: 'public_link',
       conversation_id: null,
@@ -586,6 +635,28 @@ async function ensurePublicAcceptedSalesOrder(
       created_by: ownerUserId,
     })
     .execute();
+
+  if (quote.gift_card_id && orderGiftCardExcess.gt(0)) {
+    await restoreGiftCardForTarget(ctx, {
+      giftCardId: quote.gift_card_id,
+      amount: orderGiftCardExcess.toFixed(4),
+      quoteId: quote.id,
+      salesOrderId: orderId,
+      partyId: quote.party_id,
+      actorUserId: ownerUserId,
+      note: 'Restored excess gift card amount after optional quote lines adjustment',
+    });
+    await ctx.trx
+      .updateTable('ludy_crm.quote')
+      .set({
+        gift_card_id: orderGiftCardApplied.gt(0) ? quote.gift_card_id : null,
+        gift_card_code: orderGiftCardApplied.gt(0) ? quote.gift_card_code : null,
+        gift_card_applied_amount: orderGiftCardApplied.toFixed(4),
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', quote.id)
+      .execute();
+  }
 
   if (orderLines.length > 0) {
     await ctx.trx
@@ -696,6 +767,9 @@ export const quotePublicAcceptFinalize = defineCommand({
         'promo_code_id',
         'promo_code',
         'promo_discount_amount',
+        'gift_card_id',
+        'gift_card_code',
+        'gift_card_applied_amount',
         'accepted_line_nos',
         'accepted_at',
         'decided_at',
@@ -795,6 +869,8 @@ export const quotePublicDeclineFinalize = defineCommand({
         'customer_response_action',
         'customer_response_reason_code',
         'customer_response_at',
+        'gift_card_id',
+        'gift_card_applied_amount',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', payload.quoteId)
@@ -807,15 +883,6 @@ export const quotePublicDeclineFinalize = defineCommand({
       !quote.customer_response_at
     ) {
       return null;
-    }
-
-    if (payload.action === 'decline') {
-      await releasePromoRedemption(ctx, {
-        targetKind: 'quote',
-        targetId: quote.id,
-        releasedBy: null,
-        reason: 'quote_public_declined',
-      });
     }
 
     const activityKind = payload.action === 'decline' ? 'quote.public_declined' : 'quote.revision_requested';
@@ -834,6 +901,24 @@ export const quotePublicDeclineFinalize = defineCommand({
 
     let recordedActivity = false;
     if (priorRows.length === 0) {
+      if (payload.action === 'decline') {
+        await releasePromoRedemption(ctx, {
+          targetKind: 'quote',
+          targetId: quote.id,
+          releasedBy: null,
+          reason: 'quote_public_declined',
+        });
+        if (quote.gift_card_id && money(quote.gift_card_applied_amount).gt(0)) {
+          await restoreGiftCardForTarget(ctx, {
+            giftCardId: quote.gift_card_id,
+            amount: quote.gift_card_applied_amount,
+            quoteId: quote.id,
+            partyId: quote.party_id,
+            actorUserId: null,
+            note: 'Restored after public quote decline',
+          });
+        }
+      }
       await ctx.activity(
         'kernel.party',
         quote.party_id,
@@ -917,6 +1002,9 @@ export const quotePublicAcceptRecover = defineCommand({
         'q.promo_code_id',
         'q.promo_code',
         'q.promo_discount_amount',
+        'q.gift_card_id',
+        'q.gift_card_code',
+        'q.gift_card_applied_amount',
         'q.accepted_line_nos',
         'q.accepted_at',
         'q.decided_at',
@@ -1426,6 +1514,9 @@ interface OrderRow {
   promo_code_id: string | null;
   promo_code: string | null;
   promo_discount_amount: string;
+  gift_card_id: string | null;
+  gift_card_code: string | null;
+  gift_card_applied_amount: string;
   version: number;
   confirmed_at: Date | string;
   cancelled_at: Date | string | null;
@@ -1469,6 +1560,9 @@ function base(ctx: Reader) {
       'o.promo_code_id',
       'o.promo_code',
       'o.promo_discount_amount',
+      'o.gift_card_id',
+      'o.gift_card_code',
+      'o.gift_card_applied_amount',
       'o.accepted_via',
       'o.conversation_id',
       'o.landing_page_id',
@@ -1497,6 +1591,7 @@ function summary(
   r: OrderRow,
   partyLoyalty: PartyLoyaltyCompact | null = null,
   milestoneSummary: MilestoneSummary | null = null,
+  maskGiftCard = false,
 ): SalesOrderSummary {
   return {
     id: r.id,
@@ -1516,6 +1611,9 @@ function summary(
     promoCodeId: r.promo_code_id ?? null,
     promoCode: r.promo_code ?? null,
     promoDiscountAmount: money(r.promo_discount_amount ?? '0').toFixed(),
+    giftCardId: r.gift_card_id ?? null,
+    giftCardCode: r.gift_card_code ? (maskGiftCard ? maskGiftCardCode(r.gift_card_code) : r.gift_card_code) : null,
+    giftCardAppliedAmount: money(r.gift_card_applied_amount ?? '0').toFixed(),
     lineCount: r.line_count,
     version: r.version,
     confirmedAt: iso(r.confirmed_at),
@@ -1600,7 +1698,7 @@ export async function loadDeliveries(ctx: Reader, orderId: string): Promise<Sale
   }));
 }
 
-export async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
+export async function loadOrder(ctx: Reader, orderId: string, maskGiftCard = false): Promise<SalesOrder> {
   const row = await base(ctx).where('o.id', '=', orderId).executeTakeFirst();
   if (!row) throw orderNotFound();
   const [extra, loyaltyMap, lines, deliveries, milestones] = await Promise.all([
@@ -1617,7 +1715,7 @@ export async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrde
   ]);
   const milestoneSummary = computeMilestoneSummary(milestones);
   return {
-    ...summary(row, loyaltyMap.get(row.party_id) ?? null, milestoneSummary),
+    ...summary(row, loyaltyMap.get(row.party_id) ?? null, milestoneSummary, maskGiftCard),
     issuerEntityId: extra.issuer_entity_id,
     currency: row.currency,
     buyer: buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: extra.buyer_tax_code, buyer_address: extra.buyer_address, buyer_email: extra.buyer_email }),
@@ -1636,7 +1734,7 @@ export const salesOrderGet = defineQuery({
   name: 'crm.sales_order.get',
   input: zSalesOrderRef,
   access: ALL,
-  handler: async (ctx, input): Promise<SalesOrder> => loadOrder(ctx, input.orderId),
+  handler: async (ctx, input): Promise<SalesOrder> => loadOrder(ctx, input.orderId, ctx.role === 'viewer'),
 });
 
 export const salesOrderList = defineQuery({
@@ -1657,7 +1755,8 @@ export const salesOrderList = defineQuery({
       loadOrderLoyaltyMap(ctx, pageRows.map((r) => r.party_id)),
       loadOrderMilestoneSummariesMap(ctx, pageRows.map((r) => r.id)),
     ]);
-    const items = pageRows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null, milestoneMap.get(r.id) ?? null));
+    const maskGiftCard = ctx.role === 'viewer';
+    const items = pageRows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null, milestoneMap.get(r.id) ?? null, maskGiftCard));
     const last = pageRows.at(-1);
     return { items, next: rows.length > limit && last ? { createdAt: iso(last.created_at), id: last.id } : null };
   },
@@ -1674,7 +1773,8 @@ export const dealSalesOrders = defineQuery({
       loadOrderLoyaltyMap(ctx, rows.map((r) => r.party_id)),
       loadOrderMilestoneSummariesMap(ctx, rows.map((r) => r.id)),
     ]);
-    return rows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null, milestoneMap.get(r.id) ?? null));
+    const maskGiftCard = ctx.role === 'viewer';
+    return rows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null, milestoneMap.get(r.id) ?? null, maskGiftCard));
   },
 });
 
@@ -1961,7 +2061,7 @@ export const salesOrderCancel = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${orderEinvoiceLockKey(ctx.orgId, input.orderId)}, 0))`.execute(ctx.trx);
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
-      .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'total', 'version'])
+      .select(['id', 'quote_id', 'deal_id', 'party_id', 'status', 'payment_status', 'total', 'version', 'gift_card_id', 'gift_card_applied_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.orderId)
       .forUpdate()
@@ -1991,13 +2091,34 @@ export const salesOrderCancel = defineCommand({
       releasedBy: userId,
       reason: 'order_cancelled',
     });
+    let giftCardRestoreSkippedReason: string | undefined;
+    if (order.gift_card_id && money(order.gift_card_applied_amount).gt(0)) {
+      const restoreRes = await restoreGiftCardForTarget(ctx, {
+        giftCardId: order.gift_card_id,
+        amount: order.gift_card_applied_amount,
+        quoteId: order.quote_id,
+        salesOrderId: order.id,
+        partyId: order.party_id,
+        actorUserId: userId,
+        note: 'Restored after cancelling sales order',
+        strict: true,
+      });
+      if (restoreRes.skippedReason) {
+        giftCardRestoreSkippedReason = restoreRes.skippedReason;
+      }
+    }
     await ctx.trx
       .updateTable('ludy_crm.sales_order')
       .set({ status: 'cancelled', cancelled_at: ctx.now, cancel_reason: input.reason, version: order.version + 1, updated_by: userId, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', order.id)
       .execute();
-    ctx.audit({ orderId: order.id, dealId: order.deal_id, partyId: order.party_id });
+    ctx.audit({
+      orderId: order.id,
+      dealId: order.deal_id,
+      partyId: order.party_id,
+      ...(giftCardRestoreSkippedReason ? { giftCardRestoreSkippedReason } : {}),
+    });
     await ctx.activity('kernel.party', order.party_id, 'order.cancelled', 'Hủy một đơn hàng');
     if (money(order.total).greaterThan(0)) {
       await revokeReferralRewardOnOrderCancelInTrx(ctx, { salesOrderId: order.id, dealId: order.deal_id, userId });

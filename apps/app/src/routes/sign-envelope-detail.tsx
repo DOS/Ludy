@@ -76,6 +76,7 @@ import { InstallmentScheduleCard } from '../components/sign/installment-schedule
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
 import { ExpiryCountdownBanner } from '../components/sign/expiry-countdown-banner.tsx';
+import { DeclinedRecoveryCard } from '../components/sign/declined-recovery-card.tsx';
 import { SignEnvelopeRecoveryBanner } from '../components/sign/SignEnvelopeRecoveryBanner.tsx';
 import { isEnvelopeRecoverable } from '../features/sign/envelope-recovery.ts';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
@@ -252,6 +253,11 @@ const SignSignerDryRunDialog = lazy(() =>
 const SignEnvelopeCoverSheetDialog = lazy(() =>
   import('../components/sign/SignEnvelopeCoverSheetDialog.tsx').then((m) => ({
     default: m.SignEnvelopeCoverSheetDialog,
+  })),
+);
+const FilingCoverSheetModal = lazy(() =>
+  import('../components/sign/filing-cover-sheet-modal.tsx').then((m) => ({
+    default: m.FilingCoverSheetModal,
   })),
 );
 const VersionDiffDialog = lazy(() =>
@@ -752,11 +758,15 @@ export function SignEnvelopeDetailPage() {
   const [coverSheetOpen, setCoverSheetOpen] = useState(false);
   const mountCoverSheetDialog = useEverOpened(coverSheetOpen);
   const coverSheetTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [filingCoverOpen, setFilingCoverOpen] = useState(false);
+  const mountFilingCoverModal = useEverOpened(filingCoverOpen);
+  const filingCoverTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setDetailTab('documents');
     setDryRunOpen(false);
     setCoverSheetOpen(false);
+    setFilingCoverOpen(false);
     setAddendumOpen(false);
     setCloneCounterpartyOpen(false);
     setStudioOpen(typeof window !== 'undefined' ? hasStudioQueryParam(window.location.search) : false);
@@ -3468,6 +3478,18 @@ export function SignEnvelopeDetailPage() {
             >
               {t('coverSheet.openButton')}
             </Button>
+            {envelope.status === 'completed' ? (
+              <Button
+                ref={filingCoverTriggerRef}
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => setFilingCoverOpen(true)}
+                data-testid="sign-filing-cover-sheet-open-btn"
+              >
+                {t('filingCover.openButton')}
+              </Button>
+            ) : null}
             {envelope.sourceKind !== 'external_archived' && signers.length > 0 ? (
               <Button
                 ref={dryRunTriggerRef}
@@ -4271,6 +4293,28 @@ export function SignEnvelopeDetailPage() {
             )
           }
           onDownloadDossier={() => handleDownloadDossierZip()}
+        />
+      ) : null}
+
+      {!isDraft &&
+      !isConfidentialSignSourceKind(envelope.sourceKind) &&
+      (envelope.status === 'declined' || envelope.status === 'voided') ? (
+        <DeclinedRecoveryCard
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          status={envelope.status}
+          sourceKind={envelope.sourceKind}
+          declinedAt={envelope.declinedAt}
+          voidedAt={envelope.voidedAt}
+          voidReason={envelope.voidReason}
+          signers={signers}
+          events={eventsQuery.data?.events}
+          canDuplicate={canDuplicateEnvelope}
+          isDuplicating={duplicateEnvelopeMutation.isPending}
+          onReissueDraft={async () => {
+            await duplicateEnvelopeMutation.mutateAsync();
+          }}
         />
       ) : null}
 
@@ -6078,7 +6122,7 @@ export function SignEnvelopeDetailPage() {
           open={studioOpen}
           onClose={() => setStudioOpen(false)}
           triggerRef={studioTriggerRef}
-          nestedDialogOpen={dryRunOpen || coverSheetOpen || sendDialogOpen || sendLaterOpen || vyOpen}
+          nestedDialogOpen={dryRunOpen || coverSheetOpen || filingCoverOpen || sendDialogOpen || sendLaterOpen || vyOpen}
           orgKey={noticeOrg ?? slug ?? 'default'}
           envelopeTitle={dirtyMetaFields.has('title') ? titleInput.trim() || envelope.title : envelope.title}
           pdfBytes={pdfQuery.data ?? null}
@@ -6188,6 +6232,19 @@ export function SignEnvelopeDetailPage() {
             documents={documents}
             fields={detailQuery.data?.fields ?? []}
             deposit={detailQuery.data?.deposit ?? null}
+            orgName={orgQuery.data?.name ?? null}
+          />
+        </Suspense>
+      ) : null}
+      {mountFilingCoverModal && coverSheetEnvelope && envelope.status === 'completed' ? (
+        <Suspense fallback={null}>
+          <FilingCoverSheetModal
+            open={filingCoverOpen}
+            onOpenChange={setFilingCoverOpen}
+            triggerRef={filingCoverTriggerRef}
+            envelope={coverSheetEnvelope}
+            parties={signers}
+            fields={detailQuery.data?.fields ?? []}
             orgName={orgQuery.data?.name ?? null}
           />
         </Suspense>

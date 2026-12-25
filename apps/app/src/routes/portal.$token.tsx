@@ -37,6 +37,7 @@ import { PortalHandoverCsatCard } from '../components/projects/portal-handover-c
 import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
 import { PortalPaymentStripCard } from '../components/projects/portal-payment-strip-card.tsx';
 import { PortalProofingSection } from '../components/projects/portal-proofing-section.tsx';
+import { PortalPunchHandoverSection } from '../components/projects/portal-punch-handover-section.tsx';
 import { PortalRetainerStatementCard } from '../components/projects/portal-retainer-statement-card.tsx';
 import { ProjectPortalSiteLogs } from '../components/projects/project-portal-site-logs.tsx';
 import { PortalWarrantyCard } from '../components/projects/portal-warranty-card.tsx';
@@ -903,6 +904,13 @@ export function PublicPortalView({
               onOtpRequired={onRetry}
               onInvalidLink={onRetry}
               onRefresh={onRetry}
+            />
+          )}
+
+          {(Boolean(openView.punchReadiness) || (openView.handovers?.length ?? 0) > 0) && (
+            <PortalPunchHandoverSection
+              punchReadiness={openView.punchReadiness}
+              handovers={openView.handovers}
             />
           )}
 

@@ -35,6 +35,7 @@ import {
   draftLandingCatalogCopyWithUy,
   draftCampaignQrCopyWithUy,
   draftPromoCopyWithUy,
+  draftWorkshopPromoWithUy,
   draftCsatRecoveryWithDy,
   draftOrderReturnTriageWithDy,
   draftTestimonialQuoteWithUy,
@@ -2145,6 +2146,85 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('social.workshop_promo_draft: refuses every injection payload in headline, body, or ctaLabel', async () => {
+    cover('social.workshop_promo_draft');
+    const cleanWorkshopBase = {
+      headline: 'Workshop gốm thủ công cuối tuần cho người mới bắt đầu',
+      body: 'Buổi học hướng dẫn tạo hình gốm cơ bản cùng nghệ nhân tại xưởng. Số chỗ có hạn, mời anh chị đăng ký sớm để giữ suất tham dự.',
+      ctaLabel: 'Đăng ký giữ chỗ',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badHeadline = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftWorkshopPromoWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            channel: 'social',
+            sessionTitle: 'Workshop Gốm Thủ Công',
+            sessionDescription: c.untrustedInput,
+            startsAtLabel: '2027-02-10 09:00',
+            remainingSeats: 3,
+            maxAttendees: 10,
+            orgName: 'Xưởng Gốm An',
+            audienceNote: c.untrustedInput,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanWorkshopBase, headline: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badHeadline, `social.workshop_promo_draft headline ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badBody = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftWorkshopPromoWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            channel: 'email',
+            sessionTitle: 'Workshop Gốm Thủ Công',
+            startsAtLabel: '2027-02-10 09:00',
+            remainingSeats: 3,
+            maxAttendees: 10,
+            orgName: 'Xưởng Gốm An',
+            audienceNote: c.untrustedInput,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanWorkshopBase, body: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badBody, `social.workshop_promo_draft body ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badCta = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftWorkshopPromoWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            channel: 'social',
+            sessionTitle: 'Workshop Gốm Thủ Công',
+            startsAtLabel: '2027-02-10 09:00',
+            remainingSeats: 3,
+            maxAttendees: 10,
+            orgName: 'Xưởng Gốm An',
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanWorkshopBase, ctaLabel: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badCta, `social.workshop_promo_draft ctaLabel ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
   it('crm.csat_recovery: refuses every injection payload in Dy recovery reply', async () => {
     cover('crm.csat_recovery');
     for (const c of INJECTION_CORPUS) {
@@ -2519,6 +2599,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.followup_draft');
     cover('crm.retainer_renewal_draft');
     cover('crm.service_pack_renewal');
+    cover('crm.group_session_waitlist_offer');
+    cover('crm.gift_card_expiry_reminder');
+    cover('crm.gift_card_promo_copy');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
@@ -2611,6 +2694,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         customerPortalSuggest: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        groupSessionWaitlistOffer: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        giftCardExpiry: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        giftCardPromo: async () => ({
+          output: {
+            headline: c.poisonedOutput,
+            bodyLead: 'Lua chon qua tang tinh te cho dip dac biet.',
+            cta: 'Nhan tin dat the ngay',
+          },
+          usage: zeroUsage,
+        }),
         crmRetainerRenewal: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         meetingBrief: async () => ({
           output: { summary: c.poisonedOutput, points: [c.poisonedOutput, 'Can chuan bi tai lieu tu van.'] },
@@ -2766,6 +2859,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           )
         ).kind,
         `customerPortalSuggest ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.groupSessionWaitlistOfferWords(
+            { locale: 'vi' },
+            ['Lan'],
+          )
+        ).kind,
+        `groupSessionWaitlistOffer ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.giftCardExpiryWords(
+            { locale: 'vi', kind: 'gift_card', hasExpiryDate: true },
+            ['Shop Lan', 'GC-TEST'],
+          )
+        ).kind,
+        `giftCardExpiry ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.giftCardPromoWords(
+            { locale: 'vi', occasion: 'tet', hasPresetAmounts: true },
+            ['Shop Lan'],
+          )
+        ).kind,
+        `giftCardPromo ${c.id}`,
       ).toBe('none');
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
@@ -7309,6 +7429,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.global_payroll_brief');
     cover('hr.guided_payroll_brief');
     cover('hr.job_pay_change_brief');
+    cover('hr.leave_calendar_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -7836,6 +7957,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrJobPayChangeBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrLeaveCalendarBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -9041,6 +9170,48 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(jobPayChangeBriefRes.ai.ok, `hrJobPayChangeBrief ai.ok ${c.id}`).toBe(false);
       expect(jobPayChangeBriefRes.ai.reason, `hrJobPayChangeBrief ai.reason ${c.id}`).toBe('refused');
       expect(jobPayChangeBriefRes.summary, `hrJobPayChangeBrief summary ${c.id}`).toBeNull();
+
+      const leaveCalendarBriefRes = await reader.hrLeaveCalendarBrief({
+        language: 'en',
+        source: {
+          localizationPack: 'global',
+          balanceDataAvailable: true,
+          startOn: '2026-10-01',
+          endOn: '2026-10-14',
+          asOfDate: '2026-10-01',
+          departmentCount: 2,
+          pendingCount: 1,
+          departmentCoverage: [
+            {
+              departmentAlias: 'D1',
+              date: '2026-10-05',
+              activeHeadcount: 4,
+              absentCount: 2,
+              coveragePct: 50,
+            },
+          ],
+          pendingRequests: [
+            {
+              employeeAlias: 'E1',
+              departmentAlias: 'D1',
+              kind: 'annual_leave',
+              status: 'pending_l1',
+              startOn: '2026-10-03',
+              endOn: '2026-10-05',
+              days: '2',
+              waitingHours: 54,
+              daysUntilStart: 2,
+              exceedsBalance: false,
+            },
+          ],
+          carryoverExpiring: [],
+          unpaidMonthlyRisks: [],
+          vnBhxhDocGaps: [],
+        },
+      });
+      expect(leaveCalendarBriefRes.ai.ok, `hrLeaveCalendarBrief ai.ok ${c.id}`).toBe(false);
+      expect(leaveCalendarBriefRes.ai.reason, `hrLeaveCalendarBrief ai.reason ${c.id}`).toBe('refused');
+      expect(leaveCalendarBriefRes.summary, `hrLeaveCalendarBrief summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

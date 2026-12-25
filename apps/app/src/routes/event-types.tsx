@@ -118,6 +118,7 @@ export function EventTypeForm({
     if (field === 'coHostUserIds') return t('coHostsNeeded');
     if (field === 'depositAmount') return t('depositAmountInvalid');
     if (field === 'depositHoldMinutes') return t('depositHoldInvalid');
+    if (field === 'maxAttendees') return t('maxAttendeesInvalid');
     return t('numberInvalid');
   });
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -252,6 +253,23 @@ export function EventTypeForm({
               </div>
             )}
           </div>
+          {/* Opt-in group class / workshop capacity and waitlist settings (#12628, Wave H2): defaults to 1-on-1 (1). */}
+          <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3" data-testid="event-type-group-section">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {number('maxAttendees', '1')}
+            </div>
+            <p className="text-xs text-subtle-foreground">{t('maxAttendeesHint')}</p>
+            {Number(draft.maxAttendees.trim() || '1') > 1 && (
+              <label className={cn('flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground', PHONE_TARGET)}>
+                <Checkbox
+                  checked={draft.waitlistEnabled}
+                  onCheckedChange={(checked) => setDraft((d) => ({ ...d, waitlistEnabled: checked === true }))}
+                  data-testid="event-type-waitlist-enabled"
+                />
+                <span>{t('fields.waitlistEnabled')}</span>
+              </label>
+            )}
+          </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
               {t('fields.host')}
@@ -384,6 +402,11 @@ function EventTypeRow({
             {type.depositRequired && type.depositAmount && (
               <Badge variant="outline" data-testid="event-type-deposit-badge">
                 {t('depositBadge', { amount: formatMoney(type.depositAmount, locale, 'VND') })}
+              </Badge>
+            )}
+            {(type.maxAttendees ?? 1) > 1 && (
+              <Badge variant="outline" data-testid="event-type-group-badge">
+                {t('groupCapacityBadge', { count: String(type.maxAttendees) })}
               </Badge>
             )}
             {!type.active && <Badge variant="secondary">{t('archived')}</Badge>}

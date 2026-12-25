@@ -847,13 +847,15 @@ export function CloneForCounterpartyModal({
       }}
     >
       <DialogContent
-        className="max-h-[85vh] overflow-y-auto sm:max-w-lg"
+        className="max-h-[85vh] min-w-0 overflow-y-auto sm:max-w-lg"
         closeLabel={common('close')}
         data-testid="sign-clone-for-counterparty-modal"
       >
         <DialogHeader>
-          <DialogTitle>{t('dialogTitle')}</DialogTitle>
-          <DialogDescription>{t('dialogDescription')}</DialogDescription>
+          <DialogTitle className="[overflow-wrap:anywhere]">{t('dialogTitle')}</DialogTitle>
+          <DialogDescription className="[overflow-wrap:anywhere]">
+            {t('dialogDescription')}
+          </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-4">
@@ -868,13 +870,15 @@ export function CloneForCounterpartyModal({
 
           {canSwap || signers.length === 0 ? (
             <Alert data-testid="sign-clone-cp-cleared-notice">
-              <AlertDescription>{t('clearedOldCounterpartyNotice')}</AlertDescription>
+              <AlertDescription className="[overflow-wrap:anywhere]">
+                {t('clearedOldCounterpartyNotice')}
+              </AlertDescription>
             </Alert>
           ) : null}
 
           {!canSwap && signers.length > 0 ? (
             <Alert data-testid="sign-clone-cp-limit-notice">
-              <AlertDescription>
+              <AlertDescription className="[overflow-wrap:anywhere]">
                 {t('signerLimitNotice', { max: String(SIGN_MAX_SIGNERS) })}
               </AlertDescription>
             </Alert>
@@ -1096,11 +1100,17 @@ export function CloneForCounterpartyModal({
 
           {resumingDraftId ? (
             <Alert data-testid="sign-clone-cp-resuming-notice">
-              <AlertDescription>{t('resumingDraftNotice')}</AlertDescription>
+              <AlertDescription className="[overflow-wrap:anywhere]">
+                {t('resumingDraftNotice')}
+              </AlertDescription>
             </Alert>
           ) : null}
 
-          {submitError ? <ErrorText>{submitError}</ErrorText> : null}
+          {submitError ? (
+            <div className="[overflow-wrap:anywhere]">
+              <ErrorText>{submitError}</ErrorText>
+            </div>
+          ) : null}
 
           <DialogFooter className="gap-2">
             <Button

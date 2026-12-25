@@ -257,6 +257,7 @@ export const coworkerEntitlementSet = defineCommand({
       removalPending: z.boolean().optional(),
       onlyIfStatus: zCoworkerEntitlementStatus.optional(),
       expectedAgentId: zBoundedExternalId.nullable().optional(),
+      expectedUpdatedAt: z.iso.datetime({ offset: true }).optional(),
       deletedAgentId: zBoundedExternalId.nullable().optional(),
       markRemovalIfDisabled: z.boolean().optional(),
       externalGrantMode: zCoworkerExternalGrantMode.optional(),
@@ -300,6 +301,10 @@ export const coworkerEntitlementSet = defineCommand({
     const externalAgentId = input.externalAgentId ?? null;
     const externalGrantId = input.externalGrantId ?? null;
     const removalPending = input.removalPending ?? false;
+    // Truncate to millisecond precision and advance monotonically on every update so updatedAt.toISOString()
+    // is a lossless, strictly increasing compare-and-set token across concurrent enable/disable toggles (#7289).
+    const nowMsSql = sql<Date>`pg_catalog.date_trunc('millisecond', pg_catalog.clock_timestamp())`;
+    const nextUpdatedAtSql = sql<Date>`GREATEST(pg_catalog.date_trunc('millisecond', pg_catalog.clock_timestamp()), pg_catalog.date_trunc('millisecond', ludy_kernel.org_coworker_entitlement.updated_at) + interval '1 millisecond')`;
 
     // Ambiguous provision reconciliation: if a concurrent disable switched the row to disabled while an enable POST was in flight, ensure removal_pending = true so the sweep cleans up any agent the gateway may have created.
     if (input.markRemovalIfDisabled === true) {
@@ -313,7 +318,7 @@ export const coworkerEntitlementSet = defineCommand({
       if (current.status === 'disabled' && !current.removal_pending) {
         const updated = await ctx.trx
           .updateTable('ludy_kernel.org_coworker_entitlement')
-          .set({ removal_pending: true, updated_at: sql<Date>`pg_catalog.now()`, updated_by: userId })
+          .set({ removal_pending: true, updated_at: nextUpdatedAtSql, updated_by: userId })
           .where('org_id', '=', ctx.orgId)
           .where('coworker_key', '=', input.coworkerKey)
           .returning(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
@@ -334,17 +339,31 @@ export const coworkerEntitlementSet = defineCommand({
         .forUpdate()
         .executeTakeFirst();
 
-      if (current && current.status === input.onlyIfStatus && input.expectedAgentId !== undefined) {
-        // Compare-and-set on external_agent_id: never overwrite a newer agent id recorded by a concurrent enable or sweep,
-        // unless this disable just deleted that exact agent id (deletedAgentId).
+      if (
+        current &&
+        current.status === input.onlyIfStatus &&
+        (input.expectedAgentId !== undefined || input.expectedUpdatedAt !== undefined)
+      ) {
+        // Compare-and-set on (external_agent_id, updated_at): never overwrite a newer toggle or agent id recorded by a concurrent enable or sweep,
+        // unless this disable just deleted that exact agent id (deletedAgentId), or an active enable is filling a missing grant on the same agent id.
         const currentId = current.external_agent_id ?? null;
-        const matchesExpected = currentId === input.expectedAgentId;
+        const matchesExpectedAgent = input.expectedAgentId === undefined || currentId === input.expectedAgentId;
+        const matchesExpectedUpdatedAt =
+          input.expectedUpdatedAt === undefined || current.updated_at.toISOString() === input.expectedUpdatedAt;
+        const matchesExpected = matchesExpectedAgent && matchesExpectedUpdatedAt;
         const matchesDeleted =
           input.onlyIfStatus === 'disabled' &&
           input.deletedAgentId !== undefined &&
           input.deletedAgentId !== null &&
           currentId === input.deletedAgentId;
-        if (!matchesExpected && !matchesDeleted) {
+        const matchesSameAgentFillingGrant =
+          input.onlyIfStatus === 'active' &&
+          input.status === 'active' &&
+          externalAgentId !== null &&
+          currentId === externalAgentId &&
+          current.external_grant_id === null &&
+          externalGrantId !== null;
+        if (!matchesExpected && !matchesDeleted && !matchesSameAgentFillingGrant) {
           return toEntitlementView(current);
         }
       }
@@ -363,7 +382,7 @@ export const coworkerEntitlementSet = defineCommand({
               external_agent_id: externalAgentId,
               external_grant_id: externalGrantId,
               removal_pending: true,
-              updated_at: sql<Date>`pg_catalog.now()`,
+              updated_at: nextUpdatedAtSql,
               updated_by: userId,
             })
             .where('org_id', '=', ctx.orgId)
@@ -386,7 +405,7 @@ export const coworkerEntitlementSet = defineCommand({
               external_agent_id: null,
               external_grant_id: null,
               removal_pending: false,
-              updated_at: sql<Date>`pg_catalog.now()`,
+              updated_at: nextUpdatedAtSql,
               updated_by: userId,
             })
             .where('org_id', '=', ctx.orgId)
@@ -410,7 +429,7 @@ export const coworkerEntitlementSet = defineCommand({
         external_grant_id: externalGrantId,
         external_grant_mode: input.externalGrantMode ?? 'member',
         removal_pending: removalPending,
-        updated_at: sql<Date>`pg_catalog.now()`,
+        updated_at: nowMsSql,
         updated_by: userId,
       })
       .onConflict((oc) =>
@@ -423,7 +442,7 @@ export const coworkerEntitlementSet = defineCommand({
               ? input.externalGrantMode
               : sql<CoworkerExternalGrantMode>`CASE WHEN ludy_kernel.org_coworker_entitlement.external_grant_id IS NOT DISTINCT FROM ${externalGrantId} THEN ludy_kernel.org_coworker_entitlement.external_grant_mode ELSE 'member' END`,
           removal_pending: removalPending,
-          updated_at: sql<Date>`pg_catalog.now()`,
+          updated_at: nextUpdatedAtSql,
           updated_by: userId,
         }),
       )
