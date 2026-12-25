@@ -2730,6 +2730,36 @@ export function SignEnvelopeDetailPage() {
     setSelectedFieldId(newLocalId);
   };
 
+  const handleCopyFieldToNextPage = (
+    sourceLocalId: string,
+    targetPage: number,
+    nextBox: NormalizedBox,
+  ) => {
+    if (!canEditDraft) return;
+    if (!Number.isInteger(targetPage) || targetPage < 1 || targetPage > effectivePageCount) return;
+    if (!draftFields.some((item) => item.localId === sourceLocalId)) return;
+    const newLocalId = `dup-${globalThis.crypto.randomUUID()}`;
+    updateDraftFields((prev) => {
+      const source = prev.find((item) => item.localId === sourceLocalId);
+      if (!source) return prev;
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(source.label, source.fieldType, existingKeys);
+      const clone = cloneFieldPlacement(source);
+      return [
+        ...prev,
+        {
+          ...clone,
+          ...clampFieldBox(nextBox),
+          pageNumber: targetPage,
+          localId: newLocalId,
+          fieldKey,
+          proposedByAi: false,
+        },
+      ];
+    });
+    setSelectedFieldId(newLocalId);
+  };
+
   const handleBatchDeleteFields = (localIds: readonly string[]) => {
     if (!canEditDraft || localIds.length === 0) return;
     const idSet = new Set(localIds);
@@ -6189,6 +6219,7 @@ export function SignEnvelopeDetailPage() {
           onUpdateFieldBox={handleUpdateFieldBox}
           onCommitFieldBox={handleCommitFieldBox}
           onDuplicateField={handleDuplicateField}
+          onCopyFieldToNextPage={handleCopyFieldToNextPage}
           onBatchUpdateFieldBoxes={handleBatchUpdateFieldBoxes}
           onBatchDeleteFields={handleBatchDeleteFields}
           onDeleteField={handleDeleteField}
