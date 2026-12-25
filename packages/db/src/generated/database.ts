@@ -216,6 +216,8 @@ export interface LudyFinanceSchema {
   'ludy_finance.period_balance_delta': FinancePeriodBalanceDeltaTable;
   'ludy_finance.period_carry_forward': FinancePeriodCarryForwardTable;
   'ludy_finance.period_lock': FinancePeriodLockTable;
+  'ludy_finance.period_review_query': FinancePeriodReviewQueryTable;
+  'ludy_finance.period_review_signoff': FinancePeriodReviewSignoffTable;
   'ludy_finance.portal_invoice_list': FinancePortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': FinancePortalInvoiceRowTable;
   'ludy_finance.purchase_document': FinancePurchaseDocumentTable;
@@ -4426,6 +4428,40 @@ export interface FinancePeriodLockTable {
   updated_by: ColumnType<string | null, NotGranted, NotGranted>;
   updated_at: ColumnType<Date, NotGranted, NotGranted>;
   legal_entity_id: ColumnType<string, NotGranted, NotGranted>;
+}
+
+/** ludy_finance.period_review_query */
+export interface FinancePeriodReviewQueryTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period_ym: ColumnType<string, string, NotGranted>;
+  voucher_id: ColumnType<string | null, string | null, NotGranted>;
+  bank_line_id: ColumnType<string | null, string | null, NotGranted>;
+  status: Generated<string>;
+  subject: ColumnType<string, string, NotGranted>;
+  question: ColumnType<string | null, string | null, NotGranted>;
+  replies: ColumnType<unknown, string | undefined, string>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  resolved_by: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_finance.period_review_signoff */
+export interface FinancePeriodReviewSignoffTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period_ym: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  reviewer_user_id: string;
+  reviewer_role: string | null;
+  notes: string | null;
+  signed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.portal_invoice_list */

@@ -830,6 +830,25 @@ export type PeriodCarryForwardTable = Refine<
   }
 >;
 
+// External accountant period review queries and sign-offs (Wave 25-6, #12905).
+export const PERIOD_REVIEW_QUERY_STATUSES = ['open', 'answered', 'resolved'] as const;
+export type PeriodReviewQueryStatus = (typeof PERIOD_REVIEW_QUERY_STATUSES)[number];
+export type PeriodReviewQueryTable = Refine<
+  G.FinancePeriodReviewQueryTable,
+  {
+    status: ColumnType<PeriodReviewQueryStatus, PeriodReviewQueryStatus | undefined, PeriodReviewQueryStatus>;
+  }
+>;
+
+export const PERIOD_REVIEW_SIGNOFF_STATUSES = ['in_review', 'needs_changes', 'ready_for_filing'] as const;
+export type PeriodReviewSignoffStatus = (typeof PERIOD_REVIEW_SIGNOFF_STATUSES)[number];
+export type PeriodReviewSignoffTable = Refine<
+  G.FinancePeriodReviewSignoffTable,
+  {
+    status: ColumnType<PeriodReviewSignoffStatus, PeriodReviewSignoffStatus | undefined, PeriodReviewSignoffStatus>;
+  }
+>;
+
 // Foreign Contractor Tax assessments (Circular 103/2014/TT-BTC, #8573 FCT-1).
 export const FCT_CONTRACT_MODES = ['net', 'gross'] as const;
 export type FctContractMode = (typeof FCT_CONTRACT_MODES)[number];
@@ -6070,6 +6089,8 @@ type Refined = Tables<{
   'ludy_finance.owner_tax_confirmation': OwnerTaxConfirmationTable;
   'ludy_finance.partner_access_audit': PartnerAccessAuditTable;
   'ludy_finance.period_carry_forward': PeriodCarryForwardTable;
+  'ludy_finance.period_review_query': PeriodReviewQueryTable;
+  'ludy_finance.period_review_signoff': PeriodReviewSignoffTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;

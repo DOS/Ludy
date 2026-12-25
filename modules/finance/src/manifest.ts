@@ -131,6 +131,8 @@ export const financeManifest = defineModule({
       // Month-end open-item carry-forward snapshots (#8732, BRIEF-1): PII-free metadata carried into next month on period lock.
       period_carry_forward: columns(['org_id', 'id', 'legal_entity_id', 'from_month', 'to_month', 'item_kind', 'source_ref', 'summary_code', 'metadata', 'status', 'created_at', 'resolved_at', 'resolved_by']),
       period_lock: columns(['org_id', 'id', 'locked_from', 'locked_through', 'updated_by', 'updated_at', 'legal_entity_id']),
+      period_review_query: columns(['org_id', 'id', 'legal_entity_id', 'period_ym', 'voucher_id', 'bank_line_id', 'status', 'created_by', 'created_at', 'updated_at', 'resolved_by', 'resolved_at'], { subject: 'pii', question: 'pii', replies: 'pii' }),
+      period_review_signoff: columns(['org_id', 'id', 'legal_entity_id', 'period_ym', 'status', 'reviewer_user_id', 'reviewer_role', 'signed_at', 'created_at', 'updated_at'], { notes: 'pii' }),
       portal_invoice_list: columns(['org_id', 'id', 'period', 'file_id', 'filename', 'status', 'error', 'row_count', 'list_from', 'list_to', 'skipped_count', 'created_by', 'created_at', 'recorded_at', 'removed_at', 'removed_by', 'own_sales_count', 'other_buyer_count', 'legal_entity_id', 'direction'], { buyer_tax_code: 'national_id_if_individual', skipped: 'pii' }),
       portal_invoice_row: columns(['org_id', 'list_id', 'row_no', 'template', 'series', 'number', 'issue_date', 'currency', 'subtotal', 'vat_amount', 'total', 'status', 'status_label', 'check_result', 'legal_entity_id'], { seller_tax_code: 'national_id_if_individual', buyer_tax_code: 'national_id_if_individual', seller_name: 'pii', buyer_name: 'pii' }),
       purchase_document: columns(['org_id', 'id', 'party_id', 'invoice_series', 'invoice_number', 'invoice_date', 'due_date', 'currency', 'subtotal', 'vat_amount', 'total', 'payment_method', 'tax_authority_code', 'source_file_id', 'proposal_id', 'created_by', 'created_at', 'replaces_document_id', 'direction', 'correction_kind', 'corrects_document_id', 'corrected_series', 'corrected_number', 'corrected_date', 'exchange_rate', 'exchange_rate_source', 'foreign_subtotal', 'foreign_vat_amount', 'foreign_total', 'legal_entity_id'], { search: 'pii' }),
@@ -216,6 +218,8 @@ export const financeManifest = defineModule({
     { type: 'finance.payment_collection_webhook_event', table: 'payment_collection_webhook_event', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.payment_reminder_log', table: 'payment_reminder_log', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.period_carry_forward', table: 'period_carry_forward', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.period_review_query', table: 'period_review_query', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.period_review_signoff', table: 'period_review_signoff', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.recurring_invoice_generation', table: 'recurring_invoice_generation', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.recurring_invoice_template', table: 'recurring_invoice_template', legalEntityScoped: true, audit: 'command' },
