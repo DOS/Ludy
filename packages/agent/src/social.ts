@@ -21,6 +21,11 @@ import { SUMMARY_MAX, SummaryFigureError, summaryAsk, summaryNumbersOutside, typ
 import { triageSocialListeningWithUy, type SocialListeningAiTriageCheckResult, type SocialListeningAiTriageInput } from './social-listening.ts';
 import { draftLandingPageWithUy, type LandingPageAiDraftCheckResult, type LandingPageAiDraftInput } from './social-landing-page.ts';
 import {
+  draftCampaignQrCopyWithUy,
+  type CampaignQrCopyAiDraftCheckResult,
+  type CampaignQrCopyAiDraftInput,
+} from './social-campaign-qr-copy.ts';
+import {
   draftLandingCatalogCopyWithUy,
   type LandingCatalogCopyAiDraftCheckResult,
   type LandingCatalogCopyAiDraftInput,
@@ -569,6 +574,12 @@ export class SocialWriter {
   // transactions, metered under social.landing_catalog_copy_draft, fail-closed on injection or ungrounded figures.
   draftLandingCatalogCopy(input: LandingCatalogCopyAiDraftInput): Promise<LandingCatalogCopyAiDraftCheckResult> {
     return draftLandingCatalogCopyWithUy(this.aiConfig, input);
+  }
+
+  // Uy's placement-matched print-card headline & CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4):
+  // strictly outside DB transactions, metered under social.campaign_qr_copy_draft, fail-closed on unsafe output.
+  draftCampaignQrCopy(input: CampaignQrCopyAiDraftInput): Promise<CampaignQrCopyAiDraftCheckResult> {
+    return draftCampaignQrCopyWithUy(this.aiConfig, input);
   }
 
   // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1): strictly outside DB transactions, metered

@@ -309,6 +309,26 @@ export const eventTypeUpdate = defineCommand({
     // A co-host added now must be able to host; one kept from before who no longer can is skipped when booking.
     for (const coHost of fields.coHostUserIds) if (!before.co_host_user_ids.includes(coHost)) await assertHost(ctx, coHost);
     if (!(await slugFree(ctx, fields.slug, eventTypeId))) throw slugTaken(fields.slug);
+    // Block downgrading a group event type back to 1-on-1 while scheduled group sessions still exist
+    // so registered attendees never lose access to status, deposit details, or self-cancellation (#12628).
+    const nextMaxAttendees = fields.maxAttendees ?? before.max_attendees;
+    if (before.max_attendees > 1 && nextMaxAttendees <= 1) {
+      const activeSession = await ctx.trx
+        .selectFrom('ludy_crm.group_session')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('event_type_id', '=', eventTypeId)
+        .where('status', '=', 'scheduled')
+        .limit(1)
+        .executeTakeFirst();
+      if (activeSession) {
+        throw new DomainError(
+          'CONFLICT',
+          409,
+          'Không thể chuyển về lịch hẹn 1-1 khi vẫn còn buổi học nhóm đang mở; hãy hủy hoặc hoàn tất các buổi học trước',
+        );
+      }
+    }
     const row = await ctx.trx
       .updateTable('ludy_crm.event_type')
       .set({ ...columnsOf(fields, before), updated_by: userId, updated_at: ctx.now })

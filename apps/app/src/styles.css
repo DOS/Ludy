@@ -190,6 +190,23 @@ html.ludy-theme-switching *::after {
   size: A5 portrait;
   margin: 8mm;
 }
+/* Offline-to-online campaign QR printable cards (#12630, Wave H4): blob: tabs inherit style-src 'self', so page geometry and print rules live in the bundled stylesheet. */
+@page campaign-qr-a6 {
+  size: A6 portrait;
+  margin: 8mm;
+}
+@page campaign-qr-table-tent {
+  size: A5 portrait;
+  margin: 10mm;
+}
+.campaign-qr-sheet-a6 {
+  page: campaign-qr-a6;
+  max-width: 105mm;
+}
+.campaign-qr-sheet-table-tent {
+  page: campaign-qr-table-tent;
+  max-width: 148mm;
+}
 @media print {
   .app-shell-header,
   .app-shell-sidebar {
@@ -218,6 +235,27 @@ html.ludy-theme-switching *::after {
     color-scheme: light;
     background: Canvas;
     color: CanvasText;
+  }
+  .campaign-qr-print-body {
+    padding: 0 !important;
+    color-scheme: light;
+    background: Canvas !important;
+    color: CanvasText !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .campaign-qr-print-tip {
+    display: none !important;
+  }
+  .campaign-qr-sheet-a6,
+  .campaign-qr-sheet-table-tent {
+    max-width: none !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    color-scheme: light;
+    background: Canvas !important;
+    color: CanvasText !important;
   }
   body:has(.balance-confirmation-sheet) [data-slot='dialog-overlay'],
   body:has(.balance-confirmation-sheet) [data-slot='dialog-close'],

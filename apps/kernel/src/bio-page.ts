@@ -314,7 +314,7 @@ ${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` 
 </section>`
       : '';
   const inquirySection = view.inquiryEnabled
-    ? `<section class="inquiry" aria-labelledby="inquiry-heading">
+    ? `<section id="inquiry" class="inquiry" aria-labelledby="inquiry-heading">
 <h2 id="inquiry-heading">Gửi tin nhắn</h2>
 ${state.status === 'sent' ? '<p class="notice" role="status">Đã gửi tin nhắn. Cửa hàng sẽ liên hệ lại với bạn sớm.</p>' : ''}
 ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` : ''}

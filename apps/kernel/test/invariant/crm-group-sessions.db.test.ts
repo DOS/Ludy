@@ -931,8 +931,8 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
               headline: 'Con 1 cho cho Workshop Gom',
               body: 'Workshop Gom con 1/2 cho trong, dang ky ngay de giu cho.',
               ctaLabel: 'Dang ky ngay',
+              tainted: true,
             },
-            tainted: true,
           };
         },
       },
@@ -1106,7 +1106,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     const workerPool = createDbPool({ connectionString: workerUrl }, dbIds);
     try {
       const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS });
-      workerRt.register({ queries: [...kernelQueries, ...crmQueries], commands: [...kernelCommands, ...crmCommands] });
+      workerRt.register({ queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries], commands: [...kernelCommands, ...crmCommands] });
       const wakeItems = await engageWakeFeed(workerRt).read(
         { orgId: org.orgId, grantId: companyGrantId, userId: org.owner },
         {
