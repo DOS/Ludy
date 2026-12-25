@@ -9,6 +9,7 @@ import {
   buildDeterministicCampaignRoiBrief,
   getMarketingCampaignPresetMeta,
   normalizeMarketingCampaignUtm,
+  resolveScopedCampaignOutput,
   zMarketingCampaignKitDraftContent,
   type MarketingCampaignRoi,
 } from '@ludy/kernel-contract';
@@ -143,9 +144,21 @@ describe('Unified Multi-Channel Campaign Workspace helpers and compliance (#1284
     const routeSource = readFileSync(new URL('../src/routes/social-campaigns.tsx', import.meta.url), 'utf8');
     expect(routeSource).toContain('CoworkerAttribution');
     expect(routeSource).toContain('ProposalSurface');
+    expect(routeSource).toContain('resolveScopedCampaignOutput');
     expect(routeSource).not.toMatch(/Hỏi\s+Uy|Ask\s+Uy/i);
     expect(routeSource).not.toContain('\u2014');
     expect(JSON.stringify(viMessages.social.campaigns)).not.toMatch(/Hỏi\s+\{marketing\}|Hỏi\s+Uy/i);
     expect(JSON.stringify(en.social.campaigns)).not.toMatch(/Ask\s+\{marketing\}|Ask\s+Uy/i);
+  });
+
+  it('scopes AI starter kit and ROI brief outputs strictly to the active campaign ID on archive or filter changes', () => {
+    const campaignA = '01950000-0000-7000-8000-00000000000a';
+    const campaignB = '01950000-0000-7000-8000-00000000000b';
+    const kitForA = { campaignId: campaignA, state: 'ok', summary: 'Kit A' };
+    expect(resolveScopedCampaignOutput(campaignA, kitForA)).toBe(kitForA);
+    // Switching, filtering, or archiving campaign A so campaign B becomes active hides A's outputs.
+    expect(resolveScopedCampaignOutput(campaignB, kitForA)).toBeNull();
+    expect(resolveScopedCampaignOutput(null, kitForA)).toBeNull();
+    expect(resolveScopedCampaignOutput(campaignA, null)).toBeNull();
   });
 });

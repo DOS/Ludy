@@ -172,6 +172,7 @@ import {
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
 import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
+  MARKETING_CAMPAIGN_MAX_ITEMS,
   buildDeterministicCampaignKit,
   buildDeterministicCampaignQrCopy,
   type LandingPageDetail,
@@ -8759,6 +8760,35 @@ export function createRpcHandler(
               throw new DomainError('CAMPAIGN_ARCHIVED', 409, 'Chiến dịch đã lưu trữ không thể lưu thêm bản nháp');
             }
 
+            // Server-derived AI origin (fail-closed): never trust a client-supplied originAi=false unless
+            // the submitted kit matches the server's exact deterministic non-AI template.
+            const deterministicTemplate = buildDeterministicCampaignKit({
+              campaignName: campaign.name,
+              utmCampaign: campaign.utmCampaign,
+              occasionPreset: campaign.occasionPreset,
+              goalSummary: campaign.goalSummary,
+              offerHint: input.offerHint ?? null,
+              language: input.language,
+            });
+            const isAiOrigin =
+              input.originAi !== false || JSON.stringify(input.kit) !== JSON.stringify(deterministicTemplate);
+
+            const channelIds = [...new Set(input.socialChannelIds ?? [])].sort();
+            const willCreateLp = input.createLandingPage && (role === 'owner' || role === 'admin');
+            const willCreatePosts = channelIds.length > 0;
+            const willCreateEmail = Boolean(input.emailTopicId && input.emailAudienceId);
+            const plannedItemCount =
+              (willCreateLp ? 1 : 0) +
+              (willCreatePosts ? input.kit.socialPosts.length : 0) +
+              (willCreateEmail ? 1 : 0);
+            if (plannedItemCount > 0 && campaign.assetCounts.total + plannedItemCount > MARKETING_CAMPAIGN_MAX_ITEMS) {
+              throw new DomainError(
+                'CAMPAIGN_ITEMS_LIMIT_REACHED',
+                422,
+                `Chiến dịch chỉ còn chỗ cho ${Math.max(0, MARKETING_CAMPAIGN_MAX_ITEMS - campaign.assetCounts.total)} tài sản; hãy bỏ bớt mục hoặc gỡ tài sản cũ trước khi lưu bộ bản nháp.`,
+              );
+            }
+
             let createdLandingPageId: string | null = null;
             const createdSocialPostIds: string[] = [];
             let createdEmailCampaignId: string | null = null;
@@ -8792,7 +8822,7 @@ export function createRpcHandler(
                   ctaLabel: input.kit.landingPage.ctaLabel.slice(0, 60),
                   allowPromoCode: true,
                   sourceTag: campaign.utmCampaign.slice(0, 80),
-                  tainted: input.originAi,
+                  tainted: isAiOrigin,
                 };
                 const lpHash = hashPayload({ campaignId: campaign.id, reqScope, lpPayloadBase });
                 let createdPage: LandingPageDetail | null = null;
@@ -8836,8 +8866,7 @@ export function createRpcHandler(
             }
 
             // 2. Social Post drafts (up to 3 posts, strictly draft status awaiting human approval).
-            const channelIds = [...new Set(input.socialChannelIds ?? [])].sort();
-            if (channelIds.length === 0) {
+            if (!willCreatePosts) {
               skippedReasons.push('Chưa chọn kênh mạng xã hội; đã bỏ qua tạo bài đăng nháp.');
             } else {
               for (let postIndex = 0; postIndex < input.kit.socialPosts.length; postIndex += 1) {
@@ -8846,44 +8875,52 @@ export function createRpcHandler(
                   title: postDraft.title.slice(0, 500),
                   body: postDraft.body.slice(0, 100_000),
                   channels: channelIds.map((connectionId) => ({ connectionId })),
-                  origin: input.originAi ? 'ai' : 'human',
-                  ...(input.originAi ? { aiAssisted: true as const } : {}),
+                  origin: isAiOrigin ? 'ai' : 'human',
+                  ...(isAiOrigin ? { aiAssisted: true as const } : {}),
                 };
                 const postHash = hashPayload({ campaignId: campaign.id, reqScope, postIndex, postPayload });
-                const createdPost = await runtime.execute<{ postId: string }>(
-                  'social.post.create',
-                  postPayload,
-                  { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post:${postIndex}` },
-                );
-                createdSocialPostIds.push(createdPost.postId);
                 try {
-                  await runtime.execute(
-                    'social.campaign.link_item',
-                    { campaignId: campaign.id, assetKind: 'social_post', assetId: createdPost.postId },
-                    { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post-link:${createdPost.postId}` },
+                  const createdPost = await runtime.execute<{ postId: string }>(
+                    'social.post.create',
+                    postPayload,
+                    { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post:${postIndex}` },
                   );
+                  createdSocialPostIds.push(createdPost.postId);
+                  try {
+                    await runtime.execute(
+                      'social.campaign.link_item',
+                      { campaignId: campaign.id, assetKind: 'social_post', assetId: createdPost.postId },
+                      { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post-link:${createdPost.postId}` },
+                    );
+                  } catch (error: unknown) {
+                    if (!(error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED')) throw error;
+                  }
                 } catch (error: unknown) {
-                  if (!(error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED')) throw error;
+                  if (error instanceof DomainError && (createdLandingPageId !== null || createdSocialPostIds.length > 0)) {
+                    skippedReasons.push(`Không thể tạo thêm bài đăng nháp (${error.message}).`);
+                    break;
+                  }
+                  throw error;
                 }
               }
             }
 
             // 3. Email Campaign draft (strictly draft status, never scheduled or sent).
-            if (!input.emailTopicId || !input.emailAudienceId) {
+            if (!willCreateEmail) {
               skippedReasons.push('Chưa chọn chủ đề hoặc nhóm nhận email; đã bỏ qua tạo email chiến dịch nháp.');
             } else {
               try {
                 const emailPayload = {
                   name: input.kit.email.name.slice(0, 120),
-                  topicId: input.emailTopicId,
-                  audienceId: input.emailAudienceId,
+                  topicId: input.emailTopicId!,
+                  audienceId: input.emailAudienceId!,
                   subject: input.kit.email.subject.slice(0, 240),
                   preheader: input.kit.email.preheader.slice(0, 240),
                   blocks: [
                     { type: 'heading', level: 2, text: input.kit.email.subject.slice(0, 500) },
                     { type: 'text', text: input.kit.email.bodyParagraph.slice(0, 5000), promotional: true },
                   ],
-                  aiDrafted: input.originAi,
+                  aiDrafted: isAiOrigin,
                   utmEnabled: true,
                   utmCampaign: campaign.utmCampaign.slice(0, 80),
                 };
@@ -8909,6 +8946,11 @@ export function createRpcHandler(
                   (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED' || error.code === 'UNKNOWN_COMMAND')
                 ) {
                   skippedReasons.push('Ứng dụng Email chưa được bật trong tổ chức; đã bỏ qua tạo email chiến dịch nháp.');
+                } else if (
+                  error instanceof DomainError &&
+                  (createdLandingPageId !== null || createdSocialPostIds.length > 0)
+                ) {
+                  skippedReasons.push(`Không thể tạo email chiến dịch nháp (${error.message}).`);
                 } else {
                   throw error;
                 }

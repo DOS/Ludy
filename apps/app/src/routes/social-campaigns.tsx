@@ -8,7 +8,7 @@
 //   deterministic parity and zero coworker chat buttons (#1210 / DESIGN.md 1.1).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   MARKETING_CAMPAIGN_ASSET_KINDS,
@@ -20,6 +20,7 @@ import {
   buildDeterministicCampaignKit,
   getMarketingCampaignPresetMeta,
   normalizeMarketingCampaignUtm,
+  resolveScopedCampaignOutput,
   vietnamDayOf,
   type MarketingCampaignAiState,
   type MarketingCampaignAssetKind,
@@ -181,9 +182,12 @@ export function SocialCampaignsPage() {
   const [linkAssetId, setLinkAssetId] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
 
-  // Uy starter kit state (strictly draft-only, zero auto-publish/send/spend)
+  // Uy starter kit state (strictly campaign-scoped, draft-only, zero auto-publish/send/spend)
   const [kitOfferHint, setKitOfferHint] = useState('');
   const [kitResult, setKitResult] = useState<{
+    campaignId: string;
+    offerHint: string | null;
+    language: 'vi' | 'en';
     state: MarketingCampaignAiState;
     kit: Omit<MarketingCampaignKitDraftContent, 'tainted'>;
     tainted: boolean;
@@ -194,11 +198,15 @@ export function SocialCampaignsPage() {
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
   const [selectedEmailTopicId, setSelectedEmailTopicId] = useState('');
   const [selectedEmailAudienceId, setSelectedEmailAudienceId] = useState('');
-  const [saveKitOutcome, setSaveKitOutcome] = useState<MarketingCampaignSaveKitOutput | null>(null);
+  const [saveKitOutcome, setSaveKitOutcome] = useState<
+    (MarketingCampaignSaveKitOutput & { campaignId: string }) | null
+  >(null);
   const [saveKitError, setSaveKitError] = useState<string | null>(null);
 
-  // Uy post-campaign ROI brief state (zero-PII aggregates, 100% AI-off fallback)
-  const [roiBriefResult, setRoiBriefResult] = useState<MarketingCampaignRoiBriefOutput | null>(null);
+  // Uy post-campaign ROI brief state (strictly campaign-scoped, zero-PII aggregates, 100% AI-off fallback)
+  const [roiBriefResult, setRoiBriefResult] = useState<
+    (MarketingCampaignRoiBriefOutput & { campaignId: string }) | null
+  >(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const org = useQuery(orpc.org.get.queryOptions());
@@ -226,6 +234,12 @@ export function SocialCampaignsPage() {
     enabled: Boolean(activeSelectedId),
   });
   const detail: MarketingCampaignDetail | null = detailQuery.data?.item ?? null;
+  const activeSelectedIdRef = useRef<string | null>(activeSelectedId);
+  activeSelectedIdRef.current = activeSelectedId;
+
+  const activeKitResult = resolveScopedCampaignOutput(detail?.id, kitResult);
+  const activeSaveKitOutcome = resolveScopedCampaignOutput(detail?.id, saveKitOutcome);
+  const activeRoiBriefResult = resolveScopedCampaignOutput(detail?.id, roiBriefResult);
 
   const assetOptionsQuery = useQuery({
     ...orpc.social.campaigns.assetOptions.queryOptions({ input: {} }),
@@ -247,6 +261,14 @@ export function SocialCampaignsPage() {
     setRoiBriefResult(null);
     setActionError(null);
   };
+
+  useEffect(() => {
+    resetCampaignScopedOutputs();
+    setSaveKitOpen(false);
+    setLinkOpen(false);
+    setSaveKitError(null);
+    setLinkError(null);
+  }, [activeSelectedId]);
 
   const openCreateDialog = (preset?: MarketingCampaignPreset) => {
     const base = emptyCampaignForm();
@@ -376,62 +398,89 @@ export function SocialCampaignsPage() {
   });
 
   const draftKitMutation = useMutation({
-    mutationFn: async () => {
-      if (!detail) throw new Error(t('validation.selectCampaign'));
+    mutationFn: async (vars: {
+      campaign: MarketingCampaignDetail;
+      offerHint: string | null;
+      language: 'vi' | 'en';
+    }) => {
       return client.social.campaigns.draftKit({
-        campaignId: detail.id,
-        offerHint: kitOfferHint.trim() || undefined,
-        language: lang,
+        campaignId: vars.campaign.id,
+        offerHint: vars.offerHint ?? undefined,
+        language: vars.language,
       });
     },
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
+      if (vars.campaign.id !== activeSelectedIdRef.current) return;
       setActionError(null);
       setSaveKitOutcome(null);
       if (res.state === 'ok' && res.draft) {
         const { tainted: _tainted, ...rest } = res.draft;
-        setKitResult({ state: res.state, kit: rest, tainted: true });
-      } else {
-        setKitResult({ state: res.state, kit: res.fallback, tainted: false });
-      }
-    },
-    onError: (err) => {
-      setActionError(errorMessage(err));
-      if (detail) {
         setKitResult({
-          state: 'failed',
-          kit: buildDeterministicCampaignKit({
-            campaignName: detail.name,
-            utmCampaign: detail.utmCampaign,
-            occasionPreset: detail.occasionPreset,
-            goalSummary: detail.goalSummary,
-            offerHint: kitOfferHint.trim() || null,
-            language: lang,
-          }),
+          campaignId: vars.campaign.id,
+          offerHint: vars.offerHint,
+          language: vars.language,
+          state: res.state,
+          kit: rest,
+          tainted: true,
+        });
+      } else {
+        setKitResult({
+          campaignId: vars.campaign.id,
+          offerHint: vars.offerHint,
+          language: vars.language,
+          state: res.state,
+          kit: res.fallback,
           tainted: false,
         });
       }
+    },
+    onError: (err, vars) => {
+      if (vars.campaign.id !== activeSelectedIdRef.current) return;
+      setActionError(errorMessage(err));
+      setKitResult({
+        campaignId: vars.campaign.id,
+        offerHint: vars.offerHint,
+        language: vars.language,
+        state: 'failed',
+        kit: buildDeterministicCampaignKit({
+          campaignName: vars.campaign.name,
+          utmCampaign: vars.campaign.utmCampaign,
+          occasionPreset: vars.campaign.occasionPreset,
+          goalSummary: vars.campaign.goalSummary,
+          offerHint: vars.offerHint,
+          language: vars.language,
+        }),
+        tainted: false,
+      });
     },
   });
 
   const saveKitMutation = useMutation({
     mutationFn: async () => {
-      if (!detail || !kitResult) throw new Error(t('validation.kitRequired'));
-      return client.social.campaigns.saveKitDrafts({
-        campaignId: detail.id,
+      if (!detail || !activeKitResult || activeKitResult.campaignId !== detail.id) {
+        throw new Error(t('validation.kitRequired'));
+      }
+      const res = await client.social.campaigns.saveKitDrafts({
+        campaignId: activeKitResult.campaignId,
         requestId: saveKitRequestId,
-        kit: kitResult.kit,
+        kit: activeKitResult.kit,
         createLandingPage: canCreateLandingPage && saveLandingPage,
         socialChannelIds: selectedChannelIds,
         ...(selectedEmailTopicId && selectedEmailAudienceId
           ? { emailTopicId: selectedEmailTopicId, emailAudienceId: selectedEmailAudienceId }
           : {}),
-        originAi: kitResult.tainted,
+        offerHint: activeKitResult.offerHint,
+        language: activeKitResult.language,
+        originAi: activeKitResult.tainted,
       });
+      return { ...res, campaignId: activeKitResult.campaignId };
     },
     onSuccess: (res) => {
       setSaveKitOpen(false);
       setSaveKitError(null);
-      setSaveKitOutcome(res);
+      if (res.campaignId === activeSelectedIdRef.current) {
+        setSaveKitOutcome(res);
+      }
       setSaveKitRequestId(crypto.randomUUID());
       invalidateCampaigns();
     },
@@ -439,18 +488,21 @@ export function SocialCampaignsPage() {
   });
 
   const roiBriefMutation = useMutation({
-    mutationFn: async () => {
-      if (!detail) throw new Error(t('validation.selectCampaign'));
+    mutationFn: async (vars: { campaignId: string; language: 'vi' | 'en' }) => {
       return client.social.campaigns.roiBrief({
-        campaignId: detail.id,
-        language: lang,
+        campaignId: vars.campaignId,
+        language: vars.language,
       });
     },
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
+      if (vars.campaignId !== activeSelectedIdRef.current) return;
       setActionError(null);
-      setRoiBriefResult(res);
+      setRoiBriefResult({ ...res, campaignId: vars.campaignId });
     },
-    onError: (err) => setActionError(errorMessage(err)),
+    onError: (err, vars) => {
+      if (vars.campaignId !== activeSelectedIdRef.current) return;
+      setActionError(errorMessage(err));
+    },
   });
 
   const linkedAssetKeys = useMemo(() => {
@@ -1082,7 +1134,7 @@ export function SocialCampaignsPage() {
               {/* 5. Uy Operational Coworker: Multi-Channel Starter Kit (Draft-Only, Zero Chat UI) */}
               {canEdit && detail.status !== 'archived' && (
                 <ProposalSurface
-                  proposed={kitResult?.tainted ?? true}
+                  proposed={activeKitResult?.tainted ?? true}
                   className="space-y-4"
                   data-testid="campaign-uy-kit-card"
                 >
@@ -1091,7 +1143,7 @@ export function SocialCampaignsPage() {
                       <CoworkerAttribution
                         coworker="marketing"
                         badgeLabel={t('kit.badge')}
-                        tag={kitResult ? (kitResult.tainted ? 'ai' : 'deterministic') : undefined}
+                        tag={activeKitResult ? (activeKitResult.tainted ? 'ai' : 'deterministic') : undefined}
                       />
                       <h3 className="text-base font-semibold text-foreground">{t('kit.title')}</h3>
                       <p className="text-xs text-muted-foreground">{t('kit.subtitle')}</p>
@@ -1115,18 +1167,24 @@ export function SocialCampaignsPage() {
                       size="sm"
                       className="min-h-11 md:min-h-9"
                       disabled={draftKitMutation.isPending}
-                      onClick={() => draftKitMutation.mutate()}
+                      onClick={() =>
+                        draftKitMutation.mutate({
+                          campaign: detail,
+                          offerHint: kitOfferHint.trim() || null,
+                          language: lang,
+                        })
+                      }
                       data-testid="campaign-kit-draft-button"
                     >
                       {draftKitMutation.isPending ? t('kit.drafting') : t('kit.draftButton')}
                     </Button>
                   </div>
 
-                  {kitResult && (
+                  {activeKitResult && (
                     <div className="space-y-3" data-testid="campaign-kit-preview">
                       <Alert>
                         <AlertDescription>
-                          {t(`aiStates.${kitResult.state}`)}
+                          {t(`aiStates.${activeKitResult.state}`)}
                         </AlertDescription>
                       </Alert>
 
@@ -1135,25 +1193,25 @@ export function SocialCampaignsPage() {
                           <div className="text-xs font-semibold uppercase text-muted-foreground">
                             {t('kit.preview.landingPage')}
                           </div>
-                          <div className="font-medium text-foreground">{kitResult.kit.landingPage.title}</div>
-                          <div className="text-xs text-muted-foreground">{kitResult.kit.landingPage.headline}</div>
-                          <div className="text-xs text-muted-foreground">{kitResult.kit.landingPage.offerHighlight}</div>
+                          <div className="font-medium text-foreground">{activeKitResult.kit.landingPage.title}</div>
+                          <div className="text-xs text-muted-foreground">{activeKitResult.kit.landingPage.headline}</div>
+                          <div className="text-xs text-muted-foreground">{activeKitResult.kit.landingPage.offerHighlight}</div>
                         </div>
 
                         <div className="space-y-1 rounded-lg border border-border bg-card p-3">
                           <div className="text-xs font-semibold uppercase text-muted-foreground">
                             {t('kit.preview.email')}
                           </div>
-                          <div className="font-medium text-foreground">{kitResult.kit.email.subject}</div>
-                          <div className="text-xs text-muted-foreground">{kitResult.kit.email.preheader}</div>
+                          <div className="font-medium text-foreground">{activeKitResult.kit.email.subject}</div>
+                          <div className="text-xs text-muted-foreground">{activeKitResult.kit.email.preheader}</div>
                         </div>
 
                         <div className="space-y-1.5 rounded-lg border border-border bg-card p-3 md:col-span-2">
                           <div className="text-xs font-semibold uppercase text-muted-foreground">
-                            {t('kit.preview.socialPosts', { count: f.number(kitResult.kit.socialPosts.length) })}
+                            {t('kit.preview.socialPosts', { count: f.number(activeKitResult.kit.socialPosts.length) })}
                           </div>
                           <ul className="space-y-2">
-                            {kitResult.kit.socialPosts.map((post, idx) => (
+                            {activeKitResult.kit.socialPosts.map((post, idx) => (
                               <li key={`${post.angle}-${idx}`} className="rounded-md bg-muted/40 p-2 text-xs">
                                 <span className="font-semibold text-foreground">
                                   [{post.angle}] {post.title}:
@@ -1169,12 +1227,12 @@ export function SocialCampaignsPage() {
                             {t('kit.preview.promoSuggestion')}
                           </div>
                           <div className="font-mono text-sm font-semibold text-foreground">
-                            {kitResult.kit.promoSuggestion.suggestedCode}
+                            {activeKitResult.kit.promoSuggestion.suggestedCode}
                           </div>
                           <div className="text-xs text-muted-foreground">
-                            {kitResult.kit.promoSuggestion.discountSummary}
+                            {activeKitResult.kit.promoSuggestion.discountSummary}
                           </div>
-                          <div className="text-xs text-muted-foreground">{kitResult.kit.promoSuggestion.note}</div>
+                          <div className="text-xs text-muted-foreground">{activeKitResult.kit.promoSuggestion.note}</div>
                         </div>
                       </div>
 
@@ -1196,19 +1254,19 @@ export function SocialCampaignsPage() {
                     </div>
                   )}
 
-                  {saveKitOutcome && (
+                  {activeSaveKitOutcome && (
                     <Alert data-testid="campaign-kit-saved-alert">
                       <AlertDescription className="space-y-1">
                         <div className="font-medium text-foreground">
                           {t('kit.savedSummary', {
-                            landing: saveKitOutcome.createdLandingPageId ? '1' : '0',
-                            posts: f.number(saveKitOutcome.createdSocialPostIds.length),
-                            email: saveKitOutcome.createdEmailCampaignId ? '1' : '0',
+                            landing: activeSaveKitOutcome.createdLandingPageId ? '1' : '0',
+                            posts: f.number(activeSaveKitOutcome.createdSocialPostIds.length),
+                            email: activeSaveKitOutcome.createdEmailCampaignId ? '1' : '0',
                           })}
                         </div>
-                        {saveKitOutcome.skippedReasons.length > 0 && (
+                        {activeSaveKitOutcome.skippedReasons.length > 0 && (
                           <ul className="list-disc pl-4 text-xs text-muted-foreground">
-                            {saveKitOutcome.skippedReasons.map((reason, idx) => (
+                            {activeSaveKitOutcome.skippedReasons.map((reason, idx) => (
                               <li key={idx}>{reason}</li>
                             ))}
                           </ul>
@@ -1222,7 +1280,7 @@ export function SocialCampaignsPage() {
               {/* 6. Uy Operational Coworker: Zero-PII Post-Campaign ROI Brief (Zero Chat UI) */}
               {canEdit && (
                 <ProposalSurface
-                  proposed={roiBriefResult?.tainted ?? false}
+                  proposed={activeRoiBriefResult?.tainted ?? false}
                   className="space-y-3"
                   data-testid="campaign-uy-roi-brief-card"
                 >
@@ -1231,7 +1289,7 @@ export function SocialCampaignsPage() {
                       <CoworkerAttribution
                         coworker="marketing"
                         badgeLabel={t('roiBrief.badge')}
-                        tag={roiBriefResult ? (roiBriefResult.tainted ? 'ai' : 'deterministic') : undefined}
+                        tag={activeRoiBriefResult ? (activeRoiBriefResult.tainted ? 'ai' : 'deterministic') : undefined}
                       />
                       <h3 className="text-base font-semibold text-foreground">{t('roiBrief.title')}</h3>
                       <p className="text-xs text-muted-foreground">{t('roiBrief.subtitle')}</p>
@@ -1242,22 +1300,24 @@ export function SocialCampaignsPage() {
                       variant="outline"
                       className="min-h-11 shrink-0 md:min-h-9"
                       disabled={roiBriefMutation.isPending}
-                      onClick={() => roiBriefMutation.mutate()}
+                      onClick={() =>
+                        roiBriefMutation.mutate({ campaignId: detail.id, language: lang })
+                      }
                       data-testid="campaign-roi-brief-button"
                     >
                       {roiBriefMutation.isPending ? t('roiBrief.generating') : t('roiBrief.generateButton')}
                     </Button>
                   </div>
 
-                  {roiBriefResult && (
+                  {activeRoiBriefResult && (
                     <div className="space-y-2 rounded-lg border border-border bg-card p-3" data-testid="campaign-roi-brief-output">
                       <p className="text-xs text-muted-foreground">
-                        {t(`aiStates.${roiBriefResult.state}`)}
+                        {t(`aiStates.${activeRoiBriefResult.state}`)}
                       </p>
-                      <p className="text-sm text-foreground">{roiBriefResult.summary}</p>
-                      {roiBriefResult.takeaways.length > 0 && (
+                      <p className="text-sm text-foreground">{activeRoiBriefResult.summary}</p>
+                      {activeRoiBriefResult.takeaways.length > 0 && (
                         <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
-                          {roiBriefResult.takeaways.map((line, idx) => (
+                          {activeRoiBriefResult.takeaways.map((line, idx) => (
                             <li key={idx}>{line}</li>
                           ))}
                         </ul>

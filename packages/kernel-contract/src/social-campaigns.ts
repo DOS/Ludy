@@ -210,6 +210,14 @@ export const zMarketingCampaignUtm = z
  * Normalizes any campaign label into a safe lowercase ASCII utm_campaign slug matching
  * `^[a-z0-9][a-z0-9_-]{0,79}$` with no 7+ consecutive digit runs (anti-PII guard).
  */
+export function resolveScopedCampaignOutput<T extends { campaignId: string }>(
+  activeCampaignId: string | null | undefined,
+  output: T | null,
+): T | null {
+  if (!activeCampaignId || !output) return null;
+  return output.campaignId === activeCampaignId ? output : null;
+}
+
 export function normalizeMarketingCampaignUtm(raw: string): string | null {
   const ascii = raw
     .normalize('NFD')
@@ -507,6 +515,8 @@ export const zMarketingCampaignSaveKitInput = z.strictObject({
   socialChannelIds: z.array(zId).max(10).optional(),
   emailTopicId: zId.optional(),
   emailAudienceId: zId.optional(),
+  offerHint: zSafeText(0, 300).nullable().optional(),
+  language: z.enum(['vi', 'en']).default('vi'),
   originAi: z.boolean().default(true),
 });
 export type MarketingCampaignSaveKitInput = z.infer<typeof zMarketingCampaignSaveKitInput>;
