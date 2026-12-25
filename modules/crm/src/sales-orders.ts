@@ -1915,7 +1915,7 @@ export const salesOrderCancel = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${orderEinvoiceLockKey(ctx.orgId, input.orderId)}, 0))`.execute(ctx.trx);
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
-      .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'version'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'total', 'version'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.orderId)
       .forUpdate()
@@ -1946,7 +1946,9 @@ export const salesOrderCancel = defineCommand({
       .execute();
     ctx.audit({ orderId: order.id, dealId: order.deal_id, partyId: order.party_id });
     await ctx.activity('kernel.party', order.party_id, 'order.cancelled', 'Hủy một đơn hàng');
-    await revokeReferralRewardOnOrderCancelInTrx(ctx, { salesOrderId: order.id, dealId: order.deal_id, userId });
+    if (money(order.total).greaterThan(0)) {
+      await revokeReferralRewardOnOrderCancelInTrx(ctx, { salesOrderId: order.id, dealId: order.deal_id, userId });
+    }
     await recomputePartyLoyaltyInTrx(ctx, order.party_id, { userId });
     const row = await base(ctx).where('o.id', '=', order.id).executeTakeFirstOrThrow();
     return summary(row);

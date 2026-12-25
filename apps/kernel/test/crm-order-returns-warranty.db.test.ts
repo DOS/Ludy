@@ -554,5 +554,107 @@ suite('Sales Order Returns, Exchanges & Warranty Claims product flows (#12631)',
       { actor: asUser(member), orgId },
     );
     expect(mergedClaim.partyId).toBe(partyId);
+
+    // 13. Cancelling a 0-total replacement draft that inherits the original deal_id must NOT revoke
+    // the deal-won referral reward or archive its active voucher.
+    await rt.execute(
+      'crm.referral.program_save',
+      { enabled: true },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const { partyId: advocateId } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Tran Thi Advocate' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const { partyId: refereeId } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Pham Van Referee' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.referral.code_ensure',
+      { partyId: advocateId },
+      { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+    );
+    const stages = await rt.execute<{ id: string; kind: string }[]>(
+      'crm.pipeline.setup',
+      {},
+      { actor: asUser(owner), orgId },
+    );
+    const wonStage = stages.find((s) => s.kind === 'won');
+    expect(wonStage).toBeDefined();
+    const refDeal = await rt.execute<{ id: string; version: number }>(
+      'crm.deal.create',
+      { partyId: refereeId, referredByPartyId: advocateId, title: 'Don gioi thieu bao hanh', amount: '500000', expectedClose: null },
+      { actor: asUser(owner), orgId },
+    );
+    await rt.execute(
+      'crm.deal.move',
+      { dealId: refDeal.id, version: refDeal.version, stageId: wonStage!.id },
+      { actor: asUser(owner), orgId },
+    );
+    const beforeCancel = await admin((c) =>
+      c.query<{ status: string; voucher_status: string | null }>(
+        `SELECT rc.status, pc.status AS voucher_status
+         FROM ludy_crm.referral_conversion rc
+         LEFT JOIN ludy_crm.promo_code pc ON pc.org_id = rc.org_id AND pc.id = rc.reward_promo_code_id
+         WHERE rc.org_id = $1 AND rc.deal_id = $2`,
+        [orgId, refDeal.id],
+      ),
+    );
+    expect(beforeCancel.rows[0]?.status).toBe('rewarded');
+    expect(beforeCancel.rows[0]?.voucher_status).toBe('active');
+
+    const refOrder = await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: refereeId,
+        dealId: refDeal.id,
+        currency: 'VND',
+        lines: [
+          {
+            kind: 'item',
+            description: 'May xay sinh to',
+            unit: 'cai',
+            quantity: '1',
+            unitPrice: '500000',
+            vatRate: '10%',
+            warrantyMonths: 12,
+          },
+        ],
+      },
+      { actor: asUser(member), orgId },
+    );
+    await rt.execute('crm.sales_order.deliver', { orderId: refOrder.id, lineNo: 1, quantity: '1' }, { actor: asUser(member), orgId });
+    const refClaim = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      { salesOrderId: refOrder.id, lineNo: 1, claimType: 'exchange', quantity: '1', reason: 'Exchange then cancel draft' },
+      { actor: asUser(member), orgId },
+    );
+    await rt.execute('crm.order_return_claim.decide', { claimId: refClaim.id, status: 'approved_exchange' }, { actor: asUser(member), orgId });
+    const refRepl = await rt.execute<OrderReturnClaimReplacementCreated>(
+      'crm.order_return_claim.create_replacement_draft',
+      { claimId: refClaim.id },
+      { actor: asUser(member), orgId },
+    );
+    const refReplOrder = await rt.query<SalesOrder>('crm.sales_order.get', { orderId: refRepl.replacementOrderId }, { actor: asUser(member), orgId });
+    expect(refReplOrder.dealId).toBe(refDeal.id);
+    await rt.execute(
+      'crm.sales_order.cancel',
+      { orderId: refRepl.replacementOrderId, version: refReplOrder.version, reason: 'Khach doi y giu hang' },
+      { actor: asUser(member), orgId },
+    );
+    const afterCancel = await admin((c) =>
+      c.query<{ status: string; voucher_status: string | null }>(
+        `SELECT rc.status, pc.status AS voucher_status
+         FROM ludy_crm.referral_conversion rc
+         LEFT JOIN ludy_crm.promo_code pc ON pc.org_id = rc.org_id AND pc.id = rc.reward_promo_code_id
+         WHERE rc.org_id = $1 AND rc.deal_id = $2`,
+        [orgId, refDeal.id],
+      ),
+    );
+    expect(afterCancel.rows[0]?.status).toBe('rewarded');
+    expect(afterCancel.rows[0]?.voucher_status).toBe('active');
   });
 });
