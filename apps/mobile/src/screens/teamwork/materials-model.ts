@@ -192,9 +192,7 @@ export function resolveMaterialReceiptProjectCurrency(
   projectCurrency: string | null | undefined,
 ): MaterialReceiptCurrency | null {
   if (projectCurrency === 'USD') return 'USD';
-  if (projectCurrency === 'VND' || projectCurrency === null || projectCurrency === undefined) {
-    return 'VND';
-  }
+  if (projectCurrency === 'VND') return 'VND';
   return null;
 }
 
@@ -1129,6 +1127,8 @@ export interface QueuedMaterialReceiptItem {
   attempts: number;
   nextRetryAt: number | null;
   retryable: boolean;
+  /** True when this idempotencyKey was already sent over the wire and server outcome is unknown (network/5xx). */
+  outcomeUnknown: boolean;
   lastErrorCode: string | null;
   lastErrorMessage: string | null;
   createdAt: number;
@@ -1155,6 +1155,8 @@ export interface EnqueueMaterialReceiptInput {
   notes?: string;
   /** Optional pre-assigned idempotencyKey (e.g. preserving key from a failed network submit). */
   idempotencyKey?: string;
+  /** True when the pre-assigned idempotencyKey was already transmitted with unknown server outcome. */
+  outcomeUnknown?: boolean;
 }
 
 export interface UpdateQueuedMaterialReceiptPatch {
@@ -1206,11 +1208,17 @@ export interface TeamworkMaterialReceiptsQueue {
     patch: UpdateQueuedMaterialReceiptPatch,
     deps: { crypto: RandomBytesPort; now?: () => number },
     guard?: MaterialQueueWriteGuard,
-  ): Promise<{ ok: boolean; item: QueuedMaterialReceiptItem | null; items: QueuedMaterialReceiptItem[] }>;
+  ): Promise<{
+    ok: boolean;
+    reason?: 'invalid_scope' | 'not_found' | 'in_flight' | 'outcome_unknown' | 'invalid_input' | 'storage_error';
+    item: QueuedMaterialReceiptItem | null;
+    items: QueuedMaterialReceiptItem[];
+  }>;
   remove(
     scope: MaterialReceiptsQueueScope,
     itemId: string,
     guard?: MaterialQueueWriteGuard,
+    expected?: { idempotencyKey: string; updatedAt: number },
   ): Promise<QueuedMaterialReceiptItem[]>;
   update(
     scope: MaterialReceiptsQueueScope,
@@ -1374,11 +1382,13 @@ function parseQueuedMaterialReceiptItem(raw: unknown): QueuedMaterialReceiptItem
     deliveryDate: r.deliveryDate.trim(),
     status: r.status,
     notes: clipText(r.notes as string | undefined, MATERIAL_RECEIPT_NOTES_MAX),
-    // Cold-start recovery: any item left in `syncing` from a killed app returns to `pending`.
+    // Cold-start recovery: any item left in `syncing` from a killed app returns to `pending`
+    // and marks `outcomeUnknown: true` because the in-flight request may have committed on the server.
     syncStatus: r.syncStatus === 'syncing' ? 'pending' : r.syncStatus,
     attempts: r.attempts,
     nextRetryAt,
     retryable: r.retryable !== false,
+    outcomeUnknown: r.syncStatus === 'syncing' ? true : r.outcomeUnknown === true,
     lastErrorCode: clipNullableText(r.lastErrorCode as string | null | undefined, 80),
     lastErrorMessage: clipNullableText(r.lastErrorMessage as string | null | undefined, 240),
     createdAt: r.createdAt,
@@ -1661,6 +1671,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
             attempts: 0,
             nextRetryAt: null,
             retryable: true,
+            outcomeUnknown: input.outcomeUnknown === true,
             lastErrorCode: null,
             lastErrorMessage: null,
             createdAt: nowMs,
@@ -1680,19 +1691,22 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
     updateDraft(scope, itemId, patch, deps, guard) {
       return serialize(async () => {
         if (!isScopeValid(scope) || !guardAllows(guard)) {
-          return { ok: false, item: null, items: [] };
+          return { ok: false, reason: 'invalid_scope', item: null, items: [] };
         }
         let current: QueuedMaterialReceiptItem[];
         try {
           current = await loadUnlocked(scope);
         } catch {
-          return { ok: false, item: null, items: [] };
+          return { ok: false, reason: 'storage_error', item: null, items: [] };
         }
         const idx = current.findIndex((i) => i.id === itemId);
         if (idx === -1) {
-          return { ok: false, item: null, items: current };
+          return { ok: false, reason: 'not_found', item: null, items: current };
         }
         const existing = current[idx]!;
+        if (existing.syncStatus === 'syncing') {
+          return { ok: false, reason: 'in_flight', item: null, items: current };
+        }
         const nextCurrency = patch.currency ?? existing.currency;
         const nextMaterialName =
           patch.materialName !== undefined
@@ -1705,7 +1719,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         const nextDeliveryDate =
           patch.deliveryDate !== undefined ? patch.deliveryDate.trim() : existing.deliveryDate;
         if (!nextMaterialName || !nextUnit || !isValidLocalDateString(nextDeliveryDate)) {
-          return { ok: false, item: null, items: current };
+          return { ok: false, reason: 'invalid_input', item: null, items: current };
         }
 
         const preview = computeMaterialReceiptPreview({
@@ -1714,62 +1728,96 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
           currency: nextCurrency,
         });
         if (!preview.ok) {
-          return { ok: false, item: null, items: current };
+          return { ok: false, reason: 'invalid_input', item: null, items: current };
+        }
+
+        const nextBudgetLineId =
+          patch.budgetLineId !== undefined
+            ? clipNullableText(patch.budgetLineId, 80)
+            : existing.budgetLineId;
+        const nextBudgetLineLabel =
+          patch.budgetLineLabel !== undefined
+            ? clipNullableText(patch.budgetLineLabel, 160)
+            : existing.budgetLineLabel;
+        const nextSiteLogId =
+          patch.siteLogId !== undefined
+            ? clipNullableText(patch.siteLogId, 80)
+            : existing.siteLogId;
+        const nextSiteLogLabel =
+          patch.siteLogLabel !== undefined
+            ? clipNullableText(patch.siteLogLabel, 160)
+            : existing.siteLogLabel;
+        const nextReceiptNumber =
+          patch.receiptNumber !== undefined
+            ? clipText(patch.receiptNumber, MATERIAL_RECEIPT_NUMBER_MAX)
+            : existing.receiptNumber;
+        const nextSupplierName =
+          patch.supplierName !== undefined
+            ? clipText(patch.supplierName, MATERIAL_RECEIPT_SUPPLIER_NAME_MAX)
+            : existing.supplierName;
+        const nextSupplierContact =
+          patch.supplierContact !== undefined
+            ? clipText(patch.supplierContact, MATERIAL_RECEIPT_SUPPLIER_CONTACT_MAX)
+            : existing.supplierContact;
+        const nextStatus = patch.status ?? existing.status;
+        const nextNotes =
+          patch.notes !== undefined
+            ? clipText(patch.notes, MATERIAL_RECEIPT_NOTES_MAX)
+            : existing.notes;
+
+        const payloadChanged =
+          nextBudgetLineId !== existing.budgetLineId ||
+          nextSiteLogId !== existing.siteLogId ||
+          nextReceiptNumber !== existing.receiptNumber ||
+          nextMaterialName !== existing.materialName ||
+          nextUnit !== existing.unit ||
+          preview.quantity !== existing.quantity ||
+          preview.unitCost !== existing.unitCost ||
+          nextCurrency !== existing.currency ||
+          nextSupplierName !== existing.supplierName ||
+          nextSupplierContact !== existing.supplierContact ||
+          nextDeliveryDate !== existing.deliveryDate ||
+          nextStatus !== existing.status ||
+          nextNotes !== existing.notes;
+
+        // If the previous transmission outcome is unknown (lost network / 5xx), refuse payload
+        // mutation until Sync replays the original idempotencyKey cleanly (prevents duplicate receipts).
+        if (payloadChanged && existing.outcomeUnknown) {
+          return { ok: false, reason: 'outcome_unknown', item: null, items: current };
         }
 
         const nowMs = (deps.now ?? Date.now)();
-        // Preserve idempotencyKey if never attempted; rotate if payload changed after a prior attempt
-        // so server never returns IDEMPOTENCY_MISMATCH on edited drafts.
+        // Keep idempotencyKey when payload is unchanged or never sent; rotate ONLY when payload
+        // actually changed after a definitive server rejection (`attempts > 0 && !outcomeUnknown`).
         const nextIdempotencyKey =
-          existing.attempts > 0 ? createIdempotencyKey(deps.crypto) : existing.idempotencyKey;
+          payloadChanged && existing.attempts > 0 && !existing.outcomeUnknown
+            ? createIdempotencyKey(deps.crypto)
+            : existing.idempotencyKey;
 
         const updatedItem: QueuedMaterialReceiptItem = {
           ...existing,
           idempotencyKey: nextIdempotencyKey,
           currency: nextCurrency,
-          budgetLineId:
-            patch.budgetLineId !== undefined
-              ? clipNullableText(patch.budgetLineId, 80)
-              : existing.budgetLineId,
-          budgetLineLabel:
-            patch.budgetLineLabel !== undefined
-              ? clipNullableText(patch.budgetLineLabel, 160)
-              : existing.budgetLineLabel,
-          siteLogId:
-            patch.siteLogId !== undefined
-              ? clipNullableText(patch.siteLogId, 80)
-              : existing.siteLogId,
-          siteLogLabel:
-            patch.siteLogLabel !== undefined
-              ? clipNullableText(patch.siteLogLabel, 160)
-              : existing.siteLogLabel,
-          receiptNumber:
-            patch.receiptNumber !== undefined
-              ? clipText(patch.receiptNumber, MATERIAL_RECEIPT_NUMBER_MAX)
-              : existing.receiptNumber,
+          budgetLineId: nextBudgetLineId,
+          budgetLineLabel: nextBudgetLineLabel,
+          siteLogId: nextSiteLogId,
+          siteLogLabel: nextSiteLogLabel,
+          receiptNumber: nextReceiptNumber,
           materialName: nextMaterialName,
           unit: nextUnit,
           quantity: preview.quantity,
           unitCost: preview.unitCost,
           totalAmount: preview.totalAmount,
-          supplierName:
-            patch.supplierName !== undefined
-              ? clipText(patch.supplierName, MATERIAL_RECEIPT_SUPPLIER_NAME_MAX)
-              : existing.supplierName,
-          supplierContact:
-            patch.supplierContact !== undefined
-              ? clipText(patch.supplierContact, MATERIAL_RECEIPT_SUPPLIER_CONTACT_MAX)
-              : existing.supplierContact,
+          supplierName: nextSupplierName,
+          supplierContact: nextSupplierContact,
           deliveryDate: nextDeliveryDate,
-          status: patch.status ?? existing.status,
-          notes:
-            patch.notes !== undefined
-              ? clipText(patch.notes, MATERIAL_RECEIPT_NOTES_MAX)
-              : existing.notes,
+          status: nextStatus,
+          notes: nextNotes,
           syncStatus: 'pending',
-          attempts: 0,
+          attempts: payloadChanged ? 0 : existing.attempts,
           nextRetryAt: null,
           retryable: true,
+          outcomeUnknown: payloadChanged ? false : existing.outcomeUnknown,
           lastErrorCode: null,
           lastErrorMessage: null,
           updatedAt: nowMs,
@@ -1779,13 +1827,13 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         nextItems[idx] = updatedItem;
         const writeOutcome = await writeUnlocked(scope, nextItems, nowMs);
         if (writeOutcome !== 'ok') {
-          return { ok: false, item: null, items: current };
+          return { ok: false, reason: 'storage_error', item: null, items: current };
         }
         return { ok: true, item: updatedItem, items: nextItems };
       });
     },
 
-    remove(scope, itemId, guard) {
+    remove(scope, itemId, guard, expected) {
       return serialize(async () => {
         if (!isScopeValid(scope) || !guardAllows(guard)) return [];
         let current: QueuedMaterialReceiptItem[];
@@ -1794,11 +1842,23 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         } catch {
           return [];
         }
-        const nextItems = current.filter((item) => item.id !== itemId);
-        if (nextItems.length !== current.length) {
-          const writeOutcome = await writeUnlocked(scope, nextItems, Date.now());
-          if (writeOutcome !== 'ok') return current;
+        const target = current.find((item) => item.id === itemId);
+        if (!target) return current;
+        if (expected) {
+          // Conditional removal (used by flush): remove only if exact sent revision still matches.
+          if (
+            target.idempotencyKey !== expected.idempotencyKey ||
+            target.updatedAt !== expected.updatedAt
+          ) {
+            return current;
+          }
+        } else if (target.syncStatus === 'syncing') {
+          // Manual discard must not delete an in-flight item while create is on the wire.
+          return current;
         }
+        const nextItems = current.filter((item) => item.id !== itemId);
+        const writeOutcome = await writeUnlocked(scope, nextItems, Date.now());
+        if (writeOutcome !== 'ok') return current;
         return nextItems;
       });
     },
@@ -1936,32 +1996,62 @@ export async function flushMaterialReceiptsQueue(
       };
     }
 
-    const candidates = matchingInitial.filter((item) => {
-      if (!forceRetry && !item.retryable) return false;
-      if (!forceRetry && item.attempts >= MAX_MATERIAL_SYNC_ATTEMPTS) return false;
-      if (!forceRetry && item.nextRetryAt !== null && item.nextRetryAt > now()) return false;
-      return true;
-    });
+    const candidateIds = matchingInitial
+      .filter((item) => {
+        if (!forceRetry && !item.retryable) return false;
+        if (!forceRetry && item.attempts >= MAX_MATERIAL_SYNC_ATTEMPTS) return false;
+        if (!forceRetry && item.nextRetryAt !== null && item.nextRetryAt > now()) return false;
+        return true;
+      })
+      .map((item) => item.id);
 
-    for (const item of candidates) {
+    for (const itemId of candidateIds) {
       if (queue.epoch() !== startEpoch || (isScopeStillActive && !isScopeStillActive())) {
         stoppedReason = 'stale';
         break;
       }
 
-      // Mark item syncing
-      await queue.update(
+      // Re-read the freshest item from storage right before sending so concurrently discarded or
+      // edited items are respected and never overwritten.
+      let claimedItem: QueuedMaterialReceiptItem | null = null;
+      let syncingUpdatedAt = 0;
+      const claimRes = await queue.update(
         scope,
         (curr) => {
-          const next = curr.map((entry) =>
-            entry.id === item.id
-              ? { ...entry, syncStatus: 'syncing' as const, updatedAt: now() }
-              : entry,
-          );
-          return { items: next, write: true };
+          const target = curr.find((entry) => entry.id === itemId);
+          if (!target || target.syncStatus === 'syncing') {
+            return { items: curr, write: false };
+          }
+          if (projectId && target.projectId !== projectId) {
+            return { items: curr, write: false };
+          }
+          if (!forceRetry) {
+            if (!target.retryable || target.attempts >= MAX_MATERIAL_SYNC_ATTEMPTS) {
+              return { items: curr, write: false };
+            }
+            if (target.nextRetryAt !== null && target.nextRetryAt > now()) {
+              return { items: curr, write: false };
+            }
+          }
+          syncingUpdatedAt = now();
+          const updatedEntry: QueuedMaterialReceiptItem = {
+            ...target,
+            syncStatus: 'syncing',
+            updatedAt: syncingUpdatedAt,
+          };
+          claimedItem = updatedEntry;
+          return {
+            items: curr.map((entry) => (entry.id === itemId ? updatedEntry : entry)),
+            write: true,
+          };
         },
         guard,
       );
+      items = claimRes.items;
+      const item: QueuedMaterialReceiptItem | null = claimedItem;
+      if (!claimRes.saved || !item) {
+        continue;
+      }
 
       try {
         const res = await client.projects.materialReceipts.create({
@@ -1984,13 +2074,18 @@ export async function flushMaterialReceiptsQueue(
 
         syncedReceipts.push(res.receipt);
         lastSummary = res.summary;
-        items = await queue.remove(scope, item.id, guard);
+        items = await queue.remove(scope, item.id, guard, {
+          idempotencyKey: item.idempotencyKey,
+          updatedAt: syncingUpdatedAt,
+        });
       } catch (err) {
         const classified = classifyMaterialReceiptError(err, onKernelError);
         const isTransient =
           classified.kind === 'offline' ||
           classified.kind === 'generic' ||
           classified.kind === 'mfa';
+        const isAmbiguousOutcome =
+          classified.kind === 'offline' || classified.kind === 'generic';
         const isPermanent =
           classified.kind === 'boq-archived' ||
           classified.kind === 'validation' ||
@@ -2006,13 +2101,16 @@ export async function flushMaterialReceiptsQueue(
           scope,
           (curr) => {
             const next = curr.map((entry) =>
-              entry.id === item.id
+              entry.id === item.id &&
+              entry.idempotencyKey === item.idempotencyKey &&
+              entry.updatedAt === syncingUpdatedAt
                 ? {
                     ...entry,
                     syncStatus: (canAutoRetry ? 'pending' : 'failed') as OfflineMaterialQueueStatus,
                     attempts: nextAttempts,
                     nextRetryAt,
                     retryable: !isPermanent && canAutoRetry,
+                    outcomeUnknown: isAmbiguousOutcome ? true : false,
                     lastErrorCode: classified.code,
                     lastErrorMessage: clipNullableText(classified.message, 240),
                     updatedAt: now(),

@@ -61,6 +61,7 @@ import {
   MATERIAL_RECEIPT_SUPPLIER_CONTACT_MAX,
   MATERIAL_RECEIPT_SUPPLIER_NAME_MAX,
   MATERIAL_RECEIPT_UNIT_MAX,
+  MAX_MATERIAL_SYNC_ATTEMPTS,
   MAX_OFFLINE_MATERIAL_RECEIPTS,
   applyDecidedReceiptToList,
   canDecideMaterialReceipt,
@@ -198,10 +199,10 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
   const scopeKey = `${serverUrl}|${orgId ?? orgSlug}|${userId ?? ''}`;
   const idemScopeKey = `${scopeKey}|${projectId}`;
   const queueScope: MaterialReceiptsQueueScope | null = useMemo(() => {
-    if (!serverUrl || !(orgId ?? orgSlug) || !userId) return null;
+    if (!serverUrl || !orgId || !userId) return null;
     return {
       serverUrl,
-      orgId: orgId ?? orgSlug,
+      orgId,
       orgSlug,
       userId,
     };
@@ -535,7 +536,6 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         id: linked.id,
         logDate: linked.logDate,
         title: linked.title,
-        status: linked.status,
         photoCount: linked.photoCount,
       });
     }
@@ -738,14 +738,67 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     ],
   );
 
-  // Auto-flush offline queue on reconnect (offline -> online transition)
+  // Auto-flush offline queue on reconnect, on online mount with pending drafts, and on backoff timer.
+  // Never auto-flush while the user is actively editing a queued draft in the modal.
   useEffect(() => {
     const wasOffline = prevOfflineRef.current;
     prevOfflineRef.current = isOfflineOrReadOnly;
-    if (wasOffline && !isOfflineOrReadOnly && queuedItems.length > 0 && canMutate) {
-      void handleFlushQueue({ forceRetry: false, silentIfEmpty: true });
+    if (
+      isOfflineOrReadOnly ||
+      !canMutate ||
+      syncingQueue ||
+      queuedItems.length === 0 ||
+      (formOpen && formMode === 'edit-queued')
+    ) {
+      return;
     }
-  }, [isOfflineOrReadOnly, queuedItems.length, canMutate, handleFlushQueue]);
+
+    const nowMs = Date.now();
+    const eligibleNow = queuedItems.some(
+      (item) =>
+        item.syncStatus !== 'syncing' &&
+        item.retryable &&
+        item.attempts < MAX_MATERIAL_SYNC_ATTEMPTS &&
+        (item.nextRetryAt === null || item.nextRetryAt <= nowMs),
+    );
+    if (eligibleNow || (wasOffline && queuedItems.some((item) => item.retryable))) {
+      void handleFlushQueue({ forceRetry: false, silentIfEmpty: true });
+      return;
+    }
+
+    // Schedule an automatic retry when the earliest backoff window expires.
+    let earliestRetryAt: number | null = null;
+    for (const item of queuedItems) {
+      if (
+        item.syncStatus !== 'syncing' &&
+        item.retryable &&
+        item.attempts < MAX_MATERIAL_SYNC_ATTEMPTS &&
+        item.nextRetryAt !== null &&
+        item.nextRetryAt > nowMs
+      ) {
+        if (earliestRetryAt === null || item.nextRetryAt < earliestRetryAt) {
+          earliestRetryAt = item.nextRetryAt;
+        }
+      }
+    }
+    if (earliestRetryAt === null) return;
+    const delayMs = Math.max(250, Math.min(earliestRetryAt - nowMs + 50, 300_000));
+    const timer = setTimeout(() => {
+      if (canStillApply()) {
+        void handleFlushQueue({ forceRetry: false, silentIfEmpty: true });
+      }
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [
+    isOfflineOrReadOnly,
+    queuedItems,
+    canMutate,
+    syncingQueue,
+    formOpen,
+    formMode,
+    handleFlushQueue,
+    canStillApply,
+  ]);
 
   // Pagination ("Load more")
   const handleLoadMore = async () => {
@@ -851,7 +904,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
   };
 
   const openEditQueuedModal = (queued: QueuedMaterialReceiptItem) => {
-    if (!canMutate) return;
+    if (!canMutate || queued.syncStatus === 'syncing' || queued.outcomeUnknown) return;
     setFormMode('edit-queued');
     setEditingReceiptId(null);
     setEditingQueuedId(queued.id);
@@ -974,7 +1027,11 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         );
         if (!canStillApply()) return;
         if (!res.ok) {
-          setFormError(t('teamwork.materials.error.generic'));
+          setFormError(
+            res.reason === 'outcome_unknown'
+              ? t('teamwork.materials.queue.outcomeUnknownHint')
+              : t('teamwork.materials.error.generic'),
+          );
           return;
         }
         setQueuedItems(res.items.filter((i) => i.projectId === projectId));
@@ -1013,7 +1070,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
               status: formStatus,
               notes: formNotes.trim(),
               ...(i === startIndex && preservedFirstKey
-                ? { idempotencyKey: preservedFirstKey }
+                ? { idempotencyKey: preservedFirstKey, outcomeUnknown: true }
                 : {}),
             });
           }
@@ -1107,16 +1164,10 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
             onKernelError: (err) => onKernelErrorRef.current?.(err),
           });
 
-          if (!canStillApply()) return;
-
           if (!outcome.ok) {
-            if (committedLineIds.size > 0) {
-              // Trim already-committed lines so retrying never duplicates line 1..k on the server.
-              setFormLines((prevLines) => prevLines.filter((item) => !committedLineIds.has(item.id)));
-            }
-            if (outcome.kind === 'offline' && queueScope) {
-              // Preserve the exact idempotencyKey of the failed line so reconnect sync never duplicates.
-              // Clear the in-memory store key ONLY after enqueueBatch succeeds.
+            if (outcome.kind === 'offline' && queueScope && isSessionScopeActive()) {
+              // Run offline fallback under session scope BEFORE mounted check so leaving the
+              // screen mid-request never drops remaining unsent lines or loses the idempotencyKey.
               const startEpoch = materialsQueue.epoch();
               const remaining = buildEnqueueInputs(i, idemKey);
               const enqueued = await materialsQueue.enqueueBatch(
@@ -1125,9 +1176,9 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                 { crypto },
                 { expectedEpoch: startEpoch, isScopeStillActive: isSessionScopeActive },
               );
-              if (!canStillApply()) return;
               if (enqueued.ok) {
                 idempotencyStore.clear(idemScopeKey, slotKey);
+                if (!canStillApply()) return;
                 setQueuedItems(enqueued.items.filter((item) => item.projectId === projectId));
                 if (createdCount > 0) {
                   void loadList({ isRefresh: true });
@@ -1141,6 +1192,12 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                 });
                 return;
               }
+              if (!canStillApply()) return;
+              if (committedLineIds.size > 0) {
+                setFormLines((prevLines) =>
+                  prevLines.filter((item) => !committedLineIds.has(item.id)),
+                );
+              }
               setFormError(
                 enqueued.reason === 'queue_full'
                   ? t('teamwork.materials.queue.queueFull', {
@@ -1153,6 +1210,11 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
               }
               return;
             }
+            if (!canStillApply()) return;
+            if (committedLineIds.size > 0) {
+              // Trim already-committed lines so retrying never duplicates line 1..k on the server.
+              setFormLines((prevLines) => prevLines.filter((item) => !committedLineIds.has(item.id)));
+            }
             if (!shouldRetainMaterialIdempotencyKeyAfterError(outcome.kind, outcome.code)) {
               idempotencyStore.clear(idemScopeKey, slotKey);
             }
@@ -1163,6 +1225,8 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
             }
             return;
           }
+
+          if (!canStillApply()) return;
 
           idempotencyStore.clear(idemScopeKey, slotKey);
           committedLineIds.add(line.id);
@@ -1745,15 +1809,26 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                     </Text>
                   ) : null}
 
+                  {queued.outcomeUnknown ? (
+                    <Text style={[styles.meta, { color: palette.warning }]}>
+                      {t('teamwork.materials.queue.outcomeUnknownHint')}
+                    </Text>
+                  ) : null}
+
                   <View style={styles.actionsRow}>
                     <SecondaryButton
                       label={t('teamwork.materials.queue.editBtn')}
-                      disabled={syncingQueue || !canMutate}
+                      disabled={
+                        syncingQueue ||
+                        !canMutate ||
+                        queued.syncStatus === 'syncing' ||
+                        queued.outcomeUnknown
+                      }
                       onPress={() => openEditQueuedModal(queued)}
                     />
                     <DangerButton
                       label={t('teamwork.materials.queue.discardBtn')}
-                      disabled={syncingQueue || !canMutate}
+                      disabled={syncingQueue || !canMutate || queued.syncStatus === 'syncing'}
                       onPress={() => confirmDiscardQueued(queued)}
                     />
                   </View>
@@ -2389,7 +2464,9 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
       <Modal
         visible={formOpen}
         animationType="slide"
-        onRequestClose={() => setFormOpen(false)}
+        onRequestClose={() => {
+          if (!isFormSaving) setFormOpen(false);
+        }}
       >
         <SafeAreaView style={{ flex: 1, backgroundColor: palette.background }}>
           <KeyboardAvoidingView
@@ -2782,7 +2859,9 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
       <Modal
         visible={decideOpen}
         animationType="slide"
-        onRequestClose={() => setDecideOpen(false)}
+        onRequestClose={() => {
+          if (!isDeciding) setDecideOpen(false);
+        }}
       >
         <SafeAreaView style={{ flex: 1, backgroundColor: palette.background }}>
           <KeyboardAvoidingView

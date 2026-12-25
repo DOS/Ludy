@@ -70,6 +70,8 @@ const vi = {
   'teamwork.materials.queue.discardBody':
     'Xóa phiếu "{name}" chưa đồng bộ khỏi thiết bị này? Thao tác này không thể hoàn tác.',
   'teamwork.materials.queue.discardConfirm': 'Xóa khỏi hàng đợi',
+  'teamwork.materials.queue.outcomeUnknownHint':
+    'Lần gửi trước bị mất mạng chưa rõ kết quả máy chủ. Hãy bấm Đồng bộ trước để tránh tạo phiếu trùng.',
   'teamwork.materials.queue.savedOffline':
     'Đã lưu {count} dòng vật tư vào hàng đợi ngoại tuyến. Hệ thống sẽ đồng bộ khi có mạng mà không tạo trùng.',
   'teamwork.materials.queue.networkFallbackSaved':
@@ -378,6 +380,8 @@ const en: Record<keyof typeof vi, string> = {
   'teamwork.materials.queue.discardBody':
     'Remove unsynced receipt "{name}" from this device? This cannot be undone.',
   'teamwork.materials.queue.discardConfirm': 'Discard draft',
+  'teamwork.materials.queue.outcomeUnknownHint':
+    'Previous submit lost connection before confirmation. Sync first before editing to avoid duplicates.',
   'teamwork.materials.queue.savedOffline':
     'Saved {count} material line(s) to the offline queue. They will sync without duplicates when back online.',
   'teamwork.materials.queue.networkFallbackSaved':

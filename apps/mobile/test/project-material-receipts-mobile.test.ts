@@ -817,7 +817,8 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     expect(edited1.item?.totalAmount).toBe('199.90');
     expect(edited1.item?.idempotencyKey).toBe(item.idempotencyKey);
 
-    // Record a failed attempt, then edit -> rotates idempotencyKey so new payload is not swallowed by stale server cache
+    // Record a definitive server rejection (outcomeUnknown=false), then edit:
+    // (a) Unchanged save MUST keep original idempotencyKey
     await queue.update(scope, (curr) => ({
       items: curr.map((entry) =>
         entry.id === item.id
@@ -826,26 +827,161 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
               syncStatus: 'failed' as const,
               attempts: 1,
               retryable: false,
+              outcomeUnknown: false,
               lastErrorCode: 'PROJECT_BUDGET_LINE_ARCHIVED',
             }
           : entry,
       ),
       write: true,
     }));
+    const noOpEdit = await queue.updateDraft(
+      scope,
+      item.id,
+      { notes: 'Sua lai don gia USD' },
+      { crypto, now: () => 3_002_000 },
+    );
+    expect(noOpEdit.ok).toBe(true);
+    expect(noOpEdit.item?.idempotencyKey).toBe(item.idempotencyKey);
+
+    // (b) Actual payload change after definitive rejection rotates idempotencyKey cleanly
     const edited2 = await queue.updateDraft(
       scope,
       item.id,
-      { budgetLineId: null, budgetLineLabel: null },
+      { budgetLineId: 'boq-2', budgetLineLabel: 'BOQ 2' },
       { crypto, now: () => 3_003_000 },
     );
     expect(edited2.ok).toBe(true);
     expect(edited2.item?.syncStatus).toBe('pending');
     expect(edited2.item?.attempts).toBe(0);
+    expect(edited2.item?.outcomeUnknown).toBe(false);
     expect(edited2.item?.idempotencyKey).not.toBe(item.idempotencyKey);
 
     // Discard removes draft permanently
     const afterRemove = await queue.remove(scope, item.id);
     expect(afterRemove).toEqual([]);
+  });
+
+  it('blocks mutating drafts with unknown network outcome and respects concurrent discard/edit during flush', async () => {
+    const kv = makeMemoryKv();
+    const queue = createTeamworkMaterialReceiptsQueue(kv);
+    const scope = makeScope();
+    const crypto = fakeCrypto(19);
+
+    // (1) Online network-failure fallback draft starts with outcomeUnknown=true
+    const fallbackEnq = await queue.enqueueBatch(
+      scope,
+      [
+        {
+          projectId: 'proj-1',
+          projectName: 'USD Site',
+          materialName: 'Copper Pipe',
+          unit: 'm',
+          quantity: '10.0000',
+          unitCost: '12.50',
+          currency: 'USD',
+          supplierName: 'Global Supply',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: 'USD-01',
+          budgetLineId: null,
+          budgetLineLabel: null,
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'submitted',
+          notes: '',
+          outcomeUnknown: true,
+        },
+        {
+          projectId: 'proj-1',
+          projectName: 'USD Site',
+          materialName: 'Insulation Tape',
+          unit: 'roll',
+          quantity: '20.0000',
+          unitCost: '2.25',
+          currency: 'USD',
+          supplierName: 'Global Supply',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: 'USD-02',
+          budgetLineId: null,
+          budgetLineLabel: null,
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'submitted',
+          notes: '',
+          outcomeUnknown: false,
+        },
+      ],
+      { crypto, now: () => 3_500_000 },
+    );
+    expect(fallbackEnq.ok).toBe(true);
+    if (!fallbackEnq.ok) return;
+    const item1 = fallbackEnq.added[0]!;
+    const item2 = fallbackEnq.added[1]!;
+
+    // Changing payload on an outcomeUnknown draft MUST be refused so no duplicate can be created
+    const blockedEdit = await queue.updateDraft(
+      scope,
+      item1.id,
+      { quantity: '11.0000' },
+      { crypto, now: () => 3_500_500 },
+    );
+    expect(blockedEdit.ok).toBe(false);
+    expect(blockedEdit.reason).toBe('outcome_unknown');
+
+    // Unchanged save on outcomeUnknown draft keeps key & outcomeUnknown intact
+    const sameEdit = await queue.updateDraft(
+      scope,
+      item1.id,
+      { quantity: '10.0000' },
+      { crypto, now: () => 3_500_600 },
+    );
+    expect(sameEdit.ok).toBe(true);
+    expect(sameEdit.item?.idempotencyKey).toBe(item1.idempotencyKey);
+    expect(sameEdit.item?.outcomeUnknown).toBe(true);
+
+    // (2) During flush of item1: in-flight edit/discard on item1 is blocked, AND discarding item2
+    // while item1 is in-flight prevents item2 from ever being sent to the server!
+    const client = makeMockClient();
+    const createMock = client.projects.materialReceipts.create as ReturnType<typeof vi.fn>;
+    const summary = makeSummary({ currency: 'USD' });
+
+    createMock.mockImplementationOnce(async () => {
+      // Attempt to edit and manually discard in-flight item1 -> both must be blocked
+      const inFlightEdit = await queue.updateDraft(
+        scope,
+        item1.id,
+        { notes: 'mutated mid-flight' },
+        { crypto, now: () => 3_501_100 },
+      );
+      expect(inFlightEdit.ok).toBe(false);
+      expect(inFlightEdit.reason).toBe('in_flight');
+
+      const afterBlockedDiscard = await queue.remove(scope, item1.id);
+      expect(afterBlockedDiscard.some((entry) => entry.id === item1.id)).toBe(true);
+
+      // Discard item2 (not yet in-flight) -> succeeds and flush must skip it
+      await queue.remove(scope, item2.id);
+
+      return {
+        receipt: makeReceipt({ id: 'mat-usd-1', currency: 'USD', unitCost: '12.50', totalAmount: '125.00' }),
+        summary,
+      };
+    });
+
+    const flushRes = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: true,
+      now: () => 3_501_000,
+    });
+    expect(flushRes.syncedCount).toBe(1);
+    expect(flushRes.remainingCount).toBe(0);
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(createMock.mock.calls[0]?.[0]?.currency).toBe('USD');
+    expect(createMock.mock.calls[0]?.[0]?.unitCost).toBe('12.50');
   });
 
   it('enforces queue cap and wipes encrypted queue + idempotency store on sign-out or org switch', async () => {
