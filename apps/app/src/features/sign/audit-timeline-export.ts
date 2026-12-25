@@ -33,7 +33,6 @@ export interface AuditActorCounts {
 }
 
 export interface ExtractedAuditEventMetadata {
-  readonly ip: string;
   readonly channel: string;
 }
 
@@ -44,7 +43,6 @@ export interface BuildAuditTimelineCsvInput {
   readonly sourceSha256?: string | null | undefined;
   readonly sealedSha256?: string | null | undefined;
   readonly resolveEventLabel?: ((event: SignAuditExportEvent) => string) | undefined;
-  readonly formatTimestamp?: ((iso: string) => string) | undefined;
 }
 
 export interface BuildAuditTimelinePrintHtmlInput {
@@ -58,7 +56,6 @@ export interface BuildAuditTimelinePrintHtmlInput {
   readonly locale: AuditTimelineLocale;
   readonly generatedAtLabel?: string | undefined;
   readonly resolveEventLabel?: ((event: SignAuditExportEvent) => string) | undefined;
-  readonly formatTimestamp?: ((iso: string) => string) | undefined;
 }
 
 const CSV_UTF8_BOM = '\uFEFF';
@@ -87,14 +84,12 @@ const ACTOR_GROUP_LABELS: Record<AuditTimelineLocale, Record<AuditTimelineActorF
   },
 };
 
-const IP_PAYLOAD_KEYS = ['ip', 'ipAddress', 'ip_address', 'clientIp', 'client_ip'] as const;
-const IP_HASH_PAYLOAD_KEYS = ['ipHash', 'ip_hash'] as const;
 const CHANNEL_PAYLOAD_KEYS = [
+  'otpChannel',
+  'otp_channel',
   'channel',
   'deliveryChannel',
   'delivery_channel',
-  'otpChannel',
-  'otp_channel',
   'caProvider',
   'ca_provider',
   'provider',
@@ -114,7 +109,7 @@ function compareEventsChronologically(a: SignAuditExportEvent, b: SignAuditExpor
 
 /**
  * Classifies an already-authorized audit event into one of the three actor groups:
- * `sender` (org user / sender actions), `signer` (external or in-person signer),
+ * `sender` (org user / member / sender actions), `signer` (external or in-person signer),
  * or `system_ca` (system jobs, sealing, CA callbacks, AI/automated actions).
  */
 export function classifyAuditEventActor(
@@ -123,7 +118,7 @@ export function classifyAuditEventActor(
   const actor = event.actorType.trim().toLowerCase();
   const evType = event.eventType.trim().toLowerCase();
   if (actor === 'signer') return 'signer';
-  if (actor === 'user' || actor === 'sender') {
+  if (actor === 'user' || actor === 'sender' || actor === 'member') {
     if (CA_ONLY_EVENT_TYPES.has(evType)) return 'system_ca';
     return 'sender';
   }
@@ -189,35 +184,21 @@ function pickSafePayloadString(
 }
 
 /**
- * Extracts whitelisted, sanitized IP/network trace and channel/provider metadata from an
- * audit event without ever serializing raw payloads, tokens, OTP codes, or PINs.
+ * Extracts whitelisted, sanitized channel/provider metadata from an audit event
+ * without ever serializing raw payloads, tokens, OTP codes, or PINs.
  */
 export function extractAuditEventMetadata(
   event: Pick<SignAuditExportEvent, 'payload' | 'hostUserId'>,
   locale: AuditTimelineLocale,
 ): ExtractedAuditEventMetadata {
   const record = readPayloadRecord(event.payload);
-  let ip = '';
-  let channel = '';
-
-  if (record) {
-    ip = pickSafePayloadString(record, IP_PAYLOAD_KEYS);
-    if (!ip) {
-      const ipHash = pickSafePayloadString(record, IP_HASH_PAYLOAD_KEYS);
-      if (ipHash) {
-        ip = /^[0-9a-f]{16,64}$/i.test(ipHash)
-          ? `sha256:${ipHash.slice(0, 12).toLowerCase()}`
-          : ipHash;
-      }
-    }
-    channel = pickSafePayloadString(record, CHANNEL_PAYLOAD_KEYS);
-  }
+  let channel = record ? pickSafePayloadString(record, CHANNEL_PAYLOAD_KEYS) : '';
 
   if (!channel && event.hostUserId) {
     channel = locale === 'vi' ? 'Ký tại quầy' : 'In-person';
   }
 
-  return { ip, channel };
+  return { channel };
 }
 
 function slugifyEnvelopeTitle(raw: string): string {
@@ -261,8 +242,8 @@ function formatValidSha256(value: string | null | undefined): string {
 }
 
 /**
- * Builds an Excel-safe UTF-8 BOM CSV with formula-injection neutralization (`sanitizeArchiveCsvCell`)
- * and CRLF line endings for the filtered audit timeline events.
+ * Builds an Excel-safe UTF-8 BOM CSV with formula-injection neutralization (`sanitizeArchiveCsvCell`),
+ * CRLF line endings, and deterministic Asia/Ho_Chi_Minh (ICT) timestamps.
  */
 export function buildAuditTimelineCsv(input: BuildAuditTimelineCsvInput): string {
   const {
@@ -272,7 +253,6 @@ export function buildAuditTimelineCsv(input: BuildAuditTimelineCsvInput): string
     sourceSha256,
     sealedSha256,
     resolveEventLabel,
-    formatTimestamp,
   } = input;
 
   const isEn = locale === 'en';
@@ -287,7 +267,6 @@ export function buildAuditTimelineCsv(input: BuildAuditTimelineCsvInput): string
         'Actor group',
         'Actor',
         'Channel / Provider',
-        'IP / Network trace',
         'Document SHA-256',
         'Event hash',
       ]
@@ -298,7 +277,6 @@ export function buildAuditTimelineCsv(input: BuildAuditTimelineCsvInput): string
         'Nhóm tác nhân',
         'Người thực hiện',
         'Kênh / Nhà cung cấp',
-        'Địa chỉ IP / Dấu vết mạng',
         'Mã băm tài liệu SHA-256',
         'Mã băm sự kiện',
       ];
@@ -306,9 +284,7 @@ export function buildAuditTimelineCsv(input: BuildAuditTimelineCsvInput): string
   const lines: string[] = [headers.map(sanitizeArchiveCsvCell).join(',')];
 
   for (const ev of filtered) {
-    const ts = sanitizeAuditSummaryText(
-      formatTimestamp ? formatTimestamp(ev.occurredAt) : formatAuditEventTimestamp(ev.occurredAt, locale),
-    );
+    const ts = sanitizeAuditSummaryText(formatAuditEventTimestamp(ev.occurredAt, locale));
     const label =
       sanitizeAuditSummaryText(resolveEventLabel ? resolveEventLabel(ev) : ev.eventType) ||
       sanitizeAuditSummaryText(ev.eventType);
@@ -327,7 +303,6 @@ export function buildAuditTimelineCsv(input: BuildAuditTimelineCsvInput): string
       actorGroupLabel,
       actorDisplay,
       meta.channel,
-      meta.ip,
       docSha,
       eventHash,
     ];
@@ -339,7 +314,7 @@ export function buildAuditTimelineCsv(input: BuildAuditTimelineCsvInput): string
 
 /**
  * Builds a clean, self-contained 1-page printable A4 HTML audit summary sheet
- * using system colors (Canvas / CanvasText) and strict HTML escaping on all dynamic text.
+ * using system colors (Canvas / CanvasText), ICT timestamps, and strict HTML escaping.
  */
 export function buildAuditTimelinePrintHtml(input: BuildAuditTimelinePrintHtmlInput): string {
   const {
@@ -353,7 +328,6 @@ export function buildAuditTimelinePrintHtml(input: BuildAuditTimelinePrintHtmlIn
     locale,
     generatedAtLabel,
     resolveEventLabel,
-    formatTimestamp,
   } = input;
 
   const isEn = locale === 'en';
@@ -393,7 +367,6 @@ export function buildAuditTimelinePrintHtml(input: BuildAuditTimelinePrintHtmlIn
         colEvent: 'Event',
         colActor: 'Actor',
         colChannel: 'Channel / Provider',
-        colIp: 'IP / Trace',
         colHash: 'Event hash',
         empty: 'No audit events match the selected actor filter.',
         sigPrepared: 'Prepared by',
@@ -417,7 +390,6 @@ export function buildAuditTimelinePrintHtml(input: BuildAuditTimelinePrintHtmlIn
         colEvent: 'Sự kiện',
         colActor: 'Tác nhân',
         colChannel: 'Kênh / Nhà cung cấp',
-        colIp: 'IP / Dấu vết mạng',
         colHash: 'Mã băm sự kiện',
         empty: 'Không có sự kiện kiểm toán nào khớp bộ lọc tác nhân.',
         sigPrepared: 'Người lập bản in',
@@ -427,14 +399,10 @@ export function buildAuditTimelinePrintHtml(input: BuildAuditTimelinePrintHtmlIn
 
   const rowsHtml =
     filtered.length === 0
-      ? `<tr><td colspan="7" class="empty">${escapeBulkRosterHtml(labels.empty)}</td></tr>`
+      ? `<tr><td colspan="6" class="empty">${escapeBulkRosterHtml(labels.empty)}</td></tr>`
       : filtered
           .map((ev) => {
-            const ts = sanitizeAuditSummaryText(
-              formatTimestamp
-                ? formatTimestamp(ev.occurredAt)
-                : formatAuditEventTimestamp(ev.occurredAt, locale),
-            );
+            const ts = sanitizeAuditSummaryText(formatAuditEventTimestamp(ev.occurredAt, locale));
             const label =
               sanitizeAuditSummaryText(resolveEventLabel ? resolveEventLabel(ev) : ev.eventType) ||
               sanitizeAuditSummaryText(ev.eventType);
@@ -452,7 +420,6 @@ export function buildAuditTimelinePrintHtml(input: BuildAuditTimelinePrintHtmlIn
   <td><strong>${escapeBulkRosterHtml(label)}</strong></td>
   <td><div>${escapeBulkRosterHtml(actorDisplay)}</div><div class="sub-cell">${escapeBulkRosterHtml(actorGroupLabel)}</div></td>
   <td>${escapeBulkRosterHtml(meta.channel || '-')}</td>
-  <td class="mono">${escapeBulkRosterHtml(meta.ip || '-')}</td>
   <td class="mono">${escapeBulkRosterHtml(hashDisplay)}</td>
 </tr>`;
           })
@@ -543,7 +510,6 @@ ${hashesSectionHtml}
   <th>${escapeBulkRosterHtml(labels.colEvent)}</th>
   <th>${escapeBulkRosterHtml(labels.colActor)}</th>
   <th>${escapeBulkRosterHtml(labels.colChannel)}</th>
-  <th>${escapeBulkRosterHtml(labels.colIp)}</th>
   <th>${escapeBulkRosterHtml(labels.colHash)}</th>
 </tr>
 </thead>

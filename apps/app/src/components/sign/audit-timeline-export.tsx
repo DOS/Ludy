@@ -26,7 +26,6 @@ import {
   type SignAuditExportEvent,
 } from '../../features/sign/audit-timeline-export.ts';
 import {
-  formatAuditEventTimestamp,
   isExpiryExtendedAuditEvent,
   type AuditTimelineLocale,
 } from '../../features/sign/audit-timeline-filter.ts';
@@ -139,14 +138,6 @@ export function AuditTimelineExport({
     [t],
   );
 
-  const resolveTimestamp = useCallback(
-    (iso: string): string => {
-      if (formatTimestamp) return formatTimestamp(iso);
-      return formatAuditEventTimestamp(iso, locale);
-    },
-    [formatTimestamp, locale],
-  );
-
   const announceFeedback = useCallback((baseMessage: string) => {
     if (feedbackTimerRef.current !== null) {
       clearTimeout(feedbackTimerRef.current);
@@ -171,7 +162,6 @@ export function AuditTimelineExport({
       sourceSha256,
       sealedSha256,
       resolveEventLabel,
-      formatTimestamp: resolveTimestamp,
     });
     const filename = auditTimelineCsvFilename(envelopeTitle, actorFilter);
     onDownloadCsv(filename, csv);
@@ -189,7 +179,6 @@ export function AuditTimelineExport({
       actorFilter,
       locale,
       resolveEventLabel,
-      formatTimestamp: resolveTimestamp,
     });
     const fallbackFilename = auditTimelinePrintFilename(envelopeTitle, actorFilter);
     const opened = onPrintHtml(html, fallbackFilename);
@@ -329,6 +318,10 @@ export function AuditTimelineExport({
           certificateCode={certificateCode}
           sealedSha256={sealedSha256}
           events={actorFilteredEvents}
+          actorFilterLabel={
+            actorFilter === 'all' ? undefined : t(`evidence.actorFilters.${actorFilter}`)
+          }
+          totalEventCount={events.length}
           formatTimestamp={formatTimestamp}
           onCopyText={onCopyText}
         />

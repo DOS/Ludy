@@ -25,6 +25,8 @@ export interface SignAuditTimelinePanelProps {
   readonly certificateCode?: string | null | undefined;
   readonly sealedSha256?: string | null | undefined;
   readonly events: readonly SignAuditTimelineEvent[];
+  readonly actorFilterLabel?: string | undefined;
+  readonly totalEventCount?: number | undefined;
   readonly formatTimestamp?: ((iso: string) => string) | undefined;
   readonly onCopyText?: ((text: string) => Promise<boolean>) | undefined;
 }
@@ -54,6 +56,8 @@ export function SignAuditTimelinePanel({
   certificateCode,
   sealedSha256,
   events,
+  actorFilterLabel,
+  totalEventCount,
   formatTimestamp,
   onCopyText = copyTextToClipboard,
 }: SignAuditTimelinePanelProps) {
@@ -112,6 +116,8 @@ export function SignAuditTimelinePanel({
       locale,
       events,
       category: activeCategory,
+      actorFilterLabel,
+      totalEventCount,
       certificateCode,
       sealedSha256,
       envelopeStatus,
