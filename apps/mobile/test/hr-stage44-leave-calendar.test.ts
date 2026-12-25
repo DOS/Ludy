@@ -170,6 +170,44 @@ describe('Stage 44 S44-4: 1-Tap Quick Presets & Global BHXH Suppression', () => 
       days: '1',
       clampedToMonth: true,
     });
+    // Deducts public/org holidays when supplied (both full week and month-end clamped week)
+    expect(
+      applyQuickLeavePreset('next_mon_fri', '2026-06-10', [
+        {
+          date: '2026-06-17',
+          name: 'Company Holiday',
+          kind: 'holiday',
+          source: 'org_holiday',
+          overrideId: UUID_A,
+          note: null,
+        },
+      ]),
+    ).toEqual({
+      preset: 'next_mon_fri',
+      startOn: '2026-06-15',
+      endOn: '2026-06-19',
+      days: '4',
+      clampedToMonth: false,
+    });
+    // 2026-06-27 is Saturday -> next Monday is 2026-06-29..2026-06-30 (clamped), 1 holiday -> 1 workday
+    expect(
+      applyQuickLeavePreset('next_mon_fri', '2026-06-27', [
+        {
+          date: '2026-06-30',
+          name: 'Month-end Holiday',
+          kind: 'holiday',
+          source: 'org_holiday',
+          overrideId: UUID_B,
+          note: null,
+        },
+      ]),
+    ).toEqual({
+      preset: 'next_mon_fri',
+      startOn: '2026-06-29',
+      endOn: '2026-06-30',
+      days: '1',
+      clampedToMonth: true,
+    });
   });
 
   it('suppresses Vietnam BHXH fields and uses neutral Sick Leave / Parental Leave labels under Global pack', () => {
@@ -470,6 +508,7 @@ describe('Stage 44 S44-4: Team OOO Calendar Window, Peer Privacy & Manager Inlin
       id: UUID_D,
       teammateOverlaps: [
         {
+          requestId: UUID_E,
           employeeId: UUID_E,
           employeeName: 'Teammate B',
           startOn: '2026-06-10',

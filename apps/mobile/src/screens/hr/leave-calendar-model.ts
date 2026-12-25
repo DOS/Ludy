@@ -12,10 +12,12 @@ import type { LeaveCalendarCachePurgeTrigger } from './hr-query-cache.ts';
 import {
   calendarSpanDays,
   classifyLeaveOtError,
+  countEffectiveWorkdaysFromHolidays,
   isBhxhLeaveKind,
   isValidCalendarDate,
   leaveKindMessageKey,
   leaveOtFailureMessageKey,
+  type HrEffectiveHolidayItem,
   type HrLeaveRequestKind,
   type LeaveOtFailureReason,
 } from './leave-ot-model.ts';
@@ -175,11 +177,12 @@ export interface AppliedQuickLeavePreset {
 
 /**
  * Computes a 1-tap quick leave draft while honoring the single-month contract invariant
- * (`startOn.slice(0, 7) === endOn.slice(0, 7)`).
+ * (`startOn.slice(0, 7) === endOn.slice(0, 7)`) and deducting holidays when supplied.
  */
 export function applyQuickLeavePreset(
   preset: HrLeaveQuickPreset,
   todayIso: string = vietnamTodayDate(),
+  holidays?: readonly HrEffectiveHolidayItem[],
 ): AppliedQuickLeavePreset {
   const base = isValidCalendarDate(todayIso) ? todayIso.trim() : vietnamTodayDate();
   if (preset === 'half_day') {
@@ -198,23 +201,23 @@ export function applyQuickLeavePreset(
   const daysUntilNextMonday = dow === 0 ? 1 : 8 - dow;
   const nextMonday = addUtcDays(base, daysUntilNextMonday);
   const nextFriday = addUtcDays(nextMonday, 4);
-  if (nextMonday.slice(0, 7) === nextFriday.slice(0, 7)) {
-    return {
-      preset,
-      startOn: nextMonday,
-      endOn: nextFriday,
-      days: '5',
-      clampedToMonth: false,
-    };
-  }
-  const clampedEnd = endOfMonthIso(nextMonday.slice(0, 7));
-  const clampedSpan = calendarSpanDays(nextMonday, clampedEnd) ?? 1;
+  const clampedToMonth = nextMonday.slice(0, 7) !== nextFriday.slice(0, 7);
+  const endOn = clampedToMonth ? endOfMonthIso(nextMonday.slice(0, 7)) : nextFriday;
+  const fallbackSpan = calendarSpanDays(nextMonday, endOn) ?? 1;
+  const workdayMetrics =
+    holidays && holidays.length > 0
+      ? countEffectiveWorkdaysFromHolidays(nextMonday, endOn, holidays)
+      : null;
+  const days =
+    workdayMetrics && workdayMetrics.workdays > 0
+      ? String(workdayMetrics.workdays)
+      : String(fallbackSpan);
   return {
     preset,
     startOn: nextMonday,
-    endOn: clampedEnd,
-    days: String(clampedSpan),
-    clampedToMonth: true,
+    endOn,
+    days,
+    clampedToMonth,
   };
 }
 

@@ -45,6 +45,7 @@ import {
   coverageRiskBadgeTone,
   coverageRiskLabelKey,
   HR_LEAVE_QUICK_PRESETS,
+  leaveCalendarFailureMessageKey,
   leaveKindLabelKeyForPack,
   payrollImpactNoteMessageKey,
   quickLeavePresetMessageKey,
@@ -558,6 +559,32 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     () => countEffectiveWorkdaysFromHolidays(leaveStartOn, leaveEndOn, activeLeaveHolidays),
     [leaveStartOn, leaveEndOn, activeLeaveHolidays],
   );
+
+  useEffect(() => {
+    if (activePreset !== 'next_mon_fri') return;
+    const preview = leaveSmartPreviewQuery.data;
+    if (
+      preview &&
+      preview.startOn === leaveStartOn.trim() &&
+      preview.endOn === leaveEndOn.trim() &&
+      preview.effectiveWorkdays > 0
+    ) {
+      const nextDays = String(preview.effectiveWorkdays);
+      if (leaveDays !== nextDays) setLeaveDays(nextDays);
+      return;
+    }
+    if (leaveWorkdayMetrics && leaveWorkdayMetrics.workdays > 0) {
+      const nextDays = String(leaveWorkdayMetrics.workdays);
+      if (leaveDays !== nextDays) setLeaveDays(nextDays);
+    }
+  }, [
+    activePreset,
+    leaveSmartPreviewQuery.data,
+    leaveWorkdayMetrics,
+    leaveStartOn,
+    leaveEndOn,
+    leaveDays,
+  ]);
 
   const insufficientCompOff =
     leaveKind === 'comp_off' && hasInsufficientCompOffBalance(leaveDays, compOffQuery.data);
@@ -1108,7 +1135,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                     selected={activePreset === preset}
                     disabled={busy || isReadOnly}
                     onPress={() => {
-                      const applied = applyQuickLeavePreset(preset, today);
+                      const applied = applyQuickLeavePreset(preset, today, activeLeaveHolidays);
                       setActivePreset(preset);
                       setLeaveStartOn(applied.startOn);
                       setLeaveEndOn(applied.endOn);

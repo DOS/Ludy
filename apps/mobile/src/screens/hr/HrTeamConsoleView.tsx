@@ -51,7 +51,10 @@ import {
 import { purgeHeadcountSlotsQueries } from './budget-forecast-model.ts';
 import { purgeCommissionApprovalQueries } from './commission-model.ts';
 import { DEFAULT_HR_CURRENCY, DEFAULT_HR_LOCALIZATION_PACK, type HrLocalizationPack } from './currency.ts';
-import { purgeLeaveCalendarQueriesForTrigger } from './hr-query-cache.ts';
+import {
+  HR_LEAVE_CALENDAR_QUERY_PREFIX,
+  purgeLeaveCalendarQueriesForTrigger,
+} from './hr-query-cache.ts';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
 import { HrHeadcountSlotsCard } from './HrHeadcountSlotsCard.tsx';
 import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
@@ -941,6 +944,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
         await qc.invalidateQueries({ queryKey: ['approvals', serverUrl, orgSlug] });
         await qc.invalidateQueries({ queryKey: hrTeamBranchSummaryScopeKey(serverUrl, orgSlug) });
         await qc.invalidateQueries({ queryKey: hrTeamBranchGapsScopeKey(serverUrl, orgSlug) });
+        await qc.invalidateQueries({ queryKey: HR_LEAVE_CALENDAR_QUERY_PREFIX });
       }
       if (!isScopeActive(callScope)) return;
 
@@ -951,6 +955,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
 
       clearTeamDraftPanels();
       setBatchNote('');
+      setLeaveCalendarRefreshSignal((prev) => prev + 1);
       setActionSuccess(
         t('hr.team.batch.approvedSuccess', { count: String(outcome.value.processedCount) }),
       );
@@ -1014,6 +1019,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           await qc.invalidateQueries({ queryKey: ['approvals', serverUrl, orgSlug] });
           await qc.invalidateQueries({ queryKey: hrTeamBranchSummaryScopeKey(serverUrl, orgSlug) });
           await qc.invalidateQueries({ queryKey: hrTeamBranchGapsScopeKey(serverUrl, orgSlug) });
+          await qc.invalidateQueries({ queryKey: HR_LEAVE_CALENDAR_QUERY_PREFIX });
         }
         if (!isScopeActive(callScope)) return;
 
@@ -1023,6 +1029,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
         }
 
         clearTeamDraftPanels();
+        setLeaveCalendarRefreshSignal((prev) => prev + 1);
         setActionSuccess(
           decision === 'approve'
             ? t('hr.team.queue.singleApprovedSuccess')
