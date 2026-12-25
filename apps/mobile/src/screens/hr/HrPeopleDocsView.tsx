@@ -28,6 +28,8 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { DEFAULT_HR_LOCALIZATION_PACK, type HrLocalizationPack } from './currency.ts';
+import { HrTeamLeaveCalendarCard } from './HrTeamLeaveCalendarCard.tsx';
 import { projectSalaryFreeStaffMilestones } from './job-pay-change-model.ts';
 import {
   canAccessHrSelfService,
@@ -91,6 +93,7 @@ export interface HrPeopleDocsViewProps {
   userId: string | null;
   role: OrgRole;
   locale: Locale;
+  localizationPack?: HrLocalizationPack;
   employeeLinked: boolean;
   employeeStatus: HrSelfProfile['status'] | null;
   managesDepartmentCount: number;
@@ -502,6 +505,7 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
     userId,
     role,
     locale,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     employeeLinked,
     employeeStatus,
     managesDepartmentCount,
@@ -1352,6 +1356,21 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
 
       {section === 'absences' && canViewTeam ? (
         <View style={{ gap: 10 }}>
+          <HrTeamLeaveCalendarCard
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            locale={locale}
+            localizationPack={localizationPack}
+            defaultDepartmentId={absenceDepartmentId}
+            isActive={isActiveTab && section === 'absences'}
+            isReadOnly={isReadOnly}
+            onDecided={() => {
+              void absencesQuery.refetch();
+            }}
+            onScopeRevoked={onScopeRevoked}
+          />
+
           <View style={styles.actionsRow}>
             {HR_ABSENCE_WINDOW_PRESETS.map((days) => (
               <ChoiceChip

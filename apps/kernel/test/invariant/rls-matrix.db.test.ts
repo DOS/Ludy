@@ -223,6 +223,8 @@ const PENDING_TABLES = new Set<string>([
   // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partners and append-only VND commission ledger. Land before their tables.
   'ludy_crm.affiliate_commission_ledger',
   'ludy_crm.affiliate_partner',
+  // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table.
+  'ludy_crm.lifecycle_reminder',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -323,6 +325,10 @@ const PENDING_TABLES = new Set<string>([
   // #12415 Step 0 (#12380) -> Slice 1 (Wave 40B): ludy_projects.project_subcontract and project_subcontract_cert graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
+  // #12883 (Projects Wave 43B Step 0): org-wide project equipment catalog, project equipment check-out/return log, and condition verification photos. Land before their tables.
+  'ludy_projects.project_equipment_assets',
+  'ludy_projects.project_equipment_checkouts',
+  'ludy_projects.project_equipment_photos',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -342,6 +348,9 @@ const PENDING_TABLES = new Set<string>([
   // #12123 (Wave D3, Step 0): one-page campaign landing pages (/p/<slug>) and PII-free submission consent/attribution linkage. Land before their tables.
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_catalog_item graduated to active RLS checks.
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr and ludy_social.campaign_qr_scan_daily graduated to active RLS checks.
+  // #12848 (Wave I4, Step 0): unified multi-channel marketing campaign workspace and org-scoped asset links. Land before their tables.
+  'ludy_social.marketing_campaign',
+  'ludy_social.marketing_campaign_item',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -608,6 +617,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_deliverable_proof', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-project visual deliverable proof headers, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_pin', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-revision visual proofing markup pins, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_revision', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-proof file revisions, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_equipment_assets', () => 'false'], // Projects Wave 43B Step 0 (#12883); org-wide equipment, machinery & shared tool catalog, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_equipment_checkouts', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-project equipment check-out and return log, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_equipment_photos', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-checkout condition verification photos, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_expense', () => 'false'], // Projects Wave 25 Slice 1 (#9539 / #9538); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
@@ -1088,6 +1100,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_deliverable_proof',
   'ludy_projects.project_deliverable_proof_pin',
   'ludy_projects.project_deliverable_proof_revision',
+  'ludy_projects.project_equipment_checkouts',
+  'ludy_projects.project_equipment_photos',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_handover_pack',
@@ -1194,6 +1208,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_deliverable_proof', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_pin', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_revision', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_equipment_checkouts', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_equipment_photos', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_handover_pack', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1579,6 +1595,17 @@ const socialCampaignQrRow = (o: { id: string; owner: string }) => ({
   created_by: o.owner,
 });
 const socialIdeaRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), title: 'RLS matrix idea', stage: 'new', created_by: o.owner });
+const socialMarketingCampaignRow = (o: { id: string; owner: string }) => {
+  const t = tag();
+  return {
+    org_id: o.id,
+    id: randomUUID(),
+    name: 'RLS matrix marketing campaign',
+    utm_campaign: `rls-camp-${t.slice(0, 4)}-${t.slice(4, 8)}`,
+    created_by: o.owner,
+    updated_by: o.owner,
+  };
+};
 const socialReviewLinkRow = (o: { id: string; owner: string }) => {
   const post = socialPostRow(o);
   return { post, row: { org_id: o.id, id: randomUUID(), post_id: post.id, token_sha256: hex64(), created_by: o.owner, expires_at: new Date(Date.now() + 86_400_000).toISOString() } };
@@ -1978,6 +2005,43 @@ const projectsDeliverableProofRevisionRow = (
     uploaded_by: o.owner,
   };
 };
+const projectsEquipmentAssetRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  code: `EQ-${tag()}`,
+  name: `RLS matrix excavator ${tag()}`,
+  category: 'machinery',
+  ownership_kind: 'owned',
+  serial_number: `SN-${tag()}`,
+  vendor_name: 'RLS Equipment Co',
+  daily_rental_rate: '500000.00',
+  currency: 'VND',
+  status: 'available',
+  notes: 'RLS matrix equipment asset',
+  created_by: o.owner,
+});
+const projectsEquipmentCheckoutRow = (o: { id: string; owner: string }, projectId: string, assetId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  asset_id: assetId,
+  project_id: projectId,
+  checkout_number: `EQC-${tag()}`,
+  status: 'returned',
+  custodian_name: 'RLS Site Engineer',
+  checked_out_at: '2026-12-24T08:00:00Z',
+  expected_return_date: '2026-12-26',
+  returned_at: '2026-12-25T10:00:00Z',
+  checkout_condition: 'good',
+  return_condition: 'good',
+  daily_rental_rate: '500000.00',
+  currency: 'VND',
+  rental_days: 1,
+  rental_total: '500000.00',
+  checkout_note: 'RLS matrix checkout',
+  return_note: 'RLS matrix return',
+  tainted: 'false',
+  created_by: o.owner,
+});
 const projectsPunchItemRow = (o: { id: string; owner: string }, projectId: string) => ({
   org_id: o.id,
   id: randomUUID(),
@@ -3376,6 +3440,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
     update: { set: 'description = description' },
+  },
+  // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, party_id, kind, cycle_key), apply_tenant_rls, REVOKE DELETE). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.lifecycle_reminder': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS lifecycle party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          kind: 'birthday',
+          cycle_key: `2027-${tag()}`,
+          due_on: '2027-06-15',
+          action_kind: 'voucher_issued',
+          acted_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
   },
   // #12391 (Wave F5, Step 0): configurable org loyalty tier thresholds (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code), NUMERIC(20,4) min_spend, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
   'ludy_crm.loyalty_tier': {
@@ -11404,6 +11488,57 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 43B Step 0 (#12883): org-wide equipment, machinery & shared tool catalog under user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_equipment_assets': {
+    update: { set: 'notes = notes', blindSet: "notes = 'RLS matrix equipment asset updated'" },
+    make: (o) => ({ row: projectsEquipmentAssetRow(o) }),
+  },
+  // Projects Wave 43B Step 0 (#12883): per-project equipment check-out and return log under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_equipment_checkouts': {
+    update: { set: 'checkout_note = checkout_note', blindSet: "checkout_note = 'RLS matrix checkout updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const asset = projectsEquipmentAssetRow(o);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_equipment_assets', values: asset },
+        ],
+        row: projectsEquipmentCheckoutRow(o, project.id, asset.id),
+      };
+    },
+  },
+  // Projects Wave 43B Step 0 (#12883): per-checkout condition verification photo under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_equipment_photos': {
+    update: { set: 'caption = caption', blindSet: "caption = 'RLS matrix equipment photo updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const asset = projectsEquipmentAssetRow(o);
+      const checkout = projectsEquipmentCheckoutRow(o, project.id, asset.id);
+      const id = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_equipment_assets', values: asset },
+          { table: 'ludy_projects.project_equipment_checkouts', values: checkout },
+        ],
+        row: {
+          org_id: o.id,
+          id,
+          project_id: project.id,
+          checkout_id: checkout.id,
+          kind: 'checkout',
+          storage_key: `projects/${o.id}/${id}`,
+          filename: 'equipment-checkout.jpg',
+          mime_type: 'image/jpeg',
+          byte_size: 1024,
+          sha256: hex64(),
+          caption: 'RLS matrix equipment photo',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // Projects Wave 25 Slice 1 (#9539, Refs #9538): per-project non-labor expenses under #2604 project_visibility + user/system read + project_owner_write_allowed; Step 0 (#9544) graduated to active RLS checks.
   'ludy_projects.project_expense': {
     update: { set: 'note = note', blindSet: "note = 'RLS matrix expense'" },
@@ -13312,6 +13447,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_social.listening_source', values: source }],
         row: { org_id: o.id, id: randomUUID(), source_id: source.id, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #12848 (Wave I4, Step 0): unified multi-channel marketing campaign workspace and org-scoped cross-channel asset links. Land in PENDING_TABLES before their migration.
+  'ludy_social.marketing_campaign': {
+    make: (o) => ({ row: socialMarketingCampaignRow(o) }),
+  },
+  'ludy_social.marketing_campaign_item': {
+    make: (o) => {
+      const campaign = socialMarketingCampaignRow(o);
+      return {
+        setup: [{ table: 'ludy_social.marketing_campaign', values: campaign }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign.id,
+          asset_kind: 'social_post',
+          asset_id: randomUUID(),
+          linked_by: o.owner,
+        },
       };
     },
   },
@@ -15693,6 +15848,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_punch_items' && 'code' in baseRow ? { code: `PL-${String(++freshSeqNo).padStart(3, '0')}` } : {}),
               ...(table === 'ludy_projects.project_handovers' && 'handover_number' in baseRow
                 ? { handover_number: `HO-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_projects.project_equipment_checkouts' && 'checkout_number' in baseRow
+                ? { checkout_number: `EQC-${String(++freshSeqNo).padStart(3, '0')}` }
                 : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),

@@ -11,11 +11,13 @@ export interface StudioAlignmentToolbarProps {
   readonly samePageCount: number;
   readonly canAlign: boolean;
   readonly canDuplicate: boolean;
+  readonly canCopyToNextPage?: boolean | undefined;
   readonly onSelectAllOnPage: () => void;
   readonly onAlignLeft: () => void;
   readonly onAlignTop: () => void;
   readonly onMatchWidth: () => void;
   readonly onDuplicate: () => void;
+  readonly onCopyToNextPage?: (() => void) | undefined;
   readonly onDelete: () => void;
   readonly shortcutsOpen?: boolean | undefined;
   readonly onShortcutsOpenChange?: ((open: boolean) => void) | undefined;
@@ -27,11 +29,13 @@ export function StudioAlignmentToolbar({
   samePageCount,
   canAlign,
   canDuplicate,
+  canCopyToNextPage = false,
   onSelectAllOnPage,
   onAlignLeft,
   onAlignTop,
   onMatchWidth,
   onDuplicate,
+  onCopyToNextPage,
   onDelete,
   shortcutsOpen: controlledShortcutsOpen,
   onShortcutsOpenChange,
@@ -194,7 +198,7 @@ export function StudioAlignmentToolbar({
           type="button"
           size="sm"
           variant="secondary"
-          className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50 [overflow-wrap:anywhere]"
           aria-disabled={!canDuplicate || undefined}
           aria-label={t('duplicateTitle')}
           onClick={() => {
@@ -204,6 +208,27 @@ export function StudioAlignmentToolbar({
           data-testid="studio-duplicate-field-btn"
         >
           {t('duplicateButton')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50 [overflow-wrap:anywhere]"
+          aria-disabled={!canCopyToNextPage || !onCopyToNextPage || undefined}
+          aria-label={
+            canCopyToNextPage && onCopyToNextPage
+              ? t('copyNextPageTitle')
+              : canDuplicate
+                ? `${t('copyNextPageButton')}: ${t('copyNextPageLastPageHint')}`
+                : t('copyNextPageTitle')
+          }
+          onClick={() => {
+            if (!canCopyToNextPage || !onCopyToNextPage) return;
+            onCopyToNextPage();
+          }}
+          data-testid="studio-copy-next-page-btn"
+        >
+          {t('copyNextPageButton')}
         </Button>
         <Button
           type="button"

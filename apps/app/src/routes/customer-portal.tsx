@@ -565,9 +565,13 @@ function OrderHubCard({
   const isConfirmed = order.status === 'confirmed';
   const isPaid = order.paymentStatus === 'paid';
   const isAwaitingConfirm = isConfirmed && !isPaid && (order.paymentStatus === 'proposed' || order.hasPartialCollection);
+  const appliedGiftCard = order.giftCardAppliedAmount ? new Decimal(order.giftCardAppliedAmount) : new Decimal(0);
+  const hasGiftCardApplied = appliedGiftCard.greaterThan(0);
+  const netDue = Decimal.max(new Decimal(order.total).minus(appliedGiftCard), new Decimal(0));
+  const isNetZero = netDue.lte(0);
   const vietQr = order.vietQr;
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
-  const canShowVietQr = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
+  const canShowVietQr = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && !isNetZero && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
   const milestones = order.milestones ?? [];
   const milestoneSummary = order.milestoneSummary ?? null;
   const hasMilestones = milestones.length > 0 && milestoneSummary !== null;
@@ -588,7 +592,14 @@ function OrderHubCard({
           <p className="text-xs text-muted-foreground tabular-nums">{f.date(order.orderDate)}</p>
         </div>
         <div className="text-right space-y-1">
-          <p className="text-sm font-semibold tabular-nums text-foreground">{f.money(order.total, order.currency || 'VND')}</p>
+          <p className="text-sm font-semibold tabular-nums text-foreground" data-testid="customer-portal-order-amount">
+            {f.money(netDue.toFixed(), order.currency || 'VND')}
+          </p>
+          {hasGiftCardApplied && (
+            <p className="text-xs tabular-nums text-success" data-testid="customer-portal-order-gift-card">
+              {t('orders.giftCardApplied', { amount: f.money(appliedGiftCard.toFixed(), order.currency || 'VND') })}
+            </p>
+          )}
           <div className="flex flex-wrap justify-end gap-1">
             <Badge variant={isConfirmed ? 'success' : 'destructive'}>{t(`orderStatus.${order.status}`)}</Badge>
             <Badge variant={isPaid ? 'success' : order.paymentStatus === 'proposed' ? 'warning' : 'outline'}>
@@ -611,7 +622,7 @@ function OrderHubCard({
         </div>
       </div>
 
-      {isConfirmed && !isPaid && !isAwaitingConfirm && !hasMilestones && order.paymentCode && (
+      {isConfirmed && !isPaid && !isAwaitingConfirm && !hasMilestones && !isNetZero && order.paymentCode && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
           <div className="text-xs text-muted-foreground">
             <span>{t('orders.transferCode')}: </span>

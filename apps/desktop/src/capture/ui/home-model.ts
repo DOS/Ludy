@@ -325,6 +325,14 @@ export interface HomeMacPermissions {
   helperInstalled: boolean;
 }
 
+export interface HomeDetectedMeeting {
+  key: string;
+  pid: number;
+  appName: string;
+  label: string;
+  activeCall: boolean;
+}
+
 export interface HomeViewContext {
   agendaEnabled?: boolean | undefined;
   upcomingEvents?: readonly HomeUpcomingEvent[] | undefined;
@@ -332,6 +340,7 @@ export interface HomeViewContext {
   recentMeetings?: readonly HomeRecentMeeting[] | undefined;
   recentRefreshing?: boolean | undefined;
   macPermissions?: HomeMacPermissions | null | undefined;
+  detectedMeeting?: HomeDetectedMeeting | null | undefined;
   nowMs?: number | undefined;
 }
 
@@ -346,6 +355,7 @@ export interface HomeViewState {
   recentRefreshing: boolean;
   canRecord: boolean;
   macPermissions: HomeMacPermissions | null;
+  detectedMeeting?: HomeDetectedMeeting;
 }
 
 const VALID_TRAY_ICONS: ReadonlySet<string> = new Set<TrayIcon>([
@@ -936,6 +946,28 @@ export function filterHomeRecentMeetings<T extends Pick<HomeRecentMeeting, 'stat
   return out;
 }
 
+function sanitizeDetectedMeeting(raw: unknown): HomeDetectedMeeting | null {
+  if (!isRecord(raw)) return null;
+  const rawPid = safeProp(raw, 'pid');
+  if (typeof rawPid !== 'number' || !Number.isInteger(rawPid) || rawPid < 1 || rawPid > 0xffffffff) return null;
+  const rawKey = safeProp(raw, 'key');
+  const key = typeof rawKey === 'string' ? cleanInlineText(rawKey, 64) : '';
+  if (!key) return null;
+  const rawAppName = safeProp(raw, 'appName');
+  const appName = typeof rawAppName === 'string' ? cleanInlineText(rawAppName, 80) : '';
+  if (!appName) return null;
+  const rawLabel = safeProp(raw, 'label');
+  const label = (typeof rawLabel === 'string' ? cleanInlineText(rawLabel, 120) : '') || appName;
+  const activeCall = safeProp(raw, 'activeCall') === true;
+  return {
+    key,
+    pid: rawPid,
+    appName,
+    label,
+    activeCall,
+  };
+}
+
 function sanitizeMacPermissions(raw: unknown): HomeMacPermissions | null {
   if (!isRecord(raw)) return null;
   const rawMic = safeProp(raw, 'microphone');
@@ -1204,6 +1236,10 @@ export function buildHomeViewState(spec: TraySpec, context: HomeViewContext = {}
     ? false
     : Boolean(safeContext && safeProp(safeContext, 'recentRefreshing') === true);
   const macPermissions = safeContext ? sanitizeMacPermissions(safeProp(safeContext, 'macPermissions')) : null;
+  const detectedMeeting =
+    isSignedOut || !canRecord
+      ? null
+      : sanitizeDetectedMeeting(safeContext ? safeProp(safeContext, 'detectedMeeting') : undefined);
 
   return {
     icon,
@@ -1216,5 +1252,6 @@ export function buildHomeViewState(spec: TraySpec, context: HomeViewContext = {}
     recentRefreshing,
     canRecord,
     macPermissions,
+    ...(detectedMeeting ? { detectedMeeting } : {}),
   };
 }
