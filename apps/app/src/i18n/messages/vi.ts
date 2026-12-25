@@ -52667,6 +52667,7 @@ export const vi = {
       ITEM_BUNDLE_CODE_TAKEN: 'Mã gói combo này đã tồn tại trong doanh nghiệp.',
       ITEM_BUNDLE_CURRENCY_MISMATCH: 'Tiền tệ của gói combo không khớp với báo giá hoặc đơn hàng hiện tại.',
       ITEM_BUNDLE_NOT_FOUND: 'Không tìm thấy gói combo này.',
+      ITEM_BUNDLE_PRICE_NOT_EXACT: 'Không thể chia đúng giá trọn gói cho các dòng hàng với số lượng này. Hãy đổi giá gói hoặc số lượng.',
       PUBLIC_URL_UNCONFIGURED: 'Chưa cấu hình địa chỉ công khai cho liên kết đơn hàng.',
       TRANSCRIBE_OFF: 'Hệ thống này chưa bật tính năng ghi lời.',
       TRANSCRIBE_NO_BROKER: 'Tính năng ghi lời cần khóa mã hóa thông tin kết nối của hệ thống. Hãy báo người quản trị hệ thống.',
