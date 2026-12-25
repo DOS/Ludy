@@ -29,6 +29,12 @@ import {
 } from './screens/meetings/active-recording.ts';
 import { createMeetingsCache, type MeetingsCache } from './screens/meetings/cache.ts';
 import {
+  bindTodayChecklistCacheSessionWipe,
+  createTodayChecklistCache,
+  registerTodayChecklistCache,
+  type TodayChecklistCache,
+} from './screens/meetings/today-checklist-cache.ts';
+import {
   createMeetingRecordingQueueStore,
   type MeetingRecordingQueueStore,
 } from './screens/meetings/recording-queue.ts';
@@ -114,7 +120,24 @@ export const t = createTranslator(locale);
 export const approvalsCache: ApprovalsCache = createApprovalsCache(secureKeyValue);
 export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
-export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
+const rawMeetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
+export const todayChecklistCache: TodayChecklistCache = createTodayChecklistCache(secureKeyValue);
+registerTodayChecklistCache(todayChecklistCache);
+export const meetingsCache: MeetingsCache = {
+  ...rawMeetingsCache,
+  clearScope: async (params) => {
+    await Promise.all([
+      rawMeetingsCache.clearScope(params),
+      todayChecklistCache.clearScope(params),
+    ]);
+  },
+  clear: async () => {
+    await Promise.all([
+      rawMeetingsCache.clear(),
+      todayChecklistCache.clear(),
+    ]);
+  },
+};
 export const teamworkCache: TeamworkCache = createTeamworkCache(secureKeyValue);
 export const teamworkBriefCache: TeamworkBriefCache = createTeamworkBriefCache(secureKeyValue);
 export const teamworkEodCache: TeamworkEodCache = createTeamworkEodCache(secureKeyValue);
@@ -210,6 +233,8 @@ bindBoqCacheSessionWipe(session, teamworkBoqCache, () => {
 bindProofsCacheSessionWipe(session, teamworkProofsCache, () => {
   sharedProofsIdempotencyStore.clearAll();
 });
+
+bindTodayChecklistCacheSessionWipe(session, todayChecklistCache);
 
 export const stepUp = createStepUpGate({
   localAuth: deviceLocalAuth,
