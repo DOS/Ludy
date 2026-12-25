@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure deterministic helpers for Vietnam tax code (MST) validation/auto-formatting,
-// Vietnamese/English signer role presets, and top frequent signer ranking (#12611).
+// Vietnamese/English signer role presets, and top frequent/recent signer ranking (#12611).
+// Builds on @ludy/l10n-vn parseTaxCode (10-digit enterprise, 13-digit branch, 12-digit individual CCCD).
 // 100% AI-off, zero runtime side effects.
+import { parseTaxCode, type TaxCodeKind } from '@ludy/l10n-vn';
 
 export const VIETNAM_MST_BASE_DIGITS = 10;
+export const VIETNAM_MST_INDIVIDUAL_DIGITS = 12;
 export const VIETNAM_MST_BRANCH_DIGITS = 3;
 export const VIETNAM_MST_MAX_DIGITS = 13;
 export const MAX_FREQUENT_SIGNERS = 5;
 export const SIGNER_ROLE_LABEL_MAX_CHARS = 100;
 
-export type VietnamMstKind = 'enterprise' | 'branch';
+export type VietnamMstKind = TaxCodeKind;
 
 export type VietnamMstErrorCode =
   | 'empty'
@@ -23,6 +26,7 @@ export type VietnamMstValidationResult =
       readonly normalized: string;
       readonly digits: string;
       readonly kind: VietnamMstKind;
+      readonly checksumValid: boolean | null;
       readonly errorCode: null;
     }
   | {
@@ -30,6 +34,7 @@ export type VietnamMstValidationResult =
       readonly normalized: string;
       readonly digits: string;
       readonly kind: null;
+      readonly checksumValid: null;
       readonly errorCode: VietnamMstErrorCode;
     };
 
@@ -64,22 +69,27 @@ function sanitizeMstRaw(raw: string | null | undefined): string {
 
 /**
  * Formats a Vietnam tax code (MST) cleanly without silently truncating overlong input:
- * - up to 10 digits -> `0123456789`
- * - 11+ digits -> `0123456789-<rest>` (overlong inputs stay >13 digits so validation rejects them)
+ * - up to 10 digits -> `0123456787`
+ * - 12 digits (individual CCCD, Circular 86/2024) -> `012345678901`
+ * - 13 digits (branch) -> `0123456787-001`
+ * - overlong inputs preserve all digits so validation rejects them as `invalid_length`.
  */
 export function formatVietnamMst(raw: string | null | undefined): string {
   const cleaned = sanitizeMstRaw(raw);
   if (!cleaned) return '';
   const digits = cleaned.replace(/\D/g, '');
-  if (digits.length <= VIETNAM_MST_BASE_DIGITS) {
+  if (digits.length <= VIETNAM_MST_BASE_DIGITS || digits.length === VIETNAM_MST_INDIVIDUAL_DIGITS) {
     return digits;
   }
   return `${digits.slice(0, VIETNAM_MST_BASE_DIGITS)}-${digits.slice(VIETNAM_MST_BASE_DIGITS)}`;
 }
 
 /**
- * Validates and normalizes a 10-digit enterprise MST (`0123456789`)
- * or 13-digit branch MST (`0123456789-001`).
+ * Validates and normalizes a Vietnam tax code (MST) using `@ludy/l10n-vn`:
+ * - 10-digit enterprise (`0123456787`) with mod-11 check digit (`checksumValid`)
+ * - 13-digit branch (`0123456787-001`) with mod-11 check digit and non-`000` branch suffix
+ * - 12-digit individual CCCD (`012345678901`, Circular 86/2024, `checksumValid: null`)
+ * Per `@ludy/l10n-vn`, a failed check digit is reported as a non-blocking warning (`valid: true, checksumValid: false`).
  */
 export function validateVietnamMst(raw: string | null | undefined): VietnamMstValidationResult {
   const cleaned = sanitizeMstRaw(raw);
@@ -89,6 +99,7 @@ export function validateVietnamMst(raw: string | null | undefined): VietnamMstVa
       normalized: '',
       digits: '',
       kind: null,
+      checksumValid: null,
       errorCode: 'empty',
     };
   }
@@ -100,49 +111,44 @@ export function validateVietnamMst(raw: string | null | undefined): VietnamMstVa
       normalized: formatVietnamMst(digits),
       digits,
       kind: null,
+      checksumValid: null,
       errorCode: 'invalid_characters',
     };
   }
 
   const digits = cleaned.replace(/\D/g, '');
-  if (digits.length === VIETNAM_MST_BASE_DIGITS) {
+  const formatted = formatVietnamMst(digits);
+
+  if (digits.length === VIETNAM_MST_MAX_DIGITS && digits.slice(VIETNAM_MST_BASE_DIGITS) === '000') {
     return {
-      valid: true,
-      normalized: digits,
+      valid: false,
+      normalized: formatted,
       digits,
-      kind: 'enterprise',
-      errorCode: null,
+      kind: null,
+      checksumValid: null,
+      errorCode: 'invalid_branch_suffix',
     };
   }
 
-  if (digits.length === VIETNAM_MST_MAX_DIGITS) {
-    const base = digits.slice(0, VIETNAM_MST_BASE_DIGITS);
-    const branch = digits.slice(VIETNAM_MST_BASE_DIGITS);
-    const normalized = `${base}-${branch}`;
-    if (branch === '000') {
-      return {
-        valid: false,
-        normalized,
-        digits,
-        kind: null,
-        errorCode: 'invalid_branch_suffix',
-      };
-    }
+  const parsed = parseTaxCode(formatted);
+  if (!parsed) {
     return {
-      valid: true,
-      normalized,
+      valid: false,
+      normalized: formatted,
       digits,
-      kind: 'branch',
-      errorCode: null,
+      kind: null,
+      checksumValid: null,
+      errorCode: 'invalid_length',
     };
   }
 
   return {
-    valid: false,
-    normalized: formatVietnamMst(digits),
+    valid: true,
+    normalized: parsed.normalized,
     digits,
-    kind: null,
-    errorCode: 'invalid_length',
+    kind: parsed.kind,
+    checksumValid: parsed.checksumValid,
+    errorCode: null,
   };
 }
 

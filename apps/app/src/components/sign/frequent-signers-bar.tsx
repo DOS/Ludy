@@ -157,11 +157,18 @@ export function VietnamMstField({
           : t('signer.mstInvalidLength')
       : null;
 
+  const checksumWarningMessage =
+    hasInput && validation.valid && validation.checksumValid === false
+      ? t('signer.mstChecksumWarning', { mst: validation.normalized })
+      : null;
+
   const validMessage =
-    hasInput && validation.valid
+    hasInput && validation.valid && validation.checksumValid !== false
       ? validation.kind === 'branch'
         ? t('signer.mstValidBranch', { mst: validation.normalized })
-        : t('signer.mstValidEnterprise', { mst: validation.normalized })
+        : validation.kind === 'individual'
+          ? t('signer.mstValidIndividual', { mst: validation.normalized })
+          : t('signer.mstValidEnterprise', { mst: validation.normalized })
       : null;
 
   return (
@@ -201,6 +208,18 @@ export function VietnamMstField({
           data-testid="signer-vietnam-mst-error"
         >
           {errorMessage}
+        </p>
+      ) : checksumWarningMessage ? (
+        <p
+          id={feedbackId}
+          role="status"
+          className="text-xs text-muted-foreground"
+          data-testid="signer-vietnam-mst-warning"
+        >
+          <Badge variant="warning" className="mr-1.5 align-middle text-xs">
+            {t('signer.mstChecksumWarningBadge')}
+          </Badge>
+          <span>{checksumWarningMessage}</span>
         </p>
       ) : validMessage ? (
         <p

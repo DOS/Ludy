@@ -1024,23 +1024,27 @@ export function SignerPanel({
               </div>
             </div>
 
-            <SignerRolePresetsBar
-              value={actingDelegateEnabled && signerRole !== 'cc' ? actingFormattedPreview : roleLabel}
-              disabled={busy || submitting || (actingDelegateEnabled && signerRole !== 'cc')}
-              onSelect={(presetLabel) => {
-                setRoleLabel(presetLabel);
-                setFormError(null);
-              }}
-            />
+            {!(actingDelegateEnabled && signerRole !== 'cc') ? (
+              <>
+                <SignerRolePresetsBar
+                  value={roleLabel}
+                  disabled={busy || submitting}
+                  onSelect={(presetLabel) => {
+                    setRoleLabel(presetLabel);
+                    setFormError(null);
+                  }}
+                />
 
-            <VietnamMstField
-              value={mst}
-              disabled={busy || submitting || (actingDelegateEnabled && signerRole !== 'cc')}
-              onChange={(nextMst) => {
-                setMst(nextMst);
-                setFormError(null);
-              }}
-            />
+                <VietnamMstField
+                  value={mst}
+                  disabled={busy || submitting}
+                  onChange={(nextMst) => {
+                    setMst(nextMst);
+                    setFormError(null);
+                  }}
+                />
+              </>
+            ) : null}
 
             {signerRole !== 'cc' ? (
               <div className="space-y-2">
