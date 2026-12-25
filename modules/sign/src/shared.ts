@@ -1195,6 +1195,7 @@ export async function sendDraftEnvelope(
     envelope: {
       id: string;
       title: string;
+      subject?: string | null | undefined;
       source_kind?: string | undefined;
       created_by?: string | null | undefined;
       routing_mode: string;
@@ -1510,6 +1511,7 @@ export async function sendDraftEnvelope(
         signerId: signer.id,
         signerRole: signer.signer_role === 'approver' ? 'approver' : 'signer',
         to: signer.email,
+        ...(row.subject ? { subject: row.subject } : {}),
         docTitle: row.title,
         roleLabel: signer.role_label,
         expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,

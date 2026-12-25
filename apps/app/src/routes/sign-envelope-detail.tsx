@@ -4392,14 +4392,9 @@ export function SignEnvelopeDetailPage() {
                   />
                 </div>
                 <InviteMessagePresets
-                  envelopeId={id}
                   docTitle={titleInput.trim() || envelope.title}
                   senderCompany={orgQuery.data?.name}
                   deadline={effectivePreflightExpiresAt}
-                  recipientRoleLabel={
-                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
-                      signers.find((s) => s.signerRole !== 'cc'))?.roleLabel
-                  }
                   recipientName={
                     (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
                       signers.find((s) => s.signerRole !== 'cc'))?.name

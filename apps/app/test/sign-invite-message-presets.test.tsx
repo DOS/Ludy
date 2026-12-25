@@ -1,39 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit and mounted DOM tests for Wave 45D (Slice 147, #12612):
-// Bilingual signing invite presets (VI/EN), automatic placeholder fill, 375px mobile preview, and optional Vy tone polish.
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act } from 'react';
+// Bilingual signing invite presets (VI/EN), automatic placeholder fill, 375px Email/Zalo mobile preview,
+// edit preservation on language toggle, deadline sync, subject length cap, and literal `$` safety.
+import { act, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
-import type { SignInviteDraftResult } from '@ludy/kernel-contract';
 import { createScopedDomHarness, type FakeDomNode } from './fake-dom.ts';
-
-vi.mock('../src/lib/api-base.ts', () => ({
-  serverOrigin: () => 'http://localhost:8080',
-  apiUrl: (path: string) => path,
-  apiFetch: vi.fn(),
-  apiErrorFromResponse: vi.fn(),
-  retryWhileBusy: vi.fn(),
-  getCurrentOrg: () => 'demo',
-}));
-
-vi.mock('../src/lib/api.ts', async () => {
-  const { QueryClient: Client } = await import('@tanstack/react-query');
-  return {
-    queryClient: new Client({ defaultOptions: { queries: { retry: false } } }),
-    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
-    getCurrentOrg: () => 'demo',
-    orpc: {},
-  };
-});
-
-vi.mock('../src/lib/toast.ts', () => ({ toast: vi.fn() }));
-
-vi.mock('../src/lib/ai-availability.ts', () => ({
-  useAiAvailability: () => ({ status: 'ok', resetAt: null }),
-}));
 
 // Bootstrap scoped DOM before importing react-dom/client so React 19 registers event listeners cleanly.
 const bootstrapDom = createScopedDomHarness();
@@ -44,6 +18,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const {
+  INVITE_SUBJECT_MAX_CHARS,
   InviteMessagePresets,
   InviteMobilePreviewCard,
   SIGN_INVITE_PRESET_IDS,
@@ -51,14 +26,11 @@ const {
   formatInviteDeadline,
 } = await import('../src/components/sign/invite-message-presets.tsx');
 
-function renderWithProviders(node: React.ReactElement, locale: 'vi' | 'en' = 'vi'): string {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+function renderWithIntl(node: React.ReactElement, locale: 'vi' | 'en' = 'vi'): string {
   return renderToStaticMarkup(
-    <QueryClientProvider client={qc}>
-      <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
-        {node}
-      </IntlProvider>
-    </QueryClientProvider>,
+    <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
+      {node}
+    </IntlProvider>,
   );
 }
 
@@ -80,6 +52,7 @@ describe('buildInvitePresetCopy (#12612)', () => {
         });
 
         expect(copy.subject).toContain('HD-2026-01');
+        expect(copy.subject.length).toBeLessThanOrEqual(INVITE_SUBJECT_MAX_CHARS);
         expect(copy.message).toContain('HD-2026-01');
         expect(copy.message).toContain('Cong ty TNHH Minh Anh');
         expect(copy.message).toContain(expectedDate!);
@@ -89,6 +62,32 @@ describe('buildInvitePresetCopy (#12612)', () => {
         expect(copy.message).not.toContain('\u2014');
       }
     }
+  });
+
+  it('caps subject length within INVITE_SUBJECT_MAX_CHARS even for 300-char document titles', () => {
+    const longTitle = 'A'.repeat(300);
+    for (const lang of ['vi', 'en'] as const) {
+      for (const presetId of SIGN_INVITE_PRESET_IDS) {
+        const copy = buildInvitePresetCopy(presetId, lang, {
+          docTitle: longTitle,
+          senderCompany: 'Minh Anh Co',
+          deadline: '2026-12-30T10:00:00.000Z',
+        });
+        expect(copy.subject.length).toBeLessThanOrEqual(INVITE_SUBJECT_MAX_CHARS);
+        expect(copy.subject.endsWith('...')).toBe(true);
+      }
+    }
+  });
+
+  it('preserves literal dollar patterns like $$ and $& in docTitle and senderCompany', () => {
+    const copy = buildInvitePresetCopy('quote_signoff', 'en', {
+      docTitle: 'Quote $$100 $& Package',
+      senderCompany: 'Cash$$ & Co',
+      deadline: '2026-12-30T10:00:00.000Z',
+    });
+    expect(copy.subject).toContain('Quote $$100 $& Package');
+    expect(copy.message).toContain('Quote $$100 $& Package');
+    expect(copy.message).toContain('Cash$$ & Co');
   });
 
   it('omits deadline phrasing cleanly when deadline is blank and falls back gracefully on empty metadata', () => {
@@ -115,11 +114,10 @@ describe('buildInvitePresetCopy (#12612)', () => {
 });
 
 describe('InviteMessagePresets SSR & mobile preview (#12612)', () => {
-  it('renders all 5 presets, 375px mobile preview card, >=44px tap targets, and optional Vy polish in VI and EN', () => {
+  it('renders all 5 presets, 375px mobile preview card, >=44px tap targets, and AI-off hint in VI and EN', () => {
     for (const locale of ['vi', 'en'] as const) {
-      const html = renderWithProviders(
+      const html = renderWithIntl(
         <InviteMessagePresets
-          envelopeId="env-1"
           docTitle="Hợp đồng dịch vụ 2026"
           senderCompany="Công ty Minh Anh"
           recipientName="Nguyễn Văn An"
@@ -140,7 +138,7 @@ describe('InviteMessagePresets SSR & mobile preview (#12612)', () => {
       expect(html).toContain('min-h-11');
       expect(html).toContain('data-testid="sign-invite-presets-channel-email"');
       expect(html).toContain('data-testid="sign-invite-presets-channel-zalo"');
-      expect(html).toContain('data-testid="sign-invite-presets-vy-polish-btn"');
+      expect(html).toContain('data-testid="sign-invite-presets-ai-off-hint"');
       expect(html).toContain('Công ty Minh Anh');
       expect(html).toContain('Nguyễn Văn An');
       // Never add non-Vy chat drawers or "Hỏi <name>" buttons.
@@ -148,41 +146,14 @@ describe('InviteMessagePresets SSR & mobile preview (#12612)', () => {
     }
   });
 
-  it('renders Vy proposal surface with AI-off fallback notice when initialPolishResult has ai=off', () => {
-    const fallbackResult: SignInviteDraftResult = {
-      subject: 'Mời ký: Hợp đồng lao động',
-      message: 'Chào bạn, vui lòng xem và ký hợp đồng lao động.',
-      ai: 'off',
-      tainted: true,
-      tone: 'friendly',
-      language: 'vi',
-      passcodeBubble: null,
-    };
-
-    const html = renderWithProviders(
-      <InviteMessagePresets
-        envelopeId="env-1"
-        docTitle="Hợp đồng lao động"
-        senderCompany="Công ty Minh Anh"
-        subject=""
-        message=""
-        initialPolishResult={fallbackResult}
-        onApply={() => undefined}
-      />,
-      'vi',
-    );
-
-    expect(html).toContain('data-testid="sign-invite-presets-vy-proposal"');
-    expect(html).toContain('data-testid="sign-invite-presets-vy-status-badge"');
-    expect(html).toContain('Mời ký: Hợp đồng lao động');
-  });
-
-  it('renders standalone InviteMobilePreviewCard cleanly in Zalo mode', () => {
-    const html = renderWithProviders(
+  it('renders standalone InviteMobilePreviewCard in Zalo mode using the exact Zalo OA draft format', () => {
+    const html = renderWithIntl(
       <InviteMobilePreviewCard
         subject="Xác nhận báo giá: BG-01"
         message="Chào Anh/Chị, mời ký duyệt báo giá BG-01."
+        docTitle="BG-01"
         senderCompany="Công ty Minh Anh"
+        recipientName="Nguyễn Văn An"
         deadline="2026-12-30T10:00:00.000Z"
         channel="zalo"
       />,
@@ -190,7 +161,8 @@ describe('InviteMessagePresets SSR & mobile preview (#12612)', () => {
     );
 
     expect(html).toContain('data-testid="sign-invite-presets-preview-zalo"');
-    expect(html).toContain('Xác nhận báo giá: BG-01');
+    expect(html).toContain('Kính gửi Nguyễn Văn An,');
+    expect(html).toContain('Chào Anh/Chị, mời ký duyệt báo giá BG-01.');
     expect(html).toContain('Công ty Minh Anh');
   });
 });
@@ -202,92 +174,100 @@ describe('InviteMessagePresets DOM interactions (#12612)', () => {
     await domHarness.teardownScopedDom();
   });
 
-  it('applies a preset in 1 click, switches VI/EN, toggles Email/Zalo preview, and applies Vy polish only on click', async () => {
+  it('applies presets in 1 click, switches VI/EN when unedited, preserves manual edits, syncs deadline, and toggles Email/Zalo', async () => {
     const { container } = domHarness.installScopedDom();
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-    const appliedCalls: Array<{ subject: string; message: string }> = [];
-    const polishMock = vi.fn(async () => ({
-      subject: 'Polished subject: HD-01',
-      message: 'Polished friendly message for HD-01.',
-      ai: 'used' as const,
-      tainted: true as const,
-      tone: 'friendly' as const,
-      language: 'en' as const,
-      passcodeBubble: null,
-    }));
-
     const root = createRoot(container as unknown as Element);
 
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={qc}>
-          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
-            <InviteMessagePresets
-              envelopeId="env-1"
-              docTitle="HD-01"
-              senderCompany="Minh Anh Co"
-              recipientName="Tran Binh"
-              deadline="2026-12-30T10:00:00.000Z"
-              subject=""
-              message=""
-              onApply={(copy) => appliedCalls.push(copy)}
-              onPolishOverride={polishMock}
-            />
-          </IntlProvider>
-        </QueryClientProvider>,
+    let setExternalDraft: ((next: { subject: string; message: string }) => void) | null = null;
+    let setExternalDeadline: ((next: string | null) => void) | null = null;
+    const latest = { subject: '', message: '' };
+
+    function Harness() {
+      const [subject, setSubject] = useState('');
+      const [message, setMessage] = useState('');
+      const [deadline, setDeadline] = useState<string | null>('2026-12-30T10:00:00.000Z');
+      latest.subject = subject;
+      latest.message = message;
+      setExternalDraft = (next) => {
+        setSubject(next.subject);
+        setMessage(next.message);
+      };
+      setExternalDeadline = setDeadline;
+
+      return (
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+          <InviteMessagePresets
+            docTitle="HD-01"
+            senderCompany="Minh Anh Co"
+            recipientName="Tran Binh"
+            deadline={deadline}
+            subject={subject}
+            message={message}
+            onApply={(copy) => {
+              setSubject(copy.subject);
+              setMessage(copy.message);
+            }}
+          />
+        </IntlProvider>
       );
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
     });
 
-    // 1-click preset selection in Vietnamese (zero AI calls).
+    // 1-click preset selection in Vietnamese (100% deterministic, zero AI calls).
     const laborBtn = byTestId(container, 'sign-invite-presets-item-labor_contract');
     expect(laborBtn).not.toBeNull();
     await act(async () => {
       laborBtn!.click();
     });
-    expect(appliedCalls).toHaveLength(1);
-    expect(appliedCalls[0]!.subject).toContain('Mời ký hợp đồng lao động: HD-01');
-    expect(appliedCalls[0]!.message).toContain('Minh Anh Co');
-    expect(polishMock).not.toHaveBeenCalled();
+    expect(latest.subject).toBe('Mời ký hợp đồng lao động: HD-01');
+    expect(latest.message).toContain('Minh Anh Co');
+    expect(latest.message).toContain('30/12/2026');
 
-    // Switching language to EN re-applies the active preset in English.
+    // Clearing the deadline automatically refreshes the unedited preset copy so no stale date remains.
+    await act(async () => {
+      setExternalDeadline?.(null);
+    });
+    expect(latest.message).not.toContain('30/12/2026');
+    expect(latest.message).not.toContain('trước ngày');
+
+    // Switching language to EN re-applies the unedited preset in English.
     const enBtn = byTestId(container, 'sign-invite-presets-lang-en');
     expect(enBtn).not.toBeNull();
     await act(async () => {
       enBtn!.click();
     });
-    expect(appliedCalls).toHaveLength(2);
-    expect(appliedCalls[1]!.subject).toContain('Please sign your labor contract: HD-01');
-    expect(appliedCalls[1]!.message).toContain('Minh Anh Co');
+    expect(latest.subject).toBe('Please sign your labor contract: HD-01');
+    expect(latest.message).toContain('Minh Anh Co');
 
-    // Switching mobile preview channel to Zalo renders the Zalo preview card.
+    // Manually editing the message protects it from being overwritten when toggling back to VI.
+    await act(async () => {
+      setExternalDraft?.({
+        subject: 'Custom edited subject',
+        message: 'My custom edited message.',
+      });
+    });
+    const viBtn = byTestId(container, 'sign-invite-presets-lang-vi');
+    expect(viBtn).not.toBeNull();
+    await act(async () => {
+      viBtn!.click();
+    });
+    expect(latest.subject).toBe('Custom edited subject');
+    expect(latest.message).toBe('My custom edited message.');
+
+    // Switching mobile preview channel to Zalo renders the Zalo preview card with the custom note.
     expect(byTestId(container, 'sign-invite-presets-preview-email')).not.toBeNull();
     const zaloBtn = byTestId(container, 'sign-invite-presets-channel-zalo');
     expect(zaloBtn).not.toBeNull();
     await act(async () => {
       zaloBtn!.click();
     });
-    expect(byTestId(container, 'sign-invite-presets-preview-zalo')).not.toBeNull();
+    const zaloPreview = byTestId(container, 'sign-invite-presets-preview-zalo');
+    expect(zaloPreview).not.toBeNull();
     expect(byTestId(container, 'sign-invite-presets-preview-email')).toBeNull();
-
-    // Optional Vy tone polish proposes draft and applies ONLY on explicit Apply button click.
-    const polishBtn = byTestId(container, 'sign-invite-presets-vy-polish-btn');
-    expect(polishBtn).not.toBeNull();
-    await act(async () => {
-      polishBtn!.click();
-    });
-    expect(polishMock).toHaveBeenCalledTimes(1);
-    expect(appliedCalls).toHaveLength(2); // Not auto-applied!
-
-    const applyVyBtn = byTestId(container, 'sign-invite-presets-vy-apply-btn');
-    expect(applyVyBtn).not.toBeNull();
-    await act(async () => {
-      applyVyBtn!.click();
-    });
-    expect(appliedCalls).toHaveLength(3);
-    expect(appliedCalls[2]).toEqual({
-      subject: 'Polished subject: HD-01',
-      message: 'Polished friendly message for HD-01.',
-    });
+    expect(zaloPreview!.textContent).toContain('My custom edited message.');
 
     await act(async () => {
       root.unmount();

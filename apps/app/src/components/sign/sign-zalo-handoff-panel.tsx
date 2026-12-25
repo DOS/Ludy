@@ -64,6 +64,7 @@ export interface SignZaloHandoffPanelProps {
   envelope: {
     id: string;
     title: string;
+    message?: string | null | undefined;
     status: string;
     sealStatus?: string | null | undefined;
     certificateCode?: string | null | undefined;
@@ -346,6 +347,7 @@ function SignZaloHandoffInner({
             worstCaseUrl: worstCaseSigningUrl,
             requireEmailOtp: selectedSigner!.requireEmailOtp,
             expiresAtText,
+            customNote: envelope.message ?? null,
           });
 
   const windowEnd = detail?.conversation.replyWindowUntil ?? selectedThread?.replyWindowUntil ?? null;
@@ -438,6 +440,7 @@ function SignZaloHandoffInner({
                 signingUrl,
                 requireEmailOtp: selectedSigner.requireEmailOtp,
                 expiresAtText,
+                customNote: envelope.message ?? null,
               });
       }
 
