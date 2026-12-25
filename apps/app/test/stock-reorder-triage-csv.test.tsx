@@ -186,6 +186,11 @@ function setSelectValue(node: FakeDomNode, value: string): void {
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
+function selectedOptionValue(node: FakeDomNode): string {
+  const selected = node.options[node.selectedIndex];
+  return selected ? selected.value : node.value;
+}
+
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
@@ -688,8 +693,8 @@ describe('LowStock & StockCostingCard UI, live CSV export, tenant hardening, and
       await flushDom();
 
       expect(findByTestId(container, 'stock-costing-explain-card')).not.toBeNull();
-      expect(findByTestId(container, 'stock-costing-year')!.value).toBe(String(prevYear));
-      expect(findByTestId(container, 'stock-costing-method')!.value).toBe('fifo');
+      expect(selectedOptionValue(findByTestId(container, 'stock-costing-year')!)).toBe(String(prevYear));
+      expect(selectedOptionValue(findByTestId(container, 'stock-costing-method')!)).toBe('fifo');
 
       // Switch legalEntityId -> fiscalYear resets to currentYear, draft resets to Entity B's saved method, explain card clears!
       await act(async () => {
@@ -703,8 +708,8 @@ describe('LowStock & StockCostingCard UI, live CSV export, tenant hardening, and
       });
       await flushDom();
 
-      expect(findByTestId(container, 'stock-costing-year')!.value).toBe(String(currentYear));
-      expect(findByTestId(container, 'stock-costing-method')!.value).toBe('moving_average');
+      expect(selectedOptionValue(findByTestId(container, 'stock-costing-year')!)).toBe(String(currentYear));
+      expect(selectedOptionValue(findByTestId(container, 'stock-costing-method')!)).toBe('moving_average');
       expect(findByTestId(container, 'stock-costing-explain-card')).toBeNull();
       expect(findByTestId(container, 'stock-costing-household-notice')).not.toBeNull();
 
