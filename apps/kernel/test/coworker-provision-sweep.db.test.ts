@@ -1188,6 +1188,37 @@ suite('org provisioning sweep (#7278)', () => {
     });
     expect(orgBFirst.status).toBe(200);
 
+    // Disable charges weight 2 (GET + DELETE): with app bucket=2, a single disable exhausts the bucket so an immediate follow-up enable returns 429.
+    const weightedApp = new Hono<{ Variables: { user: AuthUser } }>();
+    weightedApp.use('*', async (c, next) => {
+      c.set('user', { userId: ownerUserId, issuer: 'cw-provision', subject: ownerUserId, aal: 'aal1' } as AuthUser);
+      await next();
+    });
+    mountCoworkerChatRoutes(weightedApp, {
+      config: { AUTH_ISSUER: 'cw-provision', PUBLIC_URL: 'http://localhost', APP_URL: 'http://localhost' } as unknown as Config,
+      runtime: appRuntime,
+      externalAgentChat: NOOP_EXTERNAL_AGENT_CHAT_PORT,
+      agentProvisioning: fakeProvisioning,
+      provisionOrgLimiter: new RateLimiter({ perMinute: 10, maxKeys: 10 }),
+      provisionAppLimiter: new RateLimiter({ perMinute: 2, maxKeys: 1 }),
+      problem: (c, error) => {
+        if (error instanceof DomainError) return c.json({ code: error.code, message: error.message }, error.status as 400);
+        return c.json({ code: 'INTERNAL' }, 500);
+      },
+    });
+    const weightedDisable = await weightedApp.request(`/api/orgs/${org}/coworkers/marketing`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(weightedDisable.status).toBe(200);
+    const weightedFollowupEnable = await weightedApp.request(`/api/orgs/${org}/coworkers/sales`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(weightedFollowupEnable.status).toBe(429);
+
     // reconcile_due returns false if the role was disabled after the due list was read, and rejects non-system actors.
     await sqlAdmin(
       `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL WHERE org_id = $1 AND coworker_key = 'sales'`,

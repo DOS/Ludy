@@ -59,8 +59,10 @@ const TURN_BUSY_RETRY_SECONDS = 2;
 const DEFINITIVE_PROVISION_REFUSAL_CODES = new Set(['provision_limit_reached', 'app_not_provisionable']);
 // Interactive provisioning rate limits (#7289): reserve headroom inside the gateway's 30 calls/min app budget
 // while preventing a single org from starving other tenants or the background sweep.
-const DEFAULT_PROVISION_PER_ORG_PER_MINUTE = 6;
-const DEFAULT_PROVISION_APP_PER_MINUTE = 10;
+// Enable costs 1 token (POST); disable costs 2 tokens (GET + DELETE). With the sweep capped at 20 calls/min,
+// 5 weighted tokens/min (burst + refill <= 10 calls/min) keeps total app traffic within 30 calls/min.
+const DEFAULT_PROVISION_PER_ORG_PER_MINUTE = 4;
+const DEFAULT_PROVISION_APP_PER_MINUTE = 5;
 
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
@@ -350,27 +352,32 @@ export function mountCoworkerChatRoutes(
     deps.provisionOrgLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_PER_ORG_PER_MINUTE, maxKeys: 10_000 });
   const provisionAppLimiter =
     deps.provisionAppLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_APP_PER_MINUTE, maxKeys: 1 });
-  const tryProvisionRateLimit = (orgId: string): { allowed: true } | { allowed: false; retryAfterSeconds: number; message: string } => {
-    const orgDecision = provisionOrgLimiter.take(orgId);
-    if (!orgDecision.allowed) {
-      return {
-        allowed: false,
-        retryAfterSeconds: orgDecision.retryAfterSeconds,
-        message: 'Quá nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau',
-      };
-    }
-    const appDecision = provisionAppLimiter.take('app');
-    if (!appDecision.allowed) {
-      return {
-        allowed: false,
-        retryAfterSeconds: appDecision.retryAfterSeconds,
-        message: 'Hệ thống đang xử lý nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau',
-      };
+  const tryProvisionRateLimit = (
+    orgId: string,
+    weight: 1 | 2,
+  ): { allowed: true } | { allowed: false; retryAfterSeconds: number; message: string } => {
+    for (let i = 0; i < weight; i += 1) {
+      const orgDecision = provisionOrgLimiter.take(orgId);
+      if (!orgDecision.allowed) {
+        return {
+          allowed: false,
+          retryAfterSeconds: orgDecision.retryAfterSeconds,
+          message: 'Quá nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau',
+        };
+      }
+      const appDecision = provisionAppLimiter.take('app');
+      if (!appDecision.allowed) {
+        return {
+          allowed: false,
+          retryAfterSeconds: appDecision.retryAfterSeconds,
+          message: 'Hệ thống đang xử lý nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau',
+        };
+      }
     }
     return { allowed: true };
   };
-  const enforceProvisionRateLimit = (c: Context, orgId: string): void => {
-    const decision = tryProvisionRateLimit(orgId);
+  const enforceProvisionRateLimit = (c: Context, orgId: string, weight: 1 | 2): void => {
+    const decision = tryProvisionRateLimit(orgId, weight);
     if (!decision.allowed) {
       c.header('retry-after', String(decision.retryAfterSeconds));
       throw new DomainError('RATE_LIMITED', 429, decision.message);
@@ -429,7 +436,7 @@ export function mountCoworkerChatRoutes(
           { coworkerKey },
           { actor, orgId },
         );
-        enforceProvisionRateLimit(c, orgId);
+        enforceProvisionRateLimit(c, orgId, 1);
         // Commit intent first so an interrupted/timed-out/pending POST never orphans an add-on agent:
         // when re-enabling a non-active row, clear old/possibly dead ids so a transient failure shows "preparing" (never "active" on a dead agent).
         const keepExistingIds = existing?.status === 'active';
@@ -541,8 +548,8 @@ export function mountCoworkerChatRoutes(
           },
           { actor, orgId },
         );
-        // If interactive rate limit is exhausted, skip the gateway DELETE now and let the background sweep complete removal.
-        if (!tryProvisionRateLimit(orgId).allowed) {
+        // If interactive rate limit is exhausted (disable costs 2 gateway calls: GET + DELETE), skip the gateway call now and let the background sweep complete removal.
+        if (!tryProvisionRateLimit(orgId, 2).allowed) {
           return c.json({ entitlement: disabledRow });
         }
         let removedAgentId: string | null = existing?.externalAgentId ?? null;
