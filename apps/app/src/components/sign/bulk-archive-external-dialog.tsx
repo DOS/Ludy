@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Bulk legacy paper-signed PDF & Google Drive archive dialog with sequential upload/import, per-file retry, Vy folder suggestion, and Vy batch obligation extraction (Wave 5 Package P #7854, Wave 52D #12963).
+// Bulk legacy paper-signed PDF, photo-to-PDF & Google Drive archive dialog with sequential upload/import, per-file retry, Vy folder suggestion, and Vy batch obligation/Vision extraction (Wave 5 Package P #7854, Wave 52C #12962, Wave 52D #12963).
 import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { SignFolderSummary } from '@ludy/kernel-contract';
@@ -12,6 +12,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { cn } from '@ludy/ui/lib/utils';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { FormDialog, useLive } from '../form-dialog.tsx';
+import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, queryClient } from '../../lib/api.ts';
 import type { GooglePickedDriveFile } from '../../lib/google-picker.ts';
 import {
@@ -21,7 +22,8 @@ import {
   uploadSignPdf,
   type SignFolderSuggestResult,
 } from '../../lib/sign-api.ts';
-import { extractPdfPagesText } from '../../lib/sign-pdf.ts';
+import { extractPdfPagesText, rasterizePdfScanPages } from '../../lib/sign-pdf.ts';
+import { SignPhotoBundleError, bundlePhotosToA4PdfFile } from '../../lib/sign-photo-pdf.ts';
 import { toast } from '../../lib/toast.ts';
 import {
   BULK_ARCHIVE_MAX_FILES,
@@ -29,8 +31,10 @@ import {
   archiveSingleBulkItem,
   formatFileSizeKbMb,
   getTodayIsoDate,
+  partitionBulkArchiveIncomingFiles,
   runBulkArchiveQueue,
   runBulkObligationExtraction,
+  saveManualScanObligation,
   validateAndEnqueueBulkArchiveFiles,
   validateAndEnqueueDriveArchiveFiles,
   type BulkArchiveBatchDefaults,
@@ -138,10 +142,11 @@ const COPY: Record<CopyLocale, BulkArchiveCopy> = {
       extracting: 'Vy đang trích xuất...',
       extracted: 'Vy đã đề xuất',
       no_obligations: 'Chưa thấy nghĩa vụ',
+      scan_manual: 'Tệp scan ảnh - nhập nhanh bên dưới',
       ai_blocked: 'AI đang tắt / hết hạn mức',
       error: 'Trích xuất lỗi',
     },
-    rejectionNotPdf: (name) => `${name}: chỉ hỗ trợ tệp PDF (.pdf).`,
+    rejectionNotPdf: (name) => `${name}: chỉ hỗ trợ tệp PDF (.pdf) hoặc ảnh chụp (.jpg, .png, .webp).`,
     rejectionTooLarge: (name) => `${name}: vượt quá giới hạn 10 MB mỗi tệp.`,
     rejectionBatchLimit: (name, max) => `${name}: vượt quá giới hạn ${max} tệp mỗi đợt.`,
     rejectionDuplicateDrive: (name) => `${name}: tệp Google Drive này đã có trong danh sách.`,
@@ -216,10 +221,11 @@ const COPY: Record<CopyLocale, BulkArchiveCopy> = {
       extracting: 'Vy extracting...',
       extracted: 'Vy proposed',
       no_obligations: 'No obligations found',
+      scan_manual: 'Image scan - quick entry below',
       ai_blocked: 'AI off / budget spent',
       error: 'Extraction failed',
     },
-    rejectionNotPdf: (name) => `${name}: only PDF files (.pdf) are supported.`,
+    rejectionNotPdf: (name) => `${name}: only PDF (.pdf) or photo (.jpg, .png, .webp) files are supported.`,
     rejectionTooLarge: (name) => `${name}: exceeds the 10 MB per-file limit.`,
     rejectionBatchLimit: (name, max) => `${name}: exceeds the ${max}-file batch limit.`,
     rejectionDuplicateDrive: (name) => `${name}: this Google Drive file is already in the queue.`,
@@ -275,7 +281,11 @@ function statusBadgeVariant(status: BulkArchiveFileStatus): 'default' | 'seconda
   }
 }
 
-function formatRejectionMessage(item: BulkArchiveRejectedFile, copy: BulkArchiveCopy): string {
+function formatRejectionMessage(
+  item: BulkArchiveRejectedFile,
+  copy: BulkArchiveCopy,
+  invalidPhotoMessage: (name: string) => string,
+): string {
   switch (item.reason) {
     case 'not_pdf':
       return copy.rejectionNotPdf(item.fileName);
@@ -285,6 +295,8 @@ function formatRejectionMessage(item: BulkArchiveRejectedFile, copy: BulkArchive
       return copy.rejectionBatchLimit(item.fileName, BULK_ARCHIVE_MAX_FILES);
     case 'duplicate_drive':
       return copy.rejectionDuplicateDrive(item.fileName);
+    case 'invalid_photo':
+      return invalidPhotoMessage(item.fileName);
   }
 }
 
@@ -307,9 +319,13 @@ export function BulkArchiveExternalDialog({
 }: BulkArchiveExternalDialogProps) {
   const locale = useLocale();
   const tSign = useTranslations('sign');
+  const tScan = useTranslations('sign.bulkArchiveScan');
   const lang: CopyLocale = locale.startsWith('en') ? 'en' : 'vi';
   const copy = COPY[lang];
   const live = useLive();
+  const aiAvailability = useAiAvailability('sign');
+  const aiIsBlocked = aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop';
+  const aiIsReady = !aiIsBlocked;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<BulkArchiveQueueItem[]>(() => [...initialItems]);
@@ -322,8 +338,10 @@ export function BulkArchiveExternalDialog({
   const [driveError, setDriveError] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isPickingDrive, setIsPickingDrive] = useState(false);
+  const [isBundlingPhotos, setIsBundlingPhotos] = useState(false);
   const [isArchiving, setIsArchiving] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [savingManualId, setSavingManualId] = useState<string | null>(null);
   const [isExtracting, setIsExtracting] = useState(false);
   const [hasRunExtraction, setHasRunExtraction] = useState(false);
   const [isSuggestingFolder, setIsSuggestingFolder] = useState(false);
@@ -343,7 +361,14 @@ export function BulkArchiveExternalDialog({
   const processedCount = items.filter((item) => item.status === 'archived' || item.status === 'error').length;
   const activeItem = items.find((item) => item.status === 'importing_drive' || item.status === 'uploading') ?? null;
   const isBusy =
-    isPickingDrive || isArchiving || retryingId !== null || isExtracting || isSuggestingFolder || isApplyingFolder;
+    isPickingDrive ||
+    isBundlingPhotos ||
+    isArchiving ||
+    retryingId !== null ||
+    savingManualId !== null ||
+    isExtracting ||
+    isSuggestingFolder ||
+    isApplyingFolder;
 
   const deterministicFolderSuggestion = useMemo(() => {
     if (items.length === 0 || folders.length === 0 || defaults.folderId) return null;
@@ -364,18 +389,69 @@ export function BulkArchiveExternalDialog({
     setItems((prev) => prev.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)));
   };
 
-  const enqueueFiles = (fileList: FileList | readonly File[] | null) => {
+  const enqueueFiles = async (fileList: FileList | readonly File[] | null) => {
     if (!fileList || fileList.length === 0) return;
     const incoming = Array.from(fileList);
+    const { pdfAndOtherFiles, photoFiles } = partitionBulkArchiveIncomingFiles(incoming);
     const { nextItems, rejected } = validateAndEnqueueBulkArchiveFiles(
       itemsRef.current,
-      incoming,
+      pdfAndOtherFiles,
       defaultsRef.current.signedDate,
     );
-    itemsRef.current = nextItems;
-    setItems(nextItems);
-    setRejectedFiles(rejected);
+
+    if (photoFiles.length === 0) {
+      itemsRef.current = nextItems;
+      setItems(nextItems);
+      setRejectedFiles(rejected);
+      setDriveError(null);
+      return;
+    }
+
+    setIsBundlingPhotos(true);
     setDriveError(null);
+    try {
+      const bundled = await bundlePhotosToA4PdfFile(photoFiles);
+      if (!live.current) return;
+      const withBundled = validateAndEnqueueBulkArchiveFiles(
+        nextItems,
+        [bundled.file],
+        defaultsRef.current.signedDate,
+      );
+      const taggedItems = withBundled.nextItems.map((entry, idx) =>
+        idx === withBundled.nextItems.length - 1 && entry.file === bundled.file
+          ? { ...entry, bundledPhotoCount: bundled.sourcePhotoCount, isImageOnlyScan: true }
+          : entry,
+      );
+      itemsRef.current = taggedItems;
+      setItems(taggedItems);
+      setRejectedFiles([...rejected, ...withBundled.rejected]);
+      if (withBundled.rejected.length === 0) {
+        toast(tScan('photoBundledToast', { count: String(bundled.sourcePhotoCount) }), 'success');
+      }
+    } catch (err) {
+      if (!live.current) return;
+      itemsRef.current = nextItems;
+      setItems(nextItems);
+      if (err instanceof SignPhotoBundleError) {
+        const reason: BulkArchiveRejectedFile['reason'] =
+          err.code === 'FILE_TOO_LARGE' || err.code === 'PDF_TOO_LARGE'
+            ? 'too_large'
+            : err.code === 'TOO_MANY_PHOTOS'
+              ? 'batch_limit'
+              : 'invalid_photo';
+        setRejectedFiles([
+          ...rejected,
+          { fileName: err.fileName ?? photoFiles[0]?.name ?? 'photo', reason },
+        ]);
+      } else {
+        setRejectedFiles([
+          ...rejected,
+          { fileName: photoFiles[0]?.name ?? 'photo', reason: 'invalid_photo' },
+        ]);
+      }
+    } finally {
+      if (live.current) setIsBundlingPhotos(false);
+    }
   };
 
   const handleDrivePicked = (pickedFiles: GooglePickedDriveFile[]) => {
@@ -392,7 +468,7 @@ export function BulkArchiveExternalDialog({
   };
 
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
-    enqueueFiles(event.target.files);
+    void enqueueFiles(event.target.files);
     event.target.value = '';
   };
 
@@ -410,7 +486,7 @@ export function BulkArchiveExternalDialog({
     event.preventDefault();
     setIsDragOver(false);
     if (isBusy) return;
-    enqueueFiles(event.dataTransfer.files);
+    void enqueueFiles(event.dataTransfer.files);
   };
 
   const handleApplyDefaults = () => {
@@ -555,13 +631,14 @@ export function BulkArchiveExternalDialog({
     }
   };
 
-  const handleVyBatchExtract = async () => {
+  const handleVyBatchExtract = async (forceManualPreview = false) => {
     if (isBusy || archivedCount === 0) return;
     setIsExtracting(true);
     const snapshot = [...items];
     try {
       const result = await runBulkObligationExtraction({
         items: snapshot,
+        aiAvailable: forceManualPreview ? false : aiIsReady,
         getEnvelope: async (envelopeId) => {
           const detail = await signApi.getEnvelope(envelopeId);
           return { inspectStatus: detail.envelope.inspectStatus };
@@ -574,7 +651,23 @@ export function BulkArchiveExternalDialog({
           const bytes = await downloadSignPdfBytes(importedFileId);
           return extractPdfPagesText(bytes);
         },
-        extractObligations: (envelopeId, pages) => signApi.extractObligations(envelopeId, pages),
+        rasterizeScanPages: async (file, opts) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const rasterized = await rasterizePdfScanPages(bytes, opts);
+          return {
+            pageCount: rasterized.pageCount,
+            visionPages: rasterized.visionPages.map((p) => ({
+              page: p.page,
+              mediaType: p.mediaType,
+              dataBase64: p.dataBase64,
+              widthPx: p.widthPx,
+              heightPx: p.heightPx,
+            })),
+            thumbnails: rasterized.thumbnails,
+          };
+        },
+        extractObligations: (envelopeId, pages, visionPages) =>
+          signApi.extractObligations(envelopeId, pages, visionPages),
         formatError: errorMessage,
         onUpdate: (id, patch) => {
           if (live.current) patchItem(id, patch);
@@ -590,11 +683,50 @@ export function BulkArchiveExternalDialog({
         toast(copy.vyBlockedToast, 'error');
       } else if (result.extractedFiles > 0) {
         toast(copy.vyDoneToast(result.extractedFiles, result.totalObligations), 'success');
-      } else {
+      } else if (forceManualPreview || !aiIsReady) {
+        if (result.scanManualFiles === 0) {
+          toast(copy.vyBlockedToast, 'error');
+        }
+      } else if (result.scanManualFiles === 0) {
         toast(copy.vyNoFindingsToast, 'success');
       }
     } finally {
       if (live.current) setIsExtracting(false);
+    }
+  };
+
+  const handleSaveManualScanEntry = async (item: BulkArchiveQueueItem) => {
+    if (isBusy || !item.envelopeId) return;
+    const counterparty = (item.manualCounterparty ?? '').trim() || null;
+    const expiryDate = (item.manualExpiryDate ?? '').trim() || null;
+    if (!counterparty && !expiryDate) return;
+    setSavingManualId(item.id);
+    try {
+      const saveResult = await saveManualScanObligation({
+        envelopeId: item.envelopeId,
+        counterpartyName: counterparty,
+        expiryDate,
+        getObligation: (id) => signApi.getObligation(id),
+        upsertObligation: (payload) => signApi.upsertObligation(payload),
+      });
+      if (!live.current) return;
+      if (saveResult.outcome === 'has_pending_proposal') {
+        patchItem(item.id, { extractStatus: 'extracted' });
+        toast(tScan('manualPendingProposalToast'), 'error');
+        return;
+      }
+      patchItem(item.id, {
+        manualSaved: true,
+        extractedExpiryDate: expiryDate ?? item.extractedExpiryDate,
+      });
+      await invalidateVaultQueries();
+      toast(tScan('manualSavedToast'), 'success');
+    } catch (err) {
+      if (live.current) {
+        toast(errorMessage(err), 'error');
+      }
+    } finally {
+      if (live.current) setSavingManualId(null);
     }
   };
 
@@ -614,7 +746,7 @@ export function BulkArchiveExternalDialog({
       <div className="min-w-0 space-y-3">
         <div
           role="region"
-          aria-label={copy.dropzoneTitle}
+          aria-label={tScan('dropzoneTitle')}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
@@ -624,14 +756,16 @@ export function BulkArchiveExternalDialog({
             isDragOver ? 'border-primary bg-primary/5' : 'border-border bg-muted/30',
           )}
         >
-          <p className="text-sm font-medium text-foreground">{copy.dropzoneTitle}</p>
-          <p className="text-xs text-muted-foreground">{copy.dropzoneHint}</p>
+          <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">{tScan('dropzoneTitle')}</p>
+          <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            {isBundlingPhotos ? tScan('bundlingPhotos') : tScan('dropzoneHint')}
+          </p>
           <input
             ref={fileInputRef}
             id="sign-bulk-archive-file-input"
             type="file"
             multiple
-            accept="application/pdf,.pdf"
+            accept="application/pdf,.pdf,image/jpeg,.jpg,.jpeg,image/png,.png,image/webp,.webp"
             className="sr-only"
             disabled={isBusy || items.length >= BULK_ARCHIVE_MAX_FILES}
             onChange={handleFileInputChange}
@@ -646,7 +780,7 @@ export function BulkArchiveExternalDialog({
               onClick={() => fileInputRef.current?.click()}
               data-testid="sign-bulk-archive-choose-files-btn"
             >
-              {copy.chooseFilesButton}
+              {tScan('chooseFilesButton')}
             </Button>
             <GoogleDriveMultiPickButton
               disabled={isBusy || items.length >= BULK_ARCHIVE_MAX_FILES}
@@ -668,7 +802,9 @@ export function BulkArchiveExternalDialog({
             <AlertDescription>
               <ul className="list-disc space-y-1 pl-4 text-xs [overflow-wrap:anywhere]">
                 {rejectedFiles.map((rej, idx) => (
-                  <li key={`${rej.fileName}-${idx}`}>{formatRejectionMessage(rej, copy)}</li>
+                  <li key={`${rej.fileName}-${idx}`}>
+                    {formatRejectionMessage(rej, copy, (name) => tScan('photoInvalidError', { name }))}
+                  </li>
                 ))}
               </ul>
             </AlertDescription>
@@ -798,7 +934,7 @@ export function BulkArchiveExternalDialog({
                 variant="secondary"
                 className="min-h-11 sm:min-h-9"
                 disabled={isBusy}
-                onClick={() => void handleVyBatchExtract()}
+                onClick={() => void handleVyBatchExtract(false)}
                 data-testid="sign-bulk-archive-vy-extract-btn"
               >
                 {isExtracting ? copy.vyExtractingButton : copy.vyExtractButton}
@@ -815,6 +951,18 @@ export function BulkArchiveExternalDialog({
               >
                 {isSuggestingFolder ? copy.vyFolderSuggestingButton : copy.vyFolderButton}
               </AiActionButton>
+              {!aiIsReady ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 sm:min-h-9"
+                  disabled={isBusy}
+                  onClick={() => void handleVyBatchExtract(true)}
+                  data-testid="sign-bulk-archive-scan-preview-btn"
+                >
+                  {tScan('scanPreviewButton')}
+                </Button>
+              ) : null}
               {onOpenRenewalRadar ? (
                 <Button
                   type="button"
@@ -907,6 +1055,11 @@ export function BulkArchiveExternalDialog({
                               {tSign('driveImportBadge')}
                             </Badge>
                           ) : null}
+                          {item.bundledPhotoCount && item.bundledPhotoCount > 0 ? (
+                            <Badge variant="secondary" data-testid="sign-bulk-archive-photo-bundle-badge">
+                              {tScan('photoBundledBadge', { count: String(item.bundledPhotoCount) })}
+                            </Badge>
+                          ) : null}
                         </div>
                         {item.sizeBytes > 0 ? (
                           <p className="text-xs text-muted-foreground">{formatFileSizeKbMb(item.sizeBytes)}</p>
@@ -983,36 +1136,129 @@ export function BulkArchiveExternalDialog({
                     ) : null}
 
                     {item.status === 'archived' && item.envelopeId ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          {extractLabel ? (
-                            <Badge variant={item.extractStatus === 'extracted' ? 'secondary' : 'outline'}>
-                              {extractLabel}
-                            </Badge>
-                          ) : null}
-                          {extractedDetail ? (
-                            <span className="text-muted-foreground">{extractedDetail}</span>
+                      <div className="space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            {item.extractStatus === 'scan_manual' ||
+                            (item.isImageOnlyScan && aiIsBlocked && item.extractStatus !== 'extracted') ? (
+                              <Badge variant="outline" data-testid="sign-bulk-archive-scan-manual-badge">
+                                {tScan('scanManualBadge')}
+                              </Badge>
+                            ) : extractLabel ? (
+                              <Badge variant={item.extractStatus === 'extracted' ? 'secondary' : 'outline'}>
+                                {extractLabel}
+                              </Badge>
+                            ) : null}
+                            {item.visionFallbackUsed && item.extractStatus === 'extracted' ? (
+                              <Badge variant="outline" data-testid="sign-bulk-archive-vision-badge">
+                                {tScan('visionExtractedBadge')}
+                              </Badge>
+                            ) : null}
+                            {extractedDetail ? (
+                              <span className="text-muted-foreground [overflow-wrap:anywhere]">{extractedDetail}</span>
+                            ) : null}
+                            {item.manualSaved ? (
+                              <Badge variant="secondary" data-testid="sign-bulk-archive-manual-saved-badge">
+                                {tScan('manualSavedBadge')}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          {onOpenEnvelope ? (
+                            <Button
+                              type="button"
+                              variant="link"
+                              size="sm"
+                              className="h-auto min-h-11 px-1 py-0 text-xs sm:min-h-8"
+                              onClick={() => onOpenEnvelope(item.envelopeId!)}
+                              data-testid="sign-bulk-archive-open-envelope-btn"
+                            >
+                              {copy.openEnvelopeLink}
+                            </Button>
+                          ) : orgSlug ? (
+                            <a
+                              href={`/${orgSlug}/sign/envelopes/${item.envelopeId}`}
+                              className="inline-flex min-h-11 items-center text-xs font-medium text-primary underline underline-offset-4 sm:min-h-8"
+                              data-testid="sign-bulk-archive-open-envelope-link"
+                            >
+                              {copy.openEnvelopeLink}
+                            </a>
                           ) : null}
                         </div>
-                        {onOpenEnvelope ? (
-                          <Button
-                            type="button"
-                            variant="link"
-                            size="sm"
-                            className="h-auto min-h-11 px-1 py-0 text-xs sm:min-h-8"
-                            onClick={() => onOpenEnvelope(item.envelopeId!)}
-                            data-testid="sign-bulk-archive-open-envelope-btn"
+
+                        {item.extractStatus === 'scan_manual' ||
+                        (item.isImageOnlyScan && item.extractStatus === 'error') ||
+                        (item.isImageOnlyScan && aiIsBlocked && item.extractStatus !== 'extracted') ? (
+                          <div
+                            data-testid="sign-bulk-archive-scan-manual-panel"
+                            className="grid min-w-0 grid-cols-1 gap-2 rounded-md border border-border bg-muted/30 p-2 sm:grid-cols-[auto_minmax(0,1fr)]"
                           >
-                            {copy.openEnvelopeLink}
-                          </Button>
-                        ) : orgSlug ? (
-                          <a
-                            href={`/${orgSlug}/sign/envelopes/${item.envelopeId}`}
-                            className="inline-flex min-h-11 items-center text-xs font-medium text-primary underline underline-offset-4 sm:min-h-8"
-                            data-testid="sign-bulk-archive-open-envelope-link"
-                          >
-                            {copy.openEnvelopeLink}
-                          </a>
+                            {item.scanThumbnails && item.scanThumbnails.length > 0 ? (
+                              <div
+                                className="flex flex-wrap items-start gap-2"
+                                data-testid="sign-bulk-archive-scan-thumbnails"
+                              >
+                                {item.scanThumbnails.slice(0, 2).map((thumb) => (
+                                  <figure
+                                    key={thumb.page}
+                                    className="flex flex-col items-center gap-1 rounded border border-border bg-card p-1"
+                                  >
+                                    <img
+                                      src={thumb.dataUrl}
+                                      alt={tScan('scanPageThumbLabel', { page: String(thumb.page) })}
+                                      className="h-20 w-14 rounded-sm object-cover"
+                                    />
+                                    <figcaption className="text-xs text-muted-foreground">
+                                      {tScan('scanPageThumbLabel', { page: String(thumb.page) })}
+                                    </figcaption>
+                                  </figure>
+                                ))}
+                              </div>
+                            ) : null}
+                            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_auto] sm:items-end">
+                              <div className="min-w-0">
+                                <Label htmlFor={`bulk-manual-cp-${item.id}`} className="sr-only">
+                                  {tScan('manualCounterpartyPlaceholder')}
+                                </Label>
+                                <Input
+                                  id={`bulk-manual-cp-${item.id}`}
+                                  value={item.manualCounterparty ?? ''}
+                                  placeholder={tScan('manualCounterpartyPlaceholder')}
+                                  disabled={isBusy}
+                                  onChange={(e) => patchItem(item.id, { manualCounterparty: e.target.value, manualSaved: false })}
+                                  className="min-h-11 sm:min-h-9"
+                                  data-testid="sign-bulk-archive-manual-counterparty-input"
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <Label htmlFor={`bulk-manual-exp-${item.id}`} className="sr-only">
+                                  {tScan('manualExpiryLabel')}
+                                </Label>
+                                <Input
+                                  id={`bulk-manual-exp-${item.id}`}
+                                  type="date"
+                                  value={item.manualExpiryDate ?? ''}
+                                  disabled={isBusy}
+                                  onChange={(e) => patchItem(item.id, { manualExpiryDate: e.target.value, manualSaved: false })}
+                                  className="min-h-11 sm:min-h-9"
+                                  data-testid="sign-bulk-archive-manual-expiry-input"
+                                />
+                              </div>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                disabled={
+                                  isBusy ||
+                                  (!(item.manualCounterparty ?? '').trim() && !(item.manualExpiryDate ?? '').trim())
+                                }
+                                onClick={() => void handleSaveManualScanEntry(item)}
+                                data-testid="sign-bulk-archive-manual-save-btn"
+                              >
+                                {tScan('manualSaveButton')}
+                              </Button>
+                            </div>
+                          </div>
                         ) : null}
                       </div>
                     ) : null}
