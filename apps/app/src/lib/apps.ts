@@ -326,7 +326,6 @@ export const VN_ONLY_SHELL_ROUTES: ReadonlySet<string> = new Set([
   '/$slug/accounting/form-01-tndn',
   '/$slug/portal-invoices',
   '/$slug/household',
-  '/$slug/accounting/risk-control',
   '/$slug/hr/declarations',
   '/$slug/hr/bank-templates',
 ]);
