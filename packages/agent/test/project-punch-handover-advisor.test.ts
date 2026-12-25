@@ -458,7 +458,7 @@ describe('project-punch-handover-advisor (@Vy Wave 42B S3)', () => {
 
     const budgetRes = await runProjectPunchHandoverAdvisor(input, {
       generate: async () => {
-        throw new AiBudgetExhaustedError();
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetRes.mode).toBe('deterministic');

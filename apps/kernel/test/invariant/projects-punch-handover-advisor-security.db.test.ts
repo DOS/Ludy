@@ -599,7 +599,7 @@ suite(
 
       const exhaustedMeter: AiMeter = {
         admit: async () => {
-          throw new AiBudgetExhaustedError();
+          throw new AiBudgetExhaustedError('module', null);
         },
         record: async () => undefined,
       };

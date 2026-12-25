@@ -680,12 +680,20 @@ export const projectPunchHandoverAdvisorSource = defineQuery({
         draft_handover_count: string;
         unsigned_ready_handover_count: string;
         signed_handover_count: string;
+        missing_details_handover_count: string;
       }>`
         SELECT
           pg_catalog.count(*) FILTER (WHERE h.status <> 'voided')::text AS total_handover_count,
           pg_catalog.count(*) FILTER (WHERE h.status = 'draft')::text AS draft_handover_count,
           pg_catalog.count(*) FILTER (WHERE h.status = 'ready')::text AS unsigned_ready_handover_count,
-          pg_catalog.count(*) FILTER (WHERE h.status = 'signed')::text AS signed_handover_count
+          pg_catalog.count(*) FILTER (WHERE h.status = 'signed')::text AS signed_handover_count,
+          pg_catalog.count(*) FILTER (
+            WHERE h.status IN ('draft', 'ready')
+              AND (
+                pg_catalog.btrim(COALESCE(h.client_name, '')) = ''
+                OR pg_catalog.btrim(COALESCE(h.scope_summary, '')) = ''
+              )
+          )::text AS missing_details_handover_count
         FROM ludy_projects.project_handovers h
         WHERE h.org_id = ${ctx.orgId}::uuid
           AND h.project_id = ${project.id}::uuid
@@ -788,8 +796,12 @@ export const projectPunchHandoverAdvisorSource = defineQuery({
         ORDER BY
           CASE
             WHEN h.status = 'ready' THEN 0
-            WHEN h.status = 'draft' THEN 1
-            ELSE 2
+            WHEN h.status = 'draft' AND (
+              pg_catalog.btrim(COALESCE(h.client_name, '')) = ''
+              OR pg_catalog.btrim(COALESCE(h.scope_summary, '')) = ''
+            ) THEN 1
+            WHEN h.status = 'draft' THEN 2
+            ELSE 3
           END ASC,
           h.handover_date DESC,
           h.updated_at DESC,
@@ -943,6 +955,7 @@ export const projectPunchHandoverAdvisorSource = defineQuery({
     const draftHandoverCount = Number(hStat?.draft_handover_count ?? 0);
     const unsignedReadyHandoverCount = Number(hStat?.unsigned_ready_handover_count ?? 0);
     const signedHandoverCount = Number(hStat?.signed_handover_count ?? 0);
+    const missingDetailsHandoverCount = Number(hStat?.missing_details_handover_count ?? 0);
 
     // -------------------------------------------------------------------------
     // Deterministic Handover Readiness & Snag Triage Engine
@@ -1157,6 +1170,25 @@ export const projectPunchHandoverAdvisorSource = defineQuery({
       }
     }
 
+    if (missingDetailsHandoverCount > 0 && !flagSet.has('HANDOVER_MISSING_CLIENT_DETAILS')) {
+      addFinding({
+        severity: 'warn',
+        flagCode: 'HANDOVER_MISSING_CLIENT_DETAILS',
+        punchItemId: null,
+        punchItemCode: null,
+        handoverId: null,
+        handoverNumber: null,
+        title:
+          locale === 'en'
+            ? `${missingDetailsHandoverCount} handover draft(s) missing client name or scope summary`
+            : `${missingDetailsHandoverCount} biên bản bàn giao thiếu tên khách hàng hoặc phạm vi`,
+        detail:
+          locale === 'en'
+            ? `${missingDetailsHandoverCount} active handover record(s) in this scope are missing client name or scope summary. Complete acceptance details before marking ready or sharing on Client Portal.`
+            : `Có ${missingDetailsHandoverCount} biên bản bàn giao đang mở trong phạm vi còn thiếu tên khách hàng hoặc mô tả phạm vi bàn giao. Cần bổ sung đầy đủ trước khi trình ký hoặc chia sẻ cổng khách hàng.`,
+      });
+    }
+
     if (
       totalPunchItems > 0 &&
       totalHandoverCount === 0 &&
@@ -1207,6 +1239,7 @@ export const projectPunchHandoverAdvisorSource = defineQuery({
       openMajorCount === 0 &&
       readyForVerifyCount === 0 &&
       unsignedReadyHandoverCount === 0 &&
+      missingDetailsHandoverCount === 0 &&
       warnCount === 0
     ) {
       verdict = 'ready';
