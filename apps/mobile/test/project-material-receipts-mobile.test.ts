@@ -74,6 +74,7 @@ import {
   toMaterialInputAmountString,
   toMaterialInputQuantityString,
   updateProjectMaterialReceiptOnServer,
+  watchMaterialReceiptsQueuePendingCount,
   type MaterialReceiptAdvisorFlagCode,
   type MaterialReceiptAdvisorProposal,
   type MaterialReceiptItem,
@@ -858,7 +859,7 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
 
     // Discard removes draft permanently
     const afterRemove = await queue.remove(scope, item.id);
-    expect(afterRemove).toEqual([]);
+    expect(afterRemove).toEqual({ ok: true, items: [] });
   });
 
   it('blocks mutating drafts with unknown network outcome and respects concurrent discard/edit during flush', async () => {
@@ -958,10 +959,12 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
       expect(inFlightEdit.reason).toBe('in_flight');
 
       const afterBlockedDiscard = await queue.remove(scope, item1.id);
-      expect(afterBlockedDiscard.some((entry) => entry.id === item1.id)).toBe(true);
+      expect(afterBlockedDiscard.ok).toBe(false);
+      expect(afterBlockedDiscard.items.some((entry) => entry.id === item1.id)).toBe(true);
 
       // Discard item2 (not yet in-flight) -> succeeds and flush must skip it
-      await queue.remove(scope, item2.id);
+      const discarded2 = await queue.remove(scope, item2.id);
+      expect(discarded2.ok).toBe(true);
 
       return {
         receipt: makeReceipt({ id: 'mat-usd-1', currency: 'USD', unitCost: '12.50', totalAmount: '125.00' }),
@@ -1077,6 +1080,64 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     expect(r3.items[0]?.idempotencyKey).toBe(item.idempotencyKey);
     expect(shouldRetainMaterialIdempotencyKeyAfterError('generic', 'RETRY')).toBe(true);
 
+    // Attempt 3b: 404 MODULE_OFF (kernel app gate before idempotency lookup) MUST stop flush with
+    // stoppedReason === 'module_off' AND keep outcomeUnknown = true so editing stays blocked!
+    const enqSecond = await queue.enqueueBatch(
+      scope,
+      [
+        {
+          projectId: 'proj-1',
+          projectName: 'Site A',
+          materialName: 'Second Item',
+          unit: 'bag',
+          quantity: '5.0000',
+          unitCost: '90000.00',
+          currency: 'VND',
+          supplierName: '',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: 'RB-02',
+          budgetLineId: null,
+          budgetLineLabel: null,
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'submitted',
+          notes: '',
+        },
+      ],
+      { crypto, now: () => 5_012_000 },
+    );
+    expect(enqSecond.ok).toBe(true);
+    if (!enqSecond.ok) return;
+    const secondItem = enqSecond.added[0]!;
+
+    createMock.mockRejectedValueOnce(
+      Object.assign(new Error('Module disabled'), { status: 404, code: 'MODULE_OFF' }),
+    );
+    const callsBeforeModuleOff = createMock.mock.calls.length;
+    const rModuleOff = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: true,
+      now: () => 5_015_000,
+    });
+    expect(rModuleOff.stoppedReason).toBe('module_off');
+    expect(createMock.mock.calls.length).toBe(callsBeforeModuleOff + 1);
+    const firstAfterModuleOff = rModuleOff.items.find((e) => e.id === item.id);
+    expect(firstAfterModuleOff?.outcomeUnknown).toBe(true);
+    const blockedAfterModuleOff = await queue.updateDraft(
+      scope,
+      item.id,
+      { quantity: '502.0000' },
+      { crypto, now: () => 5_015_100 },
+    );
+    expect(blockedAfterModuleOff.ok).toBe(false);
+    expect(blockedAfterModuleOff.reason).toBe('outcome_unknown');
+    // Clean up second item so remaining assertions check single item cleanly
+    await queue.remove(scope, secondItem.id);
+
     // Attempt 4: Definitive command-handler rejection (PROJECT_BUDGET_LINE_ARCHIVED) clears outcomeUnknown
     createMock.mockRejectedValueOnce(
       Object.assign(new Error('BOQ archived'), {
@@ -1144,6 +1205,126 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     }));
     const res = await queue.enqueueBatch(scope, hugeBatch, { crypto, now: () => 6_000_000 });
     expect(res).toEqual({ ok: false, reason: 'too_large' });
+  });
+
+  it('syncs queued receipts across multiple projects with sheet closed, reports remove failures, and watches pending count', async () => {
+    const store = new Map<string, string>();
+    let failGet = false;
+    let failSet = false;
+    const kv: KeyValue = {
+      async get(k) {
+        if (failGet) throw new Error('Keychain read failed');
+        return store.get(k) ?? null;
+      },
+      async set(k, v) {
+        if (failSet) throw new Error('Keychain write failed');
+        store.set(k, v);
+      },
+      async remove(k) {
+        store.delete(k);
+      },
+    };
+    const queue = createTeamworkMaterialReceiptsQueue(kv);
+    const scope = makeScope();
+    const crypto = fakeCrypto(37);
+
+    const observedCounts: number[] = [];
+    const unwatch = watchMaterialReceiptsQueuePendingCount(
+      queue,
+      { serverUrl: scope.serverUrl, orgSlug: scope.orgSlug, userId: scope.userId },
+      (count) => observedCounts.push(count),
+    );
+
+    const enq = await queue.enqueueBatch(
+      scope,
+      [
+        {
+          projectId: 'proj-1',
+          projectName: 'Site Alpha',
+          materialName: 'Cement A',
+          unit: 'bag',
+          quantity: '10.0000',
+          unitCost: '90000.00',
+          currency: 'VND',
+          supplierName: '',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: 'A-1',
+          budgetLineId: null,
+          budgetLineLabel: null,
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'submitted',
+          notes: '',
+        },
+        {
+          projectId: 'proj-2',
+          projectName: 'Site Beta',
+          materialName: 'Sand B',
+          unit: 'm3',
+          quantity: '5.0000',
+          unitCost: '320000.00',
+          currency: 'VND',
+          supplierName: '',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: 'B-1',
+          budgetLineId: null,
+          budgetLineLabel: null,
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'submitted',
+          notes: '',
+        },
+      ],
+      { crypto, now: () => 6_500_000 },
+    );
+    expect(enq.ok).toBe(true);
+    if (!enq.ok) return;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(observedCounts[observedCounts.length - 1]).toBe(2);
+
+    // remove() reports { ok: false } cleanly on Keychain read or write failure without wiping UI state
+    failGet = true;
+    const readFailRemove = await queue.remove(scope, enq.added[0]!.id);
+    expect(readFailRemove.ok).toBe(false);
+    failGet = false;
+
+    failSet = true;
+    const writeFailRemove = await queue.remove(scope, enq.added[0]!.id);
+    expect(writeFailRemove.ok).toBe(false);
+    expect(writeFailRemove.items).toHaveLength(2);
+    failSet = false;
+
+    // Workspace-level flush (omitting projectId -> sheet closed) syncs BOTH proj-1 and proj-2
+    const client = makeMockClient();
+    const createMock = client.projects.materialReceipts.create as ReturnType<typeof vi.fn>;
+    createMock
+      .mockResolvedValueOnce({
+        receipt: makeReceipt({ id: 'mat-p1', projectId: 'proj-1' }),
+        summary: makeSummary(),
+      })
+      .mockResolvedValueOnce({
+        receipt: makeReceipt({ id: 'mat-p2', projectId: 'proj-2' }),
+        summary: makeSummary(),
+      });
+
+    const crossProjectRes = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      client,
+      forceRetry: false,
+      now: () => 6_501_000,
+    });
+    expect(crossProjectRes.syncedCount).toBe(2);
+    expect(crossProjectRes.remainingCount).toBe(0);
+    expect(createMock).toHaveBeenCalledTimes(2);
+    expect(createMock.mock.calls[0]?.[0]?.projectId).toBe('proj-1');
+    expect(createMock.mock.calls[1]?.[0]?.projectId).toBe('proj-2');
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(observedCounts[observedCounts.length - 1]).toBe(0);
+    unwatch();
   });
 
   it('enforces queue cap and wipes encrypted queue + idempotency store on sign-out or org switch', async () => {
@@ -1673,6 +1854,20 @@ describe('click-only @Vy compliance, no post-delete get, runtime/account wipe, a
     expect(appSrc).toContain('clearTeamworkMaterialsQueue');
     expect(accountSrc).toContain('clearTeamworkMaterialsQueue');
     expect(accountSrc).toContain('teamworkMaterialsQueue.clear()');
+    expect(accountSrc).toContain('watchMaterialReceiptsQueuePendingCount');
+    expect(accountSrc).toContain('teamwork.materials.queue.disconnectWarning');
+  });
+
+  it('wires workspace-level background flush and pending tab badge count for queued material receipts', () => {
+    const screenSrc = readFileSync(
+      join(SRC_ROOT, 'screens/teamwork/TeamworkWorkspaceScreen.tsx'),
+      'utf8',
+    );
+    expect(screenSrc).toContain('teamworkMaterialsQueue.load(');
+    expect(screenSrc).toContain('teamworkMaterialsQueue.subscribe(');
+    expect(screenSrc).toContain('queuedMaterialReceipts.length');
+    expect(screenSrc).toContain('flushMaterialReceiptsQueue({');
+    expect(screenSrc).toContain('runMaterialReceiptsQueueFlush');
   });
 
   it('exposes material receipts entry points to both members and managers (clean read-only view)', () => {

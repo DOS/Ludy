@@ -812,7 +812,7 @@ export function classifyMaterialReceiptError(
   if (isMaterialReceiptArchivedBoqError(err)) {
     return { kind: 'boq-archived', code, message };
   }
-  if (code === 'MODULE_DISABLED' || code === 'MODULE_NOT_ENABLED') {
+  if (code === 'MODULE_OFF' || code === 'MODULE_DISABLED' || code === 'MODULE_NOT_ENABLED') {
     return { kind: 'module-disabled', code, message };
   }
   if (info.status === 403 || code === 'FORBIDDEN' || code === 'PROJECT_MANAGER_REQUIRED') {
@@ -1195,11 +1195,17 @@ export type EnqueueMaterialReceiptsResult =
 
 export interface TeamworkMaterialReceiptsQueue {
   epoch(): number;
+  subscribe(listener: () => void): () => void;
   load(scope: MaterialReceiptsQueueScope): Promise<QueuedMaterialReceiptItem[]>;
   loadProject(
     scope: MaterialReceiptsQueueScope,
     projectId: string,
   ): Promise<QueuedMaterialReceiptItem[]>;
+  countPendingByOrgSlug(scope: {
+    serverUrl: string;
+    orgSlug: string;
+    userId: string;
+  }): Promise<number>;
   enqueueBatch(
     scope: MaterialReceiptsQueueScope,
     inputs: readonly EnqueueMaterialReceiptInput[],
@@ -1230,7 +1236,7 @@ export interface TeamworkMaterialReceiptsQueue {
     itemId: string,
     guard?: MaterialQueueWriteGuard,
     expected?: { idempotencyKey: string; updatedAt: number },
-  ): Promise<QueuedMaterialReceiptItem[]>;
+  ): Promise<{ ok: boolean; items: QueuedMaterialReceiptItem[] }>;
   update(
     scope: MaterialReceiptsQueueScope,
     updater: (current: QueuedMaterialReceiptItem[]) => {
@@ -1437,6 +1443,17 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
   let queueEpoch = 1;
   let opChain: Promise<unknown> = Promise.resolve();
   const inFlightIds = new Set<string>();
+  const listeners = new Set<() => void>();
+
+  const notifyListeners = () => {
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore subscriber errors so queue persistence never breaks.
+      }
+    }
+  };
 
   const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = opChain.then(fn, fn);
@@ -1602,6 +1619,13 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
       return queueEpoch;
     },
 
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
     load(scope) {
       return serialize(async () => {
         try {
@@ -1619,6 +1643,45 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
           return all.filter((item) => item.projectId === projectId);
         } catch {
           return [];
+        }
+      });
+    },
+
+    countPendingByOrgSlug(scope) {
+      return serialize(async () => {
+        if (
+          !isNonEmptyString(scope.serverUrl) ||
+          !isNonEmptyString(scope.orgSlug) ||
+          !isNonEmptyString(scope.userId)
+        ) {
+          return 0;
+        }
+        try {
+          const meta = await readMetaUnlocked();
+          await cleanupStaleStageUnlocked(meta);
+          if (
+            !meta ||
+            meta.serverUrl !== scope.serverUrl.trim() ||
+            meta.orgSlug !== scope.orgSlug.trim() ||
+            meta.userId !== scope.userId.trim()
+          ) {
+            return 0;
+          }
+          let joined = '';
+          for (let i = 0; i < meta.chunks; i += 1) {
+            const part = await kv.get(chunkKey(meta.gen, i));
+            if (part === null) return 0;
+            joined += part;
+          }
+          const parsed = JSON.parse(joined) as unknown;
+          if (!Array.isArray(parsed)) return 0;
+          let count = 0;
+          for (const entry of parsed) {
+            if (parseQueuedMaterialReceiptItem(entry, inFlightIds)) count += 1;
+          }
+          return count;
+        } catch {
+          return 0;
         }
       });
     },
@@ -1705,6 +1768,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         if (writeOutcome !== 'ok') {
           return { ok: false, reason: writeOutcome };
         }
+        notifyListeners();
         return { ok: true, added, items: nextItems };
       });
     },
@@ -1855,38 +1919,42 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
             items: current,
           };
         }
+        notifyListeners();
         return { ok: true, item: updatedItem, items: nextItems };
       });
     },
 
     remove(scope, itemId, guard, expected) {
       return serialize(async () => {
-        if (!isScopeValid(scope) || !guardAllows(guard)) return [];
+        if (!isScopeValid(scope) || !guardAllows(guard)) {
+          return { ok: false, items: [] };
+        }
         let current: QueuedMaterialReceiptItem[];
         try {
           current = await loadUnlocked(scope);
         } catch {
-          return [];
+          return { ok: false, items: [] };
         }
         const target = current.find((item) => item.id === itemId);
-        if (!target) return current;
+        if (!target) return { ok: true, items: current };
         if (expected) {
           // Conditional removal (used by flush): remove only if exact sent revision still matches.
           if (
             target.idempotencyKey !== expected.idempotencyKey ||
             target.updatedAt !== expected.updatedAt
           ) {
-            return current;
+            return { ok: false, items: current };
           }
         } else if (target.syncStatus === 'syncing') {
           // Manual discard must not delete an in-flight item while create is on the wire.
-          return current;
+          return { ok: false, items: current };
         }
         const nextItems = current.filter((item) => item.id !== itemId);
         const writeOutcome = await writeUnlocked(scope, nextItems, Date.now());
-        if (writeOutcome !== 'ok') return current;
+        if (writeOutcome !== 'ok') return { ok: false, items: current };
         inFlightIds.delete(itemId);
-        return nextItems;
+        notifyListeners();
+        return { ok: true, items: nextItems };
       });
     },
 
@@ -1921,6 +1989,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
               inFlightIds.delete(entry.id);
             }
           }
+          notifyListeners();
         }
         return {
           saved: writeOutcome === 'ok',
@@ -1941,13 +2010,17 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         ) {
           queueEpoch += 1;
           await clearUnlocked();
+          notifyListeners();
         }
       });
     },
 
     clear() {
       queueEpoch += 1;
-      return serialize(() => clearUnlocked());
+      return serialize(async () => {
+        await clearUnlocked();
+        notifyListeners();
+      });
     },
   };
   queueInFlightRegistry.set(api, inFlightIds);
@@ -2120,10 +2193,13 @@ export async function flushMaterialReceiptsQueue(
 
           syncedReceipts.push(res.receipt);
           lastSummary = res.summary;
-          items = await queue.remove(scope, item.id, guard, {
+          const removedRes = await queue.remove(scope, item.id, guard, {
             idempotencyKey: item.idempotencyKey,
             updatedAt: syncingUpdatedAt,
           });
+          if (removedRes.ok) {
+            items = removedRes.items;
+          }
         } catch (err) {
           const classified = classifyMaterialReceiptError(err, onKernelError);
           const isRetryInFlight = classified.code === 'RETRY';
@@ -2221,6 +2297,32 @@ export async function flushMaterialReceiptsQueue(
   } finally {
     activeSet.delete(scopeLockKey);
   }
+}
+
+export function watchMaterialReceiptsQueuePendingCount(
+  queue: Pick<TeamworkMaterialReceiptsQueue, 'countPendingByOrgSlug' | 'subscribe'>,
+  scope: { serverUrl: string; orgSlug: string; userId: string },
+  onChange: (count: number) => void,
+): () => void {
+  let cancelled = false;
+  let seq = 0;
+
+  const refresh = () => {
+    seq += 1;
+    const token = seq;
+    void queue.countPendingByOrgSlug(scope).then((count) => {
+      if (!cancelled && token === seq) {
+        onChange(count);
+      }
+    });
+  };
+
+  refresh();
+  const unsub = queue.subscribe(refresh);
+  return () => {
+    cancelled = true;
+    unsub();
+  };
 }
 
 export interface MaterialReceiptsSessionSource {

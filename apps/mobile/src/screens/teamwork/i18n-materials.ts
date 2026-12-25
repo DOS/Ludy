@@ -88,6 +88,8 @@ const vi = {
     'Hàng đợi ngoại tuyến đã đầy (tối đa {max} phiếu). Hãy đồng bộ hoặc xóa bớt trước khi thêm mới.',
   'teamwork.materials.queue.tooLarge':
     'Dữ liệu hàng đợi ngoại tuyến vượt giới hạn lưu trữ an toàn trên thiết bị. Hãy rút gọn ghi chú hoặc đồng bộ bớt phiếu trước khi lưu thêm.',
+  'teamwork.materials.queue.disconnectWarning':
+    'Đang có {count} phiếu nhận vật tư chưa đồng bộ trong hàng đợi ngoại tuyến. Ngắt kết nối sẽ xóa vĩnh viễn các phiếu này khỏi thiết bị.',
   'teamwork.materials.queue.attemptsMeta': 'Đã thử {attempts} lần',
 
   // Filters & Statuses
@@ -401,6 +403,8 @@ const en: Record<keyof typeof vi, string> = {
     'Offline queue is full (max {max} receipts). Sync or discard existing drafts first.',
   'teamwork.materials.queue.tooLarge':
     'Offline queue exceeds secure device storage capacity. Shorten notes or sync existing drafts before saving more.',
+  'teamwork.materials.queue.disconnectWarning':
+    '{count} unsynced material delivery receipt(s) are still in the offline queue. Disconnecting will permanently erase them from this device.',
   'teamwork.materials.queue.attemptsMeta': '{attempts} sync attempt(s)',
 
   // Filters & Statuses

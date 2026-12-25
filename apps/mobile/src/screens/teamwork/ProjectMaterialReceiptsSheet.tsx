@@ -1618,9 +1618,16 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                 expectedEpoch: startEpoch,
                 isScopeStillActive: canStillApply,
               })
-              .then((remaining) => {
+              .then((res) => {
                 if (!canStillApply()) return;
-                setQueuedItems(remaining.filter((r) => r.projectId === projectId));
+                if (!res.ok) {
+                  setFeedback({
+                    tone: 'danger',
+                    text: t('teamwork.materials.error.generic'),
+                  });
+                  return;
+                }
+                setQueuedItems(res.items.filter((r) => r.projectId === projectId));
                 setFeedback({ tone: 'info', text: t('teamwork.materials.queue.draftDiscarded') });
               });
           },
