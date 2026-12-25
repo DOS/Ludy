@@ -175,7 +175,7 @@ function renderInlineNodes(text: string, keyPrefix: string, options: InlineOptio
   return nodes;
 }
 
-const FENCE_OPEN_RE = /^ {0,3}(`{3,})/;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,})[^`]*$/;
 const HEADING_RE = /^ {0,3}(#{1,3})\s+(.+)$/;
 const BULLET_RE = /^ {0,3}[-*]\s+(.+)$/;
 const ORDERED_RE = /^ {0,3}\d+\.\s+(.+)$/;
