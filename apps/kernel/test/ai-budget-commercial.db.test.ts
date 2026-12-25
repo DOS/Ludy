@@ -544,20 +544,23 @@ suite('open-core AiMeter commercial ceiling and overage reporting on PostgreSQL 
       await worker.execute('kernel.ai.budget.release', { reservationId: commRes.reservationId }, { actor: system, orgId: o.orgId });
     }
 
-    // Transition to transient unavailable -> does NOT flip hard_stop back on (so a restarted API process
-    // during an outage never breaks in-flight worker runs holding a valid stale snapshot).
+    // Transition to transient unavailable -> enforces DEPLOYMENT_DEFAULT_SETTER (10.000000) without flipping hard_stop back on
+    // in the database (so restarted API processes enforce fail-open parity while workers holding stale snapshots stay unblocked).
     snapshots.set(o.orgId, { kind: 'unavailable', reason: 'outage' });
-    const unavailRes = await worker.execute<{ allowed: boolean; reservationId?: string }>(
+    const unavailRes = await worker.execute<{ allowed: boolean; scope?: string }>(
       'kernel.ai.budget.reserve',
       { module: 'social', agentId: null, feature: 'social.draft', projectedCost: '5.000000' },
       { actor: system, orgId: o.orgId },
     );
-    expect(unavailRes.allowed).toBe(true);
-    if (unavailRes.reservationId) {
-      await worker.execute('kernel.ai.budget.release', { reservationId: unavailRes.reservationId }, { actor: system, orgId: o.orgId });
-    }
+    expect(unavailRes).toMatchObject({ allowed: false, scope: 'org' });
 
-    // Explicit transition back to self_host -> re-arms DEPLOYMENT_DEFAULT_SETTER (10.000000) and refuses (50 >= 10).
+    // Confirm hard_stop stayed false in DB during unavailable (no cross-process flapping).
+    const polDuringOutage = await admin((c) =>
+      c.query<{ hard_stop: boolean }>(`SELECT hard_stop FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org'`, [o.orgId]),
+    );
+    expect(polDuringOutage.rows[0]?.hard_stop).toBe(false);
+
+    // Explicit transition back to self_host -> re-arms hard_stop = true and refuses (50 >= 10).
     snapshots.set(o.orgId, { kind: 'self_host' });
     const selfHostRes = await worker.execute<{ allowed: boolean; scope?: string }>(
       'kernel.ai.budget.reserve',

@@ -211,7 +211,18 @@ async function budgetSpent(
       ) AS spent`.execute(ctx.trx);
     return rows[0]?.spent === true;
   }
-  const { rows } = await sql<{ spent: boolean }>`SELECT ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${module}, ${agentId}::uuid) AS spent`.execute(ctx.trx);
+  const { rows } = await sql<{ spent: boolean }>`
+    SELECT (
+      ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${module}, ${agentId}::uuid)
+      OR EXISTS (
+        SELECT 1 FROM ludy_kernel.budget_policy b
+        WHERE b.org_id = ${ctx.orgId}::uuid
+          AND b.scope = 'org'
+          AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid
+          AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+            + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target) >= b.monthly_limit
+      )
+    ) AS spent`.execute(ctx.trx);
   return rows[0]?.spent === true;
 }
 
@@ -1033,7 +1044,8 @@ const buildMemberVyMeterCheck = (billingSnapshot?: BillingSnapshotPort) =>
       }
       const { rows } = await sql<{ scope: 'org' | 'module' | 'agent' | null }>`
         SELECT (SELECT b.scope FROM ludy_kernel.budget_policy b
-                WHERE b.org_id = ${ctx.orgId}::uuid AND b.hard_stop
+                WHERE b.org_id = ${ctx.orgId}::uuid
+                  AND (b.hard_stop OR (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid))
                   AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${module}) OR (b.scope = 'agent' AND b.target = ${agentId}::text))
                   AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
                     + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target)
@@ -1258,7 +1270,8 @@ const buildMemberVyRunCheck = (billingSnapshot?: BillingSnapshotPort) =>
       }
       const { rows } = await sql<{ scope: 'org' | 'module' | 'agent' | null }>`
         SELECT (SELECT b.scope FROM ludy_kernel.budget_policy b
-                WHERE b.org_id = ${ctx.orgId}::uuid AND b.hard_stop
+                WHERE b.org_id = ${ctx.orgId}::uuid
+                  AND (b.hard_stop OR (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid))
                   AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${module}) OR (b.scope = 'agent' AND b.target = ${agentId}::text))
                   AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
                     + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target)

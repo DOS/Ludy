@@ -1889,7 +1889,17 @@ const buildStartAgentRun = (billingSnapshot?: BillingSnapshotPort) =>
                   >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercial)}
                 )
               )`
-            : sql`ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${position.module}, ${agent.id}::uuid)`
+            : sql`(
+                ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${position.module}, ${agent.id}::uuid)
+                OR EXISTS (
+                  SELECT 1 FROM ludy_kernel.budget_policy b
+                  WHERE b.org_id = ${ctx.orgId}::uuid
+                    AND b.scope = 'org'
+                    AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid
+                    AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+                      + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target) >= b.monthly_limit
+                )
+              )`
         } AS spent,
         (SELECT count(*)::int FROM ludy_kernel.ai_run r WHERE r.org_id = ${ctx.orgId}::uuid AND r.agent_id = ${agent.id}::uuid
            AND r.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh') AS today`.execute(ctx.trx);

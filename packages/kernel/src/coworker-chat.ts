@@ -232,7 +232,7 @@ async function isCoworkerBudgetExhausted(
       OR EXISTS (
         SELECT 1 FROM ludy_kernel.budget_policy b
         WHERE b.org_id = ${ctx.orgId}::uuid
-          AND b.hard_stop
+          AND (b.hard_stop OR (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid))
           AND (
             b.scope = 'org'
             OR (b.scope = 'module' AND b.target = 'kernel')
