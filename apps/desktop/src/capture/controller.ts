@@ -1861,7 +1861,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (active === run && run.stopPromise === null) {
       if (outcome.transient) {
         recordRecentMarker(run, entry, 'queued');
-      } else if (pendingNotesCount === 0) {
+      } else {
         // Terminal error (e.g. 401/403/404) halts and drops deferred notes; remove stale 'queued' markers so the UI never promises sync.
         run.recentMarkers = run.recentMarkers.filter((item) => item.status !== 'queued');
       }
@@ -1917,7 +1917,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (active === run && run.stopPromise === null) {
       if (outcome.transient) {
         recordRecentMarker(run, entry, 'queued');
-      } else if (pendingNotesCount === 0) {
+      } else {
         // Terminal error (e.g. 401/403/404) halts and drops deferred notes; remove stale 'queued' markers so the UI never promises sync.
         run.recentMarkers = run.recentMarkers.filter((item) => item.status !== 'queued');
       }

@@ -1141,7 +1141,7 @@ async function main(): Promise<void> {
             pid: detectedMeetingCandidate.pid,
             appName: detectedMeetingCandidate.appName,
             label: detectedMeetingCandidate.label,
-            activeCall: detectedMeetingCandidate.activity === 'active-call',
+            activeCall: detectedMeetingCandidate.callState === 'active-call',
           }
         : null;
     return buildHomeViewState(spec, {

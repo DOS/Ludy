@@ -25,32 +25,32 @@ describe('classifyBrowserMeetingWindow and idle-lobby ranking (#12818)', () => {
     expect(classifyBrowserMeetingWindow('chrome.exe', 'Meet - abc-defg-hij - Google Chrome')).toEqual({
       client: 'browser',
       appName: 'Google Meet',
-      activity: 'active-call',
+      callState: 'active-call',
     });
     expect(classifyBrowserMeetingWindow('chrome.exe', 'Meet - Weekly Sync - Google Chrome')).toEqual({
       client: 'browser',
       appName: 'Google Meet',
-      activity: 'active-call',
+      callState: 'active-call',
     });
     expect(classifyBrowserMeetingWindow('msedge.exe', 'Zoom Meeting - Work - Microsoft Edge')).toEqual({
       client: 'browser',
       appName: 'Zoom (Web)',
-      activity: 'active-call',
+      callState: 'active-call',
     });
     expect(classifyBrowserMeetingWindow('msedge.exe', 'Zoom Meeting and 3 more pages - Work - Microsoft Edge')).toEqual({
       client: 'browser',
       appName: 'Zoom (Web)',
-      activity: 'active-call',
+      callState: 'active-call',
     });
     expect(classifyBrowserMeetingWindow('brave.exe', 'Weekly Sync Call | Microsoft Teams - Brave')).toEqual({
       client: 'browser',
       appName: 'Microsoft Teams (Web)',
-      activity: 'active-call',
+      callState: 'active-call',
     });
     expect(classifyBrowserMeetingWindow('firefox.exe', 'Cuộc họp chốt giá | Microsoft Teams \u2014 Mozilla Firefox')).toEqual({
       client: 'browser',
       appName: 'Microsoft Teams (Web)',
-      activity: 'active-call',
+      callState: 'active-call',
     });
   });
 
@@ -103,7 +103,7 @@ describe('classifyBrowserMeetingWindow and idle-lobby ranking (#12818)', () => {
     );
     expect(candidate?.key).toBe('browser:google meet');
     expect(candidate?.pid).toBe(20);
-    expect(candidate?.activity).toBe('active-call');
+    expect(candidate?.callState).toBe('active-call');
   });
 
   it('skips idle lobbies on Windows and honors activeCallClients + cooldown map on macOS', () => {
@@ -119,9 +119,9 @@ describe('classifyBrowserMeetingWindow and idle-lobby ranking (#12818)', () => {
       activeCallClients: activeSet,
       nowMs: 10_000,
     });
-    expect(promoted).toMatchObject({ key: 'zoom:zoom', pid: 32, activity: 'active-call' });
+    expect(promoted).toMatchObject({ key: 'zoom:zoom', pid: 32, callState: 'active-call' });
 
-    // When Zoom is snoozed, falls back to running Slack app on macOS as unknown activity.
+    // When Zoom is snoozed, falls back to running Slack app on macOS as unknown callState.
     const cooldowns = new Map<string, number>([['zoom:zoom', 10_000 + DEFAULT_MEETING_COOLDOWN_MS]]);
     const fallback = selectDetectedMeetingCandidate([macSlack, macZoom], {
       platform: 'darwin',
@@ -129,7 +129,7 @@ describe('classifyBrowserMeetingWindow and idle-lobby ranking (#12818)', () => {
       nowMs: 15_000,
       cooldownUntilByKey: cooldowns,
     });
-    expect(fallback).toMatchObject({ key: 'slack:slack', pid: 31, activity: 'unknown' });
+    expect(fallback).toMatchObject({ key: 'slack:slack', pid: 31, callState: 'unknown' });
   });
 });
 

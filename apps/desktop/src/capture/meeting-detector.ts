@@ -9,7 +9,7 @@ export type MeetingCallActivity = 'active-call' | 'unknown' | 'idle-lobby';
 export interface BrowserMeetingMatch {
   readonly client: 'browser';
   readonly appName: string;
-  readonly activity: 'active-call';
+  readonly callState: 'active-call';
 }
 
 export interface DetectedMeetingCandidate {
@@ -20,7 +20,7 @@ export interface DetectedMeetingCandidate {
   readonly appName: string;
   /** Sanitized display label for Home / Consent UI only. */
   readonly label: string;
-  readonly activity: 'active-call' | 'unknown';
+  readonly callState: 'active-call' | 'unknown';
   readonly detectedAtMs: number;
 }
 
@@ -145,10 +145,10 @@ function matchBrowserTabTitle(tabTitle: string): BrowserMeetingMatch | null {
   if (EXPLICIT_IDLE_LOBBY_TITLES.browser.has(lowerTab)) return null;
 
   if (BROWSER_MEET_ACTIVE_RE.test(tabTitle)) {
-    return { client: 'browser', appName: 'Google Meet', activity: 'active-call' };
+    return { client: 'browser', appName: 'Google Meet', callState: 'active-call' };
   }
   if (BROWSER_ZOOM_ACTIVE_RE.test(tabTitle)) {
-    return { client: 'browser', appName: 'Zoom (Web)', activity: 'active-call' };
+    return { client: 'browser', appName: 'Zoom (Web)', callState: 'active-call' };
   }
   const teamsMatch = BROWSER_TEAMS_ACTIVE_RE.exec(tabTitle);
   if (teamsMatch?.[1]) {
@@ -158,7 +158,7 @@ function matchBrowserTabTitle(tabTitle: string): BrowserMeetingMatch | null {
       !TEAMS_LOBBY_SECTION_PREFIX_RE.test(tabTitle) &&
       TEAMS_WEB_CALL_INDICATOR_RE.test(prefix)
     ) {
-      return { client: 'browser', appName: 'Microsoft Teams (Web)', activity: 'active-call' };
+      return { client: 'browser', appName: 'Microsoft Teams (Web)', callState: 'active-call' };
     }
   }
   return null;
@@ -306,19 +306,19 @@ export function selectDetectedMeetingCandidate(
   const ranked = rankMeetingWindows(windows, { activeCallClients: options?.activeCallClients });
 
   for (const win of ranked) {
-    const activity = classifyWindowCallActivity(win, { activeCallClients: options?.activeCallClients });
+    const callState = classifyWindowCallActivity(win, { activeCallClients: options?.activeCallClients });
     const key = buildDetectedMeetingKey(win);
     const cooldownUntil = options?.cooldownUntilByKey?.get(key);
     if (cooldownUntil !== undefined && nowMs < cooldownUntil) continue;
 
-    if (activity === 'active-call') {
+    if (callState === 'active-call') {
       return {
         key,
         pid: win.pid,
         client: win.client,
         appName: clampLabel(win.appName) || win.appName,
         label: formatCandidateLabel(win),
-        activity: 'active-call',
+        callState: 'active-call',
         detectedAtMs: nowMs,
       };
     }
@@ -332,7 +332,7 @@ export function selectDetectedMeetingCandidate(
         client: win.client,
         appName: clampLabel(win.appName) || win.appName,
         label: formatCandidateLabel(win),
-        activity: 'unknown',
+        callState: 'unknown',
         detectedAtMs: nowMs,
       };
     }
@@ -375,7 +375,7 @@ function sameState(a: ActiveMeetingDetectorState, b: ActiveMeetingDetectorState)
     ca.client === cb.client &&
     ca.appName === cb.appName &&
     ca.label === cb.label &&
-    ca.activity === cb.activity
+    ca.callState === cb.callState
   );
 }
 
