@@ -558,6 +558,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.proof.pin_resolve',
       'projects.proof.revision_add',
       'projects.proof.update',
+      'projects.punch_handover.apply_proposal',
       'projects.punch_item.create',
       'projects.punch_item.delete',
       'projects.punch_item.photo_attach',
@@ -815,6 +816,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.proof.get',
       'projects.proof.list',
       'projects.proof.revision_download_meta',
+      'projects.punch_handover.advisor_source',
       'projects.punch_item.get',
       'projects.punch_item.list',
       'projects.punch_item.photo_download_meta',
@@ -982,6 +984,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.site_log.apply_proposal' ||
         command.name === 'projects.subcontract.apply_proposal' ||
         command.name === 'projects.material_receipt.apply_proposal' ||
+        command.name === 'projects.punch_handover.apply_proposal' ||
         command.name === 'projects.warranty.request_retention_release' ||
         command.name === 'projects.warranty.spawn_maintenance_task'
       ) {

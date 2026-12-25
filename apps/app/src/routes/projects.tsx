@@ -240,6 +240,11 @@ const LazyProjectPunchHandoverPanel = lazy(() =>
     default: m.ProjectPunchHandoverPanel,
   })),
 );
+const LazyProjectPunchHandoverAdvisor = lazy(() =>
+  import('../components/projects/project-punch-handover-advisor.tsx').then((m) => ({
+    default: m.ProjectPunchHandoverAdvisor,
+  })),
+);
 const LazyProjectSubcontractsPanel = lazy(() =>
   import('../components/projects/project-subcontracts-panel.tsx').then((m) => ({
     default: m.ProjectSubcontractsPanel,
@@ -5239,6 +5244,26 @@ export function ProjectDetailView({
               handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
             }}
             onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({
+              projectId: activeProjectId,
+              selectedPunchItemId,
+              selectedHandoverId,
+              onReload,
+            }) =>
+              project.canWrite || project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectPunchHandoverAdvisor
+                    projectId={activeProjectId}
+                    selectedPunchItemId={selectedPunchItemId}
+                    selectedHandoverId={selectedHandoverId}
+                    canUse={project.canWrite || project.canManage}
+                    canManage={project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
           />
         </Suspense>
       ) : effectiveView === 'subcontracts' && project.canManage ? (

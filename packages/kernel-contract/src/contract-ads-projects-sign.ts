@@ -270,6 +270,12 @@ import {
   zProjectMaterialReceiptApplyProposalResult,
 } from './projects-material-receipts-advisor.ts';
 import {
+  zProjectPunchHandoverAdvisorInput,
+  zProjectPunchHandoverAdvisorResult,
+  zProjectPunchHandoverApplyProposalInput,
+  zProjectPunchHandoverApplyProposalResult,
+} from './projects-punch-handover-advisor.ts';
+import {
   zProjectSubcontractAdvisorInput,
   zProjectSubcontractAdvisorResult,
   zProjectSubcontractApplyProposalInput,
@@ -2752,6 +2758,14 @@ export const projectsContract = {
     delete: oc
       .input(zProjectHandoverDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectHandoverDeleteResult),
+  },
+  punchHandover: {
+    advisor: oc
+      .input(zProjectPunchHandoverAdvisorInput)
+      .output(zProjectPunchHandoverAdvisorResult),
+    applyProposal: oc
+      .input(zProjectPunchHandoverApplyProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPunchHandoverApplyProposalResult),
   },
   costControl: {
     summary: oc
