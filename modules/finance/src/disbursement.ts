@@ -19,13 +19,13 @@ import {
   hasFreshMfa,
   type CommandContext,
 } from '@ludy/kernel-runtime';
-import { VOUCHER_COMMAND } from './cash-voucher.ts';
+const VOUCHER_COMMAND = 'finance.voucher.record';
 import { HOLDER_PLACE, NUMBER_PLACE, supplierSubject } from './supplier-bank-account.ts';
 const SUPPLIER_PAYMENT_COMMAND = 'finance.supplier_payment.record';
 
 const MANAGERS = ['owner', 'admin'] as const;
 const OWNERS = ['owner'] as const;
-const SYSTEM_ONLY = ['system'] as const;
+const SYSTEM_ONLY = 'system' as const;
 
 export const DISBURSEMENT_BATCH_KIND = 'finance.disbursement_batch';
 export const DISBURSEMENT_BATCH_COMMAND = 'finance.disbursement_batch.approve_dispatch';
@@ -1188,20 +1188,24 @@ export const disbursementDispatchContext = defineQuery({
         holdReady: batch.hold_ready,
       },
       connectionId: conn?.id ?? null,
-      items: rows.map((r, idx) => ({
-        id: r.id,
-        idempotencyKey: r.idempotency_key,
-        amount: money(r.amount).toFixed(4),
-        paymentStatus: r.payment_status,
-        payableReady: r.payable_ready,
-        accountStatus: r.account_status,
-        bankName: r.bank_name,
-        hashMatches: r.hash_matches,
-        voided: r.voided,
-        frozenMatches: r.frozen_amount === null || money(r.frozen_amount).eq(money(r.amount)),
-        accountHolder: typeof opened[2 * idx] === 'string' ? opened[2 * idx]!.trim() : null,
-        accountNumber: typeof opened[2 * idx + 1] === 'string' ? opened[2 * idx + 1]!.replace(/\s+/g, '') : null,
-      })),
+      items: rows.map((r, idx) => {
+        const holderVal = opened[2 * idx];
+        const numVal = opened[2 * idx + 1];
+        return {
+          id: r.id,
+          idempotencyKey: r.idempotency_key,
+          amount: money(r.amount).toFixed(4),
+          paymentStatus: r.payment_status,
+          payableReady: r.payable_ready,
+          accountStatus: r.account_status,
+          bankName: r.bank_name,
+          hashMatches: r.hash_matches,
+          voided: r.voided,
+          frozenMatches: r.frozen_amount === null || money(r.frozen_amount).eq(money(r.amount)),
+          accountHolder: typeof holderVal === 'string' ? holderVal.trim() : null,
+          accountNumber: typeof numVal === 'string' ? numVal.replace(/\s+/g, '') : null,
+        };
+      }),
     };
   },
 });

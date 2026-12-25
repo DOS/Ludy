@@ -1067,6 +1067,8 @@ export type PaymentCollectionWebhookEventTable = Refine<
 >;
 export const DISBURSEMENT_PROVIDERS = ['disbursement_tingee', 'disbursement_sandbox'] as const;
 export type DisbursementProviderDb = (typeof DISBURSEMENT_PROVIDERS)[number];
+export const DISBURSEMENT_CURRENCIES = ['VND'] as const;
+export type DisbursementCurrency = (typeof DISBURSEMENT_CURRENCIES)[number];
 export const DISBURSEMENT_BATCH_STATUSES = [
   'queued',
   'submitting',
@@ -1098,7 +1100,7 @@ export type DisbursementBatchTable = Refine<
   {
     legal_entity_id: LegalEntityColumn;
     provider: DisbursementProviderDb;
-    currency: Generated<'VND'>;
+    currency: Generated<DisbursementCurrency>;
     status: Generated<DisbursementBatchStatus>;
   },
   'legal_entity_id'

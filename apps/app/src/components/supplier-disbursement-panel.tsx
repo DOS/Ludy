@@ -36,7 +36,10 @@ export function SupplierDisbursementPanel({
 }) {
   const t = useTranslations('vendors.disbursement');
   const fmt = useFormat();
-  const slug = typeof window !== 'undefined' ? parseOrgPathname(window.location.pathname)?.slug ?? '' : '';
+  const slug =
+    typeof window !== 'undefined' && window.location
+      ? parseOrgPathname(window.location.pathname)?.slug ?? ''
+      : '';
 
   const limitQuery = useQuery(orpc.disbursement.limitGet.queryOptions({ input: {} }));
   const batchesQuery = useQuery(orpc.disbursement.batchList.queryOptions({ input: { limit: 25 } }));
