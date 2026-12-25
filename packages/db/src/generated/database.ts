@@ -12053,38 +12053,6 @@ export interface SocialCampaignQrTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
-/** ludy_social.marketing_campaign */
-export interface SocialMarketingCampaignTable {
-  org_id: string;
-  id: Generated<string>;
-  name: string;
-  status: Generated<string>;
-  occasion_preset: string | null;
-  utm_campaign: string;
-  goal_summary: string | null;
-  starts_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  ends_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  budget_amount: ColumnType<string | null, string | null, string | null>;
-  currency: Generated<string>;
-  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  created_by: string;
-  updated_by: string;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_social.marketing_campaign_item */
-export interface SocialMarketingCampaignItemTable {
-  org_id: string;
-  id: Generated<string>;
-  campaign_id: string;
-  asset_kind: string;
-  asset_id: string;
-  asset_label: string | null;
-  linked_by: string;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
 /** ludy_social.channel_option */
 export interface SocialChannelOptionTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -12426,6 +12394,38 @@ export interface SocialListeningSourceTable {
   last_event_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_error: string | null;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_social.marketing_campaign_item */
+export interface SocialMarketingCampaignItemTable {
+  org_id: string;
+  id: Generated<string>;
+  campaign_id: string;
+  asset_kind: string;
+  asset_id: string;
+  asset_label: string | null;
+  linked_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_social.marketing_campaign */
+export interface SocialMarketingCampaignTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  status: Generated<string>;
+  occasion_preset: string | null;
+  utm_campaign: string;
+  goal_summary: string | null;
+  starts_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ends_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  budget_amount: string | null;
+  currency: Generated<string>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: string;
   updated_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;

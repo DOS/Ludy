@@ -4731,7 +4731,6 @@ export const emailCampaignWorkspaceSummary = defineQuery({
               return eb.or(clauses);
             })
             .orderBy('c.updated_at', 'desc')
-            .limit(200)
             .execute();
 
     const windowStartMs = input.fromDay ? Date.parse(`${input.fromDay}T00:00:00+07:00`) : null;

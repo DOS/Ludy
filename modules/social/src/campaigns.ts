@@ -20,6 +20,7 @@ import {
   buildDeterministicCampaignRoiBrief,
   normalizeMarketingCampaignUtm,
   plainLine,
+  resolveEmailUtmParams,
   vietnamDayOf,
   vietnamToday,
   zId,
@@ -759,12 +760,16 @@ async function loadCampaignDetail(
       const needsApproval = postVariantsNeedApproval(post.status, variants);
       if (needsApproval) unapprovedSocialPosts += 1;
 
-      const earliestVariantAt = variants
+      const variantScheduleDates = variants
         .map((v) => v.queue_slot_at ?? v.scheduled_at)
         .filter((d): d is Date => d !== null)
-        .sort((a, b) => a.getTime() - b.getTime())[0];
+        .sort((a, b) => a.getTime() - b.getTime());
+      const earliestVariantAt = variantScheduleDates[0];
       const effectiveAt = (earliestVariantAt ?? post.scheduled_at)?.toISOString() ?? null;
-      const scheduleMismatch = isOutsideCampaignWindow(effectiveAt, campaign.starts_at, campaign.ends_at);
+      const scheduleMismatch =
+        variantScheduleDates.length > 0
+          ? variantScheduleDates.some((d) => isOutsideCampaignWindow(d.toISOString(), campaign.starts_at, campaign.ends_at))
+          : isOutsideCampaignWindow(effectiveAt, campaign.starts_at, campaign.ends_at);
       if (scheduleMismatch) scheduleMismatchCount += 1;
 
       const utms = [
@@ -848,8 +853,12 @@ async function loadCampaignDetail(
       const scheduleMismatch = isOutsideCampaignWindow(email.scheduledAt, campaign.starts_at, campaign.ends_at);
       if (scheduleMismatch) scheduleMismatchCount += 1;
 
-      const detectedUtm = email.utmCampaign ? email.utmCampaign.trim().toLowerCase() : null;
-      const utmMatches = detectedUtm === null || detectedUtm === canonicalUtm;
+      const resolvedEmailUtm = resolveEmailUtmParams(
+        { utmEnabled: email.utmEnabled, utmCampaign: email.utmCampaign },
+        { name: email.name },
+      );
+      const detectedUtm = resolvedEmailUtm ? resolvedEmailUtm.utm_campaign.trim().toLowerCase() : null;
+      const utmMatches = resolvedEmailUtm !== null && detectedUtm === canonicalUtm;
       if (!utmMatches) utmMismatchCount += 1;
 
       return {
@@ -1072,7 +1081,8 @@ async function loadCampaignDetail(
         createdAt: raw.created_at.toISOString(),
       };
     }
-    const needsApproval = promo.status !== 'active';
+    const isExhausted = promo.maxTotalUses !== null && promo.redemptionCount >= promo.maxTotalUses;
+    const needsApproval = promo.status !== 'active' || isExhausted;
     if (needsApproval) inactivePromoCodes += 1;
     const scheduleMismatch =
       isOutsideCampaignWindow(promo.startsAt, campaign.starts_at, campaign.ends_at) ||
