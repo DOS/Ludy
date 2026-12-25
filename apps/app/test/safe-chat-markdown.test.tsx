@@ -96,6 +96,15 @@ describe('SafeChatMarkdown (#12954)', () => {
     expect(html).toContain('[phish](https://evil.example/steal)');
   });
 
+  it('preserves ordered list start numbers across separated blocks', () => {
+    const html = renderToStaticMarkup(<SafeChatMarkdown text={'1. Prepare\n\n2. Execute\n3. Verify'} />);
+    expect(html).toContain('<ol class=');
+    expect(html).toContain('start="2"');
+    expect(html).toContain('<li>Prepare</li>');
+    expect(html).toContain('<li>Execute</li>');
+    expect(html).toContain('<li>Verify</li>');
+  });
+
   it('handles unclosed fenced code blocks gracefully during streaming', () => {
     const html = renderToStaticMarkup(<SafeChatMarkdown text={'```ts\nconst ok = true;'} />);
     expect(html).toContain('<pre ');

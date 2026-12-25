@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Strictly XSS-safe, dependency-free, O(N) Markdown-to-React renderer for Vy chat bubbles (#12954, ADR-0018).
-// Never uses dangerouslySetInnerHTML, never parses raw HTML, and never turns AI output into clickable links.
+// Never injects raw HTML strings, never parses raw HTML, and never turns AI output into clickable links.
 import { Fragment, type ReactNode } from 'react';
 
 function stripUnsafeControls(text: string): string {
@@ -126,12 +126,14 @@ function renderInlineNodes(text: string, keyPrefix: string, options: InlineOptio
         if (close !== -1) {
           flushPlain(i);
           const inner = text.slice(i + 2, close);
+          const idx = keyIdx++;
+          const childNodes = renderInlineNodes(inner, `${keyPrefix}-b${idx}`, {
+            allowBold: false,
+            allowItalic: options.allowItalic,
+          });
           nodes.push(
-            <strong key={`${keyPrefix}-b-${keyIdx++}`} className="font-semibold text-foreground">
-              {renderInlineNodes(inner, `${keyPrefix}-b${keyIdx}`, {
-                allowBold: false,
-                allowItalic: options.allowItalic,
-              })}
+            <strong key={`${keyPrefix}-b-${idx}`} className="font-semibold text-foreground">
+              {childNodes}
             </strong>,
           );
           i = close + 2;
@@ -150,12 +152,14 @@ function renderInlineNodes(text: string, keyPrefix: string, options: InlineOptio
         if (close !== -1) {
           flushPlain(i);
           const inner = text.slice(i + 1, close);
+          const idx = keyIdx++;
+          const childNodes = renderInlineNodes(inner, `${keyPrefix}-e${idx}`, {
+            allowBold: options.allowBold,
+            allowItalic: false,
+          });
           nodes.push(
-            <em key={`${keyPrefix}-e-${keyIdx++}`} className="italic">
-              {renderInlineNodes(inner, `${keyPrefix}-e${keyIdx}`, {
-                allowBold: options.allowBold,
-                allowItalic: false,
-              })}
+            <em key={`${keyPrefix}-e-${idx}`} className="italic">
+              {childNodes}
             </em>,
           );
           i = close + 1;
@@ -178,7 +182,7 @@ function renderInlineNodes(text: string, keyPrefix: string, options: InlineOptio
 const FENCE_OPEN_RE = /^ {0,3}(`{3,})[^`]*$/;
 const HEADING_RE = /^ {0,3}(#{1,3})\s+(.+)$/;
 const BULLET_RE = /^ {0,3}[-*]\s+(.+)$/;
-const ORDERED_RE = /^ {0,3}\d+\.\s+(.+)$/;
+const ORDERED_RE = /^ {0,3}(\d+)\.\s+(.+)$/;
 
 export function SafeChatMarkdown({ text }: { text: string }) {
   const cleaned = stripUnsafeControls(text).replace(/\r\n|\r/g, '\n');
@@ -187,6 +191,7 @@ export function SafeChatMarkdown({ text }: { text: string }) {
   let paragraphLines: string[] = [];
   let ulItems: string[] = [];
   let olItems: string[] = [];
+  let olStart = 1;
   let keyIdx = 0;
 
   const flushParagraph = () => {
@@ -226,11 +231,14 @@ export function SafeChatMarkdown({ text }: { text: string }) {
     }
     if (olItems.length > 0) {
       const currentItems = olItems;
+      const startNum = olStart;
       olItems = [];
+      olStart = 1;
       const blockKey = `ol-${keyIdx++}`;
       blocks.push(
         <ol
           key={blockKey}
+          start={startNum !== 1 ? startNum : undefined}
           className="list-decimal space-y-1 pl-5 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere]"
         >
           {currentItems.map((item, itemIdx) => (
@@ -314,7 +322,11 @@ export function SafeChatMarkdown({ text }: { text: string }) {
     if (ordered) {
       flushParagraph();
       if (ulItems.length > 0) flushLists();
-      olItems.push(ordered[1]!);
+      if (olItems.length === 0) {
+        const parsed = Number.parseInt(ordered[1]!, 10);
+        olStart = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+      }
+      olItems.push(ordered[2]!);
       idx += 1;
       continue;
     }
