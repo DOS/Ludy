@@ -1649,6 +1649,7 @@ export interface CrmGroupSessionRegistrationTable {
   waitlist_offered_by: string | null;
   cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   cancelled_by: string | null;
+  cancel_reason: string | null;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;

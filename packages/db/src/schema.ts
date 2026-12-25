@@ -1700,6 +1700,8 @@ export const CRM_GROUP_SESSION_REGISTRATION_SOURCES = ['public', 'staff'] as con
 export type CrmGroupSessionRegistrationSource = (typeof CRM_GROUP_SESSION_REGISTRATION_SOURCES)[number];
 export const CRM_GROUP_SESSION_DEPOSIT_STATUSES = ['none', 'pending', 'paid', 'waived'] as const;
 export type CrmGroupSessionDepositStatus = (typeof CRM_GROUP_SESSION_DEPOSIT_STATUSES)[number];
+export const CRM_GROUP_SESSION_CANCEL_REASONS = ['hold_expired', 'guest', 'staff', 'erased'] as const;
+export type CrmGroupSessionCancelReason = (typeof CRM_GROUP_SESSION_CANCEL_REASONS)[number];
 export type CrmGroupSessionTable = Refine<
   G.CrmGroupSessionTable,
   { location_kind: Generated<(typeof EVENT_TYPE_LOCATION_KINDS)[number]>; status: Generated<CrmGroupSessionStatus> }
@@ -1710,6 +1712,7 @@ export type CrmGroupSessionRegistrationTable = Refine<
     status: Generated<CrmGroupSessionRegistrationStatus>;
     source: Generated<CrmGroupSessionRegistrationSource>;
     deposit_status: Generated<CrmGroupSessionDepositStatus>;
+    cancel_reason: CrmGroupSessionCancelReason | null;
   }
 >;
 // The CRM pipeline (#2225, #11193, #11938): up to 5 active pipelines per org, each with ordered stages (open, won, lost); currency references ludy_kernel.currency.

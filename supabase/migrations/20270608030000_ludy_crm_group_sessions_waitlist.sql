@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.group_session_registration (
   waitlist_offered_by uuid REFERENCES ludy_kernel.user_account (id) ON DELETE SET NULL,
   cancelled_at timestamptz,
   cancelled_by uuid REFERENCES ludy_kernel.user_account (id) ON DELETE SET NULL,
+  cancel_reason text CHECK (cancel_reason IS NULL OR cancel_reason IN ('hold_expired', 'guest', 'staff', 'erased')),
   created_by uuid REFERENCES ludy_kernel.user_account (id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_by uuid REFERENCES ludy_kernel.user_account (id) ON DELETE SET NULL,
@@ -425,6 +426,7 @@ BEGIN
   UPDATE ludy_crm.group_session_registration
   SET status = 'cancelled',
       cancelled_at = v_now,
+      cancel_reason = 'hold_expired',
       updated_at = v_now
   WHERE org_id = v_org
     AND session_id = v_session.id
@@ -835,6 +837,7 @@ BEGIN
     SET status = 'cancelled',
         waitlist_position = NULL,
         cancelled_at = v_now,
+        cancel_reason = 'guest',
         updated_at = v_now
     WHERE org_id = v_org
       AND id = v_reg.id

@@ -816,6 +816,85 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     const wakeAfter = await rt.query<EngageWakeGroupSessions>('crm.wake.group_sessions', {}, { actor: mcpActor, orgId });
     expect(wakeAfter.openings).toHaveLength(0);
 
+    // Rescheduling the session via crm.group_session.update updates title/startsAt/endsAt in public status polling.
+    const rescheduledStart = new Date(Date.now() + 9 * 86_400_000).toISOString();
+    const rescheduledEnd = new Date(Date.now() + 9 * 86_400_000 + 90 * 60_000).toISOString();
+    await rt.execute(
+      'crm.group_session.update',
+      { sessionId: session.id, title: 'Deposit Guard Rescheduled', startsAt: rescheduledStart, endsAt: rescheduledEnd },
+      { actor, orgId },
+    );
+    const rescheduledStatus = await groupSessionPublicStatus(rt, slug, groupType.slug, { sessionToken: reg1!.token });
+    expect(rescheduledStatus?.title).toBe('Deposit Guard Rescheduled');
+    expect(rescheduledStatus?.startsAt).toBe(rescheduledStart);
+    expect(rescheduledStatus?.endsAt).toBe(rescheduledEnd);
+
+    // Guest who self-cancels after deposit expiry (cancel_reason = 'guest') is NOT re-confirmed by mark_deposit_paid.
+    const reg4 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
+      sessionId: session.id,
+      name: 'Guest Four',
+      email: 'four@guards.test',
+    });
+    // reg4 joined waitlist behind w1/w2; promote reg4 into a separate scheduled session with deposit to test guest cancel after expiry.
+    const session2 = await rt.execute<GroupSessionView>(
+      'crm.group_session.create',
+      {
+        eventTypeId: groupType.id,
+        title: 'Cancelled Session Deposit Test',
+        startsAt: new Date(Date.now() + 10 * 86_400_000).toISOString(),
+        endsAt: new Date(Date.now() + 10 * 86_400_000 + 60 * 60_000).toISOString(),
+        maxAttendees: 2,
+        waitlistEnabled: true,
+      },
+      { actor, orgId },
+    );
+    expect(reg4).toBeTruthy();
+    const guestCancelReg = await groupSessionPublicRegister(rt, slug, groupType.slug, {
+      sessionId: session2.id,
+      name: 'Late Self Cancel',
+      email: 'selfcancel@guards.test',
+    });
+    const lateTransferReg = await groupSessionPublicRegister(rt, slug, groupType.slug, {
+      sessionId: session2.id,
+      name: 'Late Transfer On Cancelled Session',
+      email: 'latetransfer@guards.test',
+    });
+    expect(guestCancelReg!.status).toBe('confirmed');
+    expect(lateTransferReg!.status).toBe('confirmed');
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.group_session_registration
+            SET deposit_expires_at = pg_catalog.now() - interval '2 minutes'
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, guestCancelReg!.registrationId],
+      );
+    });
+    // Guest deliberately self-cancels after expiry before any sweep -> cancel_reason = 'guest'.
+    await groupSessionPublicCancel(rt, slug, groupType.slug, { sessionToken: guestCancelReg!.token, action: 'cancel' });
+    const guestCancelPaid = await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.mark_deposit_paid',
+      { registrationId: guestCancelReg!.registrationId },
+      { actor, orgId },
+    );
+    expect(guestCancelPaid.status).toBe('cancelled');
+    expect(guestCancelPaid.depositStatus).toBe('paid');
+
+    // Cancel session2 -> recording a late bank transfer on lateTransferReg still succeeds without restoring a seat.
+    await rt.execute('crm.group_session.cancel', { sessionId: session2.id }, { actor, orgId });
+    const cancelledSessionPaid = await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.mark_deposit_paid',
+      { registrationId: lateTransferReg!.registrationId },
+      { actor, orgId },
+    );
+    expect(cancelledSessionPaid.depositStatus).toBe('paid');
+    await expect(
+      rt.execute(
+        'crm.group_session.mark_deposit_paid',
+        { registrationId: lateTransferReg!.registrationId, waive: true },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_NOT_SCHEDULED', status: 409 });
+
     // Once the session starts (starts_at <= now()), public self-cancellation is refused with 409 GROUP_SESSION_CLOSED.
     await admin(async (c) => {
       await c.query(

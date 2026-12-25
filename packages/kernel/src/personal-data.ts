@@ -6834,7 +6834,8 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
       add('ludy_crm.booking.prep_points', Number(b.prep_points));
     }
-    // Group session registrations (#12628, Wave H2): clear visitor fields and revoke public self-status token hash.
+    // Group session registrations (#12628, Wave H2): clear visitor fields, revoke public self-status token hash,
+    // and cancel erased waitlisted rows so they cannot block open seats for new public registrants.
     const groupRegMatch = sql<boolean>`(${match('email', 'r.email') ?? never} OR ${match('phone', 'r.phone') ?? never}${linkedPartyIds.length > 0 ? sql` OR r.party_id IN (SELECT lp.id FROM ludy_kernel.party lp WHERE lp.org_id = r.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person')` : sql``})`;
     const { rows: groupRegs } = await sql<{ id: string; visitor_name: boolean; email: boolean; phone: boolean; note: boolean }>`
       UPDATE ludy_crm.group_session_registration r
@@ -6843,13 +6844,17 @@ export const personalDataErase = defineCommand({
              phone = NULL,
              note = NULL,
              request_token_sha256 = NULL,
+             status = CASE WHEN r.status = 'waitlisted' THEN 'cancelled' ELSE r.status END,
+             waitlist_position = CASE WHEN r.status = 'waitlisted' THEN NULL ELSE r.waitlist_position END,
+             cancelled_at = CASE WHEN r.status = 'waitlisted' THEN COALESCE(r.cancelled_at, ${ctx.now}) ELSE r.cancelled_at END,
+             cancel_reason = CASE WHEN r.status = 'waitlisted' THEN 'erased' ELSE r.cancel_reason END,
              updated_at = ${ctx.now}
         FROM ludy_crm.group_session_registration o
        WHERE o.org_id = r.org_id
          AND o.id = r.id
          AND r.org_id = ${ctx.orgId}::uuid
          AND ${groupRegMatch}
-         AND (r.visitor_name IS NOT NULL OR r.email IS NOT NULL OR r.phone IS NOT NULL OR r.note IS NOT NULL OR r.request_token_sha256 IS NOT NULL)
+         AND (r.visitor_name IS NOT NULL OR r.email IS NOT NULL OR r.phone IS NOT NULL OR r.note IS NOT NULL OR r.request_token_sha256 IS NOT NULL OR r.status = 'waitlisted')
        RETURNING r.id,
                  o.visitor_name IS NOT NULL AS visitor_name,
                  o.email IS NOT NULL AS email,

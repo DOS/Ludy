@@ -720,7 +720,8 @@ function RosterSheet({
                   ) : (
                     <ul className="space-y-2">
                       {confirmedList.map((reg) => {
-                        const selectedPackId = packSelection[reg.id] ?? reg.eligiblePacks[0]?.packId ?? '';
+                        const selectedPackId =
+                          packSelection[reg.id] ?? (reg.partyId !== null ? (reg.eligiblePacks[0]?.packId ?? '') : '');
                         return (
                           <li
                             key={reg.id}
@@ -752,8 +753,18 @@ function RosterSheet({
                                   <Badge variant="outline">{t('roster.packRedeemedBadge')}</Badge>
                                 )}
                                 {reg.depositStatus !== 'none' && (
-                                  <Badge variant={reg.depositStatus === 'paid' ? 'success' : 'warning'}>
-                                    {t(`depositStatus.${reg.depositStatus}`)}
+                                  <Badge
+                                    variant={
+                                      session.status === 'cancelled' && reg.depositStatus === 'paid'
+                                        ? 'warning'
+                                        : reg.depositStatus === 'paid'
+                                          ? 'success'
+                                          : 'warning'
+                                    }
+                                  >
+                                    {session.status === 'cancelled' && reg.depositStatus === 'paid'
+                                      ? t('roster.refundNeededBadge')
+                                      : t(`depositStatus.${reg.depositStatus}`)}
                                     {reg.depositAmount ? ` · ${formatMoney(reg.depositAmount, locale, reg.depositCurrency || 'VND')}` : ''}
                                   </Badge>
                                 )}
@@ -869,6 +880,20 @@ function RosterSheet({
                                 )}
                               </div>
                             )}
+                            {editor && session.status === 'cancelled' && reg.depositStatus === 'pending' && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className={PHONE_TARGET}
+                                  disabled={markDeposit.isPending}
+                                  onClick={() => markDeposit.mutate({ registrationId: reg.id })}
+                                >
+                                  {t('roster.markDepositPaid')}
+                                </Button>
+                              </div>
+                            )}
                           </li>
                         );
                       })}
@@ -972,7 +997,9 @@ function RosterSheet({
                                 : t('roster.depositHoldExpiredBadge')}
                             </Badge>
                           </div>
-                          {editor && session.status === 'scheduled' && reg.depositStatus === 'pending' && (
+                          {editor &&
+                            (session.status === 'scheduled' || session.status === 'cancelled') &&
+                            reg.depositStatus === 'pending' && (
                             <div className="flex flex-wrap items-center gap-2">
                               <Button
                                 type="button"

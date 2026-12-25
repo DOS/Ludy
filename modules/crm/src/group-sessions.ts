@@ -381,6 +381,7 @@ async function expireOverduePendingDeposits(ctx: CommandContext, sessionId: stri
     UPDATE ludy_crm.group_session_registration
        SET status = 'cancelled',
            cancelled_at = ${ctx.now},
+           cancel_reason = 'hold_expired',
            updated_at = ${ctx.now}
      WHERE org_id = ${ctx.orgId}::uuid
        AND session_id = ${sessionId}::uuid
@@ -1482,6 +1483,7 @@ export const groupSessionCancelRegistration = defineCommand({
         waitlist_position: null,
         cancelled_at: ctx.now,
         cancelled_by: userId,
+        cancel_reason: 'staff',
         updated_by: userId,
         updated_at: ctx.now,
       })
@@ -1586,6 +1588,7 @@ export const groupSessionCheckIn = defineCommand({
 
     let nextServicePackId = lockedReg.service_pack_id;
     let nextCreditLedgerId = lockedReg.credit_ledger_id;
+    let creditUndoSkippedReason: string | null = null;
 
     if (
       (input.undoServicePackCredit === true || input.status === 'confirmed') &&
@@ -1599,7 +1602,12 @@ export const groupSessionCheckIn = defineCommand({
           actorUserId: userId,
         });
       } catch (error) {
-        if (!(error instanceof DomainError && error.code === 'SERVICE_PACK_ALREADY_UNDONE')) {
+        if (
+          error instanceof DomainError &&
+          (error.code === 'SERVICE_PACK_ALREADY_UNDONE' || error.code === 'SERVICE_PACK_CANCELLED')
+        ) {
+          creditUndoSkippedReason = error.code;
+        } else {
           throw error;
         }
       }
@@ -1719,6 +1727,7 @@ export const groupSessionCheckIn = defineCommand({
       registrationId: updated.id,
       status: input.status,
       servicePackRedeemed: nextCreditLedgerId !== null,
+      ...(creditUndoSkippedReason ? { creditUndoSkippedReason } : {}),
     });
     const eligibleMap = updated.party_id
       ? await loadEligiblePacksByParty(ctx, [updated.party_id], session.event_type_id, ctx.now.getTime())
@@ -1885,7 +1894,7 @@ export const groupSessionMarkDepositPaid = defineCommand({
       .forUpdate()
       .executeTakeFirstOrThrow();
     assertSessionHostAccess(ctx, userId, session.host_user_id);
-    if (session.status !== 'scheduled') {
+    if (session.status !== 'scheduled' && !(session.status === 'cancelled' && input.waive !== true)) {
       throw new DomainError('GROUP_SESSION_NOT_SCHEDULED', 409, 'Buổi học này không còn ở trạng thái mở lịch');
     }
 
@@ -1900,6 +1909,7 @@ export const groupSessionMarkDepositPaid = defineCommand({
         'deposit_expires_at',
         'cancelled_at',
         'cancelled_by',
+        'cancel_reason',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.registrationId)
@@ -1919,17 +1929,16 @@ export const groupSessionMarkDepositPaid = defineCommand({
     }
 
     const holdExpired =
+      session.status === 'scheduled' &&
       lockedReg.status === 'confirmed' &&
       lockedReg.deposit_expires_at !== null &&
       new Date(lockedReg.deposit_expires_at).getTime() <= ctx.now.getTime();
-    // Distinguish automatic hold-expiry cancellation (cancelled_by IS NULL and cancelled_at >= deposit_expires_at)
-    // from deliberate guest/staff cancellation so intentional cancellations stay cancelled and flag refund-needed.
+    // Only restore a seat for an automatic hold-expiry cancellation on a scheduled session; deliberate guest/staff
+    // cancellations and cancelled sessions record the transfer without re-confirming the guest so refunds are tracked.
     const wasExpiredHoldCancel =
+      session.status === 'scheduled' &&
       lockedReg.status === 'cancelled' &&
-      lockedReg.cancelled_by === null &&
-      lockedReg.deposit_expires_at !== null &&
-      lockedReg.cancelled_at !== null &&
-      new Date(lockedReg.cancelled_at).getTime() >= new Date(lockedReg.deposit_expires_at).getTime();
+      lockedReg.cancel_reason === 'hold_expired';
     const needsSeatRestore = wasExpiredHoldCancel || holdExpired;
     if (needsSeatRestore) {
       const confirmedCount = await countConfirmedSeats(ctx, session.id, ctx.now);
@@ -1948,7 +1957,7 @@ export const groupSessionMarkDepositPaid = defineCommand({
       updated = await ctx.trx
         .updateTable('ludy_crm.group_session_registration')
         .set({
-          ...(needsSeatRestore ? { status: 'confirmed', cancelled_at: null, cancelled_by: null } : {}),
+          ...(needsSeatRestore ? { status: 'confirmed', cancelled_at: null, cancelled_by: null, cancel_reason: null } : {}),
           deposit_status: nextStatus,
           deposit_paid_at: nextStatus === 'paid' ? ctx.now : null,
           deposit_expires_at: null,

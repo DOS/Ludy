@@ -1261,6 +1261,9 @@ function GroupSessionBook({
   if (registered) {
     const activeSessionStatus = liveStatus?.sessionStatus ?? 'scheduled';
     const activeStatus = liveStatus?.status ?? registered.status;
+    const activeTitle = liveStatus?.title ?? registered.title;
+    const activeStartsAt = liveStatus?.startsAt ?? registered.startsAt;
+    const activeEndsAt = liveStatus?.endsAt ?? registered.endsAt;
     const activeWaitlistPos = liveStatus ? liveStatus.waitlistPosition : registered.waitlistPosition;
     const activeDeposit = liveStatus ? liveStatus.deposit : registered.deposit;
     const activeLocationText =
@@ -1269,7 +1272,7 @@ function GroupSessionBook({
         : liveStatus
           ? liveStatus.locationText
           : registered.locationText;
-    const when = whenOf({ start: registered.startsAt, end: registered.endsAt }, zone, locale);
+    const when = whenOf({ start: activeStartsAt, end: activeEndsAt }, zone, locale);
     const isSessionCancelled = activeSessionStatus === 'cancelled';
     const showDepositPanel =
       activeDeposit !== null &&
@@ -1294,7 +1297,7 @@ function GroupSessionBook({
                   ? t('groupSessions.statusWaitlisted', { pos: String(activeWaitlistPos ?? 1) })
                   : t('groupSessions.statusConfirmed')}
           </Badge>
-          <h2 className="text-base font-semibold text-foreground">{registered.title}</h2>
+          <h2 className="text-base font-semibold text-foreground">{activeTitle}</h2>
           <p className="text-sm text-muted-foreground">{when}</p>
           {activeLocationText && <p className="text-xs text-muted-foreground">{activeLocationText}</p>}
         </div>
@@ -1320,7 +1323,7 @@ function GroupSessionBook({
           </Button>
           {!isSessionCancelled &&
             (activeStatus === 'confirmed' || activeStatus === 'waitlisted') &&
-            Date.parse(registered.startsAt) > Date.now() && (
+            Date.parse(activeStartsAt) > Date.now() && (
             <Button
               type="button"
               size="sm"
