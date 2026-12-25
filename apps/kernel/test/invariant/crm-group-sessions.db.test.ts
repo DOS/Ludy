@@ -533,11 +533,21 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     });
     expect(reg).not.toBeNull();
 
-    // Also link registration to partyId and create a survivor org session.
+    // Also link registration to partyId, send a waitlist offer mail row for linked-party erasure coverage,
+    // and create a survivor org session.
     await admin(async (c) => {
       await c.query(
         `UPDATE ludy_crm.group_session_registration SET party_id = $1::uuid WHERE org_id = $2::uuid AND id = $3::uuid`,
         [orgErase.partyId, orgErase.orgId, reg!.registrationId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.mail_message
+           (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_by)
+         VALUES
+           ($1::uuid, $2::uuid, 'transactional', 'crm.group_session.send_waitlist_offer', $3::uuid, 'crm.group_session_waitlist_offer',
+            $4, ludy_kernel.mail_address_hash($4), 'Linked party waitlist offer subject', '{"body":"Linked party secret body"}'::jsonb,
+            '<' || $2::text || '@ludy.test>', 'queued', $5::uuid)`,
+        [orgErase.orgId, randomUUID(), reg!.registrationId, orgErase.guestEmail, orgErase.owner],
       );
     });
     const etS = await createGroupEventType(orgSurvivor.orgId, orgSurvivor.owner, 'surv-class', 3, true);
@@ -581,6 +591,15 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
       expect(row.rows[0]?.phone).toBeNull();
       expect(row.rows[0]?.note).toBeNull();
       expect(row.rows[0]?.request_token_sha256).toBeNull();
+      const linkedMail = await c.query<{ payload: unknown; subject: string | null; to_address: string | null }>(
+        `SELECT payload, subject, to_address
+           FROM ludy_kernel.mail_message
+          WHERE org_id = $1::uuid AND source = 'crm.group_session.send_waitlist_offer' AND source_id = $2::uuid`,
+        [orgErase.orgId, reg!.registrationId],
+      );
+      expect(linkedMail.rows[0]?.payload).toBeNull();
+      expect(linkedMail.rows[0]?.subject).toBeNull();
+      expect(linkedMail.rows[0]?.to_address).toBeNull();
     });
 
     // Revoked capability token no longer works on public status lookup.
@@ -604,6 +623,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     expect(regWaitUnlinked?.status).toBe('waitlisted');
 
     const proposalId = randomUUID();
+    const waitMailId = randomUUID();
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
@@ -618,6 +638,15 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
           }),
           orgErase.owner,
         ],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.mail_message
+           (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_by)
+         VALUES
+           ($1::uuid, $2::uuid, 'transactional', 'crm.group_session.send_waitlist_offer', $3::uuid, 'crm.group_session_waitlist_offer',
+            $4, ludy_kernel.mail_address_hash($4), 'Unlinked email offer subject', '{"body":"Unlinked email secret body"}'::jsonb,
+            '<' || $2::text || '@ludy.test>', 'queued', $5::uuid)`,
+        [orgErase.orgId, waitMailId, regWaitUnlinked!.registrationId, unlinkedEmail, orgErase.owner],
       );
     });
 
@@ -652,9 +681,54 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
       );
       expect(propRow.rows[0]?.status).toBe('rejected');
       expect(propRow.rows[0]?.payload).toEqual({ erased: true });
+
+      const mailRow = await c.query<{ payload: unknown; subject: string | null; to_address: string | null }>(
+        `SELECT payload, subject, to_address FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgErase.orgId, waitMailId],
+      );
+      expect(mailRow.rows[0]?.payload).toBeNull();
+      expect(mailRow.rows[0]?.subject).toBeNull();
+      expect(mailRow.rows[0]?.to_address).toBeNull();
     });
 
-    // Freeing a seat after erasing the waitlisted guest allows a new public guest to get a confirmed seat directly.
+    // Phone-based PDPL erasure must ALSO scrub waitlist-offer mail payload, subject, and to_address.
+    const phoneOnlyGuestPhone = '0901234567';
+    const phoneOnlyEmail = 'phone-erase-guest@pdpl.test';
+    const regPhoneWait = await groupSessionPublicRegister(rt, orgErase.slug, et.slug, {
+      sessionId: session.id,
+      name: 'Phone Waitlist Guest',
+      email: phoneOnlyEmail,
+      phone: phoneOnlyGuestPhone,
+    });
+    expect(regPhoneWait?.status).toBe('waitlisted');
+    const phoneMailId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.mail_message
+           (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_by)
+         VALUES
+           ($1::uuid, $2::uuid, 'transactional', 'crm.group_session.send_waitlist_offer', $3::uuid, 'crm.group_session_waitlist_offer',
+            $4, ludy_kernel.mail_address_hash($4), 'Phone erase offer subject', '{"body":"Phone erase secret body"}'::jsonb,
+            '<' || $2::text || '@ludy.test>', 'queued', $5::uuid)`,
+        [orgErase.orgId, phoneMailId, regPhoneWait!.registrationId, phoneOnlyEmail, orgErase.owner],
+      );
+    });
+    await rt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: phoneOnlyGuestPhone, idempotencyKey: randomUUID() },
+      { actor: asUser(orgErase.owner, true), orgId: orgErase.orgId },
+    );
+    await admin(async (c) => {
+      const phoneMailRow = await c.query<{ payload: unknown; subject: string | null; to_address: string | null }>(
+        `SELECT payload, subject, to_address FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgErase.orgId, phoneMailId],
+      );
+      expect(phoneMailRow.rows[0]?.payload).toBeNull();
+      expect(phoneMailRow.rows[0]?.subject).toBeNull();
+      expect(phoneMailRow.rows[0]?.to_address).toBeNull();
+    });
+
+    // Freeing a seat after erasing the waitlisted guests allows a new public guest to get a confirmed seat directly.
     await groupSessionPublicCancel(rt, orgErase.slug, et.slug, { sessionToken: regFiller!.token, action: 'cancel' });
     const regAfterErase = await groupSessionPublicRegister(rt, orgErase.slug, et.slug, {
       sessionId: session.id,
@@ -694,7 +768,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
         `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
       );
       expect(r.rows[0]?.outcome).toBe('ok');
-      expect(r.rows[0]?.counts.deleted['ludy_crm.group_session_registration']).toBe(4);
+      expect(r.rows[0]?.counts.deleted['ludy_crm.group_session_registration']).toBe(5);
       expect(r.rows[0]?.counts.deleted['ludy_crm.group_session']).toBe(1);
       await wClient.query('COMMIT');
     } finally {

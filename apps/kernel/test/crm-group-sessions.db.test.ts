@@ -564,6 +564,22 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(linkedCheckIn.partyId).toBe(otherPartyId);
     expect(linkedCheckIn.servicePackId).toBe(otherPack.id);
     expect(linkedCheckIn.creditLedgerId).not.toBeNull();
+
+    // Cancelling the session automatically returns prepaid service pack credits redeemed at check-in.
+    await rt.execute('crm.group_session.cancel', { sessionId: session.id }, { actor, orgId });
+    const otherPackAfterCancel = await rt.query<CustomerServicePackDetail>(
+      'crm.service_pack.get',
+      { packId: otherPack.id },
+      { actor, orgId },
+    );
+    expect(otherPackAfterCancel.pack.remainingSessions).toBe(otherPack.totalSessions);
+    const detailAfterCancel = await rt.query<GroupSessionDetailView>(
+      'crm.group_session.get',
+      { sessionId: session.id },
+      { actor, orgId },
+    );
+    const pubRowAfterCancel = detailAfterCancel.registrations.find((r) => r.id === pubReg!.registrationId);
+    expect(pubRowAfterCancel?.creditLedgerId).toBeNull();
   });
 
   it('drafts and sends grounded Dy waitlist offer emails and Uy workshop promo copy with AI off', async () => {
@@ -924,6 +940,47 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
         { actor, orgId },
       ),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_NOT_SCHEDULED', status: 409 });
+
+    // Late deposit on an expired hold when the guest has already re-registered with the same email:
+    // records depositStatus = 'paid' on the cancelled expired-hold row for refund instead of colliding with 409 DUPLICATE_EMAIL.
+    const session3 = await rt.execute<GroupSessionView>(
+      'crm.group_session.create',
+      {
+        eventTypeId: groupType.id,
+        title: 'Re-register Late Deposit Test',
+        startsAt: new Date(Date.now() + 11 * 86_400_000).toISOString(),
+        endsAt: new Date(Date.now() + 11 * 86_400_000 + 60 * 60_000).toISOString(),
+        maxAttendees: 3,
+        waitlistEnabled: true,
+      },
+      { actor, orgId },
+    );
+    const oldReg = await groupSessionPublicRegister(rt, slug, groupType.slug, {
+      sessionId: session3.id,
+      name: 'Repeat Guest',
+      email: 'repeat@guards.test',
+    });
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.group_session_registration
+            SET deposit_expires_at = pg_catalog.now() - interval '5 minutes'
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, oldReg!.registrationId],
+      );
+    });
+    const newReg = await groupSessionPublicRegister(rt, slug, groupType.slug, {
+      sessionId: session3.id,
+      name: 'Repeat Guest',
+      email: 'repeat@guards.test',
+    });
+    expect(newReg!.status).toBe('confirmed');
+    const dupLatePaid = await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.mark_deposit_paid',
+      { registrationId: oldReg!.registrationId },
+      { actor, orgId },
+    );
+    expect(dupLatePaid.status).toBe('cancelled');
+    expect(dupLatePaid.depositStatus).toBe('paid');
 
     // Once the session starts (starts_at <= now()), public bookingPage omits it and public self-cancellation returns 409 GROUP_SESSION_CLOSED.
     await admin(async (c) => {

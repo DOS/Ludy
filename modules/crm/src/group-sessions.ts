@@ -1248,6 +1248,49 @@ export const groupSessionCancel = defineCommand({
       throw new DomainError('GROUP_SESSION_NOT_SCHEDULED', 409, 'Không thể hủy buổi học đã hoàn thành');
     }
 
+    // Return any prepaid service pack credits already redeemed at check-in so cancelling the session never strands them.
+    const redeemedRegs = await ctx.trx
+      .selectFrom('ludy_crm.group_session_registration')
+      .select(['id', 'service_pack_id', 'credit_ledger_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('session_id', '=', session.id)
+      .where('service_pack_id', 'is not', null)
+      .where('credit_ledger_id', 'is not', null)
+      .forUpdate()
+      .execute();
+    let packsUndoneCount = 0;
+    for (const reg of redeemedRegs) {
+      if (!reg.service_pack_id || !reg.credit_ledger_id) continue;
+      try {
+        await undoPackInTrx(ctx, {
+          packId: reg.service_pack_id,
+          ledgerEntryId: reg.credit_ledger_id,
+          actorUserId: userId,
+        });
+        packsUndoneCount += 1;
+      } catch (error) {
+        if (
+          !(
+            error instanceof DomainError &&
+            (error.code === 'SERVICE_PACK_ALREADY_UNDONE' || error.code === 'SERVICE_PACK_CANCELLED')
+          )
+        ) {
+          throw error;
+        }
+      }
+      await ctx.trx
+        .updateTable('ludy_crm.group_session_registration')
+        .set({
+          service_pack_id: null,
+          credit_ledger_id: null,
+          updated_by: userId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', reg.id)
+        .execute();
+    }
+
     await ctx.trx
       .updateTable('ludy_crm.group_session')
       .set({
@@ -1275,7 +1318,11 @@ export const groupSessionCancel = defineCommand({
         .execute();
     }
 
-    ctx.audit({ groupSessionId: session.id, status: 'cancelled' });
+    ctx.audit({
+      groupSessionId: session.id,
+      status: 'cancelled',
+      ...(packsUndoneCount > 0 ? { packsUndoneCount } : {}),
+    });
     return loadSessionView(ctx, session.id, ctx.now.getTime());
   },
 });
@@ -1927,6 +1974,7 @@ export const groupSessionMarkDepositPaid = defineCommand({
       .selectFrom('ludy_crm.group_session_registration')
       .select([
         'id',
+        'email',
         'status',
         'deposit_status',
         'deposit_amount',
@@ -1968,15 +2016,33 @@ export const groupSessionMarkDepositPaid = defineCommand({
     let recordExpiredWithoutSeat = false;
     if (restoreSeat) {
       const confirmedCount = await countConfirmedSeats(ctx, session.id, ctx.now);
-      if (confirmedCount >= session.max_attendees) {
+      let hasActiveDuplicateEmail = false;
+      if (lockedReg.email) {
+        const emailLower = lockedReg.email.trim().toLowerCase();
+        const { rows: dupRows } = await sql<{ id: string }>`
+          SELECT id
+            FROM ludy_crm.group_session_registration
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND session_id = ${session.id}::uuid
+             AND id <> ${lockedReg.id}::uuid
+             AND status IN ('confirmed', 'waitlisted', 'checked_in', 'no_show')
+             AND email IS NOT NULL
+             AND lower(trim(email)) = ${emailLower}
+           LIMIT 1
+        `.execute(ctx.trx);
+        hasActiveDuplicateEmail = dupRows.length > 0;
+      }
+      if (confirmedCount >= session.max_attendees || hasActiveDuplicateEmail) {
         if (input.waive === true) {
-          throw new DomainError(
-            'GROUP_SESSION_DEPOSIT_HOLD_EXPIRED',
-            409,
-            'Giữ chỗ đặt cọc đã hết hạn hoặc bị hủy và buổi học hiện đã đủ người; cần hoàn tiền cho khách hàng',
-          );
+          throw hasActiveDuplicateEmail
+            ? new DomainError('GROUP_SESSION_DUPLICATE_EMAIL', 409, 'Email này đã có lượt đăng ký hoạt động khác trong buổi học')
+            : new DomainError(
+                'GROUP_SESSION_DEPOSIT_HOLD_EXPIRED',
+                409,
+                'Giữ chỗ đặt cọc đã hết hạn hoặc bị hủy và buổi học hiện đã đủ người; cần hoàn tiền cho khách hàng',
+              );
         }
-        // Record late bank transfer as paid on the cancelled expired-hold row without overselling so refunds stay tracked.
+        // Record late bank transfer as paid on the cancelled expired-hold row without overselling or colliding with a newer registration.
         restoreSeat = false;
         recordExpiredWithoutSeat = true;
       }

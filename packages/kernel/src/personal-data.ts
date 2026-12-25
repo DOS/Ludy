@@ -6866,6 +6866,31 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.group_session_registration.phone', Number(gr.phone));
       add('ludy_crm.group_session_registration.note', Number(gr.note));
     }
+    if (groupRegs.length > 0) {
+      // Scrub queued/sent waitlist-offer mail payload, subject, and recipient address for erased registrations (#12628).
+      const { rows: clearedWaitlistMails } = await sql<{
+        had_payload: boolean;
+        had_subject: boolean;
+        had_to_address: boolean;
+      }>`
+        UPDATE ludy_kernel.mail_message m
+           SET payload = NULL,
+               subject = NULL,
+               to_address = NULL
+          FROM ludy_kernel.mail_message o
+         WHERE o.org_id = m.org_id
+           AND o.id = m.id
+           AND m.org_id = ${ctx.orgId}::uuid
+           AND m.source = 'crm.group_session.send_waitlist_offer'
+           AND m.source_id = ANY(${groupRegs.map((gr) => gr.id)}::uuid[])
+           AND (m.payload IS NOT NULL OR m.subject IS NOT NULL OR m.to_address IS NOT NULL)
+        RETURNING o.payload IS NOT NULL AS had_payload,
+                  o.subject IS NOT NULL AS had_subject,
+                  o.to_address IS NOT NULL AS had_to_address`.execute(ctx.trx);
+      add('ludy_kernel.mail_message.payload', clearedWaitlistMails.filter((m) => m.had_payload).length);
+      add('ludy_kernel.mail_message.subject', clearedWaitlistMails.filter((m) => m.had_subject).length);
+      add('ludy_kernel.mail_message.to_address', clearedWaitlistMails.filter((m) => m.had_to_address).length);
+    }
     // CRM Target Account, Contact Lifecycle Stage notes & tags (#9551 Slice 2, #11198): clear notes and tags on erased person parties (free-text mention redaction runs inside !shortNumber below).
     if (linkedPartyIds.length > 0) {
       const { rows: clearedPersonProfiles } = await sql<{ had_notes: boolean; had_tags: boolean }>`
