@@ -1730,6 +1730,10 @@ describe('Stage 43 S43-4: Hygiene, Zero Workspace Imports, minHeight: 48 Primiti
     const tEn = createTranslator('en');
     expect(tVi('hr.jobPay.actions.approveMfa')).toBe('Duyệt (MFA)');
     expect(tEn('hr.jobPay.actions.approveMfa')).toBe('Approve (MFA)');
+    expect(tVi('hr.jobPay.actions.approvedScheduledSuccess')).toMatch(/áp dụng/iu);
+    expect(tVi('hr.jobPay.actions.approvedScheduledSuccess')).toMatch(/bảng lương/iu);
+    expect(tEn('hr.jobPay.actions.approvedScheduledSuccess')).toMatch(/must apply this change/i);
+    expect(tEn('hr.jobPay.actions.approvedScheduledSuccess')).toMatch(/payroll/i);
     expect(tVi('hr.ops.feed.items.hr-job-pay-change-pending-approval')).toContain('chờ duyệt');
     expect(tEn('hr.ops.feed.items.hr-job-pay-change-pending-approval')).toContain('awaiting approval');
   });

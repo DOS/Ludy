@@ -356,12 +356,15 @@ export const ORG_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'system
 export type OrgCoworkerKey = (typeof ORG_COWORKER_KEYS)[number];
 export const ORG_COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
 export type OrgCoworkerEntitlementStatus = (typeof ORG_COWORKER_ENTITLEMENT_STATUSES)[number];
+export const ORG_COWORKER_ENTITLEMENT_GRANT_MODES = ['company', 'member'] as const;
+export type OrgCoworkerEntitlementGrantMode = (typeof ORG_COWORKER_ENTITLEMENT_GRANT_MODES)[number];
 
 export type OrgCoworkerEntitlementTable = Refine<
   G.KernelOrgCoworkerEntitlementTable,
   {
     coworker_key: OrgCoworkerKey;
     status: OrgCoworkerEntitlementStatus;
+    external_grant_mode: Generated<OrgCoworkerEntitlementGrantMode>;
   }
 >;
 

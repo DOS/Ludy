@@ -7899,6 +7899,7 @@ export interface KernelOrgCoworkerEntitlementTable {
   external_grant_id: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
+  external_grant_mode: Generated<string>;
 }
 
 /** ludy_kernel.org_external_link */

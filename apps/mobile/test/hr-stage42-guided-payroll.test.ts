@@ -189,6 +189,7 @@ function makeGuidedState(
         attendancePayReady: true,
         unsyncedCommissions: 2,
         globalDeductionRulesCount: 0,
+        scheduledPayChangesDue: 0,
       },
       onboardingBlockers: [
         {
@@ -545,6 +546,27 @@ describe('Stage 42 S42-4: VN + Global Parity, 3-Step Logic, Decimal Formatting &
       expect(guidedSourceLabelKey(item.kind)).toMatch(/^hr\.payrollClose\.guided\.source\./);
       expect(['success', 'warn', 'info']).toContain(guidedSourceStatusTone(item.status));
     }
+
+    // #12651: due scheduled pay changes surface as pending source item on both VN and Global
+    const dueSources = { ...state.inputs.sources, scheduledPayChangesDue: 2 };
+    const dueItem = buildGuidedSourceItems(dueSources, 'vn').find(
+      (i) => i.kind === 'scheduled_pay_changes',
+    );
+    expect(dueItem).toEqual({
+      kind: 'scheduled_pay_changes',
+      status: 'pending',
+      pendingCount: 2,
+      syncedCount: 0,
+    });
+    const cleanItem = buildGuidedSourceItems(state.inputs.sources, 'global').find(
+      (i) => i.kind === 'scheduled_pay_changes',
+    );
+    expect(cleanItem).toEqual({
+      kind: 'scheduled_pay_changes',
+      status: 'ready',
+      pendingCount: 0,
+      syncedCount: 0,
+    });
   });
 
   it('preserves decimal string precision without JS float rounding and has zero VN leakage on Global brief', () => {
@@ -1015,6 +1037,7 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
       ['HR_RUN_NOT_DRAFT', 409, 'run-not-draft'],
       ['HR_RUN_CHANGED', 409, 'run-changed'],
       ['HR_RUN_STALE', 409, 'run-stale'],
+      ['HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE', 409, 'scheduled-pay-changes-due'],
       ['HR_RUN_EMPTY', 422, 'run-empty'],
       ['HR_RUN_HAS_REFUSED', 422, 'run-has-refused'],
       ['HR_FLAGS_NOT_ACCEPTED', 422, 'flags-not-accepted'],
@@ -1283,7 +1306,13 @@ describe('Stage 42 S42-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
       'utf8',
     );
     expect(opsCmdSrc).toContain('onFocusSelfOnboarding: handleFocusSelfOnboarding');
+    expect(opsCmdSrc).toContain('onFocusJobPayChange={sectionProps.onFocusJobPayChange}');
     expect(opsCmdSrc).toContain('setSelfOnboardingFocusFilter(null)');
+    const payrollCloseSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrPayrollCloseSection.tsx'),
+      'utf8',
+    );
+    expect(payrollCloseSrc).toContain('onFocusScheduledPayChanges');
 
     // When only a prior approved run exists, selecting NEW_CURRENT_MONTH_RUN_SENTINEL clears effectiveRunId and keeps entity
     const priorApprovedRun = {

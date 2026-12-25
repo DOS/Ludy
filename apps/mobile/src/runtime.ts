@@ -53,6 +53,12 @@ import {
 import { sharedBoqIdempotencyStore } from './screens/teamwork/boq-model.ts';
 import { sharedSubcontractsIdempotencyStore } from './screens/teamwork/subcontracts-model.ts';
 import {
+  bindMaterialReceiptsQueueSessionWipe,
+  createTeamworkMaterialReceiptsQueue,
+  sharedMaterialReceiptsIdempotencyStore,
+  type TeamworkMaterialReceiptsQueue,
+} from './screens/teamwork/materials-model.ts';
+import {
   bindFieldOpsCacheSessionWipe,
   createTeamworkFieldOpsCache,
   type TeamworkFieldOpsCache,
@@ -127,6 +133,8 @@ export const teamworkManagerApprovalsCache: TeamworkManagerApprovalsCache =
   createTeamworkManagerApprovalsCache(secureKeyValue);
 export const teamworkSopCache: TeamworkSopCache = createTeamworkSopCache(secureKeyValue);
 export const teamworkCaptureQueue: TeamworkCaptureQueue = createTeamworkCaptureQueue(secureKeyValue);
+export const teamworkMaterialsQueue: TeamworkMaterialReceiptsQueue =
+  createTeamworkMaterialReceiptsQueue(secureKeyValue);
 export const teamworkPhotoQueue: TeamworkPhotoQueue = createTeamworkPhotoQueue(secureKeyValue);
 export const teamworkTimeQueue: TeamworkTimeQueue = createTeamworkTimeQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
@@ -314,6 +322,10 @@ export const teamworkSiteLogPhotoController: SiteLogPhotoUploadController =
 bindSiteLogsCacheSessionWipe(session, teamworkSiteLogsCache, () => {
   sharedSiteLogsIdempotencyStore.clearAll();
   void teamworkSiteLogPhotoController.clearAll();
+});
+
+bindMaterialReceiptsQueueSessionWipe(session, teamworkMaterialsQueue, () => {
+  sharedMaterialReceiptsIdempotencyStore.clearAll();
 });
 
 // What the phone keeps of a recording once the queue is done with it: failed entries expire after 7 days, and a file no entry names goes after a grace period (#5867).

@@ -96,6 +96,7 @@ const DEFAULT_OPS_SECTIONS: HrOpsSectionMap = {
       initialGuidedRunId={sectionProps.initialGuidedRunId}
       guidedFocusSignal={sectionProps.guidedFocusSignal}
       onFocusSelfOnboarding={sectionProps.onFocusSelfOnboarding}
+      onFocusJobPayChange={sectionProps.onFocusJobPayChange}
       onScopeRevoked={sectionProps.onScopeRevoked}
     />
   ),

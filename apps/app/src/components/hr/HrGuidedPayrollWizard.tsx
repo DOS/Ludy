@@ -184,9 +184,18 @@ export function buildEmployeesMissingDocsHref(orgSlug: string | undefined): stri
   return '/hr/employees?missing=payroll_blocking';
 }
 
+export function buildScheduledPayChangesHref(orgSlug: string | undefined): string {
+  const trimmed = orgSlug?.trim() ?? '';
+  if (trimmed !== '') {
+    return `/${encodeURIComponent(trimmed)}/hr/employees?tab=directory&filter=scheduled_changes`;
+  }
+  return '/hr/employees?tab=directory&filter=scheduled_changes';
+}
+
 function isConflictStatusError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const e = error as { status?: unknown; code?: unknown };
+  if (e.code === 'HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE') return false;
   return (
     e.status === 409 ||
     e.code === 'CONFLICT' ||
@@ -744,6 +753,15 @@ export function HrGuidedPayrollWizard({
         setAcceptFlags(false);
         setApproveConflictError(true);
         await invalidateAll();
+        return;
+      }
+      if (
+        err &&
+        typeof err === 'object' &&
+        (err as { code?: unknown }).code === 'HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE'
+      ) {
+        setAcceptFlags(false);
+        await invalidateAll();
       }
     },
   });
@@ -859,6 +877,7 @@ export function HrGuidedPayrollWizard({
   };
 
   const employeesMissingHref = buildEmployeesMissingDocsHref(orgSlug);
+  const scheduledPayChangesHref = buildScheduledPayChangesHref(orgSlug);
 
   // Scoped transient results: only render if matching the currently active run
   const visibleSyncResult =
@@ -1151,6 +1170,32 @@ export function HrGuidedPayrollWizard({
             </div>
           )}
 
+          {/* Due Scheduled Pay Changes Blocker Callout */}
+          {data.inputs.sources.scheduledPayChangesDue > 0 && (
+            <Alert variant="destructive" data-testid="hr-guided-scheduled-pay-changes-due">
+              <AlertTitle>
+                {t('step1.scheduledPayChangesDueTitle', {
+                  count: String(data.inputs.sources.scheduledPayChangesDue),
+                })}
+              </AlertTitle>
+              <AlertDescription className="space-y-3">
+                <p className="text-xs">
+                  {t('step1.scheduledPayChangesDueHint', {
+                    count: String(data.inputs.sources.scheduledPayChangesDue),
+                    month: data.month,
+                  })}
+                </p>
+                <a
+                  href={scheduledPayChangesHref}
+                  className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                  data-testid="hr-guided-scheduled-pay-changes-link"
+                >
+                  {t('step1.scheduledPayChangesDueActionLink')}
+                </a>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {/* Stage 41 Onboarding Payroll Blockers Callout */}
           {data.inputs.onboardingBlockersTotal > 0 && (
             <div
@@ -1270,6 +1315,34 @@ export function HrGuidedPayrollWizard({
                     })}
                   </Badge>
                 </div>
+              </div>
+
+              {/* Due Scheduled Pay Changes */}
+              <div
+                className="space-y-2 rounded-lg border border-border bg-card p-3"
+                data-testid="hr-guided-source-scheduled-pay-changes"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {t('step1.sourceScheduledPayChanges')}
+                  </span>
+                  <Badge variant={data.inputs.sources.scheduledPayChangesDue > 0 ? 'destructive' : 'success'}>
+                    {data.inputs.sources.scheduledPayChangesDue > 0
+                      ? t('step1.scheduledPayChangesDueBadge', {
+                          count: String(data.inputs.sources.scheduledPayChangesDue),
+                        })
+                      : t('step1.scheduledPayChangesClear')}
+                  </Badge>
+                </div>
+                {data.inputs.sources.scheduledPayChangesDue > 0 && (
+                  <a
+                    href={scheduledPayChangesHref}
+                    className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                    data-testid="hr-guided-source-scheduled-pay-changes-link"
+                  >
+                    {t('step1.scheduledPayChangesDueActionLink')}
+                  </a>
+                )}
               </div>
 
               {/* VN-only: Attendance Pay */}
@@ -1602,6 +1675,22 @@ export function HrGuidedPayrollWizard({
                             {t('step2.checkAliasesLabel', { aliases: check.aliases.join(', ') })}
                           </p>
                         )}
+                        {check.code === 'guided_unsynced_inputs' &&
+                          data.inputs.sources.scheduledPayChangesDue > 0 && (
+                            <div className="pt-1">
+                              <a
+                                href={scheduledPayChangesHref}
+                                className={buttonVariants({
+                                  variant: 'outline',
+                                  size: 'sm',
+                                  className: PHONE_TARGET,
+                                })}
+                                data-testid="hr-guided-check-scheduled-pay-changes-link"
+                              >
+                                {t('step1.scheduledPayChangesDueActionLink')}
+                              </a>
+                            </div>
+                          )}
                       </div>
                     );
                   })}
@@ -2160,6 +2249,28 @@ export function HrGuidedPayrollWizard({
                                 {t('step3.obstacleLabels.stale_lines', {
                                   count: String(data.finalize.staleCount),
                                 })}
+                              </li>
+                            );
+                          }
+                          if (obs === 'scheduled_pay_changes_due') {
+                            return (
+                              <li key={obs} className="space-y-1.5">
+                                <span className="block">
+                                  {t('step3.obstacleLabels.scheduled_pay_changes_due', {
+                                    count: String(data.inputs.sources.scheduledPayChangesDue),
+                                  })}
+                                </span>
+                                <a
+                                  href={scheduledPayChangesHref}
+                                  className={buttonVariants({
+                                    variant: 'outline',
+                                    size: 'sm',
+                                    className: PHONE_TARGET,
+                                  })}
+                                  data-testid="hr-guided-obstacle-scheduled-pay-changes-link"
+                                >
+                                  {t('step1.scheduledPayChangesDueActionLink')}
+                                </a>
                               </li>
                             );
                           }

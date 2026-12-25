@@ -13,6 +13,7 @@ import {
   jwtClaims,
   oauthRefreshFetch,
   readOauthCallback,
+  resolvePostLogoutUrl,
   startOauthLogin,
   type OauthSignInConfig,
 } from '../src/lib/oauth-login.ts';
@@ -142,6 +143,41 @@ describe('starting the sign-in', () => {
     expect(p.get('state')).toBe(kept.state);
     expect(p.get('code_challenge')).toBe(await pkceChallenge(kept.verifier));
     expect(kept.returnPath).toBe('/acme/settings?tab=security');
+  });
+
+  it('sets prompt=select_account when requested while keeping PKCE, state and returnPath intact (#12672)', async () => {
+    const storage = memory();
+    const address = new URL(
+      await startOauthLogin(CONFIG, { origin: ORIGIN, returnPath: '/acme/vy', storage, prompt: 'select_account' }),
+    );
+    const p = address.searchParams;
+    expect(p.get('prompt')).toBe('select_account');
+    expect(p.get('response_type')).toBe('code');
+    expect(p.get('client_id')).toBe(CLIENT_ID);
+    expect(p.get('redirect_uri')).toBe(`${ORIGIN}/oauth-login/callback`);
+    expect(p.get('scope')).toBe('openid email profile');
+    expect(p.get('code_challenge_method')).toBe('S256');
+    const kept = JSON.parse(storage.data.get(OAUTH_STORAGE_KEY) ?? '{}') as { verifier: string; state: string; returnPath: string };
+    expect(p.get('state')).toBe(kept.state);
+    expect(p.get('code_challenge')).toBe(await pkceChallenge(kept.verifier));
+    expect(kept.returnPath).toBe('/acme/vy');
+  });
+});
+
+describe('resolvePostLogoutUrl (#12672)', () => {
+  it('returns the configured https or localhost URL in oauth mode unless keepInvite is set', () => {
+    expect(resolvePostLogoutUrl({ signIn: 'oauth', oauthSignIn: { ...CONFIG, postLogoutUrl: 'https://landing.example.test' } })).toBe('https://landing.example.test');
+    expect(resolvePostLogoutUrl({ signIn: 'oauth', oauthSignIn: { ...CONFIG, postLogoutUrl: 'http://localhost:3000/bye' } })).toBe('http://localhost:3000/bye');
+    expect(resolvePostLogoutUrl({ signIn: 'oauth', oauthSignIn: { ...CONFIG, postLogoutUrl: 'https://landing.example.test' } }, { keepInvite: true })).toBeNull();
+  });
+
+  it('returns null when unset, in form mode, or when the URL fails validation', () => {
+    expect(resolvePostLogoutUrl({ signIn: 'oauth', oauthSignIn: { ...CONFIG, postLogoutUrl: null } })).toBeNull();
+    expect(resolvePostLogoutUrl({ signIn: 'oauth', oauthSignIn: CONFIG })).toBeNull();
+    expect(resolvePostLogoutUrl({ signIn: 'form', oauthSignIn: { ...CONFIG, postLogoutUrl: 'https://landing.example.test' } })).toBeNull();
+    for (const bad of ['http://landing.example.test', 'javascript:alert(1)', 'https://user:pass@landing.example.test', 'https://landing.example.test/#frag', 'not-a-url']) {
+      expect(resolvePostLogoutUrl({ signIn: 'oauth', oauthSignIn: { ...CONFIG, postLogoutUrl: bad } }), bad).toBeNull();
+    }
   });
 });
 
