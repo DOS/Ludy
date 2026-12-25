@@ -905,6 +905,7 @@ export const signManifest = defineModule({
         'source_docx_generation',
         'source_docx_sha256',
         'merge_variables_json',
+        'starter_config_json',
         'approval_mode',
         'status',
         'version',

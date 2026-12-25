@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy
 import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
+import { SIGN_DYNAMIC_REFLOW_STARTER_KINDS } from '@ludy/kernel-contract';
 import {
   signApi,
   type SignStarterCatalogItem,
@@ -241,6 +242,7 @@ export function SignStarterGallery({
   const isVi = locale.toLowerCase().startsWith('vi');
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [installingKind, setInstallingKind] = useState<SignStarterTemplateKind | null>(null);
+  const [installingMode, setInstallingMode] = useState<'standard' | 'webform'>('standard');
   const [installError, setInstallError] = useState<string | null>(null);
 
   const catalogQuery = useQuery({
@@ -254,21 +256,30 @@ export function SignStarterGallery({
   const items = typeof limit === 'number' && limit > 0 ? sortedItems.slice(0, limit) : sortedItems;
 
   const installMutation = useMutation({
-    mutationFn: async (kind: SignStarterTemplateKind) => {
+    mutationFn: async (vars: { kind: SignStarterTemplateKind; webFormReflow?: boolean }) => {
       setInstallError(null);
-      setInstallingKind(kind);
+      setInstallingKind(vars.kind);
+      setInstallingMode(vars.webFormReflow ? 'webform' : 'standard');
       return signApi.installStarter({
-        kind,
-        ...(createDraftEnvelope ? { createDraftEnvelope: true } : {}),
+        kind: vars.kind,
+        ...(vars.webFormReflow
+          ? { enableDynamicReflow: true, enableDirectLink: true }
+          : createDraftEnvelope
+            ? { createDraftEnvelope: true }
+            : {}),
       });
     },
-    onSuccess: async (result, kind) => {
+    onSuccess: async (result, vars) => {
       await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
       if (result.envelopeId) {
         await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
       }
-      toast(t('installedToast', { roles: String(result.rolesCount), fields: String(result.fieldsCount) }));
-      await onInstalled?.(result, kind);
+      toast(
+        vars.webFormReflow
+          ? t('webFormInstalledToast')
+          : t('installedToast', { roles: String(result.rolesCount), fields: String(result.fieldsCount) }),
+      );
+      await onInstalled?.(result, vars.kind);
     },
     onError: (err) => {
       setInstallError(errorMessage(err));
@@ -278,9 +289,9 @@ export function SignStarterGallery({
     },
   });
 
-  const handleInstall = (kind: SignStarterTemplateKind) => {
+  const handleInstall = (kind: SignStarterTemplateKind, webFormReflow = false) => {
     if (installMutation.isPending) return;
-    installMutation.mutate(kind);
+    installMutation.mutate({ kind, webFormReflow });
   };
 
   return (
@@ -326,6 +337,7 @@ export function SignStarterGallery({
             const label = isVi ? item.labelVi : item.labelEn;
             const description = isVi ? item.descriptionVi : item.descriptionEn;
             const isInstallingThis = installMutation.isPending && installingKind === item.kind;
+            const supportsWebFormReflow = (SIGN_DYNAMIC_REFLOW_STARTER_KINDS as readonly string[]).includes(item.kind);
             return (
               <Card
                 key={item.kind}
@@ -351,13 +363,27 @@ export function SignStarterGallery({
                     type="button"
                     size="sm"
                     className="max-md:min-h-11"
-                    loading={isInstallingThis}
+                    loading={isInstallingThis && installingMode === 'standard'}
                     disabled={installMutation.isPending}
-                    onClick={() => handleInstall(item.kind)}
+                    onClick={() => handleInstall(item.kind, false)}
                     data-testid={`starter-install-${item.kind}`}
                   >
                     {t('installButton')}
                   </Button>
+                  {supportsWebFormReflow && !createDraftEnvelope ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="max-md:min-h-11"
+                      loading={isInstallingThis && installingMode === 'webform'}
+                      disabled={installMutation.isPending}
+                      onClick={() => handleInstall(item.kind, true)}
+                      data-testid={`starter-webform-${item.kind}`}
+                    >
+                      {t('webFormReflowButton')}
+                    </Button>
+                  ) : null}
                   {onCustomizeWithVy ? (
                     <Button
                       type="button"

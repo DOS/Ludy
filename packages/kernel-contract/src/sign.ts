@@ -3128,6 +3128,87 @@ export const zSignTemplateDocumentSummary = z.strictObject({
 });
 export type SignTemplateDocumentSummary = z.infer<typeof zSignTemplateDocumentSummary>;
 
+// Wave 53C (#12995): Zero-Word Starter Template -> Public Web Form A4 PDF Auto-Reflow (starter_config_json).
+export const SIGN_DYNAMIC_REFLOW_STARTER_KINDS = [
+  'service_agreement',
+  'freelancer_contract',
+  'office_house_lease',
+  'nda_mutual',
+  'goods_purchase',
+  'business_cooperation',
+] as const;
+export type SignDynamicReflowStarterKind = (typeof SIGN_DYNAMIC_REFLOW_STARTER_KINDS)[number];
+export const zSignDynamicReflowStarterKind = z.enum(SIGN_DYNAMIC_REFLOW_STARTER_KINDS);
+
+export const zSignTemplateStarterPartyConfig = z.strictObject({
+  name: z.string().trim().min(1).max(200),
+  taxCode: z.string().trim().max(32).nullable().optional(),
+  address: z.string().trim().max(300).nullable().optional(),
+  representative: z.string().trim().max(160).nullable().optional(),
+  roleTitle: z.string().trim().max(120).nullable().optional(),
+});
+
+export const zSignTemplateStarterPartyPartialConfig = z.strictObject({
+  name: z.string().trim().min(1).max(200).optional(),
+  taxCode: z.string().trim().max(32).nullable().optional(),
+  address: z.string().trim().max(300).nullable().optional(),
+  representative: z.string().trim().max(160).nullable().optional(),
+  roleTitle: z.string().trim().max(120).nullable().optional(),
+});
+
+export const zSignTemplateStarterClauseConfig = z.strictObject({
+  heading: z.string().trim().min(1).max(200),
+  body: z.string().trim().min(1).max(3000),
+  proposedByAi: z.boolean().default(false),
+});
+
+export const zSignTemplateStarterConfig = z.strictObject({
+  version: z.literal(1).default(1),
+  templateKind: zSignDynamicReflowStarterKind,
+  partyA: zSignTemplateStarterPartyConfig,
+  defaultPartyB: zSignTemplateStarterPartyPartialConfig.optional(),
+  defaultScopeSummary: z.string().trim().min(1).max(3000),
+  defaultContractValue: z
+    .string()
+    .trim()
+    .regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/, 'Contract value must be a non-negative decimal string')
+    .nullable()
+    .optional(),
+  currency: z.enum(['VND', 'USD']).default('VND'),
+  defaultExpiryMonths: z.number().int().min(1).max(120).nullable().optional(),
+  customClauses: z.array(zSignTemplateStarterClauseConfig).max(15).default([]),
+});
+export type SignTemplateStarterConfig = z.infer<typeof zSignTemplateStarterConfig>;
+
+export const zSignStarterPreplacedField = z.strictObject({
+  roleKey: z.enum(['r1', 'r2']),
+  fieldType: z.enum(['signature', 'date', 'text']),
+  pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
+  xNorm: z.number().min(0).max(1),
+  yNorm: z.number().min(0).max(1),
+  wNorm: z.number().gt(0).max(1),
+  hNorm: z.number().gt(0).max(1),
+  label: z.string().trim().min(1).max(160),
+  required: z.boolean(),
+  fontSizePt: z.number().int().min(6).max(36).optional(),
+});
+export type SignStarterPreplacedField = z.infer<typeof zSignStarterPreplacedField>;
+
+export const zSignStarterReflowValues = z
+  .record(
+    z.string().regex(/^[a-z0-9_]{1,64}$/, 'Invalid starter variable key'),
+    z.string().max(1000),
+  )
+  .refine((v) => Object.keys(v).length <= SIGN_DIRECT_INTAKE_MAX_FIELDS, 'At most 30 starter values are allowed');
+export type SignStarterReflowValues = z.infer<typeof zSignStarterReflowValues>;
+
+export const zSignStarterReflowAttachment = z.strictObject({
+  fileId: zId,
+  pageCount: z.number().int().min(1).max(SIGN_MAX_PAGES),
+  preplacedFields: z.array(zSignStarterPreplacedField).min(1).max(24),
+});
+export type SignStarterReflowAttachment = z.infer<typeof zSignStarterReflowAttachment>;
+
 export const zSignTemplateSummary = z.strictObject({
   id: zId,
   title: z.string(),
@@ -3158,6 +3239,8 @@ export const zSignTemplateSummary = z.strictObject({
   updatedAt: z.string(),
   approvalMode: zSignApprovalMode.optional(),
   approverCount: z.number().int().nonnegative().optional(),
+  isStarterReflow: z.boolean().optional(),
+  starterKind: zSignDynamicReflowStarterKind.nullable().optional(),
 });
 
 export const zSignTemplateListInput = z.strictObject({
@@ -3199,6 +3282,7 @@ export const zSignTemplateDetail = z.strictObject({
     createdAt: z.string(),
     updatedAt: z.string(),
     approvalMode: zSignApprovalMode.optional(),
+    starterConfig: zSignTemplateStarterConfig.nullable().optional(),
   }),
   documents: z.array(zSignTemplateDocumentSummary).optional(),
   roles: z.array(zSignTemplateRoleRecord),
@@ -3223,6 +3307,8 @@ export const zSignTemplateCreateInput = z
     sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
     copyRolesAndFields: z.boolean().default(true),
     copyFieldLogic: z.boolean().optional(),
+    starterConfig: zSignTemplateStarterConfig.nullable().optional(),
+    starterRenderedPageCount: z.number().int().min(1).max(SIGN_MAX_PAGES).optional(),
     status: z.enum(['draft', 'active']).optional(),
     idempotencyKey: zId.optional(),
   })
@@ -3373,6 +3459,7 @@ export type ZSignTemplateUpdateInputShape = {
     sourceFileId?: string | undefined;
     sourceDocxFileId?: string | undefined;
     sourceDocxSha256?: string | undefined;
+    starterConfig?: SignTemplateStarterConfig | null | undefined;
     status?: 'draft' | 'active' | undefined;
     idempotencyKey?: string | undefined;
   };
@@ -3388,6 +3475,7 @@ export const zSignTemplateUpdateInput: z.ZodType<ZSignTemplateUpdateInputShape, 
   sourceFileId: zId.optional(),
   sourceDocxFileId: zId.optional(),
   sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
+  starterConfig: zSignTemplateStarterConfig.nullable().optional(),
   status: z.enum(['draft', 'active']).optional(),
   idempotencyKey: zId.optional(),
 });
@@ -3566,6 +3654,8 @@ export const zSignTemplateInstantiateInput = z.strictObject({
   mergeValues: zSignDocxMergeValues.optional(),
   quoteItems: z.array(zSignQuoteTableRowInput).max(SIGN_QUOTE_TABLE_MAX_ROWS).optional(),
   quoteCurrency: z.string().trim().regex(/^[A-Z]{3}$/, 'ISO 4217 currency code').optional(),
+  starterValues: zSignStarterReflowValues.optional(),
+  starterReflow: zSignStarterReflowAttachment.optional(),
 });
 
 export const SIGN_TEMPLATE_PREFILL_STATUSES = ['used', 'off', 'budget', 'busy', 'no_vars', 'failed'] as const;
@@ -4101,6 +4191,8 @@ export const zSignTemplateInstallStarterInput = z.strictObject({
   variables: zSignStarterInstallVariablesInput.optional(),
   customClauses: z.array(zSignContractClauseItem).max(15).optional(),
   createDraftEnvelope: z.boolean().optional(),
+  enableDynamicReflow: z.boolean().optional(),
+  enableDirectLink: z.boolean().optional(),
   recipientEmail: z.string().trim().toLowerCase().pipe(z.email().max(254)).nullable().optional(),
   recipientName: z.string().trim().min(1).max(200).nullable().optional(),
 });
@@ -4114,6 +4206,9 @@ export type SignTemplateInstallStarterResult = {
     fieldsCount: number;
     pageCount: number;
     envelopeId?: string | undefined;
+    isStarterReflow?: boolean | undefined;
+    directLinkToken?: string | undefined;
+    intakeSchema?: SignDirectIntakeField[] | undefined;
   };
 export const zSignTemplateInstallStarterResult: z.ZodType<SignTemplateInstallStarterResult, SignTemplateInstallStarterResult> = z.strictObject({
   templateId: zId,
@@ -4123,6 +4218,9 @@ export const zSignTemplateInstallStarterResult: z.ZodType<SignTemplateInstallSta
   fieldsCount: z.number().int(),
   pageCount: z.number().int().min(1),
   envelopeId: zId.optional(),
+  isStarterReflow: z.boolean().optional(),
+  directLinkToken: z.string().optional(),
+  intakeSchema: zSignDirectIntakeSchema.optional(),
 });
 
 export const SIGN_DRAFTER_PREFILL_STATUSES = ['ok', 'off', 'budget', 'fallback'] as const;

@@ -4,14 +4,18 @@
 // without floating-point arithmetic, neutralizes `{{` / `}}` in all user and AI inputs, and embeds genuine
 // `{{signature, r1}}`, `{{date, r1}}`, `{{signature, r2}}`, `{{date, r2}}` tags in the signature block only.
 import { createHash } from 'node:crypto';
-import type {
-  SignContractClauseItem,
-  SignContractCurrency,
-  SignContractDraftVariables,
-  SignFollowupRelationshipKind,
-  SignFollowupTemplateKind,
-  SignStarterCatalogItem,
-  SignStarterTemplateKind,
+import {
+  SIGN_DYNAMIC_REFLOW_STARTER_KINDS,
+  type SignContractClauseItem,
+  type SignContractCurrency,
+  type SignContractDraftVariables,
+  type SignDirectIntakeField,
+  type SignDynamicReflowStarterKind,
+  type SignFollowupRelationshipKind,
+  type SignFollowupTemplateKind,
+  type SignStarterCatalogItem,
+  type SignStarterTemplateKind,
+  type SignTemplateStarterConfig,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { signContractFonts, type SignPdfFontSet, type SignPdfFontWeight } from './pdf/fonts.ts';
@@ -1070,6 +1074,213 @@ function buildTwoColumnPreplacedFields(params: {
       fontSizePt: 10,
     },
   ];
+}
+
+export function isDynamicReflowStarterKind(kind: string): kind is SignDynamicReflowStarterKind {
+  return (SIGN_DYNAMIC_REFLOW_STARTER_KINDS as readonly string[]).includes(kind);
+}
+
+export function buildA4PageDimensions(pageCount: number): Array<{ page: number; widthPt: number; heightPt: number }> {
+  const safeCount = Math.max(1, Math.min(200, Math.floor(pageCount)));
+  return Array.from({ length: safeCount }, (_, idx) => ({
+    page: idx + 1,
+    widthPt: Number(SIGN_PDF_A4_WIDTH.toFixed(2)),
+    heightPt: Number(SIGN_PDF_A4_HEIGHT.toFixed(2)),
+  }));
+}
+
+export function buildDefaultStarterIntakeSchema(kind: SignDynamicReflowStarterKind): SignDirectIntakeField[] {
+  const meta = STARTER_CONTRACT_TEMPLATES[kind];
+  const fields: SignDirectIntakeField[] = [
+    {
+      key: 'party_b_name',
+      label: 'Tên doanh nghiệp / Cá nhân (Bên B)',
+      type: 'text',
+      required: true,
+      maxLength: 200,
+      placeholder: 'VD: Công ty TNHH Thương mại ABC hoặc Nguyễn Văn A',
+    },
+    {
+      key: 'party_b_tax_code',
+      label: 'Mã số thuế / Số CCCD (Bên B)',
+      type: 'text',
+      required: false,
+      maxLength: 32,
+      placeholder: 'VD: 0312345678 hoặc 079090001234',
+    },
+    {
+      key: 'party_b_address',
+      label: 'Địa chỉ trụ sở / Liên hệ (Bên B)',
+      type: 'text',
+      required: true,
+      maxLength: 500,
+      placeholder: 'Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành phố',
+    },
+    {
+      key: 'party_b_representative',
+      label: 'Người đại diện ký (Bên B)',
+      type: 'text',
+      required: false,
+      maxLength: 160,
+      placeholder: 'Họ và tên người đại diện',
+    },
+    {
+      key: 'party_b_role_title',
+      label: 'Chức vụ đại diện (Bên B)',
+      type: 'text',
+      required: false,
+      maxLength: 120,
+      placeholder: 'VD: Giám đốc',
+    },
+    {
+      key: 'scope_summary',
+      label: 'Phạm vi công việc / Nội dung thỏa thuận',
+      type: 'text',
+      required: false,
+      maxLength: 500,
+      placeholder: 'Để trống nếu giữ nguyên nội dung mặc định của mẫu',
+    },
+  ];
+  if (meta.requiresValue) {
+    fields.push({
+      key: 'contract_value',
+      label: 'Giá trị hợp đồng (VND)',
+      type: 'number',
+      required: false,
+      maxLength: 30,
+      placeholder: 'VD: 50000000',
+    });
+  }
+  fields.push({
+    key: 'effective_date',
+    label: 'Ngày hiệu lực (YYYY-MM-DD)',
+    type: 'date',
+    required: false,
+    maxLength: 10,
+    placeholder: 'YYYY-MM-DD',
+  });
+  return fields;
+}
+
+function normalizeStarterDecimalInput(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = neutralizeContractInputText(raw).replace(/[\s,]/g, '');
+  if (!cleaned) return null;
+  try {
+    const dec = money(cleaned);
+    if (!dec.isFinite() || dec.isNegative()) return null;
+    const formatted = dec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed();
+    return DECIMAL_VALUE_RE.test(formatted) ? formatted : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildStarterDraftVariablesFromConfig(params: {
+  readonly config: SignTemplateStarterConfig;
+  readonly submittedName?: string | null | undefined;
+  readonly values?: Readonly<Record<string, string>> | null | undefined;
+  readonly todayIso?: string | null | undefined;
+}): SignContractDraftVariables {
+  const { config, submittedName } = params;
+  const vals = params.values ?? {};
+  const pick = (...keys: string[]): string | null => {
+    for (const key of keys) {
+      const raw = vals[key];
+      if (typeof raw === 'string') {
+        const clean = neutralizeContractInputText(raw);
+        if (clean.length > 0) return clean;
+      }
+    }
+    return null;
+  };
+
+  const todayIso =
+    params.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(params.todayIso.trim())
+      ? params.todayIso.trim()
+      : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+
+  const rawEffectiveDate = pick('effective_date', 'ngay_hieu_luc');
+  const effectiveDate =
+    rawEffectiveDate && /^\d{4}-\d{2}-\d{2}$/.test(rawEffectiveDate) ? rawEffectiveDate : todayIso;
+
+  const rawExpiryDate = pick('expiry_date', 'ngay_het_han');
+  const expiryDate =
+    rawExpiryDate && /^\d{4}-\d{2}-\d{2}$/.test(rawExpiryDate)
+      ? rawExpiryDate
+      : config.defaultExpiryMonths
+        ? addMonthsToIsoDate(effectiveDate, config.defaultExpiryMonths)
+        : null;
+
+  const cleanSubmittedName = submittedName ? neutralizeContractInputText(submittedName).slice(0, 200) : '';
+  const partyBName =
+    pick('party_b_name', 'ten_ben_b', 'company_name', 'full_name') ??
+    (cleanSubmittedName || null) ??
+    (config.defaultPartyB?.name ? neutralizeContractInputText(config.defaultPartyB.name) : null) ??
+    'Đối tác / Khách hàng (Bên B)';
+
+  const partyBTaxCode =
+    pick('party_b_tax_code', 'mst_ben_b', 'tax_code', 'cccd') ??
+    (config.defaultPartyB?.taxCode ? neutralizeContractInputText(config.defaultPartyB.taxCode) : null);
+
+  const partyBAddress =
+    pick('party_b_address', 'dia_chi_ben_b', 'address') ??
+    (config.defaultPartyB?.address ? neutralizeContractInputText(config.defaultPartyB.address) : null);
+
+  const partyBRepresentative =
+    pick('party_b_representative', 'dai_dien_ben_b', 'representative') ??
+    (cleanSubmittedName && cleanSubmittedName !== partyBName ? cleanSubmittedName : null) ??
+    (config.defaultPartyB?.representative ? neutralizeContractInputText(config.defaultPartyB.representative) : null);
+
+  const partyBRoleTitle =
+    pick('party_b_role_title', 'chuc_vu_ben_b', 'role_title') ??
+    (config.defaultPartyB?.roleTitle ? neutralizeContractInputText(config.defaultPartyB.roleTitle) : null);
+
+  const scopeSummary =
+    pick('scope_summary', 'pham_vi_cong_viec', 'noi_dung') ??
+    neutralizeContractInputText(config.defaultScopeSummary);
+
+  const submittedValue = pick('contract_value', 'gia_tri_hop_dong', 'gia_thue');
+  const contractValue =
+    normalizeStarterDecimalInput(submittedValue) ??
+    normalizeStarterDecimalInput(config.defaultContractValue ?? null);
+
+  const contractNumber = pick('contract_number', 'so_hop_dong');
+
+  const customClauses = (config.customClauses ?? [])
+    .map((c) => ({
+      heading: neutralizeContractInputText(c.heading).slice(0, 200),
+      body: neutralizeContractInputText(c.body).slice(0, 3000),
+      proposedByAi: Boolean(c.proposedByAi),
+    }))
+    .filter((c) => c.heading.length > 0 && c.body.length > 0);
+
+  return {
+    templateKind: config.templateKind,
+    contractNumber: contractNumber ? contractNumber.slice(0, 80) : null,
+    partyA: {
+      name: neutralizeContractInputText(config.partyA.name).slice(0, 200) || 'Doanh nghiệp của bạn (Bên A)',
+      taxCode: config.partyA.taxCode ? neutralizeContractInputText(config.partyA.taxCode).slice(0, 32) : null,
+      address: config.partyA.address ? neutralizeContractInputText(config.partyA.address).slice(0, 300) : null,
+      representative: config.partyA.representative
+        ? neutralizeContractInputText(config.partyA.representative).slice(0, 160)
+        : null,
+      roleTitle: config.partyA.roleTitle ? neutralizeContractInputText(config.partyA.roleTitle).slice(0, 120) : null,
+    },
+    partyB: {
+      name: partyBName.slice(0, 200),
+      taxCode: partyBTaxCode ? partyBTaxCode.slice(0, 32) : null,
+      address: partyBAddress ? partyBAddress.slice(0, 500) : null,
+      representative: partyBRepresentative ? partyBRepresentative.slice(0, 160) : null,
+      roleTitle: partyBRoleTitle ? partyBRoleTitle.slice(0, 120) : null,
+    },
+    scopeSummary: scopeSummary.slice(0, 3000) || DEFAULT_STARTER_SCOPE_VI[config.templateKind],
+    contractValue,
+    currency: config.currency ?? 'VND',
+    effectiveDate,
+    expiryDate,
+    customClauses,
+  };
 }
 
 export function renderStarterContractPdf(

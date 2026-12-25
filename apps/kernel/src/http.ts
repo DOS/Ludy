@@ -5345,7 +5345,14 @@ export function createHttpApp(deps: HttpDeps) {
 
     app.post('/api/sign/direct/start', signEdgeGuard(signDirectStartLimit), signBodyLimit(64 * 1024), async (c) => {
       try {
-        const res = await runSignDirectStart(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signDirectTokenStartLimit.take(hash));
+        const res = await runSignDirectStart(
+          runtime,
+          signBilling,
+          await c.req.json().catch(() => null),
+          signMeta(c),
+          (hash) => signDirectTokenStartLimit.take(hash),
+          deps.store,
+        );
         if (res.status === 'not_found') return signOpaqueNotFound(c);
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);

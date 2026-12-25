@@ -13,6 +13,7 @@ import {
   zSignDirectPdfInput,
   zSignDirectStartInput,
   zSignDirectViewInput,
+  zSignTemplateStarterConfig,
   zSignToken,
   type SignDirectFormField,
   type SignDirectIntakeField,
@@ -21,14 +22,27 @@ import {
   type SignDirectStartResult,
   type SignDirectView,
 } from '@ludy/kernel-contract';
-import { DomainError, entitledTo, sha256Hex, type ErrorStatus, type Runtime } from '@ludy/kernel-runtime';
 import {
+  DomainError,
+  entitledTo,
+  fileKey,
+  putFile,
+  sha256Hex,
+  type BlobStore,
+  type ErrorStatus,
+  type Runtime,
+} from '@ludy/kernel-runtime';
+import {
+  buildStarterDraftVariablesFromConfig,
   generateRawSigningToken,
   hashSigningToken,
   normalizeSignPageDimensions,
   parseSharedSummary,
+  renderStarterContractPdf,
   sanitizeSignUserAgent,
 } from '@ludy/mod-sign';
+
+const STARTER_REFLOW_SYSTEM = { type: 'system' as const, component: 'sign.starter_reflow' };
 import {
   parsePublicBranding,
   signIpHash,
@@ -440,6 +454,7 @@ export async function runSignDirectStart(
   body: unknown,
   meta: SignRequestMeta,
   limitToken?: SignTokenLimiterFn,
+  store?: BlobStore | undefined,
 ): Promise<
   | { status: 'not_found' }
   | { status: 'rate_limited'; retryAfterSeconds: number }
@@ -583,6 +598,72 @@ export async function runSignDirectStart(
       return { status: 'rate_limited', retryAfterSeconds: 60 };
     }
     throwSqlDomainError(res);
+  }
+
+  // Wave 53C (#12995): Synchronous zero-Word A4 PDF auto-reflow for Dynamic Reflow Starter templates.
+  // Runs strictly after OTP, rate-limiting, org_app_on('sign'), intake validation, and max_uses checks passed.
+  if (store) {
+    const starterMeta = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{
+        cfg: {
+          orgId: string;
+          templateId: string;
+          orgName: string;
+          starterConfig: unknown;
+        } | null;
+      }>`
+        SELECT ludy_sign.public_direct_starter_config(${tokenHash}) AS cfg
+      `.execute(db);
+      return rows[0]?.cfg ?? null;
+    });
+
+    if (starterMeta && starterMeta.orgId === res.orgId && starterMeta.templateId === res.templateId) {
+      const parsedConfig = zSignTemplateStarterConfig.safeParse(starterMeta.starterConfig);
+      if (parsedConfig.success) {
+        const draftVars = buildStarterDraftVariablesFromConfig({
+          config: parsedConfig.data,
+          submittedName: parsed.data.name,
+          values: parsed.data.intakeValues ?? null,
+        });
+        const rendered = renderStarterContractPdf(draftVars);
+        const storageKey = fileKey(res.orgId, rendered.sha256);
+        const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
+        const ingested = await runtime.execute<{ fileId: string }>(
+          'kernel.file.ingest',
+          {
+            filename: rendered.filename,
+            contentType: 'application/pdf',
+            sizeBytes: rendered.bytes.byteLength,
+            sha256: rendered.sha256,
+            storageKey,
+            generation,
+            source: 'sign_document',
+          },
+          { actor: STARTER_REFLOW_SYSTEM, orgId: res.orgId },
+        );
+        await runtime.execute(
+          'sign.template.apply_starter_reflow',
+          {
+            envelopeId: res.envelopeId,
+            fileId: ingested.fileId,
+            pageCount: rendered.pageCount,
+            preplacedFields: rendered.preplacedFields.map((f) => ({
+              roleKey: f.roleKey,
+              fieldType: f.fieldType,
+              pageNumber: f.pageNumber,
+              xNorm: f.xNorm,
+              yNorm: f.yNorm,
+              wNorm: f.wNorm,
+              hNorm: f.hNorm,
+              label: f.label,
+              required: f.required,
+              ...(f.fontSizePt !== undefined ? { fontSizePt: f.fontSizePt } : {}),
+            })),
+          },
+          { actor: STARTER_REFLOW_SYSTEM, orgId: res.orgId },
+        );
+      }
+    }
   }
 
   return {
