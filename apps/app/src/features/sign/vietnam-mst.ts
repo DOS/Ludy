@@ -12,13 +12,14 @@ export const VIETNAM_MST_MAX_DIGITS = 13;
 export const MAX_FREQUENT_SIGNERS = 5;
 export const SIGNER_ROLE_LABEL_MAX_CHARS = 100;
 
-export type VietnamMstKind = TaxCodeKind;
+export type VietnamMstKind = Exclude<TaxCodeKind, 'individual'>;
 
 export type VietnamMstErrorCode =
   | 'empty'
   | 'invalid_characters'
   | 'invalid_length'
-  | 'invalid_branch_suffix';
+  | 'invalid_branch_suffix'
+  | 'individual_not_allowed';
 
 export type VietnamMstValidationResult =
   | {
@@ -85,10 +86,10 @@ export function formatVietnamMst(raw: string | null | undefined): string {
 }
 
 /**
- * Validates and normalizes a Vietnam tax code (MST) using `@ludy/l10n-vn`:
+ * Validates and normalizes an enterprise or branch Vietnam tax code (MST) using `@ludy/l10n-vn`:
  * - 10-digit enterprise (`0123456787`) with mod-11 check digit (`checksumValid`)
  * - 13-digit branch (`0123456787-001`) with mod-11 check digit and non-`000` branch suffix
- * - 12-digit individual CCCD (`012345678901`, Circular 86/2024, `checksumValid: null`)
+ * - 12-digit individual CCCD (`individual`) is rejected here to avoid writing personal national IDs into public `role_label`.
  * Per `@ludy/l10n-vn`, a failed check digit is reported as a non-blocking warning (`valid: true, checksumValid: false`).
  */
 export function validateVietnamMst(raw: string | null | undefined): VietnamMstValidationResult {
@@ -142,6 +143,17 @@ export function validateVietnamMst(raw: string | null | undefined): VietnamMstVa
     };
   }
 
+  if (parsed.kind === 'individual') {
+    return {
+      valid: false,
+      normalized: parsed.normalized,
+      digits,
+      kind: null,
+      checksumValid: null,
+      errorCode: 'individual_not_allowed',
+    };
+  }
+
   return {
     valid: true,
     normalized: parsed.normalized,
@@ -186,6 +198,20 @@ export function appendMstToRoleLabel(
   const trimmedBase =
     baseLabel.length > maxBaseLength ? baseLabel.slice(0, maxBaseLength).trimEnd() : baseLabel;
   return `${trimmedBase}${suffix}`;
+}
+
+const TRAILING_MST_PAREN_RE = /\s*\(MST\s+\d{10}(?:-\d{3})?\)\s*$/i;
+const BARE_MST_LABEL_RE = /^MST\s+\d{10}(?:-\d{3})?$/i;
+
+/**
+ * Strips an appended `(MST ...)` suffix or bare `MST ...` tag from a signer role label
+ * so contact-preset title prefills receive only the job title.
+ */
+export function stripMstFromRoleLabel(roleLabel: string | null | undefined): string {
+  const trimmed = (roleLabel ?? '').trim();
+  if (!trimmed) return '';
+  if (BARE_MST_LABEL_RE.test(trimmed)) return '';
+  return trimmed.replace(TRAILING_MST_PAREN_RE, '').trim();
 }
 
 export type FrequentSignerSource = 'past' | 'crm' | 'team';

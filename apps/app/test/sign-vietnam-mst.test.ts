@@ -14,8 +14,10 @@ import {
   formatVietnamMst,
   getSignerRolePresetLabel,
   rankFrequentSigners,
+  stripMstFromRoleLabel,
   validateVietnamMst,
 } from '../src/features/sign/vietnam-mst.ts';
+import { resolveContactPresetPrefillValue } from '../src/lib/sign-prepare-studio.ts';
 import enSignChunk from '../src/i18n/chunks/en/sign.ts';
 import viSignChunk from '../src/i18n/chunks/vi/sign.ts';
 import { en } from '../src/i18n/messages/en.ts';
@@ -102,14 +104,14 @@ describe('eSign Wave 45C: Vietnam MST formatting and validation (#12611)', () =>
       checksumValid: true,
     });
 
-    // 12-digit individual tax code (CCCD, Circular 86/2024)
+    // 12-digit individual tax code (CCCD, Circular 86/2024) is rejected to avoid writing personal IDs to role_label
     expect(validateVietnamMst('012345678901')).toEqual({
-      valid: true,
+      valid: false,
       normalized: '012345678901',
       digits: '012345678901',
-      kind: 'individual',
+      kind: null,
       checksumValid: null,
-      errorCode: null,
+      errorCode: 'individual_not_allowed',
     });
 
     // Bad mod-11 check digit (0123456789 expects check digit 7): non-blocking warning (checksumValid: false)
@@ -172,6 +174,24 @@ describe('eSign Wave 45C: Vietnam MST formatting and validation (#12611)', () =>
       'Giám đốc (MST 0123456787-001) (MST 0123456787)',
     );
     expect(appendMstToRoleLabel('Kế toán trưởng', '12345')).toBe('Kế toán trưởng');
+    // Refuses 12-digit individual CCCD MST so personal IDs are never written to role_label
+    expect(appendMstToRoleLabel('Giám đốc', '012345678901')).toBe('Giám đốc');
+
+    expect(stripMstFromRoleLabel('Giám đốc (MST 0123456787)')).toBe('Giám đốc');
+    expect(stripMstFromRoleLabel('Giám đốc (MST 0123456787-001)')).toBe('Giám đốc');
+    expect(stripMstFromRoleLabel('MST 0123456787')).toBe('');
+    expect(
+      resolveContactPresetPrefillValue('title', {
+        name: 'Nguyen Van An',
+        roleLabel: 'Giám đốc (MST 0123456787)',
+      }),
+    ).toBe('Giám đốc');
+    expect(
+      resolveContactPresetPrefillValue('title', {
+        name: 'Nguyen Van An',
+        roleLabel: 'MST 0123456787',
+      }),
+    ).toBeNull();
 
     const longTitle = 'A'.repeat(95);
     const appended = appendMstToRoleLabel(longTitle, '0123456787-001');
@@ -379,12 +399,13 @@ describe('eSign Wave 45C: Frequent signers ranking and UI (#12611)', () => {
     expect(valid13Html).toContain('data-testid="signer-vietnam-mst-valid"');
     expect(valid13Html).toContain('Valid 13-digit branch MST: 0123456787-001');
 
-    const valid12Html = renderWithIntl(
+    const individualCccdHtml = renderWithIntl(
       createElement(VietnamMstField, { value: '012345678901', onChange: () => {} }),
       'vi',
     );
-    expect(valid12Html).toContain('data-testid="signer-vietnam-mst-valid"');
-    expect(valid12Html).toContain('MST cá nhân (CCCD) hợp lệ: 012345678901');
+    expect(individualCccdHtml).toContain('data-testid="signer-vietnam-mst-error"');
+    expect(individualCccdHtml).toContain('aria-invalid="true"');
+    expect(individualCccdHtml).toContain('CCCD');
 
     const badChecksumHtml = renderWithIntl(
       createElement(VietnamMstField, { value: '0123456789', onChange: () => {} }),
@@ -460,9 +481,10 @@ describe('eSign Wave 45C: Frequent signers ranking and UI (#12611)', () => {
       'mstHint',
       'mstValidEnterprise',
       'mstValidBranch',
-      'mstValidIndividual',
       'mstChecksumWarningBadge',
       'mstChecksumWarning',
+      'mstIndividualNotAllowed',
+      'mstOmittedInActingMode',
       'mstInvalidCharacters',
       'mstInvalidLength',
       'mstInvalidBranchSuffix',

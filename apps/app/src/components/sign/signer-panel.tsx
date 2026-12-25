@@ -398,7 +398,9 @@ export function SignerPanel({
           ? t('signer.mstInvalidCharacters')
           : mstCheck.errorCode === 'invalid_branch_suffix'
             ? t('signer.mstInvalidBranchSuffix')
-            : t('signer.mstInvalidLength'),
+            : mstCheck.errorCode === 'individual_not_allowed'
+              ? t('signer.mstIndividualNotAllowed')
+              : t('signer.mstInvalidLength'),
       );
       return;
     }
@@ -1044,6 +1046,10 @@ export function SignerPanel({
                   }}
                 />
               </>
+            ) : mst.trim() ? (
+              <p className="text-xs text-muted-foreground" data-testid="signer-vietnam-mst-acting-note">
+                {t('signer.mstOmittedInActingMode')}
+              </p>
             ) : null}
 
             {signerRole !== 'cc' ? (

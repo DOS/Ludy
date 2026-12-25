@@ -154,7 +154,9 @@ export function VietnamMstField({
         ? t('signer.mstInvalidCharacters')
         : validation.errorCode === 'invalid_branch_suffix'
           ? t('signer.mstInvalidBranchSuffix')
-          : t('signer.mstInvalidLength')
+          : validation.errorCode === 'individual_not_allowed'
+            ? t('signer.mstIndividualNotAllowed')
+            : t('signer.mstInvalidLength')
       : null;
 
   const checksumWarningMessage =
@@ -166,9 +168,7 @@ export function VietnamMstField({
     hasInput && validation.valid && validation.checksumValid !== false
       ? validation.kind === 'branch'
         ? t('signer.mstValidBranch', { mst: validation.normalized })
-        : validation.kind === 'individual'
-          ? t('signer.mstValidIndividual', { mst: validation.normalized })
-          : t('signer.mstValidEnterprise', { mst: validation.normalized })
+        : t('signer.mstValidEnterprise', { mst: validation.normalized })
       : null;
 
   return (
