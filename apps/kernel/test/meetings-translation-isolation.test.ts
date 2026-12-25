@@ -523,6 +523,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_payment_milestones.sql',
       // #12670 (Projects Wave 42B Slice 1): org_purge restates the full table list adding ludy_projects.project_punch_item_photos, project_punch_items, and project_handovers ahead of project_subcontract/project_task/project, preserving the meetings translation policy intact.
       'ludy_projects_punch_handover.sql',
+      // #7289 (multi-role coworker provisioning): org_purge restates the full table list to queue all 4 provisionable coworker roles (gm, finance, sales, marketing) into ludy_kernel.coworker_agent_end.
+      'ludy_kernel_coworker_provision_roles.sql',
     ]);
   });
 });

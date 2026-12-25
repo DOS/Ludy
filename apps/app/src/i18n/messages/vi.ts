@@ -3479,7 +3479,7 @@ export const vi = {
         kernel_channel_expired: 'Kết nối tài khoản quảng cáo hết hạn',
         kernel_telegram_chat_displaced: 'Bot Telegram đã chuyển sang tổ chức khác',
         kernel_mcp_engage_reads: 'Quyền đọc của ứng dụng AI',
-        kernel_coworker_provision_stuck: 'Chưa tạo hoặc gỡ được Vy',
+        kernel_coworker_provision_stuck: 'Chưa tạo hoặc gỡ được {name}',
         email_guard_paused: 'Đã tạm dừng gửi email tiếp thị',
         email_api_guard_paused: 'Đã tạm dừng gửi email qua API',
         crm_zns_cap_reached: 'Đã chạm hạn mức Zalo ZNS tháng',
@@ -3776,8 +3776,8 @@ export const vi = {
       ai_budget_stop: 'Ngân sách AI tháng này đã hết. Việc cần AI sẽ chờ; hãy nâng ngân sách hoặc đợi sang tháng mới. Sổ sách vẫn chạy bình thường.',
       channel_expired: 'Một tài khoản quảng cáo bị tạm dừng cập nhật vì kết nối hết hạn hoặc bị từ chối. Hãy kết nối lại để lấy tiếp số liệu, không mất ngày nào.',
       telegram_chat_displaced: 'Một bot Telegram vừa được bật nhận tin nhắn ở một tổ chức khác, nên kênh ở đây đã tự tắt nhận tin nhắn khách. Mở Kênh để bật lại nếu bạn muốn bot trả lời tại đây.',
-      coworker_provision_stuck_provision: 'Chưa tạo được Vy ở cổng AI sau nhiều lần thử; trò chuyện với Vy tạm gián đoạn. Ludy đang tự thử lại, sổ sách vẫn chạy bình thường.',
-      coworker_provision_stuck_remove: 'Chưa gỡ được Vy ở cổng AI sau nhiều lần thử nên có thể vẫn bị tính phí. Ludy đang tự thử lại; hãy kiểm tra cổng AI nếu kéo dài.',
+      coworker_provision_stuck_provision: 'Chưa tạo được {name} ở cổng AI sau nhiều lần thử; trò chuyện với {name} tạm gián đoạn. Ludy đang tự thử lại, sổ sách vẫn chạy bình thường.',
+      coworker_provision_stuck_remove: 'Chưa gỡ được {name} ở cổng AI sau nhiều lần thử nên có thể vẫn bị tính phí. Ludy đang tự thử lại; hãy kiểm tra cổng AI nếu kéo dài.',
       mcp_engage_reads: 'Các ứng dụng AI bạn đã kết nối trước đây có quyền “Chỉ đọc”, và quyền đó nay còn đọc được Hộp thư Engage (bình luận, tin nhắn riêng và email của khách), deal bán hàng và báo giá, lịch hẹn, kết quả Hộp thư & Bài đăng và quảng cáo. Mở Kết nối AI để xem từng ứng dụng và ngắt kết nối nếu bạn không muốn. Ludy không tự đổi gì ở kết nối của bạn.',
       mcp_engage_reads_member: 'Các ứng dụng AI bạn kết nối riêng cho mình trước đây có quyền “Chỉ đọc”, và quyền đó nay còn đọc được những gì bạn đọc được trong Hộp thư Engage (tin nhắn riêng và email chỉ khi bạn được đọc), cùng deal bán hàng và báo giá của cả tổ chức. Mở Kết nối AI để xem và ngắt kết nối nếu bạn không muốn. Ludy không tự đổi gì ở kết nối của bạn.',
       mcp_engage_reads_both: 'Các ứng dụng AI bạn đã kết nối trước đây có quyền “Chỉ đọc”, và quyền đó nay còn đọc được Hộp thư Engage (bình luận, tin nhắn riêng và email; với kết nối riêng của bạn, chỉ những gì bạn được đọc), deal bán hàng và báo giá. Kết nối của công ty còn đọc lịch hẹn, kết quả Hộp thư & Bài đăng và quảng cáo. Mở Kết nối AI để xem từng ứng dụng và ngắt kết nối nếu bạn không muốn. Ludy không tự đổi gì ở kết nối của bạn.',
@@ -37572,9 +37572,13 @@ export const vi = {
     entitlements: {
       title: 'Mở đồng nghiệp AI',
       hint: 'Chỉ chủ và quản trị viên thấy phần này. Nhập mã đại diện và mã cấp quyền do cổng đồng nghiệp AI cấp để thành viên trò chuyện được với đồng nghiệp đó.',
+      hintSelfServe: 'Chỉ chủ và quản trị viên thấy phần này. Bật hoặc tắt từng đồng nghiệp AI chỉ với một chạm để thành viên sử dụng ngay.',
       gatewayOff: 'Hệ thống này chưa nối với cổng đồng nghiệp AI, nên trò chuyện chưa dùng được dù đã lưu mã.',
-      status: { off: 'Chưa bật', preparing: 'Đã tạo, chưa sẵn sàng', active: 'Đang bật', suspended: 'Tạm dừng' },
+      status: { off: 'Chưa bật', preparing: 'Đang khởi tạo', active: 'Đang hoạt động', suspended: 'Tạm dừng' },
       preparingHint: 'Đồng nghiệp này đã được tạo nhưng chưa có mã cấp quyền. Nhập mã cấp quyền rồi lưu để bật.',
+      preparingSelfServeHint: 'Đồng nghiệp AI đang được khởi tạo tự động và sẽ sẵn sàng sau ít phút.',
+      enable: 'Bật đồng nghiệp AI',
+      manualAdvanced: 'Cấu hình thủ công (nâng cao)',
       formOf: 'Mở đồng nghiệp {name}',
       agentId: 'Mã đại diện',
       grantId: 'Mã cấp quyền',
@@ -59013,6 +59017,7 @@ export const vi = {
         },
         entitlement: {
           list: 'Xem danh sách kích hoạt đồng nghiệp AI của tổ chức',
+          manage_check: 'Kiểm tra quyền quản trị và trạng thái hiện tại của đồng nghiệp AI trước khi cấp phát',
           set: 'Cập nhật trạng thái kích hoạt đồng nghiệp AI của tổ chức',
         },
         kill_switch: {
@@ -59021,6 +59026,7 @@ export const vi = {
         provision: {
           record: 'Ghi nhận cổng AI đã tạo hoặc gỡ agent Gm của tổ chức (đợt quét cấp phát)',
           notify: 'Báo cho chủ sở hữu và quản trị viên của tổ chức rằng agent Gm cứ chưa tạo hoặc gỡ được, và rút thông báo khi đã được (đợt quét cấp phát)',
+          reconcile_due: 'Kiểm tra đồng nghiệp AI đang khởi tạo còn cần đồng bộ mã cấp quyền trước khi gọi cổng AI (đợt quét cấp phát)',
           removal_due: 'Kiểm tra agent Gm của tổ chức còn cần gỡ trước khi xóa ở cổng AI (đợt quét cấp phát)',
         },
         thread: {
