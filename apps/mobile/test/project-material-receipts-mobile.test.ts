@@ -720,9 +720,9 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     const createMock = client.projects.materialReceipts.create as ReturnType<typeof vi.fn>;
     const summary = makeSummary();
 
-    // (1) Pure network drops (no HTTP status) NEVER exhaust the retry cap so receipts auto-sync
-    // whenever connectivity returns, even after > MAX_MATERIAL_SYNC_ATTEMPTS offline attempts.
-    for (let attempt = 1; attempt <= MAX_MATERIAL_SYNC_ATTEMPTS + 2; attempt += 1) {
+    // (1) Pure network drops (no HTTP status) NEVER consume `serverAttempts` or exhaust the cap.
+    // Mixed sequence: 6 offline failures -> 1 HTTP 500 -> MUST stay pending/retryable -> auto-syncs on recovery!
+    for (let attempt = 1; attempt <= MAX_MATERIAL_SYNC_ATTEMPTS + 1; attempt += 1) {
       createMock.mockRejectedValueOnce(new TypeError('Network request failed'));
       const res = await flushMaterialReceiptsQueue({
         queue,
@@ -738,9 +738,43 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
       expect(res.items[0]?.idempotencyKey).toBe(stableKey);
       expect(res.items[0]?.syncStatus).toBe('pending');
       expect(res.items[0]?.retryable).toBe(true);
+      expect(res.items[0]?.serverAttempts).toBe(0);
       expect(res.items[0]?.nextRetryAt).not.toBeNull();
       expect(isQueuedMaterialReceiptAutoRetryEligible(res.items[0]!)).toBe(true);
     }
+
+    // One HTTP 500 after 6 offline failures only increments serverAttempts to 1 (< 5), stays pending!
+    createMock.mockRejectedValueOnce(
+      Object.assign(new Error('Internal Server Error'), { status: 500, code: 'INTERNAL' }),
+    );
+    const afterMixed500 = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: false,
+      now: () => 5_500_000,
+    });
+    expect(afterMixed500.items[0]?.syncStatus).toBe('pending');
+    expect(afterMixed500.items[0]?.retryable).toBe(true);
+    expect(afterMixed500.items[0]?.serverAttempts).toBe(1);
+    expect(isQueuedMaterialReceiptAutoRetryEligible(afterMixed500.items[0]!)).toBe(true);
+
+    // Next automatic flush succeeds once server recovers
+    createMock.mockResolvedValueOnce({ receipt: makeReceipt({ id: 'mat-mixed-ok' }), summary });
+    const afterMixedOk = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: false,
+      now: () => 6_000_000,
+    });
+    expect(afterMixedOk.syncedCount).toBe(1);
+    expect(afterMixedOk.remainingCount).toBe(0);
+    expect(createMock.mock.calls[createMock.mock.calls.length - 1]?.[0]?.idempotencyKey).toBe(
+      stableKey,
+    );
 
     // (2) Real HTTP 5xx server errors exhaust MAX_MATERIAL_SYNC_ATTEMPTS -> failed/retryable=false
     const kvServer = makeMemoryKv();
@@ -1555,6 +1589,92 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     // User can still explicitly discard after inspecting the server list
     const discardRes = await queue.remove(scope, item.id);
     expect(discardRes).toEqual({ ok: true, items: [] });
+  });
+
+  it('skips edit-leased drafts during both automatic and forced flushes until edit lease ends', async () => {
+    const kv = makeMemoryKv();
+    const queue = createTeamworkMaterialReceiptsQueue(kv);
+    const scope = makeScope();
+    const crypto = fakeCrypto(47);
+
+    const enq = await queue.enqueueBatch(
+      scope,
+      [
+        {
+          projectId: 'proj-1',
+          projectName: 'Site Edit Lease',
+          materialName: 'Wrong Qty Sand',
+          unit: 'm3',
+          quantity: '999.0000',
+          unitCost: '300000.00',
+          currency: 'VND',
+          supplierName: '',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: 'EL-01',
+          budgetLineId: null,
+          budgetLineLabel: null,
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'submitted',
+          notes: '',
+        },
+      ],
+      { crypto, now: () => 8_000_000 },
+    );
+    expect(enq.ok).toBe(true);
+    if (!enq.ok) return;
+    const item = enq.added[0]!;
+
+    const client = makeMockClient();
+    const createMock = client.projects.materialReceipts.create as ReturnType<typeof vi.fn>;
+    createMock.mockResolvedValue({ receipt: makeReceipt({ id: 'mat-el-1' }), summary: makeSummary() });
+
+    // User opens edit modal -> acquires queue-level edit lease
+    queue.beginEdit(item.id);
+    expect(queue.isEditing(item.id)).toBe(true);
+
+    // Background reconnect / AppState flush AND forced flush MUST skip the leased draft
+    const skippedAuto = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      client,
+      forceRetry: false,
+      now: () => 8_001_000,
+    });
+    const skippedForced = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      client,
+      forceRetry: true,
+      now: () => 8_002_000,
+    });
+    expect(skippedAuto.syncedCount).toBe(0);
+    expect(skippedForced.syncedCount).toBe(0);
+    expect(createMock).not.toHaveBeenCalled();
+
+    // User saves corrected quantity and releases edit lease -> flush sends corrected payload!
+    const updated = await queue.updateDraft(
+      scope,
+      item.id,
+      { quantity: '9.0000', materialName: 'Corrected Sand' },
+      { crypto, now: () => 8_003_000 },
+    );
+    expect(updated.ok).toBe(true);
+    queue.endEdit(item.id);
+    expect(queue.isEditing(item.id)).toBe(false);
+
+    const syncedAfterEdit = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      client,
+      forceRetry: false,
+      now: () => 8_004_000,
+    });
+    expect(syncedAfterEdit.syncedCount).toBe(1);
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(createMock.mock.calls[0]?.[0]?.quantity).toBe('9.0000');
+    expect(createMock.mock.calls[0]?.[0]?.materialName).toBe('Corrected Sand');
   });
 
   it('enforces queue cap and wipes encrypted queue + idempotency store on sign-out or org switch', async () => {

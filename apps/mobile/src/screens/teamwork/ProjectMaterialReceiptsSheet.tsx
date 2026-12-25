@@ -759,6 +759,36 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     ],
   );
 
+  // Hold a queue-level edit lease whenever editing a queued offline draft so neither workspace
+  // reconnect/AppState flushes nor forced flushes can ship the stale payload mid-edit.
+  const leasedEditIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!formOpen || formMode !== 'edit-queued' || !editingQueuedId) {
+      if (leasedEditIdRef.current) {
+        materialsQueue.endEdit(leasedEditIdRef.current);
+        leasedEditIdRef.current = null;
+      }
+      return;
+    }
+    leasedEditIdRef.current = editingQueuedId;
+    materialsQueue.beginEdit(editingQueuedId);
+    return () => {
+      materialsQueue.endEdit(editingQueuedId);
+      if (leasedEditIdRef.current === editingQueuedId) {
+        leasedEditIdRef.current = null;
+      }
+    };
+  }, [formOpen, formMode, editingQueuedId, materialsQueue]);
+
+  useEffect(() => {
+    return () => {
+      if (leasedEditIdRef.current) {
+        materialsQueue.endEdit(leasedEditIdRef.current);
+        leasedEditIdRef.current = null;
+      }
+    };
+  }, [materialsQueue]);
+
   // Subscribe to external queue mutations (e.g., workspace-level reconnect or MFA flush) so the
   // sheet never stays stuck on "syncing" and reloads server receipts when external sync finishes.
   useEffect(() => {
@@ -959,6 +989,11 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
 
   const openEditQueuedModal = (queued: QueuedMaterialReceiptItem) => {
     if (!canMutate || queued.syncStatus === 'syncing' || queued.outcomeUnknown) return;
+    if (leasedEditIdRef.current && leasedEditIdRef.current !== queued.id) {
+      materialsQueue.endEdit(leasedEditIdRef.current);
+    }
+    leasedEditIdRef.current = queued.id;
+    materialsQueue.beginEdit(queued.id);
     setFormMode('edit-queued');
     setEditingReceiptId(null);
     setEditingQueuedId(queued.id);
@@ -1084,9 +1119,11 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           setFormError(
             res.reason === 'outcome_unknown'
               ? t('teamwork.materials.queue.outcomeUnknownHint')
-              : res.reason === 'too_large'
-                ? t('teamwork.materials.queue.tooLarge')
-                : t('teamwork.materials.error.generic'),
+              : res.reason === 'not_found' || res.reason === 'in_flight'
+                ? t('teamwork.materials.queue.draftAlreadySyncingOrSynced')
+                : res.reason === 'too_large'
+                  ? t('teamwork.materials.queue.tooLarge')
+                  : t('teamwork.materials.error.generic'),
           );
           return;
         }
@@ -1524,12 +1561,14 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         return;
       }
 
-      // Invalidate any in-flight list query so stale responses cannot overwrite the decided receipt,
-      // apply the synchronous local cache lock immediately, then refresh cleanly from the server.
+      // Invalidate any in-flight list and detail queries so stale responses cannot overwrite the
+      // decided receipt or restore Edit/Approve/Delete buttons, apply local cache lock, then refresh.
       listFenceRef.current.invalidate();
+      detailFenceRef.current.invalidate();
       setLoadingList(false);
       setRefreshing(false);
       setLoadingMore(false);
+      setLoadingDetail(false);
       const lockedReceipt = outcome.value.receipt;
       setItems((prev) => applyDecidedReceiptToList(prev, lockedReceipt, statusFilter));
       setSummary(outcome.value.summary);
@@ -1550,6 +1589,9 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
               : t('teamwork.materials.feedback.approved'),
       });
       void loadList({ isRefresh: true });
+      if (selectedId === lockedReceipt.id) {
+        void loadDetail(lockedReceipt.id);
+      }
     } finally {
       actionLockRef.current.release(lockKey);
       syncBusyKeys();

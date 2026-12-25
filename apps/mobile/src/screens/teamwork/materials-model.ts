@@ -1135,6 +1135,8 @@ export interface QueuedMaterialReceiptItem {
   notes: string;
   syncStatus: OfflineMaterialQueueStatus;
   attempts: number;
+  /** Count of non-offline transient server failures (5xx/429/RETRY/MFA) capped by MAX_MATERIAL_SYNC_ATTEMPTS. */
+  serverAttempts: number;
   nextRetryAt: number | null;
   retryable: boolean;
   /** True when this idempotencyKey was already sent over the wire and server outcome is unknown (network/5xx). */
@@ -1204,6 +1206,12 @@ export type EnqueueMaterialReceiptsResult =
 export interface TeamworkMaterialReceiptsQueue {
   epoch(): number;
   subscribe(listener: () => void): () => void;
+  /** Acquires an in-memory edit lease so background/forced flushes skip this draft while editing. */
+  beginEdit(itemId: string): void;
+  /** Releases the in-memory edit lease once editing closes or saves. */
+  endEdit(itemId: string): void;
+  /** Returns true while a draft is leased for local editing. */
+  isEditing(itemId: string): boolean;
   load(scope: MaterialReceiptsQueueScope): Promise<QueuedMaterialReceiptItem[]>;
   loadProject(
     scope: MaterialReceiptsQueueScope,
@@ -1453,6 +1461,12 @@ function parseQueuedMaterialReceiptItem(
     notes: clipText(r.notes as string | undefined, MATERIAL_RECEIPT_NOTES_MAX),
     syncStatus: isColdStartRecovered ? 'pending' : r.syncStatus,
     attempts: r.attempts,
+    serverAttempts:
+      typeof r.serverAttempts === 'number' &&
+      Number.isInteger(r.serverAttempts) &&
+      r.serverAttempts >= 0
+        ? r.serverAttempts
+        : 0,
     nextRetryAt,
     retryable: r.retryable !== false,
     outcomeUnknown: resolvedOutcomeUnknown,
@@ -1488,6 +1502,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
   let queueEpoch = 1;
   let opChain: Promise<unknown> = Promise.resolve();
   const inFlightIds = new Set<string>();
+  const editLeasedIds = new Set<string>();
   const listeners = new Set<() => void>();
 
   const notifyListeners = () => {
@@ -1636,6 +1651,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
 
   async function clearUnlocked(): Promise<void> {
     inFlightIds.clear();
+    editLeasedIds.clear();
     const rawMeta = await readJsonBestEffort(QUEUE_META_KEY);
     const meta = isMaterialQueueMeta(rawMeta) ? rawMeta : null;
     const rawStage = await readJsonBestEffort(QUEUE_STAGE_KEY);
@@ -1669,6 +1685,19 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
       return () => {
         listeners.delete(listener);
       };
+    },
+
+    beginEdit(itemId) {
+      const trimmed = itemId.trim();
+      if (trimmed) editLeasedIds.add(trimmed);
+    },
+
+    endEdit(itemId) {
+      editLeasedIds.delete(itemId.trim());
+    },
+
+    isEditing(itemId) {
+      return editLeasedIds.has(itemId.trim());
     },
 
     load(scope) {
@@ -1798,6 +1827,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
             notes: clipText(input.notes, MATERIAL_RECEIPT_NOTES_MAX),
             syncStatus: 'pending',
             attempts: 0,
+            serverAttempts: 0,
             nextRetryAt: null,
             retryable: true,
             outcomeUnknown: input.outcomeUnknown === true,
@@ -1946,6 +1976,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
           notes: nextNotes,
           syncStatus: 'pending',
           attempts: payloadChanged ? 0 : existing.attempts,
+          serverAttempts: payloadChanged ? 0 : existing.serverAttempts,
           nextRetryAt: null,
           retryable: true,
           outcomeUnknown: payloadChanged ? false : existing.outcomeUnknown,
@@ -2000,6 +2031,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         const writeOutcome = await writeUnlocked(scope, nextItems, Date.now());
         if (writeOutcome !== 'ok') return { ok: false, items: current };
         inFlightIds.delete(itemId);
+        editLeasedIds.delete(itemId);
         notifyListeners();
         return { ok: true, items: nextItems };
       });
@@ -2164,6 +2196,8 @@ export async function flushMaterialReceiptsQueue(
     const currentNow = now();
     const candidateIds = matchingInitial
       .filter((item) => {
+        // Never send a draft that is actively leased for local editing, even on forced flush.
+        if (queue.isEditing(item.id)) return false;
         // Include pending items whose idempotency replay window just expired so the claim step
         // transitions them cleanly to `failed` / `IDEMPOTENCY_EXPIRED` without sending any request.
         if (
@@ -2184,6 +2218,9 @@ export async function flushMaterialReceiptsQueue(
         stoppedReason = 'stale';
         break;
       }
+      if (queue.isEditing(itemId)) {
+        continue;
+      }
 
       // Re-read the freshest item from storage right before sending so concurrently discarded or
       // edited items are respected and never overwritten.
@@ -2193,7 +2230,7 @@ export async function flushMaterialReceiptsQueue(
         scope,
         (curr) => {
           const target = curr.find((entry) => entry.id === itemId);
-          if (!target || target.syncStatus === 'syncing') {
+          if (!target || target.syncStatus === 'syncing' || queue.isEditing(itemId)) {
             return { items: curr, write: false };
           }
           if (projectId && target.projectId !== projectId) {
@@ -2309,11 +2346,14 @@ export async function flushMaterialReceiptsQueue(
               : item.outcomeUnknown;
 
           const nextAttempts = item.attempts + 1;
-          // Exempt pure connectivity loss (`offline`) from the 5-attempt cap so drafts continue
-          // auto-syncing with capped backoff once connectivity returns; keep the cap for server errors.
+          // Exempt pure connectivity loss (`offline`) from the 5-attempt server-error cap via a
+          // dedicated `serverAttempts` counter so weak-signal drops never consume server retries.
           const isConnectivityLoss = classified.kind === 'offline';
+          const nextServerAttempts = isConnectivityLoss
+            ? item.serverAttempts
+            : item.serverAttempts + 1;
           const canAutoRetry =
-            isConnectivityLoss || (isTransient && nextAttempts < MAX_MATERIAL_SYNC_ATTEMPTS);
+            isConnectivityLoss || (isTransient && nextServerAttempts < MAX_MATERIAL_SYNC_ATTEMPTS);
           const nextRetryAt = canAutoRetry ? now() + computeMaterialSyncBackoffMs(nextAttempts) : null;
 
           const updated = await queue.update(
@@ -2327,6 +2367,7 @@ export async function flushMaterialReceiptsQueue(
                       ...entry,
                       syncStatus: (canAutoRetry ? 'pending' : 'failed') as OfflineMaterialQueueStatus,
                       attempts: nextAttempts,
+                      serverAttempts: nextServerAttempts,
                       nextRetryAt,
                       retryable: !isPermanent && canAutoRetry,
                       outcomeUnknown: nextOutcomeUnknown,

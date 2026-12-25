@@ -80,6 +80,8 @@ const vi = {
   'teamwork.materials.queue.networkFallbackSaved':
     'Mất kết nối khi gửi máy chủ. Đã chuyển {count} dòng còn lại vào hàng đợi ngoại tuyến với cùng khóa chống trùng.',
   'teamwork.materials.queue.draftUpdated': 'Đã cập nhật bản nháp trong hàng đợi ngoại tuyến.',
+  'teamwork.materials.queue.draftAlreadySyncingOrSynced':
+    'Bản nháp này đang được đồng bộ hoặc đã gửi lên máy chủ. Hãy đóng cửa sổ và kiểm tra trong danh sách phiếu.',
   'teamwork.materials.queue.draftDiscarded': 'Đã xóa bản nháp khỏi hàng đợi ngoại tuyến.',
   'teamwork.materials.queue.syncDone': 'Đã đồng bộ {synced} phiếu nhận vật tư lên máy chủ.',
   'teamwork.materials.queue.syncPartial':
@@ -397,6 +399,8 @@ const en: Record<keyof typeof vi, string> = {
   'teamwork.materials.queue.networkFallbackSaved':
     'Network dropped while submitting. Saved {count} remaining line(s) to the offline queue with the same idempotency key.',
   'teamwork.materials.queue.draftUpdated': 'Updated queued offline receipt draft.',
+  'teamwork.materials.queue.draftAlreadySyncingOrSynced':
+    'This draft is already syncing or has been sent to the server. Close this dialog and edit the synced receipt in the list.',
   'teamwork.materials.queue.draftDiscarded': 'Discarded queued offline receipt draft.',
   'teamwork.materials.queue.syncDone': 'Synced {synced} material delivery receipt(s) to the server.',
   'teamwork.materials.queue.syncPartial':
