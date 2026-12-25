@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
@@ -24,15 +24,12 @@ const VN_ONLY_HEALTH_KEYS = new Set<BooksHealthItemKey>([
 const FOCUS_RING_CLASS =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2';
 
-interface DrilldownTarget {
-  readonly to:
-    | '/$slug/bank'
-    | '/$slug/portal-invoices'
-    | '/$slug/inbox'
-    | '/$slug/accounting/month-end'
-    | '/$slug/vouchers';
-  readonly search?: Record<string, string> | undefined;
-}
+type DrilldownTarget =
+  | { readonly to: '/$slug/bank'; readonly search: { month: string; docRequests?: 'open' } }
+  | { readonly to: '/$slug/portal-invoices'; readonly search: { period: string } }
+  | { readonly to: '/$slug/inbox'; readonly search: { status: 'pending' } }
+  | { readonly to: '/$slug/accounting/month-end'; readonly search: { tab: 'cross_audit' | 'checklist'; month: string } }
+  | { readonly to: '/$slug/vouchers'; readonly search?: { from: string; to: string } | undefined };
 
 function monthDateRange(month: string): { from: string; to: string } | undefined {
   const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
@@ -67,6 +64,94 @@ function drilldownTargetFor(
       return { to: '/$slug/vouchers', search: monthDateRange(data.month) };
     case 'overdue_doc_requests':
       return { to: '/$slug/bank', search: { month: data.month, docRequests: 'open' } };
+  }
+}
+
+function HealthDrilldownLink({
+  target,
+  slug,
+  className,
+  ariaLabel,
+  testId,
+  children,
+}: {
+  target: DrilldownTarget;
+  slug: string;
+  className: string;
+  ariaLabel?: string | undefined;
+  testId: string;
+  children: ReactNode;
+}) {
+  const params = { slug };
+  switch (target.to) {
+    case '/$slug/bank':
+      return (
+        <Link
+          to="/$slug/bank"
+          params={params}
+          search={{
+            month: target.search.month,
+            ...(target.search.docRequests ? { docRequests: target.search.docRequests } : {}),
+          }}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          className={className}
+        >
+          {children}
+        </Link>
+      );
+    case '/$slug/portal-invoices':
+      return (
+        <Link
+          to="/$slug/portal-invoices"
+          params={params}
+          search={target.search}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          className={className}
+        >
+          {children}
+        </Link>
+      );
+    case '/$slug/inbox':
+      return (
+        <Link
+          to="/$slug/inbox"
+          params={params}
+          search={target.search}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          className={className}
+        >
+          {children}
+        </Link>
+      );
+    case '/$slug/accounting/month-end':
+      return (
+        <Link
+          to="/$slug/accounting/month-end"
+          params={params}
+          search={target.search as any}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          className={className}
+        >
+          {children}
+        </Link>
+      );
+    case '/$slug/vouchers':
+      return (
+        <Link
+          to="/$slug/vouchers"
+          params={params}
+          {...(target.search ? { search: target.search } : {})}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          className={className}
+        >
+          {children}
+        </Link>
+      );
   }
 }
 
@@ -197,7 +282,9 @@ export function BooksHealthCard({
     0,
   );
 
-  const hasOverdueItem = visibleItems.some((item) => item.key === 'overdue_doc_requests');
+  const hasPositiveOverdueItem = visibleItems.some(
+    (item) => item.key === 'overdue_doc_requests' && item.count > 0,
+  );
 
   let resolvedHintCode: BooksHealthHintCode = 'healthy';
   if (priorityHint.kind === 'deterministic') {
@@ -253,7 +340,7 @@ export function BooksHealthCard({
               {t(`bands.${band}`)}
             </span>
             <div className={cn('text-2xl font-bold tabular-nums', bandText)} data-testid="books-health-score">
-              {t('scoreLabel', { score: clampedScore })}
+              {t('scoreLabel', { score: String(clampedScore) })}
             </div>
           </div>
         </div>
@@ -280,11 +367,11 @@ export function BooksHealthCard({
           data-testid="books-health-live-status"
         >
           {activeBlockers.length === 0
-            ? t('liveStatusHealthy', { score: clampedScore })
+            ? t('liveStatusHealthy', { score: String(clampedScore) })
             : t('liveStatusBlockers', {
-                score: clampedScore,
-                blockers: activeBlockers.length,
-                recoverable: totalRecoverablePoints,
+                score: String(clampedScore),
+                blockers: String(activeBlockers.length),
+                recoverable: String(totalRecoverablePoints),
               })}
         </p>
 
@@ -296,12 +383,11 @@ export function BooksHealthCard({
             const isOverduePill = item.key === 'overdue_doc_requests' && item.count > 0;
 
             return (
-              <Link
+              <HealthDrilldownLink
                 key={item.key}
-                to={target.to as any}
-                params={{ slug }}
-                search={target.search as any}
-                data-testid={isOverduePill ? 'books-health-doc-req-overdue' : `books-health-pill-${item.key}`}
+                target={target}
+                slug={slug}
+                testId={isOverduePill ? 'books-health-doc-req-overdue' : `books-health-pill-${item.key}`}
                 className={cn(
                   'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md px-4 text-sm font-medium transition-colors',
                   FOCUS_RING_CLASS,
@@ -316,10 +402,10 @@ export function BooksHealthCard({
                 )}
                 {item.count > 0 && recoverable > 0 && (
                   <span className="text-xs font-semibold tabular-nums">
-                    {t('recoverablePointsBadge', { points: recoverable })}
+                    {t('recoverablePointsBadge', { points: String(recoverable) })}
                   </span>
                 )}
-              </Link>
+              </HealthDrilldownLink>
             );
           })}
           {receivedPendingReview > 0 && (
@@ -339,7 +425,7 @@ export function BooksHealthCard({
               </span>
             </Link>
           )}
-          {!hasOverdueItem && overdueCount > 0 && (
+          {!hasPositiveOverdueItem && overdueCount > 0 && (
             <Link
               to="/$slug/bank"
               params={{ slug }}
@@ -373,10 +459,10 @@ export function BooksHealthCard({
             >
               <span>
                 {blockersExpanded
-                  ? t('toggleBlockersHide', { count: activeBlockers.length })
+                  ? t('toggleBlockersHide', { count: String(activeBlockers.length) })
                   : t('toggleBlockersShow', {
-                      count: activeBlockers.length,
-                      points: totalRecoverablePoints,
+                      count: String(activeBlockers.length),
+                      points: String(totalRecoverablePoints),
                     })}
               </span>
               <svg
@@ -409,7 +495,11 @@ export function BooksHealthCard({
                   const actionText = t('fixAction');
                   const actionAriaLabel =
                     recoverable > 0
-                      ? t('fixActionAria', { action: actionText, item: itemLabel, points: recoverable })
+                      ? t('fixActionAria', {
+                          action: actionText,
+                          item: itemLabel,
+                          points: String(recoverable),
+                        })
                       : t('fixActionAriaNoPoints', { action: actionText, item: itemLabel });
 
                   return (
@@ -422,7 +512,7 @@ export function BooksHealthCard({
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-medium text-foreground">{itemLabel}</span>
                           <span className="rounded-full border border-border bg-background px-2 py-0.5 text-xs text-muted-foreground tabular-nums">
-                            {t('blockerCountLabel', { count: item.count })}
+                            {t('blockerCountLabel', { count: String(item.count) })}
                           </span>
                           {recoverable > 0 && (
                             <span
@@ -434,7 +524,7 @@ export function BooksHealthCard({
                                   : 'border-warning/30 bg-warning/10 text-warning dark:border-warning/40 dark:bg-warning/15 dark:text-foreground',
                               )}
                             >
-                              {t('recoverablePointsBadge', { points: recoverable })}
+                              {t('recoverablePointsBadge', { points: String(recoverable) })}
                             </span>
                           )}
                         </div>
@@ -442,19 +532,18 @@ export function BooksHealthCard({
                           {t(`priorityHints.${item.key}`)}
                         </p>
                       </div>
-                      <Link
-                        to={target.to as any}
-                        params={{ slug }}
-                        search={target.search as any}
-                        aria-label={actionAriaLabel}
-                        data-testid={`books-health-fix-${item.key}`}
+                      <HealthDrilldownLink
+                        target={target}
+                        slug={slug}
+                        ariaLabel={actionAriaLabel}
+                        testId={`books-health-fix-${item.key}`}
                         className={cn(
                           'inline-flex min-h-11 shrink-0 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted',
                           FOCUS_RING_CLASS,
                         )}
                       >
                         {actionText}
-                      </Link>
+                      </HealthDrilldownLink>
                     </li>
                   );
                 })}

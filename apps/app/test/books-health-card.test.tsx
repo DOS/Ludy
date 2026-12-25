@@ -72,6 +72,8 @@ vi.mock('../src/lib/api.ts', async () => {
           return () => ({
             queryKey: path,
             queryFn: () => Promise.reject(new Error('not fetched')),
+            staleTime: Infinity,
+            retry: false,
             retryOnMount: false,
           });
         }
@@ -247,6 +249,22 @@ describe('BooksHealthCard (#9672, #12640)', () => {
     const docReqLinks = capturedLinks.filter((l) => l.to === '/$slug/bank' && l.search?.docRequests === 'open');
     expect(docReqLinks).toHaveLength(2);
     expect(docReqLinks[0]?.search).toEqual({ month: '2026-12', docRequests: 'open' });
+
+    // If overdue_doc_requests item has count 0 while overdueCount > 0, fallback overdue badge still renders.
+    const fallbackHtml = renderCard({
+      month: '2026-12',
+      legalEntityId: '00000000-0000-4000-8000-0000000000e1',
+      purchasePeriod: '2026-12',
+      score: 98,
+      band: 'healthy',
+      items: [
+        { key: 'overdue_doc_requests', count: 0, amountVnd: null, severity: 'ok', weightDeducted: 0, maxWeight: 7, recoverablePoints: 0 },
+      ],
+      priorityHint: { kind: 'deterministic', text: '', topKey: null, hintCode: 'healthy' },
+      receivedPendingReview: 0,
+      overdueCount: 2,
+    });
+    expect(fallbackHtml).toContain('data-testid="books-health-doc-req-overdue"');
   });
 
   it('displays true server-computed 0-100 score on Global orgs with zero VN-only items and zero Vietnamese text in EN locale', () => {
