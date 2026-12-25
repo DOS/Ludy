@@ -67000,6 +67000,18 @@ export const vi = {
       addendum: 'Phụ lục',
       clear: 'Xóa chế độ xem',
     },
+    mstSearch: {
+      inputLabel: 'Tìm hợp đồng hoặc mã số thuế (MST)',
+      placeholder: 'Tìm tên hợp đồng, mã, đối tác, email hoặc MST 10/13 số...',
+      clearButton: 'Xóa tìm kiếm',
+      matchCount: '{matched}/{total} kết quả',
+      totalCount: '{total} hồ sơ',
+      normalizedMstBadge: 'MST: {mst}',
+      emptyTitle: 'Không tìm thấy hồ sơ khớp với "{query}"',
+      emptyHint: 'Thử tìm theo tên không dấu, mã hợp đồng, email hoặc MST 10/13 số.',
+      emptyResetButton: 'Xóa bộ lọc tìm kiếm',
+      announceMatches: 'Đang hiển thị {matched} trên {total} hồ sơ',
+    },
     sentDetailV2: {
       headlineInProgress: 'Đã ký {signed}/{total} người',
       headlineCompleted: 'Đã hoàn tất ({signed}/{total} chữ ký)',
