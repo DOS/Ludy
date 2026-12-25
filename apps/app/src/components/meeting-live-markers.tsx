@@ -73,13 +73,13 @@ function isBackgroundMarkerScopeValid(scope: {
 
 const liveMarkerSessionManager = createLiveMarkerSessionManager({
   isScopeValid: isBackgroundMarkerScopeValid,
-  beforeAppend: async (job) => {
+  beforeAppend: async (job, opts) => {
     const coordinator = getLiveScratchpadCoordinator(job.meetingId);
     if (!coordinator) {
       return { release: () => undefined };
     }
-    // Mark marker operation in flight BEFORE pre-append flush starts so Stop/unmount during the flush
-    // takes the deferred cleanup path and never detaches early or races notesSave against notesAppend.
+    // Mark marker operation in flight BEFORE pre-append flush or retry probe starts so Stop/unmount
+    // or a debounced autosave cannot race notesSave against notesAppend or retry deduplication.
     coordinator.setMarkerAppendInFlight(true);
     let released = false;
     const release = () => {
@@ -87,30 +87,45 @@ const liveMarkerSessionManager = createLiveMarkerSessionManager({
       released = true;
       coordinator.setMarkerAppendInFlight(false);
     };
-    let flushed;
-    try {
-      flushed = await coordinator.flushBeforeMarkerAppend();
-    } catch (error) {
-      release();
-      throw error;
-    }
-    if (flushed.dirtyFailed) {
-      release();
-      // Do NOT advance the server notes stamp while the scratchpad has an unsaved dirty draft that failed to flush;
-      // surface the marker in failedJobs with Retry so user text is never orphaned into NOTES_STALE.
-      throw flushed.error instanceof Error
-        ? flushed.error
-        : flushed.error ?? new Error('Scratchpad save failed before appending marker');
-    }
-    return {
-      ...(flushed.ok
+    const runFlush = async (): Promise<{
+      readonly previousUpdatedAt?: string | null | undefined;
+      readonly expectedBaseBody?: string | undefined;
+    }> => {
+      const flushed = await coordinator.flushBeforeMarkerAppend();
+      if (flushed.dirtyFailed) {
+        // Do NOT advance the server notes stamp while the scratchpad has an unsaved dirty draft that failed to flush;
+        // surface the marker in failedJobs with Retry so user text is never orphaned into NOTES_STALE.
+        throw flushed.error instanceof Error
+          ? flushed.error
+          : flushed.error ?? new Error('Scratchpad save failed before appending marker');
+      }
+      return flushed.ok
         ? {
             previousUpdatedAt: flushed.serverUpdatedAt ?? null,
             ...(typeof flushed.expectedBaseBody === 'string' ? { expectedBaseBody: flushed.expectedBaseBody } : {}),
           }
-        : {}),
-      release,
+        : {};
     };
+    if (opts?.skipFlush) {
+      const baseline = coordinator.readBaselineForMarkerAppend();
+      return {
+        ...(baseline.ok
+          ? {
+              previousUpdatedAt: baseline.serverUpdatedAt ?? null,
+              expectedBaseBody: baseline.expectedBaseBody,
+            }
+          : {}),
+        flushDeferred: runFlush,
+        release,
+      };
+    }
+    try {
+      const flushed = await runFlush();
+      return { ...flushed, release };
+    } catch (error) {
+      release();
+      throw error;
+    }
   },
   runAppend: (job) =>
     orpc.meetings.notesAppend.call({

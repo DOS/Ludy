@@ -699,12 +699,21 @@ export const EMPTY_LIVE_MARKER_SESSION_SNAPSHOT: LiveMarkerSessionSnapshot = Obj
 interface LiveMarkerBeforeAppendGuard {
   readonly previousUpdatedAt?: string | null | undefined;
   readonly expectedBaseBody?: string | undefined;
+  readonly flushDeferred?: (
+    () => Promise<{
+      readonly previousUpdatedAt?: string | null | undefined;
+      readonly expectedBaseBody?: string | undefined;
+    }>
+  ) | undefined;
   readonly release: () => void;
 }
 
 interface LiveMarkerSessionManagerOptions {
   readonly isScopeValid: (scope: { readonly slug: string; readonly meetingId: string; readonly cacheEpoch: number }) => boolean;
-  readonly beforeAppend?: (job: LiveMarkerAppendJob) => Promise<LiveMarkerBeforeAppendGuard>;
+  readonly beforeAppend?: (
+    job: LiveMarkerAppendJob,
+    opts?: { readonly skipFlush?: boolean | undefined },
+  ) => Promise<LiveMarkerBeforeAppendGuard>;
   readonly runAppend: (job: LiveMarkerAppendJob) => Promise<NotesAppended>;
   readonly verifyAppendedBody?: (
     job: LiveMarkerAppendJob,
@@ -861,19 +870,25 @@ export function createLiveMarkerSessionManager(
         const line = formatLiveMarkerNoteLine(job.elapsedSeconds, job.appendText);
         let guard: LiveMarkerBeforeAppendGuard | null = null;
         try {
+          const shouldProbeFirst =
+            item.isRetry &&
+            options.checkAlreadyPersisted !== undefined &&
+            !hasLiveMarkerErrorCode(item.priorError, 'NOTES_TOO_LONG');
+          let previousUpdatedAt: string | null | undefined;
+          let expectedBaseBody: string | undefined;
           if (options.beforeAppend) {
-            guard = await options.beforeAppend(job);
+            guard = await options.beforeAppend(job, { skipFlush: shouldProbeFirst });
             if (sessions.get(entry.scopeKey) !== entry || !options.isScopeValid(entry)) {
               if (sessions.get(entry.scopeKey) === entry) dropEntry(entry);
               return;
             }
+            if (Object.hasOwn(guard, 'previousUpdatedAt')) {
+              previousUpdatedAt = guard.previousUpdatedAt;
+            }
+            expectedBaseBody = guard.expectedBaseBody;
           }
           let resolvedUpdatedAt: string | null = null;
-          if (
-            item.isRetry &&
-            options.checkAlreadyPersisted &&
-            !hasLiveMarkerErrorCode(item.priorError, 'NOTES_TOO_LONG')
-          ) {
+          if (shouldProbeFirst && options.checkAlreadyPersisted) {
             try {
               const probe = await options.checkAlreadyPersisted(job, line);
               if (probe.persisted) {
@@ -883,10 +898,19 @@ export function createLiveMarkerSessionManager(
                     : new Date().toISOString();
               }
             } catch {
-              // If the deduplication pre-check fails (e.g. still offline), fall through to runAppend.
+              // If the deduplication pre-check fails (e.g. still offline), fall through to flush + runAppend.
             }
           }
           if (resolvedUpdatedAt === null) {
+            if (guard?.flushDeferred) {
+              const flushed = await guard.flushDeferred();
+              if (sessions.get(entry.scopeKey) !== entry || !options.isScopeValid(entry)) {
+                if (sessions.get(entry.scopeKey) === entry) dropEntry(entry);
+                return;
+              }
+              previousUpdatedAt = Object.hasOwn(flushed, 'previousUpdatedAt') ? flushed.previousUpdatedAt : undefined;
+              expectedBaseBody = flushed.expectedBaseBody;
+            }
             try {
               const res = await options.runAppend(job);
               resolvedUpdatedAt = res.updatedAt;
@@ -914,15 +938,13 @@ export function createLiveMarkerSessionManager(
               }
             }
           }
-          let verifiedPreviousUpdatedAt: string | null | undefined =
-            guard !== null && Object.hasOwn(guard, 'previousUpdatedAt') ? guard.previousUpdatedAt : undefined;
+          let verifiedPreviousUpdatedAt: string | null | undefined = previousUpdatedAt;
           if (
             verifiedPreviousUpdatedAt !== undefined &&
-            guard !== null &&
-            typeof guard.expectedBaseBody === 'string' &&
+            typeof expectedBaseBody === 'string' &&
             options.verifyAppendedBody
           ) {
-            const expectedBody = appendLineToNotesBody(guard.expectedBaseBody, line);
+            const expectedBody = appendLineToNotesBody(expectedBaseBody, line);
             let matched = false;
             for (let attempt = 0; attempt < 2; attempt += 1) {
               try {
@@ -1125,6 +1147,11 @@ interface LiveScratchpadCoordinator {
     readonly serverUpdatedAt?: string | null | undefined;
     readonly expectedBaseBody?: string | undefined;
   }>;
+  readonly readBaselineForMarkerAppend: () => {
+    readonly ok: boolean;
+    readonly serverUpdatedAt: string | null;
+    readonly expectedBaseBody: string;
+  };
   readonly setMarkerAppendInFlight: (inFlight: boolean) => void;
 }
 

@@ -288,7 +288,6 @@ function LiveScratchpad({
   const saved = notes.data?.body ?? '';
   const text = draft?.text ?? saved;
   const dirty = draft !== null && draft.text.trim() !== saved.trim();
-  const basedOn = draft ? draft.basedOn : (notes.data?.updatedAt ?? null);
 
   const savedRef = useRef<{ body: string; updatedAt: string | null }>({
     body: saved,
@@ -607,6 +606,11 @@ function LiveScratchpad({
 
     const unregisterCoordinator = registerLiveScratchpadCoordinator(meetingId, {
       flushBeforeMarkerAppend: () => flushInternal(true),
+      readBaselineForMarkerAppend: () => ({
+        ok: latestRef.current.notesReady,
+        serverUpdatedAt: savedRef.current.updatedAt,
+        expectedBaseBody: sanitizeLiveNoteBody(savedRef.current.body),
+      }),
       setMarkerAppendInFlight: (inFlight) => {
         markerAppendInFlightRef.current = inFlight;
         if (inFlight) {

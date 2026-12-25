@@ -50,6 +50,7 @@ const state = vi.hoisted(() => ({
   meetingId: null as string | null,
   elapsedMs: 65_000,
   notesGetCalls: 0,
+  notesGetCallHandler: null as null | ((meetingId: string) => Promise<{ meetingId: string; body: string; updatedAt: string | null }>),
   notesBodyByMeeting: {} as Record<string, { body: string; updatedAt: string | null }>,
   appendCalls: [] as Array<{ meetingId: string; elapsedSeconds: number; text?: string | undefined }>,
   appendHandler: null as null | ((input: { meetingId: string; elapsedSeconds: number; text?: string | undefined }) => Promise<NotesAppended>),
@@ -215,6 +216,7 @@ vi.mock('../src/lib/api.ts', async () => {
             const route = path.join('.');
             if (route === 'meetings.results.notesGet') {
               const meetingId = String((input as { meetingId?: string } | undefined)?.meetingId ?? '');
+              if (state.notesGetCallHandler) return state.notesGetCallHandler(meetingId);
               const entry = state.notesBodyByMeeting[meetingId] ?? { body: '', updatedAt: null };
               return { meetingId, body: entry.body, updatedAt: entry.updatedAt };
             }
@@ -390,6 +392,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     state.meetingId = null;
     state.elapsedMs = 65_000;
     state.notesGetCalls = 0;
+    state.notesGetCallHandler = null;
     state.notesBodyByMeeting = {};
     state.appendCalls = [];
     state.appendHandler = null;
@@ -1329,13 +1332,9 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     const d1 = createDeferred<NotesAppended>();
     const d2 = createDeferred<NotesAppended>();
     let n = 0;
-    state.appendHandler = async (input) => {
+    state.appendHandler = async () => {
       n += 1;
-      const line = formatLiveMarkerNoteLine(input.elapsedSeconds, input.text ?? '');
-      const res = n === 1 ? await d1.promise : await d2.promise;
-      const prev = state.notesBodyByMeeting[input.meetingId]?.body ?? '';
-      state.notesBodyByMeeting[input.meetingId] = { body: appendLineToNotesBody(prev, line), updatedAt: res.updatedAt };
-      return res;
+      return n === 1 ? await d1.promise : await d2.promise;
     };
 
     state.elapsedMs = 65_000;
@@ -1395,5 +1394,76 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     await flushAsync(20);
 
     expect(remounted.container.querySelector('[data-testid="live-markers-timeline"]')).toBeNull();
+  });
+
+  it('retrying a dropped-response marker while scratchpad is dirty probes server before flushing and avoids NOTES_STALE', async () => {
+    state.phase = 'recording';
+    state.meetingId = MEETING_A;
+    state.enforceBasedOn = true;
+    state.notesBodyByMeeting[MEETING_A] = {
+      body: 'Khởi đầu',
+      updatedAt: '2026-12-25T11:00:00.000Z',
+    };
+
+    const { container } = await mountWithProviders(<MeetingRecordPage />, 'vi');
+    const textarea = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+
+    // Simulate server committing notesAppend (T0 -> T1) while response drops AND immediate probe fails offline.
+    state.elapsedMs = 65_000;
+    let probeShouldFail = true;
+    state.appendHandler = async (payload) => {
+      const prev = state.notesBodyByMeeting[payload.meetingId]?.body ?? '';
+      const line = formatLiveMarkerNoteLine(payload.elapsedSeconds, payload.text ?? '');
+      state.notesBodyByMeeting[payload.meetingId] = {
+        body: appendLineToNotesBody(prev, line),
+        updatedAt: '2026-12-25T11:01:05.000Z',
+      };
+      throw new Error('network dropped after server commit');
+    };
+    state.notesGetCallHandler = async (meetingId) => {
+      if (probeShouldFail) {
+        probeShouldFail = false;
+        throw new Error('offline during immediate probe');
+      }
+      const entry = state.notesBodyByMeeting[meetingId] ?? { body: '', updatedAt: null };
+      return { meetingId, body: entry.body, updatedAt: entry.updatedAt };
+    };
+
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1' }).prevented).toBe(true);
+    });
+    await flushAsync(16);
+
+    // Marker failed ambiguously and Retry button is visible.
+    const retryBtn = container.querySelector('[data-testid="live-markers-retry"]');
+    expect(retryBtn).not.toBeNull();
+    expect(state.appendCalls).toHaveLength(1);
+
+    // User types into scratchpad (dirty draft still basedOn T0) before clicking Retry.
+    await act(async () => {
+      typeInput(textarea, 'Khởi đầu\nGhi chú thêm khi mất mạng');
+    });
+
+    // Connectivity returns; user clicks Retry. Deduplication probe runs BEFORE any flush, rebases draft T0 -> T1, and avoids NOTES_STALE.
+    state.appendHandler = null;
+    await act(async () => {
+      clickNode(retryBtn);
+    });
+    await flushAsync(20);
+
+    expect(state.appendCalls).toHaveLength(1);
+    expect(state.staleRejections).toBe(0);
+    expect(container.querySelector('[data-testid="live-markers-retry"]')).toBeNull();
+
+    // Now blur the scratchpad so the dirty edit saves using the rebased T1 stamp.
+    await act(async () => {
+      textarea.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: true });
+    });
+    await flushAsync(20);
+
+    expect(state.staleRejections).toBe(0);
+    const finalBody = state.notesBodyByMeeting[MEETING_A]?.body ?? '';
+    expect(finalBody).toContain('Ghi chú thêm khi mất mạng');
+    expect(finalBody).toContain('[01:05] [Quyết định]');
   });
 });
