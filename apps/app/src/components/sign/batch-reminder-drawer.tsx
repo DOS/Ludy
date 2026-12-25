@@ -119,6 +119,7 @@ export function BatchReminderDrawer({
   remindEnvelopeOverride,
 }: BatchReminderDrawerProps) {
   const t = useTranslations('sign.batchReminder');
+  const common = useTranslations('common');
   const rawLocale = useLocale();
   const locale: BatchReminderLocale = rawLocale === 'en' ? 'en' : 'vi';
   const normalizedSlug = slug ?? '';
@@ -395,6 +396,7 @@ export function BatchReminderDrawer({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
+        closeLabel={common('close')}
         className="w-full sm:max-w-2xl"
         data-testid="sign-batch-reminder-drawer"
       >
