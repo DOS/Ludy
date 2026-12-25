@@ -672,7 +672,9 @@ describe('CustomersPage & VendorsPage mounted DOM hardening (#12831)', () => {
         await flushDom();
       });
       expect(exportedBlobs).toHaveLength(1);
-      const csvText = await exportedBlobs[0]!.text();
+      const csvBytes = new Uint8Array(await exportedBlobs[0]!.arrayBuffer());
+      expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
       expect(csvText.startsWith(PARTIES_CSV_UTF8_BOM)).toBe(true);
       const lines = csvText.slice(1).split('\r\n').filter(Boolean);
       expect(lines[0]).toContain('Tax ID');

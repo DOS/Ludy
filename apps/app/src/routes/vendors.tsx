@@ -71,11 +71,14 @@ function DefaultAccount({ vendor, accounts, canManage }: { vendor: { id: string;
 
 // Pairs of vendors that look like one (same enterprise tax code, same phone, or names alike), strongest first, each
 // with "Gộp" for owners and admins.
-function DuplicateHints({ canManage }: { canManage: boolean }) {
+function DuplicateHints({ canManage, enabled }: { canManage: boolean; enabled: boolean }) {
   const t = useTranslations('vendors');
-  const hints = useQuery(orpc.parties.duplicateHints.queryOptions({ input: {} }));
+  const hints = useQuery({
+    ...orpc.parties.duplicateHints.queryOptions({ input: {} }),
+    enabled,
+  });
   const mark = useMutation(orpc.parties.markDuplicate.mutationOptions({ onSuccess: refreshParties }));
-  if (!hints.data || hints.data.length === 0) return null;
+  if (!enabled || !hints.data || hints.data.length === 0) return null;
   const label = (p: { name: string; taxCode: string | null }) => (p.taxCode ? `${p.name} (${p.taxCode})` : p.name);
   return (
     <section aria-label={t('hintsTitle')} className="accounting-panel-reveal mb-4 rounded-xl border bg-card p-4">
@@ -267,6 +270,8 @@ export function VendorsPage() {
     if (prevScopeRef.current !== scopeKey) {
       prevScopeRef.current = scopeKey;
       void queryClient.resetQueries?.({ queryKey: orpc.parties.vendors.key() });
+      void queryClient.resetQueries?.({ queryKey: orpc.parties.duplicateHints.key() });
+      void queryClient.resetQueries?.({ queryKey: orpc.accounts.list.key() });
     }
   }, [scopeKey]);
   return (
@@ -486,7 +491,7 @@ function VendorsPageBody({
   return (
     <PageCanvas>
       <PageHeader title={t('title')} subtitle={isGlobalOrg ? t('global.subtitle') : t('subtitle')} />
-      {canEdit && <DuplicateHints canManage={canManage} />}
+      {canEdit && <DuplicateHints canManage={canManage} enabled={orgMatchesSlug} />}
       {canManage && <SupplierPayablePanel slug={slug} />}
       {canManage && <SupplierPaymentsPanel names={supplierNames} legalEntityId={legalEntityId} />}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
