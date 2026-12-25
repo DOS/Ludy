@@ -389,8 +389,8 @@ describe('Wave 48E QA (2): 1-Click Clone Envelope for New Counterparty (47B, #12
     // Happy path: old counterparty PII (name, email, phone, MST) never leaks to addSigner.
     const addedPayloads: Array<Record<string, unknown>> = [];
     const clonedFields: readonly SignCloneFieldLike[] = [
-      { id: 'cf-1', documentId: 'doc-1', signerId: 'cloned-a', fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.2, hNorm: 0.08, required: true },
-      { id: 'cf-2', documentId: 'doc-1', signerId: 'cloned-b', fieldType: 'signature', pageNumber: 1, xNorm: 0.6, yNorm: 0.7, wNorm: 0.2, hNorm: 0.08, required: true },
+      { documentId: 'doc-1', signerId: 'cloned-a', fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.2, hNorm: 0.08, required: true, proposedByAi: false },
+      { documentId: 'doc-1', signerId: 'cloned-b', fieldType: 'signature', pageNumber: 1, xNorm: 0.6, yNorm: 0.7, wNorm: 0.2, hNorm: 0.08, required: true, proposedByAi: false },
     ];
     const clonedSigners: readonly SignSignerRecord[] = [
       { ...sourceSigners[0]!, id: 'cloned-a' },
