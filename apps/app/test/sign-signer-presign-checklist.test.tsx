@@ -214,7 +214,7 @@ describe('Wave 48D: signer-presign-checklist pure state helper (#12782)', () => 
         hNorm: 0.05,
         label: 'Email bổ sung',
         required: false,
-        validation: { kind: 'email' },
+        validation: { preset: 'email' },
       },
     ];
     const state = buildSignerPreSignChecklistState({
