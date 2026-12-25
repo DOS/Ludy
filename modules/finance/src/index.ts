@@ -98,13 +98,15 @@ import { paymentCollectionCommands, paymentCollectionQueries } from './payment-c
 import { financeQuotePaymentMatches, matchQuoteBankCredits, type QuoteMatchBankLine, type QuoteMatchPaidIntent } from './quote-payment-match.ts';
 export { matchQuoteBankCredits, type QuoteMatchBankLine, type QuoteMatchPaidIntent };
 import {
+  financeMilestonePaymentMatches,
   financeOrderPaymentMatches,
   financeOrderVietQrInfo,
+  matchMilestoneBankCredits,
   matchOrderBankCredits,
   type OrderMatchBankLine,
   type OrderMatchPaidIntent,
 } from './order-payment-match.ts';
-export { matchOrderBankCredits, type OrderMatchBankLine, type OrderMatchPaidIntent };
+export { matchMilestoneBankCredits, matchOrderBankCredits, type OrderMatchBankLine, type OrderMatchPaidIntent };
 import {
   extractBookingDepositTransferCodes,
   financeBookingDepositMatches,
@@ -940,6 +942,7 @@ export const financeQueries: FinanceQueryList = [
   ...paymentCollectionQueries,
   financeQuotePaymentMatches,
   financeOrderPaymentMatches,
+  financeMilestonePaymentMatches,
   financeOrderVietQrInfo,
   financeBookingDepositMatches,
   financeBookingDepositVietQrInfo,
