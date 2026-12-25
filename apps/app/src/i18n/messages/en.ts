@@ -32572,6 +32572,10 @@ export const en = {
           currency: 'Book currency',
           balanceSheetStatus: 'Balance Sheet check',
           cashFlowStatus: 'Cash Flow check',
+          warningLabel: 'Data quality warning',
+        },
+        warnings: {
+          mixedCharts: 'Part of this period or a comparison column used a different chart of accounts; figures may not be directly comparable.',
         },
       },
     },

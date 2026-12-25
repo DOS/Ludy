@@ -1008,103 +1008,115 @@ export function InternationalStatementsPanel({
   const handleExportCsv = () => {
     if (!orgMatchesSlug) return;
     setCsvExportError(null);
-    const periodLabel = period.period ?? `${period.from} - ${period.to}`;
-    const csv = buildInternationalStatementsCsv({
-      international,
-      period,
-      orgName,
-      comparison,
-      cashFlowLastYear,
-      variance,
-      compareMode: activeCompareMode,
-      locale,
-      labels: {
-        headers: {
-          statement: t('statements.csv.headers.statement'),
-          section: t('statements.csv.headers.section'),
-          lineCode: t('statements.csv.headers.lineCode'),
-          lineItem: t('statements.csv.headers.lineItem'),
-          accounts: t('statements.csv.headers.accounts'),
-          unit: t('statements.csv.headers.unit'),
-          currentPeriod: t('statements.csv.headers.currentPeriod', { period: periodLabel }),
-          priorPeriodLabel: t('statements.csv.headers.priorPeriodLabel'),
-          priorAmount: t('statements.csv.headers.priorAmount'),
-          varianceAmount: t('statements.csv.headers.varianceAmount'),
-          variancePct: t('statements.csv.headers.variancePct'),
-          secondaryPeriodLabel: t('statements.csv.headers.secondaryPeriodLabel'),
-          secondaryPriorAmount: t('statements.csv.headers.secondaryPriorAmount'),
-          secondaryVarianceAmount: t('statements.csv.headers.secondaryVarianceAmount'),
-          secondaryVariancePct: t('statements.csv.headers.secondaryVariancePct'),
-          notes: t('statements.csv.headers.notes'),
+    try {
+      const periodLabel = period.period ?? `${period.from} - ${period.to}`;
+      const csv = buildInternationalStatementsCsv({
+        international,
+        period,
+        orgName,
+        mixedCharts,
+        comparison,
+        cashFlowLastYear,
+        variance,
+        compareMode: activeCompareMode,
+        locale,
+        labels: {
+          headers: {
+            statement: t('statements.csv.headers.statement'),
+            section: t('statements.csv.headers.section'),
+            lineCode: t('statements.csv.headers.lineCode'),
+            lineItem: t('statements.csv.headers.lineItem'),
+            accounts: t('statements.csv.headers.accounts'),
+            unit: t('statements.csv.headers.unit'),
+            currentPeriod: t('statements.csv.headers.currentPeriod', { period: periodLabel }),
+            priorPeriodLabel: t('statements.csv.headers.priorPeriodLabel'),
+            priorAmount: t('statements.csv.headers.priorAmount'),
+            varianceAmount: t('statements.csv.headers.varianceAmount'),
+            variancePct: t('statements.csv.headers.variancePct'),
+            secondaryPeriodLabel: t('statements.csv.headers.secondaryPeriodLabel'),
+            secondaryPriorAmount: t('statements.csv.headers.secondaryPriorAmount'),
+            secondaryVarianceAmount: t('statements.csv.headers.secondaryVarianceAmount'),
+            secondaryVariancePct: t('statements.csv.headers.secondaryVariancePct'),
+            notes: t('statements.csv.headers.notes'),
+          },
+          sections: {
+            totals: t('statements.csv.sections.totals'),
+            summary: t('statements.csv.sections.summary'),
+            ratiosStatement: t('statements.csv.sections.ratiosStatement'),
+            ratiosSection: t('statements.csv.sections.ratiosSection'),
+            unmapped: t('statements.csv.sections.unmapped'),
+          },
+          comparisonLabels: {
+            startOfYear: comparison?.startOfYear
+              ? t('statements.csv.comparisonLabels.startOfYear', { date: comparison.startOfYear.asOf })
+              : '',
+            priorPeriod: comparison?.previous
+              ? t('statements.csv.comparisonLabels.priorPeriod', { period: comparison.previous.period })
+              : '',
+            priorYear: comparison?.lastYear
+              ? t('statements.csv.comparisonLabels.priorYear', { period: comparison.lastYear.period })
+              : '',
+            cashFlowPriorYear: cashFlowLastYear
+              ? t('statements.csv.comparisonLabels.priorYear', { period: cashFlowLastYear.period })
+              : '',
+          },
+          ratioNames: {
+            gross_margin: t('statements.ratios.items.gross_margin.label'),
+            operating_margin: t('statements.ratios.items.operating_margin.label'),
+            net_profit_margin: t('statements.ratios.items.net_profit_margin.label'),
+            current_ratio: t('statements.ratios.items.current_ratio.label'),
+            net_working_capital: t('statements.ratios.items.net_working_capital.label'),
+            debt_to_equity: t('statements.ratios.items.debt_to_equity.label'),
+          },
+          ratioFormulas: {
+            gross_margin: t('statements.ratios.items.gross_margin.formula'),
+            operating_margin: t('statements.ratios.items.operating_margin.formula'),
+            net_profit_margin: t('statements.ratios.items.net_profit_margin.formula'),
+            current_ratio: t('statements.ratios.items.current_ratio.formula'),
+            net_working_capital: t('statements.ratios.items.net_working_capital.formula'),
+            debt_to_equity: t('statements.ratios.items.debt_to_equity.formula'),
+          },
+          unavailableLabel: t('statements.csv.notAvailable'),
+          unavailableReasonLabels: {
+            zero_denominator: t('statements.ratios.unavailableReasons.zero_denominator'),
+            negative_denominator: t('statements.ratios.unavailableReasons.negative_denominator'),
+            invalid_input: t('statements.ratios.unavailableReasons.invalid_input'),
+          },
+          balanceStatus: {
+            balanced: t('statements.balanced'),
+            outOfBalance: (formattedDiff) => t('statements.outOfBalance', { diff: formattedDiff }),
+          },
+          sectionTotal: (sectionLabel) => t('statements.sectionTotal', { section: sectionLabel }),
+          metadata: {
+            statement: t('statements.csv.metadata.statement'),
+            section: t('statements.csv.metadata.section'),
+            entity: t('statements.csv.metadata.entity'),
+            standard: t('statements.csv.metadata.standard'),
+            period: t('statements.csv.metadata.period'),
+            currency: t('statements.csv.metadata.currency'),
+            balanceSheetStatus: t('statements.csv.metadata.balanceSheetStatus'),
+            cashFlowStatus: t('statements.csv.metadata.cashFlowStatus'),
+            warningLabel: t('statements.csv.metadata.warningLabel'),
+          },
+          warnings: {
+            mixedCharts: t('statements.csv.warnings.mixedCharts'),
+            compareUnbalanced: (column) => t('statements.compareUnbalanced', { column }),
+            compareUnmapped: (column, count) =>
+              t('statements.compareUnmapped', { column, count: String(count) }),
+          },
         },
-        sections: {
-          totals: t('statements.csv.sections.totals'),
-          summary: t('statements.csv.sections.summary'),
-          ratiosStatement: t('statements.csv.sections.ratiosStatement'),
-          ratiosSection: t('statements.csv.sections.ratiosSection'),
-          unmapped: t('statements.csv.sections.unmapped'),
-        },
-        comparisonLabels: {
-          startOfYear: comparison?.startOfYear
-            ? t('statements.csv.comparisonLabels.startOfYear', { date: comparison.startOfYear.asOf })
-            : '',
-          priorPeriod: comparison?.previous
-            ? t('statements.csv.comparisonLabels.priorPeriod', { period: comparison.previous.period })
-            : '',
-          priorYear: comparison?.lastYear
-            ? t('statements.csv.comparisonLabels.priorYear', { period: comparison.lastYear.period })
-            : '',
-          cashFlowPriorYear: cashFlowLastYear
-            ? t('statements.csv.comparisonLabels.priorYear', { period: cashFlowLastYear.period })
-            : '',
-        },
-        ratioNames: {
-          gross_margin: t('statements.ratios.items.gross_margin.label'),
-          operating_margin: t('statements.ratios.items.operating_margin.label'),
-          net_profit_margin: t('statements.ratios.items.net_profit_margin.label'),
-          current_ratio: t('statements.ratios.items.current_ratio.label'),
-          net_working_capital: t('statements.ratios.items.net_working_capital.label'),
-          debt_to_equity: t('statements.ratios.items.debt_to_equity.label'),
-        },
-        ratioFormulas: {
-          gross_margin: t('statements.ratios.items.gross_margin.formula'),
-          operating_margin: t('statements.ratios.items.operating_margin.formula'),
-          net_profit_margin: t('statements.ratios.items.net_profit_margin.formula'),
-          current_ratio: t('statements.ratios.items.current_ratio.formula'),
-          net_working_capital: t('statements.ratios.items.net_working_capital.formula'),
-          debt_to_equity: t('statements.ratios.items.debt_to_equity.formula'),
-        },
-        unavailableLabel: t('statements.csv.notAvailable'),
-        unavailableReasonLabels: {
-          zero_denominator: t('statements.ratios.unavailableReasons.zero_denominator'),
-          negative_denominator: t('statements.ratios.unavailableReasons.negative_denominator'),
-          invalid_input: t('statements.ratios.unavailableReasons.invalid_input'),
-        },
-        balanceStatus: {
-          balanced: t('statements.balanced'),
-          outOfBalance: (formattedDiff) => t('statements.outOfBalance', { diff: formattedDiff }),
-        },
-        sectionTotal: (sectionLabel) => t('statements.sectionTotal', { section: sectionLabel }),
-        metadata: {
-          statement: t('statements.csv.metadata.statement'),
-          section: t('statements.csv.metadata.section'),
-          entity: t('statements.csv.metadata.entity'),
-          standard: t('statements.csv.metadata.standard'),
-          period: t('statements.csv.metadata.period'),
-          currency: t('statements.csv.metadata.currency'),
-          balanceSheetStatus: t('statements.csv.metadata.balanceSheetStatus'),
-          cashFlowStatus: t('statements.csv.metadata.cashFlowStatus'),
-        },
-      },
-    });
-    const filename = internationalStatementsCsvFilename({
-      regime: international.regime,
-      period: period.period ?? `${period.from}-${period.to}`,
-      orgSlug: slug,
-      orgName,
-    });
-    const started = downloadInternationalStatementsCsv(filename, csv);
-    if (!started) {
+      });
+      const filename = internationalStatementsCsvFilename({
+        regime: international.regime,
+        period: period.period ?? `${period.from}-${period.to}`,
+        orgSlug: slug,
+        orgName,
+      });
+      const started = downloadInternationalStatementsCsv(filename, csv);
+      if (!started) {
+        setCsvExportError(t('statements.csv.exportError'));
+      }
+    } catch {
       setCsvExportError(t('statements.csv.exportError'));
     }
   };

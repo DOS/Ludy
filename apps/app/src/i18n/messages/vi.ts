@@ -32600,6 +32600,10 @@ export const vi = {
           currency: 'Đồng tiền hạch toán',
           balanceSheetStatus: 'Kiểm tra Bảng cân đối kế toán',
           cashFlowStatus: 'Kiểm tra Lưu chuyển tiền tệ',
+          warningLabel: 'Cảnh báo chất lượng dữ liệu',
+        },
+        warnings: {
+          mixedCharts: 'Một phần kỳ này hoặc cột so sánh dùng hệ thống tài khoản khác; số liệu có thể chưa hoàn toàn tương đương.',
         },
       },
     },

@@ -115,6 +115,12 @@ export interface InternationalStatementsCsvLabels {
     readonly currency: string;
     readonly balanceSheetStatus: string;
     readonly cashFlowStatus: string;
+    readonly warningLabel: string;
+  };
+  readonly warnings?: {
+    readonly mixedCharts?: string | undefined;
+    readonly compareUnbalanced?: ((column: string) => string) | undefined;
+    readonly compareUnmapped?: ((column: string, count: number) => string) | undefined;
   };
 }
 
@@ -127,6 +133,7 @@ export interface BuildInternationalStatementsCsvInput {
     readonly to: string;
   };
   readonly orgName?: string | undefined;
+  readonly mixedCharts?: boolean | undefined;
   readonly comparison?: StatementComparison | undefined;
   readonly cashFlowLastYear?:
     | {
@@ -411,6 +418,7 @@ export function escapeIntlStatementsCsvCell(raw: string | null | undefined): str
 export function formatIntlStatementsCsvDecimalCell(
   raw: string | null | undefined,
   currency?: string,
+  minDecimals?: number,
 ): string {
   if (raw === null || raw === undefined || raw.trim() === '') return '';
   const dec = parseStrictDecimal(raw);
@@ -419,7 +427,9 @@ export function formatIntlStatementsCsvDecimalCell(
   }
   const canonical = currency
     ? formatMinorUnitDecimal(dec, currency)
-    : normalizeNegativeZero(dec.toFixed());
+    : minDecimals !== undefined
+      ? normalizeNegativeZero(dec.toFixed(Math.max(minDecimals, dec.decimalPlaces())))
+      : normalizeNegativeZero(dec.toFixed());
   return CANONICAL_DECIMAL_RE.test(canonical) ? canonical : escapeIntlStatementsCsvCell(raw);
 }
 
@@ -427,6 +437,8 @@ interface CsvComparisonSpec {
   readonly label: string;
   readonly amounts: Readonly<Record<string, string>>;
   readonly variance?: StatementVarianceMap | null | undefined;
+  readonly balanced?: boolean | undefined;
+  readonly unmapped?: number | undefined;
 }
 
 function buildComparisonCells(
@@ -440,17 +452,24 @@ function buildComparisonCells(
     return ['', '', '', ''];
   }
   const prior = Object.hasOwn(spec.amounts, lineKey) ? spec.amounts[lineKey]! : '0';
+  const serverVariance =
+    spec.variance && Object.hasOwn(spec.variance, lineKey) ? spec.variance[lineKey] : undefined;
   const lineVariance =
-    (spec.variance && Object.hasOwn(spec.variance, lineKey) ? spec.variance[lineKey] : undefined) ??
-    computeFallbackLineVariance(currentAmount, prior, currency);
+    serverVariance ??
+    (parseStrictDecimal(currentAmount) && parseStrictDecimal(prior)
+      ? computeFallbackLineVariance(currentAmount, prior, currency)
+      : null);
+  const deltaAmtCell = lineVariance
+    ? formatIntlStatementsCsvDecimalCell(lineVariance.deltaVnd, currency)
+    : escapeIntlStatementsCsvCell(unavailableLabel);
   const pctCell =
-    lineVariance.deltaPct !== null
-      ? formatIntlStatementsCsvDecimalCell(lineVariance.deltaPct)
+    lineVariance && lineVariance.deltaPct !== null
+      ? formatIntlStatementsCsvDecimalCell(lineVariance.deltaPct, undefined, 2)
       : escapeIntlStatementsCsvCell(unavailableLabel);
   return [
     escapeIntlStatementsCsvCell(spec.label),
     formatIntlStatementsCsvDecimalCell(prior, currency),
-    formatIntlStatementsCsvDecimalCell(lineVariance.deltaVnd, currency),
+    deltaAmtCell,
     pctCell,
   ];
 }
@@ -479,6 +498,8 @@ export function buildInternationalStatementsCsv(
         label: labels.comparisonLabels.startOfYear,
         amounts: comparison.startOfYear.amounts,
         variance: variance?.b01StartOfYear,
+        balanced: comparison.startOfYear.balanced,
+        unmapped: comparison.startOfYear.unmapped,
       }
     : null;
 
@@ -496,6 +517,7 @@ export function buildInternationalStatementsCsv(
             label: labels.comparisonLabels.priorPeriod,
             amounts: comparison.previous.amounts,
             variance: variance?.b02Previous,
+            unmapped: comparison.previous.unmapped,
           },
         ]
       : []),
@@ -505,6 +527,7 @@ export function buildInternationalStatementsCsv(
             label: labels.comparisonLabels.priorYear,
             amounts: comparison.lastYear.amounts,
             variance: variance?.b02LastYear,
+            unmapped: comparison.lastYear.unmapped,
           },
         ]
       : []),
@@ -691,6 +714,30 @@ export function buildInternationalStatementsCsv(
         : labels.balanceStatus.outOfBalance(formatIntlStatementsCsvDecimalCell(cf.diff, currency)),
     );
   }
+  if (input.mixedCharts && labels.warnings?.mixedCharts) {
+    pushMetadataRow('warning_mixed_charts', labels.metadata.warningLabel, labels.warnings.mixedCharts);
+  }
+  const activeComparisons: readonly CsvComparisonSpec[] = [
+    ...(bsComparison ? [bsComparison] : []),
+    ...isComparisons,
+    ...(cfComparison ? [cfComparison] : []),
+  ];
+  for (const col of activeComparisons) {
+    if (col.balanced === false && labels.warnings?.compareUnbalanced) {
+      pushMetadataRow(
+        'warning_compare_unbalanced',
+        labels.metadata.warningLabel,
+        labels.warnings.compareUnbalanced(col.label),
+      );
+    }
+    if (col.unmapped !== undefined && col.unmapped > 0 && labels.warnings?.compareUnmapped) {
+      pushMetadataRow(
+        'warning_compare_unmapped',
+        labels.metadata.warningLabel,
+        labels.warnings.compareUnmapped(col.label, col.unmapped),
+      );
+    }
+  }
 
   // 2. Balance Sheet
   const bsTitle = isEn ? bs.titleEn : bs.titleVi;
@@ -819,7 +866,7 @@ export function buildInternationalStatementsCsv(
       item.value !== null
         ? item.kind === 'currency'
           ? formatIntlStatementsCsvDecimalCell(item.value, currency)
-          : formatIntlStatementsCsvDecimalCell(item.value)
+          : formatIntlStatementsCsvDecimalCell(item.value, undefined, 2)
         : escapeIntlStatementsCsvCell(labels.unavailableLabel);
     const formulaNote = labels.ratioFormulas[item.key];
     const reasonNote = item.unavailableReason
@@ -914,12 +961,13 @@ export function downloadInternationalStatementsCsv(filename: string, csvContent:
     filename.trim().toLowerCase().endsWith('.csv') ? filename : `${filename}.csv`,
   );
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
+  let url: string | null = null;
   let anchor: HTMLAnchorElement | null = null;
   let clicked = false;
   let revokeScheduled = false;
 
   try {
+    url = URL.createObjectURL(blob);
     anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = safeFilename;
@@ -931,6 +979,8 @@ export function downloadInternationalStatementsCsv(filename: string, csvContent:
     anchor.click();
     clicked = true;
     return true;
+  } catch {
+    return false;
   } finally {
     try {
       if (anchor && typeof anchor.remove === 'function') {
@@ -941,11 +991,12 @@ export function downloadInternationalStatementsCsv(filename: string, csvContent:
     } catch {
       // Best-effort DOM cleanup so click errors are not masked.
     }
-    if (clicked) {
+    if (url !== null && clicked) {
       try {
         if (typeof setTimeout === 'function') {
+          const urlToRevoke = url;
           setTimeout(() => {
-            revokeObjectUrlSafely(url);
+            revokeObjectUrlSafely(urlToRevoke);
           }, INTL_STATEMENTS_CSV_REVOKE_DELAY_MS);
           revokeScheduled = true;
         }
@@ -953,7 +1004,7 @@ export function downloadInternationalStatementsCsv(filename: string, csvContent:
         // Fall through to immediate revoke below.
       }
     }
-    if (!revokeScheduled) {
+    if (url !== null && !revokeScheduled) {
       revokeObjectUrlSafely(url);
     }
   }

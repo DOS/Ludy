@@ -16,6 +16,7 @@ import { Decimal } from '@ludy/l10n-vn';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import {
+  INTL_STATEMENTS_CSV_REVOKE_DELAY_MS,
   INTL_STATEMENTS_CSV_UTF8_BOM,
   buildInternationalStatementsCsv,
   computeInternationalFinancialRatios,
@@ -388,6 +389,12 @@ function makeEnCsvLabels(periodLabel = '2026-Q2'): InternationalStatementsCsvLab
       currency: 'Book currency',
       balanceSheetStatus: 'Balance Sheet check',
       cashFlowStatus: 'Cash Flow check',
+      warningLabel: 'Data quality warning',
+    },
+    warnings: {
+      mixedCharts: 'Part of this period or a comparison column used a different chart of accounts.',
+      compareUnbalanced: (column) => `Balance Sheet for ${column} is out of balance.`,
+      compareUnmapped: (column, count) => `Column ${column} has ${count} unmapped account balance(s).`,
     },
   };
 }
@@ -772,6 +779,24 @@ describe('Comparative formula-safe CSV export (#12742)', () => {
       ['debt_to_equity', 'x', '0.60'],
     ]);
 
+    // Metadata warning rows emit for mixedCharts, unbalanced comparison, and unmapped comparison
+    const warnedCsv = buildInternationalStatementsCsv({
+      international: payload,
+      period: { period: '2026-Q2', kind: 'quarter', from: '2026-04-01', to: '2026-06-30' },
+      mixedCharts: true,
+      comparison: {
+        startOfYear: { asOf: '2025-12-31', amounts: { total_assets: '30000.00' }, balanced: false, unmapped: 2 },
+        previous: { period: '2026-Q1', amounts: { net_revenue: '25000.00' }, unmapped: 1 },
+        lastYear: null,
+      },
+      locale: 'en',
+      labels: makeEnCsvLabels('2026-Q2'),
+    });
+    const warnedRows = warnedCsv.slice(1).trimEnd().split('\r\n').map(parseCsvRow);
+    expect(warnedRows.some((r) => r[2] === 'warning_mixed_charts')).toBe(true);
+    expect(warnedRows.some((r) => r[2] === 'warning_compare_unbalanced')).toBe(true);
+    expect(warnedRows.filter((r) => r[2] === 'warning_compare_unmapped')).toHaveLength(2);
+
     // Filename sanitization neutralizes traversal, bidi/invisible chars, and diacritics
     expect(
       internationalStatementsCsvFilename({
@@ -907,9 +932,22 @@ describe('InternationalStatementsPanel Ratio Strip, CSV Download, Tenant Fail-Cl
     }) as typeof document.createElement);
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
+    const origSetTimeout = globalThis.setTimeout;
+    const scheduledRevokes: Array<() => void> = [];
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay === INTL_STATEMENTS_CSV_REVOKE_DELAY_MS) {
+        scheduledRevokes.push(() => fn(...args));
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return origSetTimeout(fn, delay, ...args);
+    }) as typeof setTimeout);
     const createObjectURLSpy = vi.fn((blob: Blob | MediaSource) => {
       capturedBlobs.push(blob as Blob);
-      return 'blob:intl-statements-test';
+      return `blob:intl-statements-test-${capturedBlobs.length}`;
     });
     const revokeSpy = vi.fn();
     URL.createObjectURL = createObjectURLSpy;
@@ -967,10 +1005,24 @@ describe('InternationalStatementsPanel Ratio Strip, CSV Download, Tenant Fail-Cl
           ).toBe(true);
         }
 
-        // Click first InfoPopover trigger to confirm formula notes are accessible
+        // Click first InfoPopover trigger and verify formula notes render in DOM
         const firstInfoTrigger = container.querySelector('[data-slot="info-popover-trigger"]');
         expect(firstInfoTrigger, locale).not.toBeNull();
         expect(firstInfoTrigger?.getAttribute('class') ?? '').toContain('min-h-11');
+        await act(async () => {
+          firstInfoTrigger?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        await flushAsync();
+        const expectedFormula =
+          locale === 'en'
+            ? en.globalBooks.statements.ratios.items.gross_margin.formula
+            : viMessages.globalBooks.statements.ratios.items.gross_margin.formula;
+        expect(body.textContent ?? '').toContain(expectedFormula);
+        // Close InfoPopover cleanly before next locale iteration so toggle stays deterministic
+        await act(async () => {
+          firstInfoTrigger?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        await flushAsync();
 
         // Click Export CSV and confirm UTF-8 BOM Blob download
         await act(async () => {
@@ -983,15 +1035,28 @@ describe('InternationalStatementsPanel Ratio Strip, CSV Download, Tenant Fail-Cl
       expect(downloadAnchors).toHaveLength(2);
       expect(downloadAnchors[0]?.download).toBe('thames-uk-financial-statements-uk-gaap-2026-q2.csv');
       expect(capturedBlobs).toHaveLength(2);
-      const enCsvText = await capturedBlobs[0]!.text();
-      const viCsvText = await capturedBlobs[1]!.text();
+
+      // Verify raw UTF-8 BOM bytes [0xEF, 0xBB, 0xBF] (Blob.prototype.text() strips BOM per WHATWG spec)
+      const enBuf = await capturedBlobs[0]!.arrayBuffer();
+      const viBuf = await capturedBlobs[1]!.arrayBuffer();
+      expect(Array.from(new Uint8Array(enBuf).slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      expect(Array.from(new Uint8Array(viBuf).slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+
+      const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+      const enCsvText = decoder.decode(enBuf);
+      const viCsvText = decoder.decode(viBuf);
       expect(enCsvText.startsWith(INTL_STATEMENTS_CSV_UTF8_BOM)).toBe(true);
       expect(viCsvText.startsWith(INTL_STATEMENTS_CSV_UTF8_BOM)).toBe(true);
       expect(enCsvText).toContain('gross_margin');
       expect(enCsvText).toContain('net_working_capital');
       expect(viCsvText).toContain('Chỉ số tài chính');
-      expect(typeof revokeSpy).toBe('function');
+
+      // Execute deferred revoke timers cleanly (zero lingering timers)
+      for (const fn of scheduledRevokes) fn();
+      expect(revokeSpy).toHaveBeenCalledWith('blob:intl-statements-test-1');
+      expect(revokeSpy).toHaveBeenCalledWith('blob:intl-statements-test-2');
     } finally {
+      setTimeoutSpy.mockRestore();
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
@@ -1011,9 +1076,23 @@ describe('InternationalStatementsPanel Ratio Strip, CSV Download, Tenant Fail-Cl
     const createObjectURLSpy = vi.fn(() => 'blob:test');
 
     try {
-      // Simulate download failure so csvExportError state is set on tenant A / entity A
-      (URL as unknown as { createObjectURL?: unknown }).createObjectURL = undefined;
+      // Simulate createObjectURL throwing so csvExportError state is surfaced safely (never uncaught)
+      URL.createObjectURL = vi.fn(() => {
+        throw new Error('object url blocked');
+      });
       expect(downloadInternationalStatementsCsv('test.csv', 'a,b')).toBe(false);
+
+      // Verify immediate revoke when anchor.click() throws
+      const immediateRevoke = vi.fn();
+      URL.createObjectURL = vi.fn(() => 'blob:fail-click');
+      URL.revokeObjectURL = immediateRevoke;
+      expect(downloadInternationalStatementsCsv('test.csv', 'a,b')).toBe(false);
+      expect(immediateRevoke).toHaveBeenCalledWith('blob:fail-click');
+
+      // Keep createObjectURL throwing for the mounted click test below
+      URL.createObjectURL = vi.fn(() => {
+        throw new Error('object url blocked');
+      });
 
       setActiveLocale('en');
       await act(async () => {
