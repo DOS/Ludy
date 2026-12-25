@@ -591,7 +591,7 @@ describe('Wave 46E QA (4): Bilingual Invite Presets & 375px Mobile Preview (45D,
       }
     }
 
-    // Regression guard for QA defect fix: polishOfflineHint must interpolate {gm} as "Vy" cleanly in VI and EN.
+    // Verify brandCatalog interpolates {gm} as "Vy" cleanly in VI and EN with zero Intl errors.
     const viHtml = renderLocaleStrict(
       h(InviteMessagePresets, {
         docTitle: 'Hợp đồng dịch vụ 2026',
@@ -1058,7 +1058,7 @@ describe('Wave 46E QA (7): 375px Mobile >=44px touch-target, wrapping, paired la
           if (tag.includes('role="checkbox"')) {
             continue;
           }
-          const has44pxTarget = /\b(?:min-h-11|h-11|max-md:min-h-11)\b/.test(tag);
+          const has44pxTarget = /(?:^|[\s"])(?:min-h-11|h-11|max-md:min-h-11)(?=[\s"]|$)/.test(tag);
           expect(
             has44pxTarget,
             `${surface.name} (${locale}) button lacks 44px mobile touch target (min-h-11/h-11): ${tag}`,
