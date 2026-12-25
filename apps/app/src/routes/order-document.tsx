@@ -10,6 +10,7 @@ import {
   isSafeHttpsUrl,
   ORDER_RETURN_CLAIM_EVIDENCE_MAX,
   ORDER_RETURN_CLAIM_REASON_MAX,
+  vietnamDayOf,
   type OrderPublicDocument,
   type OrderReturnClaimPublicSubmitResult,
   type OrderReturnClaimType,
@@ -887,7 +888,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
                       )}
                       {shipment.expectedDeliveryAt && (
                         <p className="text-muted-foreground">
-                          {t('fulfillment.expectedDelivery', { date: f.date(shipment.expectedDeliveryAt.slice(0, 10)) })}
+                          {t('fulfillment.expectedDelivery', { date: f.date(vietnamDayOf(shipment.expectedDeliveryAt)) })}
                         </p>
                       )}
                     </div>

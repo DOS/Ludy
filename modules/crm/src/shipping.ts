@@ -199,6 +199,11 @@ export function selectFreshShippingQuoteCandidates<T extends ShippingQuoteCandid
   return [...latestByCarrier.values()];
 }
 
+// Carriers answer a bare date (stored as 00:00 Vietnam time) or a full time, so two answers compare only by Vietnam day.
+const vietnamDayNumber = (ms: number): number => Math.floor((ms + 7 * 3_600_000) / 86_400_000);
+const isEarlierVietnamDay = (a: number | null, b: number | null): boolean =>
+  a !== null && b !== null && vietnamDayNumber(a) < vietnamDayNumber(b);
+
 /** Deterministic recommendation across latest fresh quote rows per enabled carrier (100% AI-off safe, decimal.js math). */
 export function buildOrderShipmentRecommendation(
   rows: readonly ShippingQuoteCandidateRow[],
@@ -277,6 +282,8 @@ export function buildOrderShipmentRecommendation(
   const fastest = byEta[0] ?? null;
 
   const recommended = cheapest;
+  // Only a strictly earlier delivery day than a known one is "faster" (#12424): a carrier without an ETA proves nothing.
+  const fasterThanRecommended = fastest !== null && isEarlierVietnamDay(fastest.etaMs, recommended.etaMs) ? fastest : null;
   const recLabel = shippingCarrierLabel(recommended.carrier);
   const recFeePlain = formatVndPlain(formatMoney2(recommended.feeDecimal));
   const savingsPlain = formatVndPlain(savingsVnd);
@@ -287,8 +294,8 @@ export function buildOrderShipmentRecommendation(
     summaryVi = `Đề xuất ${recLabel} (${recFeePlain} đ). Cần người duyệt trước khi tạo vận đơn.`;
     summaryEn = `Recommended ${recLabel} (${recFeePlain} VND). Human approval required before creating shipment.`;
   } else if (savings.greaterThan(0)) {
-    const fastVi = fastest && fastest.carrier !== recommended.carrier ? ` ${shippingCarrierLabel(fastest.carrier)} giao nhanh hơn.` : '';
-    const fastEn = fastest && fastest.carrier !== recommended.carrier ? ` ${shippingCarrierLabel(fastest.carrier)} is faster.` : '';
+    const fastVi = fasterThanRecommended ? ` ${shippingCarrierLabel(fasterThanRecommended.carrier)} giao nhanh hơn.` : '';
+    const fastEn = fasterThanRecommended ? ` ${shippingCarrierLabel(fasterThanRecommended.carrier)} is faster.` : '';
     summaryVi = `Đề xuất ${recLabel} với phí thấp nhất ${recFeePlain} đ (tiết kiệm ${savingsPlain} đ so với mức cao nhất).${fastVi}`;
     summaryEn = `Recommended ${recLabel} with the lowest fee of ${recFeePlain} VND (saves ${savingsPlain} VND vs highest quote).${fastEn}`;
   } else {
@@ -552,6 +559,8 @@ export interface ShippingCarrierTestPayload {
   carrier: ShippingCarrierId;
   channelConnectionId: string;
   shopId: string;
+  // updated_at of the config row being tested; carrier_test_record drops the result when the config has moved on (#12424).
+  configVersion: string;
 }
 
 export const shippingCarrierTestRead = defineQuery({
@@ -564,7 +573,7 @@ export const shippingCarrierTestRead = defineQuery({
       .innerJoin('ludy_kernel.channel_connection as cc', (join) =>
         join.onRef('cc.org_id', '=', 'c.org_id').onRef('cc.id', '=', 'c.channel_connection_id'),
       )
-      .select(['c.carrier', 'c.channel_connection_id', 'c.shop_id', 'cc.status as conn_status', 'cc.provider as conn_provider'])
+      .select(['c.carrier', 'c.channel_connection_id', 'c.shop_id', 'c.updated_at', 'cc.status as conn_status', 'cc.provider as conn_provider'])
       .where('c.org_id', '=', ctx.orgId)
       .where('c.carrier', '=', input.carrier)
       .executeTakeFirst();
@@ -573,6 +582,7 @@ export const shippingCarrierTestRead = defineQuery({
       carrier: row.carrier as ShippingCarrierId,
       channelConnectionId: row.channel_connection_id,
       shopId: row.shop_id,
+      configVersion: row.updated_at.toISOString(),
     };
   },
 });
@@ -581,6 +591,7 @@ export const shippingCarrierTestRecord = defineCommand({
   name: 'crm.shipping.carrier_test_record',
   input: z.strictObject({
     carrier: zShippingCarrier,
+    configVersion: z.iso.datetime({ offset: true }),
     status: zShippingCarrierTestStatus,
     errorCode: z.string().max(64).nullable().optional(),
   }),
@@ -597,6 +608,8 @@ export const shippingCarrierTestRecord = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('carrier', '=', input.carrier)
+      // The version travels as a millisecond ISO string, so compare at that precision.
+      .where(sql<boolean>`date_trunc('milliseconds', updated_at) = ${input.configVersion}::timestamptz`)
       .returning('id')
       .executeTakeFirst();
     ctx.audit({ carrier: input.carrier, status: input.status, error_code: input.errorCode ?? null, updated: Boolean(updated) });
@@ -1699,6 +1712,7 @@ export const orderShipmentSendRead = defineQuery({
       .select(['description', 'quantity'])
       .where('org_id', '=', ctx.orgId)
       .where('order_id', '=', row.order_id)
+      .where('kind', '=', 'item')
       .orderBy('line_no')
       .limit(50)
       .execute();
@@ -1748,6 +1762,9 @@ export const orderShipmentSendRead = defineQuery({
 
 // Atomically stamps claimed_at right before the worker starts the outbound carrier HTTP call (#8428, twin of crm.booking.zns_send_claim).
 // Prevents duplicate outbound carrier requests and anchors stale-'queued' settlement strictly to outbound dispatch time.
+// A 'queued' claim also re-checks, in the same statement, that the carrier config is still the one the approved fee was quoted
+// with (#12424, same rule as crm.order.shipment_create). A changed pickup or service config is not dispatched: the worker settles
+// the shipment as failed and a person quotes again.
 const orderShipmentClaim = defineCommand({
   name: 'crm.order.shipment_claim',
   input: z.strictObject({
@@ -1757,20 +1774,42 @@ const orderShipmentClaim = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx, input): Promise<{ claimed: boolean }> => {
+  handler: async (ctx, input): Promise<{ claimed: boolean; configChanged?: true }> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
     const shipmentId = input.shipmentId.toLowerCase();
-    const updated = await ctx.trx
+    let query = ctx.trx
       .updateTable('ludy_crm.sales_order_shipment')
       .set({ claimed_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', shipmentId)
       .where('status', '=', input.expectedStatus)
-      .where('claimed_at', 'is', null)
-      .returning('id')
-      .executeTakeFirst();
-    ctx.audit({ shipment_id: shipmentId, expected_status: input.expectedStatus, claimed: Boolean(updated) });
-    return { claimed: Boolean(updated) };
+      .where('claimed_at', 'is', null);
+    if (input.expectedStatus === 'queued') {
+      query = query.where(sql<boolean>`EXISTS (
+        SELECT 1 FROM ludy_crm.shipping_carrier_config cfg
+        WHERE cfg.org_id = sales_order_shipment.org_id
+          AND cfg.carrier = sales_order_shipment.carrier
+          AND cfg.channel_connection_id = sales_order_shipment.channel_connection_id
+          AND cfg.enabled
+          AND cfg.updated_at <= sales_order_shipment.created_at
+      )`);
+    }
+    const updated = await query.returning('id').executeTakeFirst();
+    let configChanged = false;
+    if (!updated && input.expectedStatus === 'queued') {
+      // Still queued and unclaimed: only the config check can have refused it.
+      const waiting = await ctx.trx
+        .selectFrom('ludy_crm.sales_order_shipment')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', shipmentId)
+        .where('status', '=', 'queued')
+        .where('claimed_at', 'is', null)
+        .executeTakeFirst();
+      configChanged = Boolean(waiting);
+    }
+    ctx.audit({ shipment_id: shipmentId, expected_status: input.expectedStatus, claimed: Boolean(updated), config_changed: configChanged });
+    return configChanged ? { claimed: false, configChanged: true } : { claimed: Boolean(updated) };
   },
 });
 
