@@ -92,7 +92,6 @@ interface DigestUiCopy {
   readonly highlightsLoadedSummary: (count: number) => string;
   readonly highlightsTruncatedNote: string;
   readonly highlightsLoadError: (msg: string) => string;
-  readonly deltaVsLastWeek: (signed: string) => string;
   readonly loadOwnerNote: (personDuration: string, meetings: number, trimCount: number) => string;
 }
 
@@ -143,7 +142,6 @@ const DIGEST_UI_COPY: Record<WeeklyScorecardLocale, DigestUiCopy> = {
     highlightsLoadedSummary: (count) => `Đã nạp ${count} điểm nhấn trong tuần này (đã tự đưa vào Zalo, Markdown và PDF A4).`,
     highlightsTruncatedNote: 'Danh sách nguồn chạm giới hạn 50 đoạn gần nhất nên chỉ hiển thị các đoạn thuộc tuần này trong lát cắt đó.',
     highlightsLoadError: (msg) => `Không thể tải điểm nhấn 5+1 tuần này: ${msg}`,
-    deltaVsLastWeek: (signed) => `${signed} so với tuần trước`,
     loadOwnerNote: (personDuration, meetings, trimCount) =>
       `Tải họp đội ngũ (Chủ sở hữu/Quản trị): ${personDuration} nhân sự qua ${meetings} cuộc họp, ${trimCount} chuỗi họp cần rà soát tinh gọn.`,
   },
@@ -193,7 +191,6 @@ const DIGEST_UI_COPY: Record<WeeklyScorecardLocale, DigestUiCopy> = {
     highlightsLoadedSummary: (count) => `Loaded ${count} highlights from this week (included in Zalo, Markdown, and A4 PDF exports).`,
     highlightsTruncatedNote: 'Highlight reel fetch reached the 50-item cap; showing matches within that window.',
     highlightsLoadError: (msg) => `Could not load this week highlights: ${msg}`,
-    deltaVsLastWeek: (signed) => `${signed} vs last week`,
     loadOwnerNote: (personDuration, meetings, trimCount) =>
       `Team meeting load (Owner/Admin): ${personDuration} person-time across ${meetings} meetings, ${trimCount} recurring series flagged.`,
   },
@@ -266,7 +263,7 @@ export function MeetingWeeklyDigestPanel({
   const [loadedHighlights, setLoadedHighlights] = useState<readonly HighlightReelItem[] | null>(null);
   const [highlightsTruncated, setHighlightsTruncated] = useState(false);
   const [highlightsLoading, setHighlightsLoading] = useState(false);
-  const [highlightsError, setHighlightsError] = useState<string | null>(null);
+  const [highlightsError, setHighlightsError] = useState<unknown>(null);
   const [exportStatus, setExportStatus] = useState<{ text: string; isError: boolean } | null>(null);
 
   const mountedRef = useRef(true);
@@ -330,7 +327,10 @@ export function MeetingWeeklyDigestPanel({
       setHighlightsTruncated(reel?.truncated === true);
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
-      setHighlightsError(errorMessage(err));
+      // Clear stale highlights on failure so outdated data never lingers in DOM or exports.
+      setLoadedHighlights(null);
+      setHighlightsTruncated(false);
+      setHighlightsError(err);
     } finally {
       if (mountedRef.current && requestSeqRef.current === seq) {
         setHighlightsLoading(false);
@@ -647,7 +647,7 @@ export function MeetingWeeklyDigestPanel({
 
           {highlightsError !== null && (
             <p className="text-xs text-destructive" role="alert" data-testid="weekly-digest-highlights-error">
-              {copy.highlightsLoadError(highlightsError)}
+              {copy.highlightsLoadError(errorMessage(highlightsError))}
             </p>
           )}
 

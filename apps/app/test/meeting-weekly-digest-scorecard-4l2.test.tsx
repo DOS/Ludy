@@ -27,6 +27,7 @@ import type {
   Transcript,
 } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
+import { toVietnamDay } from '../src/lib/meeting-team-insights.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const U_LAN = '11111111-1111-4111-8111-111111111101';
@@ -312,7 +313,7 @@ function seedThisWeekInsights(): void {
         meetingId: M_THIS,
         meetingTitle: 'Họp chốt gói dịch vụ Minh Phát',
         heldAt: nowIso,
-        heldOn: nowIso.slice(0, 10),
+        heldOn: toVietnamDay(nowIso) ?? nowIso.slice(0, 10),
         seriesId: null,
         position: 1,
         text: 'Thống nhất triển khai thử nghiệm 2 tuần.',
@@ -506,11 +507,9 @@ describe('Initiative 4L-2 mounted DOM flows (#13008)', () => {
       },
     });
 
-    const createdBlobs: Array<{ type: string; text: string }> = [];
+    const createdBlobs: Blob[] = [];
     URL.createObjectURL = vi.fn((blob: Blob) => {
-      void blob.text().then((text) => {
-        createdBlobs.push({ type: blob.type, text });
-      });
+      createdBlobs.push(blob);
       return 'blob:ludy-test';
     });
     URL.revokeObjectURL = vi.fn();
@@ -578,7 +577,9 @@ describe('Initiative 4L-2 mounted DOM flows (#13008)', () => {
       clickNode(view.container.querySelector('[data-testid="weekly-digest-download-md"]'));
       await flushMicrotasks();
     });
-    expect(createdBlobs.some((b) => b.type.includes('text/markdown') && b.text.includes('# Báo cáo điều hành cuộc họp tuần'))).toBe(true);
+    const mdBlob = createdBlobs.find((b) => b.type.includes('text/markdown'));
+    expect(mdBlob).toBeDefined();
+    expect(await mdBlob!.text()).toContain('# Báo cáo điều hành cuộc họp tuần');
 
     // Export 3: A4 PDF HTML export (popup blocked -> safe Blob download fallback, zero <script>).
     const prevWindowOpen = (globalThis.window as { open?: unknown }).open;
@@ -593,8 +594,9 @@ describe('Initiative 4L-2 mounted DOM flows (#13008)', () => {
     }
     const pdfHtmlBlob = createdBlobs.find((b) => b.type.includes('text/html'));
     expect(pdfHtmlBlob).toBeDefined();
-    expect(pdfHtmlBlob?.text).toContain('Content-Security-Policy');
-    expect(pdfHtmlBlob?.text).not.toMatch(/<script\b/i);
+    const pdfHtmlText = await pdfHtmlBlob!.text();
+    expect(pdfHtmlText).toContain('Content-Security-Policy');
+    expect(pdfHtmlText).not.toMatch(/<script\b/i);
 
     // Sign-out wipes loaded 5+1 highlights.
     await act(async () => {
@@ -647,8 +649,9 @@ describe('Initiative 4L-2 mounted DOM flows (#13008)', () => {
     await view.render();
     await flushMicrotasks();
 
-    // Zero extra RPCs fired on mount.
+    // Zero extra RPCs fired on mount and rubric mounts exactly once (never duplicated in header).
     expect(state.rpcCalls).toEqual([]);
+    expect(view.container.querySelectorAll('[data-testid="call-scorecard-rubric"]')).toHaveLength(1);
 
     const rubricEl = view.container.querySelector('[data-testid="call-scorecard-rubric"]');
     expect(rubricEl).not.toBeNull();

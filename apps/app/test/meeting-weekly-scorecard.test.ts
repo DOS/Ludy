@@ -99,21 +99,23 @@ describe('meeting-weekly-scorecard pure engine (#13008)', () => {
     const fakeJwt = ['eyJheader001', 'eyJpayload002', 'signature003'].join('.');
     const fakeApiKey = ['tok', 'demo', '1111222233334444'].join('_');
     const dirty =
-      `Liên hệ lan.nguyen@example.com hoặc 0912 345 678 / +84 912-345-678\u202E ` +
-      `UUID ${DEAL_1} \u2014 token Bearer abcdefghijklmnop123456 ` +
+      `Liên hệ lan.nguyen@example.com hoặc SĐT:0912345678 / tel:+84912345678 / 0912 345 678\u202E ` +
+      `UUID ${DEAL_1} \u2014 token Bearer abcdefghijklmnop12== ` +
       `jwt ${fakeJwt} ` +
       `url https://cdn.example.com/media/abc?ticket=ticket001 /api/meetings/123/media?sig=abc ` +
       `key ${fakeApiKey}`;
 
     const cleaned = scrubExecutiveText(dirty, 'vi');
     expect(cleaned).not.toContain('lan.nguyen@example.com');
+    expect(cleaned).not.toContain('0912345678');
+    expect(cleaned).not.toContain('912345678');
     expect(cleaned).not.toContain('0912 345 678');
-    expect(cleaned).not.toContain('912-345-678');
     expect(cleaned).not.toContain(DEAL_1);
     expect(cleaned).not.toContain('\u202E');
     expect(cleaned).not.toContain('\u2014');
     expect(cleaned).not.toContain(fakeJwt);
-    expect(cleaned).not.toContain('abcdefghijklmnop123456');
+    expect(cleaned).not.toContain('abcdefghijklmnop12');
+    expect(cleaned).not.toContain('==');
     expect(cleaned).not.toContain('cdn.example.com');
     expect(cleaned).not.toContain('ticket001');
     expect(cleaned).not.toContain('/api/meetings/');
@@ -361,6 +363,7 @@ describe('meeting-weekly-scorecard pure engine (#13008)', () => {
     expect(md).toContain('# Báo cáo điều hành cuộc họp tuần');
     expect(md).toContain('| Chỉ số | Tuần này | Tuần trước | Chênh lệch |');
     expect(md).toContain('Gói CRM 50 ghế');
+    expect(md).toContain('  - Quyết định:');
     expect(md).not.toContain(DEAL_1);
     expect(md).not.toContain('0912345678');
     expect(md).not.toContain('\u2014');

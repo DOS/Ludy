@@ -67,19 +67,18 @@ const DASH_RE = /[\u2013\u2014]/g;
 const WHITESPACE_RE = /[ \t]+/g;
 const UUID_EXACT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RAW_UUID_RE = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
-const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g;
-const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{10,}\b/gi;
-const API_KEY_TOKEN_RE = /\b(?:sk|pk|tok|key|secret|pat|ghp|gho|ghu|xoxb|xoxp|xoxa|xoxr|eyJ)[-_][A-Za-z0-9._-]{10,}\b/g;
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])/g;
+const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{10,}(?![A-Za-z0-9._~+/=-])/gi;
+const API_KEY_TOKEN_RE = /\b(?:sk|pk|tok|key|secret|pat|ghp|gho|ghu|xoxb|xoxp|xoxa|xoxr|eyJ)[-_][A-Za-z0-9._-]{10,}(?![A-Za-z0-9._-])/g;
 const URL_RE = /\b(?:https?:\/\/|wss?:\/\/)[^\s<>"')\]}]+/gi;
 const MEDIA_PATH_RE = /\/api\/[^\s<>"')\]}]+/gi;
 const QUERY_SECRET_RE = /[?&](?:ticket|token|sig|signature|access_token|auth|key)=[^&\s<>"')\]}]+/gi;
 const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![A-Za-z0-9-])/g;
-// Matches candidate phone tokens with digits and simple separators; exact digit-length check runs in callback.
-const PHONE_CANDIDATE_RE = /(?<![0-9A-Za-z:/.-])(?:\(\+84\)|\+84|0084|\+[1-9][0-9]{0,2}|0)[0-9 .-]{8,16}[0-9](?![0-9A-Za-z-])/g;
+// Matches candidate phone tokens with digits and simple separators (including after ":" like "SĐT:0912345678"); exact digit-length check runs in callback.
+const PHONE_CANDIDATE_RE = /(?<![0-9A-Za-z/.-])(?:\(\+84\)|\+84|0084|\+[1-9][0-9]{0,2}|0)[0-9 .-]{8,16}[0-9](?![0-9A-Za-z-])/g;
 const EMPTY_PARENS_RE = /\(\s*\)/g;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const EN_LOCALE_RE = /^en(?:-|$)/i;
-const VIETNAMESE_DIACRITICS_RE = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
 
 export function resolveWeeklyLocale(rawLocale: string | null | undefined): WeeklyScorecardLocale {
   return typeof rawLocale === 'string' && EN_LOCALE_RE.test(rawLocale.trim()) ? 'en' : 'vi';
@@ -158,7 +157,7 @@ export function scrubExecutiveText(
   return text;
 }
 
-/** Multi-line linear-time scrubber preserving paragraph breaks while scrubbing every line. */
+/** Multi-line linear-time scrubber preserving paragraph breaks and 2-space nested bullet indentation. */
 export function scrubExecutiveMultiline(
   raw: unknown,
   locale: WeeklyScorecardLocale = 'vi',
@@ -168,7 +167,8 @@ export function scrubExecutiveMultiline(
   const lines = normalized.split('\n').map((line) => {
     const trimmed = line.trim();
     if (trimmed === '') return '';
-    return scrubExecutiveText(trimmed, locale);
+    const leadingIndent = line.startsWith('  ') ? '  ' : '';
+    return `${leadingIndent}${scrubExecutiveText(trimmed, locale)}`;
   });
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -995,17 +995,19 @@ const WEEKLY_PRINT_CSS = `
 body {
   margin: 0;
   padding: 20px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-family: 'Be Vietnam Pro', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   font-size: 12px;
   line-height: 1.5;
-  color: #111827;
-  background: #f3f4f6;
+  color: CanvasText;
+  background: Canvas;
+  color-scheme: light;
 }
 .wd-sheet {
   max-width: 780px;
   margin: 0 auto;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
+  background: Canvas;
+  color: CanvasText;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   border-radius: 8px;
   padding: 24px 28px;
 }
@@ -1013,40 +1015,40 @@ body {
   max-width: 780px;
   margin: 0 auto 12px;
   font-size: 12px;
-  color: #4b5563;
+  color: color-mix(in srgb, CanvasText 75%, Canvas);
 }
 .wd-header {
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent);
   padding-bottom: 12px;
   margin-bottom: 16px;
 }
 .wd-title { margin: 0 0 4px; font-size: 18px; font-weight: 700; }
-.wd-subtitle { margin: 0; font-size: 12px; color: #4b5563; }
+.wd-subtitle { margin: 0; font-size: 12px; color: color-mix(in srgb, CanvasText 75%, Canvas); }
 .wd-section { margin-top: 16px; }
 .wd-section-title { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
 .wd-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
 .wd-table th, .wd-table td {
-  border: 1px solid #e5e7eb;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   padding: 6px 8px;
   text-align: left;
   vertical-align: top;
 }
-.wd-table th { background: #f9fafb; font-weight: 600; }
+.wd-table th { background: color-mix(in srgb, currentColor 4%, Canvas); font-weight: 600; }
 .wd-num { text-align: right; font-variant-numeric: tabular-nums; }
 .wd-list { margin: 6px 0 0; padding-left: 18px; }
 .wd-list li { margin-bottom: 6px; }
-.wd-muted { color: #4b5563; font-size: 11.5px; }
+.wd-muted { color: color-mix(in srgb, CanvasText 72%, Canvas); font-size: 12px; }
 .wd-footer {
   margin-top: 20px;
   padding-top: 10px;
-  border-top: 1px solid #e5e7eb;
+  border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
-  color: #6b7280;
+  font-size: 12px;
+  color: color-mix(in srgb, CanvasText 70%, Canvas);
 }
 @media print {
-  body { background: #ffffff; padding: 0; }
+  body { background: Canvas; padding: 0; }
   .wd-no-print { display: none !important; }
   .wd-sheet { border: 0; border-radius: 0; padding: 0; max-width: none; }
 }
@@ -1395,7 +1397,6 @@ const CS_RENEWAL_SCOPE_PATTERNS: readonly RegExp[] = [
   /\bgia han\b/,
   /\bgoi dich vu\b/,
   /\bnang cap\b/,
-  /\bhợp đồng\b/,
   /\bhop dong\b/,
   /\bngan sach\b/,
   /\bbao gia\b/,
@@ -1749,7 +1750,7 @@ export function buildCallScorecardRubric(input: BuildCallRubricInput): CallScore
     talkAuto = 'needs_work';
   }
   const firstQuestionSeg = visibleSegments.find(
-    (s) => s.text.includes('?') || VIETNAMESE_DIACRITICS_RE.test(s.text) && /\b(?:được không|như thế nào|khi nào|bao giờ)\b/i.test(s.text),
+    (s) => s.text.includes('?') || /\b(?:duoc khong|nhu the nao|khi nao|bao gio)\b/.test(s.normalized),
   );
   const talkCite = longestMonologue.exceedsThreshold
     ? longestMonologue.startSeconds

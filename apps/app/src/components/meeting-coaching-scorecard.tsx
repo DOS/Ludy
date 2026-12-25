@@ -191,18 +191,7 @@ function MeetingCoachingScorecardCard({
             >
               {copyFeedback.state === 'copied' ? copy.copiedButton : copy.copyButton}
             </Button>
-            <MeetingCallScorecardRubric
-          slug={slug}
-          resetKey={resetKey}
-          baseModel={model}
-          segments={segments}
-          isRecorder={isRecorder}
-          resultsData={resultsData}
-          links={links}
-          onJump={onJump}
-        />
-
-        {showVyCoaching && cleanSlug !== '' && (
+            {showVyCoaching && cleanSlug !== '' && (
               <Link
                 to="/$slug/vy"
                 params={{ slug: cleanSlug }}
