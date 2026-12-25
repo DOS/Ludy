@@ -167,6 +167,7 @@ describe('meeting-smart-link-bridge pure deterministic engine (#12633)', () => {
 
   it('extracts deterministic contiguous ILIKE search keywords from VI/EN meeting titles and preserves Vietnamese names', () => {
     expect(extractMeetingTitleSearchQuery('Họp trao đổi báo giá Công ty Minh Châu 25/12/2026')).toBe('Minh Châu');
+    expect(extractMeetingTitleSearchQuery('Họp Công ty Cổ phần Thương mại Dịch vụ Minh Châu')).toBe('Minh Châu');
     expect(extractMeetingTitleSearchQuery('Họp Website Minh Châu 25/12/2026')).toBe('Minh Châu');
     expect(extractMeetingTitleSearchQuery('Họp Nam Việt 25/12/2026')).toBe('Nam Việt');
     expect(extractMeetingTitleSearchQuery('Họp triển khai - Công ty An Phát')).toBe('An Phát');

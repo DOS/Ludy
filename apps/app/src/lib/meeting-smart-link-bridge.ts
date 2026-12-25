@@ -268,6 +268,10 @@ const PARTY_SEARCH_TOPIC_PHRASES: ReadonlySet<string> = new Set([
   'giai phap',
   'dich vu',
   'san pham',
+  'thuong mai',
+  'san xuat',
+  'xuat nhap',
+  'nhap khau',
 ]);
 
 const LEGAL_ENTITY_WORDS: ReadonlySet<string> = new Set([
@@ -471,6 +475,7 @@ function joinFoldedWords(text: string): string {
 interface ContiguousTokenRun {
   tokens: TokenInfo[];
   adjacentToLegal: boolean;
+  precededByLegal: boolean;
 }
 
 /**
@@ -493,7 +498,11 @@ export function extractMeetingTitleSearchQuery(title: string | null | undefined)
 
   const flushRun = (endedByLegal: boolean) => {
     if (current.length > 0) {
-      runs.push({ tokens: current, adjacentToLegal: currentAdjacentLegal || endedByLegal });
+      runs.push({
+        tokens: current,
+        adjacentToLegal: currentAdjacentLegal || endedByLegal,
+        precededByLegal: currentAdjacentLegal,
+      });
       current = [];
       currentAdjacentLegal = false;
     }
@@ -531,7 +540,7 @@ export function extractMeetingTitleSearchQuery(title: string | null | undefined)
   const maxTokens = chosen.adjacentToLegal || chosen.tokens.length <= 3 ? 3 : 2;
   const selected =
     chosen.tokens.length > maxTokens
-      ? chosen.adjacentToLegal
+      ? chosen.adjacentToLegal && !chosen.precededByLegal
         ? chosen.tokens.slice(0, maxTokens)
         : chosen.tokens.slice(-maxTokens)
       : chosen.tokens;
@@ -748,11 +757,19 @@ export function selectDealsByLinkedParties(
 
     const dealTokens = Array.from(new Set(extractMeaningfulFoldedTokens(cleanTitle, true)));
     let matchedCount = 0;
+    let longestMatched = 0;
     for (const tok of dealTokens) {
-      if (titleTokens.has(tok)) matchedCount += 1;
+      if (titleTokens.has(tok)) {
+        matchedCount += 1;
+        if (tok.length > longestMatched) longestMatched = tok.length;
+      }
     }
-    const phraseMatch = foldedTitle !== '' && dealTokens.length >= 2 && containsBoundedPhrase(foldedTitle, dealTokens.join(' '));
-    const titleMatched = phraseMatch || matchedCount >= 2 || (dealTokens.length === 1 && matchedCount === 1 && (dealTokens[0]?.length ?? 0) >= 4);
+    const phraseMatch =
+      foldedTitle !== '' && dealTokens.length >= 2 && containsBoundedPhrase(foldedTitle, dealTokens.join(' '));
+    const titleMatched =
+      phraseMatch ||
+      matchedCount >= 2 ||
+      (matchedCount === 1 && (longestMatched >= 5 || (dealTokens.length === 1 && longestMatched >= 4)));
 
     matches.push({
       kind: 'deal',

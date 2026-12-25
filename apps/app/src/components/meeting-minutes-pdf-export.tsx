@@ -528,10 +528,6 @@ export function MeetingMinutesPdfExport({
         afterPrintRef.current = null;
         setPrinting(false);
       };
-      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-        afterPrintRef.current = done;
-        window.addEventListener('afterprint', done, { once: true });
-      }
       if (onPrint) {
         try {
           onPrint();
@@ -539,6 +535,10 @@ export function MeetingMinutesPdfExport({
           done();
         }
         return;
+      }
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        afterPrintRef.current = done;
+        window.addEventListener('afterprint', done, { once: true });
       }
       if (typeof window !== 'undefined' && typeof window.print === 'function') {
         try {
