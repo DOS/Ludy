@@ -856,6 +856,20 @@ export interface PublicCertificateVerifyResponse {
   anchorReceipt?: SignHashAnchorReceipt | undefined;
 }
 
+export function formatSignSessionError(err: unknown, locale: 'vi' | 'en'): string | null {
+  if (err instanceof SignSessionMismatchError) {
+    return locale === 'en'
+      ? 'Your sign-in session changed. Please reload the page and try again.'
+      : 'Phiên đăng nhập đã thay đổi. Vui lòng tải lại trang và thử lại.';
+  }
+  if (err instanceof SignSessionUnverifiedError) {
+    return locale === 'en'
+      ? 'Could not verify your current sign-in session. Please sign in again and try again.'
+      : 'Không thể xác minh phiên đăng nhập hiện tại. Vui lòng đăng nhập lại và thử lại.';
+  }
+  return null;
+}
+
 export class SignSessionMismatchError extends Error {
   constructor() {
     super('SIGN_SESSION_MISMATCH');
@@ -1814,7 +1828,10 @@ export const signApi = {
     mergeValues?: Record<string, string>;
     quoteItems?: SignQuoteTableRowInput[];
     quoteCurrency?: string;
-  }) => client.sign.template.instantiate(input),
+  },
+  orgSlug?: string | null,
+  expectedSessionId?: string | null,
+  ) => resolveScopedSignClient(orgSlug, expectedSessionId).sign.template.instantiate(input),
   prefillTemplateVariables: (input: SignTemplatePrefillInput): Promise<SignTemplatePrefillResult> =>
     client.sign.template.prefill(input),
   setTemplateDirectLink: (input: {

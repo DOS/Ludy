@@ -53,6 +53,8 @@ const {
   WAVE43E_ONBOARDING_STARTERS,
   buildOnboardingStarterDraftVariables,
   buildOnboardingStarterFieldsFromDetectedTags,
+  buildOnboardingTemplateOptions,
+  getDefaultSelectedOnboardingOptionIds,
   sendOnboardingEnvelopeWithInspectRetry,
   sendOnboardingStarterDocument,
   verifyOnboardingStarterDraftVariables,
@@ -369,7 +371,7 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
       setFields,
     });
 
-    expect(res).toEqual({ cancelled: false, envelopeId: 'env-onb-1', version: 4 });
+    expect(res).toEqual({ cancelled: false, envelopeId: 'env-onb-1', version: 4, fieldsAligned: false });
     expect(renderStarterContractPdf).toHaveBeenCalledWith(
       expect.objectContaining({
         templateKind: 'internal_employee_nda',
@@ -623,7 +625,7 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
       onEnvelopeCreated,
     });
 
-    expect(res).toEqual({ cancelled: false, envelopeId: 'env-tag-1', version: 5 });
+    expect(res).toEqual({ cancelled: false, envelopeId: 'env-tag-1', version: 5, fieldsAligned: true });
     expect(onEnvelopeCreated).toHaveBeenCalledWith('env-tag-1');
     expect(setFields).toHaveBeenCalledWith(
       'env-tag-1',
@@ -636,18 +638,100 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
     );
   });
 
-  it('never prints the employee name as company representative when companyRepName is blank', async () => {
-    const renderStarterContractPdf = vi.fn().mockResolvedValue({
-      filename: 'nda.pdf',
-      pdfBase64: makeMinimalPdfBase64('Nguyen Minh Khoi'),
-      pageCount: 1,
-    });
+  it('marks fieldsAligned false when inspection stays pending through the poll window so fallback fields are never auto-sent', async () => {
     const res = await sendOnboardingStarterDocument({
       starterKind: 'internal_employee_nda',
       envelopeTitle: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - NDA',
       packetCode: 'ONB-261225-ABCD',
       hire: { name: 'Nguyễn Minh Khôi', email: 'khoi@example.com', phone: null },
-      companyRep: { name: 'Nguyễn Minh Khôi', email: 'hr@example.com', phone: null },
+      companyRep: { name: 'Lê Thu Hà', email: 'ha@example.com', phone: null },
+      companyRepName: 'Lê Thu Hà',
+      companyName: 'Công ty TNHH Bình An',
+      deliveryMode: 'email',
+      locale: 'vi',
+      targetSlug: 'acme',
+      expectedSessionId: 'sess-1',
+      isScopeCurrent: () => true,
+      renderStarterContractPdf: vi.fn().mockResolvedValue({
+        filename: 'nda.pdf',
+        pdfBase64: makeMinimalPdfBase64('Nguyen Minh Khoi'),
+        pageCount: 1,
+      }),
+      uploadPdf: vi.fn().mockResolvedValue({ fileId: 'file-1' }),
+      createEnvelope: vi.fn().mockResolvedValue({ envelopeId: 'env-pending-1', version: 1 }),
+      addSigner: vi
+        .fn()
+        .mockResolvedValueOnce({ signerId: 's-a', version: 2 })
+        .mockResolvedValueOnce({ signerId: 's-b', version: 3 }),
+      getEnvelope: vi.fn().mockResolvedValue({
+        envelope: {
+          inspectStatus: 'pending',
+          detectedTags: [],
+        },
+      }),
+      inspectPollAttempts: 2,
+      inspectPollDelayMs: 0,
+      setFields: vi.fn().mockResolvedValue({ version: 4 }),
+    });
+
+    expect(res).toEqual({ cancelled: false, envelopeId: 'env-pending-1', version: 4, fieldsAligned: false });
+  });
+
+  it('defaults to per-employee starter options even when an org has activated a matching template', () => {
+    const options = buildOnboardingTemplateOptions(
+      [
+        {
+          id: 'tpl-activated-nda',
+          title: 'Cam kết bảo mật thông tin nhân sự',
+          description: null,
+          routingMode: 'parallel',
+          subject: null,
+          message: null,
+          expiresInHours: null,
+          status: 'active',
+          inspectStatus: 'passed',
+          inspectError: null,
+          pageCount: 1,
+          roleCount: 2,
+          nonCcRoleCount: 2,
+          fieldCount: 6,
+          directLink: null,
+          version: 4,
+          archivedAt: null,
+          createdAt: '2026-12-24T00:00:00.000Z',
+          updatedAt: '2026-12-24T00:00:00.000Z',
+        },
+      ],
+      'vi',
+    );
+
+    const defaults = getDefaultSelectedOnboardingOptionIds(options);
+    expect(defaults).toEqual([
+      'starter:internal_employee_nda',
+      'starter:employee_asset_handover',
+      'starter:company_handbook_ack',
+    ]);
+    // Saved org template remains available as opt-in without being replaced or auto-selected.
+    const savedOpt = options.find((opt) => opt.templateId === 'tpl-activated-nda');
+    expect(savedOpt?.defaultSelected).toBe(false);
+  });
+
+  it('never prints the employee name as company representative or Party A signer when companyRepName is blank', async () => {
+    const renderStarterContractPdf = vi.fn().mockResolvedValue({
+      filename: 'nda.pdf',
+      pdfBase64: makeMinimalPdfBase64('Nguyen Minh Khoi'),
+      pageCount: 1,
+    });
+    const addSigner = vi
+      .fn()
+      .mockResolvedValueOnce({ signerId: 's-1', version: 2 })
+      .mockResolvedValueOnce({ signerId: 's-2', version: 3 });
+    const res = await sendOnboardingStarterDocument({
+      starterKind: 'internal_employee_nda',
+      envelopeTitle: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - NDA',
+      packetCode: 'ONB-261225-ABCD',
+      hire: { name: 'Nguyễn Minh Khôi', email: 'khoi@example.com', phone: null },
+      companyRep: { name: 'Công ty TNHH Bình An', email: 'hr@example.com', phone: null },
       companyRepName: null,
       companyName: 'Công ty TNHH Bình An',
       deliveryMode: 'email',
@@ -658,14 +742,11 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
       renderStarterContractPdf,
       uploadPdf: vi.fn().mockResolvedValue({ fileId: 'file-1' }),
       createEnvelope: vi.fn().mockResolvedValue({ envelopeId: 'env-1', version: 1 }),
-      addSigner: vi
-        .fn()
-        .mockResolvedValueOnce({ signerId: 's-1', version: 2 })
-        .mockResolvedValueOnce({ signerId: 's-2', version: 3 }),
+      addSigner,
       setFields: vi.fn().mockResolvedValue({ version: 4 }),
     });
 
-    expect(res).toEqual({ cancelled: false, envelopeId: 'env-1', version: 4 });
+    expect(res).toEqual({ cancelled: false, envelopeId: 'env-1', version: 4, fieldsAligned: false });
     expect(renderStarterContractPdf).toHaveBeenCalledWith(
       expect.objectContaining({
         partyA: expect.objectContaining({
@@ -676,6 +757,12 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
           name: 'Nguyễn Minh Khôi',
         }),
       }),
+      'acme',
+      'sess-1',
+    );
+    expect(addSigner).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ name: 'Công ty TNHH Bình An' }),
       'acme',
       'sess-1',
     );

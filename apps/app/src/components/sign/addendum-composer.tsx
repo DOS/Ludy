@@ -28,6 +28,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { errorMessage, getCurrentOrg, queryClient } from '../../lib/api.ts';
 import {
+  formatSignSessionError,
   readVerifiedSession,
   signApi,
   SignSessionMismatchError,
@@ -944,7 +945,7 @@ export function AddendumComposer({
       ) {
         return;
       }
-      const msg = errorMessage(err);
+      const msg = formatSignSessionError(err, locale) ?? errorMessage(err);
       setFormError(msg);
       toast(msg, 'error');
     },

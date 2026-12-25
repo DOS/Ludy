@@ -38,6 +38,7 @@ import {
 } from '../../features/sign/bulk-team-roster.ts';
 import { clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../../lib/api.ts';
 import {
+  formatSignSessionError,
   readVerifiedSession,
   signApi,
   SignSessionMismatchError,
@@ -350,6 +351,9 @@ export function buildOnboardingTemplateOptions(
     });
     if (matched) {
       usedTemplateIds.add(matched.id);
+      // Keep the org's saved active template selectable as opt-in so customized templates are preserved,
+      // while always offering the per-employee starter option as the default (never defaulting to a static
+      // placeholder PDF containing "Nhân viên (Bên B)").
       options.push({
         optionId: `template:${matched.id}`,
         source: 'template',
@@ -357,19 +361,18 @@ export function buildOnboardingTemplateOptions(
         starterKind: starter.kind,
         title: matched.title,
         isWave43eStarter: true,
-        defaultSelected: starter.defaultSelected,
-      });
-    } else {
-      options.push({
-        optionId: `starter:${starter.kind}`,
-        source: 'starter',
-        templateId: null,
-        starterKind: starter.kind,
-        title: locale === 'en' ? starter.labelEn : starter.labelVi,
-        isWave43eStarter: true,
-        defaultSelected: starter.defaultSelected,
+        defaultSelected: false,
       });
     }
+    options.push({
+      optionId: `starter:${starter.kind}`,
+      source: 'starter',
+      templateId: null,
+      starterKind: starter.kind,
+      title: locale === 'en' ? starter.labelEn : starter.labelVi,
+      isWave43eStarter: true,
+      defaultSelected: starter.defaultSelected,
+    });
   }
 
   for (const tpl of usableTemplates) {
@@ -1007,7 +1010,10 @@ export interface SendOnboardingStarterDocumentInput {
 
 export async function sendOnboardingStarterDocument(
   input: SendOnboardingStarterDocumentInput,
-): Promise<{ cancelled: true } | { cancelled: false; envelopeId: string; version: number }> {
+): Promise<
+  | { cancelled: true }
+  | { cancelled: false; envelopeId: string; version: number; fieldsAligned: boolean }
+> {
   const draftVars = buildOnboardingStarterDraftVariables({
     starterKind: input.starterKind,
     hireName: input.hire.name,
@@ -1217,6 +1223,7 @@ export async function sendOnboardingStarterDocument(
     cancelled: false,
     envelopeId: created.envelopeId,
     version: fieldsRes.version,
+    fieldsAligned: detectedTags.length > 0,
   };
 }
 
@@ -1490,14 +1497,23 @@ export function OnboardingPacketDrawer({
       email: trimmedHireEmail || null,
       phone: trimmedHirePhone || null,
     };
+    const scopedOrgMeta =
+      orgMembersQuery.data?.slug === slug
+        ? (orgMembersQuery.data as { name?: string | null; taxCode?: string | null; address?: string | null })
+        : null;
+    const companyRepFallbackName =
+      scopedOrgMeta?.name?.trim() ||
+      (locale === 'en' ? 'Company Representative' : 'Đại diện công ty');
     const repIdentity: OnboardingRecipientIdentity | null =
       companyRepName.trim() || companyRepEmail.trim()
         ? {
-            name: companyRepName.trim() || trimmedHireName,
+            name: companyRepName.trim() || companyRepFallbackName,
             email: companyRepEmail.trim() || null,
             phone: null,
           }
         : null;
+    const describePacketError = (err: unknown): string =>
+      formatSignSessionError(err, locale) ?? errorMessage(err);
 
     try {
       let pinnedSessionId: string | null | undefined;
@@ -1505,7 +1521,7 @@ export function OnboardingPacketDrawer({
         pinnedSessionId = (await readVerifiedSession()).sessionId;
       } catch (err) {
         if (err instanceof SignSessionMismatchError || err instanceof SignSessionUnverifiedError) {
-          setSubmitError(errorMessage(err));
+          setSubmitError(describePacketError(err));
           return;
         }
         pinnedSessionId = undefined;
@@ -1551,11 +1567,6 @@ export function OnboardingPacketDrawer({
           },
           getEnvelope: fetchPinnedEnvelope,
         });
-
-      const scopedOrgMeta =
-        orgMembersQuery.data?.slug === slug
-          ? (orgMembersQuery.data as { name?: string | null; taxCode?: string | null; address?: string | null })
-          : null;
 
       let abortedBySessionError = false;
       for (let idx = 0; idx < selectedOptions.length; idx += 1) {
@@ -1613,11 +1624,15 @@ export function OnboardingPacketDrawer({
               if (!isStillActiveOrg()) break;
               throw new SignSessionMismatchError();
             }
-            const finalStatus = await sendWithInspectRetry(
-              createdStarter.envelopeId,
-              envelopeTitle,
-              createdStarter.version,
-            );
+            // Only auto-send when signature/date fields were aligned to the rendered PDF's detected anchor tags;
+            // if inspection is still pending, keep the envelope as draft so misaligned fallback boxes are never sent.
+            const finalStatus = createdStarter.fieldsAligned
+              ? await sendWithInspectRetry(
+                  createdStarter.envelopeId,
+                  envelopeTitle,
+                  createdStarter.version,
+                )
+              : 'draft';
             outcomes.push({
               optionId: option.optionId,
               title: option.title,
@@ -1655,9 +1670,12 @@ export function OnboardingPacketDrawer({
             autoSend: false,
             recipients,
           };
-          const inst = pinnedClient
-            ? await pinnedClient.sign.template.instantiate(instantiateInput)
-            : await signApi.instantiateTemplate(instantiateInput);
+          const inst =
+            pinnedSessionId !== undefined
+              ? await signApi.instantiateTemplate(instantiateInput, targetSlug, pinnedSessionId)
+              : pinnedClient
+                ? await pinnedClient.sign.template.instantiate(instantiateInput)
+                : await signApi.instantiateTemplate(instantiateInput);
           createdEnvelopeIdForDoc = inst.envelopeId;
 
           const finalStatus =
@@ -1678,7 +1696,7 @@ export function OnboardingPacketDrawer({
             docErr instanceof SignSessionUnverifiedError
           ) {
             if (!isStillActiveOrg()) break;
-            const errMsg = errorMessage(docErr);
+            const errMsg = describePacketError(docErr);
             setSubmitError(errMsg);
             abortedBySessionError = true;
             outcomes.push({
@@ -1705,7 +1723,7 @@ export function OnboardingPacketDrawer({
             title: option.title,
             status: 'failed',
             envelopeId: createdEnvelopeIdForDoc,
-            error: errorMessage(docErr),
+            error: describePacketError(docErr),
           });
         }
       }
@@ -1729,7 +1747,7 @@ export function OnboardingPacketDrawer({
       }
     } catch (err) {
       if (isStillActiveOrg()) {
-        setSubmitError(errorMessage(err));
+        setSubmitError(describePacketError(err));
       }
     } finally {
       sendingLockRef.current = false;
