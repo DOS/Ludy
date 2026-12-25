@@ -4,6 +4,7 @@ import { AUTH_STORAGE_KEY, LEGACY_AUTH_STORAGE_KEY, auth, getConfig } from './au
 import { isInPersonCeremonyIsolated } from './sign-hash.ts';
 import { forgetInvite } from './invite.ts';
 import {
+  OAUTH_REDIRECT_SETTLE_MS,
   clearOauthLoginAttempt,
   clearOauthMfaAttempt,
   clearOauthSignedOut,
@@ -69,7 +70,7 @@ function ensureLocalAuthStorageCleared(storage?: LocalAuthStorage | null, isIsol
 // A pending invite token is dropped too, so a shared browser does not keep it for the next person (#134); only the
 // invite page's "use another email" keeps it (keepInvite), to come back to the invite after signing in again. So is
 // a page shared into a draft and not yet opened (#1235), and this browser's push subscription (#1238).
-export const POST_LOGOUT_NAV_FALLBACK_MS = 1_500;
+export const POST_LOGOUT_NAV_FALLBACK_MS = OAUTH_REDIRECT_SETTLE_MS;
 
 export async function signOut(
   options: {
@@ -139,31 +140,24 @@ export async function signOut(
     const docEl = typeof document !== 'undefined' ? document.documentElement : null;
     const prevVisibility = docEl ? docEl.style.visibility : '';
     const navigate = options.assign ?? ((url: string) => window.location.replace(url));
-    const recoverToLogin = () => {
+    const restoreAfterCancelledNavigation = () => {
       if (docEl) docEl.style.visibility = prevVisibility;
       setPostLogoutRedirectPending(false);
       markOauthSignedOut();
-      try {
-        navigate('/login');
-      } catch {
-        // Ignore if navigation is blocked in restricted contexts.
-      }
     };
     if (docEl) docEl.style.visibility = 'hidden';
     try {
       navigate(postLogoutUrl);
     } catch {
-      if (docEl) docEl.style.visibility = prevVisibility;
-      setPostLogoutRedirectPending(false);
-      markOauthSignedOut();
+      restoreAfterCancelledNavigation();
       return;
     }
-    // If navigation is cancelled (for example the user chose "Stay" on a beforeunload prompt), restore visibility and
-    // land on /login instead of leaving a permanently hidden signed-out page.
+    // If navigation did not unload within OAUTH_REDIRECT_SETTLE_MS (for example the user chose "Stay" on a
+    // beforeunload prompt), restore visibility and release the guard without issuing a competing navigation.
     const fallbackMs = options.fallbackMs ?? POST_LOGOUT_NAV_FALLBACK_MS;
     if (fallbackMs > 0) {
       setTimeout(() => {
-        if (isPostLogoutRedirectPending()) recoverToLogin();
+        if (isPostLogoutRedirectPending()) restoreAfterCancelledNavigation();
       }, fallbackMs);
     }
   }

@@ -216,22 +216,26 @@ describe('signOut OAuth post-logout redirect (#12672)', () => {
     expect(assigned).toEqual(['https://landing.example.test']);
   });
 
-  it('recovers to /login if post-logout navigation is cancelled (e.g. beforeunload Stay)', async () => {
+  it('waits past slow navigations (1.5s) and restores state after OAUTH_REDIRECT_SETTLE_MS without issuing a competing redirect', async () => {
     vi.useFakeTimers();
     const assigned: string[] = [];
 
     await signOut({
       assign: (url) => assigned.push(url),
-      fallbackMs: 1_500,
     });
 
     expect(assigned).toEqual(['https://landing.example.test']);
     expect(oauthLogin.isPostLogoutRedirectPending()).toBe(true);
 
+    // Still pending on a slow network after 1.5s: does not cancel or interrupt the landing navigation.
     await vi.advanceTimersByTimeAsync(1_500);
+    expect(oauthLogin.isPostLogoutRedirectPending()).toBe(true);
+    expect(assigned).toEqual(['https://landing.example.test']);
 
+    // After the full OAUTH_REDIRECT_SETTLE_MS window (e.g. user clicked Stay on beforeunload), releases guard safely.
+    await vi.advanceTimersByTimeAsync(oauthLogin.OAUTH_REDIRECT_SETTLE_MS - 1_500);
     expect(oauthLogin.isPostLogoutRedirectPending()).toBe(false);
     expect(oauthLogin.hasOauthSignedOutHold(mockSessionStorage)).toBe(true);
-    expect(assigned).toEqual(['https://landing.example.test', '/login']);
+    expect(assigned).toEqual(['https://landing.example.test']);
   });
 });
