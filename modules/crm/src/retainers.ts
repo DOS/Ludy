@@ -981,6 +981,7 @@ async function resolveRenewalQuoteLines(
       .where('org_id', '=', ctx.orgId)
       .where('deal_id', '=', retainer.source_deal_id)
       .where('status', '=', 'confirmed')
+      .where('total', '>', '0')
       .where('currency', '=', retainerCurrency)
       .orderBy('confirmed_at', 'desc')
       .orderBy('id', 'desc')

@@ -1540,6 +1540,8 @@ DECLARE
   v_any_delivered boolean := false;
   v_fulfillment_status text := 'pending';
   v_shipments jsonb := '[]'::jsonb;
+  v_return_claims jsonb := '[]'::jsonb;
+  v_today_vn date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
 BEGIN
   IF p_token IS NULL OR pg_catalog.length(p_token) <> 43 OR p_token !~ '^[A-Za-z0-9_-]{43}$' THEN
     RETURN NULL;
@@ -1616,6 +1618,7 @@ BEGIN
   ) INTO v_has_milestones;
 
   IF v_order.status IN ('pending_confirmation', 'confirmed') AND v_finance_on AND v_order.currency = 'VND'
+     AND v_order.total > 0
      AND v_effective_payment_status = 'unpaid' AND NOT v_has_partial_collection AND v_order.issuer_entity_id IS NOT NULL THEN
     SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('bankCode', c.bank_code, 'accountNumber', c.account_number))
     INTO v_vietqr_candidates
@@ -1778,6 +1781,7 @@ BEGIN
 
   v_show_bank_note := (
     v_order.status IN ('pending_confirmation', 'confirmed')
+    AND v_order.total > 0
     AND v_effective_payment_status = 'unpaid'
     AND NOT v_has_partial_collection
     AND (NOT v_has_milestones OR (v_next_unpaid_pos IS NOT NULL AND NOT v_has_proposed_milestone))
@@ -1841,6 +1845,40 @@ BEGIN
     LIMIT 5
   ) s;
 
+  -- Zero-UUID, zero-internal-note order return/exchange/warranty claims (LIMIT 20; carried from Wave H5 #12631).
+  SELECT COALESCE(
+    pg_catalog.jsonb_agg(
+      pg_catalog.jsonb_build_object(
+        'lineNo', rc.line_no,
+        'claimType', rc.claim_type,
+        'status', rc.status,
+        'quantity', pg_catalog.trim_scale(rc.quantity)::text,
+        'submittedAt', pg_catalog.to_char(rc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        'decidedAt', CASE WHEN rc.decided_at IS NOT NULL
+          THEN pg_catalog.to_char(rc.decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          ELSE NULL END,
+        'closedAt', CASE WHEN rc.closed_at IS NOT NULL
+          THEN pg_catalog.to_char(rc.closed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          ELSE NULL END,
+        'warrantyMonths', rc.warranty_months_snapshot,
+        'warrantyExpiresOn', CASE WHEN rc.warranty_expires_on IS NOT NULL THEN rc.warranty_expires_on::text ELSE NULL END,
+        'warrantyValidAtClaim', rc.warranty_valid_at_claim
+      ) ORDER BY rc.created_at DESC, rc.id DESC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_return_claims
+  FROM (
+    SELECT c.id, c.line_no, c.claim_type, c.status, c.quantity, c.created_at, c.decided_at, c.closed_at,
+           c.warranty_months_snapshot, c.warranty_expires_on, c.warranty_valid_at_claim
+    FROM ludy_crm.order_return_claim c
+    WHERE c.org_id = v_order.org_id
+      AND c.sales_order_id = v_order.id
+      AND c.erased_at IS NULL
+    ORDER BY c.created_at DESC, c.id DESC
+    LIMIT 20
+  ) rc;
+
   RETURN (
     SELECT pg_catalog.jsonb_build_object(
       'number', v_order.number,
@@ -1885,28 +1923,71 @@ BEGIN
       ),
       'lines', COALESCE((
         SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
-          'lineNo', l.line_no,
-          'kind', l.kind,
-          'description', l.description,
-          'unit', l.unit,
-          'quantity', CASE WHEN l.quantity IS NOT NULL THEN pg_catalog.trim_scale(l.quantity)::text ELSE NULL END,
-          'unitPrice', CASE WHEN l.unit_price IS NOT NULL THEN pg_catalog.trim_scale(l.unit_price)::text ELSE NULL END,
-          'discountPercent', pg_catalog.trim_scale(l.discount_percent)::text,
-          'vatRate', l.vat_rate,
-          'amount', pg_catalog.trim_scale(l.amount)::text,
-          'vatAmount', pg_catalog.trim_scale(l.vat_amount)::text,
-          'deliveredQuantity', pg_catalog.trim_scale(COALESCE((
-            SELECT pg_catalog.sum(d.quantity)
+          'lineNo', lx.line_no,
+          'kind', lx.kind,
+          'description', lx.description,
+          'unit', lx.unit,
+          'quantity', CASE WHEN lx.quantity IS NOT NULL THEN pg_catalog.trim_scale(lx.quantity)::text ELSE NULL END,
+          'unitPrice', CASE WHEN lx.unit_price IS NOT NULL THEN pg_catalog.trim_scale(lx.unit_price)::text ELSE NULL END,
+          'discountPercent', pg_catalog.trim_scale(lx.discount_percent)::text,
+          'vatRate', lx.vat_rate,
+          'amount', pg_catalog.trim_scale(lx.amount)::text,
+          'vatAmount', pg_catalog.trim_scale(lx.vat_amount)::text,
+          'deliveredQuantity', pg_catalog.trim_scale(lx.delivered_qty)::text,
+          'deliveredOn', CASE WHEN lx.delivered_on IS NOT NULL THEN lx.delivered_on::text ELSE NULL END,
+          'warrantyMonths', lx.warranty_months,
+          'warrantyExpiresOn', CASE
+            WHEN lx.warranty_months IS NOT NULL AND lx.delivered_on IS NOT NULL
+            THEN (lx.delivered_on + pg_catalog.make_interval(months => lx.warranty_months))::date::text
+            ELSE NULL
+          END,
+          'warrantyStatus', CASE
+            WHEN lx.warranty_months IS NULL OR lx.delivered_on IS NULL THEN 'none'
+            WHEN v_today_vn <= (lx.delivered_on + pg_catalog.make_interval(months => lx.warranty_months))::date THEN 'active'
+            ELSE 'expired'
+          END,
+          'hasOpenClaim', lx.has_open_claim
+        ) ORDER BY lx.line_no)
+        FROM (
+          SELECT
+            l.line_no,
+            l.kind,
+            l.description,
+            l.unit,
+            l.quantity,
+            l.unit_price,
+            l.discount_percent,
+            l.vat_rate,
+            l.amount,
+            l.vat_amount,
+            l.warranty_months,
+            COALESCE(dlv.delivered_qty, 0) AS delivered_qty,
+            dlv.delivered_on,
+            EXISTS (
+              SELECT 1 FROM ludy_crm.order_return_claim oc
+              WHERE oc.org_id = l.org_id
+                AND oc.sales_order_id = l.order_id
+                AND oc.line_no = l.line_no
+                AND oc.status IN ('submitted', 'reviewing')
+                AND oc.erased_at IS NULL
+            ) AS has_open_claim
+          FROM ludy_crm.sales_order_line l
+          LEFT JOIN LATERAL (
+            SELECT
+              pg_catalog.sum(d.quantity) AS delivered_qty,
+              pg_catalog.max(d.delivered_on) AS delivered_on
             FROM ludy_crm.sales_order_delivery d
-            WHERE d.org_id = l.org_id AND d.order_id = l.order_id AND d.line_no = l.line_no AND d.kind = 'delivery'
+            WHERE d.org_id = l.org_id
+              AND d.order_id = l.order_id
+              AND d.line_no = l.line_no
+              AND d.kind = 'delivery'
               AND NOT EXISTS (
                 SELECT 1 FROM ludy_crm.sales_order_delivery r
                 WHERE r.org_id = d.org_id AND r.reverses_id = d.id AND r.kind = 'reversal'
               )
-          ), 0))::text
-        ) ORDER BY l.line_no)
-        FROM ludy_crm.sales_order_line l
-        WHERE l.org_id = v_order.org_id AND l.order_id = v_order.id
+          ) dlv ON true
+          WHERE l.org_id = v_order.org_id AND l.order_id = v_order.id
+        ) lx
       ), '[]'::jsonb),
       'fulfillment', pg_catalog.jsonb_build_object(
         'status', v_fulfillment_status,
@@ -1914,6 +1995,7 @@ BEGIN
         'totalLines', v_total_lines,
         'shipments', v_shipments
       ),
+      'returnClaims', v_return_claims,
       'paymentCollection', v_payment_collection,
       'vietQr', v_vietqr,
       'hasPartialCollection', v_has_partial_collection,
@@ -1953,6 +2035,7 @@ DECLARE
   v_finance_on boolean := false;
   v_social_on boolean := false;
   v_token_mask bytea;
+  v_today_vn date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
   v_quotes jsonb := '[]'::jsonb;
   v_orders jsonb := '[]'::jsonb;
   v_retainers jsonb := '[]'::jsonb;
@@ -2162,13 +2245,19 @@ BEGIN
           'targetRef', CASE WHEN ox.feedback_eligible AND ox.feedback_submitted_at IS NULL
             THEN ox.feedback_target_ref
             ELSE NULL END
-        )
+        ),
+        'returnClaimTargetRef', CASE WHEN ox.status = 'confirmed' AND ox.any_delivered
+          THEN ox.feedback_target_ref
+          ELSE NULL END,
+        'warrantyLines', ox.warranty_lines,
+        'returnClaims', ox.return_claims
       ) ORDER BY ox.order_date DESC, ox.confirmed_at DESC, ox.id DESC
     ),
     '[]'::jsonb
   ),
   COALESCE(pg_catalog.bool_or(
     ox.status = 'confirmed'
+    AND ox.total > 0
     AND ox.effective_payment_status = 'unpaid'
     AND NOT ox.has_partial_collection
     AND (NOT ox.has_milestones OR (ox.next_unpaid_pos IS NOT NULL AND NOT ox.has_proposed_milestone))
@@ -2224,6 +2313,7 @@ BEGIN
       END AS viet_qr,
       ful.total_lines,
       ful.delivered_lines,
+      ful.any_delivered,
       CASE
         WHEN ful.total_lines > 0 AND ful.delivered_lines >= ful.total_lines THEN 'delivered'
         WHEN ful.any_delivered THEN 'partial'
@@ -2239,7 +2329,9 @@ BEGIN
           '' ORDER BY gs.i
         )
         FROM pg_catalog.generate_series(0, 15) AS gs(i)
-      ) AS feedback_target_ref
+      ) AS feedback_target_ref,
+      COALESCE(wl.lines, '[]'::jsonb) AS warranty_lines,
+      COALESCE(rc.claims, '[]'::jsonb) AS return_claims
     FROM (
       SELECT so.*
       FROM ludy_crm.sales_order so
@@ -2283,6 +2375,7 @@ BEGIN
         WHERE v_finance_on
           AND o.status = 'confirmed'
           AND o.currency = 'VND'
+          AND o.total > 0
           AND eff.effective_payment_status = 'unpaid'
           AND NOT pc.has_partial_collection
           AND o.issuer_entity_id IS NOT NULL
@@ -2432,6 +2525,94 @@ BEGIN
       ORDER BY cf.submitted_at DESC
       LIMIT 1
     ) fb ON true
+    LEFT JOIN LATERAL (
+      SELECT pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'lineNo', wlx.line_no,
+          'description', wlx.description,
+          'quantity', CASE WHEN wlx.quantity IS NOT NULL THEN pg_catalog.trim_scale(wlx.quantity)::text ELSE NULL END,
+          'deliveredQuantity', pg_catalog.trim_scale(wlx.delivered_qty)::text,
+          'deliveredOn', CASE WHEN wlx.delivered_on IS NOT NULL THEN wlx.delivered_on::text ELSE NULL END,
+          'warrantyMonths', wlx.warranty_months,
+          'warrantyExpiresOn', CASE
+            WHEN wlx.warranty_months IS NOT NULL AND wlx.delivered_on IS NOT NULL
+            THEN (wlx.delivered_on + pg_catalog.make_interval(months => wlx.warranty_months))::date::text
+            ELSE NULL
+          END,
+          'warrantyStatus', CASE
+            WHEN wlx.warranty_months IS NULL OR wlx.delivered_on IS NULL THEN 'none'
+            WHEN v_today_vn <= (wlx.delivered_on + pg_catalog.make_interval(months => wlx.warranty_months))::date THEN 'active'
+            ELSE 'expired'
+          END,
+          'hasOpenClaim', wlx.has_open_claim
+        ) ORDER BY wlx.line_no
+      ) AS lines
+      FROM (
+        SELECT
+          l.line_no,
+          l.description,
+          l.quantity,
+          l.warranty_months,
+          COALESCE(dlv.delivered_qty, 0) AS delivered_qty,
+          dlv.delivered_on,
+          EXISTS (
+            SELECT 1 FROM ludy_crm.order_return_claim oc
+            WHERE oc.org_id = l.org_id
+              AND oc.sales_order_id = l.order_id
+              AND oc.line_no = l.line_no
+              AND oc.status IN ('submitted', 'reviewing')
+              AND oc.erased_at IS NULL
+          ) AS has_open_claim
+        FROM ludy_crm.sales_order_line l
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.sum(d.quantity) AS delivered_qty,
+            pg_catalog.max(d.delivered_on) AS delivered_on
+          FROM ludy_crm.sales_order_delivery d
+          WHERE d.org_id = l.org_id
+            AND d.order_id = l.order_id
+            AND d.line_no = l.line_no
+            AND d.kind = 'delivery'
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_crm.sales_order_delivery r
+              WHERE r.org_id = d.org_id AND r.reverses_id = d.id AND r.kind = 'reversal'
+            )
+        ) dlv ON true
+        WHERE l.org_id = o.org_id AND l.order_id = o.id AND l.kind = 'item'
+        ORDER BY l.line_no
+        LIMIT 30
+      ) wlx
+    ) wl ON true
+    LEFT JOIN LATERAL (
+      SELECT pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'lineNo', rcx.line_no,
+          'claimType', rcx.claim_type,
+          'status', rcx.status,
+          'quantity', pg_catalog.trim_scale(rcx.quantity)::text,
+          'submittedAt', pg_catalog.to_char(rcx.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+          'decidedAt', CASE WHEN rcx.decided_at IS NOT NULL
+            THEN pg_catalog.to_char(rcx.decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END,
+          'closedAt', CASE WHEN rcx.closed_at IS NOT NULL
+            THEN pg_catalog.to_char(rcx.closed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END,
+          'warrantyMonths', rcx.warranty_months_snapshot,
+          'warrantyExpiresOn', CASE WHEN rcx.warranty_expires_on IS NOT NULL THEN rcx.warranty_expires_on::text ELSE NULL END,
+          'warrantyValidAtClaim', rcx.warranty_valid_at_claim
+        ) ORDER BY rcx.created_at DESC, rcx.id DESC
+      ) AS claims
+      FROM (
+        SELECT c.id, c.line_no, c.claim_type, c.status, c.quantity, c.created_at, c.decided_at, c.closed_at,
+               c.warranty_months_snapshot, c.warranty_expires_on, c.warranty_valid_at_claim
+        FROM ludy_crm.order_return_claim c
+        WHERE c.org_id = o.org_id
+          AND c.sales_order_id = o.id
+          AND c.erased_at IS NULL
+        ORDER BY c.created_at DESC, c.id DESC
+        LIMIT 20
+      ) rcx
+    ) rc ON true
   ) ox;
 
   -- 3. Active & paused Recurring Retainers (LIMIT 20): zero internal title/notes, cancel_reason, owner, or UUIDs.
@@ -2814,11 +2995,11 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_crm.customer_portal_link_view(text) TO ludy_app;
 
 -- ============================================================================
--- 8. Restate ludy_kernel.org_purge(integer) verbatim from 20270608020000_ludy_crm_referral_rewards.sql
+-- 8. Restate ludy_kernel.org_purge(integer) verbatim from 20270608040000_ludy_crm_order_returns_warranty.sql
 --    adding ludy_crm.sales_order_payment_milestone ahead of ludy_crm.sales_order and
 --    ludy_crm.quote_payment_milestone ahead of ludy_crm.quote.
 -- ============================================================================
--- migration-lint: cross-module #12627 org_purge restates the full cross-module table list from 20270608020000_ludy_crm_referral_rewards.sql adding ludy_crm.sales_order_payment_milestone and ludy_crm.quote_payment_milestone ahead of their parent tables
+-- migration-lint: cross-module #12627 org_purge restates the full cross-module table list from 20270608040000_ludy_crm_order_returns_warranty.sql adding ludy_crm.sales_order_payment_milestone and ludy_crm.quote_payment_milestone ahead of their parent tables
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -2909,7 +3090,7 @@ DECLARE
     'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
     'ludy_kernel.ai_step', 'ludy_kernel.coworker_provision_retry', 'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
     'ludy_finance.intake_item', 'ludy_finance.intake_classification_rule', 'ludy_finance.intake_batch', 'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.export_template', 'ludy_finance.balance_confirmation_request', 'ludy_finance.document_request_item', 'ludy_finance.document_request', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.payment_collection_webhook_event', 'ludy_finance.payment_collection_intent', 'ludy_finance.virtual_account_assignment', 'ludy_finance.payment_reminder_log', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_loyalty', 'ludy_crm.loyalty_tier', 'ludy_crm.party_profile', 'ludy_crm.price_list_item', 'ludy_crm.price_list', 'ludy_crm.item_bundle_line', 'ludy_crm.item_bundle', 'ludy_crm.sales_target', 'ludy_crm.rep_style_profile', 'ludy_crm.party_attention_seen', 'ludy_crm.party_whatsapp_consent', 'ludy_crm.whatsapp_template_send', 'ludy_crm.whatsapp_template', 'ludy_crm.whatsapp_template_config', 'ludy_crm.party_zns_consent', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.order_zns_template', 'ludy_crm.booking_zns_config', 'ludy_crm.session_credit_ledger', 'ludy_crm.customer_service_pack', 'ludy_crm.service_pack_template', 'ludy_crm.customer_feedback', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
-    'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.referral_conversion', 'ludy_crm.customer_referral_code', 'ludy_crm.referral_program', 'ludy_crm.promo_redemption', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.sales_order_payment_milestone', 'ludy_crm.customer_portal_link', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote_payment_milestone', 'ludy_crm.quote', 'ludy_crm.promo_code', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
+    'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.referral_conversion', 'ludy_crm.customer_referral_code', 'ludy_crm.referral_program', 'ludy_crm.promo_redemption', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.order_return_claim', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.sales_order_payment_milestone', 'ludy_crm.customer_portal_link', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote_payment_milestone', 'ludy_crm.quote', 'ludy_crm.promo_code', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page',
     'ludy_social.landing_page_catalog_item', 'ludy_social.landing_page_submission', 'ludy_social.landing_page',

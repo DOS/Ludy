@@ -20,7 +20,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import {
   Dialog,
   DialogContent,
@@ -516,6 +516,14 @@ export function SalesOrdersPage() {
           <h1 className="text-xl font-semibold tracking-tight text-foreground">{t('ordersWorkspace.title')}</h1>
           <DealsWorkspaceTabs active="orders" slug={slug} />
         </div>
+        <Link
+          to="/$slug/orders/returns"
+          params={{ slug }}
+          className={`${buttonVariants({ variant: 'outline', size: 'sm' })} ${PHONE_TARGET}`}
+          data-testid="orders-workspace-returns-link"
+        >
+          {t('ordersWorkspace.returnsQueueButton')}
+        </Link>
       </header>
 
       <StatStrip columns={3} className="mb-4" aria-label={t('ordersWorkspace.kpiLabel')} data-testid="orders-stat-strip">

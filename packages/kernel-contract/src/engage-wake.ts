@@ -38,6 +38,7 @@ export const ENGAGE_WAKE_READ_NAMES = [
   'crm.wake.service_packs',
   'crm.wake.csat_low',
   'crm.wake.order_milestones',
+  'crm.wake.order_return_claims',
   'email.mcp.campaigns',
   'email.wake.facts',
   'social.wake.facts',
@@ -460,6 +461,26 @@ export const zEngageWakeCrmCsatLow = z.strictObject({
 });
 export type EngageWakeCrmCsatLow = z.infer<typeof zEngageWakeCrmCsatLow>;
 
+// crm.wake.order_return_claims (#12631, Wave H5): ids, closed claimType/warrantyState enums, and Vietnam
+// submittedOn calendar day only for `engage.order_return_claim_received`. Never returns reason, evidence_note,
+// resolution_note, customer names, phones, or emails. Company grants alone.
+export const ENGAGE_WAKE_RETURN_CLAIM_TYPES = ['return', 'exchange', 'warranty'] as const;
+export type EngageWakeReturnClaimType = (typeof ENGAGE_WAKE_RETURN_CLAIM_TYPES)[number];
+export const ENGAGE_WAKE_RETURN_WARRANTY_STATES = ['valid', 'expired', 'none'] as const;
+export type EngageWakeReturnWarrantyState = (typeof ENGAGE_WAKE_RETURN_WARRANTY_STATES)[number];
+const zEngageWakeCrmOrderReturnClaimItem = z.strictObject({
+  claimId: zId,
+  orderId: zId,
+  partyId: zId,
+  claimType: z.enum(ENGAGE_WAKE_RETURN_CLAIM_TYPES),
+  warrantyState: z.enum(ENGAGE_WAKE_RETURN_WARRANTY_STATES),
+  submittedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmOrderReturnClaims = z.strictObject({
+  items: z.array(zEngageWakeCrmOrderReturnClaimItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmOrderReturnClaims = z.infer<typeof zEngageWakeCrmOrderReturnClaims>;
+
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
 // plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
@@ -636,6 +657,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.customer_near_tier', scope: 'ludy.engage.write' },
   { type: 'engage.pack_low_or_expiring', scope: 'ludy.engage.write' },
   { type: 'engage.csat_low_received', scope: 'ludy.engage.write' },
+  { type: 'engage.order_return_claim_received', scope: 'ludy.engage.write' },
   { type: 'engage.sales_week_ready', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },

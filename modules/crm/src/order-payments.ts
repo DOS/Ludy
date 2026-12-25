@@ -260,7 +260,7 @@ export async function createSalesOrderLinkInTx(
   const userId = assertUserEditor(ctx.actor);
   const order = await ctx.trx
     .selectFrom('ludy_crm.sales_order')
-    .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'payment_code', 'version'])
+    .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'total', 'payment_code', 'version'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', input.orderId)
     .forUpdate()
@@ -270,9 +270,10 @@ export async function createSalesOrderLinkInTx(
     throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ tạo được liên kết thanh toán và theo dõi cho đơn hàng đang hoạt động');
   }
 
-  // Lazily allocate a unique LDYDH transfer code for legacy VND confirmed orders created before #12303.
+  // Lazily allocate a unique LDYDH transfer code for legacy VND confirmed payable orders created before #12303.
+  // Skip pending_confirmation drafts (sales_order_guard blocks updating payment_code before confirm) and 0-total replacement orders.
   let paymentCode = order.payment_code;
-  if (order.currency === 'VND' && paymentCode === null) {
+  if (order.status === 'confirmed' && order.currency === 'VND' && paymentCode === null && money(order.total).greaterThan(0)) {
     paymentCode = await allocateOrderPaymentCode(ctx);
     await ctx.trx
       .updateTable('ludy_crm.sales_order')
@@ -1010,6 +1011,9 @@ export const salesOrderConfirmPayment = defineCommand({
     if (existingMilestones.length > 0) {
       throw new DomainError('ORDER_HAS_MILESTONES', 409, 'Đơn hàng này có lịch thanh toán theo đợt; hãy xác nhận từng đợt thanh toán');
     }
+    if (money(order.total).lessThanOrEqualTo(0)) {
+      throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Đơn hàng 0 đồng không cần xác nhận thanh toán');
+    }
 
     let paidSource: SalesOrderPaymentPaidSource;
     let paidRefId: string | null;
@@ -1188,6 +1192,9 @@ export const salesOrderPaymentReminderSource = defineQuery({
     }
     if (order.payment_status === 'proposed') {
       throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Đơn hàng này đã có khoản khớp thanh toán đang chờ xác nhận');
+    }
+    if (money(order.total).lessThanOrEqualTo(0)) {
+      throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Đơn hàng 0 đồng không cần nhắc thanh toán');
     }
 
     const milestones = await loadOrderMilestones(ctx, order.id);

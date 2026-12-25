@@ -473,7 +473,7 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
 async function loadLines(ctx: Reader, quoteId: string, acceptedLineNos?: readonly number[] | null): Promise<QuoteLine[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.quote_line')
-    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected', 'warranty_months'])
     .where('org_id', '=', ctx.orgId)
     .where('quote_id', '=', quoteId)
     .orderBy('line_no')
@@ -493,6 +493,7 @@ async function loadLines(ctx: Reader, quoteId: string, acceptedLineNos?: readonl
     stockItemId: l.stock_item_id,
     optional: l.optional,
     selected: locked ? l.kind === 'text' || locked.has(l.line_no) : l.selected,
+    warrantyMonths: l.warranty_months,
   }));
 }
 
@@ -616,6 +617,7 @@ interface LineRow {
   stock_item_id: string | null;
   optional: boolean;
   selected: boolean;
+  warranty_months: number | null;
 }
 
 const tooLarge = () => new DomainError('QUOTE_TOTAL_TOO_LARGE', 422, 'Số tiền của báo giá quá lớn');
@@ -627,7 +629,7 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
   const rows: LineRow[] = lines.map((line, i): LineRow => {
     const lineNo = i + 1;
     if (line.kind === 'text') {
-      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null, optional: false, selected: true };
+      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null, optional: false, selected: true, warranty_months: null };
     }
     if (money(line.quantity).lessThanOrEqualTo(0) || money(line.unitPrice).lessThanOrEqualTo(0)) {
       throw new DomainError('QUOTE_LINE_INVALID', 422, `Dòng ${lineNo}: số lượng và đơn giá phải lớn hơn 0`);
@@ -657,6 +659,7 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
       stock_item_id: line.stockItemId ?? null,
       optional,
       selected,
+      warranty_months: line.warrantyMonths ?? null,
     };
   });
   const totals = sumLineTotals(rows.filter((r) => r.kind === 'item' && r.selected).map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
@@ -992,7 +995,7 @@ export const quoteRevise = defineCommand({
     const setting = await loadSetting(ctx);
     const lines = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
-      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
+      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected', 'warranty_months'])
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', source.id)
       .orderBy('line_no')

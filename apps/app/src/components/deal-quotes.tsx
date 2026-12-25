@@ -206,12 +206,14 @@ interface LineDraft {
   lastResolvedQty?: string | null;
   optional: boolean;
   selected: boolean;
+  // Optional warranty duration in months (1..120; empty string = none, #12631).
+  warrantyMonths?: string;
   // Taken from the sales coworker's suggestion in this editor and not saved yet: marked until the person saves.
   suggested?: boolean;
 }
 
 let nextKey = 1;
-const blank = (kind: 'item' | 'text', vatRate: string): LineDraft => ({ key: nextKey++, kind, description: '', unit: '', quantity: '1', unitPrice: '', discount: '', vatRate, stockItemId: null, optional: false, selected: true });
+const blank = (kind: 'item' | 'text', vatRate: string): LineDraft => ({ key: nextKey++, kind, description: '', unit: '', quantity: '1', unitPrice: '', discount: '', vatRate, stockItemId: null, optional: false, selected: true, warrantyMonths: '' });
 const decimal = (value: string): string => value.trim().replace(',', '.');
 
 const normalizeUnit = (value: string): string => value.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -241,11 +243,29 @@ function fromQuote(quote: Quote): LineDraft[] {
     lastResolvedQty: l.quantity ?? '1',
     optional: l.optional ?? false,
     selected: l.selected ?? true,
+    warrantyMonths: l.warrantyMonths != null ? String(l.warrantyMonths) : '',
   }));
+}
+
+function isWarrantyMonthsValid(raw: string | undefined): boolean {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return true;
+  if (!/^\d{1,3}$/.test(trimmed)) return false;
+  const parsed = Number(trimmed);
+  return parsed >= 1 && parsed <= 120;
+}
+
+function parseWarrantyMonths(raw: string | undefined): number | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  if (!/^\d{1,3}$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return parsed >= 1 && parsed <= 120 ? parsed : null;
 }
 
 function toInput(line: LineDraft): QuoteLineInput {
   if (line.kind === 'text') return { kind: 'text', description: line.description.trim() };
+  const warrantyMonths = parseWarrantyMonths(line.warrantyMonths);
   return {
     kind: 'item',
     description: line.description.trim(),
@@ -256,6 +276,7 @@ function toInput(line: LineDraft): QuoteLineInput {
     vatRate: line.vatRate,
     stockItemId: isStockUnitMismatch(line) ? null : line.stockItemId,
     ...(line.optional ? { optional: true, selected: line.selected } : {}),
+    ...(warrantyMonths !== null ? { warrantyMonths } : {}),
   };
 }
 
@@ -972,7 +993,9 @@ export function QuoteEditor({
       setPriceResolveError(flushed.error);
       return;
     }
-    const bad = flushed.lines.findIndex((l) => !zQuoteLineInput.safeParse(toInput(l)).success);
+    const bad = flushed.lines.findIndex(
+      (l) => (l.kind === 'item' && !isWarrantyMonthsValid(l.warrantyMonths)) || !zQuoteLineInput.safeParse(toInput(l)).success,
+    );
     setInvalid(bad < 0 ? null : bad + 1);
     if (bad >= 0) return;
     save.mutate(buildSavePayload(removePromoFlag, flushed.lines));
@@ -1334,6 +1357,18 @@ export function QuoteEditor({
                                 </option>
                               ))}
                             </NativeSelect>
+                          )}
+                        </Field>
+                        <Field label={t('editor.warrantyMonths')} className="sm:col-span-2">
+                          {(c) => (
+                            <Input
+                              {...c}
+                              inputMode="numeric"
+                              disabled={readOnly}
+                              placeholder={t('editor.warrantyMonthsPlaceholder')}
+                              value={line.warrantyMonths ?? ''}
+                              onChange={(e) => patch(line.key, { warrantyMonths: e.target.value.replace(/[^\d]/g, '').slice(0, 3) })}
+                            />
                           )}
                         </Field>
                       </>
