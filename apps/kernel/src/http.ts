@@ -249,9 +249,9 @@ import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHoo
 import {
   MAX_PAYMENT_COLLECTION_HOOK_BYTES,
   PAYMENT_COLLECTION_HOOKS_PER_MINUTE,
-  acceptPaymentCollectionHook,
   acceptPaymentCollectionWebhook,
 } from './payment-collection-hook.ts';
+import { acceptPaymentCollectionHook } from './payment-collection-webhook.ts';
 import {
   SANDBOX_COLLECTION_SECRET,
   sandboxPaymentCollection,

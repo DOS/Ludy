@@ -21,7 +21,7 @@ import {
   claimPaymentCollectionHookBatch,
   rejectPaymentCollectionHook,
   type PaymentCollectionHookNoticeRow,
-} from './payment-collection-hook.ts';
+} from './payment-collection-webhook.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'finance.payment_collection' };
 

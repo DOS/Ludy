@@ -276,7 +276,7 @@ import { createLiveGuard, runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
 import { BANK_FEED_NOTICE_CLAIM, claimBankFeedNotices } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOK_CLAIM, claimBankFeedHookBatch, rejectBankFeedHook, sweepBankFeedHookNotices, verifyBankFeedHookNotices } from './bank-feed-hook.ts';
-import { sweepPaymentCollectionHookNotices } from './payment-collection-hook.ts';
+import { sweepPaymentCollectionHookNotices } from './payment-collection-webhook.ts';
 import {
   relayPaymentCollectionHookBatches,
   runPaymentCollectionDispatch,
