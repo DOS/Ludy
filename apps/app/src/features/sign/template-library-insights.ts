@@ -203,16 +203,15 @@ function detectIncompleteReasons(
     reasons.push('inspection_failed');
   }
 
-  const effectiveSignerRoleCount =
-    typeof template.signerRoleCount === 'number'
-      ? template.signerRoleCount
-      : (template.nonCcRoleCount ?? template.roleCount);
+  const effectiveNonCcRoleCount = template.nonCcRoleCount ?? template.roleCount;
 
-  if (effectiveSignerRoleCount <= 0) {
+  if (effectiveNonCcRoleCount <= 0) {
     reasons.push('zero_signer_roles');
   }
 
-  if (template.fieldCount <= 0) {
+  const requiresFields = template.signerRoleCount === undefined || template.signerRoleCount > 0;
+
+  if (requiresFields && template.fieldCount <= 0) {
     reasons.push('zero_fields');
   } else if (
     typeof template.signerRolesWithoutSignature === 'number' &&

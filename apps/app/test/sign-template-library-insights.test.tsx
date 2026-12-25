@@ -236,6 +236,31 @@ describe('template-library-insights pure analyzer (#12916)', () => {
     expect(insights.byId.get('tpl-failed-pdf')?.incompleteReasons).toEqual(['inspection_failed']);
   });
 
+  it('treats valid approver-only templates with 0 fields as ready (not needs_attention)', () => {
+    const approverOnly: readonly TemplateLibraryInsightInput[] = [
+      {
+        id: 'tpl-approver-only',
+        title: 'Phiếu duyệt nội bộ (chỉ người duyệt)',
+        status: 'active',
+        inspectStatus: 'passed',
+        roleCount: 1,
+        nonCcRoleCount: 1,
+        signerRoleCount: 0,
+        signerRolesWithoutFields: 0,
+        signerRolesWithoutSignature: 0,
+        fieldCount: 0,
+        directLink: null,
+        createdAt: '2026-12-20T00:00:00Z',
+        updatedAt: '2026-12-20T00:00:00Z',
+      },
+    ];
+
+    const insights = analyzeTemplateLibraryInsights(approverOnly, { nowMs: NOW_MS });
+    expect(insights.needsAttentionCount).toBe(0);
+    expect(insights.byId.get('tpl-approver-only')?.needsAttention).toBe(false);
+    expect(insights.byId.get('tpl-approver-only')?.incompleteReasons).toEqual([]);
+  });
+
   it('filters templates accurately for all 4 insight pills', () => {
     const insights = analyzeTemplateLibraryInsights(SAMPLE_TEMPLATES, { nowMs: NOW_MS });
 

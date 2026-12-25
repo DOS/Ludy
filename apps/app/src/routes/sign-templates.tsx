@@ -3746,28 +3746,29 @@ export function SignTemplatesPage() {
               }
             }}
           />
-          <TemplateLibraryInsightsStrip
-            insights={libraryInsights}
-            activeFilter={insightsFilter}
-            onFilterChange={(next) => {
-              setInsightsFilter(next);
-              if (next !== 'all') {
-                if (tab === 'archived') setTab('all');
-                if (quickFilter === 'archived') setQuickFilter('all');
-              }
-            }}
-            onSelectTemplate={(templateId) => {
-              pendingCreatedIdRef.current = null;
-              setPendingStudioTemplateId(null);
-              setSelectedId(templateId);
-              if (!visibleItems.some((item) => item.id === templateId)) {
-                setQuickFilter('all');
-                setNeedsReviewOnly(false);
-                setInsightsFilter('all');
-                setSearchQuery('');
-              }
-            }}
-          />
+          {tab !== 'archived' ? (
+            <TemplateLibraryInsightsStrip
+              insights={libraryInsights}
+              activeFilter={insightsFilter}
+              onFilterChange={(next) => {
+                setInsightsFilter(next);
+                if (next !== 'all') {
+                  if (quickFilter === 'archived') setQuickFilter('all');
+                }
+              }}
+              onSelectTemplate={(templateId) => {
+                pendingCreatedIdRef.current = null;
+                setPendingStudioTemplateId(null);
+                setSelectedId(templateId);
+                if (!visibleItems.some((item) => item.id === templateId)) {
+                  setQuickFilter('all');
+                  setNeedsReviewOnly(false);
+                  setInsightsFilter('all');
+                  setSearchQuery('');
+                }
+              }}
+            />
+          ) : null}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
           <div className="min-w-0 space-y-2">
             <SignRecentTemplatesStrip
