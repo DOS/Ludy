@@ -47675,6 +47675,8 @@ export const en = {
       editButton: 'Edit',
       archiveButton: 'Archive',
       restoreButton: 'Restore',
+      prevPage: 'Previous',
+      nextPage: 'Next',
       dialog: {
         createTitle: 'Create campaign QR code',
         editTitle: 'Edit campaign QR code',

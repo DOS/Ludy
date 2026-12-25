@@ -2,10 +2,12 @@
 // Pure local helpers for Offline-to-Online Campaign QR Studio (#12630, Wave H4):
 // - Builds /q/<code> public URLs on the Ludy server origin.
 // - Renders QR SVG & PNG locally via @ludy/l10n-vn (zero external QR SaaS URLs).
-// - Builds self-contained @media print HTML for A6 packaging cards and folded counter table-tents.
+// - Builds CSP-safe printable HTML for A6 packaging cards and folded counter table-tents using
+//   same-origin bundled app stylesheets (zero inline <style> or style="" attributes under style-src 'self').
 import type { CampaignQrSummary } from '@ludy/kernel-contract';
 import { money, qrPng, safeQrSvgPath, toMoney } from '@ludy/l10n-vn';
 import { serverOrigin } from './api-base.ts';
+import { sameOriginStylesheetHrefs } from './sign-completion-handoff.ts';
 import {
   STANDEE_DEFAULT_ACCENT,
   buildStandeeQrSvgMarkup,
@@ -61,6 +63,21 @@ export interface CampaignQrCardPrintInput {
   readonly format: CampaignQrPrintFormat;
   readonly locale: 'vi' | 'en';
   readonly accentColor?: string | null | undefined;
+  /** Same-origin stylesheet URLs for blob: tab CSP (`style-src 'self'`). Auto-collected in browser if omitted. */
+  readonly stylesheetHrefs?: readonly string[] | undefined;
+  /** Optional origin override for filtering `stylesheetHrefs` in tests. */
+  readonly origin?: string | null | undefined;
+}
+
+/** Collects same-origin bundled stylesheet links from the active document for CSP-safe blob: print tabs. */
+export function collectSameOriginStylesheetHrefs(): string[] {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return [];
+  const raw: string[] = [];
+  for (const link of document.querySelectorAll('link[rel="stylesheet"][href]')) {
+    const href = link.getAttribute('href');
+    if (href) raw.push(href);
+  }
+  return sameOriginStylesheetHrefs(raw, window.location?.origin);
 }
 
 /**
@@ -128,8 +145,10 @@ export function summarizeCampaignQrTotals(items: readonly CampaignQrSummary[]): 
 }
 
 /**
- * Generates a self-contained, zero-script, zero-external-request printable HTML document
+ * Generates a CSP-safe, zero-script, zero-inline-style printable HTML document
  * for A6 packaging/thank-you cards or folded A5 counter table-tents.
+ * Styling comes strictly from same-origin bundled app stylesheets (`style-src 'self'`),
+ * with named `@page` rules in `styles.css` and SVG presentation attributes for brand accents.
  */
 export function buildCampaignQrCardPrintHtml(input: CampaignQrCardPrintInput): string {
   const locale = input.locale === 'en' ? 'en' : 'vi';
@@ -161,11 +180,6 @@ export function buildCampaignQrCardPrintHtml(input: CampaignQrCardPrintInput): s
   const scanHint =
     locale === 'en' ? 'Open phone camera or Zalo to scan' : 'Mở camera điện thoại hoặc Zalo để quét';
 
-  const pageCss =
-    format === 'table_tent'
-      ? '@page { size: A5 portrait; margin: 10mm; }'
-      : '@page { size: A6 portrait; margin: 8mm; }';
-
   const qrAria = escapeHtml(
     locale === 'en' ? `QR code for ${headline}` : `Mã QR cho ${headline}`,
   );
@@ -174,9 +188,24 @@ export function buildCampaignQrCardPrintHtml(input: CampaignQrCardPrintInput): s
     locale === 'en' ? `${campaignName} - Printable QR Card` : `${campaignName} - Thẻ QR in ấn`,
   );
 
+  const origin = input.origin ?? (typeof window === 'undefined' ? null : window.location?.origin ?? null);
+  const stylesheets =
+    input.stylesheetHrefs !== undefined
+      ? sameOriginStylesheetHrefs(input.stylesheetHrefs, origin)
+      : collectSameOriginStylesheetHrefs();
+  const stylesheetLinks = stylesheets
+    .map((href) => `  <link rel="stylesheet" href="${escapeHtml(href)}" />`)
+    .join('\n');
+
+  const sheetClass = format === 'table_tent' ? 'campaign-qr-sheet-table-tent' : 'campaign-qr-sheet-a6';
+  const innerSpacing = format === 'table_tent' ? 'gap-3 px-5 py-4.5' : 'gap-2.5 px-4 py-3.5';
+  const brandSize = format === 'table_tent' ? 'text-base' : 'text-sm';
+  const headlineSize = format === 'table_tent' ? 'text-2xl' : 'text-lg';
+  const ctaSize = format === 'table_tent' ? 'text-sm' : 'text-xs';
+
   const foldBlock =
     format === 'table_tent'
-      ? `<div class="fold-flap"><div class="fold-note">${escapeHtml(foldGuide)}</div></div>`
+      ? `<div class="border-b-2 border-dashed border-border bg-muted/40 px-3 pt-16 pb-6 text-center"><div class="text-[11px] tracking-wide text-muted-foreground">${escapeHtml(foldGuide)}</div></div>`
       : '';
 
   return `<!DOCTYPE html>
@@ -185,168 +214,30 @@ export function buildCampaignQrCardPrintHtml(input: CampaignQrCardPrintInput): s
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${docTitle}</title>
-  <style>
-    ${pageCss}
-    :root {
-      color-scheme: light;
-      --accent: ${accent};
-      --ink: CanvasText;
-      --muted: color-mix(in srgb, CanvasText 68%, transparent);
-      --border: color-mix(in srgb, CanvasText 22%, transparent);
-      --surface: Canvas;
-      --soft: color-mix(in srgb, CanvasText 4%, Canvas);
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 16px;
-      background: var(--soft);
-      color: var(--ink);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      font-size: 14px;
-      line-height: 1.4;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    }
-    .print-tip {
-      max-width: 560px;
-      margin: 0 auto 14px;
-      padding: 10px 14px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--muted);
-      font-size: 12px;
-      text-align: center;
-    }
-    .sheet {
-      margin: 0 auto;
-      background: var(--surface);
-      border-radius: 14px;
-      overflow: hidden;
-      border: 1.5px solid var(--border);
-      max-width: ${format === 'table_tent' ? '148mm' : '105mm'};
-    }
-    .fold-flap {
-      padding: 18mm 12px 6mm;
-      border-bottom: 1.5px dashed var(--border);
-      text-align: center;
-      background: var(--soft);
-    }
-    .fold-note {
-      font-size: 11px;
-      color: var(--muted);
-      letter-spacing: 0.02em;
-    }
-    .card {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-      break-inside: avoid;
-      page-break-inside: avoid;
-    }
-    .accent-bar {
-      width: 100%;
-      height: 10px;
-      background: var(--accent);
-    }
-    .card-inner {
-      width: 100%;
-      padding: ${format === 'table_tent' ? '18px 20px 18px' : '14px 16px 14px'};
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: ${format === 'table_tent' ? '12px' : '9px'};
-    }
-    .brand {
-      font-size: ${format === 'table_tent' ? '15px' : '13px'};
-      font-weight: 700;
-      color: var(--accent);
-    }
-    .placement-pill {
-      display: inline-block;
-      padding: 3px 10px;
-      border-radius: 999px;
-      border: 1px solid var(--accent);
-      background: var(--soft);
-      color: var(--accent);
-      font-size: 11px;
-      font-weight: 600;
-    }
-    .headline {
-      margin: 0;
-      font-size: ${format === 'table_tent' ? '22px' : '17px'};
-      font-weight: 700;
-      line-height: 1.25;
-      color: var(--ink);
-    }
-    .cta {
-      margin: 0;
-      font-size: ${format === 'table_tent' ? '14px' : '12.5px'};
-      color: var(--muted);
-      max-width: 340px;
-    }
-    .qr-frame {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      padding: 10px;
-      border-radius: 12px;
-      border: 2px solid var(--accent);
-      background: Canvas;
-    }
-    .scan-hint {
-      margin: 0;
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--ink);
-    }
-    .card-footer {
-      width: 100%;
-      padding: 8px 14px 12px;
-      border-top: 1px solid var(--border);
-      background: var(--soft);
-      font-size: 11px;
-      color: var(--muted);
-      word-break: break-all;
-    }
-    @media print {
-      body {
-        padding: 0;
-        background: Canvas;
-      }
-      .print-tip {
-        display: none;
-      }
-      .sheet {
-        max-width: none;
-        margin: 0;
-        border-radius: 0;
-      }
-    }
-  </style>
+${stylesheetLinks}
 </head>
-<body>
-  <div class="print-tip">${escapeHtml(printTip)}</div>
-  <main class="sheet">
+<body class="campaign-qr-print-body m-0 min-h-screen bg-muted/40 p-4 font-sans text-sm leading-snug text-foreground antialiased">
+  <div class="campaign-qr-print-tip mx-auto mb-3.5 max-w-xl rounded-xl border border-border bg-background px-3.5 py-2.5 text-center text-xs text-muted-foreground print:hidden">${escapeHtml(printTip)}</div>
+  <main class="${sheetClass} mx-auto overflow-hidden rounded-2xl border border-border bg-background shadow-xs">
     ${foldBlock}
-    <article class="card">
-      <div class="accent-bar" aria-hidden="true"></div>
-      <div class="card-inner">
-        <div class="brand">${escapeHtml(brand)}</div>
-        ${placementLabel ? `<div class="placement-pill">${escapeHtml(placementLabel)}</div>` : ''}
-        <h1 class="headline">${escapeHtml(headline)}</h1>
-        <p class="cta">${escapeHtml(ctaText)}</p>
-        <div class="qr-frame">
+    <article class="flex break-inside-avoid flex-col items-center text-center">
+      <svg class="block h-2.5 w-full" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="100" height="4" fill="${accent}" />
+      </svg>
+      <div class="flex w-full flex-col items-center ${innerSpacing}">
+        <div class="${brandSize} font-bold text-primary">${escapeHtml(brand)}</div>
+        ${placementLabel ? `<div class="inline-block rounded-full border border-primary/40 bg-muted/40 px-2.5 py-0.5 text-[11px] font-semibold text-primary">${escapeHtml(placementLabel)}</div>` : ''}
+        <h1 class="m-0 ${headlineSize} font-bold leading-tight text-foreground">${escapeHtml(headline)}</h1>
+        <p class="m-0 max-w-xs ${ctaSize} text-muted-foreground">${escapeHtml(ctaText)}</p>
+        <div class="inline-flex items-center justify-center rounded-xl border-2 border-primary bg-image-surface p-2.5">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${qrViewBoxSize} ${qrViewBoxSize}" width="${qrPixelSize}" height="${qrPixelSize}" role="img" aria-label="${qrAria}" shape-rendering="crispEdges">
             <rect width="100%" height="100%" fill="${QR_BG_HEX}"/>
             <path d="${qrPath}" fill="${QR_FG_HEX}"/>
           </svg>
         </div>
-        <p class="scan-hint">${escapeHtml(scanHint)}</p>
+        <p class="m-0 text-xs font-medium text-foreground">${escapeHtml(scanHint)}</p>
       </div>
-      ${displayUrl ? `<footer class="card-footer">${escapeHtml(displayUrl)}</footer>` : ''}
+      ${displayUrl ? `<footer class="w-full break-all border-t border-border bg-muted/40 px-3.5 py-2.5 text-[11px] text-muted-foreground">${escapeHtml(displayUrl)}</footer>` : ''}
     </article>
   </main>
 </body>

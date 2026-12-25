@@ -125,6 +125,7 @@ export function SocialQrStudioPage() {
 
   const [statusFilter, setStatusFilter] = useState<'all' | CampaignQrStatus>('active');
   const [placementFilter, setPlacementFilter] = useState<'all' | CampaignQrPlacement>('all');
+  const [offset, setOffset] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [printFormat, setPrintFormat] = useState<CampaignQrPrintFormat>('a6');
   const [printPopupBlocked, setPrintPopupBlocked] = useState(false);
@@ -147,15 +148,19 @@ export function SocialQrStudioPage() {
   const org = useQuery(orpc.org.get.queryOptions());
   const canEdit = org.data !== undefined && org.data.role !== 'viewer';
 
+  const pageSize = 100;
   const listInput = {
     ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
     ...(placementFilter !== 'all' ? { placement: placementFilter } : {}),
+    limit: pageSize,
+    offset,
   };
   const listQuery = useQuery(orpc.social.campaignQr.list.queryOptions({ input: listInput }));
   const targetsQuery = useQuery(orpc.social.campaignQr.targets.queryOptions({ input: {} }));
 
   const items = listQuery.data?.items ?? [];
   const activeCount = listQuery.data?.activeCount ?? 0;
+  const hasMore = listQuery.data?.hasMore ?? false;
   const targets = targetsQuery.data?.targets ?? [];
 
   const selectedItem = useMemo<CampaignQrSummary | null>(() => {
@@ -167,7 +172,19 @@ export function SocialQrStudioPage() {
     return items[0] ?? null;
   }, [items, selectedId]);
 
-  const totals = useMemo(() => summarizeCampaignQrTotals(items), [items]);
+  const totals = useMemo(() => {
+    const serverTotals = listQuery.data?.totals;
+    if (serverTotals) {
+      return {
+        totalScans: serverTotals.totalScans,
+        scans30d: serverTotals.scans30d,
+        leads: serverTotals.leads,
+        wonDeals: serverTotals.wonDeals,
+        revenueCurrencies: serverTotals.revenueByCurrency.map((rev) => [rev.currency, rev.revenue] as const),
+      };
+    }
+    return summarizeCampaignQrTotals(items);
+  }, [listQuery.data?.totals, items]);
 
   const invalidateList = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.social.campaignQr.list.key() });
@@ -443,7 +460,10 @@ export function SocialQrStudioPage() {
               variant={statusFilter === status ? 'secondary' : 'ghost'}
               aria-pressed={statusFilter === status}
               className="min-h-11 px-3 md:min-h-8"
-              onClick={() => setStatusFilter(status)}
+              onClick={() => {
+                setStatusFilter(status);
+                setOffset(0);
+              }}
               data-testid={`qr-filter-status-${status}`}
             >
               {t(`statusFilter.${status}`)}
@@ -455,7 +475,10 @@ export function SocialQrStudioPage() {
           aria-label={t('placementFilterLabel')}
           className="min-h-11 w-auto md:min-h-9"
           value={placementFilter}
-          onChange={(e) => setPlacementFilter(e.target.value as 'all' | CampaignQrPlacement)}
+          onChange={(e) => {
+            setPlacementFilter(e.target.value as 'all' | CampaignQrPlacement);
+            setOffset(0);
+          }}
           data-testid="qr-filter-placement"
         >
           <NativeSelectOption value="all">{t('allPlacements')}</NativeSelectOption>
@@ -542,6 +565,30 @@ export function SocialQrStudioPage() {
                 </Card>
               );
             })}
+            {(offset > 0 || hasMore) && (
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 md:min-h-9"
+                  disabled={offset === 0}
+                  onClick={() => setOffset((prev) => Math.max(0, prev - pageSize))}
+                >
+                  {t('prevPage')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 md:min-h-9"
+                  disabled={!hasMore}
+                  onClick={() => setOffset((prev) => prev + pageSize)}
+                >
+                  {t('nextPage')}
+                </Button>
+              </div>
+            )}
           </div>
 
           {/* Selected QR preview, print & download card */}

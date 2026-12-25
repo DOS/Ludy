@@ -1943,10 +1943,13 @@ export const crmAttributionBriefSource = defineQuery({
 
 export const crmAttributionQrCampaigns = defineQuery({
   name: 'crm.attribution.qr_campaigns',
-  input: z.strictObject({}),
+  input: z.strictObject({
+    utmCampaigns: z.array(z.string().trim().min(1).max(80)).max(2000).optional(),
+  }),
   access: ALL,
   handler: async (
     ctx,
+    input,
   ): Promise<{
     byCampaign: Record<
       string,
@@ -1957,7 +1960,25 @@ export const crmAttributionQrCampaigns = defineQuery({
         revenueByCurrency: AttributionCurrencyRevenue[];
       }
     >;
+    totals: {
+      leads: number;
+      wonDeals: number;
+      revenueByCurrency: AttributionCurrencyRevenue[];
+    };
   }> => {
+    const normalizedFilter =
+      input.utmCampaigns !== undefined
+        ? [...new Set(input.utmCampaigns.map((c) => c.trim().toLowerCase()).filter(Boolean))]
+        : null;
+    if (normalizedFilter !== null && normalizedFilter.length === 0) {
+      return { byCampaign: {}, totals: { leads: 0, wonDeals: 0, revenueByCurrency: [] } };
+    }
+
+    const campaignPredicate =
+      normalizedFilter !== null
+        ? sql`AND pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)) = ANY(${normalizedFilter}::text[])`
+        : sql``;
+
     const [leadRes, dealRes, revRes] = await Promise.all([
       sql<{ utm_campaign: string; leads: number }>`
         WITH qr_touches AS (
@@ -1975,11 +1996,12 @@ export const crmAttributionQrCampaigns = defineQuery({
             AND pg_catalog.lower(coalesce(t.utm_medium, '')) = 'offline'
             AND t.utm_campaign IS NOT NULL
             AND pg_catalog.btrim(t.utm_campaign) <> ''
+            ${campaignPredicate}
         )
         SELECT utm_campaign, pg_catalog.count(*)::int AS leads
         FROM qr_touches
         GROUP BY utm_campaign
-        LIMIT 500
+        ORDER BY utm_campaign ASC
       `.execute(ctx.trx),
       sql<{ utm_campaign: string; deals: number; won_deals: number }>`
         SELECT
@@ -1999,8 +2021,9 @@ export const crmAttributionQrCampaigns = defineQuery({
           AND pg_catalog.lower(coalesce(t.utm_medium, '')) = 'offline'
           AND t.utm_campaign IS NOT NULL
           AND pg_catalog.btrim(t.utm_campaign) <> ''
+          ${campaignPredicate}
         GROUP BY pg_catalog.lower(pg_catalog.btrim(t.utm_campaign))
-        LIMIT 500
+        ORDER BY pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)) ASC
       `.execute(ctx.trx),
       sql<{ utm_campaign: string; currency: string; revenue: string; won_deals: number }>`
         SELECT
@@ -2020,8 +2043,9 @@ export const crmAttributionQrCampaigns = defineQuery({
           AND pg_catalog.lower(coalesce(t.utm_medium, '')) = 'offline'
           AND t.utm_campaign IS NOT NULL
           AND pg_catalog.btrim(t.utm_campaign) <> ''
+          ${campaignPredicate}
         GROUP BY pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)), so.currency
-        LIMIT 500
+        ORDER BY pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)) ASC, so.currency ASC
       `.execute(ctx.trx),
     ]);
 
@@ -2051,15 +2075,31 @@ export const crmAttributionQrCampaigns = defineQuery({
       string,
       { leads: number; deals: number; wonDeals: number; revenueByCurrency: AttributionCurrencyRevenue[] }
     > = {};
+    let totalLeads = 0;
+    let totalWonDeals = 0;
+    const totalRevenueMap = new Map<string, { revenue: DecimalValue; wonDeals: number }>();
     for (const [key, entry] of map.entries()) {
+      const revenueByCurrency = sortRevenueByCurrency(entry.revenueMap);
       byCampaign[key] = {
         leads: entry.leads,
         deals: entry.deals,
         wonDeals: entry.wonDeals,
-        revenueByCurrency: sortRevenueByCurrency(entry.revenueMap),
+        revenueByCurrency,
       };
+      totalLeads += entry.leads;
+      totalWonDeals += entry.wonDeals;
+      for (const rev of revenueByCurrency) {
+        addCurrencyMap(totalRevenueMap, rev.currency, rev.revenue, rev.wonDeals);
+      }
     }
-    return { byCampaign };
+    return {
+      byCampaign,
+      totals: {
+        leads: totalLeads,
+        wonDeals: totalWonDeals,
+        revenueByCurrency: sortRevenueByCurrency(totalRevenueMap),
+      },
+    };
   },
 });
 

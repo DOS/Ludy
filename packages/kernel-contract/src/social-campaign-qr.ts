@@ -217,8 +217,27 @@ export const zCampaignQrListInput = z.strictObject({
   status: z.enum(CAMPAIGN_QR_STATUSES).optional(),
   placement: z.enum(CAMPAIGN_QR_PLACEMENTS).optional(),
   limit: z.number().int().min(1).max(200).optional(),
+  offset: z.number().int().min(0).max(10_000).optional(),
 });
 export type CampaignQrListInput = z.infer<typeof zCampaignQrListInput>;
+
+export const zCampaignQrListTotals = z.strictObject({
+  totalScans: z.number().int().nonnegative(),
+  scans30d: z.number().int().nonnegative(),
+  leads: z.number().int().nonnegative(),
+  wonDeals: z.number().int().nonnegative(),
+  revenueByCurrency: z.array(zCampaignQrCurrencyRevenue),
+});
+export type CampaignQrListTotals = z.infer<typeof zCampaignQrListTotals>;
+
+export const zCampaignQrListOutput = z.strictObject({
+  items: z.array(zCampaignQrSummary),
+  activeCount: z.number().int().nonnegative(),
+  totalCount: z.number().int().nonnegative(),
+  hasMore: z.boolean(),
+  totals: zCampaignQrListTotals,
+});
+export type CampaignQrListOutput = z.infer<typeof zCampaignQrListOutput>;
 
 export const zCampaignQrCreateInput = z.strictObject({
   name: zSafeText(1, 120),
@@ -276,9 +295,7 @@ export const zCampaignQrCopyDraftOutput = z.strictObject({
 export type CampaignQrCopyDraftOutput = z.infer<typeof zCampaignQrCopyDraftOutput>;
 
 export const socialCampaignQrContract = {
-  list: oc
-    .input(zCampaignQrListInput)
-    .output(z.strictObject({ items: z.array(zCampaignQrSummary), activeCount: z.number().int().nonnegative() })),
+  list: oc.input(zCampaignQrListInput).output(zCampaignQrListOutput),
   get: oc.input(z.strictObject({ id: zId })).output(z.strictObject({ item: zCampaignQrDetail })),
   targets: oc.input(z.strictObject({})).output(zCampaignQrTargetsOutput),
   create: oc.input(zCampaignQrCreateInput).output(z.strictObject({ item: zCampaignQrSummary })),

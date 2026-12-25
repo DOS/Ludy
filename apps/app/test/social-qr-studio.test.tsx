@@ -51,7 +51,7 @@ describe('Campaign QR Studio helpers and printable cards (#12630)', () => {
     expect(Array.from(png!.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   });
 
-  it('generates self-contained escaped @media print HTML for A6 and table-tent cards with zero scripts or external requests', () => {
+  it('generates CSP-safe escaped printable HTML for A6 and table-tent cards with zero inline styles, scripts, or cross-origin links', () => {
     const a6 = buildCampaignQrCardPrintHtml({
       brandName: 'Tiệm Bánh <script>alert(1)</script>',
       campaignName: 'Thẻ cảm ơn Tết',
@@ -61,9 +61,15 @@ describe('Campaign QR Studio helpers and printable cards (#12630)', () => {
       publicUrl: 'https://app.ludy.vn/q/PackQr2026#secret-should-strip',
       format: 'a6',
       locale: 'vi',
+      origin: 'https://app.ludy.vn',
+      stylesheetHrefs: ['/assets/index.css', 'https://evil.example/inject.css'],
     });
-    expect(a6).toContain('@page { size: A6 portrait;');
-    expect(a6).toContain('@media print');
+    expect(a6).toContain('campaign-qr-sheet-a6');
+    expect(a6).toContain('campaign-qr-print-tip');
+    expect(a6).toContain('<link rel="stylesheet" href="https://app.ludy.vn/assets/index.css" />');
+    expect(a6).not.toContain('evil.example');
+    expect(a6).not.toMatch(/<style\b/i);
+    expect(a6).not.toMatch(/\bstyle=/i);
     expect(a6).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(a6).toContain('&quot;bạn&quot;');
     expect(a6).toContain('&lt;b&gt;ngay&lt;/b&gt;');
@@ -80,9 +86,13 @@ describe('Campaign QR Studio helpers and printable cards (#12630)', () => {
       publicUrl: 'https://app.ludy.vn/q/TentQr2026',
       format: 'table_tent',
       locale: 'en',
+      origin: 'https://app.ludy.vn',
+      stylesheetHrefs: ['/assets/index.css'],
     });
-    expect(tent).toContain('@page { size: A5 portrait;');
+    expect(tent).toContain('campaign-qr-sheet-table-tent');
     expect(tent).toContain('Fold along this line for counter table-tent');
+    expect(tent).not.toMatch(/<style\b/i);
+    expect(tent).not.toMatch(/\bstyle=/i);
     expect(tent).not.toContain('<script');
   });
 

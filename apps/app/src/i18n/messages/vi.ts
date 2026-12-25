@@ -47708,6 +47708,8 @@ export const vi = {
       editButton: 'Chỉnh sửa',
       archiveButton: 'Lưu trữ',
       restoreButton: 'Khôi phục',
+      prevPage: 'Trang trước',
+      nextPage: 'Trang sau',
       dialog: {
         createTitle: 'Tạo mã QR chiến dịch mới',
         editTitle: 'Chỉnh sửa mã QR chiến dịch',

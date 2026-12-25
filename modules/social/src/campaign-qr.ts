@@ -21,6 +21,7 @@ import {
   zId,
   type CampaignQrCurrencyRevenue,
   type CampaignQrDetail,
+  type CampaignQrListOutput,
   type CampaignQrSummary,
   type CampaignQrTargetOption,
   type CampaignQrTargetsOutput,
@@ -53,6 +54,11 @@ interface CrmQrCampaignAttribution {
 
 interface CrmQrCampaignAttributionOutput {
   byCampaign: Record<string, CrmQrCampaignAttribution>;
+  totals: {
+    leads: number;
+    wonDeals: number;
+    revenueByCurrency: CampaignQrCurrencyRevenue[];
+  };
 }
 
 export interface CampaignQrAttributionSummaryItem {
@@ -131,16 +137,26 @@ async function listActiveCrmEventTypes(
   }
 }
 
+const EMPTY_CRM_QR_ATTR: CrmQrCampaignAttributionOutput = {
+  byCampaign: {},
+  totals: { leads: 0, wonDeals: 0, revenueByCurrency: [] },
+};
+
 async function loadCrmQrAttribution(
   ctx: Pick<QueryContext, 'installed' | 'query'>,
-): Promise<Record<string, CrmQrCampaignAttribution>> {
-  if (!ctx.installed('crm')) return {};
+  utmCampaigns: readonly string[],
+): Promise<CrmQrCampaignAttributionOutput> {
+  if (!ctx.installed('crm')) return EMPTY_CRM_QR_ATTR;
+  const unique = [...new Set(utmCampaigns.map((u) => u.trim().toLowerCase()).filter(Boolean))];
+  if (unique.length === 0) return EMPTY_CRM_QR_ATTR;
   try {
-    const res = await ctx.query<CrmQrCampaignAttributionOutput>('crm.attribution.qr_campaigns', {});
-    return res.status === 'ok' ? res.value.byCampaign : {};
+    const res = await ctx.query<CrmQrCampaignAttributionOutput>('crm.attribution.qr_campaigns', {
+      utmCampaigns: unique,
+    });
+    return res.status === 'ok' ? res.value : EMPTY_CRM_QR_ATTR;
   } catch (error: unknown) {
     if (error instanceof DomainError && (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED')) {
-      return {};
+      return EMPTY_CRM_QR_ATTR;
     }
     throw error;
   }
@@ -404,8 +420,9 @@ export const campaignQrList = defineQuery({
   name: 'social.campaign_qr.list',
   input: zCampaignQrListInput,
   access: ALL,
-  handler: async (ctx, input): Promise<{ items: CampaignQrSummary[]; activeCount: number }> => {
+  handler: async (ctx, input): Promise<CampaignQrListOutput> => {
     const limit = input.limit ?? 100;
+    const offset = input.offset ?? 0;
     let query = ctx.trx
       .selectFrom('ludy_social.campaign_qr')
       .select([
@@ -425,34 +442,87 @@ export const campaignQrList = defineQuery({
       ])
       .where('org_id', '=', ctx.orgId);
 
+    let countQuery = ctx.trx
+      .selectFrom('ludy_social.campaign_qr')
+      .select((eb) => eb.fn.countAll<string>().as('cnt'))
+      .where('org_id', '=', ctx.orgId);
+
+    let utmQuery = ctx.trx
+      .selectFrom('ludy_social.campaign_qr')
+      .select('utm_campaign')
+      .distinct()
+      .where('org_id', '=', ctx.orgId);
+
     if (input.status) {
       query = query.where('status', '=', input.status);
+      countQuery = countQuery.where('status', '=', input.status);
+      utmQuery = utmQuery.where('status', '=', input.status);
     }
     if (input.placement) {
       query = query.where('placement', '=', input.placement);
+      countQuery = countQuery.where('placement', '=', input.placement);
+      utmQuery = utmQuery.where('placement', '=', input.placement);
     }
 
-    const [rows, activeRes, orgSlug, bioFeedbackSlugs, crmAttr] = await Promise.all([
-      query.orderBy('status', 'asc').orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit).execute(),
+    const today = vietnamToday(ctx.now);
+    const from30d = shiftIsoDay(today, -29);
+    const statusFilter = input.status ?? null;
+    const placementFilter = input.placement ?? null;
+
+    const [rows, totalRes, activeRes, allUtmRows, allScansRes, orgSlug, bioFeedbackSlugs] = await Promise.all([
+      query
+        .orderBy('status', 'asc')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(limit)
+        .offset(offset)
+        .execute(),
+      countQuery.executeTakeFirst(),
       ctx.trx
         .selectFrom('ludy_social.campaign_qr')
         .select((eb) => eb.fn.countAll<string>().as('cnt'))
         .where('org_id', '=', ctx.orgId)
         .where('status', '=', 'active')
         .executeTakeFirst(),
+      utmQuery.execute(),
+      sql<{ total_scans: string; scans_30d: string }>`
+        SELECT
+          coalesce(pg_catalog.sum(s.scan_count), 0)::text AS total_scans,
+          coalesce(pg_catalog.sum(CASE WHEN s.scan_date >= ${from30d}::date THEN s.scan_count ELSE 0 END), 0)::text AS scans_30d
+        FROM ludy_social.campaign_qr q
+        JOIN ludy_social.campaign_qr_scan_daily s
+          ON s.org_id = q.org_id
+         AND s.campaign_qr_id = q.id
+        WHERE q.org_id = ${ctx.orgId}::uuid
+          AND (${statusFilter}::text IS NULL OR q.status = ${statusFilter}::text)
+          AND (${placementFilter}::text IS NULL OR q.placement = ${placementFilter}::text)
+      `.execute(ctx.trx),
       loadOrgSlug(ctx),
       loadBioFeedbackSlugs(ctx),
-      loadCrmQrAttribution(ctx),
     ]);
 
-    const scanTotals = await loadScanTotalsMap(
-      ctx,
-      rows.map((r) => r.id),
-    );
+    const allUtms = allUtmRows.map((r) => r.utm_campaign);
+    const [scanTotals, crmAttr] = await Promise.all([
+      loadScanTotalsMap(
+        ctx,
+        rows.map((r) => r.id),
+      ),
+      loadCrmQrAttribution(ctx, allUtms),
+    ]);
 
+    const totalCount = Number.parseInt(totalRes?.cnt ?? '0', 10) || 0;
     return {
-      items: rows.map((row) => toSummary(row, orgSlug, bioFeedbackSlugs, scanTotals, crmAttr)),
+      items: rows.map((row) => toSummary(row, orgSlug, bioFeedbackSlugs, scanTotals, crmAttr.byCampaign)),
       activeCount: Number.parseInt(activeRes?.cnt ?? '0', 10) || 0,
+      totalCount,
+      hasMore: offset + rows.length < totalCount,
+      totals: {
+        totalScans: Number.parseInt(allScansRes.rows[0]?.total_scans ?? '0', 10) || 0,
+        scans30d: Number.parseInt(allScansRes.rows[0]?.scans_30d ?? '0', 10) || 0,
+        leads: crmAttr.totals.leads,
+        wonDeals: crmAttr.totals.wonDeals,
+        revenueByCurrency: crmAttr.totals.revenueByCurrency,
+      },
     };
   },
 });
@@ -493,7 +563,7 @@ export const campaignQrGet = defineQuery({
       loadOrgSlug(ctx),
       loadBioFeedbackSlugs(ctx),
       loadScanTotalsMap(ctx, [row.id]),
-      loadCrmQrAttribution(ctx),
+      loadCrmQrAttribution(ctx, [row.utm_campaign]),
       ctx.trx
         .selectFrom('ludy_social.campaign_qr_scan_daily')
         .select(['scan_date', 'scan_count'])
@@ -504,7 +574,7 @@ export const campaignQrGet = defineQuery({
         .execute(),
     ]);
 
-    const summary = toSummary(row, orgSlug, bioFeedbackSlugs, scanTotals, crmAttr);
+    const summary = toSummary(row, orgSlug, bioFeedbackSlugs, scanTotals, crmAttr.byCampaign);
     return {
       item: {
         ...summary,
@@ -709,11 +779,11 @@ export const campaignQrUpdate = defineCommand({
     const [orgSlug, scanTotals, crmAttr] = await Promise.all([
       loadOrgSlug(ctx),
       loadScanTotalsMap(ctx, [updated.id]),
-      loadCrmQrAttribution(ctx),
+      loadCrmQrAttribution(ctx, [updated.utm_campaign]),
     ]);
     const bioFeedbackSlugs = isBioFeedback ? new Set([updated.target_slug]) : new Set<string>();
     return {
-      item: toSummary(updated, orgSlug, bioFeedbackSlugs, scanTotals, crmAttr),
+      item: toSummary(updated, orgSlug, bioFeedbackSlugs, scanTotals, crmAttr.byCampaign),
     };
   },
 });
@@ -808,10 +878,10 @@ export const campaignQrArchive = defineCommand({
       loadOrgSlug(ctx),
       loadBioFeedbackSlugs(ctx),
       loadScanTotalsMap(ctx, [updated.id]),
-      loadCrmQrAttribution(ctx),
+      loadCrmQrAttribution(ctx, [updated.utm_campaign]),
     ]);
     return {
-      item: toSummary(updated, orgSlug, bioFeedbackSlugs, scanTotals, crmAttr),
+      item: toSummary(updated, orgSlug, bioFeedbackSlugs, scanTotals, crmAttr.byCampaign),
     };
   },
 });
@@ -858,7 +928,6 @@ export const campaignQrAttributionSummary = defineQuery({
         WHERE q.org_id = ${ctx.orgId}::uuid
         GROUP BY q.utm_campaign
         ORDER BY coalesce(pg_catalog.sum(s.scan_count), 0) DESC, q.utm_campaign ASC
-        LIMIT 200
       `.execute(ctx.trx),
     ]);
 
