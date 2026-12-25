@@ -54,6 +54,8 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_finance.owner_tax_confirmation': 'append-only 1-page owner tax confirmation brief sign-offs with SHA-256 ledger fingerprint, kept with the books (Accounting Law 88/2015, Art. 41) (#8732)',
   'ludy_finance.partner_access_audit': 'append-only partner API access audit log recording external accounting partner calls, kept with the books (Accounting Law 88/2015, Art. 41) (#11699)',
   'ludy_finance.period_carry_forward': 'month-end open-item carry-forward snapshots tied to period lock, kept with the books (Accounting Law 88/2015, Art. 41) (#8732)',
+  'ludy_finance.period_review_query': 'external accountant period review queries pinned to books periods/vouchers, kept with the books (Accounting Law 88/2015, Art. 41) (#12905)',
+  'ludy_finance.period_review_signoff': 'per-entity external accountant period review sign-off records, kept with the books (Accounting Law 88/2015, Art. 41) (#12905)',
   'ludy_finance.channel_order': 'the marketplace orders the stock moves of shipments and returns name, kept with the stock book (#2515)',
   'ludy_finance.channel_order_line': 'the lines of those orders, which the stock moves reference, kept with the stock book (#2515)',
   'ludy_finance.channel_settlement': 'the income reports of the marketplaces a member confirmed, which the entry that posts them will name, kept with the books (#2516)',
