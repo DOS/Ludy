@@ -1599,7 +1599,7 @@ async function main(): Promise<void> {
     }
     if (id === 'record-detected') {
       const canRecord = lastSpec.items.some((item) => item.kind === 'action' && item.id === 'record' && item.enabled);
-      if (!canRecord || detectedMeetingCandidate === null) return false;
+      if (!canRecord || controller.phase() !== 'idle' || detectedMeetingCandidate === null) return false;
       void ensureConsentWindow({
         preselectedPid: detectedMeetingCandidate.pid,
         detectedMeetingLabel: detectedMeetingCandidate.label,

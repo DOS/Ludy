@@ -1354,13 +1354,18 @@ export function bootConsentUi(): () => void {
       const rawTitle = titleRead.present && typeof titleRead.value === 'string' ? titleRead.value : '';
       const appName = cleanSingleLine(rawAppName, CONSENT_TITLE_MAX_CHARS);
       const title = cleanSingleLine(rawTitle, CONSENT_TITLE_MAX_CHARS);
-      const label = appName && title && title !== appName ? `${appName}: ${title}` : appName || title;
+      const clientKind = clientRead.present && typeof clientRead.value === 'string' ? clientRead.value : '';
+      const baseLabel = appName && title && title !== appName ? `${appName}: ${title}` : appName || title;
+      const label =
+        clientKind === 'browser' && baseLabel.length > 0
+          ? `${baseLabel} (toàn bộ âm thanh trình duyệt)`
+          : baseLabel;
       if (label.length === 0) return;
       seenPids.add(pidRead.value);
       normalizedWindows.push({
         hwnd: hwndRead.present && typeof hwndRead.value === 'string' ? hwndRead.value : '',
         pid: pidRead.value,
-        client: clientRead.present && typeof clientRead.value === 'string' ? clientRead.value : '',
+        client: clientKind,
         appName: rawAppName,
         title: rawTitle,
       });
@@ -1386,15 +1391,30 @@ export function bootConsentUi(): () => void {
         windowSelect.value = firstOption.value;
       }
     }
-    if (detectedCallBanner) {
-      if (detectedMeetingLabel && preselectedPid !== null && windowSelect.value === `pid:${preselectedPid}`) {
-        detectedCallBanner.textContent = `Đã phát hiện cuộc họp đang diễn ra: ${detectedMeetingLabel}`;
+    const syncDetectedBanner = (
+      windowsList: readonly OfferedWindowView[],
+      prePid: number | null,
+      detectedLabel: string | null,
+    ) => {
+      if (!detectedCallBanner) return;
+      const selectedWin = windowsList.find((w) => `pid:${w.pid}` === windowSelect.value) ?? null;
+      const isBrowser = selectedWin?.client === 'browser';
+      const isDetectedPreselected = detectedLabel !== null && prePid !== null && windowSelect.value === `pid:${prePid}`;
+      if (isDetectedPreselected) {
+        detectedCallBanner.textContent = isBrowser
+          ? `Đã phát hiện cuộc họp đang diễn ra: ${detectedLabel}. Lưu ý: chọn trình duyệt sẽ ghi toàn bộ âm thanh phát ra từ trình duyệt này (gồm các tab khác).`
+          : `Đã phát hiện cuộc họp đang diễn ra: ${detectedLabel}`;
+        detectedCallBanner.classList.remove('hidden');
+      } else if (isBrowser) {
+        detectedCallBanner.textContent =
+          'Lưu ý: chọn trình duyệt sẽ ghi toàn bộ âm thanh phát ra từ trình duyệt này (gồm các tab khác). Hãy tắt âm các tab không liên quan trước khi bắt đầu.';
         detectedCallBanner.classList.remove('hidden');
       } else {
         detectedCallBanner.textContent = '';
         detectedCallBanner.classList.add('hidden');
       }
-    }
+    };
+    syncDetectedBanner(normalizedWindows, preselectedPid, detectedMeetingLabel);
     if (lastAudioSource !== '' && windowSelect.value !== lastAudioSource) {
       fallbackConfirm.checked = false;
     }
@@ -1648,9 +1668,26 @@ export function bootConsentUi(): () => void {
     if (windowSelect.value !== lastAudioSource) {
       fallbackConfirm.checked = false;
       lastAudioSource = windowSelect.value;
-      if (detectedCallBanner && current?.preselectedPid && windowSelect.value !== `pid:${current.preselectedPid}`) {
-        detectedCallBanner.textContent = '';
-        detectedCallBanner.classList.add('hidden');
+      if (detectedCallBanner) {
+        const selectedWin = current?.windows.find((w) => `pid:${w.pid}` === windowSelect.value) ?? null;
+        const isBrowser = selectedWin?.client === 'browser';
+        const isDetectedPreselected =
+          Boolean(current?.detectedMeetingLabel) &&
+          typeof current?.preselectedPid === 'number' &&
+          windowSelect.value === `pid:${current.preselectedPid}`;
+        if (isDetectedPreselected) {
+          detectedCallBanner.textContent = isBrowser
+            ? `Đã phát hiện cuộc họp đang diễn ra: ${current!.detectedMeetingLabel}. Lưu ý: chọn trình duyệt sẽ ghi toàn bộ âm thanh phát ra từ trình duyệt này (gồm các tab khác).`
+            : `Đã phát hiện cuộc họp đang diễn ra: ${current!.detectedMeetingLabel}`;
+          detectedCallBanner.classList.remove('hidden');
+        } else if (isBrowser) {
+          detectedCallBanner.textContent =
+            'Lưu ý: chọn trình duyệt sẽ ghi toàn bộ âm thanh phát ra từ trình duyệt này (gồm các tab khác). Hãy tắt âm các tab không liên quan trước khi bắt đầu.';
+          detectedCallBanner.classList.remove('hidden');
+        } else {
+          detectedCallBanner.textContent = '';
+          detectedCallBanner.classList.add('hidden');
+        }
       }
     }
     setFieldInvalid(fallbackConfirm, false);

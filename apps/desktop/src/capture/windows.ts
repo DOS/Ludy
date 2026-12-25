@@ -301,7 +301,6 @@ export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): Offe
     const score = scoreOf(offered);
     const existing = byPid.get(offered.pid);
     if (!existing) {
-      if (byPid.size >= MAX_OFFERED_WINDOWS) continue;
       byPid.set(offered.pid, { win: offered, score });
       pidOrder.push(offered.pid);
     } else if (score > existing.score) {
@@ -319,7 +318,8 @@ export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): Offe
       primary.push(entry.win);
     }
   }
-  return lobbies.length === 0 ? primary : [...primary, ...lobbies];
+  const ordered = lobbies.length === 0 ? primary : [...primary, ...lobbies];
+  return ordered.length > MAX_OFFERED_WINDOWS ? ordered.slice(0, MAX_OFFERED_WINDOWS) : ordered;
 }
 
 function sanitizeOfferedWindow(raw: unknown): OfferedWindow | null {

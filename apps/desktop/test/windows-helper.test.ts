@@ -1487,5 +1487,22 @@ describe('windows helper path resolution, bounded exec, and join URL sanitizatio
       expect('meetingKey' in w).toBe(false);
       expect('joinUrl' in w).toBe(false);
     }
+
+    // Active call windows appearing after many idle lobby PIDs are never dropped by MAX_OFFERED_WINDOWS capping.
+    const manyLobbies: NativeWindowInfo[] = Array.from({ length: 12 }, (_, idx) => ({
+      hwnd: `0x9${idx.toString(16)}`,
+      pid: 900 + idx,
+      exe: 'Zoom.exe',
+      title: 'Zoom Workplace',
+    }));
+    manyLobbies.push({
+      hwnd: '0x9ff',
+      pid: 999,
+      exe: 'chrome.exe',
+      title: 'Meet - abc-defg-hij - Google Chrome',
+    });
+    const rankedWithCap = selectOfferedWindows(manyLobbies);
+    expect(rankedWithCap[0]?.pid).toBe(999);
+    expect(rankedWithCap[0]?.client).toBe('browser');
   });
 });
