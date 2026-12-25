@@ -384,6 +384,7 @@ describe('createLiveMarkerSessionManager & error code helper (#12745)', () => {
 
   it('deduplicates ambiguous retry when server already committed the line and emits onBackgroundFailure when no UI listener is mounted', async () => {
     let runCount = 0;
+    let probeCount = 0;
     const backgroundFailures: Array<{ scopeKey: string; failedCount: number }> = [];
     const scopeKey = buildLiveMarkerScopeKey('org-a', 'm-1', 1);
     const manager = createLiveMarkerSessionManager({
@@ -392,10 +393,16 @@ describe('createLiveMarkerSessionManager & error code helper (#12745)', () => {
         runCount += 1;
         throw new Error('network dropped after commit');
       },
-      checkAlreadyPersisted: async (_job, expectedLine) => ({
-        persisted: expectedLine === '[01:05] [Quyết định] Chốt',
-        updatedAt: '2026-12-25T10:05:00.000Z',
-      }),
+      checkAlreadyPersisted: async (_job, expectedLine) => {
+        probeCount += 1;
+        if (probeCount === 1) {
+          throw new Error('still offline during immediate probe');
+        }
+        return {
+          persisted: expectedLine === '[01:05] [Quyết định] Chốt',
+          updatedAt: '2026-12-25T10:05:00.000Z',
+        };
+      },
       onBackgroundFailure: ({ scopeKey: sk, failedCount }) => {
         backgroundFailures.push({ scopeKey: sk, failedCount });
       },
@@ -404,8 +411,10 @@ describe('createLiveMarkerSessionManager & error code helper (#12745)', () => {
     manager.enqueue(makeJob({ elapsedSeconds: 65, timeLabel: '[01:05]', appendText: '[Quyết định] Chốt' }));
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
 
     expect(runCount).toBe(1);
+    expect(probeCount).toBe(1);
     expect(backgroundFailures).toEqual([{ scopeKey, failedCount: 1 }]);
     expect(manager.getSnapshot(scopeKey).failedJobs).toHaveLength(1);
 
@@ -416,10 +425,45 @@ describe('createLiveMarkerSessionManager & error code helper (#12745)', () => {
     await Promise.resolve();
 
     expect(runCount).toBe(1);
+    expect(probeCount).toBe(2);
     expect(manager.getSnapshot(scopeKey).failedJobs).toHaveLength(0);
     expect(manager.getSnapshot(scopeKey).sessionAppends).toEqual([
       { line: '[01:05] [Quyết định] Chốt', updatedAt: '2026-12-25T10:05:00.000Z' },
     ]);
+  });
+
+  it('auto-recovers immediately on ambiguous append failure when server already committed the line', async () => {
+    let runCount = 0;
+    const appended: Array<{ line: string; updatedAt: string }> = [];
+    const backgroundFailures: Array<{ scopeKey: string; failedCount: number }> = [];
+    const scopeKey = buildLiveMarkerScopeKey('org-a', 'm-1', 1);
+    const manager = createLiveMarkerSessionManager({
+      isScopeValid: () => true,
+      runAppend: async () => {
+        runCount += 1;
+        throw new Error('connection reset after server commit');
+      },
+      checkAlreadyPersisted: async (_job, expectedLine) => ({
+        persisted: expectedLine === '[01:05] [Quyết định] Đã lưu',
+        updatedAt: '2026-12-25T10:06:00.000Z',
+      }),
+      onAppended: ({ line, updatedAt }) => {
+        appended.push({ line, updatedAt });
+      },
+      onBackgroundFailure: ({ scopeKey: sk, failedCount }) => {
+        backgroundFailures.push({ scopeKey: sk, failedCount });
+      },
+    });
+
+    manager.enqueue(makeJob({ elapsedSeconds: 65, timeLabel: '[01:05]', appendText: '[Quyết định] Đã lưu' }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(runCount).toBe(1);
+    expect(backgroundFailures).toEqual([]);
+    expect(manager.getSnapshot(scopeKey).failedJobs).toHaveLength(0);
+    expect(appended).toEqual([{ line: '[01:05] [Quyết định] Đã lưu', updatedAt: '2026-12-25T10:06:00.000Z' }]);
   });
 
   it('rebases LiveScratchpad draft on marker append ONLY when previousUpdatedAt matches draft.basedOn (never overwrites another tab)', () => {

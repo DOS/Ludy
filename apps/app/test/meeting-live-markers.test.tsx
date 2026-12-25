@@ -1264,6 +1264,10 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
       await flushAsync();
 
       // Flush resolves mid-composition -> user ends composition with NO further input -> timer tick re-renders -> marker 3 resolves!
+      const caretSpy = vi.fn();
+      Object.assign(textarea, { selectionStart: 5, selectionEnd: 5, setSelectionRange: caretSpy });
+      (globalThis.document as unknown as { activeElement: unknown }).activeElement = textarea;
+
       dFlush.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:52:00.000Z' });
       await flushAsync(12);
       await act(async () => {
@@ -1271,6 +1275,12 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
         vi.advanceTimersByTime(600);
       });
       await flushAsync(8);
+
+      // Typing a character right after zero-deferred-lines compositionend must NOT jump caret back to offset 5!
+      await act(async () => {
+        typeInput(textarea, `${textarea.value}x`);
+      });
+      expect(caretSpy).not.toHaveBeenCalledWith(5, 5);
 
       d3.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:52:05.000Z' });
       await flushAsync(20);

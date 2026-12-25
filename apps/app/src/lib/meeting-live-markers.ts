@@ -885,8 +885,32 @@ export function createLiveMarkerSessionManager(
             }
           }
           if (resolvedUpdatedAt === null) {
-            const res = await options.runAppend(job);
-            resolvedUpdatedAt = res.updatedAt;
+            try {
+              const res = await options.runAppend(job);
+              resolvedUpdatedAt = res.updatedAt;
+            } catch (appendError) {
+              const isDefiniteRefusal =
+                hasLiveMarkerErrorCode(appendError, 'NOTES_TOO_LONG') ||
+                hasLiveMarkerErrorCode(appendError, 'MEETING_CAPTURE_ENDED') ||
+                hasLiveMarkerErrorCode(appendError, 'FORBIDDEN') ||
+                hasLiveMarkerErrorCode(appendError, 'NOT_FOUND');
+              if (!isDefiniteRefusal && options.checkAlreadyPersisted) {
+                try {
+                  const probe = await options.checkAlreadyPersisted(job, line);
+                  if (probe.persisted) {
+                    resolvedUpdatedAt =
+                      typeof probe.updatedAt === 'string' && probe.updatedAt !== ''
+                        ? probe.updatedAt
+                        : new Date().toISOString();
+                  }
+                } catch {
+                  // Probe also failed (e.g. still offline); rethrow the original append error below.
+                }
+              }
+              if (resolvedUpdatedAt === null) {
+                throw appendError;
+              }
+            }
           }
           let verifiedPreviousUpdatedAt: string | null | undefined =
             guard !== null && Object.hasOwn(guard, 'previousUpdatedAt') ? guard.previousUpdatedAt : undefined;

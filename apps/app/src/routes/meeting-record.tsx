@@ -238,6 +238,7 @@ function LiveScratchpad({
     ...READ_ONCE,
   });
   const [draft, setDraft] = useState<NotesDraft | null>(null);
+  const [flushError, setFlushError] = useState<unknown>(null);
   const [limitError, setLimitError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -357,12 +358,14 @@ function LiveScratchpad({
         return null;
       });
       setSavedNotice(true);
+      setFlushError(null);
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
     },
   });
 
-  const stale = (save.error as { code?: string } | null)?.code === 'NOTES_STALE';
+  const activeSaveError = save.error ?? flushError;
+  const stale = (activeSaveError as { code?: string } | null)?.code === 'NOTES_STALE';
   const notesReady = !notes.isPending && !notes.error && notes.data !== undefined;
   const effectiveDraft = imeComposingRef.current ? draftRef.current : draft;
   const effectiveText = imeComposingRef.current
@@ -541,13 +544,26 @@ function LiveScratchpad({
           dirty: nextDraft !== null && nextDraft.text.trim() !== savedBody.trim(),
           savedBody,
         };
-        if (mountedRef.current && !imeComposingRef.current) {
-          setDraft(nextDraft);
+        if (mountedRef.current) {
+          setFlushError(null);
+          if (!imeComposingRef.current) {
+            setDraft(nextDraft);
+          }
         }
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
         return { ok: true, serverUpdatedAt: done.updatedAt, expectedBaseBody: savedBody };
       } catch (error) {
+        if (mountedRef.current) {
+          setFlushError(error);
+          const isStaleError = (error as { code?: string } | null)?.code === 'NOTES_STALE';
+          if (!isStaleError && latestRef.current.dirty) {
+            clearDebounce();
+            debounceRef.current = setTimeout(() => {
+              triggerSave();
+            }, SCRATCHPAD_DEBOUNCE_MS);
+          }
+        }
         return { ok: false, dirtyFailed: true, error };
       } finally {
         clearEntry();
@@ -609,6 +625,7 @@ function LiveScratchpad({
       }
       // Compute rebased draft and update refs synchronously BEFORE setDraft so a queued second marker append
       // or an imminent Stop/unmount flush sees the exact rebased text & basedOn without waiting for React render.
+      const prevRenderedText = latestRef.current.text;
       const rebased = applyAppendedMarkerToDraft(draftRef.current, detail);
       draftRef.current = rebased;
       const nextText = rebased?.text ?? savedRef.current.body;
@@ -631,6 +648,7 @@ function LiveScratchpad({
       }
       const el = areaRef.current;
       if (
+        nextText !== prevRenderedText &&
         el !== null &&
         typeof document !== 'undefined' &&
         document.activeElement === el &&
@@ -806,8 +824,10 @@ function LiveScratchpad({
               setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
               return;
             }
+            pendingSelectionRef.current = null;
             setLimitError(null);
             setSavedNotice(false);
+            setFlushError(null);
             const effectiveBase = deferredBasedOnRef.current ?? savedRef.current.updatedAt;
             const nextDraft = editNotes(draftRef.current, e.target.value, effectiveBase);
             if (deferredBasedOnRef.current !== null) {
@@ -835,13 +855,15 @@ function LiveScratchpad({
             deferredBasedOnRef.current = null;
             if (deferredLines.length > 0 || deferredBasedOn !== null) {
               const el = e.currentTarget;
-              if (typeof el.selectionStart === 'number') {
+              const mergedText = mergeDeferredMarkerLines(el.value, deferredLines);
+              // Only arm pendingSelectionRef when the textarea value is actually changing; otherwise a stale
+              // selection offset would jump the caret backward on the user's next keystroke.
+              if (mergedText !== el.value && typeof el.selectionStart === 'number') {
                 pendingSelectionRef.current = {
                   start: el.selectionStart,
                   end: typeof el.selectionEnd === 'number' ? el.selectionEnd : el.selectionStart,
                 };
               }
-              const mergedText = mergeDeferredMarkerLines(el.value, deferredLines);
               const nextBasedOn =
                 deferredBasedOn ?? (draftRef.current ? draftRef.current.basedOn : savedRef.current.updatedAt);
               const nextDraft: NotesDraft | null =
@@ -883,7 +905,7 @@ function LiveScratchpad({
           </span>
         </div>
         {limitError && <ErrorText>{limitError}</ErrorText>}
-        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+        {activeSaveError && <ErrorText>{errorMessage(activeSaveError)}</ErrorText>}
         {stale && (
           <Button
             type="button"
@@ -892,6 +914,7 @@ function LiveScratchpad({
             className="min-h-11"
             onClick={() => {
               setDraft(null);
+              setFlushError(null);
               save.reset();
               void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
               areaRef.current?.focus?.();
