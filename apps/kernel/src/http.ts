@@ -785,6 +785,7 @@ import { STATUS_PAGE_CSP, readStatusFile, renderStatusPage, statusView, type Pro
 import { AUTH_MAIL_TEMPLATE_CSP, AUTH_MAIL_TEMPLATE_ROUTE, renderAuthMailTemplate } from './auth-mail-templates.ts';
 import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
 import { opsAlert } from './ops-alert.ts';
+import { campaignQrTarget, CAMPAIGN_QR_HITS_PER_MINUTE } from './campaign-qr-link.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import {
@@ -1272,6 +1273,7 @@ export interface HttpDeps {
   turnstile?: TurnstileVerifier | null;
   // The per-client budget of short link redirects (#706), replaceable in tests.
   shortLinkLimit?: RateLimiter;
+  campaignQrLimit?: RateLimiter;
   // Exchanges of a one-time code for an extension token per minute per client address (#2582), replaceable in tests.
   extensionTokenLimit?: RateLimiter;
   // Requests per minute per client address that carry an extension token, counted before the token is looked up.
@@ -8485,6 +8487,27 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         const target = await shortLinkTarget(runtime, c.req.param('code'), c.req.header('user-agent'));
         return target ? c.redirect(target, 302) : c.text('Liên kết không tồn tại hoặc đã bị gỡ', 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    // Offline-to-online campaign QR redirect (#12630, Wave H4): resolves strictly to verified internal org routes
+    // (/p/<slug>, /b/<slug>, /-/b/<org>/<slug>) with sanitized offline QR UTM parameters; zero open redirects.
+    const campaignQrLimit = deps.campaignQrLimit ?? new RateLimiter({ perMinute: CAMPAIGN_QR_HITS_PER_MINUTE });
+    app.get('/q/:code', async (c) => {
+      const limited = reviewBudget(c, campaignQrLimit);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      try {
+        const target = await campaignQrTarget(
+          runtime,
+          c.req.param('code'),
+          c.req.header('user-agent'),
+          config.APP_URL ? appUrl(config) : undefined,
+        );
+        return target ? c.redirect(target, 302) : c.text('Mã QR không tồn tại hoặc đã bị lưu trữ', 404);
       } catch (error) {
         return problem(c, error);
       }

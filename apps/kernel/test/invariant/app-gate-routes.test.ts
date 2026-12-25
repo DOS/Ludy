@@ -256,8 +256,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #12631 (Wave H5, graduated from Step 0 #12635): public Sales Order page and Customer Hub self-service return/exchange/warranty claim routes gated via publicPageAllowed + SQL definers.
   '/api/order/return-claim': { app: 'crm', gate: 'sql', why: '#12631 (Wave H5: ludy_crm.public_page_org(order_link) + runtime.appEntitled + order_return_claim_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
   '/api/customer-portal/return-claim': { app: 'crm', gate: 'sql', why: '#12631 (Wave H5: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_return_claim_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
-  // #12630 (Wave H4, Step 0): public offline-to-online campaign QR redirect route; Step 1 moves '/q/:code' from 'pending' to 'sql'.
-  '/q/:code': { app: 'social', gate: 'pending', why: '#12630 (Wave H4 Step 0: ludy_social.public_page_org(campaign_qr) + runtime.appEntitled + campaign_qr_resolve gate org_app_on(social) and crm entitlement for booking_page targets -> opaque 404)' },
+  // #12630 (Wave H4, graduated from Step 0 #12636): public offline-to-online campaign QR redirect route gated via publicPageAllowedOrg + SQL definer.
+  '/q/:code': { app: 'social', gate: 'sql', why: '#12630 (Wave H4: ludy_social.public_page_org(campaign_qr) + runtime.appEntitled + campaign_qr_resolve gate org_app_on(social) and crm entitlement for booking_page targets -> opaque 404)' },
   // #12629 (Wave H3, Step 0): public digital gift card and prepaid store credit balance view; Step 1 moves to 'sql'.
   '/api/gift-card/view': { app: 'crm', gate: 'pending', why: '#12629 (Wave H3 Step 0: public gift card and store credit balance view; Step 1 moves to sql via ludy_crm.public_page_org(gift_card_link) + runtime.appEntitled + gift_card_link_view -> opaque 404)' },
 };
