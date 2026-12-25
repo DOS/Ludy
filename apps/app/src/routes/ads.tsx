@@ -34,6 +34,7 @@ import { AdsFlagsCard } from '../components/ads-flags.tsx';
 import { AdsManagedSpendCard } from '../components/ads-managed-spend.tsx';
 import { AdsWeeklyNoteCard } from '../components/ads-weekly-note.tsx';
 import { AdsRevokeNotice, AdsWriteCard } from '../components/ads-write.tsx';
+import { SocialOAuthResultDialog } from '../components/social-oauth-result.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, Field, focusFirstInvalid, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -964,6 +965,7 @@ export function AdsPage() {
   const connectAnother = inSettings && (sandbox || metaOffered || googleOffered || tiktokOffered || linkedinOffered || xOffered) && list.length > 0;
   return (
     <PageCanvas>
+      <SocialOAuthResultDialog key={slug} slug={slug} surface="ads" />
       <PageHeader
         title={inSettings ? t('adsSettings.title') : t('title')}
         subtitle={inSettings ? t('adsSettings.subtitle') : t('subtitle')}
