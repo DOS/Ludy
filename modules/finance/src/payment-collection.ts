@@ -2,19 +2,29 @@
 // Finance module commands and queries for Tingee payment collection and Virtual Accounts (VA) (Issue #9532).
 // All state mutations run through Runtime.execute(). Verified inbound webhooks update intent tracking
 // and create a pending receipt-voucher proposal; human approval is required to post journal entries.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
+  PAYMENT_COLLECTION_DISPATCH_EVENT,
   VOUCHER_COMMAND,
   zAssignVirtualAccountInput,
   zCancelPaymentCollectionIntentInput,
   zCashVoucherRequest,
   zCloseVirtualAccountInput,
   zCreatePaymentCollectionIntentInput,
+  zId,
   zListPaymentCollectionIntentsInput,
   zListVirtualAccountsInput,
+  zPaymentCollectionHookInput,
+  zRecordDispatchLinkResultInput,
+  zRecordDispatchVaResultInput,
   zRecordWebhookPaymentInput,
+  zRequestLivePaymentLinkInput,
+  zRequestLiveVirtualAccountInput,
+  type PaymentCollectionHookCreated,
+  type PaymentCollectionHookStatus,
   type PaymentCollectionIntentView,
   type RecordWebhookPaymentResult,
   type VirtualAccountAssignmentView,
@@ -27,6 +37,9 @@ import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+const paymentCollectionHookKey = (): string => randomBytes(16).toString('base64url');
+const paymentCollectionHookKeyHash = (key: string): string => createHash('sha256').update(key, 'utf8').digest('hex');
 // Matches packages/kernel-runtime/src/event-payload.ts CODE pattern so free-text provider memos never fail ctx.emit.
 const EVENT_CODE_RE = /^[A-Za-z0-9+-][A-Za-z0-9_.:/+=,-]{0,127}$/;
 const RECOVERABLE_PROPOSAL_REFUSALS = new Set([
@@ -89,6 +102,8 @@ function toIntentView(row: {
   paid_amount: string;
   currency: 'VND';
   status: 'pending' | 'partial' | 'paid' | 'cancelled' | 'expired';
+  dispatch_status: 'queued' | 'ready' | 'failed';
+  dispatch_error: string | null;
   provider_intent_id: string | null;
   payment_url: string | null;
   qr_data: string | null;
@@ -111,6 +126,8 @@ function toIntentView(row: {
     paidAmount: money(row.paid_amount).toFixed(4),
     currency: row.currency,
     status: row.status,
+    dispatchStatus: row.dispatch_status,
+    dispatchError: row.dispatch_error,
     providerIntentId: row.provider_intent_id,
     paymentUrl: row.payment_url,
     qrData: row.qr_data,
@@ -138,6 +155,8 @@ function toVaView(row: {
   expected_amount: string | null;
   currency: 'VND';
   status: 'active' | 'closed';
+  dispatch_status: 'queued' | 'ready' | 'failed';
+  dispatch_error: string | null;
   closed_at: Date | null;
   created_at: Date;
 }): VirtualAccountAssignmentView {
@@ -155,6 +174,8 @@ function toVaView(row: {
     expectedAmount: row.expected_amount !== null ? money(row.expected_amount).toFixed(4) : null,
     currency: row.currency,
     status: row.status,
+    dispatchStatus: row.dispatch_status,
+    dispatchError: row.dispatch_error,
     closedAt: row.closed_at ? row.closed_at.toISOString() : null,
     createdAt: row.created_at.toISOString(),
   };
@@ -375,8 +396,8 @@ const assignVa = defineCommand({
 const closeVa = defineCommand({
   name: 'finance.payment_collection.close_va',
   input: zCloseVirtualAccountInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: EDITORS,
   handler: async (ctx, input): Promise<VirtualAccountAssignmentView> => {
     const legalEntityId = input.legalEntityId ? await resolveLegalEntity(ctx, input.legalEntityId) : null;
@@ -413,8 +434,368 @@ const closeVa = defineCommand({
       return toVaView(existing);
     }
 
+    if (updated.provider === 'tingee' && updated.dispatch_status === 'ready' && updated.provider_va_id) {
+      await ctx.emit(PAYMENT_COLLECTION_DISPATCH_EVENT, {
+        kind: 'close_va',
+        vaAssignmentId: updated.id,
+      });
+    }
+
     ctx.audit({ va_assignment_id: updated.id, legal_entity_id: updated.legal_entity_id, status: updated.status });
     return toVaView(updated);
+  },
+});
+
+const requestLiveLink = defineCommand({
+  name: 'finance.payment_collection.request_live_link',
+  input: zRequestLivePaymentLinkInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<PaymentCollectionIntentView> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const normalizedAmount = money(input.amount);
+    if (!normalizedAmount.gt(0)) {
+      throw new DomainError('VALIDATION', 422, 'So tien thu phai lon hon 0');
+    }
+    const connection = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', 'bank_tingee')
+      .where('status', '=', 'active')
+      .executeTakeFirst();
+    if (!connection) {
+      throw new DomainError(
+        'PAYMENT_COLLECTION_NO_CONNECTION',
+        422,
+        'Chưa có kết nối Tingee đang hoạt động cho doanh nghiệp này',
+      );
+    }
+    if (input.partyId) {
+      const party = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.partyId)
+        .executeTakeFirst();
+      if (!party) {
+        throw new DomainError('PARTY_NOT_FOUND', 404, 'Khong tim thay doi tac');
+      }
+    }
+
+    const lockKey = `finance.payment_collection.intent:${ctx.orgId}:${legalEntityId}:${input.referenceId}`;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
+
+    const now = new Date();
+    const existingActive = await ctx.trx
+      .selectFrom('ludy_finance.payment_collection_intent')
+      .select(['id', 'amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('reference_id', '=', input.referenceId)
+      .where('status', 'in', ['pending', 'partial'])
+      .where('dispatch_status', 'in', ['queued', 'ready'])
+      .where((eb) => eb.or([eb('expires_at', 'is', null), eb('expires_at', '>', now)]))
+      .execute();
+    if (existingActive.some((row) => money(row.amount).eq(normalizedAmount))) {
+      throw new DomainError('CONFLICT', 409, 'Đã có yêu cầu thu tiền đang chờ thanh toán với cùng mã chứng từ và số tiền này');
+    }
+
+    const id = randomUUID();
+    const createdBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    const row = await ctx.trx
+      .insertInto('ludy_finance.payment_collection_intent')
+      .values({
+        org_id: ctx.orgId,
+        id,
+        legal_entity_id: legalEntityId,
+        provider: 'tingee',
+        reference_kind: input.referenceKind,
+        reference_id: input.referenceId,
+        party_id: input.partyId ?? null,
+        amount: normalizedAmount.toFixed(4),
+        paid_amount: '0.0000',
+        currency: input.currency,
+        status: 'pending',
+        dispatch_status: 'queued',
+        dispatch_error: null,
+        provider_intent_id: null,
+        payment_url: null,
+        qr_data: null,
+        virtual_account_number: null,
+        bank_code: input.bankCode ?? null,
+        description: input.description,
+        expires_at: input.expiresAt ? new Date(input.expiresAt) : null,
+        paid_at: null,
+        cancelled_at: null,
+        created_by: createdBy,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    await ctx.emit(PAYMENT_COLLECTION_DISPATCH_EVENT, {
+      kind: 'create_link',
+      intentId: row.id,
+    });
+
+    ctx.audit({
+      intent_id: row.id,
+      legal_entity_id: row.legal_entity_id,
+      provider: row.provider,
+      dispatch_status: row.dispatch_status,
+      reference_kind: row.reference_kind,
+      reference_id: row.reference_id,
+      amount: row.amount,
+    });
+    return toIntentView(row);
+  },
+});
+
+const requestLiveVa = defineCommand({
+  name: 'finance.payment_collection.request_live_va',
+  input: zRequestLiveVirtualAccountInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<VirtualAccountAssignmentView> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const expectedAmount = input.expectedAmount !== undefined ? money(input.expectedAmount) : null;
+    if (expectedAmount !== null && !expectedAmount.gt(0)) {
+      throw new DomainError('VALIDATION', 422, 'So tien du kien phai lon hon 0');
+    }
+    const connection = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', 'bank_tingee')
+      .where('status', '=', 'active')
+      .executeTakeFirst();
+    if (!connection) {
+      throw new DomainError(
+        'PAYMENT_COLLECTION_NO_CONNECTION',
+        422,
+        'Chưa có kết nối Tingee đang hoạt động cho doanh nghiệp này',
+      );
+    }
+    if (input.partyId) {
+      const party = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.partyId)
+        .executeTakeFirst();
+      if (!party) {
+        throw new DomainError('PARTY_NOT_FOUND', 404, 'Khong tim thay doi tac');
+      }
+    }
+
+    const lockKey = `finance.payment_collection.va:${ctx.orgId}:${legalEntityId}:${input.scopeKind}:${input.referenceId}`;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_finance.virtual_account_assignment')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('provider', '=', 'tingee')
+      .where('scope_kind', '=', input.scopeKind)
+      .where('reference_id', '=', input.referenceId)
+      .where('status', '=', 'active')
+      .where('dispatch_status', 'in', ['queued', 'ready'])
+      .executeTakeFirst();
+    if (existing) {
+      throw new DomainError('CONFLICT', 409, 'Đã có tài khoản ảo Tingee đang hoạt động hoặc đang khởi tạo');
+    }
+
+    const id = randomUUID();
+    const createdBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    const row = await ctx.trx
+      .insertInto('ludy_finance.virtual_account_assignment')
+      .values({
+        org_id: ctx.orgId,
+        id,
+        legal_entity_id: legalEntityId,
+        provider: 'tingee',
+        scope_kind: input.scopeKind,
+        reference_id: input.referenceId,
+        party_id: input.partyId ?? null,
+        account_number: `PENDING-${id}`,
+        account_name: input.accountName,
+        bank_code: input.bankCode,
+        provider_va_id: null,
+        expected_amount: expectedAmount !== null ? expectedAmount.toFixed(4) : null,
+        currency: input.currency,
+        status: 'active',
+        dispatch_status: 'queued',
+        dispatch_error: null,
+        closed_at: null,
+        created_by: createdBy,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    await ctx.emit(PAYMENT_COLLECTION_DISPATCH_EVENT, {
+      kind: 'create_va',
+      vaAssignmentId: row.id,
+    });
+
+    ctx.audit({
+      va_assignment_id: row.id,
+      legal_entity_id: row.legal_entity_id,
+      provider: row.provider,
+      dispatch_status: row.dispatch_status,
+      scope_kind: row.scope_kind,
+      reference_id: row.reference_id,
+    });
+    return toVaView(row);
+  },
+});
+
+const recordDispatchLinkResult = defineCommand({
+  name: 'finance.payment_collection.record_dispatch_link_result',
+  input: zRecordDispatchLinkResultInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<PaymentCollectionIntentView | null> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chi he thong moi cap nhat duoc ket qua tao lien ket thu tien');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_finance.payment_collection_intent')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.intentId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing || existing.provider !== 'tingee' || existing.dispatch_status !== 'queued') {
+      return existing ? toIntentView(existing) : null;
+    }
+    const now = new Date();
+    const updated = await ctx.trx
+      .updateTable('ludy_finance.payment_collection_intent')
+      .set(
+        input.outcome === 'ready'
+          ? {
+              dispatch_status: 'ready',
+              dispatch_error: null,
+              provider_intent_id: input.providerIntentId ?? existing.provider_intent_id,
+              payment_url: input.paymentUrl ?? existing.payment_url,
+              qr_data: input.qrData ?? existing.qr_data,
+              virtual_account_number:
+                input.virtualAccountNumber !== undefined ? input.virtualAccountNumber : existing.virtual_account_number,
+              bank_code: input.bankCode !== undefined ? input.bankCode : existing.bank_code,
+              expires_at: input.expiresAt !== undefined ? (input.expiresAt ? new Date(input.expiresAt) : null) : existing.expires_at,
+              updated_at: now,
+            }
+          : {
+              dispatch_status: 'failed',
+              dispatch_error: input.errorKind ?? 'upstream',
+              status: existing.status === 'pending' ? 'cancelled' : existing.status,
+              cancelled_at: existing.status === 'pending' ? now : existing.cancelled_at,
+              updated_at: now,
+            },
+      )
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      intent_id: updated.id,
+      dispatch_status: updated.dispatch_status,
+      ...(updated.dispatch_error ? { dispatch_error: updated.dispatch_error } : {}),
+    });
+    return toIntentView(updated);
+  },
+});
+
+const recordDispatchVaResult = defineCommand({
+  name: 'finance.payment_collection.record_dispatch_va_result',
+  input: zRecordDispatchVaResultInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<VirtualAccountAssignmentView | null> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chi he thong moi cap nhat duoc ket qua cap tai khoan ao');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_finance.virtual_account_assignment')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.vaAssignmentId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing || existing.provider !== 'tingee' || existing.dispatch_status !== 'queued') {
+      return existing ? toVaView(existing) : null;
+    }
+    const now = new Date();
+    const updated = await ctx.trx
+      .updateTable('ludy_finance.virtual_account_assignment')
+      .set(
+        input.outcome === 'ready'
+          ? {
+              dispatch_status: 'ready',
+              dispatch_error: null,
+              provider_va_id: input.providerVaId ?? existing.provider_va_id,
+              account_number: input.accountNumber ?? existing.account_number,
+              account_name: input.accountName ?? existing.account_name,
+              bank_code: input.bankCode ?? existing.bank_code,
+              updated_at: now,
+            }
+          : {
+              dispatch_status: 'failed',
+              dispatch_error: input.errorKind ?? 'upstream',
+              status: 'closed',
+              closed_at: now,
+              updated_at: now,
+            },
+      )
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      va_assignment_id: updated.id,
+      dispatch_status: updated.dispatch_status,
+      ...(updated.dispatch_error ? { dispatch_error: updated.dispatch_error } : {}),
+    });
+    return toVaView(updated);
+  },
+});
+
+const hookSet = defineCommand({
+  name: 'finance.payment_collection.hook_set',
+  input: zPaymentCollectionHookInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  noIdempotency: true,
+  handler: async (ctx, input): Promise<PaymentCollectionHookCreated> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tạo được khóa webhook thu hộ Tingee');
+    }
+    const connection = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['provider', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .executeTakeFirst();
+    if (!connection || connection.provider !== 'bank_tingee') {
+      throw new DomainError('PAYMENT_COLLECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối Tingee');
+    }
+    if (connection.status !== 'active') {
+      throw new DomainError('PAYMENT_COLLECTION_INACTIVE', 422, 'Kết nối Tingee không còn hoạt động');
+    }
+    const key = paymentCollectionHookKey();
+    const { rows } = await sql<{ made: boolean }>`
+      SELECT ludy_finance.payment_collection_hook_set(${input.connectionId}::uuid, ${paymentCollectionHookKeyHash(key)}) AS made`.execute(ctx.trx);
+    const created = rows[0]?.made === true;
+    ctx.audit({ connection_id: input.connectionId, created });
+    return { provider: 'tingee', key, created };
   },
 });
 
@@ -564,6 +945,7 @@ const recordWebhookPayment = defineCommand({
         .where('provider', '=', input.provider)
         .where('account_number', '=', input.accountNumber)
         .where('status', '=', 'active')
+        .where('dispatch_status', '=', 'ready')
         .executeTakeFirst();
       if (va) {
         matchedVaId = va.id;
@@ -585,6 +967,7 @@ const recordWebhookPayment = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', input.provider)
         .where('status', 'in', ['pending', 'partial'])
+        .where('dispatch_status', '=', 'ready')
         .where((eb) => eb.or([eb('expires_at', 'is', null), eb('expires_at', '>=', paidAt)]))
         .where((eb) => {
           // When a VA matched, never let payer-controlled input.referenceId cross-match another customer's intent:
@@ -775,11 +1158,87 @@ const listVas = defineQuery({
   },
 });
 
+const hookStatus = defineQuery({
+  name: 'finance.payment_collection.hook_status',
+  input: zPaymentCollectionHookInput,
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<PaymentCollectionHookStatus> => {
+    const { rows } = await sql<{
+      created_at: Date | string;
+      rotated_at: Date | string | null;
+      last_seen_at: Date | string | null;
+      rejected_count: number;
+      stopped: boolean;
+    }>`
+      SELECT created_at, rotated_at, last_seen_at, rejected_count, stopped
+      FROM ludy_finance.payment_collection_hook_status(${input.connectionId}::uuid)`.execute(ctx.trx);
+    const row = rows[0];
+    if (!row) {
+      return { exists: false, createdAt: null, rotatedAt: null, lastSeenAt: null, rejectedCount: 0, stopped: false };
+    }
+    const iso = (v: Date | string | null) => (v === null ? null : new Date(v).toISOString());
+    return {
+      exists: true,
+      createdAt: iso(row.created_at),
+      rotatedAt: iso(row.rotated_at),
+      lastSeenAt: iso(row.last_seen_at),
+      rejectedCount: Number(row.rejected_count),
+      stopped: row.stopped,
+    };
+  },
+});
+
+const dispatchTarget = defineQuery({
+  name: 'finance.payment_collection.dispatch_target',
+  input: z.strictObject({
+    kind: z.enum(['create_link', 'create_va', 'close_va']),
+    intentId: zId.optional(),
+    vaAssignmentId: zId.optional(),
+  }),
+  access: 'system',
+  handler: async (ctx, input) => {
+    const connection = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', 'bank_tingee')
+      .where('status', '=', 'active')
+      .orderBy('created_at', 'desc')
+      .executeTakeFirst();
+    const connectionId = connection?.id ?? null;
+
+    if (input.kind === 'create_link' && input.intentId) {
+      const intent = await ctx.trx
+        .selectFrom('ludy_finance.payment_collection_intent')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.intentId)
+        .executeTakeFirst();
+      return { connectionId, intent: intent ? toIntentView(intent) : null, va: null };
+    }
+    if ((input.kind === 'create_va' || input.kind === 'close_va') && input.vaAssignmentId) {
+      const va = await ctx.trx
+        .selectFrom('ludy_finance.virtual_account_assignment')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.vaAssignmentId)
+        .executeTakeFirst();
+      return { connectionId, intent: null, va: va ? toVaView(va) : null };
+    }
+    return { connectionId, intent: null, va: null };
+  },
+});
+
 export const paymentCollectionCommands: FinanceCommandList = [
   createIntent,
+  requestLiveLink,
   cancelIntent,
   assignVa,
+  requestLiveVa,
   closeVa,
+  recordDispatchLinkResult,
+  recordDispatchVaResult,
+  hookSet,
   prepareReceipt,
   recordWebhookPayment,
 ];
@@ -787,4 +1246,6 @@ export const paymentCollectionCommands: FinanceCommandList = [
 export const paymentCollectionQueries: FinanceQueryList = [
   listIntents,
   listVas,
+  hookStatus,
+  dispatchTarget,
 ];

@@ -17,10 +17,11 @@ import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segm
 import { ConnectorProbeStatus } from '../connector-probe-status.tsx';
 import { StepUpPrompt } from '../two-factor.tsx';
 import { ErrorText, FieldError, fieldControl, focusFirstInvalid, LoadError, useFieldErrors } from '../ui.tsx';
+import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { serverOrigin } from '../../lib/api-base.ts';
 import type { Role } from '../../lib/members.ts';
-import { collectionWebhookUrl } from '../../lib/tingee-collection.ts';
+import { collectionLiveWebhookUrl } from '../../lib/tingee-collection.ts';
 
 const isStepUpError = (error: unknown): boolean =>
   typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'STEP_UP_REQUIRED';
@@ -33,6 +34,7 @@ export interface TingeeCollectionCardProps {
 export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCardProps) {
   const t = useTranslations('tingeeCollection.settings');
   const tc = useTranslations('tingeeCollection');
+  const f = useFormat();
   const canManage = role === 'owner' || role === 'admin';
   const [mode, setMode] = useState<PaymentCollectionProviderKey>(tingeeOffered ? 'tingee' : 'sandbox');
   const [clientId, setClientId] = useState('');
@@ -40,18 +42,39 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
   const [displayName, setDisplayName] = useState('');
   const [sandboxProbeMessage, setSandboxProbeMessage] = useState<string | null>(null);
   const [pendingConnect, setPendingConnect] = useState<{ clientId: string; secretToken: string; displayName?: string | undefined } | null>(null);
+  const [generatedHookKey, setGeneratedHookKey] = useState<string | null>(null);
+  const [confirmRotate, setConfirmRotate] = useState(false);
 
   const headingId = useId();
   const clientIdId = useId();
   const secretId = useId();
   const displayNameId = useId();
 
-  const org = useQuery(orpc.org.get.queryOptions());
   const intents = useQuery(orpc.paymentCollection.listIntents.queryOptions({ input: { limit: 100 } }));
   const vas = useQuery(orpc.paymentCollection.listVas.queryOptions({ input: { status: 'active', limit: 100 } }));
   const connections = useQuery({ ...orpc.bankFeeds.connections.queryOptions(), enabled: canManage && tingeeOffered });
 
   const tingeeConnection = (connections.data ?? []).find((c) => c.provider === 'bank_tingee' && c.status === 'active') ?? null;
+
+  const hookStatus = useQuery({
+    ...orpc.paymentCollection.hookStatus.queryOptions({
+      input: { connectionId: tingeeConnection?.id ?? '' },
+    }),
+    enabled: Boolean(canManage && tingeeOffered && tingeeConnection?.id),
+  });
+
+  const rotateHook = useMutation({
+    ...orpc.paymentCollection.rotateHook.mutationOptions({
+      onSuccess: async (res) => {
+        setGeneratedHookKey(res.key);
+        setConfirmRotate(false);
+        await queryClient.invalidateQueries({ queryKey: orpc.paymentCollection.hookStatus.key() });
+      },
+    }),
+    gcTime: 0,
+  });
+  const rotateResetRef = useRef(rotateHook.reset);
+  rotateResetRef.current = rotateHook.reset;
 
   const fields = useFieldErrors<'clientId' | 'secretToken'>((field) => {
     if (field === 'clientId') return clientId.trim() ? null : t('clientIdNeeded');
@@ -71,7 +94,10 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
       setClientId('');
       setSecretToken('');
       setPendingConnect(null);
+      setGeneratedHookKey(null);
+      setConfirmRotate(false);
       probeResetRef.current();
+      rotateResetRef.current();
     },
     [],
   );
@@ -103,9 +129,8 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
   const paidIntentCount = (intents.data ?? []).filter((i) => i.status === 'paid').length;
   const activeVaCount = (vas.data ?? []).filter((v) => v.status === 'active').length;
 
-  const orgId = org.data?.orgId ?? '';
   const origin = typeof window === 'undefined' ? '' : serverOrigin();
-  const webhookEndpoint = canManage && orgId ? collectionWebhookUrl(origin, 'tingee', orgId) : '';
+  const webhookEndpoint = canManage && generatedHookKey ? collectionLiveWebhookUrl(origin, 'tingee', generatedHookKey) : '';
 
   const runSandboxProbe = async () => {
     setSandboxProbeMessage(null);
@@ -331,16 +356,92 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
         </form>
       )}
 
-      {canManage && webhookEndpoint && (
-        <div className="mt-4 space-y-2 border-t border-border pt-3" data-testid="tingee-webhook-section">
-          <p className="text-xs font-medium text-foreground">{t('webhookTitle')}</p>
+      {canManage && tingeeOffered && tingeeConnection && (
+        <div className="mt-4 space-y-2.5 border-t border-border pt-3" data-testid="tingee-webhook-section">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-medium text-foreground">{t('webhookTitle')}</p>
+            {hookStatus.data && (
+              <Badge
+                variant={hookStatus.data.stopped ? 'destructive' : hookStatus.data.exists ? 'brand' : 'outline'}
+                data-testid="tingee-webhook-status-badge"
+              >
+                {hookStatus.data.stopped
+                  ? t('webhookStopped')
+                  : hookStatus.data.exists
+                    ? t('webhookActive')
+                    : t('webhookNotSet')}
+              </Badge>
+            )}
+          </div>
           <p className="text-xs text-subtle-foreground">{t('webhookHint')}</p>
-          <CopyField
-            label={t('webhookCopyLabel')}
-            value={webhookEndpoint}
-            copyLabel={tc('copy')}
-            copiedLabel={tc('copied')}
-          />
+          {hookStatus.data?.lastSeenAt && (
+            <p className="text-xs text-subtle-foreground">
+              {t('webhookLastSeen', { date: f.date(hookStatus.data.lastSeenAt) })}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {confirmRotate && hookStatus.data?.exists ? (
+              <div className="w-full space-y-2 rounded-lg border border-border bg-muted/20 p-3" data-testid="tingee-webhook-rotate-confirm">
+                <p className="text-xs font-medium text-foreground">{t('webhookRotateConfirmTitle')}</p>
+                <p className="text-xs text-subtle-foreground">{t('webhookRotateConfirmBody')}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    className="min-h-11"
+                    loading={rotateHook.isPending}
+                    onClick={() => rotateHook.mutate({ connectionId: tingeeConnection.id })}
+                    data-testid="tingee-webhook-rotate-confirm-button"
+                  >
+                    {t('webhookRotateConfirmAction')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-11"
+                    disabled={rotateHook.isPending}
+                    onClick={() => setConfirmRotate(false)}
+                  >
+                    ×
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                loading={rotateHook.isPending}
+                onClick={() => {
+                  if (hookStatus.data?.exists) {
+                    setConfirmRotate(true);
+                  } else {
+                    rotateHook.mutate({ connectionId: tingeeConnection.id });
+                  }
+                }}
+                data-testid="tingee-webhook-rotate-button"
+              >
+                {hookStatus.data?.exists ? t('webhookRotateButton') : t('webhookGenerateButton')}
+              </Button>
+            )}
+          </div>
+          {rotateHook.error && <ErrorText>{errorMessage(rotateHook.error)}</ErrorText>}
+          {webhookEndpoint && (
+            <div className="space-y-1.5" data-testid="tingee-webhook-generated">
+              <p className="text-xs font-medium text-positive" role="status">
+                {t('webhookRotatedNotice')}
+              </p>
+              <CopyField
+                label={t('webhookCopyLabel')}
+                value={webhookEndpoint}
+                copyLabel={tc('copy')}
+                copiedLabel={tc('copied')}
+              />
+            </div>
+          )}
         </div>
       )}
 

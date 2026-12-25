@@ -28,6 +28,8 @@ import {
   collectionBadgeVariant,
   deriveCollectionTrackingSummary,
   findActiveVirtualAccount,
+  isIntentDispatchQueued,
+  isVaDispatchQueued,
   normalizeCollectionAmount,
   sanitizeBankAccountName,
   type TingeeBankCode,
@@ -36,6 +38,14 @@ import {
 function isSandboxConfigured(): boolean {
   try {
     return Boolean(getConfig().bankFeeds?.sandbox);
+  } catch {
+    return false;
+  }
+}
+
+function isLiveTingeeConfigured(): boolean {
+  try {
+    return Boolean(getConfig().bankFeeds?.tingee);
   } catch {
     return false;
   }
@@ -63,6 +73,7 @@ export interface InvoiceCollectionPanelProps {
   amount: string;
   canEdit: boolean;
   sandboxEnabled?: boolean | undefined;
+  liveEnabled?: boolean | undefined;
   inline?: boolean | undefined;
   preloadedIntents?: readonly PaymentCollectionIntentView[] | undefined;
   onAppendReminderSnippet?: ((snippet: string) => boolean) | undefined;
@@ -77,6 +88,7 @@ export function InvoiceCollectionPanel({
   amount,
   canEdit,
   sandboxEnabled,
+  liveEnabled,
   inline = false,
   preloadedIntents,
   onAppendReminderSnippet,
@@ -85,7 +97,9 @@ export function InvoiceCollectionPanel({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
   const allowSandbox = sandboxEnabled ?? isSandboxConfigured();
-  const canCreate = canEdit && allowSandbox;
+  const allowLive = liveEnabled ?? isLiveTingeeConfigured();
+  const useLiveProvider = allowLive;
+  const canCreate = canEdit && (allowLive || allowSandbox);
   const supportsNativePopover = hasNativePopoverSupport();
   const popoverId = useId();
   const bankSelectId = useId();
@@ -107,12 +121,16 @@ export function InvoiceCollectionPanel({
       input: { referenceId, limit: 20 },
     }),
     enabled: queryEnabled && !hasPreloadedIntents,
+    refetchInterval: (query) =>
+      (query.state.data ?? []).some((i) => isIntentDispatchQueued(i)) ? 2000 : false,
   });
   const vas = useQuery({
     ...orpc.paymentCollection.listVas.queryOptions({
       input: { referenceId, limit: 10 },
     }),
     enabled: queryEnabled,
+    refetchInterval: (query) =>
+      (query.state.data ?? []).some((v) => isVaDispatchQueued(v)) ? 2000 : false,
   });
 
   const effectiveIntents = hasPreloadedIntents ? preloadedIntents : (intents.data ?? []);
@@ -127,6 +145,14 @@ export function InvoiceCollectionPanel({
 
   const createIntent = useMutation(
     orpc.paymentCollection.createIntent.mutationOptions({
+      onSuccess: async () => {
+        await queryClient.invalidateQueries({ queryKey: orpc.paymentCollection.listIntents.key() });
+      },
+    }),
+  );
+
+  const requestLiveLink = useMutation(
+    orpc.paymentCollection.requestLiveLink.mutationOptions({
       onSuccess: async () => {
         await queryClient.invalidateQueries({ queryKey: orpc.paymentCollection.listIntents.key() });
       },
@@ -149,6 +175,14 @@ export function InvoiceCollectionPanel({
     }),
   );
 
+  const requestLiveVa = useMutation(
+    orpc.paymentCollection.requestLiveVa.mutationOptions({
+      onSuccess: async () => {
+        await queryClient.invalidateQueries({ queryKey: orpc.paymentCollection.listVas.key() });
+      },
+    }),
+  );
+
   const closeVa = useMutation(
     orpc.paymentCollection.closeVa.mutationOptions({
       onSuccess: async () => {
@@ -159,8 +193,18 @@ export function InvoiceCollectionPanel({
 
   const handleCreateLink = () => {
     if (!normalizedAmount) return;
-    // Client-side deterministic generation is strictly restricted to the offline `sandbox` provider.
-    // Live `tingee` payment links must always be issued server-side by the Tingee Open API.
+    if (useLiveProvider) {
+      requestLiveLink.mutate({
+        referenceKind,
+        referenceId,
+        ...(partyId ? { partyId } : {}),
+        amount: normalizedAmount,
+        currency: 'VND',
+        bankCode,
+        description: `Thanh toan hoa don ${displayRef}`.slice(0, 500),
+      });
+      return;
+    }
     const generated = buildSandboxCollectionLinkPayload({
       referenceId,
       amount: normalizedAmount,
@@ -184,6 +228,19 @@ export function InvoiceCollectionPanel({
   };
 
   const handleAssignVa = () => {
+    const accountName = sanitizeBankAccountName(buyerName?.trim() || displayRef);
+    if (useLiveProvider) {
+      requestLiveVa.mutate({
+        scopeKind: 'invoice',
+        referenceId,
+        ...(partyId ? { partyId } : {}),
+        accountName,
+        bankCode,
+        ...(normalizedAmount ? { expectedAmount: normalizedAmount } : {}),
+        currency: 'VND',
+      });
+      return;
+    }
     const generated = buildSandboxVirtualAccountPayload({
       scopeKind: 'invoice',
       referenceId,
@@ -292,7 +349,7 @@ export function InvoiceCollectionPanel({
         </div>
       </div>
 
-      {canEdit && allowSandbox && (
+      {canCreate && (
         <div className="space-y-1">
           <Label htmlFor={bankSelectId} className="text-xs text-muted-foreground">
             {t('invoice.bankLabel')}
@@ -313,15 +370,15 @@ export function InvoiceCollectionPanel({
         </div>
       )}
 
-      {canEdit && allowSandbox && (
+      {canCreate && (
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="default"
             size="sm"
             className="min-h-11"
-            loading={createIntent.isPending}
-            disabled={!normalizedAmount || createIntent.isPending}
+            loading={createIntent.isPending || requestLiveLink.isPending}
+            disabled={!normalizedAmount || createIntent.isPending || requestLiveLink.isPending}
             onClick={handleCreateLink}
             data-testid="invoice-create-tingee-link"
           >
@@ -332,15 +389,15 @@ export function InvoiceCollectionPanel({
             variant="outline"
             size="sm"
             className="min-h-11"
-            loading={assignVa.isPending}
-            disabled={assignVa.isPending || activeInvoiceVa !== null}
+            loading={assignVa.isPending || requestLiveVa.isPending}
+            disabled={assignVa.isPending || requestLiveVa.isPending || activeInvoiceVa !== null}
             onClick={handleAssignVa}
             data-testid="invoice-assign-va"
           >
             {t('invoice.assignVaButton')}
           </Button>
-          <Badge variant="outline" data-testid="invoice-sandbox-mode-badge">
-            {t('invoice.providerSandbox')}
+          <Badge variant={useLiveProvider ? 'brand' : 'outline'} data-testid="invoice-sandbox-mode-badge">
+            {useLiveProvider ? t('invoice.providerTingee') : t('invoice.providerSandbox')}
           </Badge>
         </div>
       )}
@@ -348,8 +405,10 @@ export function InvoiceCollectionPanel({
       {canCreate && !normalizedAmount && <p className="text-xs text-subtle-foreground">{t('invoice.zeroAmountHint')}</p>}
 
       {createIntent.error && <ErrorText>{errorMessage(createIntent.error)}</ErrorText>}
+      {requestLiveLink.error && <ErrorText>{errorMessage(requestLiveLink.error)}</ErrorText>}
       {cancelIntent.error && <ErrorText>{errorMessage(cancelIntent.error)}</ErrorText>}
       {assignVa.error && <ErrorText>{errorMessage(assignVa.error)}</ErrorText>}
+      {requestLiveVa.error && <ErrorText>{errorMessage(requestLiveVa.error)}</ErrorText>}
       {closeVa.error && <ErrorText>{errorMessage(closeVa.error)}</ErrorText>}
 
       {activeIntent ? (
@@ -392,6 +451,16 @@ export function InvoiceCollectionPanel({
                     paid: f.money(summary.paidTotal, activeIntent.currency),
                     expected: f.money(summary.expectedTotal, activeIntent.currency),
                   })}
+                </p>
+              )}
+              {isIntentDispatchQueued(activeIntent) && (
+                <p className="text-xs text-muted-foreground" role="status" data-testid="invoice-intent-queued">
+                  {t('invoice.dispatchQueued')}
+                </p>
+              )}
+              {activeIntent.dispatchStatus === 'failed' && (
+                <p className="text-xs text-destructive" role="alert" data-testid="invoice-intent-failed">
+                  {t('invoice.dispatchFailed')}
                 </p>
               )}
               {activeIntent.paymentUrl && (
@@ -457,13 +526,19 @@ export function InvoiceCollectionPanel({
               <Badge variant="brand">{t(`status.${activeInvoiceVa.status}`)}</Badge>
             </div>
           </div>
-          <CopyField
-            label={t('invoice.vaNumberLabel')}
-            value={activeInvoiceVa.accountNumber}
-            copyLabel={t('copy')}
-            copiedLabel={t('copied')}
-            inputTestId="invoice-va-number-input"
-          />
+          {isVaDispatchQueued(activeInvoiceVa) ? (
+            <p className="text-xs text-muted-foreground" role="status" data-testid="invoice-va-queued">
+              {t('invoice.dispatchQueued')}
+            </p>
+          ) : (
+            <CopyField
+              label={t('invoice.vaNumberLabel')}
+              value={activeInvoiceVa.accountNumber}
+              copyLabel={t('copy')}
+              copiedLabel={t('copied')}
+              inputTestId="invoice-va-number-input"
+            />
+          )}
           <p className="text-xs text-subtle-foreground">
             {t('invoice.vaNameLabel')}: <span className="font-medium text-foreground">{activeInvoiceVa.accountName}</span>
           </p>
@@ -578,6 +653,7 @@ export interface PartnerVirtualAccountCardProps {
   partyName: string;
   canEdit: boolean;
   sandboxEnabled?: boolean | undefined;
+  liveEnabled?: boolean | undefined;
   onAppendReminderSnippet?: ((snippet: string) => boolean) | undefined;
 }
 
@@ -586,11 +662,15 @@ export function PartnerVirtualAccountCard({
   partyName,
   canEdit,
   sandboxEnabled,
+  liveEnabled,
   onAppendReminderSnippet,
 }: PartnerVirtualAccountCardProps) {
   const t = useTranslations('tingeeCollection');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const allowSandbox = sandboxEnabled ?? isSandboxConfigured();
+  const allowLive = liveEnabled ?? isLiveTingeeConfigured();
+  const useLiveProvider = allowLive;
+  const canCreate = canEdit && (allowLive || allowSandbox);
   const headingId = useId();
   const bankId = useId();
   const accountNameId = useId();
@@ -599,11 +679,13 @@ export function PartnerVirtualAccountCard({
   const [accountName, setAccountName] = useState(() => sanitizeBankAccountName(partyName));
   const [appended, setAppended] = useState(false);
 
-  const vas = useQuery(
-    orpc.paymentCollection.listVas.queryOptions({
+  const vas = useQuery({
+    ...orpc.paymentCollection.listVas.queryOptions({
       input: { referenceId: partyId, limit: 10 },
     }),
-  );
+    refetchInterval: (query) =>
+      (query.state.data ?? []).some((v) => isVaDispatchQueued(v)) ? 2000 : false,
+  });
 
   const activeVa = useMemo(
     () => findActiveVirtualAccount(vas.data ?? [], 'partner', partyId),
@@ -612,6 +694,14 @@ export function PartnerVirtualAccountCard({
 
   const assignVa = useMutation(
     orpc.paymentCollection.assignVa.mutationOptions({
+      onSuccess: async () => {
+        await queryClient.invalidateQueries({ queryKey: orpc.paymentCollection.listVas.key() });
+      },
+    }),
+  );
+
+  const requestLiveVa = useMutation(
+    orpc.paymentCollection.requestLiveVa.mutationOptions({
       onSuccess: async () => {
         await queryClient.invalidateQueries({ queryKey: orpc.paymentCollection.listVas.key() });
       },
@@ -627,6 +717,18 @@ export function PartnerVirtualAccountCard({
   );
 
   const handleAssign = () => {
+    const cleanName = sanitizeBankAccountName(accountName.trim() || partyName);
+    if (useLiveProvider) {
+      requestLiveVa.mutate({
+        scopeKind: 'partner',
+        referenceId: partyId,
+        partyId,
+        accountName: cleanName,
+        bankCode,
+        currency: 'VND',
+      });
+      return;
+    }
     const generated = buildSandboxVirtualAccountPayload({
       scopeKind: 'partner',
       referenceId: partyId,
@@ -678,13 +780,19 @@ export function PartnerVirtualAccountCard({
               {t('partnerVa.accountNameLabel')}: <span className="font-medium text-foreground">{activeVa.accountName}</span>
             </div>
           </div>
-          <CopyField
-            label={t('partnerVa.numberLabel')}
-            value={activeVa.accountNumber}
-            copyLabel={t('copy')}
-            copiedLabel={t('copied')}
-            inputTestId="partner-va-number-input"
-          />
+          {isVaDispatchQueued(activeVa) ? (
+            <p className="text-xs text-muted-foreground" role="status" data-testid="partner-va-queued">
+              {t('invoice.dispatchQueued')}
+            </p>
+          ) : (
+            <CopyField
+              label={t('partnerVa.numberLabel')}
+              value={activeVa.accountNumber}
+              copyLabel={t('copy')}
+              copiedLabel={t('copied')}
+              inputTestId="partner-va-number-input"
+            />
+          )}
           <p className="text-xs text-subtle-foreground">
             {t('partnerVa.providerTag', {
               provider: activeVa.provider === 'sandbox' ? t('invoice.providerSandbox') : t('invoice.providerTingee'),
@@ -731,9 +839,9 @@ export function PartnerVirtualAccountCard({
       ) : (
         <div className="mt-3 space-y-3" data-testid="partner-va-empty">
           <p className="text-xs text-subtle-foreground">
-            {canEdit && allowSandbox ? t('partnerVa.noneHint') : t('partnerVa.noneReadOnlyHint')}
+            {canCreate ? t('partnerVa.noneHint') : t('partnerVa.noneReadOnlyHint')}
           </p>
-          {canEdit && allowSandbox && (
+          {canCreate && (
             <div className="grid grid-cols-1 gap-2 @sm/partner-va:grid-cols-2">
               <div className="space-y-1">
                 <Label htmlFor={bankId} className="text-xs text-muted-foreground">
@@ -768,27 +876,30 @@ export function PartnerVirtualAccountCard({
               </div>
             </div>
           )}
-          {canEdit && allowSandbox && (
+          {canCreate && (
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="min-h-11"
-                loading={assignVa.isPending}
-                disabled={assignVa.isPending}
+                loading={assignVa.isPending || requestLiveVa.isPending}
+                disabled={assignVa.isPending || requestLiveVa.isPending}
                 onClick={handleAssign}
                 data-testid="partner-va-assign-button"
               >
                 {t('partnerVa.assignButton')}
               </Button>
-              <Badge variant="outline">{t('invoice.providerSandbox')}</Badge>
+              <Badge variant={useLiveProvider ? 'brand' : 'outline'}>
+                {useLiveProvider ? t('invoice.providerTingee') : t('invoice.providerSandbox')}
+              </Badge>
             </div>
           )}
         </div>
       )}
 
       {assignVa.error && <ErrorText>{errorMessage(assignVa.error)}</ErrorText>}
+      {requestLiveVa.error && <ErrorText>{errorMessage(requestLiveVa.error)}</ErrorText>}
       {closeVa.error && <ErrorText>{errorMessage(closeVa.error)}</ErrorText>}
       <p className="mt-3 text-xs text-subtle-foreground">{t('partnerVa.approvalNote')}</p>
     </Card>

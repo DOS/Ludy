@@ -259,9 +259,8 @@ const PENDING_TABLES = new Set<string>([
   // #10102 (Wave 5C-B1, Step 0 #10109 -> Slice 1; Refs #10099): ludy_finance.employee_advance, ludy_finance.expense_claim, and ludy_finance.expense_claim_line graduated to active RLS checks.
   // #10100 (Wave 5C-A1, Step 1; Refs #10099): ludy_finance.recurring_sales_invoice and ludy_finance.recurring_sales_invoice_run graduated to active RLS checks in Step 1.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_finance.partner_access_audit graduated to active APPEND_ONLY RLS checks.
-  // #12907 (Wave 25-0 Step 0): pre-registered Wave 25-1 (#12908 Tingee live payment collection hooks & notices), Wave 25-5 (#12904 recurring customer invoices), and Wave 25-6 (#12905 external accountant period review hub). Land before their tables.
-  'ludy_finance.payment_collection_hook',
-  'ludy_finance.payment_collection_webhook_notice',
+  // #12908 (Wave 25-1, graduated from Step 0 #12907): ludy_finance.payment_collection_hook and ludy_finance.payment_collection_webhook_notice graduated to active MACHINERY checks.
+  // #12907 (Wave 25-0 Step 0): pre-registered Wave 25-5 (#12904 recurring customer invoices) and Wave 25-6 (#12905 external accountant period review hub). Land before their tables.
   'ludy_finance.period_review_query',
   'ludy_finance.period_review_signoff',
   'ludy_finance.recurring_invoice_generation',

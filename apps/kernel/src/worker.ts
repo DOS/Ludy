@@ -276,6 +276,13 @@ import { createLiveGuard, runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
 import { BANK_FEED_NOTICE_CLAIM, claimBankFeedNotices } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOK_CLAIM, claimBankFeedHookBatch, rejectBankFeedHook, sweepBankFeedHookNotices, verifyBankFeedHookNotices } from './bank-feed-hook.ts';
+import { sweepPaymentCollectionHookNotices } from './payment-collection-hook.ts';
+import {
+  relayPaymentCollectionHookBatches,
+  runPaymentCollectionDispatch,
+  type PaymentCollectionDispatchJob,
+} from './payment-collection-worker.ts';
+import type { PaymentCollectionProvider } from '@ludy/payment-collection';
 import type { PartnerApp } from './marketplace-partner-app.ts';
 import { MARKETPLACE_HOOK_CLAIM, MARKETPLACE_PUSH_SLOT_SECONDS, claimMarketplaceHookNotices, rejectMarketplaceHook, sweepMarketplaceHookNotices, verifyMarketplaceHookNotices } from './marketplace-push-relay.ts';
 import { runAdsDeletions } from './ads-deletion.ts';
@@ -1099,6 +1106,8 @@ export interface WorkerDeps {
     // The real bank feed adapters this deployment offers (ADR-0039, #2045), by provider id: each reaches its own provider's hosts through a host-bound fetch. Apart from `bankFeeds` (the offline sandbox,
     // which reaches nothing) so that what a worker reaches is classified field by field (DEPS_REACH). The worker alone uses them, with the credentials it opens.
     bankFeedHosted?: Readonly<Record<string, BankFeedProvider>>;
+    // The real payment collection adapters this deployment offers (Wave 25-1, #12908, ADR-0025): Tingee calls only inbound collection endpoints through a host-bound allowlisted fetch.
+    paymentCollectionHosted?: Readonly<Record<string, PaymentCollectionProvider>>;
     // The e-invoice provider adapters this deployment offers (ADR-0044, #2502), by adapter id; the worker alone uses them, with the credentials it opens.
     einvoiceProviders?: Readonly<Record<string, EInvoiceProvider>>;
     // The marketplace providers this deployment offers (ADR-0045 point 7, #2519), by adapter id; the worker alone uses them, with the credentials it opens.
@@ -3671,6 +3680,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         // Notices of a hook that waited more than ten minutes (a worker that was away) go first, whatever they hold (#4203).
         const swept = await sweepBankFeedHookNotices(deps.workerDb);
         if (swept > 0) console.log(`[bank-feed-hook] swept ${swept} old notice(s)`);
+        const sweptCollection = await sweepPaymentCollectionHookNotices(deps.workerDb);
+        if (sweptCollection > 0) console.log(`[payment-collection-hook] swept ${sweptCollection} old notice(s)`);
         // Every active bank feed, a page of connections at a time by key.
         let after: { orgId: string; connectionId: string } | null = null;
         for (;;) {
@@ -3695,6 +3706,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.bankFeedSync, BANK_FEED_SYNC_CRON, { sweep: true }, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.bankFeedSync);
+  }
+
+  // Live payment collection outbound dispatch (Wave 25-1, #12908, ADR-0025): strictly worker-only credential
+  // opening for Tingee createLink, createVirtualAccount, and closeVirtualAccount.
+  const paymentCollectionHosted = deps.channels?.paymentCollectionHosted;
+  if (finance && bankFeedBroker && paymentCollectionHosted && Object.keys(paymentCollectionHosted).length > 0) {
+    await boss.work<PaymentCollectionDispatchJob>(
+      QUEUES.paymentCollectionDispatch,
+      { batchSize: 1, includeMetadata: true },
+      async ([job]) => {
+        if (!job) return;
+        const isFinalAttempt = (job.retryCount ?? 0) >= (job.retryLimit ?? 0);
+        await runPaymentCollectionDispatch(
+          { runtime: deps.runtime, broker: bankFeedBroker, providers: paymentCollectionHosted },
+          job.data,
+          { isFinalAttempt },
+        );
+      },
+    );
   }
 
   // E-invoices (ADR-0044, #2502): a draft a person's approved issue moved to `submitting`, queued by the relay below, and, every minute, every draft whose time to ask
@@ -6037,6 +6067,35 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              // Live Tingee payment collection outbound dispatch (Wave 25-1, #12908, ADR-0025).
+              if (
+                finance &&
+                deps.channels?.paymentCollectionHosted &&
+                Object.keys(deps.channels.paymentCollectionHosted).length > 0 &&
+                row.type === 'finance.payment_collection.dispatch_requested'
+              ) {
+                const kind = row.payload.kind;
+                if (kind === 'create_link' || kind === 'create_va' || kind === 'close_va') {
+                  const intentId = typeof row.payload.intentId === 'string' ? row.payload.intentId : undefined;
+                  const vaAssignmentId = typeof row.payload.vaAssignmentId === 'string' ? row.payload.vaAssignmentId : undefined;
+                  const targetKey = `${kind}:${intentId ?? vaAssignmentId ?? row.id}`;
+                  await boss.send(
+                    QUEUES.paymentCollectionDispatch,
+                    {
+                      orgId: row.org_id,
+                      kind,
+                      ...(intentId ? { intentId } : {}),
+                      ...(vaAssignmentId ? { vaAssignmentId } : {}),
+                    } satisfies PaymentCollectionDispatchJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.paymentCollectionDispatch, targetKey),
+                      retryLimit: 5,
+                      retryDelay: 30,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
               // Disconnecting or expiring a bank feed connection removes its last-listed accounts (#2086) in the background;
               // calls while Finance is switched off for the org skip cleanly via moduleOffOf.
               if (
@@ -7292,6 +7351,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         }
       } catch (error) {
         console.log(`[bank-feed-hook] relay failed (${error instanceof Error ? error.name : 'unknown'})`);
+      }
+      // Signed payment collection webhooks (Tingee live, Wave 25-1, #12908, ADR-0025): claims parked raw
+      // notices, opens sealed bank_tingee secret in worker, verifies HMAC-SHA512 + +/-5 min replay window,
+      // and executes finance.payment_collection.record_webhook_payment (creating ONLY a pending proposal).
+      const hostedPaymentCollection = deps.channels?.paymentCollectionHosted;
+      try {
+        if (finance && deps.channels?.broker && hostedPaymentCollection && Object.keys(hostedPaymentCollection).length > 0) {
+          const broker = deps.channels.broker;
+          await relayPaymentCollectionHookBatches(
+            { workerDb: deps.workerDb, runtime: deps.runtime, broker, providers: hostedPaymentCollection },
+            ({ claimed, ok, refused, dropped }) => {
+              if (claimed > 0) {
+                console.log(`[payment-collection-hook] ${claimed} notice(s): ${ok} verified, ${refused} refused, ${dropped} dropped`);
+              }
+            },
+          );
+        }
+      } catch (error) {
+        console.log(`[payment-collection-hook] relay failed (${error instanceof Error ? error.name : 'unknown'})`);
       }
       // A signed push of a marketplace (TikTok Shop, Shopee, Lazada; #4327, S3a of #4315): the route stored the raw push under the hook key of one connection; here the connection's sealed secret is opened, the HMAC is checked
       // (constant-time) and the push must name the connection's own shop or seller, and each connection with a good push gets ONE coalesced poll (ids only: the body is never in a job). A refused one is counted on its hook after the batch

@@ -11658,6 +11658,9 @@ export function createRpcHandler(
       createIntent: os.paymentCollection.createIntent.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.create_intent', input, { actor, orgId })),
       ),
+      requestLiveLink: os.paymentCollection.requestLiveLink.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.request_live_link', input, { actor, orgId })),
+      ),
       cancelIntent: os.paymentCollection.cancelIntent.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.cancel_intent', input, { actor, orgId })),
       ),
@@ -11667,12 +11670,22 @@ export function createRpcHandler(
       assignVa: os.paymentCollection.assignVa.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.assign_va', input, { actor, orgId })),
       ),
+      requestLiveVa: os.paymentCollection.requestLiveVa.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.request_live_va', input, { actor, orgId })),
+      ),
       closeVa: os.paymentCollection.closeVa.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.close_va', input, { actor, orgId })),
       ),
       listVas: os.paymentCollection.listVas.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.payment_collection.list_vas', input ?? {}, { actor, orgId })),
       ),
+      hookStatus: os.paymentCollection.hookStatus.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.payment_collection.hook_status', input, { actor, orgId })),
+      ),
+      rotateHook: os.paymentCollection.rotateHook.handler(({ context, input }) => {
+        context.resHeaders?.set('cache-control', 'private, no-store');
+        return inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.hook_set', input, { actor, orgId }));
+      }),
     },
     paymentReminders: {
       list: os.paymentReminders.list.handler(({ context, input }) =>

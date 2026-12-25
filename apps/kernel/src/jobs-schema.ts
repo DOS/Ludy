@@ -142,6 +142,8 @@ export const QUEUES = {
   meetingsTranscriptExtract: 'meetings-transcript-extract',
   // Created by the bank feed sync migration (20261108100000): a bank feed connection's sync (ADR-0039, #2044).
   bankFeedSync: 'finance-bank-feed-sync',
+  // Created by the Tingee live payment collection migration (20270608130000, #12908): worker-only Tingee link/VA create & close dispatch (ADR-0025).
+  paymentCollectionDispatch: 'finance-payment-collection-dispatch',
   // Created by the e-invoice job migration (crove_finance_einvoice_job): one draft's issue, status question or evidence step (#2502).
   einvoiceIssue: 'finance-einvoice-issue',
   // Created by the marketplace poll migration (crove_finance_marketplace_poll): one marketplace connection's pull of orders (#2519).
@@ -378,6 +380,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The bank feed adapters: the offline sandbox (channels.bankFeeds) reaches nothing, a real adapter (channels.bankFeedHosted, Tingee #2045) the hosts it declares, each through its own host-bound
   // fetch. What a sync pulls goes through the ordinary bank line path (finance.bank_feed.record_pull), which a person matches and approves.
   [QUEUES.bankFeedSync]: ['provider:bank_feed'],
+  // The payment collection hosted adapters (channels.paymentCollectionHosted, Tingee #12908): calls only inbound collection endpoints (create-link, va/create, va/close) through a host-bound allowlisted fetch.
+  [QUEUES.paymentCollectionDispatch]: ['provider:payment_collection'],
   // The e-invoice provider adapters (channels.einvoiceProviders, @ludy/einvoice): the offline sandbox reaches nothing, a real adapter (#2503) the hosts it declares, each through its
   // own host-bound fetch. The signed XML then goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.einvoiceIssue]: ['provider:einvoice'],
