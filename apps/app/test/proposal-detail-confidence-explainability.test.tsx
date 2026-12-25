@@ -339,7 +339,7 @@ describe('ProposalDetail currency-aware confidence & Why Ly proposed this (#1268
     );
     const usdSmallHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-usd-small" mode="embedded" />, 'en', 'USD');
     expect(usdSmallHtml).not.toContain('data-testid="confidence-reason-high_value_amount"');
-    expect(usdSmallHtml).toMatch(/Below (?:US)?\$1,000\.00 high-value review threshold/);
+    expect(usdSmallHtml).not.toContain('data-testid="why-proposed-high-value"');
     expect(usdSmallHtml).toContain('No duplicate invoice detected');
     expect(usdSmallHtml).toContain('No prior reviewer overrides flagged');
 
@@ -393,41 +393,22 @@ describe('ProposalDetail currency-aware confidence & Why Ly proposed this (#1268
     expect(mismatchHtml).not.toContain('data-testid="why-proposed-panel"');
   });
 
-  it('SSR: never emits false below-threshold claims ($5,000 USD without server chip, foreign invoice pending rate, null-total reversal) and omits Ly disclosure on non-finance proposals', () => {
-    // 1. $5,000 USD invoice where server did not attach high_value_amount -> must NEVER claim "Below $1,000.00".
-    testState.qc.setQueryData(
-      ['inbox', 'get', { id: 'prop-usd-5000' }],
-      makeProposalDetail({
-        id: 'prop-usd-5000',
-        total: '5000.00',
-        confidenceTier: 'high',
-        confidenceScore: '0.95',
-        confidenceReasons: ['xml_signature_verified', 'rule_vendor_exact'],
-        duplicateOf: null,
-        warnChecks: 0,
-        checks: [{ id: 'totals_match', status: 'pass' }],
-      }),
-    );
-    const usd5000Html = renderStatic(<ProposalDetail slug="acme-us" id="prop-usd-5000" mode="embedded" />, 'en', 'USD');
-    expect(usd5000Html).not.toContain('Below');
-    expect(usd5000Html).toMatch(/Amount is at or above the (?:US)?\$1,000\.00 review threshold/);
-
-    // 2. Foreign-currency invoice awaiting exchange rate (EUR invoice on USD org) -> "Not evaluated in USD yet".
+  it('SSR: omits high-value cap row when unflagged or awaiting FX rate, hides inapplicable invoice checks on reversals/vouchers, distinguishes voucher provenance, and omits Ly disclosure on non-finance proposals', () => {
+    // 1. Foreign-currency invoice awaiting exchange rate (EUR invoice on USD org) -> omits book-currency high-value cap row.
     testState.qc.setQueryData(
       ['inbox', 'get', { id: 'prop-fx-pending' }],
       makeProposalDetail({
         id: 'prop-fx-pending',
         currency: 'EUR',
         total: '500.00',
-        confidenceReasons: ['xml_signature_verified'],
+        confidenceReasons: ['xml_signature_verified', 'high_value_amount'],
         duplicateOf: null,
       }),
     );
     const fxPendingHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-fx-pending" mode="embedded" />, 'en', 'USD');
-    expect(fxPendingHtml).toContain('Not evaluated in USD yet (waiting for exchange rate)');
-    expect(fxPendingHtml).not.toContain('Below');
+    expect(fxPendingHtml).not.toContain('data-testid="why-proposed-high-value"');
 
-    // 3. Reversal proposal with null total -> shows "No amount evaluated for this proposal" (never "Below ...").
+    // 2. Reversal proposal with null total -> omits high-value cap and inapplicable duplicate/override rows.
     testState.qc.setQueryData(
       ['inbox', 'get', { id: 'prop-reversal' }],
       makeProposalDetail({
@@ -445,10 +426,11 @@ describe('ProposalDetail currency-aware confidence & Why Ly proposed this (#1268
     );
     const reversalHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-reversal" mode="embedded" />, 'en', 'USD');
     expect(reversalHtml).toContain('Why Ly proposed this');
-    expect(reversalHtml).toContain('No amount evaluated for this proposal');
-    expect(reversalHtml).not.toContain('Below');
+    expect(reversalHtml).not.toContain('data-testid="why-proposed-high-value"');
+    expect(reversalHtml).not.toContain('data-testid="why-proposed-duplicate"');
+    expect(reversalHtml).not.toContain('data-testid="why-proposed-override"');
 
-    // 4. Suggested voucher without reason still classifies as bank statement match (not manual).
+    // 3. Suggested voucher without reason classifies as bank statement match; voucher without matchedBy uses neutral voucher basis (not manual).
     testState.qc.setQueryData(
       ['inbox', 'get', { id: 'prop-voucher-suggested' }],
       makeProposalDetail({
@@ -475,6 +457,52 @@ describe('ProposalDetail currency-aware confidence & Why Ly proposed this (#1268
     );
     const voucherHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-voucher-suggested" mode="embedded" />, 'en', 'USD');
     expect(voucherHtml).toContain('data-testid="why-proposed-basis">Bank statement match<');
+    expect(voucherHtml).not.toContain('data-testid="why-proposed-duplicate"');
+
+    testState.qc.setQueryData(
+      ['inbox', 'get', { id: 'prop-voucher-system' }],
+      makeProposalDetail({
+        id: 'prop-voucher-system',
+        kind: 'finance.cash_voucher',
+        total: '450.00',
+        payload: null,
+        voucher: {
+          type: 'bank_debit',
+          date: '2026-12-10',
+          cashAccount: '1010',
+          description: 'Recurring rent voucher',
+          total: '450.00',
+          party: null,
+          lines: [{ account: '6200', amount: '450.00' }],
+        },
+        confidenceTier: 'medium',
+        confidenceScore: '0.65',
+        confidenceReasons: ['non_invoice_proposal'],
+        duplicateOf: null,
+        warnChecks: 0,
+      }),
+    );
+    const systemVoucherHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-voucher-system" mode="embedded" />, 'en', 'USD');
+    expect(systemVoucherHtml).toContain('data-testid="why-proposed-basis">Cash or bank voucher proposal<');
+    expect(systemVoucherHtml).not.toContain('Manual cash or bank voucher');
+
+    // 4. Anomaly tally formats as warnings (N unusual) without double-counting.
+    testState.qc.setQueryData(
+      ['inbox', 'get', { id: 'prop-anomaly' }],
+      makeProposalDetail({
+        id: 'prop-anomaly',
+        anomalyChecks: 1,
+        warnChecks: 1,
+        duplicateOf: null,
+        confidenceReasons: ['xml_signature_verified', 'anomaly_checks'],
+        checks: [
+          { id: 'totals_match', status: 'pass' },
+          { id: 'anomaly_vendor_amount', status: 'warn' },
+        ],
+      }),
+    );
+    const anomalyHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-anomaly" mode="embedded" />, 'en', 'USD');
+    expect(anomalyHtml).toContain('1 passed · 1 warning (1 unusual) · 0 failed');
 
     // 5. Non-finance proposal (Ads campaign launch) -> renders ConfidenceReasonChips without Ly finance disclosure.
     testState.qc.setQueryData(

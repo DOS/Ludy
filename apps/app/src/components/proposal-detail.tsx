@@ -1757,21 +1757,12 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
               locale === 'en' ? 'en' : 'vi',
               bookCurrency,
             );
-            const hasHighValueCap = reasons.includes('high_value_amount');
-            const rawTotal = item.total?.trim() ?? null;
-            const parsedTotal = rawTotal && /^-?\d+(\.\d+)?$/.test(rawTotal) ? new Decimal(rawTotal).abs() : null;
-            const isAtOrAboveThreshold = parsedTotal !== null && parsedTotal.greaterThanOrEqualTo(new Decimal(rawThreshold));
-            const highValueText = needsRate
-              ? t('whyProposed.highValuePendingRate', { baseCurrency: bookCurrency })
-              : parsedTotal === null
-                ? t('whyProposed.highValueNoAmount')
-                : hasHighValueCap
-                  ? t('whyProposed.highValueCapped', { threshold: thresholdFormatted })
-                  : isAtOrAboveThreshold
-                    ? t('whyProposed.highValueAtOrAbove', { threshold: thresholdFormatted })
-                    : t('whyProposed.highValueWithin', { threshold: thresholdFormatted });
+            // Render the high-value cap explanation strictly when the server flagged high_value_amount (matching bank-match-groups.tsx),
+            // never asserting "below threshold" client-side for unconverted foreign invoices or null-total proposals.
+            const hasHighValueCap = !needsRate && reasons.includes('high_value_amount');
             const hasDuplicate = Boolean(item.duplicateOf) || reasons.includes('possible_duplicate');
             const hasOverrideHistory = reasons.includes('rule_history_overridden');
+            const showInvoiceRiskChecks = payload !== null || hasDuplicate || hasOverrideHistory;
             const baseBasis = payload
               ? payload.extractionMethod === 'einvoice_xml'
                 ? item.signatureStatus === 'verified'
@@ -1789,7 +1780,9 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                         reason: root(`proposalSurface.bankMatchReasons.${voucher.matchedBy.reason}`),
                       })
                     : t('whyProposed.basis.voucherSuggestedGeneric')
-                  : t('whyProposed.basis.voucherManual')
+                  : voucher.matchedBy?.kind === 'manual'
+                    ? t('whyProposed.basis.voucherManual')
+                    : t('whyProposed.basis.voucherGeneral')
                 : t('whyProposed.basis.nonInvoice');
             const basisText =
               payload && unclassified > 0
@@ -1872,27 +1865,30 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                             <dt className="font-medium text-subtle-foreground">{t('whyProposed.checksLabel')}</dt>
                             <dd className="tabular-nums text-foreground" data-testid="why-proposed-checks">{checksSummary}</dd>
                           </div>
-                          <div className="sm:col-span-2">
-                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.highValueLabel')}</dt>
-                            <dd
-                              className={!needsRate && parsedTotal !== null && (hasHighValueCap || isAtOrAboveThreshold) ? 'font-medium text-warning' : 'text-foreground'}
-                              data-testid="why-proposed-high-value"
-                            >
-                              {highValueText}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.duplicateLabel')}</dt>
-                            <dd className={hasDuplicate ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-duplicate">
-                              {hasDuplicate ? t('whyProposed.duplicateFlagged') : t('whyProposed.duplicateClear')}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.overrideLabel')}</dt>
-                            <dd className={hasOverrideHistory ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-override">
-                              {hasOverrideHistory ? t('whyProposed.overrideFlagged') : t('whyProposed.overrideClear')}
-                            </dd>
-                          </div>
+                          {hasHighValueCap && (
+                            <div className="sm:col-span-2">
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.highValueLabel')}</dt>
+                              <dd className="font-medium text-warning" data-testid="why-proposed-high-value">
+                                {t('whyProposed.highValueCapped', { threshold: thresholdFormatted })}
+                              </dd>
+                            </div>
+                          )}
+                          {showInvoiceRiskChecks && (
+                            <>
+                              <div>
+                                <dt className="font-medium text-subtle-foreground">{t('whyProposed.duplicateLabel')}</dt>
+                                <dd className={hasDuplicate ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-duplicate">
+                                  {hasDuplicate ? t('whyProposed.duplicateFlagged') : t('whyProposed.duplicateClear')}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="font-medium text-subtle-foreground">{t('whyProposed.overrideLabel')}</dt>
+                                <dd className={hasOverrideHistory ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-override">
+                                  {hasOverrideHistory ? t('whyProposed.overrideFlagged') : t('whyProposed.overrideClear')}
+                                </dd>
+                              </div>
+                            </>
+                          )}
                         </dl>
                         <p className="mt-2.5 text-subtle-foreground" data-testid="why-proposed-deterministic-note">
                           {t('whyProposed.deterministicNote')}
