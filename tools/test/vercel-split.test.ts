@@ -350,6 +350,7 @@ describe('.github/workflows/release-branch.yml', () => {
   describe.skipIf(!hasBash)('embedded workflow bash steps', () => {
     it('passes bash syntax check for all run blocks', () => {
       for (const step of [
+        'Validate VERCEL_TOKEN against Vercel API',
         'The tag is a release on main',
         'CI is green on the release commit',
         'Check release push credentials',
@@ -359,6 +360,112 @@ describe('.github/workflows/release-branch.yml', () => {
         const res = spawnSync('bash', ['-n', '-c', extractStepRun(step)], { encoding: 'utf8' });
         expect(res.status, `${step}: ${res.stderr}`).toBe(0);
       }
+    });
+
+    it('validates VERCEL_TOKEN in vercel-production against /v2/user without exposing the token (#12650)', () => {
+      expect(workflow).toContain('preflight_only:');
+      expect(workflow).toContain('vercel-token-preflight:');
+      expect(workflow).toContain('environment: vercel-production');
+      expect(workflow).toContain('needs: vercel-token-preflight');
+      expect(workflow).toContain("inputs.preflight_only != true");
+
+      const script = extractStepRun('Validate VERCEL_TOKEN against Vercel API');
+      type CurlMode = 'ok' | 'invalid-token' | 'missing-user';
+      const runPreflight = (mode: CurlMode, token: string) => {
+        const dir = mkdtempSync(join(tmpdir(), 'ludy-vercel-preflight-'));
+        tempDirs.push(dir);
+        const binDir = join(dir, 'bin');
+        const runnerTemp = join(dir, 'runner-temp');
+        const summary = join(dir, 'summary.md');
+        const curlLog = join(dir, 'curl.log');
+        const curlStdin = join(dir, 'curl.stdin');
+        mkdirSync(binDir, { recursive: true });
+        mkdirSync(runnerTemp, { recursive: true });
+        writeFileSync(summary, '');
+        writeFileSync(curlLog, '');
+        writeFileSync(curlStdin, '');
+
+        const curlStub = join(binDir, 'curl');
+        const body =
+          mode === 'ok'
+            ? '{"user":{"id":"usr_test123"}}'
+            : mode === 'missing-user'
+              ? '{"user":{}}'
+              : '{"error":{"code":"forbidden","message":"Not authorized","invalidToken":true}}';
+        const httpStatus = mode === 'invalid-token' ? '403' : '200';
+
+        writeFileSync(
+          curlStub,
+          [
+            '#!/usr/bin/env bash',
+            'set -euo pipefail',
+            `echo "ARGS:$*" >> "${curlLog}"`,
+            `cat > "${curlStdin}"`,
+            'out=""',
+            'while [ "$#" -gt 0 ]; do',
+            '  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi',
+            '  shift',
+            'done',
+            `printf '%s' '${body}' > "$out"`,
+            `printf '%s' '${httpStatus}'`,
+            '',
+          ].join('\n'),
+        );
+        chmodSync(curlStub, 0o755);
+
+        const res = spawnSync('bash', ['-c', script], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
+            RUNNER_TEMP: runnerTemp,
+            GITHUB_STEP_SUMMARY: summary,
+            VERCEL_TOKEN: token,
+          },
+        });
+        return {
+          ...res,
+          summary: readFileSync(summary, 'utf8'),
+          curlLog: readFileSync(curlLog, 'utf8'),
+          curlStdin: readFileSync(curlStdin, 'utf8'),
+          tempLeftovers: readdirSync(runnerTemp),
+        };
+      };
+
+      const missing = runPreflight('ok', '');
+      expect(missing.status).toBe(1);
+      expect(missing.stdout).toContain('VERCEL_TOKEN is not set');
+      expect(missing.curlLog).toBe('');
+
+      const badChars = runPreflight('ok', 'bad"token');
+      expect(badChars.status).toBe(1);
+      expect(badChars.stdout).toContain('invalid control or quote characters');
+      expect(badChars.curlLog).toBe('');
+
+      const secret = 'vercel_ci_secret_token_999';
+      const rejected = runPreflight('invalid-token', secret);
+      expect(rejected.status).toBe(1);
+      expect(rejected.stdout).toContain('HTTP 403');
+      expect(rejected.stdout).toContain('invalidToken=true');
+      expect(rejected.stdout).not.toContain(secret);
+      expect(rejected.stderr).not.toContain(secret);
+      expect(rejected.curlLog).not.toContain(secret);
+      expect(rejected.tempLeftovers).toEqual([]);
+
+      const noUser = runPreflight('missing-user', secret);
+      expect(noUser.status).toBe(1);
+      expect(noUser.stdout).toContain('without a user object');
+      expect(noUser.tempLeftovers).toEqual([]);
+
+      const ok = runPreflight('ok', secret);
+      expect(ok.status).toBe(0);
+      expect(ok.summary).toContain('Vercel token pre-flight passed (HTTP 200).');
+      expect(ok.stdout).not.toContain(secret);
+      expect(ok.stderr).not.toContain(secret);
+      expect(ok.curlLog).not.toContain(secret);
+      expect(ok.curlLog).toContain('https://api.vercel.com/v2/user');
+      expect(ok.curlStdin).toContain(`header = "Authorization: Bearer ${secret}"`);
+      expect(ok.tempLeftovers).toEqual([]);
     });
 
     it('validates RELEASE_BRANCH_APP_* completeness and CLIENT_ID shape before minting', () => {
@@ -782,6 +889,33 @@ describe('.github/workflows/deploy.yml release sync (#3580)', () => {
     expect(block).toContain('ref: "main"');
     expect(block).toContain('repos/$REPO/git/ref/heads/release');
     expect(block).toContain('bash tools/deploy/deploy.sh check-app-build "$APP_URL" "$SHA" "$PUBLIC_URL"');
+  });
+
+  it('gates pilot v* tag builds and backend deploys behind a Vercel token pre-flight (#12650)', () => {
+    const preflightIdx = workflow.indexOf('\n  vercel-preflight:\n');
+    const buildIdx = workflow.indexOf('\n  build:\n');
+    const deployIdx = workflow.indexOf('\n  deploy:\n');
+    expect(preflightIdx).toBeGreaterThan(0);
+    expect(buildIdx).toBeGreaterThan(preflightIdx);
+    expect(deployIdx).toBeGreaterThan(buildIdx);
+
+    const preflightBlock = workflow.slice(preflightIdx, buildIdx);
+    expect(preflightBlock).toContain('needs: target');
+    expect(preflightBlock).toContain("needs.target.outputs.action == 'deploy'");
+    expect(preflightBlock).toContain("needs.target.outputs.environment == 'pilot'");
+    expect(preflightBlock).toContain("github.ref_type == 'tag'");
+    expect(preflightBlock).toContain("vars.VERCEL_PREBUILT_PROD_ENABLED == 'true'");
+    expect(preflightBlock).toContain('actions/workflows/release-branch.yml/dispatches');
+    expect(preflightBlock).toContain('preflight_only: "true"');
+    expect(preflightBlock).toContain('Pre-flight Vercel token check');
+
+    const buildBlock = workflow.slice(buildIdx, deployIdx);
+    expect(buildBlock).toContain('needs: [target, vercel-preflight]');
+    expect(buildBlock).toContain("needs.vercel-preflight.result == 'success' || needs.vercel-preflight.result == 'skipped'");
+
+    const deployBlock = workflow.slice(deployIdx, workflow.indexOf('\n  release-notes:\n'));
+    expect(deployBlock).toContain('needs: [target, vercel-preflight, build]');
+    expect(deployBlock).toContain("needs.vercel-preflight.result == 'success' || needs.vercel-preflight.result == 'skipped'");
   });
 
   it('keeps minimal permissions and pinned action SHAs across deploy.yml', () => {

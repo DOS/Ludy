@@ -23,18 +23,74 @@ on:
         description: The release tag (v*, on a commit of main) the web app is to be built from
         type: string
         required: true
+      preflight_only:
+        description: Validate VERCEL_TOKEN in vercel-production only without moving the release branch
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-branch
+  group: release-branch-${{ inputs.preflight_only == true && format('preflight-{0}', github.run_id) || 'move' }}
   cancel-in-progress: false
 
 jobs:
+  # Pre-flight Vercel token check (#12650): validates VERCEL_TOKEN in `vercel-production` against Vercel's user API
+  # before moving `release` (and when dispatched with `preflight_only: true` by deploy.yml before any backend deploy).
+  vercel-token-preflight:
+    name: Pre-flight Vercel token check
+    if: github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: vercel-production
+    permissions: {}
+    steps:
+      - name: Validate VERCEL_TOKEN against Vercel API
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VERCEL_TOKEN:-}" ]; then
+            echo "::error::VERCEL_TOKEN is not set in the vercel-production environment (see docs/runbooks/vercel-prebuilt.md)"
+            exit 1
+          fi
+          if [[ "$VERCEL_TOKEN" == *$'\n'* || "$VERCEL_TOKEN" == *$'\r'* || "$VERCEL_TOKEN" == *'"'* || "$VERCEL_TOKEN" == *'\'* ]]; then
+            echo "::error::VERCEL_TOKEN contains invalid control or quote characters"
+            exit 1
+          fi
+          body_file="$(mktemp "$RUNNER_TEMP/vercel-preflight.XXXXXX")"
+          cleanup() {
+            rm -f "$body_file"
+          }
+          trap cleanup EXIT
+          status="$(printf 'header = "Authorization: Bearer %s"\n' "$VERCEL_TOKEN" \
+            | curl -q --silent --show-error --max-time 15 --proto '=https' --max-redirs 0 \
+                --config - -o "$body_file" -w '%{http_code}' \
+                'https://api.vercel.com/v2/user')"
+          if [ "$status" != "200" ]; then
+            err_code="$(jq -r '.error.code // empty' "$body_file" 2>/dev/null || true)"
+            err_msg="$(jq -r '.error.message // empty' "$body_file" 2>/dev/null || true)"
+            invalid_token="$(jq -r '.error.invalidToken // empty' "$body_file" 2>/dev/null || true)"
+            echo "::error::Vercel token pre-flight failed (HTTP $status${err_code:+, code=$err_code}${invalid_token:+, invalidToken=$invalid_token}${err_msg:+, message=$err_msg}). Replace VERCEL_TOKEN in vercel-production with a long-lived team-scoped Vercel Access Token (see docs/runbooks/vercel-prebuilt.md)."
+            exit 1
+          fi
+          user_id="$(jq -r '.user.id // .user.uid // empty' "$body_file" 2>/dev/null || true)"
+          if [ -z "$user_id" ]; then
+            echo "::error::Vercel token pre-flight returned HTTP 200 without a user object"
+            exit 1
+          fi
+          echo "Vercel token pre-flight passed (HTTP 200)." >> "$GITHUB_STEP_SUMMARY"
+
   move:
     name: Move the release branch
-    if: github.ref == 'refs/heads/main'
+    needs: vercel-token-preflight
+    if: >-
+      !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      inputs.preflight_only != true &&
+      (needs.vercel-token-preflight.result == 'success' || needs.vercel-token-preflight.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: release
