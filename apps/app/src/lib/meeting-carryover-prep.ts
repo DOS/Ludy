@@ -104,6 +104,36 @@ export type AppendCarryoverNotesResult = {
   readonly nextBody: string;
 };
 
+export type CarryoverNotesInsertResult =
+  | { readonly kind: 'added' }
+  | { readonly kind: 'already' }
+  | { readonly kind: 'full' }
+  | { readonly kind: 'dirty_notes' }
+  | { readonly kind: 'stale' }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'error'; readonly message: string };
+
+export type CarryoverNotesInserter = (markdown: string) => Promise<CarryoverNotesInsertResult>;
+
+const carryoverNotesInserters = new Map<string, CarryoverNotesInserter>();
+
+/** Registers an active editor/scratchpad inserter for a meeting so carryover insertion never races or stales unsaved drafts. */
+export function registerCarryoverNotesInserter(
+  meetingId: string,
+  inserter: CarryoverNotesInserter,
+): () => void {
+  carryoverNotesInserters.set(meetingId, inserter);
+  return () => {
+    if (carryoverNotesInserters.get(meetingId) === inserter) {
+      carryoverNotesInserters.delete(meetingId);
+    }
+  };
+}
+
+export function getCarryoverNotesInserter(meetingId: string): CarryoverNotesInserter | undefined {
+  return carryoverNotesInserters.get(meetingId);
+}
+
 export interface CarryoverStorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -155,6 +185,7 @@ export interface CarryoverPrepCopy {
   readonly alreadyInNotes: string;
   readonly notesFull: (max: number) => string;
   readonly notesStale: string;
+  readonly notesDirty: string;
   readonly retry: string;
   readonly buildAndRecord: string;
   readonly copyAgenda: string;
@@ -241,6 +272,8 @@ export const CARRYOVER_PREP_COPY: Readonly<Record<CarryoverPrepLocale, Carryover
     alreadyInNotes: 'Chương trình này đã có sẵn trong ghi chú họp.',
     notesFull: (max) => `Ghi chú họp đã đạt giới hạn ${max} ký tự. Hãy rút gọn bớt ghi chú trước khi thêm.`,
     notesStale: 'Ghi chú vừa được cập nhật ở nơi khác. Nhấn "Thử lại" để đồng bộ và chèn chương trình.',
+    notesDirty:
+      'Bạn đang có thay đổi chưa lưu trong mục Ghi chú họp. Hãy lưu ghi chú trước rồi nhấn "Đưa vào ghi chú họp" lại để không mất nội dung đang gõ.',
     retry: 'Thử lại',
     buildAndRecord: 'Tạo chương trình & Ghi họp',
     copyAgenda: 'Sao chép chương trình',
@@ -313,6 +346,8 @@ export const CARRYOVER_PREP_COPY: Readonly<Record<CarryoverPrepLocale, Carryover
     alreadyInNotes: 'This carryover agenda is already in your meeting notes.',
     notesFull: (max) => `Meeting notes reached the ${max}-character limit. Shorten your notes first.`,
     notesStale: 'Notes changed elsewhere. Click Retry to sync and insert the agenda.',
+    notesDirty:
+      'You have unsaved edits in Meeting notes. Save your notes first, then click "Add to meeting notes" again so nothing is lost.',
     retry: 'Retry',
     buildAndRecord: 'Build agenda & Record',
     copyAgenda: 'Copy agenda',
@@ -563,6 +598,11 @@ function normalizedTitleKey(value: string): string {
   return foldWord(cleanInline(value)).replace(/\s+/g, ' ').trim();
 }
 
+/** Case-folded NFC key that preserves Vietnamese tone marks so distinct Vietnamese phrases never falsely collide. */
+function normalizedExactTitleKey(value: string): string {
+  return cleanInline(value).toLocaleLowerCase('vi').replace(/\s+/g, ' ').trim();
+}
+
 function resolveContextScopeKind(
   matchedScopes: MeetingContextHistory['meetings'][number]['matchedScopes'] | undefined,
 ): CarryoverSourceKind {
@@ -627,19 +667,25 @@ export function buildCarryoverPrepModel(input: BuildCarryoverPrepInput): Carryov
   }) => {
     const title = cleanInline(candidate.title);
     if (title === '') return;
-    const titleKey = normalizedTitleKey(title);
-    if (titleKey === '') return;
+    const exactTitleKey = normalizedExactTitleKey(title);
+    if (exactTitleKey === '') return;
     const rawIdKey = candidate.rawId ? cleanInline(candidate.rawId).toLowerCase() : '';
-    if (rawIdKey !== '' && seenActionIds.has(rawIdKey)) return;
-    if (seenActionTitles.has(titleKey)) return;
-    if (rawIdKey !== '') seenActionIds.add(rawIdKey);
-    seenActionTitles.add(titleKey);
+    if (rawIdKey !== '') {
+      // Deduplicate items that carry a real server ID strictly by ID so distinct tasks sharing a title are never dropped.
+      if (seenActionIds.has(rawIdKey)) return;
+      seenActionIds.add(rawIdKey);
+      seenActionTitles.add(exactTitleKey);
+    } else {
+      // ID-less sources (e.g. agendaPrep) deduplicate against exact NFC case-folded titles (preserving tone marks).
+      if (seenActionTitles.has(exactTitleKey)) return;
+      seenActionTitles.add(exactTitleKey);
+    }
 
     const diff = diffIsoDays(todayDay, candidate.dueDay);
     const isOverdue = diff !== null && diff < 0;
     const daysOverdue = isOverdue ? -diff : 0;
     const dueSoon = !isOverdue && diff !== null && diff >= 0 && diff <= DUE_SOON_DAYS;
-    const stableId = rawIdKey !== '' ? `act:${rawIdKey}` : `act:t:${stableHash(titleKey)}`;
+    const stableId = rawIdKey !== '' ? `act:${rawIdKey}` : `act:t:${stableHash(exactTitleKey)}`;
 
     const actionItem: CarryoverActionItem = {
       id: stableId,
@@ -909,7 +955,7 @@ export function buildCarryoverPrepModel(input: BuildCarryoverPrepInput): Carryov
     if (recentDecisions.length >= RECENT_DECISIONS_MAX) return;
     const text = cleanInline(candidate.text);
     if (text === '') return;
-    const key = normalizedTitleKey(text);
+    const key = normalizedExactTitleKey(text);
     if (key === '' || seenDecisions.has(key)) return;
     seenDecisions.add(key);
     recentDecisions.push({
@@ -1217,12 +1263,31 @@ export interface SavePendingCarryoverInput extends CarryoverHandoffScope {
   readonly storage?: CarryoverStorageLike | null | undefined;
 }
 
+let signOutCleanupRegistered = false;
+
+function ensureCarryoverSignOutCleanupRegistered(): void {
+  if (signOutCleanupRegistered || typeof window === 'undefined') return;
+  signOutCleanupRegistered = true;
+  void import('./ceremony-boot.ts')
+    .then((mod) => {
+      mod.subscribeCeremonySignedOut(() => {
+        clearAllPendingCarryoverAgendas();
+      });
+    })
+    .catch(() => {
+      signOutCleanupRegistered = false;
+    });
+}
+
 /** Saves scrubbed carryover agenda text into org/user/agenda-scoped sessionStorage with 15-min TTL. */
 export function savePendingCarryoverAgenda(input: SavePendingCarryoverInput): boolean {
   const key = buildCarryoverHandoffKey(input);
   if (!key) return false;
   const storage = resolveSessionStorage(input.storage);
   if (!storage) return false;
+  if (input.storage === undefined) {
+    ensureCarryoverSignOutCleanupRegistered();
+  }
 
   const orgSlug = sanitizeScopeSegment(input.orgSlug)!;
   const userId = sanitizeScopeSegment(input.userId)!;
@@ -1267,6 +1332,9 @@ export function readPendingCarryoverAgenda(input: ReadPendingCarryoverInput): Pe
   if (!key) return null;
   const storage = resolveSessionStorage(input.storage);
   if (!storage) return null;
+  if (input.storage === undefined) {
+    ensureCarryoverSignOutCleanupRegistered();
+  }
 
   const expectedOrg = sanitizeScopeSegment(input.orgSlug)!;
   const expectedUser = sanitizeScopeSegment(input.userId)!;

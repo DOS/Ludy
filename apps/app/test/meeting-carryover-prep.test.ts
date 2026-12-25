@@ -157,7 +157,7 @@ describe('buildCarryoverPrepModel (#12886)', () => {
     expect(allCarryoverItems(model)).toEqual([]);
   });
 
-  it('merges brief, contextHistory, and agendaPrep, deduplicating by ID and diacritic-folded title while skipping taskHidden items', () => {
+  it('merges brief, contextHistory, and agendaPrep: deduplicates by ID for keyed items (keeping distinct IDs with same title), deduplicates ID-less agendaPrep by exact tone-preserving title, and skips taskHidden items', () => {
     const brief = makeBrief({
       items: [
         makeSeriesItem({
@@ -181,10 +181,18 @@ describe('buildCarryoverPrepModel (#12886)', () => {
           matchedScopes: [{ kind: 'party', targetId: PARTY_ID, label: 'An Khang' }],
           decisions: ['Chốt giá gói triển khai 45 triệu', 'Tách làm 2 đợt thanh toán'],
           openItems: [
-            // Duplicate by ID
+            // Duplicate by ID -> dropped
             makeSeriesItem({ id: 'item-1', title: 'Tên khác nhưng trùng ID' }),
-            // Duplicate by folded Vietnamese title
-            makeSeriesItem({ id: 'ctx-dup-title', title: 'gui bao gia cap nhat' }),
+            // Distinct ID sharing the same title (e.g. another assignee's task) -> MUST be kept
+            makeSeriesItem({
+              id: 'ctx-same-title-distinct-id',
+              title: 'Gửi báo giá cập nhật',
+              whoUserId: USER_MINH,
+              who: 'Minh',
+              due: '2026-12-23T09:00:00+07:00',
+              whenDate: '2026-12-23',
+              assigned: true,
+            }),
             // Distinct open item due soon (in 2 days)
             makeSeriesItem({
               id: 'ctx-open-1',
@@ -211,7 +219,10 @@ describe('buildCarryoverPrepModel (#12886)', () => {
     });
     const agendaPrep = makeAgendaPrep({
       openActions: [
+        // Exact match (ID-less) with brief item -> deduplicated
         { title: 'Gửi báo giá cập nhật', dueDate: '2026-12-18' },
+        // Distinct Vietnamese tone marks (ID-less) -> MUST NOT falsely collide
+        { title: 'Gui bao gia cap nhat', dueDate: '2026-12-27' },
         { title: 'Kiểm tra kho hàng cuối tháng', dueDate: '2026-12-28' },
       ],
     });
@@ -235,14 +246,17 @@ describe('buildCarryoverPrepModel (#12886)', () => {
       sourceKind: 'series',
     });
 
-    // openActions sorted: dueSoon first, then unassigned, then later dueDate
+    // openActions sorted: dueSoon first (Dec 22 then Dec 23), then unassigned, then later dueDates
     expect(model.openActions.map((a) => a.title)).toEqual([
       'Chốt danh sách tài khoản test',
+      'Gửi báo giá cập nhật',
       'Rà soát điều khoản bảo trì',
+      'Gui bao gia cap nhat',
       'Kiểm tra kho hàng cuối tháng',
     ]);
     expect(model.openActions[0]).toMatchObject({ dueSoon: true, owner: 'minh@acme.vn', sourceKind: 'party' });
-    expect(model.openActions[1]).toMatchObject({ unassigned: true, dueSoon: false });
+    expect(model.openActions[1]).toMatchObject({ id: 'act:ctx-same-title-distinct-id', dueSoon: true });
+    expect(model.openActions[2]).toMatchObject({ unassigned: true, dueSoon: false });
 
     // Decisions deduplicated across brief + contextHistory + agendaPrep
     expect(model.recentDecisions.map((d) => d.text)).toEqual([
@@ -257,8 +271,8 @@ describe('buildCarryoverPrepModel (#12886)', () => {
     expect(model.defaultSelectedIds).toEqual([
       'act:item-1',
       'act:ctx-open-1',
+      'act:ctx-same-title-distinct-id',
       'act:ctx-unassigned',
-      model.openActions[2]!.id,
     ]);
   });
 

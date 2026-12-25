@@ -49,6 +49,10 @@ const state = vi.hoisted(() => ({
   notesGetCalls: [] as unknown[],
   notesSaveCalls: [] as Array<{ meetingId: string; body: string; basedOn?: string | null }>,
   notesSaveError: null as unknown,
+  notesSaveDeferred: null as {
+    promise: Promise<{ meetingId: string; saved: boolean; updatedAt: string | null }>;
+    resolve: (value: { meetingId: string; saved: boolean; updatedAt: string | null }) => void;
+  } | null,
   briefFacts: null as BriefFacts | null,
   contextHistory: null as MeetingContextHistory | null,
   agendaList: { enabled: true, events: [] as AgendaEvent[] },
@@ -233,6 +237,11 @@ vi.mock('../src/lib/api.ts', async () => {
             if (route === 'meetings.results.notesSave') {
               const payload = input as { meetingId: string; body: string; basedOn?: string | null };
               state.notesSaveCalls.push(payload);
+              if (state.notesSaveDeferred) {
+                const pending = state.notesSaveDeferred;
+                state.notesSaveDeferred = null;
+                return pending.promise;
+              }
               if (state.notesSaveError) throw state.notesSaveError;
               state.notesBody = payload.body;
               state.notesUpdatedAt = `2026-12-20T02:00:0${state.notesSaveCalls.length}.000Z`;
@@ -390,6 +399,7 @@ describe('MeetingCarryoverPrepCard & integrations (#12886)', () => {
     state.notesGetCalls = [];
     state.notesSaveCalls = [];
     state.notesSaveError = null;
+    state.notesSaveDeferred = null;
     state.briefFacts = null;
     state.contextHistory = null;
     state.agendaList = { enabled: true, events: [] };
@@ -742,6 +752,216 @@ describe('MeetingCarryoverPrepCard & integrations (#12886)', () => {
     expect(
       readPendingCarryoverAgenda({ orgSlug: 'acme', userId: USER_LAN, agendaId: AGENDA_ID }),
     ).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('refuses direct notesSave on MeetingDetailPage when MeetingNotes has an unsaved dirty draft', async () => {
+    domHarness.installScopedDom();
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          <div>
+            <MeetingCarryoverPrepCard
+              slug="acme"
+              meetingId={MEETING_ID}
+              isRecorder
+              brief={makeBrief()}
+              nowMs={NOW_MS}
+            />
+            <div data-testid="meeting-notes">
+              <textarea defaultValue="Đang gõ ghi chú chưa lưu" />
+              <button type="button" data-testid="meeting-notes-discard">
+                Hủy
+              </button>
+            </div>
+          </div>,
+        ),
+      );
+    });
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="carryover-prep-add-notes"]')!);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="carryover-prep-dirty-notes"]') !== null,
+      'dirty detail notes guard alert',
+    );
+    expect(state.notesSaveCalls).toHaveLength(0);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('still invalidates notesGet cache if the prep card unmounts while notesSave is in flight', async () => {
+    domHarness.installScopedDom();
+    let resolveSave!: (value: { meetingId: string; saved: boolean; updatedAt: string | null }) => void;
+    const deferredPromise = new Promise<{ meetingId: string; saved: boolean; updatedAt: string | null }>((res) => {
+      resolveSave = res;
+    });
+    state.notesSaveDeferred = { promise: deferredPromise, resolve: resolveSave };
+    const notesKey = ['meetings', 'results', 'notesGet', { meetingId: MEETING_ID }];
+    state.queryClient.setQueryData(notesKey, {
+      meetingId: MEETING_ID,
+      body: '',
+      updatedAt: '2026-12-20T01:00:00.000Z',
+    });
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          <MeetingCarryoverPrepCard
+            slug="acme"
+            meetingId={MEETING_ID}
+            isRecorder
+            brief={makeBrief()}
+            nowMs={NOW_MS}
+          />,
+        ),
+      );
+    });
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="carryover-prep-add-notes"]')!);
+    });
+    await waitUntil(() => state.notesSaveCalls.length === 1, 'in-flight notesSave');
+
+    // Unmount card before notesSave resolves
+    await act(async () => {
+      root.unmount();
+    });
+
+    await act(async () => {
+      resolveSave({
+        meetingId: MEETING_ID,
+        saved: true,
+        updatedAt: '2026-12-20T02:10:00.000Z',
+      });
+      await Promise.resolve();
+    });
+
+    expect(state.queryClient.getQueryState(notesKey)?.isInvalidated).toBe(true);
+  });
+
+  it('routes RecordPrepContext "Đưa vào ghi chú họp" through LiveScratchpad inserter so trailing whitespace and mid-save typing never cause NOTES_STALE', async () => {
+    domHarness.installScopedDom();
+    installFakeSessionStorage();
+    state.recordSearch = { agendaId: AGENDA_ID, title: 'Họp giao ban tuần 51' };
+    state.briefFacts = makeBrief();
+    state.notesBody = '';
+    state.notesUpdatedAt = null;
+
+    const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(wrap(<MeetingRecordPage />));
+    });
+
+    await waitUntil(
+      () => container.querySelector('[data-testid="record-prep-toggle"]') !== null,
+      'record prep context toggle',
+    );
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="record-prep-toggle"]')!);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="carryover-prep-add-notes"]') !== null,
+      'add to notes button inside RecordPrepContext',
+    );
+
+    // Type text with trailing whitespace into LiveScratchpad textarea
+    const textarea = container.querySelector('[data-testid="record-scratchpad"] textarea')!;
+    await act(async () => {
+      valueSetter.call(textarea, 'Ý chính đầu giờ   ');
+      textarea.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+    });
+
+    // Click "Đưa vào ghi chú họp" while holding notesSave in flight, then keep typing mid-save
+    let resolveSave!: (value: { meetingId: string; saved: boolean; updatedAt: string | null }) => void;
+    const deferredPromise = new Promise<{ meetingId: string; saved: boolean; updatedAt: string | null }>((res) => {
+      resolveSave = res;
+    });
+    state.notesSaveDeferred = { promise: deferredPromise, resolve: resolveSave };
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="carryover-prep-add-notes"]')!);
+    });
+    await waitUntil(() => state.notesSaveCalls.length === 1, 'scratchpad-routed notesSave');
+    expect(state.notesSaveCalls[0]!.body).toContain('Ý chính đầu giờ');
+    expect(state.notesSaveCalls[0]!.body).toContain('Gửi báo giá cập nhật');
+
+    // User types more while save is in flight
+    const midSaveText = `${(textarea as unknown as { value: string }).value}\nGõ thêm khi đang lưu`;
+    await act(async () => {
+      valueSetter.call(textarea, midSaveText);
+      textarea.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+    });
+
+    await act(async () => {
+      state.notesBody = state.notesSaveCalls[0]!.body;
+      state.notesUpdatedAt = '2026-12-20T02:20:00.000Z';
+      resolveSave({
+        meetingId: MEETING_ID,
+        saved: true,
+        updatedAt: '2026-12-20T02:20:00.000Z',
+      });
+      await Promise.resolve();
+    });
+
+    // Textarea still contains both the inserted carryover block and the mid-save typing with zero NOTES_STALE error
+    expect((textarea as unknown as { value: string }).value).toContain('Gửi báo giá cập nhật');
+    expect((textarea as unknown as { value: string }).value).toContain('Gõ thêm khi đang lưu');
+    expect(container.querySelector('[data-testid="carryover-prep-retry-notes"]')).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('does not offer another meeting staged carryover agenda when search.agendaId changes mid-recording', async () => {
+    domHarness.installScopedDom();
+    installFakeSessionStorage();
+    const OTHER_AGENDA_ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a99';
+    state.recordSearch = { agendaId: AGENDA_ID, title: 'Họp A' };
+
+    savePendingCarryoverAgenda({
+      orgSlug: 'acme',
+      userId: USER_LAN,
+      agendaId: OTHER_AGENDA_ID,
+      eventTitle: 'Họp B',
+      markdown: '## Chương trình kế thừa: Họp B\n- [ ] Việc của họp B',
+      itemCount: 1,
+    });
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(wrap(<MeetingRecordPage />));
+    });
+    expect(container.querySelector('[data-testid="record-pending-carryover-banner"]')).toBeNull();
+
+    // URL search switches to OTHER_AGENDA_ID while meeting A is still recording
+    state.recordSearch = { agendaId: OTHER_AGENDA_ID, title: 'Họp B' };
+    await act(async () => {
+      root.render(wrap(<MeetingRecordPage />));
+    });
+    expect(container.querySelector('[data-testid="record-pending-carryover-banner"]')).toBeNull();
 
     await act(async () => {
       root.unmount();

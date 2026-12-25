@@ -25,15 +25,16 @@ import {
   buildCarryoverPrepModel,
   formatCarryoverAgendaMarkdown,
   formatCarryoverDay,
+  getCarryoverNotesInserter,
   getCarryoverPrepCopy,
   resolveCarryoverPrepLocale,
   resolveCarryoverTodayDay,
   savePendingCarryoverAgenda,
   type CarryoverActionItem,
   type CarryoverDecisionItem,
+  type CarryoverNotesInsertResult,
   type CarryoverRiskSignal,
 } from '../lib/meeting-carryover-prep.ts';
-import { getLiveScratchpadCoordinator } from '../lib/meeting-live-markers.ts';
 import { copyPlainText, type OpenActionMemberLike } from '../lib/open-actions-filters.ts';
 import { hasErrorCode } from './meeting-notes.tsx';
 import { ChevronRightIcon } from './meeting-ux-icons.tsx';
@@ -65,7 +66,26 @@ type NotesSaveFeedback =
   | { readonly kind: 'already' }
   | { readonly kind: 'full' }
   | { readonly kind: 'stale' }
+  | { readonly kind: 'dirty_notes' }
   | { readonly kind: 'error'; readonly message: string };
+
+/**
+ * Checks whether the MeetingDetailPage `MeetingNotes` editor is currently mounted with unsaved edits
+ * so direct `notesSave` never advances `updatedAt` behind a dirty draft and forces `NOTES_STALE`.
+ */
+function hasDirtyDetailNotesEditor(serverBody?: string): boolean {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return false;
+  const notesCard = document.querySelector('[data-testid="meeting-notes"]');
+  if (!notesCard) return false;
+  if (notesCard.querySelector('[data-testid="meeting-notes-discard"]') !== null) return true;
+  if (typeof serverBody === 'string') {
+    const textarea = notesCard.querySelector('textarea') as { value?: unknown } | null;
+    if (textarea && typeof textarea.value === 'string' && textarea.value.trim() !== serverBody.trim()) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function safeRouteSegment(value: string | null | undefined): string {
   if (typeof value !== 'string') return '';
@@ -223,51 +243,45 @@ export function MeetingCarryoverPrepCard({
       epoch: number;
       cacheEpoch: number;
       orgSlug: string;
-    }) => {
-      const coordinator = getLiveScratchpadCoordinator(vars.meetingId);
-      if (coordinator) {
-        coordinator.setMarkerAppendInFlight(true);
+    }): Promise<CarryoverNotesInsertResult> => {
+      // When LiveScratchpad is mounted for this meeting, route directly through its serialized draft + flush inserter
+      // so trailing whitespace or mid-save typing can never produce NOTES_STALE or lose user input.
+      const inserter = getCarryoverNotesInserter(vars.meetingId);
+      if (inserter) {
+        return await inserter(vars.markdown);
       }
-      try {
-        if (coordinator) {
-          const flushed = await coordinator.flushBeforeMarkerAppend();
-          if (flushed.dirtyFailed) {
-            throw flushed.error instanceof Error
-              ? flushed.error
-              : flushed.error ?? new Error('Scratchpad save failed before adding carryover agenda');
-          }
-          if (!mountedRef.current || scopeEpochRef.current !== vars.epoch) {
-            return { kind: 'cancelled' as const };
-          }
-        }
-        const notes = await orpc.meetings.results.notesGet.call({ meetingId: vars.meetingId });
-        if (!mountedRef.current || scopeEpochRef.current !== vars.epoch) {
-          return { kind: 'cancelled' as const };
-        }
-        const appended = appendCarryoverBlockToNotes(notes.body, vars.markdown, NOTES_BODY_MAX);
-        if (appended.kind === 'already') {
-          return { kind: 'already' as const };
-        }
-        if (appended.kind === 'full') {
-          return { kind: 'full' as const };
-        }
-        await orpc.meetings.results.notesSave.call({
-          meetingId: vars.meetingId,
-          body: appended.nextBody,
-          basedOn: notes.updatedAt,
-        });
-        return { kind: 'added' as const };
-      } finally {
-        coordinator?.setMarkerAppendInFlight(false);
+
+      // On MeetingDetailPage, refuse to advance server updatedAt behind a dirty MeetingNotes editor.
+      if (hasDirtyDetailNotesEditor()) {
+        return { kind: 'dirty_notes' };
       }
+
+      const notes = await orpc.meetings.results.notesGet.call({ meetingId: vars.meetingId });
+      if (hasDirtyDetailNotesEditor(notes.body)) {
+        return { kind: 'dirty_notes' };
+      }
+      const appended = appendCarryoverBlockToNotes(notes.body, vars.markdown, NOTES_BODY_MAX);
+      if (appended.kind === 'already') {
+        return { kind: 'already' };
+      }
+      if (appended.kind === 'full') {
+        return { kind: 'full' };
+      }
+      await orpc.meetings.results.notesSave.call({
+        meetingId: vars.meetingId,
+        body: appended.nextBody,
+        basedOn: notes.updatedAt,
+      });
+      return { kind: 'added' };
     },
     onSuccess: (res, vars) => {
       const currentOrg = getCurrentOrg();
-      const sameScope =
-        scopeEpochRef.current === vars.epoch &&
+      const sameCacheScope =
         getCacheEpoch(queryClient) === vars.cacheEpoch &&
         (currentOrg === null || vars.orgSlug === '' || currentOrg === vars.orgSlug);
-      if (res.kind === 'added' && sameScope) {
+      // Always refresh the meeting's notes queries on successful write within the same org/cache epoch,
+      // even if the user collapsed or unmounted the prep card while the request was in flight.
+      if (res.kind === 'added' && sameCacheScope) {
         void queryClient.invalidateQueries({
           queryKey: orpc.meetings.results.notesGet.key({ input: { meetingId: vars.meetingId } }),
         });
@@ -275,13 +289,19 @@ export function MeetingCarryoverPrepCard({
           queryKey: orpc.meetings.notesMinutes.status.key({ input: { meetingId: vars.meetingId } }),
         });
       }
-      if (!mountedRef.current || !sameScope) return;
+      if (!mountedRef.current || scopeEpochRef.current !== vars.epoch || !sameCacheScope) return;
       if (res.kind === 'added') {
         setNotesFeedback({ kind: 'added' });
       } else if (res.kind === 'already') {
         setNotesFeedback({ kind: 'already' });
       } else if (res.kind === 'full') {
         setNotesFeedback({ kind: 'full' });
+      } else if (res.kind === 'dirty_notes') {
+        setNotesFeedback({ kind: 'dirty_notes' });
+      } else if (res.kind === 'stale') {
+        setNotesFeedback({ kind: 'stale' });
+      } else if (res.kind === 'error') {
+        setNotesFeedback({ kind: 'error', message: res.message });
       }
     },
     onError: (err, vars) => {
@@ -718,7 +738,14 @@ export function MeetingCarryoverPrepCard({
 
           {notesFeedback.kind !== 'idle' && (
             <div
-              role={notesFeedback.kind === 'error' || notesFeedback.kind === 'full' || notesFeedback.kind === 'stale' ? 'alert' : 'status'}
+              role={
+                notesFeedback.kind === 'error' ||
+                notesFeedback.kind === 'full' ||
+                notesFeedback.kind === 'stale' ||
+                notesFeedback.kind === 'dirty_notes'
+                  ? 'alert'
+                  : 'status'
+              }
               aria-live="polite"
               className="flex flex-wrap items-center gap-2 text-xs"
               data-testid="carryover-prep-notes-feedback"
@@ -731,6 +758,24 @@ export function MeetingCarryoverPrepCard({
               )}
               {notesFeedback.kind === 'full' && (
                 <span className="text-destructive">{copy.notesFull(NOTES_BODY_MAX)}</span>
+              )}
+              {notesFeedback.kind === 'dirty_notes' && (
+                <>
+                  <span className="text-destructive" data-testid="carryover-prep-dirty-notes">
+                    {copy.notesDirty}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    disabled={saveNotesMutation.isPending}
+                    onClick={handleAddToNotes}
+                    data-testid="carryover-prep-retry-notes"
+                  >
+                    {copy.retry}
+                  </Button>
+                </>
               )}
               {notesFeedback.kind === 'stale' && (
                 <>
