@@ -124,7 +124,7 @@ function eventReplayKey(accountId: string, event: InboundConversationEvent): str
     ? 'rm'
     : event.edited
       ? `ed:${createHash('sha256').update(event.text).digest('hex').slice(0, 16)}`
-      : event.hidden !== undefined && event.hiddenOnly
+      : event.hidden !== undefined && (event.hiddenOnly || event.moderation)
         ? `hd:${event.hidden ? '1' : '0'}`
         : `add:${event.hidden === true ? '1' : '0'}`;
   return `${accountId}:${event.messageId}:${action}`;

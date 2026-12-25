@@ -160,7 +160,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     ]);
     const { orgId } = await createOrg(rt, asUser(owner), `Comment Inv Org ${tag}`);
     const fbConn = randomUUID();
-    const fbAccountId = `fb-${randomUUID().slice(0, 8)}`;
+    const fbAccountId = `900${Date.now()}${Math.floor(Math.random() * 100000).toString().padStart(5, '0')}`;
     const igConn = randomUUID();
     const zaloConn = randomUUID();
     await withAdmin(async (c) => {
@@ -887,24 +887,75 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     expect(editWithPhone.hideResults[0]?.queued).toBe(true);
     expect(editWithPhone.dmResults[0]?.queued).toBe(false);
 
-    // Redelivering the exact same edited event MUST stay hide-only and NEVER queue a keyword DM.
+    // 7c-1b. Edit redelivery BEFORE auto_hide log exists MUST re-emit with `edited: true` (hide-only, never DM),
+    // and a late redelivery of the original `add` after the edit MUST ALSO never queue a DM.
+    const editPendingBase = await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-edit-2',
+        messageId: 'cmt-edit-2',
+        direction: 'in',
+        contact: { id: 'fb-u-edit-2', name: 'Khách sửa bình luận 2' },
+        text: 'Sản phẩm đẹp quá',
+        at: nowIso,
+      },
+    ]);
+    expect(editPendingBase.hideResults[0]?.queued).toBe(false);
+    // Ingest the edit WITHOUT running the enqueues (simulating a worker crash before auto_hide logged).
+    await workerRt.execute<ConversationIngested>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.fbConn,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: 'post-edit-2',
+            messageId: 'cmt-edit-2',
+            direction: 'in',
+            contact: { id: 'fb-u-edit-2', name: 'Khách sửa bình luận 2' },
+            text: `Báo giá gửi qua ${CANARY_PHONE_ALT}`,
+            at: nowIso,
+            edited: true,
+          },
+        ],
+      },
+      { actor: asSystem, orgId: o.orgId },
+    );
+    // Redeliver the exact same edited event: must re-emit 1 candidate with edited: true, queue hide, and refuse DM.
     const editRedelivery = await ingestAndRun(o.fbConn, [
       {
         kind: 'comment_thread',
-        threadId: 'post-edit-1',
-        messageId: 'cmt-edit-1',
+        threadId: 'post-edit-2',
+        messageId: 'cmt-edit-2',
         direction: 'in',
-        contact: { id: 'fb-u-edit', name: 'Khách sửa bình luận' },
+        contact: { id: 'fb-u-edit-2', name: 'Khách sửa bình luận 2' },
         text: `Báo giá gửi qua ${CANARY_PHONE_ALT}`,
         at: nowIso,
         edited: true,
       },
     ]);
-    expect(editRedelivery.dmResults.every((r) => !r.queued)).toBe(true);
+    expect(editRedelivery.res.commentAutoCandidates).toHaveLength(1);
+    expect(editRedelivery.res.commentAutoCandidates?.[0]?.edited).toBe(true);
+    expect(editRedelivery.hideResults[0]?.queued).toBe(true);
+    expect(editRedelivery.dmResults[0]?.queued).toBe(false);
+
+    // Late redelivery of the original `add` (with old text, edited omitted) after the edit MUST NOT queue a DM.
+    const lateAddAfterEdit = await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-edit-2',
+        messageId: 'cmt-edit-2',
+        direction: 'in',
+        contact: { id: 'fb-u-edit-2', name: 'Khách sửa bình luận 2' },
+        text: 'Sản phẩm đẹp quá',
+        at: nowIso,
+      },
+    ]);
+    expect(lateAddAfterEdit.dmResults.every((r) => !r.queued)).toBe(true);
     const editDmLog = await withAdmin(async (c) =>
       (await c.query(
         `SELECT id FROM ludy_kernel.conversation_comment_log
-         WHERE org_id = $1 AND action_kind = 'private_reply' AND comment_external_id = 'cmt-edit-1'`,
+         WHERE org_id = $1 AND action_kind = 'private_reply' AND comment_external_id IN ('cmt-edit-1', 'cmt-edit-2')`,
         [o.orgId],
       )).rows,
     );

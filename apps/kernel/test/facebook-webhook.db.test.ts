@@ -1040,4 +1040,76 @@ suite('Facebook Page conversations on PostgreSQL (#2307)', () => {
       message: { text: 'Dạ tiệm xác nhận đơn 2 hộp mẫu B ạ!' },
     });
   });
+
+  it('keeps distinct replay keys for add, hide-with-text, and unhide-with-text comment moderation webhooks (#12845)', async () => {
+    const owner = await person('owner-mod-replay');
+    const { orgId } = await createOrg(rt, asUser(owner), 'Tiệm Bánh Moderation Replay');
+    const pageId = '900800700600999';
+    const postId = `${pageId}_555`;
+    const commentId = `${pageId}_666`;
+    const nowSec = Math.floor(Date.now() / 1000);
+    await rt.execute(
+      'kernel.channel.connect',
+      {
+        provider: 'facebook_page',
+        externalAccountId: pageId,
+        displayName: 'Tiệm Bánh Moderation Replay',
+        scopes: ['pages_manage_engagement', 'pages_messaging'],
+        credential: broker.seal(orgId, JSON.stringify({ pageAccessToken: 'tok-mod', userAccessToken: 'u-mod' })),
+      },
+      { actor: asUser(owner), orgId },
+    );
+
+    const app = buildApp();
+    const sendVerb = async (verb: 'add' | 'hide' | 'unhide', timeOffset: number) => {
+      const payload = JSON.stringify({
+        object: 'page',
+        entry: [
+          {
+            id: pageId,
+            time: nowSec + timeOffset,
+            changes: [
+              {
+                field: 'feed',
+                value: {
+                  item: 'comment',
+                  verb,
+                  comment_id: commentId,
+                  post_id: postId,
+                  parent_id: postId,
+                  created_time: nowSec,
+                  message: 'Cho mình xin giá sản phẩm nhé',
+                  from: { id: '777888991', name: 'Nguyễn Minh' },
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const res = await app.request(FACEBOOK_WEBHOOK_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [FACEBOOK_SIGNATURE_HEADER]: signHub(payload) },
+        body: payload,
+      });
+      expect(res.status).toBe(200);
+      await runConversationIntake({ workerDb, runtime: worker });
+    };
+
+    await sendVerb('add', 0);
+    const list = await rt.query<ConversationList>('kernel.conversation.list', {}, { actor: asUser(owner), orgId });
+    const convId = list.items.find((i) => i.externalThreadId === commentId)?.id;
+    expect(convId).toBeTruthy();
+    let detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId! }, { actor: asUser(owner), orgId });
+    expect(detail.messages[0]?.hiddenAt).toBeNull();
+
+    // Hide with non-empty message text must NOT collide with add's replay key.
+    await sendVerb('hide', 2);
+    detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId! }, { actor: asUser(owner), orgId });
+    expect(detail.messages[0]?.hiddenAt).not.toBeNull();
+
+    // Unhide with non-empty message text must NOT collide with add's replay key either.
+    await sendVerb('unhide', 4);
+    detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId! }, { actor: asUser(owner), orgId });
+    expect(detail.messages[0]?.hiddenAt).toBeNull();
+  });
 });
