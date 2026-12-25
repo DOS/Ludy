@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mounted DOM tests for Initiative 4H-1 (#12745):
+// 1. Conditional mount in MeetingLiveAudioWatchdog (skipped when meetingId === null, active when recording/paused).
+// 2. 1-click chips, Alt+1..5 global hotkeys (including macOS e.code fallback & IME/repeat guard), optional 1-line note + Enter submit,
+//    collapsible shortcut legend, FIFO serialization, queryClient notesGet cache update, and CustomEvent interop dispatch.
+// 3. Cross-org/meeting scope reset & stale completion discard + NOTES_TOO_LONG alert handling.
+// 4. Post-meeting MeetingNotes categorized marker strip filter + 1-click onSeek(seconds) while preserving existing timestamps block.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactNode } from 'react';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NotesAppended } from '@ludy/kernel-contract';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import {
+  MEETING_LIVE_MARKER_APPENDED_EVENT,
+  type MeetingLiveMarkerAppendedDetail,
+} from '../src/lib/meeting-live-markers.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const MEETING_A = '00000000-0000-4000-8000-000000012741';
+const MEETING_B = '00000000-0000-4000-8000-000000012742';
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const state = vi.hoisted(() => ({
+  queryClient: null as unknown as QueryClient,
+  slug: 'org-a' as string | null,
+  phase: 'recording' as 'idle' | 'starting' | 'recording' | 'paused' | 'uploading',
+  meetingId: null as string | null,
+  elapsedMs: 65_000,
+  notesGetCalls: 0,
+  notesBodyByMeeting: {} as Record<string, { body: string; updatedAt: string | null }>,
+  appendCalls: [] as Array<{ meetingId: string; elapsedSeconds: number; text?: string | undefined }>,
+  appendHandler: null as null | ((input: { meetingId: string; elapsedSeconds: number; text?: string | undefined }) => Promise<NotesAppended>),
+  recorderListeners: new Set<() => void>(),
+}));
+
+vi.mock('../src/lib/recording-controller.ts', () => {
+  let cached = {
+    phase: state.phase,
+    error: null as string | null,
+    busyId: null as string | null,
+    withVideo: false,
+    liveNotes: false,
+    slug: state.slug,
+    meetingId: state.meetingId,
+    stream: null as MediaStream | null,
+  };
+  return {
+    getRecorderSnapshot: () => {
+      if (cached.phase !== state.phase || cached.meetingId !== state.meetingId || cached.slug !== state.slug) {
+        cached = {
+          phase: state.phase,
+          error: null,
+          busyId: null,
+          withVideo: false,
+          liveNotes: false,
+          slug: state.slug,
+          meetingId: state.meetingId,
+          stream: null,
+        };
+      }
+      return cached;
+    },
+    subscribeRecorder: (listener: () => void) => {
+      state.recorderListeners.add(listener);
+      return () => {
+        state.recorderListeners.delete(listener);
+      };
+    },
+    recorderElapsedMs: () => state.elapsedMs,
+  };
+});
+
+vi.mock('../src/lib/http-fetch.ts', () => ({
+  getCurrentOrg: () => state.slug,
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const { describeError } = await import('../src/lib/errors.ts');
+  const { activeLocale, translator } = await import('../src/i18n/runtime.ts');
+  state.queryClient = new QC({
+    defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
+  });
+
+  const makeApi = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: Record<string, unknown> }) => {
+            const route = path.join('.');
+            return {
+              queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
+              queryFn: async () => {
+                const meetingId = String(opts?.input?.meetingId ?? '');
+                if (route === 'meetings.results.notesGet') {
+                  state.notesGetCalls += 1;
+                  const entry = state.notesBodyByMeeting[meetingId] ?? { body: '', updatedAt: null };
+                  return { meetingId, body: entry.body, updatedAt: entry.updatedAt };
+                }
+                if (route === 'meetings.results.summaryStatus') {
+                  return { meetingId, enabled: false, reason: 'off' };
+                }
+                return {};
+              },
+            };
+          };
+        }
+        if (prop === 'queryKey' || prop === 'key') {
+          return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
+        }
+        if (prop === 'call') {
+          return async (input?: unknown) => {
+            const route = path.join('.');
+            if (route === 'meetings.notesAppend') {
+              const payload = input as { meetingId: string; elapsedSeconds: number; text?: string | undefined };
+              state.appendCalls.push(payload);
+              if (state.appendHandler) return state.appendHandler(payload);
+              return {
+                meetingId: payload.meetingId,
+                saved: true as const,
+                updatedAt: `2026-12-25T10:00:${String(state.appendCalls.length).padStart(2, '0')}.000Z`,
+              };
+            }
+            return {};
+          };
+        }
+        return makeApi([...path, prop]);
+      },
+    });
+
+  return {
+    orpc: makeApi([]),
+    queryClient: state.queryClient,
+    errorMessage: (error: unknown) => describeError(error, translator(), activeLocale()),
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { MeetingLiveAudioWatchdog } = await import('../src/components/meeting-recording-health.tsx');
+const { MeetingNotes } = await import('../src/components/meeting-notes.tsx');
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function typeInput(node: FakeDomNode, value: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, value);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function clickNode(node: FakeDomNode | null | undefined): void {
+  if (!node) throw new Error('missing node to click');
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+async function flushAsync(turns = 8): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < turns; i += 1) await Promise.resolve();
+  });
+}
+
+function notifyRecorder(): void {
+  for (const listener of Array.from(state.recorderListeners)) {
+    listener();
+  }
+}
+
+describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
+  const domHarness = createScopedDomHarness();
+  let windowEventMap = new Map<string, Set<(event: unknown) => void>>();
+  let dispatchedMarkerEvents: MeetingLiveMarkerAppendedDetail[] = [];
+  let savedDispatch: { had: boolean; value: unknown } | null = null;
+
+  function installWindowEventBridge() {
+    windowEventMap = new Map();
+    dispatchedMarkerEvents = [];
+    const target = globalThis as unknown as {
+      addEventListener: (type: string, fn: (event: unknown) => void) => void;
+      removeEventListener: (type: string, fn: (event: unknown) => void) => void;
+      dispatchEvent: (event: Event) => boolean;
+    };
+    if (savedDispatch === null) {
+      savedDispatch = {
+        had: Object.hasOwn(globalThis, 'dispatchEvent'),
+        value: (globalThis as Record<string, unknown>).dispatchEvent,
+      };
+    }
+    target.addEventListener = (type, fn) => {
+      let set = windowEventMap.get(type);
+      if (!set) {
+        set = new Set();
+        windowEventMap.set(type, set);
+      }
+      set.add(fn);
+    };
+    target.removeEventListener = (type, fn) => {
+      windowEventMap.get(type)?.delete(fn);
+    };
+    target.dispatchEvent = (event: Event) => {
+      if (event.type === MEETING_LIVE_MARKER_APPENDED_EVENT) {
+        dispatchedMarkerEvents.push((event as CustomEvent<MeetingLiveMarkerAppendedDetail>).detail);
+      }
+      for (const fn of Array.from(windowEventMap.get(event.type) ?? [])) {
+        fn(event);
+      }
+      return true;
+    };
+  }
+
+  function restoreWindowDispatch() {
+    if (savedDispatch === null) return;
+    if (savedDispatch.had) {
+      (globalThis as Record<string, unknown>).dispatchEvent = savedDispatch.value;
+    } else {
+      delete (globalThis as Record<string, unknown>).dispatchEvent;
+    }
+    savedDispatch = null;
+  }
+
+  function fireWindowKeydown(eventInit: Record<string, unknown>): { prevented: boolean } {
+    let prevented = false;
+    const event = {
+      type: 'keydown',
+      preventDefault: () => {
+        prevented = true;
+      },
+      ...eventInit,
+    };
+    for (const fn of Array.from(windowEventMap.get('keydown') ?? [])) {
+      fn(event);
+    }
+    return { prevented };
+  }
+
+  beforeEach(() => {
+    state.queryClient.clear();
+    state.slug = 'org-a';
+    state.phase = 'recording';
+    state.meetingId = null;
+    state.elapsedMs = 65_000;
+    state.notesGetCalls = 0;
+    state.notesBodyByMeeting = {};
+    state.appendCalls = [];
+    state.appendHandler = null;
+    state.recorderListeners.clear();
+    setActiveLocale('vi');
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    restoreWindowDispatch();
+  });
+
+  async function mountWithProviders(node: ReactNode, locale: 'vi' | 'en' = 'vi') {
+    const body = domHarness.installScopedDom();
+    installWindowEventBridge();
+    setActiveLocale(locale);
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    const render = async (nextNode: ReactNode) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.queryClient}>
+            <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
+              {nextNode}
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flushAsync();
+    };
+    await render(node);
+    return { container, render };
+  }
+
+  it('does not mount MeetingLiveMarkersBar inside MeetingLiveAudioWatchdog when meetingId is null (standalone watchdog safe)', async () => {
+    const body = domHarness.installScopedDom();
+    installWindowEventBridge();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    // Mounted intentionally WITHOUT QueryClientProvider, matching standalone watchdog tests.
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+          <MeetingLiveAudioWatchdog phase="recording" stream={null} />
+        </IntlProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(container.querySelector('[data-testid="live-audio-meter"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="live-markers-bar"]')).toBeNull();
+  });
+
+  it('supports 1-click markers, Alt+1..5 hotkeys (macOS e.code + IME/repeat guard), Enter note submit, FIFO queue, cache update, and CustomEvent dispatch', async () => {
+    state.meetingId = MEETING_A;
+    state.notesBodyByMeeting[MEETING_A] = { body: '', updatedAt: null };
+
+    const d1 = createDeferred<NotesAppended>();
+    const d2 = createDeferred<NotesAppended>();
+    const d3 = createDeferred<NotesAppended>();
+    let callNum = 0;
+    state.appendHandler = async () => {
+      callNum += 1;
+      if (callNum === 1) return d1.promise;
+      if (callNum === 2) return d2.promise;
+      return d3.promise;
+    };
+
+    const { container } = await mountWithProviders(<MeetingLiveAudioWatchdog phase="recording" stream={null} />, 'vi');
+
+    const bar = container.querySelector('[data-testid="live-markers-bar"]');
+    expect(bar).not.toBeNull();
+    expect(state.notesGetCalls).toBe(1);
+
+    // Every 1-click marker button has min-h-11 and aria-keyshortcuts="Alt+1..5".
+    const expectedShortcuts = [
+      ['decision', 'Alt+1'],
+      ['pricing', 'Alt+2'],
+      ['action', 'Alt+3'],
+      ['risk', 'Alt+4'],
+      ['question', 'Alt+5'],
+    ] as const;
+    for (const [id, shortcut] of expectedShortcuts) {
+      const btn = container.querySelector(`[data-testid="live-marker-btn-${id}"]`);
+      expect(btn).not.toBeNull();
+      expect(btn!.className).toContain('min-h-11');
+      expect(btn!.getAttribute('aria-keyshortcuts')).toBe(shortcut);
+    }
+
+    // Collapsible Alt+1..5 shortcut legend toggles cleanly.
+    const legendToggle = container.querySelector('[data-testid="live-markers-legend-toggle"]')!;
+    expect(legendToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="live-markers-legend"]')).toBeNull();
+    await act(async () => {
+      clickNode(legendToggle);
+    });
+    expect(legendToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-testid="live-markers-legend"]')).not.toBeNull();
+
+    // IME composing and repeat events are ignored.
+    await act(async () => {
+      const imeResult = fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1', isComposing: true });
+      const repeatResult = fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1', repeat: true });
+      expect(imeResult.prevented).toBe(false);
+      expect(repeatResult.prevented).toBe(false);
+    });
+    expect(state.appendCalls).toHaveLength(0);
+
+    // Rapid burst: 1-click Decision -> macOS Option+2 Pricing -> note input + Enter submit (attaches to active Pricing).
+    const noteInput = container.querySelector('[data-testid="live-markers-note-input"]')!;
+    expect(noteInput.getAttribute('maxlength')).toBe('500');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-marker-btn-decision"]'));
+    });
+    state.elapsedMs = 90_000;
+    await act(async () => {
+      const macOpt2 = fireWindowKeydown({ altKey: true, key: '™', code: 'Digit2' });
+      expect(macOpt2.prevented).toBe(true);
+    });
+    state.elapsedMs = 125_000;
+    await act(async () => {
+      typeInput(noteInput, '  Chiết khấu 15%  ');
+    });
+    await act(async () => {
+      noteInput.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, cancelable: true });
+    });
+
+    // Strict FIFO: only the first request is in flight until resolved.
+    expect(state.appendCalls).toEqual([
+      { meetingId: MEETING_A, elapsedSeconds: 65, text: '[Quyết định]' },
+    ]);
+    expect(noteInput.value).toBe('');
+
+    // Resolve #1 -> #2 starts, cache & CustomEvent updated.
+    d1.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:01:05.000Z' });
+    await flushAsync();
+    expect(state.appendCalls).toHaveLength(2);
+    expect(state.appendCalls[1]).toEqual({ meetingId: MEETING_A, elapsedSeconds: 90, text: '[Giá/Chốt]' });
+
+    // Resolve #2 -> #3 starts.
+    d2.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:01:30.000Z' });
+    await flushAsync();
+    expect(state.appendCalls).toHaveLength(3);
+    expect(state.appendCalls[2]).toEqual({
+      meetingId: MEETING_A,
+      elapsedSeconds: 125,
+      text: '[Giá/Chốt] Chiết khấu 15%',
+    });
+
+    // Resolve #3 -> all 3 persisted in notesGet cache and dispatched via CustomEvent.
+    d3.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:02:05.000Z' });
+    await flushAsync();
+
+    expect(dispatchedMarkerEvents).toEqual([
+      { meetingId: MEETING_A, line: '[01:05] [Quyết định]', updatedAt: '2026-12-25T10:01:05.000Z' },
+      { meetingId: MEETING_A, line: '[01:30] [Giá/Chốt]', updatedAt: '2026-12-25T10:01:30.000Z' },
+      { meetingId: MEETING_A, line: '[02:05] [Giá/Chốt] Chiết khấu 15%', updatedAt: '2026-12-25T10:02:05.000Z' },
+    ]);
+
+    const cached = state.queryClient.getQueryData<{ body: string; updatedAt: string }>([
+      'meetings',
+      'results',
+      'notesGet',
+      { meetingId: MEETING_A },
+    ]);
+    expect(cached?.body).toBe(
+      '[01:05] [Quyết định]\n[01:30] [Giá/Chốt]\n[02:05] [Giá/Chốt] Chiết khấu 15%',
+    );
+    expect(cached?.updatedAt).toBe('2026-12-25T10:02:05.000Z');
+    // Zero extra polling refetches of notesGet.
+    expect(state.notesGetCalls).toBe(1);
+
+    // Polite live status announcement and live timeline strip filter counts.
+    const status = container.querySelector('[data-testid="live-markers-status"]')!;
+    expect(status.getAttribute('role')).toBe('status');
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    expect(status.textContent).toContain('[02:05]');
+
+    expect(container.querySelector('[data-testid="live-markers-filter-all"]')!.textContent).toBe('Tất cả (3)');
+    expect(container.querySelector('[data-testid="live-markers-filter-pricing"]')!.textContent).toBe('Giá/Chốt (2)');
+    expect(container.querySelector('[data-testid="live-markers-filter-decision"]')!.textContent).toBe('Quyết định (1)');
+    expect(container.querySelectorAll('[data-testid="live-marker-pill"]')).toHaveLength(3);
+
+    // Filter live timeline to pricing -> shows only 2 pricing pills.
+    const pricingFilter = container.querySelector('[data-testid="live-markers-filter-pricing"]')!;
+    expect(pricingFilter.className).toContain('min-h-11');
+    await act(async () => {
+      clickNode(pricingFilter);
+    });
+    expect(pricingFilter.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelectorAll('[data-testid="live-marker-pill"]')).toHaveLength(2);
+  });
+
+  it('discards stale completions on org/meeting switch and surfaces NOTES_TOO_LONG in role="alert"', async () => {
+    state.meetingId = MEETING_A;
+    state.notesBodyByMeeting[MEETING_A] = { body: '', updatedAt: null };
+    state.notesBodyByMeeting[MEETING_B] = { body: '', updatedAt: null };
+
+    const slowOld = createDeferred<NotesAppended>();
+    state.appendHandler = async (input) => {
+      if (input.meetingId === MEETING_A) return slowOld.promise;
+      throw Object.assign(new Error('NOTES_TOO_LONG'), { code: 'NOTES_TOO_LONG' });
+    };
+
+    const { container } = await mountWithProviders(<MeetingLiveAudioWatchdog phase="paused" stream={null} />, 'vi');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-marker-btn-risk"]'));
+    });
+    expect(state.appendCalls).toHaveLength(1);
+
+    // Switch org & meeting while MEETING_A append is still pending.
+    state.slug = 'org-b';
+    state.meetingId = MEETING_B;
+    await act(async () => {
+      notifyRecorder();
+    });
+    await flushAsync();
+
+    // Resolving the stale MEETING_A append must NOT dispatch or pollute MEETING_B.
+    slowOld.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:10:00.000Z' });
+    await flushAsync();
+    expect(dispatchedMarkerEvents).toHaveLength(0);
+    expect(container.querySelector('[data-testid="live-markers-timeline"]')).toBeNull();
+
+    // Trigger NOTES_TOO_LONG on MEETING_B -> surfaced cleanly in role="alert".
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-marker-btn-action"]'));
+    });
+    await flushAsync();
+    const alert = container.querySelector('[data-testid="live-markers-error"]');
+    expect(alert).not.toBeNull();
+    expect(alert!.getAttribute('role')).toBe('alert');
+    expect(alert!.textContent).toContain('giới hạn tối đa');
+  });
+
+  it('mounts MeetingNotesMarkerStrip inside MeetingNotes when onSeek is provided and categorized markers exist, preserving meeting-notes-timestamps', async () => {
+    const bodyWithMarkers = [
+      '[00:15] [Quyết định] Chốt gói Pro 12 tháng',
+      '[01:20] [Risk] Chờ phê duyệt pháp lý <img src=x onerror=alert(1)>',
+      '[02:10] [Decision] Kickoff thứ hai',
+      '[03:05] [Quan trọng] Khách đề xuất demo thêm',
+      '[04:00] Ghi chú tự do không có thẻ',
+    ].join('\n');
+    state.notesBodyByMeeting[MEETING_A] = {
+      body: bodyWithMarkers,
+      updatedAt: '2026-12-25T11:00:00.000Z',
+    };
+
+    const seekCalls: number[] = [];
+    const { container, render } = await mountWithProviders(
+      <MeetingNotes meetingId={MEETING_A} onSeek={(sec) => seekCalls.push(sec)} />,
+      'vi',
+    );
+
+    // Upgraded marker strip is rendered alongside preserved timestamps block.
+    const strip = container.querySelector('[data-testid="meeting-notes-marker-strip"]');
+    expect(strip).not.toBeNull();
+    expect(container.querySelector('[data-testid="meeting-notes-timestamps"]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-testid="notes-timestamp-seek"]').length).toBeGreaterThanOrEqual(5);
+
+    expect(container.querySelector('[data-testid="notes-marker-filter-all"]')!.textContent).toBe('Tất cả (4)');
+    expect(container.querySelector('[data-testid="notes-marker-filter-decision"]')!.textContent).toBe('Quyết định (2)');
+    expect(container.querySelector('[data-testid="notes-marker-filter-risk"]')!.textContent).toBe('Rủi ro (1)');
+    expect(container.querySelector('[data-testid="notes-marker-filter-important"]')!.textContent).toBe('Quan trọng (1)');
+
+    // Filter to risk -> only the 1 risk marker pill remains and calls onSeek(80).
+    const riskFilter = container.querySelector('[data-testid="notes-marker-filter-risk"]')!;
+    expect(riskFilter.className).toContain('min-h-11');
+    await act(async () => {
+      clickNode(riskFilter);
+    });
+    expect(riskFilter.getAttribute('aria-pressed')).toBe('true');
+
+    const seekButtons = container.querySelectorAll('[data-testid="notes-marker-seek"]');
+    expect(seekButtons).toHaveLength(1);
+    expect(seekButtons[0]!.className).toContain('min-h-11');
+    expect(seekButtons[0]!.textContent).toContain('[01:20]');
+    expect(seekButtons[0]!.textContent).toContain('<img src=x onerror=alert(1)>');
+    expect(container.querySelector('img')).toBeNull();
+
+    await act(async () => {
+      clickNode(seekButtons[0]);
+    });
+    expect(seekCalls).toEqual([80]);
+
+    // Without onSeek -> MeetingNotesMarkerStrip is hidden.
+    await render(<MeetingNotes meetingId={MEETING_A} />);
+    expect(container.querySelector('[data-testid="meeting-notes-marker-strip"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-notes-timestamps"]')).toBeNull();
+
+    // Vy-only & AI-off check: zero coworker chat buttons.
+    expect(container.textContent).not.toMatch(/Hỏi\s+(?:Ly|Uy|Dy|My|Ty|Vy)/i);
+  });
+});

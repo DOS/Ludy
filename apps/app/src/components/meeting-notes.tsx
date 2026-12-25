@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy
 import { Textarea } from '@ludy/ui/components/textarea';
 import { NOTES_BODY_MAX, type MinutesTemplateCopy } from '@ludy/kernel-contract';
 import { ErrorText, LoadError } from './ui.tsx';
+import { MeetingNotesMarkerStrip } from './meeting-live-markers.tsx';
 import { codeText, sectionHeadingText } from './meeting-results.tsx';
 import { cleanTranscriptText, clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -633,6 +634,7 @@ export function MeetingNotes({
           </span>
           <span className="text-xs text-muted-foreground">{t('notes.workbench.saveShortcut')}</span>
         </div>
+        {onSeek && <MeetingNotesMarkerStrip body={cleanText} onSeek={onSeek} resetKey={scope} />}
         {hasTimestampTokens && onSeek && (
           <div className="space-y-1 rounded-md border border-border bg-muted/30 p-3 text-sm" data-testid="meeting-notes-timestamps">
             <p className="text-xs font-medium text-muted-foreground">{t('notes.timestampsTitle')}</p>

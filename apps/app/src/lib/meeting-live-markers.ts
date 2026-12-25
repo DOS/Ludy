@@ -1,0 +1,720 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure domain helpers for Web 1-Click Live Moment Markers & Keyboard Shortcuts During Recording (#12745):
+// 5 canonical markers (Alt+1..5 with macOS e.code fallback & IME guard), local VI/EN copy,
+// astral-safe NOTES_APPEND_TEXT_MAX formatter & sanitizer, linear-time ReDoS-safe marker parser,
+// category count/filter helpers, scoped FIFO single-flight queue, and cross-slice event dispatcher.
+// Zero RPCs; works 100% with AI off.
+import { NOTES_APPEND_TEXT_MAX } from '@ludy/kernel-contract';
+import { isImeComposing, type ImeKeyboardEventLike } from './ime.ts';
+import { foldWord } from './search-fold.ts';
+
+export type LiveMarkerLocale = 'vi' | 'en';
+
+export const LIVE_MARKER_IDS = ['decision', 'pricing', 'action', 'risk', 'question'] as const;
+export type LiveMarkerId = (typeof LIVE_MARKER_IDS)[number];
+
+export type ParsedLiveMarkerCategory = LiveMarkerId | 'important';
+export type LiveMarkerFilter = 'all' | ParsedLiveMarkerCategory;
+
+export const PARSED_LIVE_MARKER_CATEGORIES: readonly ParsedLiveMarkerCategory[] = Object.freeze([
+  'decision',
+  'pricing',
+  'action',
+  'risk',
+  'question',
+  'important',
+]);
+
+export const MEETING_LIVE_MARKER_APPENDED_EVENT = 'ludy:meeting-live-marker-appended' as const;
+export const LIVE_MARKER_ELAPSED_MAX_SECONDS = 86_400;
+export const MAX_RENDERED_LIVE_MARKERS = 100;
+
+export interface LiveMarkerDefinition {
+  readonly id: LiveMarkerId;
+  readonly digit: '1' | '2' | '3' | '4' | '5';
+  readonly code: 'Digit1' | 'Digit2' | 'Digit3' | 'Digit4' | 'Digit5';
+  readonly shortcut: 'Alt+1' | 'Alt+2' | 'Alt+3' | 'Alt+4' | 'Alt+5';
+  readonly label: Readonly<Record<LiveMarkerLocale, string>>;
+}
+
+export const LIVE_MARKER_CATALOG: readonly LiveMarkerDefinition[] = Object.freeze([
+  Object.freeze({
+    id: 'decision',
+    digit: '1',
+    code: 'Digit1',
+    shortcut: 'Alt+1',
+    label: Object.freeze({ vi: 'Quyết định', en: 'Decision' }),
+  }),
+  Object.freeze({
+    id: 'pricing',
+    digit: '2',
+    code: 'Digit2',
+    shortcut: 'Alt+2',
+    label: Object.freeze({ vi: 'Giá/Chốt', en: 'Pricing/Deal' }),
+  }),
+  Object.freeze({
+    id: 'action',
+    digit: '3',
+    code: 'Digit3',
+    shortcut: 'Alt+3',
+    label: Object.freeze({ vi: 'Việc cần làm', en: 'Action' }),
+  }),
+  Object.freeze({
+    id: 'risk',
+    digit: '4',
+    code: 'Digit4',
+    shortcut: 'Alt+4',
+    label: Object.freeze({ vi: 'Rủi ro', en: 'Risk' }),
+  }),
+  Object.freeze({
+    id: 'question',
+    digit: '5',
+    code: 'Digit5',
+    shortcut: 'Alt+5',
+    label: Object.freeze({ vi: 'Câu hỏi', en: 'Question' }),
+  }),
+]);
+
+const LIVE_MARKER_BY_ID: Readonly<Record<LiveMarkerId, LiveMarkerDefinition>> = Object.freeze({
+  decision: LIVE_MARKER_CATALOG[0]!,
+  pricing: LIVE_MARKER_CATALOG[1]!,
+  action: LIVE_MARKER_CATALOG[2]!,
+  risk: LIVE_MARKER_CATALOG[3]!,
+  question: LIVE_MARKER_CATALOG[4]!,
+});
+
+export const LIVE_MARKER_CATEGORY_LABELS: Readonly<
+  Record<ParsedLiveMarkerCategory, Readonly<Record<LiveMarkerLocale, string>>>
+> = Object.freeze({
+  decision: LIVE_MARKER_BY_ID.decision.label,
+  pricing: LIVE_MARKER_BY_ID.pricing.label,
+  action: LIVE_MARKER_BY_ID.action.label,
+  risk: LIVE_MARKER_BY_ID.risk.label,
+  question: LIVE_MARKER_BY_ID.question.label,
+  important: Object.freeze({ vi: 'Quan trọng', en: 'Important' }),
+});
+
+export interface LiveMarkerCopy {
+  readonly barTitle: string;
+  readonly chipsGroupLabel: string;
+  readonly legendToggleShow: string;
+  readonly legendToggleHide: string;
+  readonly legendHeading: string;
+  readonly legendHint: string;
+  readonly noteInputLabel: string;
+  readonly noteInputPlaceholder: (activeMarkerLabel: string) => string;
+  readonly savingCount: (count: number) => string;
+  readonly savedAnnouncement: (label: string, timeLabel: string) => string;
+  readonly notesTooLongError: string;
+  readonly timelineHeading: string;
+  readonly filterGroupLabel: string;
+  readonly filterAll: (count: number) => string;
+  readonly filterCategory: (label: string, count: number) => string;
+  readonly hiddenMarkersNotice: (hidden: number, shown: number) => string;
+  readonly postMeetingHiddenNotice: (hidden: number, shown: number) => string;
+  readonly postMeetingTitle: string;
+  readonly seekMarkerLabel: (timeLabel: string, categoryLabel: string, note: string) => string;
+}
+
+export const LIVE_MARKER_COPY: Readonly<Record<LiveMarkerLocale, LiveMarkerCopy>> = Object.freeze({
+  vi: Object.freeze({
+    barTitle: 'Đánh dấu khoảnh khắc',
+    chipsGroupLabel: 'Nút đánh dấu khoảnh khắc cuộc họp',
+    legendToggleShow: 'Phím tắt Alt+1..5',
+    legendToggleHide: 'Ẩn phím tắt',
+    legendHeading: 'Phím tắt gắn mốc nhanh khi đang ghi:',
+    legendHint: 'Nhập ghi chú ngắn rồi nhấn nút mốc hoặc Enter để gắn ngay theo thời điểm hiện tại.',
+    noteInputLabel: 'Ghi chú ngắn kèm mốc tiếp theo',
+    noteInputPlaceholder: (activeMarkerLabel) =>
+      `Ghi nhanh kèm mốc (tuỳ chọn, Enter để gắn ${activeMarkerLabel})...`,
+    savingCount: (count) => `Đang lưu ${count} mốc...`,
+    savedAnnouncement: (label, timeLabel) => `Đã gắn mốc ${label} tại ${timeLabel}.`,
+    notesTooLongError: 'Ghi chú đã đạt giới hạn tối đa nên chưa thể gắn thêm mốc.',
+    timelineHeading: 'Mốc đã gắn trong cuộc họp',
+    filterGroupLabel: 'Lọc mốc khoảnh khắc theo loại',
+    filterAll: (count) => `Tất cả (${count})`,
+    filterCategory: (label, count) => `${label} (${count})`,
+    hiddenMarkersNotice: (hidden, shown) => `Đang hiện ${shown} mốc mới nhất (ẩn ${hidden} mốc cũ hơn).`,
+    postMeetingHiddenNotice: (hidden, shown) => `Đang hiện ${shown} mốc đầu tiên (còn ${hidden} mốc nữa).`,
+    postMeetingTitle: 'Mốc khoảnh khắc đã gắn',
+    seekMarkerLabel: (timeLabel, categoryLabel, note) =>
+      note !== ''
+        ? `Nhảy tới ${timeLabel} (${categoryLabel}): ${note}`
+        : `Nhảy tới ${timeLabel} (${categoryLabel})`,
+  }),
+  en: Object.freeze({
+    barTitle: 'Moment markers',
+    chipsGroupLabel: 'Live meeting moment markers',
+    legendToggleShow: 'Shortcuts Alt+1..5',
+    legendToggleHide: 'Hide shortcuts',
+    legendHeading: 'Quick live marker shortcuts while recording:',
+    legendHint: 'Type an optional short note, then click a marker or press Enter to tag the current timestamp.',
+    noteInputLabel: 'Optional short note for next marker',
+    noteInputPlaceholder: (activeMarkerLabel) =>
+      `Optional short note (press Enter to tag ${activeMarkerLabel})...`,
+    savingCount: (count) => `Saving ${count} ${count === 1 ? 'marker' : 'markers'}...`,
+    savedAnnouncement: (label, timeLabel) => `Tagged ${label} at ${timeLabel}.`,
+    notesTooLongError: 'Notes reached the maximum length, so no additional markers can be appended.',
+    timelineHeading: 'Tagged moments in this recording',
+    filterGroupLabel: 'Filter moment markers by category',
+    filterAll: (count) => `All (${count})`,
+    filterCategory: (label, count) => `${label} (${count})`,
+    hiddenMarkersNotice: (hidden, shown) => `Showing latest ${shown} markers (${hidden} earlier hidden).`,
+    postMeetingHiddenNotice: (hidden, shown) => `Showing first ${shown} markers (${hidden} more not shown).`,
+    postMeetingTitle: 'Tagged moments',
+    seekMarkerLabel: (timeLabel, categoryLabel, note) =>
+      note !== ''
+        ? `Jump to ${timeLabel} (${categoryLabel}): ${note}`
+        : `Jump to ${timeLabel} (${categoryLabel})`,
+  }),
+});
+
+const ENGLISH_BCP47_RE = /^en(?:[-_][a-z0-9]{1,8})*$/i;
+const INLINE_BREAK_RE = /[\r\n\t\v\f\u0085\u2028\u2029]+/g;
+const UNSAFE_INLINE_RE =
+  /(?:[\p{Cc}\p{Cf}\u{E0000}-\u{E007F}]|\u034F|\u115F|\u1160|\u180E|\u2800|\u3164|\uFFA0|[\uFFF9-\uFFFB])+/gu;
+const ERROR_CHAIN_MAX = 5;
+
+const DIGIT_TO_MARKER: Readonly<Record<string, LiveMarkerId>> = Object.freeze({
+  '1': 'decision',
+  '2': 'pricing',
+  '3': 'action',
+  '4': 'risk',
+  '5': 'question',
+});
+
+const CODE_TO_MARKER: Readonly<Record<string, LiveMarkerId>> = Object.freeze({
+  Digit1: 'decision',
+  Digit2: 'pricing',
+  Digit3: 'action',
+  Digit4: 'risk',
+  Digit5: 'question',
+});
+
+const TAG_ALIASES: Readonly<Record<string, ParsedLiveMarkerCategory>> = Object.freeze({
+  'quyet dinh': 'decision',
+  decision: 'decision',
+  'gia/chot': 'pricing',
+  'gia / chot': 'pricing',
+  'pricing/deal': 'pricing',
+  'pricing / deal': 'pricing',
+  pricing: 'pricing',
+  'viec can lam': 'action',
+  action: 'action',
+  'action item': 'action',
+  'rui ro': 'risk',
+  risk: 'risk',
+  'cau hoi': 'question',
+  question: 'question',
+  'quan trong': 'important',
+  important: 'important',
+});
+
+/** Resolves a BCP-47 locale string to `'en'` or `'vi'` (defaults to `'vi'`). */
+export function resolveLiveMarkerLocale(locale: unknown): LiveMarkerLocale {
+  if (typeof locale !== 'string') return 'vi';
+  const cleaned = sanitizeLiveMarkerText(locale);
+  return ENGLISH_BCP47_RE.test(cleaned) ? 'en' : 'vi';
+}
+
+export function getLiveMarkerDefinition(id: LiveMarkerId): LiveMarkerDefinition {
+  return LIVE_MARKER_BY_ID[id];
+}
+
+export function getParsedMarkerCategoryLabel(category: ParsedLiveMarkerCategory, locale: LiveMarkerLocale): string {
+  return LIVE_MARKER_CATEGORY_LABELS[category][locale];
+}
+
+/** Strips lone UTF-16 surrogates in linear time without regex lookbehind. */
+export function stripLoneSurrogates(value: string): string {
+  if (typeof value !== 'string' || value === '') return '';
+  let out = '';
+  let sliceStart = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      out += value.slice(sliceStart, i);
+      sliceStart = i + 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      out += value.slice(sliceStart, i);
+      sliceStart = i + 1;
+    }
+  }
+  if (sliceStart === 0) return value;
+  return out + value.slice(sliceStart);
+}
+
+/**
+ * Sanitizes single-line live marker text: removes lone surrogates, control chars, bidi/format chars,
+ * Unicode tag block code points, and invisible fillers, composes Vietnamese text to NFC, and collapses spaces.
+ */
+export function sanitizeLiveMarkerText(raw: string): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  return stripLoneSurrogates(raw)
+    .replace(INLINE_BREAK_RE, ' ')
+    .replace(UNSAFE_INLINE_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+/** Clamps elapsed milliseconds into valid `zNotesAppend.elapsedSeconds` integers in `[0, 86400]`. */
+export function clampMarkerElapsedSeconds(elapsedMs: number): number {
+  if (typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return 0;
+  return Math.min(LIVE_MARKER_ELAPSED_MAX_SECONDS, Math.floor(elapsedMs / 1000));
+}
+
+/** Formats elapsed seconds as `[mm:ss]` (or `[h:mm:ss]` when >= 3600s), matching server `meetings.notes.append`. */
+export function formatMarkerClock(elapsedSeconds: number): string {
+  const safeSeconds =
+    typeof elapsedSeconds === 'number' && Number.isFinite(elapsedSeconds) && elapsedSeconds > 0
+      ? Math.min(LIVE_MARKER_ELAPSED_MAX_SECONDS, Math.floor(elapsedSeconds))
+      : 0;
+  const h = Math.floor(safeSeconds / 3600);
+  const m = Math.floor((safeSeconds % 3600) / 60);
+  const s = safeSeconds % 60;
+  const two = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `[${h}:${two(m)}:${two(s)}]` : `[${two(m)}:${two(s)}]`;
+}
+
+/**
+ * Truncates `text` to at most `maxLength` UTF-16 code units without ever splitting a surrogate pair
+ * (passes Zod `z.string().max(NOTES_APPEND_TEXT_MAX)` while staying astral-safe).
+ */
+export function boundTextToMaxUtf16AstralSafe(text: string, maxLength: number): string {
+  if (typeof text !== 'string' || text === '' || !Number.isFinite(maxLength) || maxLength <= 0) return '';
+  const limit = Math.floor(maxLength);
+  if (text.length <= limit) return text;
+  let out = '';
+  for (const ch of text) {
+    if (out.length + ch.length > limit) break;
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * Formats the `text` payload sent to `orpc.meetings.notesAppend`: `[Tag]` or `[Tag] <cleanNote>`,
+ * sanitized and astral-safely bounded to `NOTES_APPEND_TEXT_MAX`.
+ */
+export function formatLiveMarkerAppendText(
+  markerId: LiveMarkerId,
+  locale: LiveMarkerLocale,
+  note?: string | undefined,
+): string {
+  const def = LIVE_MARKER_BY_ID[markerId];
+  const prefix = `[${def.label[locale]}]`;
+  const cleanNote = sanitizeLiveMarkerText(note ?? '');
+  if (cleanNote === '') return prefix;
+  const combined = `${prefix} ${cleanNote}`;
+  const bounded = boundTextToMaxUtf16AstralSafe(combined, NOTES_APPEND_TEXT_MAX).trimEnd();
+  return bounded.length >= prefix.length ? bounded : prefix;
+}
+
+/** Formats the exact timestamped note line persisted by server `meetings.notes.append`. */
+export function formatLiveMarkerNoteLine(elapsedSeconds: number, appendText: string): string {
+  const stamp = formatMarkerClock(elapsedSeconds);
+  const clean = sanitizeLiveMarkerText(appendText);
+  return `${stamp} ${clean || '\u2605'}`;
+}
+
+/** Appends one persisted line to an existing notes body, matching server `meetings.notes.append`. */
+export function appendLineToNotesBody(existingBody: string, line: string): string {
+  if (typeof existingBody !== 'string' || existingBody === '') return line;
+  return `${existingBody}\n${line}`;
+}
+
+export interface LiveMarkerKeyEventLike extends ImeKeyboardEventLike {
+  altKey?: boolean | undefined;
+  ctrlKey?: boolean | undefined;
+  metaKey?: boolean | undefined;
+  shiftKey?: boolean | undefined;
+  repeat?: boolean | undefined;
+  key?: string | undefined;
+  code?: string | undefined;
+}
+
+/**
+ * Matches `Alt+1`..`Alt+5` shortcuts, enforcing `!ctrlKey && !metaKey && !shiftKey && !repeat && !isImeComposing`,
+ * with `e.code` (`Digit1`..`Digit5`) fallback for macOS Option-key symbol output.
+ */
+export function matchLiveMarkerShortcut(event: LiveMarkerKeyEventLike | null | undefined): LiveMarkerId | null {
+  if (!event || event.altKey !== true) return null;
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.repeat) return null;
+  if (isImeComposing(event)) return null;
+  if (typeof event.key === 'string' && Object.hasOwn(DIGIT_TO_MARKER, event.key)) {
+    return DIGIT_TO_MARKER[event.key] ?? null;
+  }
+  if (typeof event.code === 'string' && Object.hasOwn(CODE_TO_MARKER, event.code)) {
+    return CODE_TO_MARKER[event.code] ?? null;
+  }
+  return null;
+}
+
+export interface LiveMomentMarker {
+  readonly id: string;
+  readonly lineIndex: number;
+  readonly timeLabel: string;
+  readonly seconds: number;
+  readonly category: ParsedLiveMarkerCategory;
+  readonly rawTag: string;
+  readonly note: string;
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function parseAsciiUint(text: string, start: number, end: number): number | null {
+  if (end <= start) return null;
+  let value = 0;
+  for (let i = start; i < end; i += 1) {
+    const code = text.charCodeAt(i);
+    if (!isAsciiDigit(code)) return null;
+    value = value * 10 + (code - 48);
+  }
+  return value;
+}
+
+function parseBracketedClockSeconds(raw: string): number | null {
+  const len = raw.length;
+  if (len < 4 || len > 10) return null;
+  const firstColon = raw.indexOf(':');
+  if (firstColon < 1 || firstColon > 3) return null;
+  const secondColon = raw.indexOf(':', firstColon + 1);
+  if (secondColon === -1) {
+    if (len - (firstColon + 1) !== 2) return null;
+    const minutes = parseAsciiUint(raw, 0, firstColon);
+    const seconds = parseAsciiUint(raw, firstColon + 1, len);
+    if (minutes === null || seconds === null || seconds >= 60) return null;
+    const total = minutes * 60 + seconds;
+    return total <= LIVE_MARKER_ELAPSED_MAX_SECONDS ? total : null;
+  }
+  if (raw.indexOf(':', secondColon + 1) !== -1) return null;
+  if (firstColon > 2 || secondColon - (firstColon + 1) !== 2 || len - (secondColon + 1) !== 2) return null;
+  const hours = parseAsciiUint(raw, 0, firstColon);
+  const minutes = parseAsciiUint(raw, firstColon + 1, secondColon);
+  const seconds = parseAsciiUint(raw, secondColon + 1, len);
+  if (hours === null || minutes === null || seconds === null || minutes >= 60 || seconds >= 60) return null;
+  const total = hours * 3600 + minutes * 60 + seconds;
+  return total <= LIVE_MARKER_ELAPSED_MAX_SECONDS ? total : null;
+}
+
+function indexOfCharBounded(text: string, charCode: number, start: number, maxEnd: number): number {
+  for (let i = start; i < maxEnd; i += 1) {
+    if (text.charCodeAt(i) === charCode) return i;
+  }
+  return -1;
+}
+
+/**
+ * Linear-time, ReDoS-safe parser for categorized timestamped moment markers in notes:
+ * `[mm:ss] [Tag] optional note` or `[h:mm:ss] [Tag] optional note`.
+ * Supports all 5 canonical VI/EN tags plus legacy `[Quan trọng]` / `[Important]`.
+ */
+export function extractLiveMomentMarkers(body: string): LiveMomentMarker[] {
+  if (typeof body !== 'string' || body === '') return [];
+  const markers: LiveMomentMarker[] = [];
+  let lineIndex = 0;
+  let lineStart = 0;
+  const bodyLen = body.length;
+
+  while (lineStart <= bodyLen) {
+    let lineEnd = body.indexOf('\n', lineStart);
+    if (lineEnd === -1) lineEnd = bodyLen;
+    let sliceEnd = lineEnd;
+    if (sliceEnd > lineStart && body.charCodeAt(sliceEnd - 1) === 13) {
+      sliceEnd -= 1;
+    }
+
+    let pos = lineStart;
+    while (pos < sliceEnd && (body.charCodeAt(pos) === 32 || body.charCodeAt(pos) === 9)) {
+      pos += 1;
+    }
+
+    if (pos < sliceEnd && body.charCodeAt(pos) === 91) {
+      const closeTime = indexOfCharBounded(body, 93, pos + 1, Math.min(sliceEnd, pos + 13));
+      if (closeTime > pos + 1) {
+        const timeRaw = body.slice(pos + 1, closeTime);
+        const seconds = parseBracketedClockSeconds(timeRaw);
+        if (seconds !== null) {
+          let tagStart = closeTime + 1;
+          while (tagStart < sliceEnd && (body.charCodeAt(tagStart) === 32 || body.charCodeAt(tagStart) === 9)) {
+            tagStart += 1;
+          }
+          if (tagStart > closeTime + 1 && tagStart < sliceEnd && body.charCodeAt(tagStart) === 91) {
+            const closeTag = indexOfCharBounded(body, 93, tagStart + 1, Math.min(sliceEnd, tagStart + 65));
+            if (closeTag > tagStart + 1) {
+              const rawTag = sanitizeLiveMarkerText(body.slice(tagStart + 1, closeTag));
+              if (rawTag !== '') {
+                const folded = foldWord(rawTag);
+                const category = Object.hasOwn(TAG_ALIASES, folded) ? TAG_ALIASES[folded] : undefined;
+                if (category !== undefined) {
+                  const note = sanitizeLiveMarkerText(body.slice(closeTag + 1, sliceEnd));
+                  markers.push({
+                    id: `${lineIndex}:${seconds}:${category}`,
+                    lineIndex,
+                    timeLabel: `[${timeRaw}]`,
+                    seconds,
+                    category,
+                    rawTag,
+                    note,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (lineEnd === bodyLen) break;
+    lineStart = lineEnd + 1;
+    lineIndex += 1;
+  }
+
+  return markers;
+}
+
+export type LiveMarkerCategoryCounts = Readonly<Record<ParsedLiveMarkerCategory, number>> & {
+  readonly all: number;
+};
+
+/** Counts total and per-category parsed markers in one linear pass. */
+export function countLiveMomentMarkers(markers: readonly LiveMomentMarker[]): LiveMarkerCategoryCounts {
+  const counts: Record<ParsedLiveMarkerCategory, number> & { all: number } = {
+    all: 0,
+    decision: 0,
+    pricing: 0,
+    action: 0,
+    risk: 0,
+    question: 0,
+    important: 0,
+  };
+  for (const marker of markers) {
+    counts.all += 1;
+    counts[marker.category] += 1;
+  }
+  return counts;
+}
+
+/** Filters parsed markers by category or `'all'`, returning a fresh array. */
+export function filterLiveMomentMarkers(
+  markers: readonly LiveMomentMarker[],
+  filter: LiveMarkerFilter,
+): LiveMomentMarker[] {
+  if (filter === 'all') return [...markers];
+  return markers.filter((marker) => marker.category === filter);
+}
+
+/** Builds a tenant- and cache-epoch-scoped key for the active recording session. */
+export function buildLiveMarkerScopeKey(
+  slug: string | null | undefined,
+  meetingId: string | null | undefined,
+  cacheEpoch: number,
+): string {
+  return JSON.stringify([(slug ?? '').trim(), cacheEpoch, (meetingId ?? '').trim()]);
+}
+
+export interface SessionMarkerAppend {
+  readonly line: string;
+  readonly updatedAt: string;
+}
+
+function isNewerTimestamp(candidate: string, baseline: string | null | undefined): boolean {
+  if (typeof baseline !== 'string' || baseline === '') return true;
+  const candidateMs = Date.parse(candidate);
+  const baselineMs = Date.parse(baseline);
+  if (Number.isFinite(candidateMs) && Number.isFinite(baselineMs)) {
+    return candidateMs > baselineMs;
+  }
+  return candidate > baseline;
+}
+
+/**
+ * Combines cached `notesGet` body with any session appends whose timestamp is newer than `notesGet.updatedAt`,
+ * preventing lost markers if an older initial `notesGet` resolves late while avoiding duplicates after `setQueryData`.
+ */
+export function mergeNotesBodyWithSessionAppends(
+  serverNotes: { body?: string | undefined; updatedAt?: string | null | undefined } | null | undefined,
+  sessionAppends: readonly SessionMarkerAppend[],
+): string {
+  let body = typeof serverNotes?.body === 'string' ? serverNotes.body : '';
+  const serverUpdatedAt = typeof serverNotes?.updatedAt === 'string' ? serverNotes.updatedAt : null;
+  for (const entry of sessionAppends) {
+    if (isNewerTimestamp(entry.updatedAt, serverUpdatedAt)) {
+      body = appendLineToNotesBody(body, entry.line);
+    }
+  }
+  return body;
+}
+
+function readErrorField(value: unknown, field: string): unknown {
+  if (typeof value !== 'object' || value === null) return undefined;
+  try {
+    return (value as Record<string, unknown>)[field];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Checks whether an error carries `code` directly, in `data`, or along its `cause` chain. */
+export function hasLiveMarkerErrorCode(error: unknown, code: string): boolean {
+  let current = error;
+  for (let depth = 0; depth < ERROR_CHAIN_MAX && current !== undefined && current !== null; depth += 1) {
+    if (readErrorField(current, 'code') === code || readErrorField(readErrorField(current, 'data'), 'code') === code) {
+      return true;
+    }
+    current = readErrorField(current, 'cause');
+  }
+  return false;
+}
+
+export interface ScopedFifoQueueState {
+  readonly pendingCount: number;
+  readonly running: boolean;
+}
+
+export interface ScopedFifoQueueOptions<TJob, TResult> {
+  readonly initialScopeKey: string;
+  readonly getCurrentScopeKey: () => string;
+  readonly run: (job: TJob, scopeKey: string) => Promise<TResult>;
+  readonly onSuccess?: ((result: TResult, job: TJob, scopeKey: string) => void) | undefined;
+  readonly onError?: ((error: unknown, job: TJob, scopeKey: string) => 'continue' | 'clear' | void) | undefined;
+  readonly onStateChange?: ((state: ScopedFifoQueueState) => void) | undefined;
+}
+
+export interface ScopedFifoQueue<TJob> {
+  readonly enqueue: (job: TJob) => void;
+  readonly reset: (nextScopeKey: string) => void;
+  readonly dispose: () => void;
+  readonly getScopeKey: () => string;
+  readonly getPendingCount: () => number;
+  readonly isRunning: () => boolean;
+}
+
+/**
+ * Serializes rapid writes in strict FIFO order bound to a `(slug, meetingId)` scope/epoch.
+ * On scope reset or disposal, queued items are dropped and stale in-flight completions are discarded silently,
+ * while a new scope can drain immediately without waiting on an abandoned prior-epoch request.
+ */
+export function createScopedFifoQueue<TJob, TResult>(
+  options: ScopedFifoQueueOptions<TJob, TResult>,
+): ScopedFifoQueue<TJob> {
+  let scopeKey = options.initialScopeKey;
+  let epoch = 0;
+  let activeDrainEpoch: number | null = null;
+  let inFlightEpoch: number | null = null;
+  let disposed = false;
+  const queue: Array<{ job: TJob; scopeKey: string; epoch: number }> = [];
+
+  const getPendingCount = (): number => queue.length + (inFlightEpoch === epoch ? 1 : 0);
+  const isRunning = (): boolean => activeDrainEpoch === epoch;
+
+  const notify = (): void => {
+    if (disposed) return;
+    options.onStateChange?.({
+      pendingCount: getPendingCount(),
+      running: isRunning(),
+    });
+  };
+
+  const resetInternal = (nextScopeKey: string, shouldNotify: boolean): void => {
+    epoch += 1;
+    scopeKey = nextScopeKey;
+    queue.length = 0;
+    activeDrainEpoch = null;
+    inFlightEpoch = null;
+    if (shouldNotify) notify();
+  };
+
+  const drain = async (drainEpoch: number): Promise<void> => {
+    activeDrainEpoch = drainEpoch;
+    notify();
+    try {
+      while (!disposed && epoch === drainEpoch && queue.length > 0) {
+        const item = queue.shift()!;
+        if (item.epoch !== epoch || item.scopeKey !== scopeKey || options.getCurrentScopeKey() !== item.scopeKey) {
+          continue;
+        }
+        inFlightEpoch = drainEpoch;
+        notify();
+        try {
+          const result = await options.run(item.job, item.scopeKey);
+          if (inFlightEpoch === drainEpoch) inFlightEpoch = null;
+          if (disposed || item.epoch !== epoch || item.scopeKey !== scopeKey || options.getCurrentScopeKey() !== item.scopeKey) {
+            return;
+          }
+          options.onSuccess?.(result, item.job, item.scopeKey);
+        } catch (error) {
+          if (inFlightEpoch === drainEpoch) inFlightEpoch = null;
+          if (disposed || item.epoch !== epoch || item.scopeKey !== scopeKey || options.getCurrentScopeKey() !== item.scopeKey) {
+            return;
+          }
+          const action = options.onError?.(error, item.job, item.scopeKey);
+          if (action === 'clear' && epoch === drainEpoch) {
+            queue.length = 0;
+          }
+        }
+        if (!disposed && epoch === drainEpoch) notify();
+      }
+    } finally {
+      if (inFlightEpoch === drainEpoch) inFlightEpoch = null;
+      if (activeDrainEpoch === drainEpoch) activeDrainEpoch = null;
+      if (!disposed && epoch === drainEpoch) notify();
+    }
+  };
+
+  return {
+    enqueue(job: TJob): void {
+      if (disposed) return;
+      const liveScope = options.getCurrentScopeKey();
+      if (liveScope !== scopeKey) {
+        resetInternal(liveScope, false);
+      }
+      queue.push({ job, scopeKey, epoch });
+      if (activeDrainEpoch !== epoch) {
+        void drain(epoch);
+      } else {
+        notify();
+      }
+    },
+    reset(nextScopeKey: string): void {
+      if (disposed) return;
+      resetInternal(nextScopeKey, true);
+    },
+    dispose(): void {
+      disposed = true;
+      epoch += 1;
+      queue.length = 0;
+      activeDrainEpoch = null;
+      inFlightEpoch = null;
+    },
+    getScopeKey(): string {
+      return scopeKey;
+    },
+    getPendingCount,
+    isRunning,
+  };
+}
+
+export interface MeetingLiveMarkerAppendedDetail {
+  readonly meetingId: string;
+  readonly line: string;
+  readonly updatedAt: string;
+}
+
+/** Dispatches the cross-slice event so `LiveScratchpad` rebases `basedOn` without `NOTES_STALE`. */
+export function dispatchMeetingLiveMarkerAppended(detail: MeetingLiveMarkerAppendedDetail): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {
+    return;
+  }
+  window.dispatchEvent(new CustomEvent<MeetingLiveMarkerAppendedDetail>(MEETING_LIVE_MARKER_APPENDED_EVENT, { detail }));
+}

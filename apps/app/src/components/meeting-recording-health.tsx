@@ -3,7 +3,7 @@
 // watchdog, and upgraded interrupted-recording summary for /$slug/meetings/record (#12632).
 // Self-contained VI/EN UI copy via useLocale(); works 100% with AI off; never auto-calls getUserMedia on mount.
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useId, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
 import { useLocale } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -30,7 +30,8 @@ import {
   type LiveAudioWarningKind,
   type RecoverableRecordingMetaInput,
 } from '../lib/meeting-recording-health.ts';
-import type { RecorderPhase } from '../lib/recording-controller.ts';
+import { getRecorderSnapshot, subscribeRecorder, type RecorderPhase } from '../lib/recording-controller.ts';
+import { MeetingLiveMarkersBar } from './meeting-live-markers.tsx';
 
 function MicIcon({ className }: { className?: string | undefined }) {
   return (
@@ -655,6 +656,9 @@ export function MeetingLiveAudioWatchdog({
   };
 
   const showMeter = phase === 'recording' || phase === 'paused';
+  const recorder = useSyncExternalStore(subscribeRecorder, getRecorderSnapshot, getRecorderSnapshot);
+  const showLiveMarkers =
+    showMeter && typeof recorder.meetingId === 'string' && recorder.meetingId.trim() !== '';
   const meterDisplayValue = phase === 'recording' ? meterLevel : 0;
   const meterValueText =
     phase === 'paused'
@@ -723,6 +727,8 @@ export function MeetingLiveAudioWatchdog({
           </Button>
         </div>
       )}
+
+      {showLiveMarkers && <MeetingLiveMarkersBar />}
     </div>
   );
 }
