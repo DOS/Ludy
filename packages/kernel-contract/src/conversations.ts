@@ -166,6 +166,8 @@ export const EMAIL_PROVIDER = 'email';
 export const BIO_INQUIRY_PROVIDER = 'bio_inquiry';
 // Public campaign landing page lead form (#12123): virtual lead channel created on first submission.
 export const LANDING_PAGE_PROVIDER = 'landing_page';
+// Public landing page mini-catalog checkout (#12504, Wave G1): zero-PII worker intake notice for attribution & Dy wake.
+export const LANDING_PAGE_CHECKOUT_PROVIDER = 'landing_page_checkout';
 // Consent wording version stored on each ludy_social.bio_inquiry row. Final Vietnamese consent wording is pending lawyer review (#62).
 export const BIO_INQUIRY_CONSENT_VERSION = 'v1-draft-pending-62';
 export const BIO_INQUIRY_CONSENT_LINE_VI = 'Tôi đồng ý gửi tên, số điện thoại và nội dung tin nhắn này để cửa hàng liên hệ tư vấn.';

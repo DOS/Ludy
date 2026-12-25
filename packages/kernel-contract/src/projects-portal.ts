@@ -31,6 +31,13 @@ import {
   zProjectPortalPublicSiteLog,
   type ProjectPortalPublicSiteLog,
 } from './projects-site-logs.ts';
+import {
+  PROJECT_HANDOVER_PORTAL_LIST_MAX,
+  zProjectPortalPublicHandover,
+  zProjectPortalPublicPunchReadiness,
+  type ProjectPortalPublicHandover,
+  type ProjectPortalPublicPunchReadiness,
+} from './projects-punch-handover.ts';
 import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
 type PortalTaskStatus = z.infer<typeof zTaskStatus>;
@@ -1006,6 +1013,8 @@ export interface ProjectPortalPublicViewOpen {
   defectTickets?: ProjectPortalPublicDefectTicket[] | undefined;
   proofs?: ProjectPortalPublicProof[] | undefined;
   siteLogs?: ProjectPortalPublicSiteLog[] | undefined;
+  handovers?: ProjectPortalPublicHandover[] | undefined;
+  punchReadiness?: ProjectPortalPublicPunchReadiness | null | undefined;
 }
 
 export interface ProjectPortalPublicViewOpenInput {
@@ -1034,6 +1043,8 @@ export interface ProjectPortalPublicViewOpenInput {
   defectTickets?: ProjectPortalPublicDefectTicket[] | undefined;
   proofs?: ProjectPortalPublicProof[] | undefined;
   siteLogs?: ProjectPortalPublicSiteLog[] | undefined;
+  handovers?: ProjectPortalPublicHandover[] | undefined;
+  punchReadiness?: ProjectPortalPublicPunchReadiness | null | undefined;
 }
 
 export const zProjectPortalPublicViewOpen: z.ZodType<
@@ -1068,6 +1079,8 @@ export const zProjectPortalPublicViewOpen: z.ZodType<
   defectTickets: z.array(zProjectPortalPublicDefectTicket).max(PROJECT_SNAG_PORTAL_LIST_MAX).optional(),
   proofs: z.array(zProjectPortalPublicProof).max(PROJECT_PROOF_PORTAL_LIST_MAX).optional(),
   siteLogs: z.array(zProjectPortalPublicSiteLog).max(PROJECT_SITE_LOG_PORTAL_LIST_MAX).optional(),
+  handovers: z.array(zProjectPortalPublicHandover).max(PROJECT_HANDOVER_PORTAL_LIST_MAX).optional(),
+  punchReadiness: zProjectPortalPublicPunchReadiness.nullable().optional(),
 });
 
 export type ProjectPortalPublicView = ProjectPortalPublicViewOtpRequired | ProjectPortalPublicViewOpen;

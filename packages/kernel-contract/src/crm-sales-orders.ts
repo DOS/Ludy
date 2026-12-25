@@ -3,6 +3,22 @@
 // frozen sales order; the order is handed to Kế toán as facts (`SalesOrderHandoff`) that a person turns into an e-invoice draft with Kế toán's own command. Every amount and
 // quantity is a decimal string, never a number. No agent holds a command of this file.
 import { z } from 'zod';
+import { zPartyLoyaltyCompact } from './crm-loyalty.ts';
+import {
+  MILESTONE_MAX_COUNT,
+  MILESTONE_MIN_COUNT,
+  zMilestoneSummary,
+  zSalesOrderPaymentMilestone,
+  zSalesOrderPaymentMilestoneInput,
+  type MilestoneSummary,
+  type PublicSalesOrderMilestone,
+} from './crm-payment-milestones.ts';
+import {
+  zWarrantyMonthsOptional,
+  type OrderWarrantyPublicStatus,
+  type PublicOrderReturnClaim,
+} from './crm-order-returns.ts';
+import { zResolvedPartyPriceListInfo, zSuggestedBundle } from './crm-price-lists.ts';
 import {
   zChatOrderSuggestedPromo,
   zPromoCodeValue,
@@ -29,9 +45,9 @@ import { zPublicPaymentCollectionView, type PublicPaymentCollectionView } from '
 import { zBaseCurrency, zId, type LocalizationPack } from './schemas.ts';
 
 // The sets are the product's: the CHECK constraints of ludy_crm.sales_order say the same (packages/db/test/check-unions.db.test.ts compares them).
-export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
+export const SALES_ORDER_STATUSES = ['pending_confirmation', 'confirmed', 'cancelled'] as const;
 export type SalesOrderStatus = (typeof SALES_ORDER_STATUSES)[number];
-// Source channel of a direct chat-commerce sales order (#12121): closed union of Inbox conversation providers.
+// Source channel of a direct chat-commerce or self-service landing-page sales order (#12121, #12504).
 export const SALES_ORDER_SOURCE_CHANNELS = [
   'zalo_oa',
   'facebook_page',
@@ -45,6 +61,7 @@ export const SALES_ORDER_SOURCE_CHANNELS = [
   'email',
   'bio_inquiry',
   'web_chat',
+  'landing_page',
   'sandbox',
 ] as const;
 export type SalesOrderSourceChannel = (typeof SALES_ORDER_SOURCE_CHANNELS)[number];
@@ -120,6 +137,8 @@ export const zQuoteDecided = z.strictObject({ quoteId: z.string(), status: z.enu
 export type QuoteDecided = z.infer<typeof zQuoteDecided>;
 
 export const zSalesOrderRef = z.strictObject({ orderId: zId });
+export const zSalesOrderConfirm = z.strictObject({ orderId: zId, version: z.number().int().min(1) });
+export type SalesOrderConfirm = z.infer<typeof zSalesOrderConfirm>;
 export const zSalesOrderCancel = z.strictObject({ orderId: zId, version: z.number().int().min(1), reason: z.string().trim().min(1).max(SALES_ORDER_REASON_MAX) });
 // A person marks a goods line of a confirmed order delivered (full remaining quantity by default, or a positive partial quantity up to remaining; today in Vietnam's calendar
 // by default, not before the order's day, never after today) or takes back a specific delivery (a reversing row, never a deletion) and may re-deliver up to remaining quantity (#2697, #11937, ADR-0050 point 4).
@@ -189,7 +208,9 @@ export const zSalesOrderSummary = z.strictObject({
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).nullable().optional(),
   acceptedEnvelopeId: z.string().nullable().optional(),
   conversationId: z.string().nullable().optional(),
+  landingPageId: z.string().nullable().optional(),
   sourceChannel: z.enum(SALES_ORDER_SOURCE_CHANNELS).nullable().optional(),
+  partyLoyalty: zPartyLoyaltyCompact.nullable().optional(),
   paymentCode: z.string().nullable().optional(),
   paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES).optional(),
   paymentProposedAt: z.string().nullable().optional(),
@@ -199,6 +220,7 @@ export const zSalesOrderSummary = z.strictObject({
   paymentPaidAt: z.string().nullable().optional(),
   paymentPaidSource: z.enum(QUOTE_PAYMENT_PAID_SOURCES).nullable().optional(),
   paymentPaidAmount: z.string().nullable().optional(),
+  milestoneSummary: zMilestoneSummary.nullable().optional(),
 });
 export type SalesOrderSummary = z.infer<typeof zSalesOrderSummary>;
 
@@ -220,6 +242,7 @@ export const zSalesOrder = zSalesOrderSummary.extend({
   lines: z.array(zQuoteLine),
   // The lines delivered so far (a line with no row here is not delivered); a reversed one stays listed, marked, so the screen can say it was taken back.
   deliveries: z.array(zSalesOrderDelivery),
+  milestones: z.array(zSalesOrderPaymentMilestone).optional(),
 });
 export type SalesOrder = z.infer<typeof zSalesOrder>;
 export const zSalesOrderPage = z.strictObject({ items: z.array(zSalesOrderSummary), next: z.strictObject({ createdAt: z.string(), id: z.string() }).nullable() });
@@ -241,6 +264,7 @@ const zDirectOrderItemLineInput = z.strictObject({
   discountPercent: zDirectDiscount.optional(),
   vatRate: z.string().trim().min(1).max(DIRECT_VAT_RATE_INPUT_MAX).optional(),
   stockItemId: zId.nullable().optional(),
+  warrantyMonths: zWarrantyMonthsOptional,
 });
 const zDirectOrderTextLineInput = z.strictObject({
   kind: z.literal('text'),
@@ -274,6 +298,12 @@ const zSalesOrderCreateDirectShape = z.strictObject({
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
   promoCode: zPromoCodeValue.nullable().optional(),
   lines: z.array(zDirectOrderLineInput).min(1).max(QUOTE_LINES_MAX),
+  milestones: z
+    .array(zSalesOrderPaymentMilestoneInput)
+    .refine((items) => items.length === 0 || (items.length >= MILESTONE_MIN_COUNT && items.length <= MILESTONE_MAX_COUNT), {
+      message: `milestones must be empty or have between ${MILESTONE_MIN_COUNT} and ${MILESTONE_MAX_COUNT} tranches`,
+    })
+    .optional(),
 });
 
 function validateDirectOrder(
@@ -350,7 +380,7 @@ export type SalesOrderCreateDirectProposal = z.infer<typeof zSalesOrderCreateDir
 
 // Dy's tainted order draft extracted from recent inbound customer messages in an Inbox conversation (#12121):
 // read-only, metered under crm.chat_order_suggest, never writes to the database; human reviews and submits.
-export const CHAT_ORDER_PRICE_FROM = ['earlier', 'preset', 'message', 'catalog'] as const;
+export const CHAT_ORDER_PRICE_FROM = ['earlier', 'preset', 'message', 'catalog', 'price_list'] as const;
 export type ChatOrderPriceFrom = (typeof CHAT_ORDER_PRICE_FROM)[number];
 
 export const zChatOrderSuggestInput = z.strictObject({
@@ -371,6 +401,9 @@ export const zChatOrderSuggestedLine = z.strictObject({
   stockOnHand: z.string().nullable().optional(),
   stockWarning: z.enum(QUOTE_STOCK_WARNING_KINDS).nullable().optional(),
   stockProvisional: z.boolean().optional(),
+  floorUnitPrice: z.string().nullable().optional(),
+  belowFloor: z.boolean().optional(),
+  matchedMinQuantity: z.string().nullable().optional(),
 });
 export type ChatOrderSuggestedLine = z.infer<typeof zChatOrderSuggestedLine>;
 
@@ -383,6 +416,8 @@ export const zChatOrderSuggested = z.strictObject({
   citedMessageId: z.string().nullable(),
   lines: z.array(zChatOrderSuggestedLine),
   suggestedPromo: zChatOrderSuggestedPromo.nullable().optional(),
+  appliedPriceList: zResolvedPartyPriceListInfo.nullable().optional(),
+  suggestedBundles: z.array(zSuggestedBundle).optional(),
 });
 export type ChatOrderSuggested = z.infer<typeof zChatOrderSuggested>;
 
@@ -479,6 +514,7 @@ export const zSalesOrderCommissionFact = z.strictObject({
   createdBy: z.uuid().nullable(),
   orderDate: z.string(),
   status: z.enum(SALES_ORDER_STATUSES),
+  sourceChannel: z.enum(SALES_ORDER_SOURCE_CHANNELS).nullable().optional(),
   currency: z.string().optional(),
   subtotal: z.string(),
   vatAmount: z.string(),
@@ -554,6 +590,11 @@ export interface OrderPublicDocument {
     amount: string;
     vatAmount: string;
     deliveredQuantity: string;
+    deliveredOn?: string | null;
+    warrantyMonths?: number | null;
+    warrantyExpiresOn?: string | null;
+    warrantyStatus?: OrderWarrantyPublicStatus;
+    hasOpenClaim?: boolean;
   }[];
   fulfillment: {
     status: OrderFulfillmentStatus;
@@ -561,9 +602,12 @@ export interface OrderPublicDocument {
     totalLines: number;
     shipments: PublicOrderShipment[];
   };
+  returnClaims?: PublicOrderReturnClaim[];
   paymentCollection: PublicPaymentCollectionView | null;
   vietQr: PublicOrderVietQr | null;
   hasPartialCollection?: boolean;
+  milestones?: PublicSalesOrderMilestone[];
+  milestoneSummary?: MilestoneSummary | null;
 }
 
 export const zOrderLinkCreate = z.strictObject({
@@ -626,6 +670,8 @@ export const zOrderPaymentInfo = z.strictObject({
   vietQr: zPublicOrderVietQr.nullable(),
   paymentCollection: zPublicPaymentCollectionView.nullable(),
   hasPartialCollection: z.boolean().optional(),
+  milestones: z.array(zSalesOrderPaymentMilestone).optional(),
+  milestoneSummary: zMilestoneSummary.nullable().optional(),
   links: z.array(zOrderLinkSummary),
 });
 export type OrderPaymentInfo = z.infer<typeof zOrderPaymentInfo>;
@@ -697,6 +743,7 @@ export const zFinanceOrderVietQrInfoQuery = z.strictObject({
   total: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
   currency: zBaseCurrency,
   paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES),
+  hasMilestones: z.boolean().optional(),
 });
 export type FinanceOrderVietQrInfoQuery = z.infer<typeof zFinanceOrderVietQrInfoQuery>;
 
@@ -725,6 +772,7 @@ export const zSalesOrderSendPaymentLinkProposal = z
   .strictObject({
     orderId: zId,
     conversationId: zId,
+    milestoneId: zId.optional(),
     message: z.string().trim().min(1).max(ORDER_PAYMENT_REMINDER_MAX),
     lastSeenSeq: z.number().int().min(0).optional(),
   })
@@ -749,6 +797,7 @@ export type SalesOrderSendPaymentLinkProposal = z.infer<typeof zSalesOrderSendPa
 // On-demand Dy reminder drafting for a confirmed sales order (read-only, metered, deterministic fallback with AI off).
 export const zOrderPaymentReminderDraftInput = z.strictObject({
   orderId: zId,
+  milestoneId: zId.optional(),
   locale: z.enum(['vi', 'en']).optional(),
   publicUrl: z.string().trim().max(500).optional(),
 });
@@ -762,5 +811,8 @@ export const zOrderPaymentReminderDraft = z.strictObject({
   total: z.string(),
   currency: zBaseCurrency,
   paymentCode: z.string().nullable(),
+  milestonePosition: z.number().int().nullable().optional(),
+  milestoneLabel: z.string().nullable().optional(),
+  milestoneDueDate: z.string().nullable().optional(),
 });
 export type OrderPaymentReminderDraft = z.infer<typeof zOrderPaymentReminderDraft>;

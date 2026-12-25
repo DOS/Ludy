@@ -728,4 +728,146 @@ describe('meetings persisted tenant-scoped read cache', () => {
       expect(res).toBeNull();
     }
   });
+
+  it('preserves sanitized links and openActionCount across upsertDetail refreshes (#12602)', async () => {
+    const store = memoryStore();
+    const cache = createMeetingsCache(store, { now: () => NOW });
+    const base = makeMeetingListItem(1);
+    const partyId = '00000000-0000-4000-8000-00000000a101';
+    const dealId = '00000000-0000-4000-8000-00000000a102';
+    const projectId = '00000000-0000-4000-8000-00000000a103';
+    const m1: MeetingListItem = {
+      ...base,
+      links: [
+        { kind: 'party', id: partyId, name: 'Minh Anh Co.' },
+        { kind: 'deal', id: dealId, name: 'Annual Package' },
+        { kind: 'project', id: projectId, name: 'Q1 Rollout' },
+      ],
+      openActionCount: 4,
+    };
+
+    await cache.upsertList({ ...scope, savedAt: NOW, items: [m1] });
+
+    // Upsert detail with uppercase UUID to verify case-insensitive match preserves links and openActionCount.
+    const refreshed = await cache.upsertDetail({
+      ...scope,
+      savedAt: NOW + 1000,
+      meeting: makeMeetingDetail({ ...base, id: base.id.toUpperCase(), title: 'Updated title' }),
+      results: makeResults(base.id),
+    });
+
+    expect(refreshed?.meetings).toHaveLength(1);
+    expect(refreshed?.meetings[0]?.title).toBe('Updated title');
+    expect(refreshed?.meetings[0]?.links).toEqual([
+      { kind: 'party', id: partyId, name: 'Minh Anh Co.' },
+      { kind: 'deal', id: dealId, name: 'Annual Package' },
+      { kind: 'project', id: projectId, name: 'Q1 Rollout' },
+    ]);
+    expect(refreshed?.meetings[0]?.openActionCount).toBe(4);
+
+    const loaded = await cache.load(SERVER, 'org-alpha', 'user-1');
+    expect(loaded?.meetings[0]?.links).toEqual(refreshed?.meetings[0]?.links);
+    expect(loaded?.meetings[0]?.openActionCount).toBe(4);
+  });
+
+  it('sanitizes list links (max 10, valid kind, name <= 120 chars) and clamps openActionCount (#12602)', async () => {
+    const store = memoryStore();
+    const cache = createMeetingsCache(store, { now: () => NOW });
+    const longEmojiName = `${'x'.repeat(116)}🎉zzzzzz`;
+    const twelveLinks = Array.from({ length: 12 }, (_, idx) => ({
+      kind: (idx % 3 === 0 ? 'party' : idx % 3 === 1 ? 'deal' : 'project') as 'party' | 'deal' | 'project',
+      id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+      name: idx === 0 ? longEmojiName : `Entity ${idx + 1}`,
+    }));
+    const dirtyItem = {
+      ...makeMeetingListItem(2),
+      links: [
+        { kind: 'calendar_event', id: '00000000-0000-4000-8000-00000000dead', name: 'Ignored kind' },
+        { kind: 'party', id: '   ', name: 'Blank id' },
+        ...twelveLinks,
+      ],
+      openActionCount: 3.8,
+    } as unknown as MeetingListItem;
+
+    const negativeCountItem: MeetingListItem = {
+      ...makeMeetingListItem(3),
+      openActionCount: -5,
+    };
+
+    const saved = await cache.upsertList({
+      ...scope,
+      savedAt: NOW,
+      items: [dirtyItem, negativeCountItem],
+    });
+
+    const first = saved?.meetings[0];
+    expect(first?.links).toHaveLength(10);
+    expect(first?.links?.[0]?.name.length).toBeLessThanOrEqual(120);
+    expect(first?.links?.[0]?.name.isWellFormed()).toBe(true);
+    expect(first?.links?.every((l) => l.kind === 'party' || l.kind === 'deal' || l.kind === 'project')).toBe(true);
+    expect(first?.openActionCount).toBe(3);
+
+    expect(saved?.meetings[1]?.openActionCount).toBe(0);
+  });
+
+  it('keeps older cached snapshots without links/openActionCount valid and fails closed on corrupt links/openActionCount (#12602)', async () => {
+    const m1 = makeMeetingListItem(1);
+    // Legacy snapshot omitting links and openActionCount loads cleanly.
+    const legacyStore = memoryStore();
+    const legacyCache = createMeetingsCache(legacyStore, { now: () => NOW });
+    legacyStore.data.set(
+      'ludy.meetings.cache.meta.v1',
+      JSON.stringify({
+        v: 1,
+        gen: 1,
+        serverUrl: SERVER,
+        orgSlug: 'org-alpha',
+        userId: 'user-1',
+        savedAt: NOW,
+        chunks: 1,
+      }),
+    );
+    legacyStore.data.set('ludy.meetings.cache.v1.1.0', JSON.stringify({ meetings: [m1], details: {} }));
+    const loadedLegacy = await legacyCache.load(SERVER, 'org-alpha', 'user-1');
+    expect(loadedLegacy?.meetings).toHaveLength(1);
+    expect(loadedLegacy?.meetings[0]?.links).toBeUndefined();
+    expect(loadedLegacy?.meetings[0]?.openActionCount).toBeUndefined();
+
+    const corruptPayloads: unknown[] = [
+      { meetings: [{ ...m1, links: 'bad' }], details: {} },
+      { meetings: [{ ...m1, links: [{ kind: 'calendar_event', id: 'id-1', name: 'Bad kind' }] }], details: {} },
+      { meetings: [{ ...m1, links: [{ kind: 'party', id: '', name: 'Empty id' }] }], details: {} },
+      {
+        meetings: [
+          {
+            ...m1,
+            links: Array.from({ length: 11 }, (_, idx) => ({ kind: 'party', id: `id-${idx}`, name: `P${idx}` })),
+          },
+        ],
+        details: {},
+      },
+      { meetings: [{ ...m1, openActionCount: -1 }], details: {} },
+      { meetings: [{ ...m1, openActionCount: 1.5 }], details: {} },
+      { meetings: [{ ...m1, openActionCount: '2' }], details: {} },
+    ];
+
+    for (const payload of corruptPayloads) {
+      const store = memoryStore();
+      const cache = createMeetingsCache(store, { now: () => NOW });
+      store.data.set(
+        'ludy.meetings.cache.meta.v1',
+        JSON.stringify({
+          v: 1,
+          gen: 1,
+          serverUrl: SERVER,
+          orgSlug: 'org-alpha',
+          userId: 'user-1',
+          savedAt: NOW,
+          chunks: 1,
+        }),
+      );
+      store.data.set('ludy.meetings.cache.v1.1.0', JSON.stringify(payload));
+      expect(await cache.load(SERVER, 'org-alpha', 'user-1')).toBeNull();
+    }
+  });
 });

@@ -56,6 +56,17 @@ export function hrWatchStatus(
   return 'tracking';
 }
 
+// The two watches on job and pay changes (#12519) reach the rail as Today items, not through the action feed. Each opens the
+// one place that settles it, whatever path the item carries.
+export const HR_TODAY_WATCH_HREFS: Readonly<Record<string, string>> = {
+  'hr-job-pay-change-pending-approval': '/hr/employees?tab=approvals&section=job_pay_changes',
+  'hr-job-pay-change-scheduled-due': '/hr/employees?tab=directory&filter=scheduled_changes',
+};
+
+export function hrTodayWatchHref(id: string): string | null {
+  return Object.hasOwn(HR_TODAY_WATCH_HREFS, id) ? (HR_TODAY_WATCH_HREFS[id] ?? null) : null;
+}
+
 // An in-app HR path only: `/hr` or below it, no scheme, host, protocol-relative start, backslash, dot segment, whitespace or
 // control character, so a watch can never send the user off Ludy or into another org.
 export function safeHrHref(href: string): string | null {

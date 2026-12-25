@@ -11,7 +11,7 @@
 // Sending. A reply or a hide is begun (the call row is committed as started), made with the credential the API sealed, and
 // recorded. A reply is never repeated after an unclear answer (no platform send call has an idempotency key); a hide is
 // idempotent, so its job may repeat it.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   ConversationNoticeError,
@@ -35,10 +35,13 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import {
   BIO_INQUIRY_PROVIDER,
+  LANDING_PAGE_CHECKOUT_PROVIDER,
   LANDING_PAGE_PROVIDER,
+  SELF_SERVICE_ORDER_WAKE_TYPE,
   WEB_CHAT_PROVIDER,
   conversationAttachmentMaxBytes,
   sanitizePublicUtmPayload,
+  sanitizeReferralCode,
   zConversationBioInquiryIngest,
   zConversationLandingPageLeadIngest,
   zConversationWebChatIngest,
@@ -65,10 +68,15 @@ import type { DraftBudget } from './ai-draft-limit.ts';
 import type { MediaMeasurer } from './meetings-measure.ts';
 import { AVATAR_FETCH_TIMEOUT_MS, AVATAR_RAW_DATA_URL_FIT_BYTES, encodeVerifiedAvatarBytes, fetchChannelAvatarResult, type FetchAvatarDeps } from './channel-avatar-fetch.ts';
 import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
+import type { CrmSelfServiceOrderFinalizeResult } from '@ludy/mod-crm';
+import { WAKE_CURRENCIES, wakeEvent } from './mcp-wake-body.ts';
 import { opsAlert } from './ops-alert.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'conversations' };
-const zBioInquiryNotice = zConversationBioInquiryIngest.extend({ orgId: zId });
+const zBioInquiryNotice = zConversationBioInquiryIngest.extend({
+  orgId: zId,
+  referralCode: z.string().trim().max(32).nullable().optional(),
+});
 const zWebChatNotice = zConversationWebChatIngest.extend({ orgId: zId });
 const zLandingPageNotice = zConversationLandingPageLeadIngest.extend({
   orgId: zId,
@@ -76,7 +84,40 @@ const zLandingPageNotice = zConversationLandingPageLeadIngest.extend({
   stageId: zId.nullable().optional(),
   emailSequenceId: zId.nullable().optional(),
   emailConsentTextVersion: z.string().trim().min(1).max(64).nullable().optional(),
+  referralCode: z.string().trim().max(32).nullable().optional(),
 });
+const zLandingPageCheckoutNotice = z.strictObject({
+  orgId: zId,
+  submissionId: zId,
+  pageId: zId,
+  pageSlug: z.string().min(1).max(64).optional(),
+  orderId: zId,
+  partyId: zId,
+  placedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+  currency: z.string().trim().min(1).max(16),
+  utmSource: z.string().max(80).nullable().optional(),
+  utmMedium: z.string().max(80).nullable().optional(),
+  utmCampaign: z.string().max(80).nullable().optional(),
+  utmContent: z.string().max(80).nullable().optional(),
+  utmTerm: z.string().max(80).nullable().optional(),
+  referrerHost: z.string().max(253).nullable().optional(),
+  referralCode: z.string().trim().max(32).nullable().optional(),
+});
+
+// Fixed RFC 4122 v5 namespace dedicated to self-service landing-page order wake deliveries (#12504).
+const SELF_SERVICE_ORDER_WAKE_NAMESPACE = 'b4e9c710-2504-5f2a-9c3d-7e8a1b4f6c20';
+
+export function selfServiceOrderWakeDeliveryId(orderId: string, grantId: string): string {
+  const hash = createHash('sha1')
+    .update(Buffer.from(SELF_SERVICE_ORDER_WAKE_NAMESPACE.replace(/-/g, ''), 'hex'))
+    .update(`self-service-order:${orderId}:${grantId}`)
+    .digest();
+  hash[6] = ((hash[6] as number) & 0x0f) | 0x50;
+  hash[8] = ((hash[8] as number) & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 // A notice is claimed for this long; a worker that dies holding it lets it go to the next claim.
 export const CONVERSATION_LEASE_SECONDS = 120;
@@ -173,6 +214,11 @@ export interface IntakeDeps {
   // with the connected Page's sealed credential. Without it (no credential broker or no adapter in this deployment),
   // those lookups are skipped safely.
   businessLookup?: BusinessLookup | undefined;
+  // Optional zero-PII wake delivery enqueue toggle and test hook for immediate coworker wakes (e.g. self-service landing-page orders, #12504).
+  // In production worker runs, wakeEnabled stores the delivery row via kernel.mcp.wake.enqueue and mcp-wake-sweep hands it to QUEUES.mcpWake.
+  wakeEnabled?: boolean | undefined;
+  wakeSend?: ((job: { orgId: string; id: string }) => Promise<unknown>) | null | undefined;
+  now?: (() => Date) | undefined;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -273,7 +319,11 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
     if (notice.dropped || notice.body === null) {
       out.dropped++;
       lost.push(notice);
-      if (notice.provider === LANDING_PAGE_PROVIDER && notice.body !== null && deps.runtime.installed('social')) {
+      if (
+        (notice.provider === LANDING_PAGE_PROVIDER || notice.provider === LANDING_PAGE_CHECKOUT_PROVIDER) &&
+        notice.body !== null &&
+        deps.runtime.installed('social')
+      ) {
         try {
           const raw = JSON.parse(notice.body.toString('utf8')) as { orgId?: unknown; submissionId?: unknown };
           const orgId = zId.safeParse(raw.orgId);
@@ -315,7 +365,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
         continue;
       }
-      const { orgId, ...inquiry } = parsedBio.data;
+      const { orgId, referralCode: bioReferralCode, ...inquiry } = parsedBio.data;
       try {
         const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null; partyId?: string | null }>('kernel.conversation.bio_inquiry_ingest', inquiry, { actor: SYSTEM, orgId });
         if (done.conversationId && deps.runtime.installed('social')) {
@@ -341,6 +391,24 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
           } catch (error) {
             const code = error instanceof DomainError ? error.code : 'ATTRIBUTION_ERROR';
             log(`bio inquiry attribution record failed (${code})`);
+          }
+          const cleanBioRef = sanitizeReferralCode(bioReferralCode);
+          if (cleanBioRef) {
+            try {
+              await deps.runtime.execute(
+                'crm.referral.attribute_party',
+                {
+                  refereePartyId: done.partyId,
+                  referralCode: cleanBioRef,
+                  sourceKind: 'bio_page',
+                  sourceRefId: inquiry.pageId,
+                },
+                { actor: SYSTEM, orgId },
+              );
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'REFERRAL_ERROR';
+              log(`bio inquiry referral attribution failed (${code})`);
+            }
           }
         }
         out.stored += done.stored;
@@ -415,6 +483,171 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
       }
       continue;
     }
+    if (notice.provider === LANDING_PAGE_CHECKOUT_PROVIDER) {
+      let parsedCheckout: ReturnType<typeof zLandingPageCheckoutNotice.safeParse> | null = null;
+      try {
+        parsedCheckout = zLandingPageCheckoutNotice.safeParse(JSON.parse(notice.body.toString('utf8')));
+      } catch {
+        parsedCheckout = null;
+      }
+      if (!parsedCheckout?.success) {
+        if (deps.runtime.installed('social')) {
+          try {
+            const raw = JSON.parse(notice.body.toString('utf8')) as { orgId?: unknown; submissionId?: unknown };
+            const orgId = zId.safeParse(raw.orgId);
+            const submissionId = zId.safeParse(raw.submissionId);
+            if (orgId.success && submissionId.success) {
+              await deps.runtime
+                .execute(
+                  'social.landing_page.submission_link',
+                  { submissionId: submissionId.data, status: 'failed' },
+                  { actor: SYSTEM, orgId: orgId.data },
+                )
+                .catch(() => {});
+            }
+          } catch {
+            // Unparseable JSON; drop cleanly.
+          }
+        }
+        await finishNotice(deps.workerDb, notice.seq);
+        out.dropped++;
+        log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
+        continue;
+      }
+      const {
+        orgId,
+        submissionId,
+        pageId,
+        pageSlug,
+        orderId,
+        partyId,
+        utmSource,
+        utmMedium,
+        utmCampaign,
+        utmContent,
+        referrerHost,
+        referralCode: checkoutReferralCode,
+      } = parsedCheckout.data;
+      const now = deps.now ?? (() => new Date());
+      let transientFailed = false;
+      try {
+        let finalized: CrmSelfServiceOrderFinalizeResult | null = null;
+        if (deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          finalized = await deps.runtime.execute<CrmSelfServiceOrderFinalizeResult | null>(
+            'crm.sales_order.finalize_self_service',
+            {
+              orderId,
+              pageId,
+              pageSlug: pageSlug ?? null,
+              utmSource: utmSource ?? null,
+              utmMedium: utmMedium ?? null,
+              utmCampaign: utmCampaign ?? null,
+              utmContent: utmContent ?? null,
+              referrerHost: referrerHost ?? null,
+            },
+            { actor: SYSTEM, orgId },
+          );
+          const cleanCheckoutRef = sanitizeReferralCode(checkoutReferralCode);
+          if (cleanCheckoutRef) {
+            try {
+              await deps.runtime.execute(
+                'crm.referral.attribute_party',
+                {
+                  refereePartyId: partyId,
+                  referralCode: cleanCheckoutRef,
+                  sourceKind: 'landing_page',
+                  sourceRefId: pageSlug ?? pageId,
+                  salesOrderId: orderId,
+                },
+                { actor: SYSTEM, orgId },
+              );
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'REFERRAL_ERROR';
+              log(`landing page checkout referral attribution failed (${code})`);
+              // A passing fault must not lose the referral: keep the notice for the next pass (#12659).
+              if (!isPermanent(error)) transientFailed = true;
+            }
+          }
+        }
+        if (deps.runtime.installed('social')) {
+          await deps.runtime.execute(
+            'social.landing_page.submission_link',
+            {
+              submissionId,
+              partyId,
+              salesOrderId: orderId,
+              status: 'processed',
+            },
+            { actor: SYSTEM, orgId },
+          );
+        }
+        if (finalized?.wake && (deps.wakeEnabled || deps.wakeSend) && finalized.grants.length > 0) {
+          const wake = finalized.wake;
+          const wakeCurRaw = wake.currency.trim().toLowerCase();
+          const wakeCurrency = (WAKE_CURRENCIES as readonly string[]).includes(wakeCurRaw) ? wakeCurRaw : 'other';
+          for (const grantId of finalized.grants) {
+            const id = selfServiceOrderWakeDeliveryId(wake.orderId, grantId);
+            try {
+              const body = wakeEvent({
+                id,
+                type: SELF_SERVICE_ORDER_WAKE_TYPE,
+                created_at: now().toISOString(),
+                org: orgId,
+                grant: grantId,
+                data: {
+                  order_id: wake.orderId,
+                  page_id: wake.pageId,
+                  placed_on: wake.placedOn,
+                  amount: wake.amount,
+                  currency: wakeCurrency,
+                  vip_tier: wake.vipTier,
+                },
+              });
+              const stored = await deps.runtime.execute<{ stored: boolean }>(
+                'kernel.mcp.wake.enqueue',
+                { id, grantId, type: SELF_SERVICE_ORDER_WAKE_TYPE, body },
+                { actor: SYSTEM, orgId },
+              );
+              if (stored.stored && deps.wakeSend) {
+                await deps.wakeSend({ orgId, id }).catch((error: unknown) => {
+                  const code = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error';
+                  log(`self-service order wake ${id.slice(0, 8)} not handed over (${code}), will retry`);
+                });
+              }
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error';
+              log(`self-service order wake grant ${grantId.slice(0, 8)} failed (${code})`);
+              const isPermanentWakeErr =
+                (error instanceof DomainError && (error.code === 'MCP_WAKE_GRANT_NOT_FOUND' || error.code === 'MCP_WAKE_SCOPE')) ||
+                error instanceof TypeError ||
+                error instanceof RangeError;
+              if (!isPermanentWakeErr) {
+                transientFailed = true;
+              }
+            }
+          }
+        }
+        if (!transientFailed) {
+          out.stored += 1;
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      } catch (error) {
+        if (isPermanent(error)) {
+          log(`a ${notice.provider} notice was refused (${(error as DomainError).code})`);
+          if (deps.runtime.installed('social')) {
+            await deps.runtime
+              .execute(
+                'social.landing_page.submission_link',
+                { submissionId, status: 'failed' },
+                { actor: SYSTEM, orgId },
+              )
+              .catch(() => {});
+          }
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      }
+      continue;
+    }
     if (notice.provider === LANDING_PAGE_PROVIDER) {
       let parsedLp: ReturnType<typeof zLandingPageNotice.safeParse> | null = null;
       try {
@@ -446,7 +679,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
         continue;
       }
-      const { orgId, pipelineId, stageId, emailSequenceId, emailConsentTextVersion, ...leadInput } = parsedLp.data;
+      const { orgId, pipelineId, stageId, emailSequenceId, emailConsentTextVersion, referralCode: lpReferralCode, ...leadInput } = parsedLp.data;
       let failed = false;
       let crmFailedPermanent = false;
       try {
@@ -499,6 +732,25 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
               crmFailedPermanent = true;
             } else {
               failed = true;
+            }
+          }
+          const cleanLpRef = sanitizeReferralCode(lpReferralCode);
+          if (cleanLpRef) {
+            try {
+              await deps.runtime.execute(
+                'crm.referral.attribute_party',
+                {
+                  refereePartyId: done.partyId,
+                  referralCode: cleanLpRef,
+                  sourceKind: 'landing_page',
+                  sourceRefId: leadInput.slug,
+                  dealId,
+                },
+                { actor: SYSTEM, orgId },
+              );
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'REFERRAL_ERROR';
+              log(`landing page referral attribution failed (${code})`);
             }
           }
         }

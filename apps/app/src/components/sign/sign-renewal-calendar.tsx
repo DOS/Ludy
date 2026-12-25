@@ -41,6 +41,7 @@ import {
   summarizeRenewalExportScope,
 } from '../../lib/sign-renewal-export.ts';
 import { toast } from '../../lib/toast.ts';
+import { RenewalQuickActions } from './renewal-quick-actions.tsx';
 
 /** Rows shown per period before "show more". */
 export const RENEWAL_CALENDAR_ROWS_PER_GROUP = 6;
@@ -72,6 +73,9 @@ export interface SignRenewalCalendarProps {
   truncated?: boolean | undefined;
   initialMode?: RenewalCalendarMode | undefined;
   vy?: SignRenewalCalendarVy | undefined;
+  canCreateFollowupFor?: ((item: SignObligationRenewalListItem['envelope']) => boolean) | undefined;
+  onRenew?: ((entry: SignObligationRenewalListItem) => void) | undefined;
+  onAddendum?: ((entry: SignObligationRenewalListItem) => void) | undefined;
 }
 
 async function copyTextSafe(text: string, successMessage: string, errorMessage: string): Promise<void> {
@@ -108,6 +112,9 @@ export function SignRenewalCalendar({
   truncated = false,
   initialMode = 'month',
   vy,
+  canCreateFollowupFor,
+  onRenew,
+  onAddendum,
 }: SignRenewalCalendarProps) {
   const t = useTranslations('sign.renewalCalendar');
   const localeRaw = useLocale();
@@ -120,6 +127,14 @@ export function SignRenewalCalendar({
     () => buildRenewalCalendar({ renewals, deposits, installments, todayYmd, mode }),
     [renewals, deposits, installments, todayYmd, mode],
   );
+
+  const renewalByEnvelopeId = useMemo(() => {
+    const map = new Map<string, SignObligationRenewalListItem>();
+    for (const entry of renewals ?? []) {
+      map.set(entry.envelope.id, entry);
+    }
+    return map;
+  }, [renewals]);
 
   const exportScope = useMemo(() => summarizeRenewalExportScope(renewals, todayYmd), [renewals, todayYmd]);
   const renewalsAtSourceCap = (renewals?.length ?? 0) >= RENEWAL_CALENDAR_SOURCE_LIMIT;
@@ -454,6 +469,24 @@ export function SignRenewalCalendar({
                               )}
                               {row.awaitingCheck ? null : (
                                 <>
+                                  {row.kind === 'renewal' && (onRenew || onAddendum)
+                                    ? (() => {
+                                        const renewalEntry = renewalByEnvelopeId.get(row.envelopeId);
+                                        if (
+                                          !renewalEntry ||
+                                          (canCreateFollowupFor && !canCreateFollowupFor(renewalEntry.envelope))
+                                        ) {
+                                          return null;
+                                        }
+                                        return (
+                                          <RenewalQuickActions
+                                            entry={renewalEntry}
+                                            onRenew={onRenew}
+                                            onAddendum={onAddendum}
+                                          />
+                                        );
+                                      })()
+                                    : null}
                                   <Button
                                     type="button"
                                     size="sm"

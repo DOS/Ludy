@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Contract addendum, career timeline, and asset handover schemas (#4528 Stage 6C).
 import { z } from 'zod';
+import { HR_JOB_PAY_CHANGE_STATUSES } from './hr-stage43.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 export const HR_ADDENDUM_STATUSES = ['draft', 'issued', 'voided'] as const;
@@ -16,6 +17,9 @@ export const HR_TIMELINE_EVENT_KINDS = [
   'employment_started',
   'probation_reviewed',
   'addendum_issued',
+  'job_pay_change',
+  'recognition_discipline',
+  'offboarding',
 ] as const;
 export type HrTimelineEventKind = (typeof HR_TIMELINE_EVENT_KINDS)[number];
 
@@ -73,6 +77,8 @@ export const zHrAddendumView = z.object({
   esignStatus: z.enum(HR_ADDENDUM_ESIGN_STATUSES).nullable(),
   syncedEmploymentId: zId.nullable(),
   syncedAt: z.string().nullable(),
+  linkedChangeStatus: z.enum(HR_JOB_PAY_CHANGE_STATUSES).nullable().optional(),
+  linkedChangeHasPay: z.boolean().nullable().optional(),
   createdBy: zId.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -200,6 +206,7 @@ export const zHrSelfAssetsAsk = z.strictObject({});
 
 export const zHrTimelineAsk = z.strictObject({
   employeeId: zId,
+  includeSalary: z.boolean().optional(),
 });
 export type HrTimelineAsk = z.infer<typeof zHrTimelineAsk>;
 
@@ -214,11 +221,20 @@ export const zHrTimelineEvent = z.object({
   metadata: z.object({
     contractType: z.string().nullable().optional(),
     baseWage: z.string().nullable().optional(),
+    currency: z.string().nullable().optional(),
     previousPayRate: z.string().nullable().optional(),
     newPayRate: z.string().nullable().optional(),
     previousTitle: z.string().nullable().optional(),
     newTitle: z.string().nullable().optional(),
     addendumNumber: z.string().nullable().optional(),
+    esignStatus: z.string().nullable().optional(),
+    syncedEmploymentId: zId.nullable().optional(),
+    changeKind: z.string().nullable().optional(),
+    reasonCode: z.string().nullable().optional(),
+    contractAddendumId: zId.nullable().optional(),
+    appliedEmploymentId: zId.nullable().optional(),
+    entryKind: z.string().nullable().optional(),
+    disciplineForm: z.string().nullable().optional(),
     decision: z.string().nullable().optional(),
     extendedUntil: z.string().nullable().optional(),
   }),
@@ -227,6 +243,8 @@ export type HrTimelineEvent = z.infer<typeof zHrTimelineEvent>;
 
 export const zHrTimelineResult = z.object({
   employeeId: zId,
+  currency: z.string(),
+  salaryVisible: z.boolean(),
   events: z.array(zHrTimelineEvent),
 });
 export type HrTimelineResult = z.infer<typeof zHrTimelineResult>;

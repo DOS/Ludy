@@ -600,6 +600,7 @@ describe('typed renderers on every kind of card (#8200)', () => {
     { kind: 'crm.booking_cancel', view: { command: 'crm.booking.cancel_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('bookingId', U(13))] } },
     { kind: 'crm.booking_rebook_invite', view: { command: 'crm.booking.rebook_invite_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('bookingId', U(33)), f('note', 'Mời anh chọn lại giờ thuận tiện hơn')] } },
     { kind: 'crm.booking_deposit_reminder_send', view: { command: 'crm.booking.send_deposit_reminder_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế'], ['paymentCode', 'LDYDL12345678']), fields: [f('bookingId', U(42)), f('note', 'Mời anh hoàn tất đặt cọc để giữ giờ hẹn')] } },
+    { kind: 'crm.service_pack_renewal_send', view: { command: 'crm.service_pack.send_renewal_approved', about: about(['servicePack', 'Gói 10 buổi Pilates'], ['servicePackRemaining', '2/10'], ['servicePackExpiresAt', '2027-01-15'], ['party', 'Nguyễn Thị Khách']), fields: [f('packId', U(43)), f('subject', 'Nhắc gia hạn gói 10 buổi Pilates'), f('body', 'Gói còn 2/10 buổi, hết hạn 2027-01-15.', true), f('createQuote', 'true')] } },
     { kind: 'crm.booking_zns_remind', view: { command: 'crm.booking.zns_remind_approved', about: about(['guest', 'Nguyễn Văn Khách']), fields: [f('bookingId', U(14))] } },
     { kind: 'crm.whatsapp_template_send', view: { command: 'crm.whatsapp.template_send_approved', about: about(['whatsappNoticeType', 'order_confirmation'], ['whatsappTemplate', 'Xác nhận đơn hàng'], ['whatsappCost', '400.00 VND'], ['whatsappConsent', 'proven:...003'], ['order', 'DH-2026-0001']), fields: [f('noticeType', 'order_confirmation'), f('orderId', U(15))] } },
     { kind: 'crm.order_shipment_create', view: { command: 'crm.order.shipment_create_approved', about: about(['order', 'DH-2026-0001'], ['quotedFee', '32832000.00 VND']), fields: [f('orderId', U(15)), f('shipmentId', U(16)), f('quotedFeeVnd', '32832000.00'), f('codAmountVnd', '1250000.00')] } },
@@ -1154,5 +1155,27 @@ describe('the occasion pack apply card (#8435)', () => {
     };
     expect(render('en', 'pending', missingAboutView, 'crm.sales_order_create_direct')).toContain('Warning: linked stock item not found or invalid');
     expect(render('en', 'pending', missingAboutView, 'crm.sales_order_create_direct')).toContain('data-testid="engage-stock-link-warning"');
+  });
+
+  it('renders crm.sales_order_confirm in both locales without auto-invoicing claims (#12504)', () => {
+    const confirmView: EngageProposalView = {
+      command: 'crm.sales_order.confirm_approved',
+      about: [
+        { label: 'order', value: 'DH-2027-0012' },
+        { label: 'orderTotal', value: '500000 VND' },
+        { label: 'party', value: 'Chị Hương' },
+      ],
+      fields: [
+        { key: 'orderId', value: '6f1c0000-0000-4000-8000-000000000101', long: false },
+        { key: 'version', value: '1', long: false },
+      ],
+    };
+    const viHtml = render('vi', 'pending', confirmView, 'crm.sales_order_confirm');
+    expect(viHtml).toContain('Xác nhận đơn hàng tự đặt đang chờ xác nhận');
+    expect(viHtml).toContain('DH-2027-0012');
+    const enHtml = render('en', 'pending', confirmView, 'crm.sales_order_confirm');
+    expect(enHtml).toContain('Confirm a pending self-service sales order');
+    expect(enHtml).toContain('DH-2027-0012');
+    expect(engageApproveKey('crm.sales_order_confirm')).toBe('engageApprove.crm_sales_order_confirm');
   });
 });

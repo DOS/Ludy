@@ -9,6 +9,8 @@ import {
   buildHrExecutiveDashboardInput,
   buildHrExecutiveDigestInput,
   classifyOpsPulseError,
+  projectJobPayChangeTodayWatches,
+  type HrActionFeedDisplayItem,
   type HrActionFeedResult,
   type HrExecutiveDashboardResult,
   type HrExecutiveDigestResult,
@@ -51,6 +53,18 @@ export async function loadHrOpsActionFeed(
   try {
     const value = await deps.client.hr.today.actionFeed(buildHrActionFeedInput(input));
     return { ok: true, value };
+  } catch (error) {
+    return mapOpsPulseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrTodayJobPayWatches(
+  deps: HrActionDeps,
+): Promise<OpsPulseActionOutcome<HrActionFeedDisplayItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const today = await deps.client.today.list();
+    return { ok: true, value: projectJobPayChangeTodayWatches(today.items) };
   } catch (error) {
     return mapOpsPulseError(error, deps.onKernelError);
   }

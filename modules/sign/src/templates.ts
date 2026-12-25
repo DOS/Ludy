@@ -4709,6 +4709,7 @@ export const templateInstantiate = defineCommand({
         envelope: {
           id: env.id,
           title: env.title,
+          subject: env.subject,
           source_kind: sourceKind,
           created_by: userId,
           routing_mode: env.routing_mode,

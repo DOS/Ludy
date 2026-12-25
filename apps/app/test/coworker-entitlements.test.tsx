@@ -38,10 +38,14 @@ function ent(over: Partial<CoworkerEntitlementView> = {}): CoworkerEntitlementVi
   return { id: '01900000-0000-7000-8000-0000000000b1', coworkerKey: 'gm', status: 'active', externalAgentId: 'agent-vy-1', externalGrantId: GRANT, updatedAt: '2026-12-08T01:00:00.000Z', updatedBy: null, ...over };
 }
 
-function render(coworkers: CoworkerEntitlementView[], opts: { enabled?: boolean; locale?: 'vi' | 'en' } = {}): string {
+function render(coworkers: CoworkerEntitlementView[], opts: { enabled?: boolean; provisioningEnabled?: boolean; locale?: 'vi' | 'en' } = {}): string {
   const locale = opts.locale ?? 'vi';
   state.qc.setQueryData(['me', 'get'], { orgs: [{ orgId: ORG, slug: 'demo', name: 'Demo', role: 'owner' }] });
-  state.qc.setQueryData(['coworker-chat', 'coworkers', ORG], { enabled: opts.enabled ?? true, coworkers });
+  state.qc.setQueryData(['coworker-chat', 'coworkers', ORG], {
+    enabled: opts.enabled ?? true,
+    ...(opts.provisioningEnabled !== undefined ? { provisioningEnabled: opts.provisioningEnabled } : {}),
+    coworkers,
+  });
   return renderToStaticMarkup(
     <QueryClientProvider client={state.qc}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
@@ -84,16 +88,39 @@ describe('turning a coworker on from the AI team screen (#7319)', () => {
     }
   });
 
-  it('names the status: off, created but not ready, on and paused', () => {
+  it('names the status: off, preparing, active and paused', () => {
     const html = render([
       ent({ coworkerKey: 'gm' }),
       ent({ coworkerKey: 'finance', status: 'disabled', externalGrantId: null }),
       ent({ coworkerKey: 'sales', status: 'suspended' }),
     ]);
-    for (const label of ['Đang bật', 'Đã tạo, chưa sẵn sàng', 'Tạm dừng', 'Chưa bật']) expect(html).toContain(`>${label}<`);
+    for (const label of ['Đang hoạt động', 'Đang khởi tạo', 'Tạm dừng', 'Chưa bật']) expect(html).toContain(`>${label}<`);
     expect(html).toContain(viMessages.agents.entitlements.preparingHint);
     // Only the coworker that is on has the turn-off button; rendering it also runs the row's pending-state reads.
     expect(html.match(/data-testid="coworker-entitlement-off"/g)).toHaveLength(1);
+  });
+
+  it('shows 1-click self-serve enable/disable buttons and tucks manual UUID inputs inside a collapsed disclosure when provisioning is enabled (#7289)', () => {
+    for (const locale of ['vi', 'en'] as const) {
+      const msgs = (locale === 'vi' ? viMessages : en).agents.entitlements;
+      const html = render(
+        [
+          ent({ coworkerKey: 'gm' }),
+          ent({ coworkerKey: 'finance', status: 'active', externalAgentId: 'agent-ly-1', externalGrantId: null }),
+        ],
+        { locale, provisioningEnabled: true },
+      );
+      expect(html).toContain(msgs.hintSelfServe);
+      expect(html).toContain(msgs.preparingSelfServeHint);
+      // Vy (active) and Ly (preparing) show Turn off; Dy and Uy (off) show 1-click Enable.
+      expect(html.match(/data-testid="coworker-entitlement-enable"/g)).toHaveLength(2);
+      expect(html.match(/data-testid="coworker-entitlement-off"/g)).toHaveLength(2);
+      expect(html).toContain(msgs.enable);
+      expect(html).toContain(msgs.manualAdvanced);
+      // All 4 rows tuck manual UUID inputs inside a closed Collapsible disclosure by default.
+      expect(html.match(/data-testid="coworker-entitlement-manual"/g)).toHaveLength(4);
+      expect(html).not.toContain('data-open');
+    }
   });
 
   it('never shows a grant id in full: masked after saving, the field password type and empty', () => {
@@ -114,6 +141,9 @@ describe('turning a coworker on from the AI team screen (#7319)', () => {
     expect(entitlementState(undefined)).toBe('off');
     expect(entitlementState(ent())).toBe('active');
     expect(entitlementState(ent({ status: 'disabled', externalGrantId: null }))).toBe('preparing');
+    // Under self-serve provisioning, a disabled row awaiting background DELETE shows as off (never preparing), and an active row without agentId yet shows as preparing.
+    expect(entitlementState(ent({ status: 'disabled', externalGrantId: null }), true)).toBe('off');
+    expect(entitlementState(ent({ status: 'active', externalAgentId: null, externalGrantId: null }), true)).toBe('preparing');
     // Switched off with both ids kept is plainly off, not "not ready".
     expect(entitlementState(ent({ status: 'disabled' }))).toBe('off');
     expect(entitlementState(ent({ status: 'suspended' }))).toBe('suspended');

@@ -118,6 +118,7 @@ export interface EvaluateGuidedPayrollDeterministicChecksInput {
   stage6bPendingSync: number;
   unsyncedAttendancePayCount?: number | undefined;
   unsyncedCommissions: number;
+  scheduledPayChangesDue?: number | undefined;
   staleCount: number;
   onboardingBlockersTotal: number;
   onboardingBlockerAliases?: readonly string[] | undefined;
@@ -178,6 +179,7 @@ export interface HrGuidedPayrollBriefSource {
   stage6bPendingSync: number;
   unsyncedAttendancePayCount: number;
   unsyncedCommissions: number;
+  scheduledPayChangesDue?: number | undefined;
   staleCount: number;
   refusedCount: number;
   blockingRulesCount: number;
@@ -330,6 +332,10 @@ export function evaluateGuidedPayrollDeterministicChecks(
     isDraft && !isGlobal ? Math.max(0, input.unsyncedAttendancePayCount ?? 0) : 0;
   const tracksCommissions = input.currency.toUpperCase() === 'VND';
   const unsyncedCommissions = tracksCommissions ? Math.max(0, input.unsyncedCommissions) : 0;
+  const scheduledPayChangesDue =
+    isDraft || input.runStatus === 'missing'
+      ? Math.max(0, input.scheduledPayChangesDue ?? 0)
+      : 0;
   const effectiveStale = isDraft ? Math.max(0, input.staleCount) : 0;
   const unsyncedCount =
     unlockedTimesheet +
@@ -339,13 +345,23 @@ export function evaluateGuidedPayrollDeterministicChecks(
     Math.max(0, input.stage6bPendingSync) +
     unsyncedAttendancePay +
     unsyncedCommissions +
+    scheduledPayChangesDue +
     effectiveStale;
 
   const globalCommissionsVi =
     unsyncedCommissions > 0 ? `, hoa hồng chưa đồng bộ: ${unsyncedCommissions}` : '';
   const globalCommissionsEn =
     unsyncedCommissions > 0 ? `, unsynced commissions: ${unsyncedCommissions}` : '';
-  const unsyncedBlocksApproval = isDraft && (unsyncedCommissions > 0 || effectiveStale > 0);
+  const scheduledPayVi =
+    scheduledPayChangesDue > 0
+      ? `, điều chỉnh lương đến hạn chưa áp dụng: ${scheduledPayChangesDue}`
+      : '';
+  const scheduledPayEn =
+    scheduledPayChangesDue > 0
+      ? `, due scheduled pay changes not applied: ${scheduledPayChangesDue}`
+      : '';
+  const unsyncedBlocksApproval =
+    (isDraft && (unsyncedCommissions > 0 || effectiveStale > 0)) || scheduledPayChangesDue > 0;
   const unsyncedCheck: HrGuidedPayrollDeterministicCheck = {
     code: 'guided_unsynced_inputs',
     severity: unsyncedBlocksApproval ? 'block' : unsyncedCount > 0 ? 'warn' : 'info',
@@ -356,14 +372,14 @@ export function evaluateGuidedPayrollDeterministicChecks(
       unsyncedCount === 0
         ? 'Các nguồn dữ liệu đầu vào đã đồng bộ đầy đủ với kỳ lương.'
         : isGlobal
-          ? `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}${globalCommissionsVi}, dòng cần tính lại: ${effectiveStale}).`
-          : `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, thưởng/phụ cấp theo công: ${unsyncedAttendancePay}, hoa hồng chưa đồng bộ: ${unsyncedCommissions}, dòng cần tính lại: ${effectiveStale}).`,
+          ? `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}${globalCommissionsVi}${scheduledPayVi}, dòng cần tính lại: ${effectiveStale}).`
+          : `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, thưởng/phụ cấp theo công: ${unsyncedAttendancePay}, hoa hồng chưa đồng bộ: ${unsyncedCommissions}${scheduledPayVi}, dòng cần tính lại: ${effectiveStale}).`,
     summaryEn:
       unsyncedCount === 0
         ? 'All payroll input sources are synced for this pay run.'
         : isGlobal
-          ? `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}${globalCommissionsEn}, stale lines: ${effectiveStale}).`
-          : `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, unsynced attendance pay: ${unsyncedAttendancePay}, unsynced commissions: ${unsyncedCommissions}, stale lines: ${effectiveStale}).`,
+          ? `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}${globalCommissionsEn}${scheduledPayEn}, stale lines: ${effectiveStale}).`
+          : `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, unsynced attendance pay: ${unsyncedAttendancePay}, unsynced commissions: ${unsyncedCommissions}${scheduledPayEn}, stale lines: ${effectiveStale}).`,
   };
 
   const onboardingAliases = dedupeAliases([input.onboardingBlockerAliases, rowOnboardingAliases]);
@@ -494,6 +510,7 @@ export function evaluateGuidedPayrollChecksFromSource(
     stage6bPendingSync: source.stage6bPendingSync,
     unsyncedAttendancePayCount: source.unsyncedAttendancePayCount,
     unsyncedCommissions: source.unsyncedCommissions,
+    scheduledPayChangesDue: source.scheduledPayChangesDue,
     staleCount: source.staleCount,
     onboardingBlockersTotal: source.onboardingBlockersTotal,
     onboardingBlockerAliases: source.onboardingBlockerAliases,
@@ -607,6 +624,7 @@ const ALLOWED_SOURCE_KEYS = new Set<string>([
   'stage6bPendingSync',
   'unsyncedAttendancePayCount',
   'unsyncedCommissions',
+  'scheduledPayChangesDue',
   'staleCount',
   'refusedCount',
   'blockingRulesCount',
@@ -768,6 +786,8 @@ export function buildGuidedPayrollBriefPrompt(
   const stage6bPendingSync = assertCount(s.stage6bPendingSync);
   const unsyncedAttendancePayCount = assertCount(s.unsyncedAttendancePayCount);
   const unsyncedCommissions = assertCount(s.unsyncedCommissions);
+  const scheduledPayChangesDue =
+    s.scheduledPayChangesDue === undefined ? 0 : assertCount(s.scheduledPayChangesDue);
   const staleCount = assertCount(s.staleCount);
   const refusedCount = assertCount(s.refusedCount);
   const blockingRulesCount = assertCount(s.blockingRulesCount);
@@ -878,6 +898,7 @@ export function buildGuidedPayrollBriefPrompt(
     stage6bPendingSync,
     ...(s.localizationPack === 'vn' ? { unsyncedAttendancePayCount } : {}),
     ...(s.localizationPack === 'vn' || currency === 'VND' ? { unsyncedCommissions } : {}),
+    ...(scheduledPayChangesDue > 0 ? { scheduledPayChangesDue } : {}),
     staleCount,
     refusedCount,
     blockingRulesCount,
@@ -966,6 +987,12 @@ export function buildDeterministicGuidedPayrollBrief(
       );
     }
 
+    if ((s.scheduledPayChangesDue ?? 0) > 0 && (s.runStatus === 'draft' || s.runStatus === 'missing')) {
+      nextActions.push(
+        `Apply ${s.scheduledPayChangesDue} due scheduled pay change(s) and recalculate the draft run before human MFA approval.`,
+      );
+    }
+
     if (s.recommendedStep === 1) {
       nextActions.push(
         'Complete Step 1: open or batch-sync pending payroll inputs and resolve missing onboarding payroll fields.',
@@ -1011,6 +1038,12 @@ export function buildDeterministicGuidedPayrollBrief(
   } else {
     highlights.push(
       `Cả ${checks.length} kiểm tra tự động trước khi duyệt cho kỳ ${s.month} đều sạch, không có điểm chặn.`,
+    );
+  }
+
+  if ((s.scheduledPayChangesDue ?? 0) > 0 && (s.runStatus === 'draft' || s.runStatus === 'missing')) {
+    nextActions.push(
+      `Áp dụng ${s.scheduledPayChangesDue} điều chỉnh lương đến hạn và tính lại kỳ lương nháp trước khi người phụ trách duyệt MFA.`,
     );
   }
 
@@ -1255,6 +1288,7 @@ export async function askGuidedPayrollBrief(
     String(s.stage6bPendingSync),
     String(s.unsyncedAttendancePayCount),
     String(s.unsyncedCommissions),
+    ...(s.scheduledPayChangesDue !== undefined ? [String(s.scheduledPayChangesDue)] : []),
     String(s.staleCount),
     String(s.refusedCount),
     String(s.blockingRulesCount),

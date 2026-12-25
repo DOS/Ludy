@@ -11,6 +11,8 @@ type Props = { dict: Dictionary; copy: CrmCopy };
 
 const AVATARS = ['/avatars/lan.webp', '/avatars/minh.webp', '/avatars/tuan.webp'] as const;
 const LEGEND_DOTS = ['bg-line-strong', 'bg-accent', 'bg-warn', 'bg-ok'] as const;
+const BOARD_SEGMENT_MILLIONS = [18, 120, 480, 96] as const;
+const BOARD_SEGMENT_TOTAL = BOARD_SEGMENT_MILLIONS.reduce((sum, value) => sum + value, 0);
 const STAGE_PROGRESS = [60, 85, 100] as const;
 const BOOKING_DAYS = [
   { num: 9, open: false, selected: false },
@@ -122,10 +124,13 @@ export function BoardVisual({ dict, copy }: Props) {
             <MiniSparkline values={[28, 36, 33, 45, 52, 64]} tone="ok" />
           </div>
           <div className="mt-2.5 flex h-2.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
-            <div className="h-full bg-line-strong" style={{ width: '16%' }} />
-            <div className="h-full bg-accent" style={{ width: '24%' }} />
-            <div className="h-full bg-warn" style={{ width: '42%' }} />
-            <div className="h-full bg-ok" style={{ width: '18%' }} />
+            {BOARD_SEGMENT_MILLIONS.map((value, i) => (
+              <div
+                key={f.legend[i] ?? i}
+                className={`h-full ${LEGEND_DOTS[i] ?? 'bg-line-strong'}`}
+                style={{ width: `${(value / BOARD_SEGMENT_TOTAL) * 100}%` }}
+              />
+            ))}
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
             {f.legend.map((label, i) => (
@@ -145,47 +150,51 @@ export function BoardVisual({ dict, copy }: Props) {
                 idx === 1 ? 'engage-deal-glide border-accent' : ''
               }`}
             >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-fg">
+              <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5">
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-xs leading-snug font-semibold text-fg">
                   <span
                     className={`size-2 shrink-0 rounded-full ${
                       stage.tone === 'ok' ? 'bg-ok' : stage.tone === 'warn' ? 'bg-warn' : 'bg-accent'
                     }`}
                     aria-hidden="true"
                   />
-                  <span className="truncate">{stage.name}</span>
+                  <span className="break-words">{stage.name}</span>
                 </span>
                 <span className="num shrink-0 text-[11px] font-semibold text-muted">{stage.sum}</span>
               </div>
-              <div className="flex flex-col gap-2 rounded-md border border-line bg-surface p-2.5 text-xs shadow-xs">
-                <div className="flex items-center gap-2">
-                  <img
-                    src={AVATARS[idx % AVATARS.length]}
-                    alt=""
-                    width={24}
-                    height={24}
-                    aria-hidden="true"
-                    className="size-6 shrink-0 rounded-full border border-line object-cover"
-                  />
-                  <span className="truncate font-semibold text-fg">{stage.deal.title}</span>
+              <div className="flex flex-1 flex-col justify-between gap-2 rounded-md border border-line bg-surface p-2.5 text-xs shadow-xs">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-start gap-2">
+                    <img
+                      src={AVATARS[idx % AVATARS.length]}
+                      alt=""
+                      width={24}
+                      height={24}
+                      aria-hidden="true"
+                      className="mt-0.5 size-6 shrink-0 rounded-full border border-line object-cover"
+                    />
+                    <span className="min-w-0 leading-snug break-words font-semibold text-fg">{stage.deal.title}</span>
+                  </div>
+                  <span className="leading-snug break-words text-[11px] text-muted">{stage.deal.party}</span>
                 </div>
-                <span className="truncate text-[11px] text-muted">{stage.deal.party}</span>
-                <div className="flex items-center justify-between gap-1 pt-0.5">
-                  <span className="num text-xs font-semibold text-fg">{stage.deal.amount}</span>
-                  {stage.tone === 'ok' ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-ok-soft px-2 py-0.5 text-[10px] font-semibold text-ok">
-                      <Check className="size-3" strokeWidth={2.5} aria-hidden="true" />
-                      {stage.deal.tag}
-                    </span>
-                  ) : (
-                    <span className="num text-[11px] text-muted">{stage.deal.tag}</span>
-                  )}
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
-                  <div
-                    className={`h-full rounded-full ${stage.tone === 'ok' ? 'bg-ok' : stage.tone === 'warn' ? 'bg-warn' : 'bg-accent'}`}
-                    style={{ width: `${STAGE_PROGRESS[idx] ?? 100}%` }}
-                  />
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5">
+                    <span className="num text-xs font-semibold text-fg">{stage.deal.amount}</span>
+                    {stage.tone === 'ok' ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-ok-soft px-2 py-0.5 text-[10px] font-semibold text-ok">
+                        <Check className="size-3" strokeWidth={2.5} aria-hidden="true" />
+                        {stage.deal.tag}
+                      </span>
+                    ) : (
+                      <span className="num text-[11px] text-muted">{stage.deal.tag}</span>
+                    )}
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
+                    <div
+                      className={`h-full rounded-full ${stage.tone === 'ok' ? 'bg-ok' : stage.tone === 'warn' ? 'bg-warn' : 'bg-accent'}`}
+                      style={{ width: `${STAGE_PROGRESS[idx] ?? 100}%` }}
+                    />
+                  </div>
                 </div>
               </div>
             </li>

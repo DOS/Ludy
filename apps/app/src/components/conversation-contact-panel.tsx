@@ -35,6 +35,7 @@ import { ContactProjectsStrip } from './projects/contact-projects-strip.tsx';
 import { ContactProfileSuggestions } from './contact-profile-suggestions.tsx';
 import { InboxDirectOrderSection } from './inbox-direct-order.tsx';
 import { PartyLoyaltyCard } from './loyalty-badge.tsx';
+import { PartyReferralCard } from './party-referral-card.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { MeetingAskThread } from './meeting-ask-customer.tsx';
 import { ConversationTasks } from './conversation-tasks.tsx';
@@ -775,6 +776,17 @@ export function ContactPanel({
             {showPrivatePanel && !hidePanelContent && crmInstalled && c.contact.partyId !== null && (
               <PartyLoyaltyCard
                 key={`loyalty:${c.contact.partyId}`}
+                partyId={c.contact.partyId}
+                conversationId={conversationId}
+                canEdit={canWrite}
+                canManage={isAdmin}
+                compact
+              />
+            )}
+            {/* Customer Referral code, advocate status & Dy thank-you/voucher draft (#12507, Wave G3): AI-off parity. */}
+            {showPrivatePanel && !hidePanelContent && crmInstalled && c.contact.partyId !== null && (
+              <PartyReferralCard
+                key={`referral:${c.contact.partyId}`}
                 partyId={c.contact.partyId}
                 conversationId={conversationId}
                 canEdit={canWrite}

@@ -334,6 +334,18 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.promo_redemption.party_id',
       // Unified Customer Self-Service Hub links (#12389, Wave F3) attach a capability token to a canonical customer party (person or organization; ON DELETE CASCADE) without reading party.kind in SQL.
       'ludy_crm.customer_portal_link.party_id',
+      // Customer Referral Codes & Automated Reward Vouchers (#12507, Wave G3) attach referral codes, restricted reward vouchers, and conversions to canonical parties without reading party.kind in SQL.
+      'ludy_crm.customer_referral_code.party_id',
+      'ludy_crm.promo_code.restricted_party_id',
+      'ludy_crm.referral_conversion.referee_party_id',
+      'ludy_crm.referral_conversion.referrer_party_id',
+      // Prepaid service packages and append-only session credit ledger (#12506, Wave G2) attach to a canonical customer party without reading party.kind in SQL.
+      'ludy_crm.customer_service_pack.party_id',
+      'ludy_crm.session_credit_ledger.party_id',
+      // Post-order and post-booking CSAT feedback rows (#12508, Wave G4) reference the canonical customer party (ON DELETE CASCADE) without reading party.kind in SQL.
+      'ludy_crm.customer_feedback.party_id',
+      // Sales order return, exchange, and warranty claim rows (#12631, Wave H5) reference the canonical customer party (ON DELETE CASCADE) without reading party.kind in SQL.
+      'ludy_crm.order_return_claim.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

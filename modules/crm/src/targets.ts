@@ -45,6 +45,7 @@ interface PartyProfileRow {
   target_owner_user_id: string | null;
   target_notes: string | null;
   tags: string[];
+  price_list_id: string | null;
   archived_at: Date | string | null;
   updated_at: Date | string;
 }
@@ -174,6 +175,7 @@ function partyProfileView(row: PartyProfileRow): PartyProfile {
     targetOwnerUserId: row.target_owner_user_id,
     targetNotes: row.target_notes,
     tags: row.tags ?? [],
+    priceListId: row.price_list_id,
     archivedAt: row.archived_at ? isoString(row.archived_at) : null,
     updatedAt: isoString(row.updated_at),
   };
@@ -358,7 +360,7 @@ export const partyProfileGet = defineQuery({
   handler: async (ctx, input): Promise<PartyProfile | null> => {
     const partyId = await resolveCanonicalPartyId(ctx, input.partyId);
     const res = await sql<PartyProfileRow>`
-      SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.archived_at, pp.updated_at
+      SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.price_list_id, pp.archived_at, pp.updated_at
       FROM ludy_crm.party_profile pp
       WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ${partyId}::uuid
       LIMIT 1
@@ -427,7 +429,7 @@ export const partyProfileSet = defineCommand({
         tags = CASE WHEN ${hasTags}::boolean THEN EXCLUDED.tags ELSE ludy_crm.party_profile.tags END,
         updated_by = EXCLUDED.updated_by,
         updated_at = EXCLUDED.updated_at
-      RETURNING id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, archived_at, updated_at
+      RETURNING id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, price_list_id, archived_at, updated_at
     `.execute(ctx.trx);
 
     const saved = res.rows[0]!;

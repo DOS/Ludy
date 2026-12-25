@@ -31,9 +31,15 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { CashForecastItems } from './cash-forecast-items.tsx';
 import { CashForecastLine } from './cash-forecast-line.tsx';
+import { CashForecastScenarioPanel } from './cash-forecast-scenario-panel.tsx';
 import { LoadError, MoneyText } from './ui.tsx';
 import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import {
+  DEFAULT_SCENARIO_INPUTS,
+  projectCashForecastScenario,
+  type ScenarioInputs,
+} from '../lib/cash-forecast-scenario.ts';
 import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 
@@ -530,6 +536,11 @@ export function CashForecastView({
   projectsAppEnabled = false,
   includeProjectInflows = data.includeProjectInflows === true,
   onToggleProjectInflows,
+  scenarioInputs: controlledScenarioInputs,
+  scenarioOpen: controlledScenarioOpen,
+  onScenarioInputsChange,
+  onScenarioReset,
+  onScenarioOpenChange,
 }: {
   data: CashForecast;
   version?: string | undefined;
@@ -539,6 +550,11 @@ export function CashForecastView({
   projectsAppEnabled?: boolean | undefined;
   includeProjectInflows?: boolean | undefined;
   onToggleProjectInflows?: (() => void) | undefined;
+  scenarioInputs?: ScenarioInputs | undefined;
+  scenarioOpen?: boolean | undefined;
+  onScenarioInputsChange?: ((next: ScenarioInputs) => void) | undefined;
+  onScenarioReset?: (() => void) | undefined;
+  onScenarioOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   const t = useTranslations('financeCashForecast');
   const obligations = useTranslations('taxCalendar.obligations');
@@ -556,6 +572,68 @@ export function CashForecastView({
   const showTaxSection = !isGlobalOrg && (data.taxEstimates.length > 0 || !includeTaxEstimates);
   const showProjectInflowsSection = projectsAppEnabled || data.projectInflows !== undefined;
   const recurringExpenses = data.recurringExpenses ?? [];
+  const scenarioScopeKey = `${slug ?? ''}:${data.legalEntityId}`;
+  const [uncontrolledScenarioState, setUncontrolledScenarioState] = useState<{
+    scopeKey: string;
+    inputs: ScenarioInputs;
+    open: boolean;
+  }>(() => ({
+    scopeKey: scenarioScopeKey,
+    inputs: { ...DEFAULT_SCENARIO_INPUTS },
+    open: false,
+  }));
+  if (controlledScenarioInputs === undefined && uncontrolledScenarioState.scopeKey !== scenarioScopeKey) {
+    setUncontrolledScenarioState({
+      scopeKey: scenarioScopeKey,
+      inputs: { ...DEFAULT_SCENARIO_INPUTS },
+      open: false,
+    });
+  }
+  const scenarioInputs =
+    controlledScenarioInputs ??
+    (uncontrolledScenarioState.scopeKey === scenarioScopeKey
+      ? uncontrolledScenarioState.inputs
+      : DEFAULT_SCENARIO_INPUTS);
+  const scenarioOpen =
+    controlledScenarioOpen ??
+    (uncontrolledScenarioState.scopeKey === scenarioScopeKey ? uncontrolledScenarioState.open : false);
+  const scenarioProjection = useMemo(
+    () => projectCashForecastScenario(data, scenarioInputs, bookCurrency),
+    [data, scenarioInputs, bookCurrency],
+  );
+  const handleScenarioInputsChange = (next: ScenarioInputs): void => {
+    if (onScenarioInputsChange) {
+      onScenarioInputsChange(next);
+      return;
+    }
+    setUncontrolledScenarioState((prev) => ({
+      scopeKey: scenarioScopeKey,
+      inputs: next,
+      open: prev.scopeKey === scenarioScopeKey ? prev.open : false,
+    }));
+  };
+  const handleScenarioReset = (): void => {
+    if (onScenarioReset) {
+      onScenarioReset();
+      return;
+    }
+    setUncontrolledScenarioState((prev) => ({
+      scopeKey: scenarioScopeKey,
+      inputs: { ...DEFAULT_SCENARIO_INPUTS },
+      open: prev.scopeKey === scenarioScopeKey ? prev.open : false,
+    }));
+  };
+  const handleScenarioOpenChange = (nextOpen: boolean): void => {
+    if (onScenarioOpenChange) {
+      onScenarioOpenChange(nextOpen);
+      return;
+    }
+    setUncontrolledScenarioState((prev) => ({
+      scopeKey: scenarioScopeKey,
+      inputs: prev.scopeKey === scenarioScopeKey ? prev.inputs : { ...DEFAULT_SCENARIO_INPUTS },
+      open: nextOpen,
+    }));
+  };
   return (
     <section aria-labelledby="cash-forecast-title" className="mt-8" data-testid="cash-forecast">
       <div className="flex items-center gap-1.5">
@@ -578,7 +656,12 @@ export function CashForecastView({
           </p>
         )}
         {data.cashDipAlert && <CashDipBanner alert={data.cashDipAlert} slug={slug} isGlobalOrg={isGlobalOrg} currency={bookCurrency} />}
-        <CashForecastLine data={data} />
+        <CashForecastLine
+          data={data}
+          currency={bookCurrency}
+          scenarioSeries={scenarioProjection.active ? scenarioProjection.series : undefined}
+          scenarioLow={scenarioProjection.active ? scenarioProjection.low : undefined}
+        />
         <div className="mt-4">
           <Table>
             <caption className="sr-only">{t('table.caption')}</caption>
@@ -611,6 +694,19 @@ export function CashForecastView({
             </TableBody>
           </Table>
         </div>
+        <CashForecastScenarioPanel
+          key={scenarioScopeKey}
+          data={data}
+          currency={bookCurrency}
+          orgSlug={orgMatchesSlug ? slug : undefined}
+          inputs={scenarioInputs}
+          projection={scenarioProjection}
+          active={scenarioProjection.active}
+          open={scenarioOpen}
+          onOpenChange={handleScenarioOpenChange}
+          onChangeInputs={handleScenarioInputsChange}
+          onReset={handleScenarioReset}
+        />
         <Explanation
           legalEntityId={data.legalEntityId}
           version={explainVersion}
@@ -706,6 +802,30 @@ export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string
   const projectsAppEnabled = useProjectsAppEnabled(ready);
   const [includeTaxEstimates, setIncludeTaxEstimates] = useState(true);
   const [includeProjectInflows, setIncludeProjectInflows] = useState(false);
+  // Hold What-If scenario state above CashForecastCard's early returns so toggling tax/project inflows
+  // or transient background refetch errors never discard the user's scenario levers, while still resetting
+  // immediately whenever [slug, legalEntityId] changes.
+  const cardScenarioScopeKey = `${slug ?? ''}:${legalEntityId ?? ''}`;
+  const [cardScenarioState, setCardScenarioState] = useState<{
+    scopeKey: string;
+    inputs: ScenarioInputs;
+    open: boolean;
+  }>(() => ({
+    scopeKey: cardScenarioScopeKey,
+    inputs: { ...DEFAULT_SCENARIO_INPUTS },
+    open: false,
+  }));
+  if (cardScenarioState.scopeKey !== cardScenarioScopeKey) {
+    setCardScenarioState({
+      scopeKey: cardScenarioScopeKey,
+      inputs: { ...DEFAULT_SCENARIO_INPUTS },
+      open: false,
+    });
+  }
+  const activeCardScenarioInputs =
+    cardScenarioState.scopeKey === cardScenarioScopeKey ? cardScenarioState.inputs : DEFAULT_SCENARIO_INPUTS;
+  const activeCardScenarioOpen =
+    cardScenarioState.scopeKey === cardScenarioScopeKey ? cardScenarioState.open : false;
   const effectiveIncludeProjectInflows = projectsAppEnabled && includeProjectInflows;
   const input = {
     ...(legalEntityId ? { legalEntityId } : {}),
@@ -735,6 +855,29 @@ export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string
       projectsAppEnabled={projectsAppEnabled}
       includeProjectInflows={effectiveIncludeProjectInflows}
       onToggleProjectInflows={() => setIncludeProjectInflows((on) => !on)}
+      scenarioInputs={activeCardScenarioInputs}
+      scenarioOpen={activeCardScenarioOpen}
+      onScenarioInputsChange={(next) =>
+        setCardScenarioState((prev) => ({
+          scopeKey: cardScenarioScopeKey,
+          inputs: next,
+          open: prev.scopeKey === cardScenarioScopeKey ? prev.open : false,
+        }))
+      }
+      onScenarioReset={() =>
+        setCardScenarioState((prev) => ({
+          scopeKey: cardScenarioScopeKey,
+          inputs: { ...DEFAULT_SCENARIO_INPUTS },
+          open: prev.scopeKey === cardScenarioScopeKey ? prev.open : false,
+        }))
+      }
+      onScenarioOpenChange={(nextOpen) =>
+        setCardScenarioState((prev) => ({
+          scopeKey: cardScenarioScopeKey,
+          inputs: prev.scopeKey === cardScenarioScopeKey ? prev.inputs : { ...DEFAULT_SCENARIO_INPUTS },
+          open: nextOpen,
+        }))
+      }
     />
   );
 }

@@ -67,6 +67,7 @@ type Scope = 'mine' | 'org';
 
 const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.bookings.list.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.servicePacks.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.today.key() });
 };
 // How often the list is read again while a booking's Google Meet is pending.
@@ -208,6 +209,18 @@ function BookingRow({
   const confirmContact = useMutation(orpc.crm.bookings.confirmContact.mutationOptions({ onSuccess: () => void refresh() }));
   const confirmZns = useMutation(orpc.crm.bookings.confirmZnsConsent.mutationOptions({ onSuccess: () => void refresh() }));
   const markNoShow = useMutation(orpc.crm.bookings.markNoShow.mutationOptions({ onSuccess: () => void refresh() }));
+  const markAttended = useMutation(
+    orpc.crm.bookings.markAttended.mutationOptions({
+      onSuccess: (res) => {
+        void refresh();
+        if (res.attended) {
+          toast(res.redeemedPackId ? t('attendedWithPack') : t('attendedSaved'), 'success');
+        } else {
+          toast(res.undoneLedgerEntryId ? t('attendedUndoneWithPack') : t('attendedUndone'), 'success');
+        }
+      },
+    }),
+  );
   const rebookInvite = useMutation(
     orpc.crm.bookings.rebookInvite.mutationOptions({
       onSuccess: () => {
@@ -408,6 +421,11 @@ function BookingRow({
                 {t('rebookInvited')}
               </Badge>
             )}
+            {Boolean(b.attendedAt) && (
+              <Badge variant="success" data-testid="booking-attended-badge">
+                {b.redeemedPackId ? t('attendedPackDeducted') : t('attendedBadge')}
+              </Badge>
+            )}
           </div>
           {b.deposit?.paymentCode && (
             <p className="mt-1 font-mono text-xs text-muted-foreground" data-testid="booking-row-deposit-code">
@@ -428,10 +446,36 @@ function BookingRow({
               >
                 {t('detail.open')}
               </Button>
-              {(b.status === 'confirmed' || b.status === 'awaiting_deposit') && Date.parse(b.startsAt) > now && (
+              {(b.status === 'confirmed' || b.status === 'awaiting_deposit') && !b.attendedAt && Date.parse(b.startsAt) > now && (
                 <Actions booking={b} slug={slug} zone={zone} when={when} />
               )}
-              {editor && b.status === 'confirmed' && ended && (
+              {editor && b.status === 'confirmed' && !b.attendedAt && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  loading={markAttended.isPending}
+                  onClick={() => markAttended.mutate({ bookingId: b.id, attended: true })}
+                  aria-label={t('markAttendedOf', { name: rowLabel })}
+                  data-testid="booking-mark-attended"
+                >
+                  {t('markAttended')}
+                </Button>
+              )}
+              {editor && b.status === 'confirmed' && Boolean(b.attendedAt) && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className={PHONE_TARGET}
+                  loading={markAttended.isPending}
+                  onClick={() => markAttended.mutate({ bookingId: b.id, attended: false })}
+                  aria-label={t('undoAttendedOf', { name: rowLabel })}
+                  data-testid="booking-undo-attended"
+                >
+                  {t('undoAttended')}
+                </Button>
+              )}
+              {editor && b.status === 'confirmed' && !b.attendedAt && ended && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -516,6 +560,7 @@ function BookingRow({
               )}
             </div>
             {markNoShow.error && <ErrorText>{errorMessage(markNoShow.error)}</ErrorText>}
+            {markAttended.error && <ErrorText>{errorMessage(markAttended.error)}</ErrorText>}
           </div>
         </TableCell>
       </TableRow>

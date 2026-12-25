@@ -61,6 +61,7 @@ export interface HrGuidedPayrollWizardCardProps {
   onSelectStep: (step: HrGuidedPayrollStep) => void;
   onReloadState: () => void;
   onFocusOnboardingBlockers?: () => void;
+  onFocusScheduledPayChanges?: () => void;
   syncBusy: boolean;
   syncResult: HrPayrollGuidedSyncAllResult | null;
   syncError: string | null;
@@ -129,6 +130,12 @@ function formatSourceDetail(
         pending: String(sources.stage6bPendingSync),
         allowances: String(sources.stage8cAllowances),
       });
+    case 'scheduled_pay_changes':
+      return sources.scheduledPayChangesDue > 0
+        ? t('hr.payrollClose.guided.source.scheduledPayDueDetail', {
+            count: String(sources.scheduledPayChangesDue),
+          })
+        : t('hr.payrollClose.guided.source.scheduledPayClearDetail');
     case 'global_deductions':
       return t('hr.payrollClose.guided.source.globalDeductionsDetail', {
         count: String(sources.globalDeductionRulesCount),
@@ -158,6 +165,7 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
     onSelectStep,
     onReloadState,
     onFocusOnboardingBlockers,
+    onFocusScheduledPayChanges,
     syncBusy,
     syncResult,
     syncError,
@@ -320,6 +328,30 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
                   <Body tone="muted">
                     {t('hr.payrollClose.guided.step1.noRunHint', { month: state.month })}
                   </Body>
+                </Banner>
+              ) : null}
+
+              {state.inputs.sources.scheduledPayChangesDue > 0 ? (
+                <Banner tone="danger">
+                  <Text style={[styles.body, { color: palette.danger, fontWeight: '600' }]}>
+                    {t('hr.payrollClose.guided.step1.scheduledPayTitle', {
+                      count: String(state.inputs.sources.scheduledPayChangesDue),
+                    })}
+                  </Text>
+                  <Body tone="muted">
+                    {t('hr.payrollClose.guided.step1.scheduledPayHint', {
+                      count: String(state.inputs.sources.scheduledPayChangesDue),
+                      month: state.month,
+                    })}
+                  </Body>
+                  {onFocusScheduledPayChanges ? (
+                    <SecondaryButton
+                      label={t('hr.payrollClose.guided.step1.scheduledPayBtn', {
+                        count: String(state.inputs.sources.scheduledPayChangesDue),
+                      })}
+                      onPress={onFocusScheduledPayChanges}
+                    />
+                  ) : null}
                 </Banner>
               ) : null}
 
@@ -571,6 +603,15 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
                       </Text>
                     ))}
                   </View>
+
+                  {state.inputs.sources.scheduledPayChangesDue > 0 && onFocusScheduledPayChanges ? (
+                    <SecondaryButton
+                      label={t('hr.payrollClose.guided.step1.scheduledPayBtn', {
+                        count: String(state.inputs.sources.scheduledPayChangesDue),
+                      })}
+                      onPress={onFocusScheduledPayChanges}
+                    />
+                  ) : null}
 
                   <Badge tone="info" label={t('hr.payrollClose.guided.ly.privacyBadge')} />
                   {aiStatus?.aiStopped || aiStatus?.aiBudgetSpent ? (
@@ -927,9 +968,27 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
                             </Body>
                           </Banner>
                         ) : null}
+                        {state.inputs.run.obstacles.includes('scheduled_pay_changes_due') ? (
+                          <Banner tone="danger">
+                            <Body tone="danger">
+                              {t('hr.payrollClose.guided.step3.blockersScheduledPayChanges', {
+                                count: String(state.inputs.sources.scheduledPayChangesDue),
+                              })}
+                            </Body>
+                            {onFocusScheduledPayChanges ? (
+                              <SecondaryButton
+                                label={t('hr.payrollClose.guided.step1.scheduledPayBtn', {
+                                  count: String(state.inputs.sources.scheduledPayChangesDue),
+                                })}
+                                onPress={onFocusScheduledPayChanges}
+                              />
+                            ) : null}
+                          </Banner>
+                        ) : null}
                         {state.finalize.staleCount > 0 ||
                         state.inputs.run.obstacles.includes('no_lines') ||
-                        state.inputs.run.obstacles.includes('unsynced_commissions') ? (
+                        state.inputs.run.obstacles.includes('unsynced_commissions') ||
+                        state.inputs.run.obstacles.includes('scheduled_pay_changes_due') ? (
                           <SecondaryButton
                             label={t('hr.payrollClose.guided.step2.backToStep1Btn')}
                             onPress={() => onSelectStep(1)}

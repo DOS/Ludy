@@ -947,6 +947,45 @@ function Book({ path, zone }: { path: string; zone: string }) {
           <SlotPicker path={path} zone={zone} onPick={setSlot} />
         )}
       </Card>
+      {page.data.testimonials && page.data.testimonials.length > 0 && (
+        <section
+          aria-labelledby="booking-testimonials-heading"
+          className="space-y-3"
+          data-testid="booking-verified-testimonials"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 id="booking-testimonials-heading" className="text-sm font-semibold text-foreground">
+              {t('testimonials.heading')}
+            </h2>
+            <Badge variant="outline">{t('testimonials.verifiedBadge')}</Badge>
+          </div>
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {page.data.testimonials.map((item, idx) => (
+              <li
+                key={`${item.submittedAt}-${idx}`}
+                className="space-y-2 rounded-xl border border-border bg-card p-4"
+                data-testid="booking-testimonial-card"
+              >
+                <p
+                  className="text-sm tracking-wider text-warning"
+                  aria-label={t('testimonials.starsAria', { count: String(item.rating) })}
+                >
+                  {'★'.repeat(item.rating)}
+                  {'☆'.repeat(5 - item.rating)}
+                </p>
+                {item.comment && (
+                  <p className="text-sm whitespace-pre-line text-foreground">{item.comment}</p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  <span className="font-medium text-foreground">{item.displayName}</span>
+                  {' · '}
+                  {t('testimonials.verifiedCustomer')}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </main>
   );
 }

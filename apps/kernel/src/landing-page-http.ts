@@ -1,27 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Public one-page campaign landing pages and lead capture forms (/p/<slug>, /p/<slug>/submit, /p/<slug>/img/<file>, #12123).
-// Every top-level handler invokes publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug) directly before
-// running any control-plane SQL definer, enforcing org_app_on('social') and billing entitlement with opaque 404 when disabled.
+// Public one-page campaign landing pages, lead capture forms, and self-service mini-catalog VietQR checkout
+// (/p/<slug>, /p/<slug>/submit, /p/<slug>/promo-check, /p/<slug>/checkout, /p/<slug>/img/<file>, #12123, #12504).
+// Every top-level handler invokes publicPageAllowed / publicPageAllowedOrg directly before running any control-plane
+// SQL definer, enforcing org_app_on('social') + billing entitlement (and BOTH social + crm for mini-catalog checkout
+// & promo preview) with uniform opaque 404 when disabled or unentitled.
+import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  LANDING_PAGE_CATALOG_ITEMS_MAX,
+  LANDING_PAGE_CATALOG_MAX_QTY_MAX,
   LANDING_PAGE_CONSENT_LINE_VI,
   LANDING_PAGE_CONSENT_VERSION,
   LANDING_PAGE_DEFAULT_FORM_FIELDS,
   LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
   LANDING_PAGE_SLUG,
   WEB_CHAT_WIDGET_KEY,
+  sanitizeReferralCode,
+  zPublicVerifiedTestimonial,
   type LandingPageAccent,
   type LandingPageFaq,
   type LandingPageFormFields,
+  type PublicVerifiedTestimonial,
 } from '@ludy/kernel-contract';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import { ConcurrencySemaphore, PUBLIC_CSS_TOKENS, escapeHtml } from './public-edge.ts';
-import { publicPageAllowed } from './public-page-gate.ts';
+import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
 
 export const LANDING_PAGE_VIEWS_PER_MINUTE = 120;
 export const LANDING_PAGE_SUBMITS_PER_MINUTE = 5;
+export const LANDING_PAGE_PROMO_CHECKS_PER_MINUTE = 20;
 export const LANDING_PAGE_PER_SLUG_PER_MINUTE = 30;
 export const LANDING_PAGE_PER_IP_PER_SLUG_PER_HOUR = 10;
 export const LANDING_PAGE_SUBMIT_BODY_MAX = 24_576;
@@ -31,6 +40,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PHONE_PATTERN = /^\+?[0-9 ().-]{3,30}$/;
 const UTM_TOKEN_PATTERN = /^[A-Za-z0-9._:/+-]{1,80}$/;
 const HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const PROMO_CODE_PATTERN = /^[A-Z0-9_-]{3,32}$/;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_IMAGE_SEMAPHORE = new ConcurrencySemaphore({ maxConcurrent: LANDING_PAGE_IMAGE_MAX_CONCURRENT_READS });
 
@@ -58,6 +68,11 @@ const zOptionalClean = (max: number) =>
     .refine(noNul, 'invalid text')
     .optional();
 
+const zCatalogSelectionItem = z.strictObject({
+  itemId: z.string().trim().toLowerCase().regex(UUID),
+  quantity: z.coerce.number().int().min(1).max(LANDING_PAGE_CATALOG_MAX_QTY_MAX),
+});
+
 const zLandingSubmitBody = z.strictObject({
   pageId: z.string().trim().regex(UUID),
   pageUpdatedAt: zOptionalClean(64),
@@ -67,6 +82,8 @@ const zLandingSubmitBody = z.strictObject({
   company: zOptionalClean(160),
   note: zOptionalClean(2000),
   promoCode: zOptionalClean(32),
+  referralCode: zOptionalClean(32),
+  ref: zOptionalClean(32),
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
   consentVersion: z.literal(LANDING_PAGE_CONSENT_VERSION),
   emailMarketingConsent: z.union([z.boolean(), z.literal('on'), z.literal('true'), z.literal('1'), z.literal('false'), z.literal('0'), z.literal('')]).optional(),
@@ -83,6 +100,53 @@ const zLandingSubmitBody = z.strictObject({
   referrerHost: zOptionalClean(253),
   website: z.string().max(200).optional(),
 });
+
+const zLandingPromoPreviewBody = z.strictObject({
+  items: z.array(zCatalogSelectionItem).min(1).max(LANDING_PAGE_CATALOG_ITEMS_MAX),
+  promoCode: zOptionalClean(32),
+});
+
+const zLandingCheckoutBody = z.strictObject({
+  pageId: z.string().trim().regex(UUID),
+  pageUpdatedAt: zOptionalClean(64),
+  items: z.array(zCatalogSelectionItem).min(1).max(LANDING_PAGE_CATALOG_ITEMS_MAX),
+  buyerName: zOptionalClean(120),
+  name: zOptionalClean(120),
+  email: zOptionalClean(254),
+  phone: zOptionalClean(30),
+  shippingAddress: zOptionalClean(400),
+  note: zOptionalClean(500),
+  promoCode: zOptionalClean(32),
+  referralCode: zOptionalClean(32),
+  ref: zOptionalClean(32),
+  consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
+  consentVersion: z.literal(LANDING_PAGE_CONSENT_VERSION),
+  utm_source: zOptionalClean(120),
+  utm_medium: zOptionalClean(120),
+  utm_campaign: zOptionalClean(120),
+  utm_content: zOptionalClean(120),
+  utm_term: zOptionalClean(120),
+  utmSource: zOptionalClean(120),
+  utmMedium: zOptionalClean(120),
+  utmCampaign: zOptionalClean(120),
+  utmContent: zOptionalClean(120),
+  utmTerm: zOptionalClean(120),
+  referrerHost: zOptionalClean(253),
+  website: z.string().max(200).optional(),
+});
+
+export interface LandingPagePublicCatalogItem {
+  id: string;
+  sortOrder: number;
+  displayTitle: string;
+  description: string | null;
+  unit: string | null;
+  mediaFileId: string | null;
+  unitPrice: string;
+  currency: string;
+  vatRate: string;
+  maxQty: number;
+}
 
 export interface LandingPagePublicView {
   pageId: string;
@@ -106,6 +170,36 @@ export interface LandingPagePublicView {
   emailConsentLabel: string | null;
   allowPromoCode?: boolean;
   webChatWidgetKey?: string | null;
+  testimonials?: PublicVerifiedTestimonial[];
+  catalogEnabled?: boolean;
+  checkoutCtaLabel?: string | null;
+  catalogItems?: LandingPagePublicCatalogItem[];
+}
+
+export interface LandingPagePromoPreviewResult {
+  valid: true;
+  promoCode: string | null;
+  currency: string;
+  subtotal: string;
+  vatAmount: string;
+  discountAmount: string;
+  total: string;
+}
+
+export interface LandingPageCheckoutResult {
+  accepted: true;
+  orderUrl: string | null;
+  orderId: string | null;
+  orderNumber: string | null;
+  submissionId: string | null;
+  status: 'pending_confirmation';
+  currency: string | null;
+  subtotal: string | null;
+  vatAmount: string | null;
+  promoCode: string | null;
+  promoDiscountAmount: string | null;
+  total: string | null;
+  paymentCode: string | null;
 }
 
 export interface LandingPageUtms {
@@ -118,21 +212,26 @@ export interface LandingPageUtms {
 
 export interface LandingPageRenderValues {
   readonly name?: string | undefined;
+  readonly buyerName?: string | undefined;
   readonly email?: string | undefined;
   readonly phone?: string | undefined;
   readonly company?: string | undefined;
+  readonly shippingAddress?: string | undefined;
   readonly note?: string | undefined;
   readonly promoCode?: string | undefined;
   readonly consent?: boolean | undefined;
   readonly emailMarketingConsent?: boolean | undefined;
+  readonly quantities?: Readonly<Record<string, string>> | undefined;
 }
 
 export interface LandingPageRenderState {
   readonly submitted?: boolean | undefined;
   readonly error?: string | undefined;
   readonly values?: LandingPageRenderValues | undefined;
+  readonly promoPreview?: LandingPagePromoPreviewResult | null | undefined;
   readonly utms?: LandingPageUtms | undefined;
   readonly referrerHost?: string | null | undefined;
+  readonly referralCode?: string | null | undefined;
   readonly turnstileSiteKey?: string | null | undefined;
 }
 
@@ -169,13 +268,81 @@ export function extractReferrerHost(referer: string | undefined): string | null 
   }
 }
 
+/**
+ * Dual-module gate for Mini-Catalog promo preview & checkout (#12504):
+ * Requires BOTH `social` and `crm` enabled (`org_app_on`) and billing-entitled (`appEntitled`),
+ * returning `false` (mapped to uniform opaque 404) whenever either module is off or unentitled.
+ */
+export async function landingPageCheckoutAllowed(runtime: Runtime, slug: string): Promise<boolean> {
+  if (!isValidLandingSlug(slug)) return false;
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'landing_page' }, slug);
+  if (!orgId) return false;
+  if (!(await runtime.appOn(orgId, 'crm'))) return false;
+  return runtime.appEntitled(orgId, 'crm');
+}
+
+/**
+ * Extracts `items: [{ itemId, quantity }]` from either a JSON payload or HTML form `qty_<uuid>` fields,
+ * returning both the normalized payload (without `qty_*` keys so strict Zod schemas accept it) and
+ * the submitted quantity strings for form re-rendering.
+ */
+export function normalizeLandingCatalogPayload(
+  raw: Record<string, unknown> | null,
+): { payload: Record<string, unknown>; quantities: Record<string, string> } {
+  const payload: Record<string, unknown> = {};
+  const quantities: Record<string, string> = {};
+  const formItems: { itemId: string; quantity: number }[] = [];
+  if (!raw) return { payload, quantities };
+
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === 'cf-turnstile-response' || k === 'turnstile') continue;
+    if (k.startsWith('qty_')) {
+      const itemId = k.slice(4).trim().toLowerCase();
+      if (UUID.test(itemId) && typeof v === 'string') {
+        const trimmed = v.trim();
+        quantities[itemId] = trimmed;
+        if (/^[1-9][0-9]{0,2}$/.test(trimmed)) {
+          formItems.push({ itemId, quantity: Number.parseInt(trimmed, 10) });
+        } else if (trimmed !== '' && trimmed !== '0') {
+          // Preserve invalid non-zero quantity so Zod rejects it cleanly instead of silently ignoring.
+          formItems.push({ itemId, quantity: Number(trimmed) });
+        }
+      }
+      continue;
+    }
+    payload[k] = v;
+  }
+
+  if (!Array.isArray(payload.items) && formItems.length > 0) {
+    payload.items = formItems;
+  }
+  return { payload, quantities };
+}
+
 export async function landingPageView(runtime: Runtime, slug: string): Promise<LandingPagePublicView | null> {
   if (!isValidLandingSlug(slug)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug))) return null;
-  return runtime.orgless(async (db) => {
-    const { rows } = await sql<{ page: LandingPagePublicView | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'landing_page' }, slug);
+  if (!orgId) return null;
+  const raw = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ page: (LandingPagePublicView & { testimonials?: unknown }) | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
     return rows[0]?.page ?? null;
   });
+  if (!raw) return null;
+  const hasRawTestimonials = Array.isArray(raw.testimonials) && raw.testimonials.length > 0;
+  const needsCrmEntitlement = Boolean(raw.catalogEnabled) || (hasRawTestimonials && runtime.installed('crm'));
+  const crmEntitled = needsCrmEntitlement ? await runtime.appEntitled(orgId, 'crm').catch(() => false) : false;
+  const testimonials: PublicVerifiedTestimonial[] = [];
+  if (hasRawTestimonials && runtime.installed('crm') && crmEntitled) {
+    for (const entry of raw.testimonials as unknown[]) {
+      const parsed = zPublicVerifiedTestimonial.safeParse(entry);
+      if (parsed.success) testimonials.push(parsed.data);
+    }
+  }
+  if (raw.catalogEnabled && !crmEntitled) {
+    return { ...raw, catalogEnabled: false, catalogItems: [], testimonials };
+  }
+  return { ...raw, testimonials };
 }
 
 export async function landingPageImage(
@@ -187,6 +354,15 @@ export async function landingPageImage(
 ): Promise<{ bytes: Uint8Array; contentType: string } | null> {
   if (!isValidLandingSlug(slug) || !UUID.test(fileId)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug))) return null;
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'landing_page' }, slug);
+  if (!orgId) return null;
+  if (!(await runtime.appEntitled(orgId, 'crm'))) {
+    const view = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ page: { heroFileId?: string | null } | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
+      return rows[0]?.page ?? null;
+    });
+    if (!view || view.heroFileId !== fileId) return null;
+  }
   const file = await runtime.orgless(async (db) => {
     const { rows } = await sql<{
       storage_key: string;
@@ -208,6 +384,10 @@ export async function landingPageImage(
 
 function normalizeEmailOptIn(raw: unknown): boolean {
   return raw === true || raw === 'on' || raw === 'true' || raw === '1';
+}
+
+function cleanSingleLine(val: string | undefined): string | null {
+  return val ? val.replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim() || null : null;
 }
 
 function validateAgainstFields(
@@ -282,8 +462,6 @@ export async function landingPageSubmit(
   }
 
   const fields = view.formFields ?? LANDING_PAGE_DEFAULT_FORM_FIELDS;
-  const cleanSingleLine = (val: string | undefined) =>
-    val ? val.replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim() || null : null;
   const clean = {
     name: fields.name === 'hidden' ? null : cleanSingleLine(r.name),
     email: fields.email === 'hidden' ? null : cleanSingleLine(r.email)?.toLowerCase() ?? null,
@@ -295,7 +473,7 @@ export async function landingPageSubmit(
   validateAgainstFields(fields, clean, wantsEmailOptIn);
 
   const rawPromoCode = view.allowPromoCode ? cleanSingleLine(r.promoCode)?.toUpperCase() ?? null : null;
-  if (rawPromoCode !== null && !/^[A-Z0-9_-]{3,32}$/.test(rawPromoCode)) {
+  if (rawPromoCode !== null && !PROMO_CODE_PATTERN.test(rawPromoCode)) {
     throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
   }
 
@@ -308,6 +486,7 @@ export async function landingPageSubmit(
     company: clean.company,
     note: clean.note,
     promoCode: rawPromoCode,
+    referralCode: sanitizeReferralCode(r.referralCode ?? r.ref),
     consentVersion: r.consentVersion,
     emailMarketingConsent: wantsEmailOptIn,
     utmSource: sanitizeUtmToken(r.utmSource || r.utm_source),
@@ -338,6 +517,225 @@ export async function landingPageSubmit(
     }
   });
   return id ? { accepted: true, submissionId: id } : null;
+}
+
+export async function landingPagePromoPreview(
+  runtime: Runtime,
+  slug: string,
+  body: unknown,
+): Promise<LandingPagePromoPreviewResult | null> {
+  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug))) return null;
+  if (!(await landingPageCheckoutAllowed(runtime, slug))) return null;
+  const parsed = zLandingPromoPreviewBody.safeParse(body);
+  if (!parsed.success) {
+    throw new DomainError('VALIDATION', 422, 'Vui lòng chọn ít nhất 1 sản phẩm với số lượng hợp lệ');
+  }
+  const seen = new Set<string>();
+  for (const item of parsed.data.items) {
+    if (seen.has(item.itemId)) {
+      throw new DomainError('VALIDATION', 422, 'Danh sách sản phẩm bị trùng lặp');
+    }
+    seen.add(item.itemId);
+  }
+  const view = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ page: LandingPagePublicView | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
+    return rows[0]?.page ?? null;
+  });
+  if (!view || !view.catalogEnabled) return null;
+  const rawPromoCode = view.allowPromoCode ? cleanSingleLine(parsed.data.promoCode)?.toUpperCase() ?? null : null;
+  if (rawPromoCode !== null && !PROMO_CODE_PATTERN.test(rawPromoCode)) {
+    throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
+  }
+  const payload = {
+    items: parsed.data.items,
+    promoCode: rawPromoCode,
+  };
+  return runtime.orgless(async (db) => {
+    try {
+      const { rows } = await sql<{ result: LandingPagePromoPreviewResult | null }>`
+        SELECT ludy_social.landing_page_promo_preview(${slug}, ${JSON.stringify(payload)}::jsonb) AS result
+      `.execute(db);
+      return rows[0]?.result ?? null;
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === 'P0002') {
+        throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
+      }
+      if (code === '22023') {
+        throw new DomainError('VALIDATION', 422, 'Vui lòng chọn ít nhất 1 sản phẩm hợp lệ');
+      }
+      throw error;
+    }
+  });
+}
+
+export async function landingPageCheckout(
+  runtime: Runtime,
+  slug: string,
+  body: unknown,
+): Promise<LandingPageCheckoutResult | null> {
+  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug))) return null;
+  if (!(await landingPageCheckoutAllowed(runtime, slug))) return null;
+  // Honeypot trap: silently accept bot submissions without writing to the database.
+  if (body && typeof body === 'object' && 'website' in body) {
+    const trap = (body as { website?: unknown }).website;
+    if (typeof trap === 'string' && trap.trim().length > 0) {
+      return {
+        accepted: true,
+        orderUrl: null,
+        orderId: null,
+        orderNumber: null,
+        submissionId: null,
+        status: 'pending_confirmation',
+        currency: null,
+        subtotal: null,
+        vatAmount: null,
+        promoCode: null,
+        promoDiscountAmount: null,
+        total: null,
+        paymentCode: null,
+      };
+    }
+  }
+  const parsed = zLandingCheckoutBody.safeParse(body);
+  if (!parsed.success) {
+    throw new DomainError('VALIDATION', 422, 'Vui lòng chọn sản phẩm, điền thông tin liên hệ và đánh dấu đồng ý trước khi đặt hàng');
+  }
+  const r = parsed.data;
+  const seen = new Set<string>();
+  for (const item of r.items) {
+    if (seen.has(item.itemId)) {
+      throw new DomainError('VALIDATION', 422, 'Danh sách sản phẩm bị trùng lặp');
+    }
+    seen.add(item.itemId);
+  }
+  const buyerName = cleanSingleLine(r.buyerName) ?? cleanSingleLine(r.name);
+  const email = cleanSingleLine(r.email)?.toLowerCase() ?? null;
+  const phone = cleanSingleLine(r.phone);
+  const shippingAddress = cleanSingleLine(r.shippingAddress);
+  const note = r.note?.trim() || null;
+
+  if (!buyerName) {
+    throw new DomainError('VALIDATION', 422, 'Vui lòng nhập họ và tên người nhận');
+  }
+  if (!phone && !email) {
+    throw new DomainError('VALIDATION', 422, 'Vui lòng cung cấp ít nhất số điện thoại hoặc email để xác nhận đơn hàng');
+  }
+  if (phone && (!PHONE_PATTERN.test(phone) || phone.replace(/[^0-9]/g, '').length < 6)) {
+    throw new DomainError('VALIDATION', 422, 'Số điện thoại không hợp lệ');
+  }
+  if (email && !z.email().safeParse(email).success) {
+    throw new DomainError('VALIDATION', 422, 'Địa chỉ email không hợp lệ');
+  }
+  const view = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ page: LandingPagePublicView | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
+    return rows[0]?.page ?? null;
+  });
+  if (!view || !view.catalogEnabled) return null;
+  const rawPromoCode = view.allowPromoCode ? cleanSingleLine(r.promoCode)?.toUpperCase() ?? null : null;
+  if (rawPromoCode !== null && !PROMO_CODE_PATTERN.test(rawPromoCode)) {
+    throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
+  }
+
+  // Generate 256-bit capability token in Node; ONLY its SHA-256 hex digest ever enters Postgres.
+  const token = randomBytes(32).toString('base64url');
+  const tokenSha256 = createHash('sha256').update(token, 'utf8').digest('hex');
+
+  const payload = {
+    pageId: r.pageId,
+    pageUpdatedAt: r.pageUpdatedAt ?? '',
+    items: r.items,
+    buyerName,
+    email,
+    phone,
+    shippingAddress,
+    note,
+    promoCode: rawPromoCode,
+    referralCode: sanitizeReferralCode(r.referralCode ?? r.ref),
+    consentVersion: r.consentVersion,
+    utmSource: sanitizeUtmToken(r.utmSource || r.utm_source),
+    utmMedium: sanitizeUtmToken(r.utmMedium || r.utm_medium),
+    utmCampaign: sanitizeUtmToken(r.utmCampaign || r.utm_campaign),
+    utmContent: sanitizeUtmToken(r.utmContent || r.utm_content),
+    utmTerm: sanitizeUtmToken(r.utmTerm || r.utm_term),
+    referrerHost: sanitizeReferrerHost(r.referrerHost),
+  };
+
+  interface CheckoutSqlRow {
+    orderId: string;
+    orderNumber: string;
+    submissionId: string;
+    status: 'pending_confirmation';
+    currency: string;
+    subtotal: string;
+    vatAmount: string;
+    promoCode: string | null;
+    promoDiscountAmount: string;
+    total: string;
+    paymentCode: string | null;
+  }
+
+  const row = await runtime.orgless(async (db) => {
+    try {
+      const { rows } = await sql<{ result: CheckoutSqlRow | null }>`
+        SELECT ludy_social.landing_page_checkout(${slug}, ${JSON.stringify(payload)}::jsonb, ${tokenSha256}) AS result
+      `.execute(db);
+      return rows[0]?.result ?? null;
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === 'P0001') {
+        throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng tải lại và đặt hàng lại');
+      }
+      if (code === 'P0002') {
+        throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
+      }
+      if (code === '22023') {
+        throw new DomainError('VALIDATION', 422, 'Thông tin đặt hàng không hợp lệ, vui lòng kiểm tra lại');
+      }
+      if (code === '54000') {
+        throw new DomainError('RATE_LIMITED', 429, 'Trang này đang nhận quá nhiều đơn hàng, hãy thử lại sau');
+      }
+      if (code === '53000') {
+        throw new DomainError('ORDER_PAYMENT_CODE_EXHAUSTED', 503, 'Hệ thống tạm thời quá tải, vui lòng thử lại sau ít phút');
+      }
+      if (code === '55000') {
+        throw new DomainError('ORG_DEFAULT_ENTITY_MISSING', 503, 'Cửa hàng chưa hoàn tất thiết lập đơn vị phát hành để nhận đơn trực tuyến');
+      }
+      throw error;
+    }
+  });
+  if (!row) return null;
+  return {
+    accepted: true,
+    orderUrl: `/-/order#${token}`,
+    orderId: row.orderId,
+    orderNumber: row.orderNumber,
+    submissionId: row.submissionId,
+    status: row.status,
+    currency: row.currency,
+    subtotal: row.subtotal,
+    vatAmount: row.vatAmount,
+    promoCode: row.promoCode,
+    promoDiscountAmount: row.promoDiscountAmount,
+    total: row.total,
+    paymentCode: row.paymentCode,
+  };
+}
+
+function formatPublicPrice(raw: string, currency: string): string {
+  const trimmed = raw.trim();
+  if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return `${trimmed} ${currency}`;
+  const negative = trimmed.startsWith('-');
+  const unsigned = negative ? trimmed.slice(1) : trimmed;
+  const [intPart = '0', decPartRaw] = unsigned.split('.');
+  const decPart = decPartRaw ? decPartRaw.replace(/0+$/, '') : '';
+  const cur = currency.toUpperCase();
+  if (cur === 'VND') {
+    const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    return `${negative ? '-' : ''}${grouped}${decPart ? `,${decPart}` : ''} ₫`;
+  }
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${negative ? '-' : ''}${grouped}${decPart ? `.${decPart}` : ''} ${cur}`;
 }
 
 const ACCENT_PALETTES: Readonly<
@@ -424,6 +822,8 @@ export function renderLandingPage(
   const fields = view.formFields ?? LANDING_PAGE_DEFAULT_FORM_FIELDS;
   const values = state.values ?? {};
   const utms = state.utms ?? {};
+  const catalogItems = view.catalogEnabled && Array.isArray(view.catalogItems) ? view.catalogItems : [];
+  const isCatalogCheckout = catalogItems.length > 0;
 
   const heroHtml =
     view.heroFileId && UUID.test(view.heroFileId)
@@ -460,6 +860,24 @@ ${view.offerNote ? `<p class="offer-note">${escapeHtml(view.offerNote)}</p>` : '
 </section>`
       : '';
 
+  const testimonials = Array.isArray(view.testimonials) ? view.testimonials : [];
+  const testimonialsHtml =
+    testimonials.length > 0
+      ? `<section class="card" aria-labelledby="testimonials-heading">
+<h2 id="testimonials-heading">Khách hàng đã xác thực nói gì</h2>
+<div class="testimonials">${testimonials
+          .map((item) => {
+            const stars = '★'.repeat(Math.max(4, Math.min(5, item.rating)));
+            return `<article class="testimonial-item">
+<div class="testimonial-head"><span class="testimonial-stars" aria-label="${item.rating} trên 5 sao">${stars}</span><span class="testimonial-badge">Khách hàng đã xác thực</span></div>
+${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` : ''}
+<p class="testimonial-author">${escapeHtml(item.displayName)}</p>
+</article>`;
+          })
+          .join('')}</div>
+</section>`
+      : '';
+
   const renderField = (
     key: keyof LandingPageFormFields,
     label: string,
@@ -490,6 +908,10 @@ ${view.offerNote ? `<p class="offer-note">${escapeHtml(view.offerNote)}</p>` : '
   const hiddenReferrer = state.referrerHost
     ? `<input type="hidden" name="referrerHost" value="${escapeHtml(state.referrerHost.slice(0, 253))}">`
     : '';
+  const sanitizedRef = sanitizeReferralCode(state.referralCode);
+  const hiddenReferralCode = sanitizedRef
+    ? `<input type="hidden" name="referralCode" value="${escapeHtml(sanitizedRef)}">`
+    : '';
 
   const promoCodeFieldHtml = view.allowPromoCode
     ? `<div class="field"><label for="lp-promo-code">Mã ưu đãi (tùy chọn)</label><input id="lp-promo-code" name="promoCode" type="text" maxlength="32" autocomplete="off" value="${escapeHtml((values.promoCode ?? '').slice(0, 32))}"></div>`
@@ -513,6 +935,110 @@ ${view.offerNote ? `<p class="offer-note">${escapeHtml(view.offerNote)}</p>` : '
     view.webChatWidgetKey && WEB_CHAT_WIDGET_KEY.test(view.webChatWidgetKey)
       ? `<script src="/api/web-chat/widget.js" data-widget="${escapeHtml(view.webChatWidgetKey)}" data-source="landing_page" data-slug="${escapeHtml(slug)}" defer></script>`
       : '';
+
+  const checkoutCta = view.checkoutCtaLabel || 'Đặt hàng & Thanh toán VietQR';
+  const defaultSingleQty = catalogItems.length === 1 ? '1' : '0';
+  const catalogListHtml = isCatalogCheckout
+    ? `<div class="catalog-list" role="group" aria-label="Danh sách sản phẩm đặt hàng">${catalogItems
+        .map((item) => {
+          const selectedQty = values.quantities?.[item.id] ?? defaultSingleQty;
+          const imgHtml =
+            item.mediaFileId && UUID.test(item.mediaFileId)
+              ? `<img class="catalog-thumb" src="${base}/img/${item.mediaFileId}" alt="${escapeHtml(item.displayTitle)}" loading="lazy" decoding="async">`
+              : '';
+          const vatLabel =
+            item.vatRate && item.vatRate !== 'KCT' && item.vatRate !== 'exempt' && item.vatRate !== '0%'
+              ? ` (chưa gồm VAT ${item.vatRate})`
+              : '';
+          const unitSuffix = item.unit ? ` / ${item.unit}` : '';
+          return `<div class="catalog-item${imgHtml ? ' has-thumb' : ''}">
+${imgHtml}
+<div class="catalog-meta">
+<div class="catalog-title">${escapeHtml(item.displayTitle)}</div>
+${item.description ? `<p class="catalog-desc">${escapeHtml(item.description)}</p>` : ''}
+<div class="catalog-price">${escapeHtml(formatPublicPrice(item.unitPrice, item.currency))}${escapeHtml(unitSuffix)}${escapeHtml(vatLabel)}</div>
+</div>
+<div class="catalog-qty">
+<label for="qty-${item.id}">Số lượng</label>
+<input id="qty-${item.id}" name="qty_${item.id}" type="number" inputmode="numeric" min="0" max="${item.maxQty}" step="1" value="${escapeHtml(selectedQty)}">
+</div>
+</div>`;
+        })
+        .join('')}</div>`
+    : '';
+
+  const promoPreviewHtml =
+    isCatalogCheckout && state.promoPreview
+      ? `<div class="summary-box" role="status">
+<div class="summary-row"><span>Tạm tính</span><strong>${escapeHtml(formatPublicPrice(state.promoPreview.subtotal, state.promoPreview.currency))}</strong></div>
+${state.promoPreview.vatAmount !== '0' ? `<div class="summary-row"><span>Thuế GTGT</span><strong>${escapeHtml(formatPublicPrice(state.promoPreview.vatAmount, state.promoPreview.currency))}</strong></div>` : ''}
+${state.promoPreview.discountAmount !== '0' ? `<div class="summary-row summary-discount"><span>Giảm giá${state.promoPreview.promoCode ? ` (${escapeHtml(state.promoPreview.promoCode)})` : ''}</span><strong>-${escapeHtml(formatPublicPrice(state.promoPreview.discountAmount, state.promoPreview.currency))}</strong></div>` : ''}
+<div class="summary-row summary-total"><span>Tổng thanh toán</span><strong>${escapeHtml(formatPublicPrice(state.promoPreview.total, state.promoPreview.currency))}</strong></div>
+</div>`
+      : '';
+
+  const buyerNameVal = (values.buyerName ?? values.name ?? '').slice(0, 120);
+  const rightColumnHtml = isCatalogCheckout
+    ? `<section class="card form-card" aria-labelledby="form-heading">
+<h2 id="form-heading">${escapeHtml(checkoutCta)}</h2>
+${state.submitted ? `<p class="notice" role="status">${escapeHtml(thankYouText)}</p>` : ''}
+${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` : ''}
+<form method="post" action="${base}/checkout">
+<div class="hp" aria-hidden="true"><label for="lp-website">Website</label><input id="lp-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
+<input type="hidden" name="pageId" value="${escapeHtml(view.pageId)}">
+<input type="hidden" name="pageUpdatedAt" value="${escapeHtml(view.pageUpdatedAt)}">
+<input type="hidden" name="consentVersion" value="${escapeHtml(LANDING_PAGE_CONSENT_VERSION)}">
+${hiddenUtms}
+${hiddenReferrer}
+${hiddenReferralCode}
+${catalogListHtml}
+${
+  view.allowPromoCode
+    ? `<div class="field promo-row">
+<label for="lp-promo-code">Mã ưu đãi (tùy chọn)</label>
+<div class="promo-input-group">
+<input id="lp-promo-code" name="promoCode" type="text" maxlength="32" autocomplete="off" value="${escapeHtml((values.promoCode ?? '').slice(0, 32))}">
+<button class="promo-btn" type="submit" formaction="${base}/promo-check" formnovalidate>Kiểm tra mã</button>
+</div>
+</div>`
+    : ''
+}
+${promoPreviewHtml}
+<div class="field"><label for="lp-buyer-name">Họ và tên <span aria-hidden="true">*</span></label><input id="lp-buyer-name" name="buyerName" type="text" maxlength="120" autocomplete="name" required value="${escapeHtml(buyerNameVal)}"></div>
+<div class="field"><label for="lp-phone">Số điện thoại</label><input id="lp-phone" name="phone" type="tel" maxlength="30" autocomplete="tel" value="${escapeHtml((values.phone ?? '').slice(0, 30))}"></div>
+<div class="field"><label for="lp-email">Email</label><input id="lp-email" name="email" type="email" maxlength="254" autocomplete="email" value="${escapeHtml((values.email ?? '').slice(0, 254))}"></div>
+<div class="field"><label for="lp-shipping">Địa chỉ giao hàng (tùy chọn)</label><input id="lp-shipping" name="shippingAddress" type="text" maxlength="400" autocomplete="street-address" value="${escapeHtml((values.shippingAddress ?? '').slice(0, 400))}"></div>
+<div class="field"><label for="lp-note">Ghi chú đơn hàng (tùy chọn)</label><textarea id="lp-note" name="note" rows="2" maxlength="500">${escapeHtml((values.note ?? '').slice(0, 500))}</textarea></div>
+<label class="consent"><input id="lp-consent" name="consent" type="checkbox" value="on" required${values.consent ? ' checked' : ''}><span>${escapeHtml(LANDING_PAGE_CONSENT_LINE_VI)}</span></label>
+${turnstileWidget}
+<button class="submit" type="submit">${escapeHtml(checkoutCta)}</button>
+<p class="checkout-footnote">Đơn hàng sẽ ở trạng thái chờ xác nhận và mở ngay trang mã VietQR để bạn theo dõi.</p>
+</form>
+</section>`
+    : `<section class="card form-card" aria-labelledby="form-heading">
+<h2 id="form-heading">${escapeHtml(view.ctaLabel)}</h2>
+${state.submitted ? `<p class="notice" role="status">${escapeHtml(thankYouText)}</p>` : ''}
+${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` : ''}
+<form method="post" action="${base}/submit">
+<div class="hp" aria-hidden="true"><label for="lp-website">Website</label><input id="lp-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
+<input type="hidden" name="pageId" value="${escapeHtml(view.pageId)}">
+<input type="hidden" name="pageUpdatedAt" value="${escapeHtml(view.pageUpdatedAt)}">
+<input type="hidden" name="consentVersion" value="${escapeHtml(LANDING_PAGE_CONSENT_VERSION)}">
+${hiddenUtms}
+${hiddenReferrer}
+${hiddenReferralCode}
+${renderField('name', 'Họ và tên', 'text', 120, 'name', values.name)}
+${renderField('phone', 'Số điện thoại', 'tel', 30, 'tel', values.phone)}
+${renderField('email', 'Email', 'email', 254, 'email', values.email)}
+${renderField('company', 'Công ty / Cửa hàng', 'text', 160, 'organization', values.company)}
+${renderField('note', 'Nhu cầu cần tư vấn', 'textarea', 2000, 'off', values.note)}
+${promoCodeFieldHtml}
+<label class="consent"><input id="lp-consent" name="consent" type="checkbox" value="on" required${values.consent ? ' checked' : ''}><span>${escapeHtml(LANDING_PAGE_CONSENT_LINE_VI)}</span></label>
+${emailConsentHtml}
+${turnstileWidget}
+<button class="submit" type="submit">${escapeHtml(view.ctaLabel)}</button>
+</form>
+</section>`;
 
   return `<!doctype html>
 <html lang="vi">
@@ -548,13 +1074,38 @@ h1 { font-size: clamp(1.625rem, 3vw, 2.25rem); line-height: 1.2; margin: 0 0 0.7
 .faqs details { border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.625rem 0.75rem; background: var(--bg); }
 .faqs summary { font-weight: 600; cursor: pointer; min-height: 44px; display: flex; align-items: center; }
 .faqs details p { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.9375rem; }
+.testimonials { display: grid; gap: 0.75rem; }
+.testimonial-item { border: 1px solid var(--line); border-radius: 0.625rem; padding: 0.875rem; background: var(--bg); }
+.testimonial-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.375rem; }
+.testimonial-stars { color: #d97706; font-size: 0.9375rem; letter-spacing: 0.05em; }
+.testimonial-badge { font-size: 0.75rem; font-weight: 600; color: var(--lp-eyebrow-fg); background: var(--lp-soft); border: 1px solid var(--lp-soft-border); padding: 0.125rem 0.5rem; border-radius: 999px; }
+.testimonial-quote { margin: 0 0 0.5rem; font-size: 0.9375rem; white-space: pre-line; }
+.testimonial-author { margin: 0; font-size: 0.8125rem; font-weight: 600; color: var(--muted); }
 .form-card { position: sticky; top: 1.5rem; }
+.catalog-list { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
+.catalog-item { display: grid; grid-template-columns: 1fr auto; gap: 0.75rem; align-items: center; padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.625rem; background: var(--bg); }
+.catalog-item.has-thumb { grid-template-columns: auto 1fr auto; }
+.catalog-thumb { width: 56px; height: 56px; border-radius: 0.5rem; object-fit: cover; border: 1px solid var(--line); }
+.catalog-meta { min-width: 0; }
+.catalog-title { font-weight: 600; font-size: 0.9375rem; }
+.catalog-desc { margin: 0.125rem 0 0.25rem; font-size: 0.8125rem; color: var(--muted); }
+.catalog-price { font-size: 0.875rem; font-weight: 600; color: var(--lp-eyebrow-fg); }
+.catalog-qty { display: flex; flex-direction: column; align-items: flex-end; gap: 0.25rem; }
+.catalog-qty label { font-size: 0.75rem; color: var(--muted); }
+.catalog-qty input { width: 4.5rem; min-height: 44px; padding: 0.375rem 0.5rem; border: 1px solid var(--field-border); border-radius: 0.5rem; background: var(--card); color: var(--fg); font: inherit; text-align: center; }
+.promo-input-group { display: flex; gap: 0.5rem; }
+.promo-input-group input { flex: 1; }
+.promo-btn { min-height: 44px; padding: 0 0.875rem; border: 1px solid var(--lp-soft-border); border-radius: 0.5rem; background: var(--lp-soft); color: var(--lp-soft-fg); font: inherit; font-size: 0.875rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.summary-box { padding: 0.875rem; border: 1px solid var(--lp-soft-border); border-radius: 0.625rem; background: var(--lp-soft); color: var(--lp-soft-fg); margin-bottom: 0.875rem; display: grid; gap: 0.375rem; font-size: 0.9375rem; }
+.summary-row { display: flex; justify-content: space-between; gap: 0.75rem; }
+.summary-total { border-top: 1px solid var(--lp-soft-border); padding-top: 0.375rem; margin-top: 0.125rem; font-size: 1rem; }
+.checkout-footnote { margin: 0.625rem 0 0; font-size: 0.8125rem; color: var(--muted); text-align: center; }
 .notice { padding: 0.875rem; border: 1px solid var(--lp-soft-border); background: var(--lp-soft); color: var(--lp-soft-fg); border-radius: 0.5rem; margin: 0 0 1rem; font-size: 0.9375rem; }
 .error { padding: 0.875rem; border: 1px solid var(--error-border); background: var(--error-bg); color: var(--error-fg); border-radius: 0.5rem; margin: 0 0 1rem; font-size: 0.9375rem; }
 .field { margin-bottom: 0.75rem; }
 .field label { display: block; font-size: 0.875rem; font-weight: 600; margin-bottom: 0.25rem; }
 .field input, .field textarea { width: 100%; min-height: 44px; padding: 0.625rem 0.75rem; border: 1px solid var(--field-border); border-radius: 0.5rem; background: var(--bg); color: var(--fg); font: inherit; }
-.field input:focus-visible, .field textarea:focus-visible, .submit:focus-visible, .faqs summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.field input:focus-visible, .field textarea:focus-visible, .submit:focus-visible, .promo-btn:focus-visible, .catalog-qty input:focus-visible, .faqs summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .consent { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.875rem; color: var(--muted); margin: 0.75rem 0; cursor: pointer; min-height: 44px; }
 .consent input { width: 20px; height: 20px; margin-top: 0.125rem; flex-shrink: 0; }
 .turnstile-wrap { margin: 0.75rem 0; }
@@ -576,31 +1127,10 @@ ${view.subheadline ? `<p class="subheadline">${escapeHtml(view.subheadline)}</p>
 ${heroHtml}
 ${benefitsHtml}
 ${offerHtml}
+${testimonialsHtml}
 ${faqsHtml}
 </div>
-<section class="card form-card" aria-labelledby="form-heading">
-<h2 id="form-heading">${escapeHtml(view.ctaLabel)}</h2>
-${state.submitted ? `<p class="notice" role="status">${escapeHtml(thankYouText)}</p>` : ''}
-${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` : ''}
-<form method="post" action="${base}/submit">
-<div class="hp" aria-hidden="true"><label for="lp-website">Website</label><input id="lp-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
-<input type="hidden" name="pageId" value="${escapeHtml(view.pageId)}">
-<input type="hidden" name="pageUpdatedAt" value="${escapeHtml(view.pageUpdatedAt)}">
-<input type="hidden" name="consentVersion" value="${escapeHtml(LANDING_PAGE_CONSENT_VERSION)}">
-${hiddenUtms}
-${hiddenReferrer}
-${renderField('name', 'Họ và tên', 'text', 120, 'name', values.name)}
-${renderField('phone', 'Số điện thoại', 'tel', 30, 'tel', values.phone)}
-${renderField('email', 'Email', 'email', 254, 'email', values.email)}
-${renderField('company', 'Công ty / Cửa hàng', 'text', 160, 'organization', values.company)}
-${renderField('note', 'Nhu cầu cần tư vấn', 'textarea', 2000, 'off', values.note)}
-${promoCodeFieldHtml}
-<label class="consent"><input id="lp-consent" name="consent" type="checkbox" value="on" required${values.consent ? ' checked' : ''}><span>${escapeHtml(LANDING_PAGE_CONSENT_LINE_VI)}</span></label>
-${emailConsentHtml}
-${turnstileWidget}
-<button class="submit" type="submit">${escapeHtml(view.ctaLabel)}</button>
-</form>
-</section>
+${rightColumnHtml}
 </div>
 <footer>${escapeHtml(brand)}</footer>
 </main>

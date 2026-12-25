@@ -59,6 +59,7 @@ import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { GoogleDriveImportButton } from '../components/sign/google-drive-import-button.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignStandeeKitDialog } from '../components/sign/sign-standee-kit-dialog.tsx';
+import { QrStandeePosterModal } from '../components/sign/qr-standee-poster-modal.tsx';
 import {
   DuplicateTemplateDialog,
   type DuplicateTemplateSourceInfo,
@@ -838,7 +839,10 @@ export function DirectLinkCard({
 }) {
   const t = useTranslations('sign.templates');
   const tStandee = useTranslations('sign.standeeKit');
+  const tStandeePoster = useTranslations('sign.standeePoster');
   const [standeeOpen, setStandeeOpen] = useState(false);
+  const [posterOpen, setPosterOpen] = useState(false);
+  const posterTriggerRef = useRef<HTMLButtonElement | null>(null);
   const eligibility = isDirectLinkEligible(detail);
   const { eligible, reason, nonCcCount } = eligibility;
   const enabled = Boolean(detail.directLink?.enabled);
@@ -852,6 +856,7 @@ export function DirectLinkCard({
   useEffect(() => {
     if (!canOpenStandeeKit) {
       setStandeeOpen(false);
+      setPosterOpen(false);
     }
   }, [canOpenStandeeKit, detail.template.id]);
 
@@ -949,7 +954,18 @@ export function DirectLinkCard({
                 )}
 
                 {canOpenStandeeKit ? (
-                  <div className="pt-1">
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button
+                      ref={posterTriggerRef}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 sm:min-h-9"
+                      onClick={() => setPosterOpen(true)}
+                      data-testid="sign-open-qr-standee-poster-btn"
+                    >
+                      {tStandeePoster('openButton')}
+                    </Button>
                     <Button
                       type="button"
                       variant="outline"
@@ -983,6 +999,20 @@ export function DirectLinkCard({
                 accentColor={accentColor}
                 publicHubUrl={activePublicHubUrl}
                 freshDirectUrl={freshDirectUrl}
+              />
+            ) : null}
+
+            {posterOpen && canOpenStandeeKit ? (
+              <QrStandeePosterModal
+                key={`poster-${detail.template.id}`}
+                open={posterOpen}
+                onOpenChange={setPosterOpen}
+                documentTitle={detail.template.title}
+                companyName={orgName}
+                accentColor={accentColor}
+                publicHubUrl={activePublicHubUrl}
+                directUrl={freshDirectUrl}
+                triggerRef={posterTriggerRef}
               />
             ) : null}
 

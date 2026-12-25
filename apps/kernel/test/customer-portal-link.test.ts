@@ -53,6 +53,7 @@ const SAMPLE_HUB: CustomerPortalPublicHub = {
   quotes: [],
   orders: [],
   retainers: [],
+  servicePacks: [],
   bookings: [],
 };
 

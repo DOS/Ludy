@@ -58,6 +58,49 @@ import {
   zProjectSubcontractUpdateInput,
 } from './projects-subcontracts.ts';
 import {
+  zProjectMaterialReceiptCreateInput,
+  zProjectMaterialReceiptDecideInput,
+  zProjectMaterialReceiptDecideResult,
+  zProjectMaterialReceiptDeleteInput,
+  zProjectMaterialReceiptDeleteResult,
+  zProjectMaterialReceiptDetail,
+  zProjectMaterialReceiptGetInput,
+  zProjectMaterialReceiptListInput,
+  zProjectMaterialReceiptListResult,
+  zProjectMaterialReceiptMutateResult,
+  zProjectMaterialReceiptSummaryInput,
+  zProjectMaterialReceiptSummaryResult,
+  zProjectMaterialReceiptUpdateInput,
+} from './projects-material-receipts.ts';
+import {
+  zProjectHandoverCreateInput,
+  zProjectHandoverDeleteInput,
+  zProjectHandoverDeleteResult,
+  zProjectHandoverDetail,
+  zProjectHandoverGetInput,
+  zProjectHandoverListInput,
+  zProjectHandoverListResult,
+  zProjectHandoverMarkReadyInput,
+  zProjectHandoverMutateResult,
+  zProjectHandoverSignInput,
+  zProjectHandoverUpdateInput,
+  zProjectHandoverVoidInput,
+  zProjectPunchItemCreateInput,
+  zProjectPunchItemDeleteInput,
+  zProjectPunchItemDeleteResult,
+  zProjectPunchItemDetail,
+  zProjectPunchItemGetInput,
+  zProjectPunchItemListInput,
+  zProjectPunchItemListResult,
+  zProjectPunchItemMutateResult,
+  zProjectPunchItemPhotoDeleteInput,
+  zProjectPunchItemPhotoDeleteResult,
+  zProjectPunchItemTransitionInput,
+  zProjectPunchItemUpdateInput,
+  zProjectPunchListSummaryInput,
+  zProjectPunchListSummaryResult,
+} from './projects-punch-handover.ts';
+import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
   zProjectMessengerThreadActionsInput,
@@ -220,6 +263,12 @@ import {
   zProjectSiteLogApplyProposalInput,
   zProjectSiteLogApplyProposalResult,
 } from './projects-site-log-advisor.ts';
+import {
+  zProjectMaterialReceiptAdvisorInput,
+  zProjectMaterialReceiptAdvisorResult,
+  zProjectMaterialReceiptApplyProposalInput,
+  zProjectMaterialReceiptApplyProposalResult,
+} from './projects-material-receipts-advisor.ts';
 import {
   zProjectSubcontractAdvisorInput,
   zProjectSubcontractAdvisorResult,
@@ -2634,6 +2683,75 @@ export const projectsContract = {
     applyProposal: oc
       .input(zProjectSubcontractApplyProposalInput.extend({ idempotencyKey: zId }))
       .output(zProjectSubcontractApplyProposalResult),
+  },
+  materialReceipts: {
+    list: oc.input(zProjectMaterialReceiptListInput).output(zProjectMaterialReceiptListResult),
+    get: oc.input(zProjectMaterialReceiptGetInput).output(zProjectMaterialReceiptDetail),
+    summary: oc
+      .input(zProjectMaterialReceiptSummaryInput)
+      .output(zProjectMaterialReceiptSummaryResult),
+    create: oc
+      .input(zProjectMaterialReceiptCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReceiptMutateResult),
+    update: oc
+      .input(zProjectMaterialReceiptUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReceiptMutateResult),
+    delete: oc
+      .input(zProjectMaterialReceiptDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReceiptDeleteResult),
+    decide: oc
+      .input(zProjectMaterialReceiptDecideInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReceiptDecideResult),
+    advisor: oc
+      .input(zProjectMaterialReceiptAdvisorInput)
+      .output(zProjectMaterialReceiptAdvisorResult),
+    applyProposal: oc
+      .input(zProjectMaterialReceiptApplyProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReceiptApplyProposalResult),
+  },
+  punchItems: {
+    list: oc.input(zProjectPunchItemListInput).output(zProjectPunchItemListResult),
+    get: oc.input(zProjectPunchItemGetInput).output(zProjectPunchItemDetail),
+    summary: oc
+      .input(zProjectPunchListSummaryInput)
+      .output(zProjectPunchListSummaryResult),
+    create: oc
+      .input(zProjectPunchItemCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPunchItemMutateResult),
+    update: oc
+      .input(zProjectPunchItemUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPunchItemMutateResult),
+    transition: oc
+      .input(zProjectPunchItemTransitionInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPunchItemMutateResult),
+    delete: oc
+      .input(zProjectPunchItemDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPunchItemDeleteResult),
+    deletePhoto: oc
+      .input(zProjectPunchItemPhotoDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPunchItemPhotoDeleteResult),
+  },
+  handovers: {
+    list: oc.input(zProjectHandoverListInput).output(zProjectHandoverListResult),
+    get: oc.input(zProjectHandoverGetInput).output(zProjectHandoverDetail),
+    create: oc
+      .input(zProjectHandoverCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverMutateResult),
+    update: oc
+      .input(zProjectHandoverUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverMutateResult),
+    markReady: oc
+      .input(zProjectHandoverMarkReadyInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverMutateResult),
+    sign: oc
+      .input(zProjectHandoverSignInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverMutateResult),
+    void: oc
+      .input(zProjectHandoverVoidInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverMutateResult),
+    delete: oc
+      .input(zProjectHandoverDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverDeleteResult),
   },
   costControl: {
     summary: oc

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unified Batch Periodic Operations Runner panel (Wave 69b, Refs #8103):
-// Shows the 4 monthly periodic tasks (fixed-asset depreciation TK 214, prepaid/CCDC allocation TK 242,
-// recurring fixed expenses, and bank/FX review) with semantic status badges and estimated amounts.
+// Shows the 4 monthly periodic tasks (fixed-asset depreciation, prepaid/CCDC allocation, recurring fixed expenses, and
+// bank/FX review) with semantic status badges and estimated amounts. The accounts named are TK 214 and TK 242 in a
+// Vietnamese org, and 1510/1610 and 1300 (modules/finance/src/domain/account-map.ts) in a Global one (#12743).
 // The 1-click runner ONLY prepares proposals via existing proposal-only routes (inbox.request for
 // finance.depreciation.record and financeExpenseBudgets.generateDrafts); it NEVER posts to the ledger.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   DEPRECIATION_COMMAND,
+  isGlobalPack,
   type PeriodicOpsStep,
   type PeriodicOpsStepKey,
   type PeriodicOpsStepStatus,
@@ -18,8 +20,10 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
+import { buildPeriodicOpsCsv, complianceCsvFilename } from '../lib/tax-calendar-csv.ts';
+import { CsvExportButton } from './finance/csv-export-button.tsx';
 import { CardSkeleton, LoadError, MoneyText } from './ui.tsx';
 
 const LINK_CLASS = 'inline-flex min-h-11 items-center text-sm font-medium text-link hover:underline';
@@ -114,11 +118,16 @@ export function PeriodicOpsPanel({
   const t = useTranslations('financeMonthEndHub.periodicOps');
   const live = useStreamLive();
   const f = useFormat();
-  const [batchOutcome, setBatchOutcome] = useState<BatchRunOutcome | null>(null);
-
-  useEffect(() => {
-    setBatchOutcome(null);
-  }, [month, legalEntityId]);
+  const orgCurrency = useOrgCurrency();
+  const org = useQuery(orpc.org.get.queryOptions());
+  // Fail closed across a tenant switch: another org's checklist, chart of accounts or currency is never shown or run.
+  const orgMatchesSlug = org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const bookCurrency = (orgMatchesSlug && org.data?.baseCurrency) || orgCurrency;
+  // A result belongs to the scope it was run in, so one that arrives after a switch is not shown in the next scope.
+  const scope = JSON.stringify([slug, legalEntityId ?? null, month]);
+  const [lastRun, setLastRun] = useState<{ scope: string; outcome: BatchRunOutcome } | null>(null);
+  const batchOutcome = orgMatchesSlug && lastRun?.scope === scope ? lastRun.outcome : null;
 
   const checklistQuery = useQuery({
     ...orpc.financePeriodic.checklist.queryOptions({
@@ -127,11 +136,16 @@ export function PeriodicOpsPanel({
         ...(legalEntityId ? { legalEntityId } : {}),
       },
     }),
+    enabled: orgMatchesSlug,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
   const runBatchMutation = useMutation({
-    mutationFn: async (flags: { canPrepareDepreciation: boolean; canGenerateRecurring: boolean }): Promise<BatchRunOutcome> => {
+    mutationFn: async (flags: {
+      scope: string;
+      canPrepareDepreciation: boolean;
+      canGenerateRecurring: boolean;
+    }): Promise<BatchRunOutcome> => {
       let depreciation: StepOutcome | null = null;
       let recurring: StepOutcome | null = null;
 
@@ -188,15 +202,51 @@ export function PeriodicOpsPanel({
 
       return { depreciation, recurring };
     },
-    onSuccess: (outcome) => {
-      setBatchOutcome(outcome);
+    onSuccess: (outcome, flags) => {
+      setLastRun({ scope: flags.scope, outcome });
       void queryClient.invalidateQueries({ queryKey: orpc.financePeriodic.checklist.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthClose.get.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.inbox.key() });
     },
   });
 
-  const data = checklistQuery.data;
+  const data = orgMatchesSlug ? checklistQuery.data : undefined;
+  const runningHere = runBatchMutation.isPending && runBatchMutation.variables?.scope === scope;
+
+  const stepTitle = (step: PeriodicOpsStep): string => {
+    if (isGlobalOrg && (step.key === 'depreciation_fixed_assets' || step.key === 'allocation_prepaid_tools')) {
+      return t(`globalSteps.${step.key}.title`);
+    }
+    return t(`steps.${step.key}.title`);
+  };
+  // Tools and supplies carried on account 242 are a Vietnamese category, so a Global org counts prepaid items only.
+  const stepCount = (step: PeriodicOpsStep): string => {
+    const count = String(step.count);
+    return isGlobalOrg && step.key === 'allocation_prepaid_tools'
+      ? t('globalSteps.allocation_prepaid_tools.count', { count })
+      : t(`steps.${step.key}.count`, { count });
+  };
+
+  const buildCsv = (steps: readonly PeriodicOpsStep[]) => ({
+    filename: complianceCsvFilename(slug, 'periodic-operations', month),
+    csv: buildPeriodicOpsCsv({
+      month,
+      steps,
+      bookCurrency,
+      labels: {
+        headers: {
+          month: t('csv.headers.month'),
+          operation: t('csv.headers.operation'),
+          status: t('csv.headers.status'),
+          items: t('csv.headers.items'),
+          estimatedAmount: t('csv.headers.estimatedAmount'),
+          currency: t('csv.headers.currency'),
+        },
+        title: stepTitle,
+        status: (step) => t(`status.${step.status}`),
+      },
+    }),
+  });
 
   const renderStepDetail = (step: PeriodicOpsStep) => {
     if (step.key === 'bank_and_fx_review' && step.status === 'done') {
@@ -207,11 +257,11 @@ export function PeriodicOpsPanel({
     }
     return (
       <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-        {step.count > 0 && <span>{t(`steps.${step.key}.count`, { count: String(step.count) })}</span>}
+        {step.count > 0 && <span>{stepCount(step)}</span>}
         {step.estimatedAmount !== null && (
           <span>
             {t('estimatedLabel')}:{' '}
-            <MoneyText className="font-medium text-foreground">{f.money(step.estimatedAmount)}</MoneyText>
+            <MoneyText className="font-medium text-foreground">{f.money(step.estimatedAmount, bookCurrency)}</MoneyText>
           </span>
         )}
       </div>
@@ -230,29 +280,42 @@ export function PeriodicOpsPanel({
             <Badge variant="outline" data-testid="periodic-ops-summary-badge">
               {t('summaryCounts', { done: String(data.doneCount), open: String(data.actionNeededCount) })}
             </Badge>
+            <CsvExportButton
+              key={scope}
+              label={t('csv.export')}
+              ariaLabel={t('csv.exportAria', { month })}
+              errorText={t('csv.exportFailed')}
+              build={() => buildCsv(data.steps)}
+              testId="periodic-ops-export-csv"
+            />
             {canRun && data.canRunBatch && (
               <Button
                 type="button"
                 size="sm"
                 className="min-h-11"
-                loading={runBatchMutation.isPending}
+                loading={runningHere}
                 disabled={runBatchMutation.isPending}
                 onClick={() =>
                   runBatchMutation.mutate({
+                    scope,
                     canPrepareDepreciation: data.canPrepareDepreciation,
                     canGenerateRecurring: data.canGenerateRecurring,
                   })
                 }
                 data-testid="periodic-ops-run-batch"
               >
-                {runBatchMutation.isPending ? t('runningBatch') : t('runBatchButton')}
+                {runningHere ? t('runningBatch') : t('runBatchButton')}
               </Button>
             )}
           </div>
         )}
       </div>
 
-      {checklistQuery.isError && (
+      {org.isError && !org.data && (
+        <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
+      )}
+
+      {orgMatchesSlug && checklistQuery.isError && (
         <LoadError
           error={checklistQuery.error}
           refetch={checklistQuery.refetch}
@@ -260,7 +323,7 @@ export function PeriodicOpsPanel({
         />
       )}
 
-      {!data && !checklistQuery.isError && <CardSkeleton />}
+      {!data && !(org.isError && !org.data) && !(orgMatchesSlug && checklistQuery.isError) && <CardSkeleton />}
 
       {data && (
         <>
@@ -276,7 +339,7 @@ export function PeriodicOpsPanel({
                     {t(`status.${step.status}`)}
                   </Badge>
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-foreground">{t(`steps.${step.key}.title`)}</div>
+                    <div className="text-sm font-medium text-foreground">{stepTitle(step)}</div>
                     {renderStepDetail(step)}
                   </div>
                 </div>
