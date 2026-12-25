@@ -1472,13 +1472,17 @@ describe('windows helper path resolution, bounded exec, and join URL sanitizatio
     ).toBeNull();
 
     // selectOfferedWindows stably demotes explicit idle lobbies behind active call windows.
+    // When one PID exposes both a lobby window and an active call window, the active call window wins per-PID dedup.
     const offered = selectOfferedWindows([
       { hwnd: '0x80', pid: 800, exe: 'Zoom.exe', title: 'Zoom Workplace' },
       { hwnd: '0x81', pid: 801, exe: 'ms-teams.exe', title: 'Chat | Microsoft Teams' },
+      { hwnd: '0x84', pid: 810, exe: 'ms-teams.exe', title: 'Chat | Microsoft Teams' },
+      { hwnd: '0x85', pid: 810, exe: 'ms-teams.exe', title: 'Weekly Sync Call | Microsoft Teams' },
       { hwnd: '0x82', pid: 802, exe: 'chrome.exe', title: 'Meet - xyz-abcd-efg - Google Chrome' },
       { hwnd: '0x83', pid: 803, exe: 'Zoom.exe', title: 'Zoom Meeting' },
     ]);
-    expect(offered.map((w) => w.pid)).toEqual([802, 803, 800, 801]);
+    expect(offered.map((w) => w.pid)).toEqual([810, 802, 803, 800, 801]);
+    expect(offered[0]?.title).toBe('Weekly Sync Call | Microsoft Teams');
     for (const w of offered) {
       expect('meetingKey' in w).toBe(false);
       expect('joinUrl' in w).toBe(false);

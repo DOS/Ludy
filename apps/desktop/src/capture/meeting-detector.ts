@@ -84,9 +84,11 @@ const BROWSER_EXECUTABLES: ReadonlySet<string> = new Set([
   'safari',
 ]);
 
-// Strips trailing browser chrome/profile suffixes (e.g. " - Work - Microsoft Edge", " - Google Chrome").
-const BROWSER_SUFFIX_RE =
-  /(?:\s*[-–|]\s*[^-–|]{1,40})?\s*[-–|]\s*(?:google chrome|microsoft edge|brave|mozilla firefox|firefox|arc|opera|vivaldi|chromium|safari)\s*$/iu;
+// Strips trailing browser name (supports "-", en dash, Firefox em dash \u2014, "|") plus optional Edge tab-count suffix ("and 3 more pages").
+const BROWSER_NAME_SUFFIX_RE =
+  /(?:\s+(?:and|và)\s+\d+\s+more\s+pages?|\s+và\s+\d+\s+trang\s+khác)?\s*[-–\u2014|]\s*(?:google chrome|microsoft edge|brave|mozilla firefox|firefox|arc|opera|vivaldi|chromium|safari)\s*$/iu;
+// Optional trailing browser profile segment (e.g. " - Work" or " - Personal"), only applied as a fallback after browser name removal.
+const BROWSER_PROFILE_SUFFIX_RE = /\s*[-–\u2014]\s*[^-–\u2014|]{1,32}$/u;
 
 // Explicit idle/lobby window titles that should rank below active calls and never trigger an active-call prompt on desktop.
 const EXPLICIT_IDLE_LOBBY_TITLES: Readonly<Record<MeetingClientKind, ReadonlySet<string>>> = {
@@ -134,21 +136,10 @@ function normalizeTitleForMatch(raw: string): string {
 }
 
 function stripBrowserSuffix(title: string): string {
-  return title.replace(BROWSER_SUFFIX_RE, '').trim();
+  return title.replace(BROWSER_NAME_SUFFIX_RE, '').trim();
 }
 
-/**
- * Classifies a visible browser window as an active Google Meet, Zoom web, or Microsoft Teams web call.
- * Returns null for idle landing/lobby pages (such as bare "Google Meet") and ordinary tabs.
- * Never extracts URLs or titles into a meetingKey.
- */
-export function classifyBrowserMeetingWindow(exeBase: string, cleanTitle: string): BrowserMeetingMatch | null {
-  if (typeof exeBase !== 'string' || typeof cleanTitle !== 'string') return null;
-  const normalizedExe = exeBase.trim().toLowerCase();
-  if (!BROWSER_EXECUTABLES.has(normalizedExe)) return null;
-  const normalizedTitle = normalizeTitleForMatch(cleanTitle);
-  if (!normalizedTitle) return null;
-  const tabTitle = stripBrowserSuffix(normalizedTitle);
+function matchBrowserTabTitle(tabTitle: string): BrowserMeetingMatch | null {
   if (!tabTitle) return null;
   const lowerTab = tabTitle.toLowerCase();
   if (EXPLICIT_IDLE_LOBBY_TITLES.browser.has(lowerTab)) return null;
@@ -171,6 +162,37 @@ export function classifyBrowserMeetingWindow(exeBase: string, cleanTitle: string
     }
   }
   return null;
+}
+
+/**
+ * Classifies a visible browser window as an active Google Meet, Zoom web, or Microsoft Teams web call.
+ * Returns null for idle landing/lobby pages (such as bare "Google Meet") and ordinary tabs.
+ * Never extracts URLs or titles into a meetingKey.
+ */
+export function classifyBrowserMeetingWindow(exeBase: string, cleanTitle: string): BrowserMeetingMatch | null {
+  if (typeof exeBase !== 'string' || typeof cleanTitle !== 'string') return null;
+  const normalizedExe = exeBase.trim().toLowerCase();
+  if (!BROWSER_EXECUTABLES.has(normalizedExe)) return null;
+  const normalizedTitle = normalizeTitleForMatch(cleanTitle);
+  if (!normalizedTitle) return null;
+  const tabTitle = stripBrowserSuffix(normalizedTitle);
+  if (!tabTitle) return null;
+
+  const direct = matchBrowserTabTitle(tabTitle);
+  if (direct) return direct;
+
+  // Fallback for browsers that append a profile name before the browser name (e.g. "Zoom Meeting - Work - Microsoft Edge").
+  // Never strip a trailing segment that belongs to "Meet - <name>" or "| Microsoft Teams".
+  if (/\|\s*microsoft teams$/iu.test(tabTitle) || /^meet\s*[-–:]/iu.test(tabTitle)) {
+    return null;
+  }
+  const withoutProfile = tabTitle.replace(BROWSER_PROFILE_SUFFIX_RE, '').trim();
+  if (!withoutProfile || withoutProfile === tabTitle) return null;
+  // Also handle Edge tab-count suffix placed before the profile segment ("Zoom Meeting and 3 more pages - Work").
+  const withoutEdgePages = withoutProfile
+    .replace(/\s+(?:and\s+\d+\s+more\s+pages?|và\s+\d+\s+trang\s+khác)$/iu, '')
+    .trim();
+  return matchBrowserTabTitle(withoutEdgePages);
 }
 
 /** Returns true only for known idle lobby titles (used to demote lobbies behind active call windows). */

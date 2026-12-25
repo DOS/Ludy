@@ -221,17 +221,18 @@ describe('capture controller live quick notes, pill height, and stop flush (#882
       preview: 'Chốt tiến độ',
       status: 'saved' as const,
     }));
-    const expandedWithMarkers = pillWindowHeight({
+    const expandedState = {
       warning: null,
       eventTitle: 'Họp giao ban',
-      audioHealth: { app: 'active', mic: 'active' },
+      audioHealth: { app: 'active' as const, mic: 'active' as const },
       notesExpanded: true,
       noteStatus: 'Đã lưu',
       recentMarkers: fiveMarkers,
-    });
-    expect(expandedWithMarkers).toBe(68 + 28 + 64 + 22 + 3 * 20 + 24 + 28);
-    expect(pillWindowBounds({ x: 0, y: 0, width: 1280, height: 680 }, expandedWithMarkers).height).toBeLessThanOrEqual(680 - 32);
-    expect(pillWindowBounds({ x: 0, y: 0, width: 1920, height: 1040 }, expandedWithMarkers).height).toBe(expandedWithMarkers);
+    };
+    const expandedWithMarkers = pillWindowHeight(expandedState);
+    expect(expandedWithMarkers).toBe(68 + 28 + 64 + 22 + 3 * 20 + 24 + 56);
+    expect(pillWindowBounds({ x: 0, y: 0, width: 1280, height: 680 }, expandedState).height).toBeLessThanOrEqual(680 - 32);
+    expect(pillWindowBounds({ x: 0, y: 0, width: 1920, height: 1040 }, expandedState).height).toBe(expandedWithMarkers);
 
     const root = await mkdtemp(join(tmpdir(), 'ludy-live-notes-'));
     try {
@@ -333,9 +334,10 @@ describe('capture controller live quick notes, pill height, and stop flush (#882
         ],
       });
 
-      // 1-click canonical pricing marker parses tagId + preview cleanly.
+      // 1-click canonical pricing marker parses tagId + preview cleanly and never flashes pendingNotesCount > 0 on immediate save.
       const priced = await controller.appendQuickNote('[Giá/Chốt] Chốt gói 15tr', 68);
       expect(priced.ok).toBe(true);
+      expect(pillUpdates.at(-1)?.pendingNotesCount).toBeUndefined();
       expect(priced.recentMarkers?.at(-1)).toMatchObject({
         elapsedSeconds: 68,
         tagId: 'pricing',

@@ -187,7 +187,7 @@ describe('pill-ui DOM and styles', () => {
       'Rủi ro',
       'Câu hỏi',
     ]);
-    expect(PILL_QUICK_TAGS.map((t) => t.shortcutDigit)).toEqual(['1', '2', '3', '4', '5']);
+    expect(PILL_QUICK_TAGS.map((t) => t.digit)).toEqual(['1', '2', '3', '4', '5']);
 
     expect(applyPillQuickTagPrefix('', '[Quyết định] ')).toBe('[Quyết định] ');
     expect(applyPillQuickTagPrefix('   ', '[Giá/Chốt] ')).toBe('[Giá/Chốt] ');
@@ -411,9 +411,9 @@ describe('pill-ui DOM and styles', () => {
       expect(tsBadge.textContent).toBe('[01:05]');
       expect(tsBadge.dataset.frozen).toBe('true');
 
-      // 1-click marker chip on empty input immediately sends canonical [Quyết định] at frozen 65s.
+      // 1-click marker chip on empty input stamps the live 95s timestamp (01:35), never a stale bar-open timestamp.
       decisionChip.dispatch('click');
-      expect(submitted).toEqual([{ text: '[Quyết định]', elapsedSeconds: 65 }]);
+      expect(submitted).toEqual([{ text: '[Quyết định]', elapsedSeconds: 95 }]);
       expect(decisionChip.disabled).toBe(true);
       expect(pricingChip.disabled).toBe(true);
       expect(actionChip.disabled).toBe(true);
@@ -422,10 +422,10 @@ describe('pill-ui DOM and styles', () => {
 
       resolveNote({
         ok: true,
-        elapsedSeconds: 65,
+        elapsedSeconds: 95,
         notesCount: 1,
-        statusText: 'Đã lưu ghi chú 01:05',
-        recentMarkers: [{ id: 'm-1', elapsedSeconds: 65, tagId: 'decision', label: 'Quyết định', preview: '', status: 'saved' }],
+        statusText: 'Đã gắn mốc Quyết định 01:35',
+        recentMarkers: [{ id: 'm-1', elapsedSeconds: 95, tagId: 'decision', label: 'Quyết định', preview: '', status: 'saved' }],
         pendingNotesCount: 0,
       });
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -3327,6 +3327,9 @@ describe('pill-ui DOM and styles', () => {
         elementId: 'x',
         label: 'x',
         prefix: '[x] ',
+        shortcut: 'Alt+1',
+        digit: '1',
+        code: 'Digit1',
       });
     }).toThrow(TypeError);
     expect(() => {

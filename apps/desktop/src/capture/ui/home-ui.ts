@@ -1898,6 +1898,7 @@ function renderDetectedMeeting(
   detected: HomeDetectedMeeting | null,
   canRecord: boolean,
   prevKey: string | null,
+  doc: Pick<Document, 'activeElement'>,
 ): string {
   const section = elements.detectedSection;
   if (!section) return prevKey ?? '';
@@ -1905,8 +1906,18 @@ function renderDetectedMeeting(
   const nextKey = visible ? safeStringifyKey(detected) : 'hidden';
   if (nextKey === prevKey) return prevKey;
   if (!visible || !detected) {
-    section.classList.add('hidden');
+    const activeEl = safeRead(() => doc.activeElement, null);
+    const hadFocusInside =
+      activeEl !== null &&
+      (activeEl === elements.detectedRecordBtn ||
+        activeEl === elements.detectedSnoozeBtn ||
+        (typeof section.contains === 'function' && safeRead(() => section.contains(activeEl as Node), false)));
+    section.classList.toggle('hidden', true);
     if (elements.detectedDetail) elements.detectedDetail.textContent = '';
+    if (hadFocusInside) {
+      const fallback = elements.primaryBox.querySelector?.('button:not(:disabled)') as HTMLElement | null | undefined;
+      if (fallback && typeof fallback.focus === 'function') fallback.focus();
+    }
     return nextKey;
   }
   if (elements.detectedTitle) {
@@ -1926,7 +1937,7 @@ function renderDetectedMeeting(
   if (elements.detectedSnoozeBtn) {
     elements.detectedSnoozeBtn.disabled = false;
   }
-  section.classList.remove('hidden');
+  section.classList.toggle('hidden', false);
   return nextKey;
 }
 
@@ -2019,7 +2030,13 @@ export function createHomeApplier(
         (elements.statusSection as HTMLElement).classList.toggle('hidden', statusLines.length === 0);
       }
     }
-    prevDetectedKey = renderDetectedMeeting(elements, state.detectedMeeting ?? null, state.canRecord, prevDetectedKey);
+    prevDetectedKey = renderDetectedMeeting(
+      elements,
+      state.detectedMeeting ?? null,
+      !disconnected && state.canRecord,
+      prevDetectedKey,
+      doc,
+    );
     prevPrimaryKey = renderButtons(elements.primaryBox, state.primaryActions, callbacks.onAction, prevPrimaryKey, doc);
     prevUpcoming = renderUpcoming(
       elements,

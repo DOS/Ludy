@@ -893,8 +893,11 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     }
   };
 
-  const pillView = (run: NonNullable<typeof active>, elapsedMs: number): PillViewState => {
-    const pendingNotesCount = run.noteQueue.pendingCount();
+  const pillView = (run: NonNullable<typeof active>, elapsedMs: number, pendingOverride?: number): PillViewState => {
+    const pendingNotesCount =
+      typeof pendingOverride === 'number' && Number.isFinite(pendingOverride)
+        ? Math.max(0, Math.floor(pendingOverride))
+        : run.noteQueue.pendingCount();
     return {
       meetingId: run.meetingId,
       title: run.title,
@@ -1478,7 +1481,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           active.noteStatusError = false;
           const savedAt = now();
           active.noteStatusUntil = Number.isFinite(savedAt) ? savedAt + NOTE_STATUS_TTL_MS : null;
-          safeUpdatePill(pillView(active, elapsedMsOf(active)));
+          // onSaved fires before live-note-queue decrements inFlightCount for this entry, so subtract 1 to avoid a false pending badge flash.
+          safeUpdatePill(pillView(active, elapsedMsOf(active), Math.max(0, active.noteQueue.pendingCount() - 1)));
         },
         onError: (code, status) => {
           // Never log note text; log only error code and HTTP status.
@@ -1857,6 +1861,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (active === run && run.stopPromise === null) {
       if (outcome.transient) {
         recordRecentMarker(run, entry, 'queued');
+      } else if (pendingNotesCount === 0) {
+        // Terminal error (e.g. 401/403/404) halts and drops deferred notes; remove stale 'queued' markers so the UI never promises sync.
+        run.recentMarkers = run.recentMarkers.filter((item) => item.status !== 'queued');
       }
       run.noteStatus = statusText;
       run.noteStatusError = !outcome.transient;
@@ -1910,6 +1917,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (active === run && run.stopPromise === null) {
       if (outcome.transient) {
         recordRecentMarker(run, entry, 'queued');
+      } else if (pendingNotesCount === 0) {
+        // Terminal error (e.g. 401/403/404) halts and drops deferred notes; remove stale 'queued' markers so the UI never promises sync.
+        run.recentMarkers = run.recentMarkers.filter((item) => item.status !== 'queued');
       }
       run.noteStatus = statusText;
       run.noteStatusError = !outcome.transient;

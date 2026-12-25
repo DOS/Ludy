@@ -1377,6 +1377,7 @@ async function main(): Promise<void> {
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
   });
 
+  let refreshTrayMenu: (() => void) | null = null;
   const activeMeetingDetector = createActiveMeetingDetector({
     listWindows: async () => {
       if (isDarwin) {
@@ -1392,8 +1393,9 @@ async function main(): Promise<void> {
     onChange: (state) => {
       detectedMeetingCandidate = state.candidate;
       if (controller.phase() === 'idle') {
-        desktop.setCaptureState({ detectedApp: state.windows[0]?.appName ?? null });
+        desktop.setCaptureState({ detectedApp: state.candidate?.appName ?? null });
       }
+      refreshTrayMenu?.();
       pushHomeState();
     },
     log,
@@ -1515,11 +1517,33 @@ async function main(): Promise<void> {
     lastSpec = spec;
     tray.setImage(iconFor(spec.icon));
     tray.setToolTip(spec.tooltip);
-    const template: MenuItemConstructorOptions[] = spec.items.map((item) => {
-      if (item.kind === 'separator') return { type: 'separator' };
-      if (item.kind === 'status') return { label: item.label, enabled: false };
-      return { label: item.label, enabled: item.enabled, click: actions[item.id] };
-    });
+    const template: MenuItemConstructorOptions[] = [];
+    const activeCandidate =
+      detectedMeetingCandidate !== null &&
+      controller.phase() === 'idle' &&
+      Boolean(desktop.currentSession()?.meetingsEnabled)
+        ? detectedMeetingCandidate
+        : null;
+    for (const item of spec.items) {
+      if (item.kind === 'separator') {
+        template.push({ type: 'separator' });
+      } else if (item.kind === 'status') {
+        template.push({ label: item.label, enabled: false });
+      } else {
+        template.push({ label: item.label, enabled: item.enabled, click: actions[item.id] });
+        if (item.id === 'record' && item.enabled && activeCandidate !== null) {
+          const snoozeKey = activeCandidate.key;
+          template.push({
+            label: `Nhắc lại sau 30 phút (${activeCandidate.appName})`,
+            enabled: true,
+            click: () => {
+              activeMeetingDetector.snooze(snoozeKey);
+              render();
+            },
+          });
+        }
+      }
+    }
     tray.setContextMenu(Menu.buildFromTemplate(template));
     const currentAgendaKey = homeSessionKeyOf();
     if (currentAgendaKey === null) {
@@ -1549,6 +1573,7 @@ async function main(): Promise<void> {
     meetingReminderPoller.refreshConfig();
     pushHomeState();
   };
+  refreshTrayMenu = render;
   ipcMain.handle('desktop:home-init', (ev) => {
     if (!isHomeSender(ev)) return null;
     if (isDarwin) refreshHomeMacPermissions();
@@ -1561,8 +1586,15 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop:home-action', (ev, id: unknown) => {
     if (!isHomeSender(ev) || typeof id !== 'string') return false;
     if (id === 'snooze-detected-meeting') {
-      if (detectedMeetingCandidate === null) return false;
+      if (
+        detectedMeetingCandidate === null ||
+        controller.phase() !== 'idle' ||
+        !desktop.currentSession()?.meetingsEnabled
+      ) {
+        return false;
+      }
       activeMeetingDetector.snooze(detectedMeetingCandidate.key);
+      render();
       return true;
     }
     if (id === 'record-detected') {

@@ -1007,13 +1007,17 @@ export function bootPillUi(): () => void {
     }
   };
 
-  const dispatchQuickNotePayload = (payloadText: string, clearInputOnSuccess: boolean) => {
+  const dispatchQuickNotePayload = (
+    payloadText: string,
+    clearInputOnSuccess: boolean,
+    explicitElapsedSeconds?: number,
+  ) => {
     const quickNote = bridge.pillQuickNote;
     if (disposed || !quickNote || savingNote || stopping) return;
     const text = sanitizePillText(payloadText, MAX_PILL_NOTE_TEXT_CP);
     if (!text) return;
     clearLocalNoteStatus();
-    const elapsedSeconds = capturedNoteSeconds ?? currentElapsedSeconds();
+    const elapsedSeconds = explicitElapsedSeconds ?? capturedNoteSeconds ?? currentElapsedSeconds();
     const reqGen = meetingGen;
     const reqStatusGen = serverNoteStatusGen;
     savingNote = true;
@@ -1027,8 +1031,8 @@ export function bootPillUi(): () => void {
         const safeRes: PillNoteResponse =
           res && typeof res === 'object' ? res : { ok: false, statusText: PILL_NOTE_FAILED_TEXT };
         if (typeof safeRes.notesCount === 'number') renderNoteCount(safeRes.notesCount);
-        if (safeRes.recentMarkers !== undefined || safeRes.pendingNotesCount !== undefined) {
-          renderRecentMarkers(safeRes.recentMarkers, safeRes.pendingNotesCount);
+        if (safeRes.recentMarkers !== undefined || safeRes.pendingNotesCount !== undefined || safeRes.ok) {
+          renderRecentMarkers(safeRes.recentMarkers, safeRes.pendingNotesCount ?? (safeRes.ok ? 0 : undefined));
         }
         const sanitizedStatus = sanitizePillText(safeRes.statusText, MAX_PILL_NOTE_STATUS_CP);
         const statusText =
@@ -1065,8 +1069,11 @@ export function bootPillUi(): () => void {
   const submitMarkerTag = (tag: PillQuickTag) => {
     if (disposed || !bridge.pillQuickNote || savingNote || stopping) return;
     const rawDraft = noteInputEl ? noteInputEl.value : '';
+    const hasBody = hasPillNoteBody(rawDraft);
+    const elapsedSeconds = hasBody ? (capturedNoteSeconds ?? currentElapsedSeconds()) : currentElapsedSeconds();
+    if (!hasBody) capturedNoteSeconds = null;
     const payload = buildPillMarkerPayload(rawDraft, tag);
-    dispatchQuickNotePayload(payload, true);
+    dispatchQuickNotePayload(payload, true, elapsedSeconds);
   };
 
   bindDomListener(bookmarkBtn, 'click', () => {
@@ -1085,8 +1092,8 @@ export function bootPillUi(): () => void {
         const safeRes: PillNoteResponse =
           res && typeof res === 'object' ? res : { ok: false, statusText: PILL_NOTE_FAILED_TEXT };
         if (typeof safeRes.notesCount === 'number') renderNoteCount(safeRes.notesCount);
-        if (safeRes.recentMarkers !== undefined || safeRes.pendingNotesCount !== undefined) {
-          renderRecentMarkers(safeRes.recentMarkers, safeRes.pendingNotesCount);
+        if (safeRes.recentMarkers !== undefined || safeRes.pendingNotesCount !== undefined || safeRes.ok) {
+          renderRecentMarkers(safeRes.recentMarkers, safeRes.pendingNotesCount ?? (safeRes.ok ? 0 : undefined));
         }
         const sanitizedStatus = sanitizePillText(safeRes.statusText, MAX_PILL_NOTE_STATUS_CP);
         const statusText =

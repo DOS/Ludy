@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listMacMeetingApps } from './macos.ts';
-import { classifyBrowserMeetingWindow, isExplicitIdleLobbyTitle } from './meeting-detector.ts';
+import { classifyBrowserMeetingWindow, classifyWindowCallActivity, isExplicitIdleLobbyTitle } from './meeting-detector.ts';
 
 export interface NativeWindowInfo {
   hwnd: string;
@@ -282,11 +282,13 @@ export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): Offe
   } catch {
     return [];
   }
-  const seenPids = new Set<number>();
-  const primary: OfferedWindow[] = [];
-  const lobbies: OfferedWindow[] = [];
+  const byPid = new Map<number, { win: OfferedWindow; score: number }>();
+  const pidOrder: number[] = [];
+  const scoreOf = (w: OfferedWindow): number => {
+    const activity = classifyWindowCallActivity(w);
+    return activity === 'active-call' ? 2 : activity === 'unknown' ? 1 : 0;
+  };
   for (let i = 0; i < rawLimit; i += 1) {
-    if (primary.length + lobbies.length >= MAX_OFFERED_WINDOWS) break;
     let rawWin: NativeWindowInfo;
     try {
       if (!Object.hasOwn(windows, i)) continue;
@@ -295,12 +297,26 @@ export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): Offe
       continue;
     }
     const offered = classifyMeetingWindow(rawWin);
-    if (!offered || seenPids.has(offered.pid)) continue;
-    seenPids.add(offered.pid);
-    if (isExplicitIdleLobbyTitle(offered.client, offered.title)) {
-      lobbies.push(offered);
+    if (!offered) continue;
+    const score = scoreOf(offered);
+    const existing = byPid.get(offered.pid);
+    if (!existing) {
+      if (byPid.size >= MAX_OFFERED_WINDOWS) continue;
+      byPid.set(offered.pid, { win: offered, score });
+      pidOrder.push(offered.pid);
+    } else if (score > existing.score) {
+      byPid.set(offered.pid, { win: offered, score });
+    }
+  }
+  const primary: OfferedWindow[] = [];
+  const lobbies: OfferedWindow[] = [];
+  for (const pid of pidOrder) {
+    const entry = byPid.get(pid);
+    if (!entry) continue;
+    if (isExplicitIdleLobbyTitle(entry.win.client, entry.win.title)) {
+      lobbies.push(entry.win);
     } else {
-      primary.push(offered);
+      primary.push(entry.win);
     }
   }
   return lobbies.length === 0 ? primary : [...primary, ...lobbies];

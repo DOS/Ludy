@@ -27,7 +27,17 @@ describe('classifyBrowserMeetingWindow and idle-lobby ranking (#12818)', () => {
       appName: 'Google Meet',
       activity: 'active-call',
     });
+    expect(classifyBrowserMeetingWindow('chrome.exe', 'Meet - Weekly Sync - Google Chrome')).toEqual({
+      client: 'browser',
+      appName: 'Google Meet',
+      activity: 'active-call',
+    });
     expect(classifyBrowserMeetingWindow('msedge.exe', 'Zoom Meeting - Work - Microsoft Edge')).toEqual({
+      client: 'browser',
+      appName: 'Zoom (Web)',
+      activity: 'active-call',
+    });
+    expect(classifyBrowserMeetingWindow('msedge.exe', 'Zoom Meeting and 3 more pages - Work - Microsoft Edge')).toEqual({
       client: 'browser',
       appName: 'Zoom (Web)',
       activity: 'active-call',
@@ -37,7 +47,7 @@ describe('classifyBrowserMeetingWindow and idle-lobby ranking (#12818)', () => {
       appName: 'Microsoft Teams (Web)',
       activity: 'active-call',
     });
-    expect(classifyBrowserMeetingWindow('firefox.exe', 'Cuộc họp chốt giá | Microsoft Teams - Mozilla Firefox')).toEqual({
+    expect(classifyBrowserMeetingWindow('firefox.exe', 'Cuộc họp chốt giá | Microsoft Teams \u2014 Mozilla Firefox')).toEqual({
       client: 'browser',
       appName: 'Microsoft Teams (Web)',
       activity: 'active-call',
@@ -137,14 +147,14 @@ describe('macOS CptHost active-call detection (#12818)', () => {
 
     const res = await listMacMeetingAppsWithSignals({
       platform: 'darwin',
-      exec: async (cmd, args) => {
+      execPs: async (cmd, args) => {
         calls.push({ cmd, args });
-        return { code: 0, stdout: psOutput, stderr: '' };
+        return { stdout: psOutput };
       },
     });
-    expect(calls).toEqual([{ cmd: '/bin/ps', args: ['-axo', 'pid=,comm='] }]);
+    expect(calls).toEqual([{ cmd: 'ps', args: ['-axo', 'pid=,comm='] }]);
     expect(res.activeCallClients.has('zoom')).toBe(true);
-    expect(res.windows.map((w) => w.client)).toEqual(['zoom', 'slack', 'zalo']);
+    expect(res.apps.map((w) => w.client)).toEqual(['zoom', 'slack', 'zalo']);
   });
 });
 

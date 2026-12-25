@@ -539,7 +539,7 @@ describe('home-model active-meeting quick-start card (#12818)', () => {
         pid: 4242,
         appName: 'Google\u2028Meet',
         label: 'Google Meet: Họp\u202E khách hàng\u0007',
-        activity: 'active-call',
+        activeCall: true,
       },
     });
     expect(idleView.detectedMeeting).toEqual({
@@ -547,7 +547,7 @@ describe('home-model active-meeting quick-start card (#12818)', () => {
       pid: 4242,
       appName: 'Google Meet',
       label: 'Google Meet: Họp khách hàng',
-      activity: 'active-call',
+      activeCall: true,
     });
 
     // Signed-out state always wipes detectedMeeting.
@@ -558,7 +558,7 @@ describe('home-model active-meeting quick-start card (#12818)', () => {
         pid: 100,
         appName: 'Zoom',
         label: 'Zoom: Zoom Meeting',
-        activity: 'active-call',
+        activeCall: true,
       },
     });
     expect(signedOutView.detectedMeeting).toBeUndefined();
@@ -585,7 +585,7 @@ describe('home-model active-meeting quick-start card (#12818)', () => {
         pid: 100,
         appName: 'Zoom',
         label: 'Zoom: Zoom Meeting',
-        activity: 'active-call',
+        activeCall: true,
       },
     });
     expect(recordingView.detectedMeeting).toBeUndefined();
@@ -597,24 +597,44 @@ describe('home-model active-meeting quick-start card (#12818)', () => {
         pid: -5,
         appName: 'Zoom',
         label: 'Zoom',
-        activity: 'active-call',
+        activeCall: true,
       },
     });
     expect(badPidView.detectedMeeting).toBeUndefined();
 
-    const throwingDetected = {} as {
+    const throwingPid = { key: 'zoom:zoom', appName: 'Zoom', label: 'Zoom', activeCall: true } as unknown as {
       key: string;
       pid: number;
       appName: string;
       label: string;
-      activity: 'active-call' | 'unknown';
+      activeCall: boolean;
     };
-    Object.defineProperty(throwingDetected, 'label', {
+    Object.defineProperty(throwingPid, 'pid', {
+      get() {
+        throw new Error('pid boom');
+      },
+    });
+    expect(buildHomeViewState(signedInSpec(), { detectedMeeting: throwingPid }).detectedMeeting).toBeUndefined();
+
+    // A throwing label getter falls back cleanly to appName without crashing.
+    const throwingLabel = { key: 'zoom:zoom', pid: 101, appName: 'Zoom', activeCall: false } as unknown as {
+      key: string;
+      pid: number;
+      appName: string;
+      label: string;
+      activeCall: boolean;
+    };
+    Object.defineProperty(throwingLabel, 'label', {
       get() {
         throw new Error('label boom');
       },
     });
-    const isolatedView = buildHomeViewState(signedInSpec(), { detectedMeeting: throwingDetected });
-    expect(isolatedView.detectedMeeting).toBeUndefined();
+    expect(buildHomeViewState(signedInSpec(), { detectedMeeting: throwingLabel }).detectedMeeting).toEqual({
+      key: 'zoom:zoom',
+      pid: 101,
+      appName: 'Zoom',
+      label: 'Zoom',
+      activeCall: false,
+    });
   });
 });
