@@ -325,8 +325,12 @@ function LiveScratchpad({
     onSuccess: (done, payload) => {
       const savedBody = done.saved ? sanitizeLiveNoteBody(payload.body) : '';
       savedRef.current = { body: savedBody, updatedAt: done.updatedAt };
-      deferredMarkerLinesRef.current = [];
-      deferredBasedOnRef.current = imeComposingRef.current ? done.updatedAt : null;
+      if (!imeComposingRef.current) {
+        deferredMarkerLinesRef.current = [];
+        deferredBasedOnRef.current = null;
+      } else {
+        deferredBasedOnRef.current = done.updatedAt;
+      }
       queryClient.setQueryData(
         orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
         { meetingId, body: savedBody, updatedAt: done.updatedAt },
@@ -510,8 +514,13 @@ function LiveScratchpad({
         const done = await req;
         const savedBody = done.saved ? sanitizeLiveNoteBody(bodyToSave) : '';
         savedRef.current = { body: savedBody, updatedAt: done.updatedAt };
-        deferredMarkerLinesRef.current = [];
-        deferredBasedOnRef.current = imeComposingRef.current ? done.updatedAt : null;
+        if (!imeComposingRef.current) {
+          deferredMarkerLinesRef.current = [];
+          deferredBasedOnRef.current = null;
+        } else {
+          // Keep deferred lines while composing because the controlled textarea still lacks them until compositionend.
+          deferredBasedOnRef.current = done.updatedAt;
+        }
         queryClient.setQueryData(
           orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
           { meetingId, body: savedBody, updatedAt: done.updatedAt },
@@ -824,7 +833,7 @@ function LiveScratchpad({
             const deferredLines = deferredMarkerLinesRef.current.splice(0, deferredMarkerLinesRef.current.length);
             const deferredBasedOn = deferredBasedOnRef.current;
             deferredBasedOnRef.current = null;
-            if (deferredLines.length > 0) {
+            if (deferredLines.length > 0 || deferredBasedOn !== null) {
               const el = e.currentTarget;
               if (typeof el.selectionStart === 'number') {
                 pendingSelectionRef.current = {
@@ -833,16 +842,18 @@ function LiveScratchpad({
                 };
               }
               const mergedText = mergeDeferredMarkerLines(el.value, deferredLines);
-              const nextDraft: NotesDraft = {
-                text: mergedText,
-                basedOn: deferredBasedOn ?? (draftRef.current ? draftRef.current.basedOn : savedRef.current.updatedAt),
-              };
+              const nextBasedOn =
+                deferredBasedOn ?? (draftRef.current ? draftRef.current.basedOn : savedRef.current.updatedAt);
+              const nextDraft: NotesDraft | null =
+                mergedText === savedRef.current.body && nextBasedOn === savedRef.current.updatedAt
+                  ? null
+                  : { text: mergedText, basedOn: nextBasedOn };
               draftRef.current = nextDraft;
               latestRef.current = {
                 ...latestRef.current,
                 text: mergedText,
-                basedOn: nextDraft.basedOn,
-                dirty: mergedText.trim() !== savedRef.current.body.trim(),
+                basedOn: nextBasedOn,
+                dirty: nextDraft !== null && nextDraft.text.trim() !== savedRef.current.body.trim(),
               };
               setDraft(nextDraft);
             }

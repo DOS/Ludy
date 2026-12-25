@@ -25,6 +25,7 @@ import {
   hasLiveMarkerErrorCode,
   matchLiveMarkerShortcut,
   maxLiveMarkerNoteLength,
+  mergeDeferredMarkerLines,
   mergeNotesBodyWithSessionAppends,
   resolveLiveMarkerLocale,
   sanitizeLiveMarkerText,
@@ -467,5 +468,14 @@ describe('createLiveMarkerSessionManager & error code helper (#12745)', () => {
       text: 'Bản nháp',
       basedOn: null,
     });
+
+    // mergeDeferredMarkerLines is strictly idempotent even when merging 2+ lines twice.
+    const lines = ['[01:05] [Quyết định]', '[01:30] [Giá/Chốt]'];
+    const once = mergeDeferredMarkerLines('Ghi chú ', lines);
+    expect(once).toBe('Ghi chú \n[01:05] [Quyết định]\n[01:30] [Giá/Chốt]');
+    expect(mergeDeferredMarkerLines(once, lines)).toBe(once);
+    expect(mergeDeferredMarkerLines('Ghi chú\n[01:05] [Quyết định]', lines)).toBe(
+      'Ghi chú\n[01:05] [Quyết định]\n[01:30] [Giá/Chốt]',
+    );
   });
 });

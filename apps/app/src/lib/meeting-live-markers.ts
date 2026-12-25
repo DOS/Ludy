@@ -300,15 +300,34 @@ export function sanitizeLiveNoteBody(raw: string): string {
     .trim();
 }
 
-/** Appends any deferred marker lines (held during IME composition) onto `body` without trimming user typing. */
+/**
+ * Appends any deferred marker lines (held during IME composition) onto `body` without trimming user typing.
+ * Strictly idempotent for 2+ lines by matching the longest prefix of `deferredLines` already trailing `body`.
+ */
 export function mergeDeferredMarkerLines(body: string, deferredLines: readonly string[]): string {
   let out = typeof body === 'string' ? body : '';
-  for (const line of deferredLines) {
-    const alreadyPresent =
-      out === line || out.endsWith(`\n${line}`) || out.trimEnd() === line || out.trimEnd().endsWith(`\n${line}`);
-    if (!alreadyPresent) {
-      out = out === '' ? line : out.endsWith('\n') ? `${out}${line}` : `${out}\n${line}`;
+  if (deferredLines.length === 0) return out;
+  const bodyLines = out === '' ? [] : out.split('\n');
+  const matchLines =
+    bodyLines.length > 0 && bodyLines[bodyLines.length - 1] === '' ? bodyLines.slice(0, -1) : bodyLines;
+  let matchedPrefix = 0;
+  const maxPrefix = Math.min(deferredLines.length, matchLines.length);
+  for (let k = maxPrefix; k >= 1; k -= 1) {
+    let ok = true;
+    for (let i = 0; i < k; i += 1) {
+      if (matchLines[matchLines.length - k + i] !== deferredLines[i]) {
+        ok = false;
+        break;
+      }
     }
+    if (ok) {
+      matchedPrefix = k;
+      break;
+    }
+  }
+  for (let i = matchedPrefix; i < deferredLines.length; i += 1) {
+    const line = deferredLines[i]!;
+    out = out === '' ? line : out.endsWith('\n') ? `${out}${line}` : `${out}\n${line}`;
   }
   return out;
 }

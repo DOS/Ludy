@@ -1173,4 +1173,120 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('preserves both markers across two queued markers during IME composition and preserves a mid-composition flush stamp with zero deferred lines', async () => {
+    vi.useFakeTimers();
+    try {
+      state.phase = 'recording';
+      state.meetingId = MEETING_A;
+      state.enforceBasedOn = true;
+      state.notesBodyByMeeting[MEETING_A] = {
+        body: 'Mở đầu',
+        updatedAt: '2026-12-25T10:00:00.000Z',
+      };
+
+      const d1 = createDeferred<NotesAppended>();
+      let appendNum = 0;
+      state.appendHandler = async () => {
+        appendNum += 1;
+        if (appendNum === 1) return d1.promise;
+        return { meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:50:02.000Z' };
+      };
+
+      const { container } = await mountWithProviders(<MeetingRecordPage />, 'vi');
+      const textarea = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+
+      // Part 1: Two queued markers (Alt+1, Alt+2) while IME composition spans append 1 AND marker 2's pre-append flush.
+      await act(async () => {
+        expect(fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1' }).prevented).toBe(true);
+      });
+      await flushAsync();
+      state.elapsedMs = 90_000;
+      await act(async () => {
+        expect(fireWindowKeydown({ altKey: true, key: '2', code: 'Digit2' }).prevented).toBe(true);
+      });
+      await act(async () => {
+        textarea.dispatchEvent({ type: 'compositionstart', bubbles: true, cancelable: true });
+        typeInput(textarea, 'Mở đầu\nĐang gõ tiếng Việt');
+      });
+
+      // Resolve append 1 -> marker 2 flushes the merged text mid-composition (keeping deferred line 1) then appends marker 2.
+      d1.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:50:01.000Z' });
+      await flushAsync(24);
+
+      // End composition and trigger subsequent save -> BOTH markers and composed text survive with zero duplicates & zero NOTES_STALE!
+      await act(async () => {
+        textarea.dispatchEvent({ type: 'compositionend', bubbles: true, cancelable: true });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(2_000);
+      });
+      await flushAsync(20);
+
+      expect(state.staleRejections).toBe(0);
+      const bodyAfterTwo = state.notesBodyByMeeting[MEETING_A]?.body ?? '';
+      expect(bodyAfterTwo).toContain('Đang gõ tiếng Việt');
+      expect(bodyAfterTwo.match(/\[01:05\] \[Quyết định\]/g)).toHaveLength(1);
+      expect(bodyAfterTwo.match(/\[01:30\] \[Giá\/Chốt\]/g)).toHaveLength(1);
+
+      // Part 2: Mid-composition flush with ZERO deferred marker lines -> compositionend commits the new stamp without further input.
+      const dFlush = createDeferred<{ meetingId: string; saved: boolean; updatedAt: string | null }>();
+      const d3 = createDeferred<NotesAppended>();
+      state.appendHandler = async () => d3.promise;
+      let interceptedSave = false;
+      state.saveHandler = async (payload) => {
+        const current = state.notesBodyByMeeting[payload.meetingId] ?? { body: '', updatedAt: null };
+        if ((payload.basedOn ?? null) !== (current.updatedAt ?? null)) {
+          state.staleRejections += 1;
+          throw Object.assign(new Error('NOTES_STALE'), { code: 'NOTES_STALE' });
+        }
+        if (!interceptedSave) {
+          interceptedSave = true;
+          const res = await dFlush.promise;
+          state.notesBodyByMeeting[payload.meetingId] = { body: sanitizeLiveNoteBody(payload.body), updatedAt: res.updatedAt };
+          return res;
+        }
+        state.stampSeq += 1;
+        const updatedAt = `2026-12-25T10:55:${String(state.stampSeq).padStart(2, '0')}.000Z`;
+        state.notesBodyByMeeting[payload.meetingId] = { body: sanitizeLiveNoteBody(payload.body), updatedAt };
+        return { meetingId: payload.meetingId, saved: true, updatedAt };
+      };
+
+      await act(async () => {
+        typeInput(textarea, `${textarea.value}\nGhi chú trước composition`);
+        textarea.dispatchEvent({ type: 'compositionstart', bubbles: true, cancelable: true });
+      });
+      // Click marker 3 -> starts pre-append flush mid-composition (0 deferred marker lines yet).
+      state.elapsedMs = 120_000;
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="live-marker-btn-risk"]'));
+      });
+      await flushAsync();
+
+      // Flush resolves mid-composition -> user ends composition with NO further input -> timer tick re-renders -> marker 3 resolves!
+      dFlush.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:52:00.000Z' });
+      await flushAsync(12);
+      await act(async () => {
+        textarea.dispatchEvent({ type: 'compositionend', bubbles: true, cancelable: true });
+        vi.advanceTimersByTime(600);
+      });
+      await flushAsync(8);
+
+      d3.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:52:05.000Z' });
+      await flushAsync(20);
+
+      // Type one more line and save -> stamp must have carried forward with ZERO NOTES_STALE!
+      await act(async () => {
+        typeInput(textarea, `${textarea.value}\nDòng sau compositionend`);
+        textarea.dispatchEvent({ type: 'blur', bubbles: true, cancelable: true });
+      });
+      await flushAsync(16);
+
+      expect(state.staleRejections).toBe(0);
+      expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('Dòng sau compositionend');
+      expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[02:00] [Rủi ro]');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
