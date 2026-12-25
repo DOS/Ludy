@@ -1,6 +1,7 @@
 // Binds the sign-out helper to the app's API and auth clients. Every "Đăng xuất" control goes through signOut().
 import { client, orglessClient, orpc, queryClient } from './api.ts';
 import { AUTH_STORAGE_KEY, LEGACY_AUTH_STORAGE_KEY, auth, getConfig } from './auth.ts';
+import { isInPersonCeremonyIsolated } from './sign-hash.ts';
 import { forgetInvite } from './invite.ts';
 import {
   clearOauthLoginAttempt,
@@ -37,7 +38,9 @@ type LocalAuthStorage = Pick<Storage, 'getItem' | 'removeItem'>;
 // Ensures local auth tokens are removed even if auth().signOut({ scope: 'local' }) resolved with { error } before
 // _removeSession() (for example when the access token expired and the provider was unreachable). Returns true only when
 // neither AUTH_STORAGE_KEY nor LEGACY_AUTH_STORAGE_KEY remains stored.
-function ensureLocalAuthStorageCleared(storage?: LocalAuthStorage | null): boolean {
+function ensureLocalAuthStorageCleared(storage?: LocalAuthStorage | null, isIsolated?: () => boolean): boolean {
+  // Isolated in-person ceremony tabs (/-/sign?in_person=1, #4278/#4394) must never read or mutate shared workspace tokens.
+  if ((isIsolated ?? isInPersonCeremonyIsolated)()) return true;
   let target: LocalAuthStorage | null;
   if (storage !== undefined) {
     target = storage;
@@ -66,7 +69,12 @@ function ensureLocalAuthStorageCleared(storage?: LocalAuthStorage | null): boole
 // invite page's "use another email" keeps it (keepInvite), to come back to the invite after signing in again. So is
 // a page shared into a draft and not yet opened (#1235), and this browser's push subscription (#1238).
 export async function signOut(
-  options: { keepInvite?: boolean; assign?: (url: string) => void; storage?: LocalAuthStorage | null } = {},
+  options: {
+    keepInvite?: boolean;
+    assign?: (url: string) => void;
+    storage?: LocalAuthStorage | null;
+    isIsolated?: () => boolean;
+  } = {},
 ): Promise<void> {
   // A recording in the app is stopped and saved first, like its Stop button (#3197): the microphone never runs on past the sign-out,
   // and the upload still has the session it needs. If the upload fails the copy stays on the device and is offered again.
@@ -116,7 +124,7 @@ export async function signOut(
     }
     throw error;
   }
-  const storageCleared = ensureLocalAuthStorageCleared(options.storage);
+  const storageCleared = ensureLocalAuthStorageCleared(options.storage, options.isIsolated);
   if (postLogoutUrl) {
     if (!storageCleared) {
       setPostLogoutRedirectPending(false);

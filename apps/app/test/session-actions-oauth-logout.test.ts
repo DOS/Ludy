@@ -199,4 +199,19 @@ describe('signOut OAuth post-logout redirect (#12672)', () => {
     expect(oauthLogin.isPostLogoutRedirectPending()).toBe(false);
     expect(oauthLogin.hasOauthSignedOutHold(mockSessionStorage)).toBe(true);
   });
+
+  it('does not touch shared workspace localStorage tokens when in-person ceremony isolation is active (#4278)', async () => {
+    localStore.set('ludy-auth', '{"refresh_token":"staff-session"}');
+    localStore.set('crove-auth', '{"refresh_token":"staff-legacy"}');
+    const assigned: string[] = [];
+
+    await signOut({
+      assign: (url) => assigned.push(url),
+      isIsolated: () => true,
+    });
+
+    expect(localStore.get('ludy-auth')).toBe('{"refresh_token":"staff-session"}');
+    expect(localStore.get('crove-auth')).toBe('{"refresh_token":"staff-legacy"}');
+    expect(assigned).toEqual(['https://landing.example.test']);
+  });
 });

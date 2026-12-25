@@ -3988,7 +3988,7 @@ count_plain_idempotency_rows() {
 # rule, "carried": a line the settings file gives (with a value) replaces every assignment of that name in the env file, as above;
 # a line it does not give leaves the env file's own assignment of that name alone, so a deploy that sets the other settings never
 # drops an OAuth App sign-in that is already there (the pilot's was set by hand before this existed). The reverse holds as well: the
-# file is not the whole truth for these three, so a deploy cannot clear one (remove the variable and the line stays; to go back
+# file is not the whole truth for these four, so a deploy cannot clear one (remove the variable and the line stays; to go back
 # to the form set AUTH_SIGN_IN=form, which the kernel reads as its default; clearing the client id or the words needs the host or a
 # later change). Their values are checked here (a UUID, form or oauth, the button's words), and the combination is checked against
 # what the env file would hold once written (auth_oauth_check): AUTH_SIGN_IN=oauth needs a client id and none of
