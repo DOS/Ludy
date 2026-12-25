@@ -3342,7 +3342,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
           expect(lines(envFile())).toEqual(expect.arrayContaining(['AUTH_SIGN_IN=form', 'AUTH_OAUTH_PROVIDERS=google']));
         });
 
-        it('sets, carries, replaces, and validates AUTH_POST_LOGOUT_URL (#12672)', () => {
+        it('sets, carries, and replaces AUTH_POST_LOGOUT_URL (#12672)', () => {
           writeFileSync(`${dir}/.env`, BY_HAND);
           const setRes = deployIdp('v1.0.0', 'a', { ...IDP, ...OAUTH, AUTH_POST_LOGOUT_URL: 'https://landing.example.com/goodbye' });
           expect(setRes.status, setRes.out).toBe(0);
@@ -3360,12 +3360,15 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
           const afterReplace = lines(envFile());
           expect(afterReplace).toContain('AUTH_POST_LOGOUT_URL=https://www.example.com');
           expect(afterReplace.filter((l) => l.startsWith('AUTH_POST_LOGOUT_URL='))).toHaveLength(1);
+        });
 
-          // Refused when non-https, localhost, or fragment-bearing.
-          const beforeBad = envFile();
-          refused(deployIdp('v1.3.0', 'd', { ...IDP, ...OAUTH, AUTH_POST_LOGOUT_URL: 'http://landing.example.com' }), 'AUTH_POST_LOGOUT_URL must be an https address', beforeBad);
-          refused(deployIdp('v1.3.0', 'd', { ...IDP, ...OAUTH, AUTH_POST_LOGOUT_URL: 'https://localhost:3000' }), 'AUTH_POST_LOGOUT_URL must be an https address', beforeBad);
-          refused(deployIdp('v1.3.0', 'd', { ...IDP, ...OAUTH, AUTH_POST_LOGOUT_URL: 'https://landing.example.com/#frag' }), 'AUTH_POST_LOGOUT_URL must be an https address', beforeBad);
+        it.each([
+          ['non-https post-logout URL', 'http://landing.example.com'],
+          ['localhost post-logout URL', 'https://localhost:3000'],
+          ['fragment-bearing post-logout URL', 'https://landing.example.com/#frag'],
+        ])('refuses %s (#12672)', (_label, badUrl) => {
+          writeFileSync(`${dir}/.env`, BY_HAND);
+          refused(deployIdp('v1.0.0', 'a', { ...IDP, ...OAUTH, AUTH_POST_LOGOUT_URL: badUrl }), 'AUTH_POST_LOGOUT_URL must be an https address', BY_HAND);
         });
       });
     });

@@ -109,6 +109,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   oauthLogin.setPostLogoutRedirectPending(false);
 });
 
@@ -213,5 +214,24 @@ describe('signOut OAuth post-logout redirect (#12672)', () => {
     expect(localStore.get('ludy-auth')).toBe('{"refresh_token":"staff-session"}');
     expect(localStore.get('crove-auth')).toBe('{"refresh_token":"staff-legacy"}');
     expect(assigned).toEqual(['https://landing.example.test']);
+  });
+
+  it('recovers to /login if post-logout navigation is cancelled (e.g. beforeunload Stay)', async () => {
+    vi.useFakeTimers();
+    const assigned: string[] = [];
+
+    await signOut({
+      assign: (url) => assigned.push(url),
+      fallbackMs: 1_500,
+    });
+
+    expect(assigned).toEqual(['https://landing.example.test']);
+    expect(oauthLogin.isPostLogoutRedirectPending()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(oauthLogin.isPostLogoutRedirectPending()).toBe(false);
+    expect(oauthLogin.hasOauthSignedOutHold(mockSessionStorage)).toBe(true);
+    expect(assigned).toEqual(['https://landing.example.test', '/login']);
   });
 });

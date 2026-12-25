@@ -8,6 +8,7 @@ import {
   clearOauthMfaAttempt,
   clearOauthSignedOut,
   clearOauthStepUpAttempt,
+  isPostLogoutRedirectPending,
   markOauthSignedOut,
   resolvePostLogoutUrl,
   setPostLogoutRedirectPending,
@@ -68,12 +69,15 @@ function ensureLocalAuthStorageCleared(storage?: LocalAuthStorage | null, isIsol
 // A pending invite token is dropped too, so a shared browser does not keep it for the next person (#134); only the
 // invite page's "use another email" keeps it (keepInvite), to come back to the invite after signing in again. So is
 // a page shared into a draft and not yet opened (#1235), and this browser's push subscription (#1238).
+export const POST_LOGOUT_NAV_FALLBACK_MS = 1_500;
+
 export async function signOut(
   options: {
     keepInvite?: boolean;
     assign?: (url: string) => void;
     storage?: LocalAuthStorage | null;
     isIsolated?: () => boolean;
+    fallbackMs?: number;
   } = {},
 ): Promise<void> {
   // A recording in the app is stopped and saved first, like its Stop button (#3197): the microphone never runs on past the sign-out,
@@ -134,14 +138,33 @@ export async function signOut(
     queryClient.clear();
     const docEl = typeof document !== 'undefined' ? document.documentElement : null;
     const prevVisibility = docEl ? docEl.style.visibility : '';
+    const navigate = options.assign ?? ((url: string) => window.location.replace(url));
+    const recoverToLogin = () => {
+      if (docEl) docEl.style.visibility = prevVisibility;
+      setPostLogoutRedirectPending(false);
+      markOauthSignedOut();
+      try {
+        navigate('/login');
+      } catch {
+        // Ignore if navigation is blocked in restricted contexts.
+      }
+    };
     if (docEl) docEl.style.visibility = 'hidden';
     try {
-      const navigate = options.assign ?? ((url: string) => window.location.replace(url));
       navigate(postLogoutUrl);
     } catch {
       if (docEl) docEl.style.visibility = prevVisibility;
       setPostLogoutRedirectPending(false);
       markOauthSignedOut();
+      return;
+    }
+    // If navigation is cancelled (for example the user chose "Stay" on a beforeunload prompt), restore visibility and
+    // land on /login instead of leaving a permanently hidden signed-out page.
+    const fallbackMs = options.fallbackMs ?? POST_LOGOUT_NAV_FALLBACK_MS;
+    if (fallbackMs > 0) {
+      setTimeout(() => {
+        if (isPostLogoutRedirectPending()) recoverToLogin();
+      }, fallbackMs);
     }
   }
 }
