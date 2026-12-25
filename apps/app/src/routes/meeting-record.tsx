@@ -35,6 +35,11 @@ import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingLiveAsk } from '../components/meeting-live-ask.tsx';
 import {
+  MeetingLiveAudioWatchdog,
+  MeetingPreRecordAudioCheck,
+  RecoverableRecordingSummary,
+} from '../components/meeting-recording-health.tsx';
+import {
   MeetingRecordPlaybookChecklist,
   MeetingRecordPlaybookPicker,
 } from '../components/meeting-playbook-studio.tsx';
@@ -72,6 +77,12 @@ import {
   setLiveRecordingPlaybookState,
   type MeetingPlaybook,
 } from '../lib/meeting-playbooks.ts';
+import {
+  RECORDING_HEALTH_COPY,
+  readActiveRecordingAudioStream,
+  resolveRecordingHealthLocale,
+  subscribeActiveRecordingAudioStream,
+} from '../lib/meeting-recording-health.ts';
 import { copyPlainText } from '../lib/open-actions-filters.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
@@ -718,6 +729,15 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const displayedContext: MeetingContextValue = activePhase && recorder.context ? recorder.context : context;
   const contextData = useMeetingContextData(displayedContext);
   const [withVideo, setWithVideo] = useState(false);
+  // Optional microphone chosen during the pre-record test (#12632).
+  const [selectedAudioDeviceId, setSelectedAudioDeviceId] = useState<string>('');
+  const stopMicProbeRef = useRef<(() => void) | null>(null);
+  const publishedAudioStream = useSyncExternalStore(
+    subscribeActiveRecordingAudioStream,
+    readActiveRecordingAudioStream,
+    readActiveRecordingAudioStream,
+  );
+  const activeAudioStream = recorder.stream ?? publishedAudioStream;
   // Off at every visit and never remembered: ticked for one recording only.
   const [liveNotes, setLiveNotes] = useState(false);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | ''>('');
@@ -749,13 +769,22 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   // A refusal from this screen's own checks; the recorder's own messages come with its snapshot.
   const [formError, setFormError] = useState<string | null>(null);
   const error = formError ?? recorder.error;
+  const [batchUploading, setBatchUploading] = useState(false);
+  const [batchStatus, setBatchStatus] = useState<string | null>(null);
+  const batchUploadingRef = useRef(false);
+  const batchSeqRef = useRef(0);
   // Another org: the meeting a failed upload created and the files picked belong to the org left, never to this one.
   const prevUploadSlugRef = useRef(slug);
   useEffect(() => {
     if (prevUploadSlugRef.current === slug) return;
     prevUploadSlugRef.current = slug;
+    stopMicProbeRef.current?.();
     uploadSeqRef.current += 1;
     uploadingFileRef.current = false;
+    batchSeqRef.current += 1;
+    batchUploadingRef.current = false;
+    setBatchUploading(false);
+    setBatchStatus(null);
     uploadedMeetingIdRef.current = null;
     uploadedKindsRef.current = new Set();
     setUploadingFile(false);
@@ -1032,6 +1061,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       setFormError(t('record.unsupported'));
       return;
     }
+    // Release any active pre-record mic probe stream/AudioContext deterministically before opening capture (#12632).
+    stopMicProbeRef.current?.();
     const selectedContext = meetingContextPayload(context, contextData);
     const startPrefill: RecordPrefill = activeAgendaId !== undefined ? { ...prefill, agendaId: activeAgendaId } : prefill;
     await startRecording({
@@ -1045,6 +1076,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       withVideo,
       liveNotes,
       consentMethod: effectiveConsentMethod as LiveConsentMethod,
+      ...(selectedAudioDeviceId !== '' ? { audioDeviceId: selectedAudioDeviceId } : {}),
       projectId: selectedContext.projectId ?? '',
       partyId: selectedContext.partyId ?? '',
       dealId: selectedContext.dealId ?? '',
@@ -1134,21 +1166,67 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     if (previewRef.current) previewRef.current.srcObject = recorder.stream;
   }, [recorder.stream, phase]);
 
+  const healthLocale = resolveRecordingHealthLocale(locale);
+  const healthCopy = RECORDING_HEALTH_COPY[healthLocale];
+
   const uploadAndClear = async (meta: RecordingMeta): Promise<void> => {
-    if (!store) return;
+    if (!store || batchUploadingRef.current) return;
     setFormError(null);
+    setBatchStatus(null);
     clearRecorderError();
     await uploadRecording(store, slug, meta);
     if (!unmounted.current) void refreshRecoverable();
   };
 
+  const uploadAllRecoverable = async (): Promise<void> => {
+    if (!store || batchUploadingRef.current || busyId !== null || discardingRef.current !== null) return;
+    const queue = [...recoverable];
+    if (queue.length === 0) return;
+    const seq = ++batchSeqRef.current;
+    const startSlug = slug;
+    const isCurrent = () => !unmounted.current && slugRef.current === startSlug && batchSeqRef.current === seq;
+    batchUploadingRef.current = true;
+    setBatchUploading(true);
+    setFormError(null);
+    clearRecorderError();
+    let uploaded = 0;
+    let failed = 0;
+    try {
+      for (let index = 0; index < queue.length; index += 1) {
+        const meta = queue[index];
+        if (!meta || !isCurrent()) break;
+        setBatchStatus(healthCopy.batchUploadingProgress(index + 1, queue.length));
+        const ok = await uploadRecording(store, startSlug, meta, false, false, { skipNavigate: true });
+        if (ok) uploaded += 1;
+        else failed += 1;
+      }
+      if (isCurrent()) {
+        await refreshRecoverable();
+        if (failed === 0) {
+          setBatchStatus(null);
+          toast(healthCopy.batchUploadedAll(queue.length), 'success');
+        } else {
+          setBatchStatus(healthCopy.batchUploadedPartial(uploaded, queue.length, failed));
+        }
+      }
+    } finally {
+      if (batchSeqRef.current === seq) {
+        batchUploadingRef.current = false;
+        if (!unmounted.current && slugRef.current === startSlug) {
+          setBatchUploading(false);
+        }
+      }
+    }
+  };
+
   const [discardingId, setDiscardingId] = useState<string | null>(null);
   const discardingRef = useRef<string | null>(null);
   const discard = async (meta: RecordingMeta) => {
-    if (!store || discardingRef.current !== null) return;
+    if (!store || discardingRef.current !== null || batchUploadingRef.current) return;
     discardingRef.current = meta.id;
     setDiscardingId(meta.id);
     setFormError(null);
+    setBatchStatus(null);
     try {
       await store.remove(meta.id);
       await refreshRecoverable();
@@ -1217,24 +1295,53 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       {mode === 'live' && unsupported && <ErrorText>{t('record.unsupported')}</ErrorText>}
 
       {recoverable.length > 0 && phase === 'idle' && (
-        <Card>
+        <Card data-testid="record-recoverable-card">
           <CardHeader>
-            <CardTitle role="heading" aria-level={2} className="text-sm font-medium">{t('record.recoverTitle')}</CardTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle role="heading" aria-level={2} className="text-sm font-medium">{t('record.recoverTitle')}</CardTitle>
+                <Badge variant="secondary" className="tabular-nums" data-testid="record-recover-count">
+                  {healthCopy.recoverableCount(recoverable.length)}
+                </Badge>
+              </div>
+              {recoverable.length > 1 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  onClick={() => void uploadAllRecoverable()}
+                  disabled={busyId !== null || discardingId !== null || batchUploading}
+                  loading={batchUploading}
+                  data-testid="record-recover-upload-all"
+                >
+                  {batchUploading ? healthCopy.uploadingAll : healthCopy.uploadAll}
+                </Button>
+              )}
+            </div>
             <CardDescription>{t('record.recoverHint')}</CardDescription>
+            {batchStatus !== null && (
+              <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="record-recover-batch-status">
+                {batchStatus}
+              </p>
+            )}
           </CardHeader>
           <CardContent className="space-y-2">
             {recoverable.map((meta) => (
               <div key={meta.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border p-3 text-sm">
-                <div>
+                <div className="min-w-0 flex-1">
                   <div id={`recover-title-${meta.id}`} className="font-medium">{meta.title}</div>
-                  <div className="text-xs text-muted-foreground">{t('record.recoverLength', { length: formatClock(meta.elapsedMs) })}</div>
+                  <RecoverableRecordingSummary
+                    meta={meta}
+                    durationLabel={t('record.recoverLength', { length: formatClock(meta.elapsedMs) })}
+                  />
                 </div>
                 <div className="flex gap-2">
-                  <Button size="sm" aria-describedby={`recover-title-${meta.id}`} onClick={() => void uploadAndClear(meta)} disabled={busyId !== null || discardingId !== null} loading={busyId === meta.id}>
+                  <Button size="sm" className="max-md:min-h-11" aria-describedby={`recover-title-${meta.id}`} onClick={() => void uploadAndClear(meta)} disabled={busyId !== null || discardingId !== null || batchUploading} loading={busyId === meta.id}>
                     {t('record.recoverUpload')}
                   </Button>
                   <ConfirmDialog
-                    render={<Button size="sm" variant="outline" aria-describedby={`recover-title-${meta.id}`} disabled={busyId !== null || discardingId !== null} loading={discardingId === meta.id} data-testid={`record-recover-discard-${meta.id}`} />}
+                    render={<Button size="sm" variant="outline" className="max-md:min-h-11" aria-describedby={`recover-title-${meta.id}`} disabled={busyId !== null || discardingId !== null || batchUploading} loading={discardingId === meta.id} data-testid={`record-recover-discard-${meta.id}`} />}
                     title={t('record.discardTitle')}
                     description={t('record.discardBody')}
                     confirm={t('record.discardConfirm')}
@@ -1254,18 +1361,24 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
         <div className="space-y-4">
           <Card>
             <CardContent className="space-y-4 pt-6">
-              <div className="flex items-center gap-3">
-                {/* The state is announced when it changes (starting, recording, paused, uploading); the clock is not part of the live region, or it would be read every half second. */}
-                <div ref={statusRef} tabIndex={-1} className="flex items-center gap-3" role="status" aria-live="polite">
-                  <span className={`inline-block size-3 rounded-full ${phase === 'recording' ? 'animate-pulse bg-destructive' : 'bg-muted-foreground'}`} aria-hidden="true" />
-                  <span className="text-sm font-medium">
-                    {phase === 'recording' ? t('record.recording') : phase === 'paused' ? t('record.paused') : phase === 'starting' ? t('record.starting') : t('record.uploading')}
-                  </span>
-                </div>
-                <span role="timer" className="font-mono text-2xl tabular-nums" aria-label={t('record.timer')}>
-                  {formatClock(phase === 'starting' ? 0 : elapsed)}
-                </span>
-              </div>
+              <MeetingLiveAudioWatchdog
+                phase={phase}
+                stream={activeAudioStream}
+                headerContent={
+                  <>
+                    {/* The state is announced when it changes (starting, recording, paused, uploading); the clock is not part of the live region, or it would be read every half second. */}
+                    <div ref={statusRef} tabIndex={-1} className="flex items-center gap-3" role="status" aria-live="polite">
+                      <span className={`inline-block size-3 rounded-full ${phase === 'recording' ? 'animate-pulse bg-destructive' : 'bg-muted-foreground'}`} aria-hidden="true" />
+                      <span className="text-sm font-medium">
+                        {phase === 'recording' ? t('record.recording') : phase === 'paused' ? t('record.paused') : phase === 'starting' ? t('record.starting') : t('record.uploading')}
+                      </span>
+                    </div>
+                    <span role="timer" className="font-mono text-2xl tabular-nums" aria-label={t('record.timer')}>
+                      {formatClock(phase === 'starting' ? 0 : elapsed)}
+                    </span>
+                  </>
+                }
+              />
               {recorder.withVideo && <video ref={previewRef} autoPlay muted playsInline aria-label={t('record.videoPreview')} className="aspect-video w-full max-w-md rounded bg-muted" />}
               <p className="text-xs text-muted-foreground">{t('record.keepScreenOn')}</p>
               <p className="text-xs text-muted-foreground">{t('record.keepsGoing')}</p>
@@ -1322,6 +1435,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                 className={PHONE_TARGET}
                 disabled={uploadingFile}
                 onClick={() => {
+                  stopMicProbeRef.current?.();
                   setFormError(null);
                   setMode('upload');
                 }}
@@ -1494,6 +1608,14 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                   </div>
                   <p className="pl-6 text-xs text-muted-foreground">{t('record.liveNotesHint')}</p>
                 </div>
+                <MeetingPreRecordAudioCheck
+                  slug={slug}
+                  selectedDeviceId={selectedAudioDeviceId}
+                  onSelectDeviceId={setSelectedAudioDeviceId}
+                  disabled={titleLocked}
+                  unsupported={unsupported}
+                  stopProbeRef={stopMicProbeRef}
+                />
               </>
             ) : (
               <>
