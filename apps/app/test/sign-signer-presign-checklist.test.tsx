@@ -201,6 +201,39 @@ describe('Wave 48D: signer-presign-checklist pure state helper (#12782)', () => 
     expect(emptyState.canJumpToNext).toBe(false);
   });
 
+  it('flags optional validated text field with invalid value as needing attention and keeps jump enabled', () => {
+    const fieldsWithOptionalEmail: PublicSignField[] = [
+      ...SAMPLE_FIELDS,
+      {
+        id: 'f-p2-opt-email',
+        fieldType: 'text',
+        pageNumber: 2,
+        xNorm: 0.2,
+        yNorm: 0.85,
+        wNorm: 0.3,
+        hNorm: 0.05,
+        label: 'Email bổ sung',
+        required: false,
+        validation: { kind: 'email' },
+      },
+    ];
+    const state = buildSignerPreSignChecklistState({
+      fields: fieldsWithOptionalEmail,
+      answers: {
+        'f-p1-name': { valueText: 'Nguyễn Văn A' },
+        'f-p2-sig': { signaturePngDataUrl: 'data:image/png;base64,AAAA' },
+        'f-p2-opt-email': { valueText: 'not-an-email' },
+      },
+    });
+
+    expect(state.completedRequired).toBe(2);
+    expect(state.remainingRequired).toBe(0);
+    expect(state.needsFixCount).toBe(1);
+    expect(state.allRequiredCompleted).toBe(false);
+    expect(state.canJumpToNext).toBe(true);
+    expect(state.nextField?.id).toBe('f-p2-opt-email');
+  });
+
   it('normalizes, toggles, and maps readability scale classes deterministically', () => {
     expect(normalizeReadabilityScale(125)).toBe(125);
     expect(normalizeReadabilityScale('125')).toBe(125);
@@ -213,6 +246,7 @@ describe('Wave 48D: signer-presign-checklist pure state helper (#12782)', () => 
 
     expect(getReadabilityScaleClassName(100)).toBe('');
     expect(getReadabilityScaleClassName(125)).toContain('text-base');
+    expect(getReadabilityScaleClassName(125)).toContain('sm:[&_.sm\\:text-sm]:text-base');
   });
 });
 

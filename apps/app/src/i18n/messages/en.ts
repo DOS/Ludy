@@ -63655,6 +63655,7 @@ export const en = {
         barAriaLabel: 'Pre-sign checklist and readability controls',
         remainingCounter: '{completed}/{total} required · {remaining} left',
         allDoneCounter: '{completed}/{total} required complete',
+        needsFixCounter: '{count} field(s) need attention',
         noRequiredFieldsCounter: 'No required fields to fill',
         jumpNextButton: 'Jump to next field',
         zoomGroupAriaLabel: 'Text readability scale',

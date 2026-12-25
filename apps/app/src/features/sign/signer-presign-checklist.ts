@@ -9,6 +9,8 @@ import type {
 import {
   findNextIncompleteField,
   getRequiredFieldProgress,
+  isNavFieldComplete,
+  orderSignFieldsByPosition,
   type PublicSignNavField,
 } from './public-sign-field-nav.ts';
 
@@ -20,6 +22,7 @@ export interface SignerPreSignChecklistState<TField extends PublicSignNavField =
   readonly totalRequired: number;
   readonly completedRequired: number;
   readonly remainingRequired: number;
+  readonly needsFixCount: number;
   readonly percentComplete: number;
   readonly allRequiredCompleted: boolean;
   readonly hasRequiredFields: boolean;
@@ -34,6 +37,7 @@ export interface SignerPreSignChecklistState<TField extends PublicSignNavField =
 export interface BuildSignerPreSignChecklistInput<TField extends PublicSignNavField = PublicSignNavField> {
   readonly fields: readonly TField[];
   readonly answers: Readonly<Record<string, CeremonyFieldAnswer>>;
+  readonly incompleteFields?: readonly TField[] | undefined;
   readonly currentFieldId?: string | null | undefined;
   readonly readabilityScale?: SignerReadabilityScale | undefined;
   readonly isApproverCeremony?: boolean | undefined;
@@ -53,7 +57,7 @@ export function toggleReadabilityScale(current: SignerReadabilityScale): SignerR
 
 export function getReadabilityScaleClassName(scale: SignerReadabilityScale): string {
   if (scale === 125) {
-    return '[&_.text-xs]:text-sm [&_.text-sm]:text-base [&_.text-base]:text-lg';
+    return '[&_.text-xs]:text-sm [&_.text-sm]:text-base [&_.text-base]:text-lg sm:[&_.sm\\:text-sm]:text-base sm:[&_.sm\\:text-base]:text-lg';
   }
   return '';
 }
@@ -67,9 +71,19 @@ export function buildSignerPreSignChecklistState<TField extends PublicSignNavFie
     doc1Id: input.doc1Id,
   };
   const progress = getRequiredFieldProgress(input.fields, input.answers, navOptions);
+  const blockingIncompleteFields =
+    input.incompleteFields ??
+    orderSignFieldsByPosition(
+      input.fields.filter((field) => !isNavFieldComplete(field, input.answers[field.id], input.logicEval)),
+      navOptions,
+    );
+  const needsFixCount = progress.remaining === 0 ? blockingIncompleteFields.length : 0;
+  const hasBlockingIssues = progress.remaining > 0 || blockingIncompleteFields.length > 0;
   const nextField =
     findNextIncompleteField(input.fields, input.answers, input.currentFieldId ?? null, navOptions) ??
-    progress.firstIncompleteField;
+    progress.firstIncompleteField ??
+    blockingIncompleteFields[0] ??
+    null;
   const readabilityScale = normalizeReadabilityScale(input.readabilityScale);
   const trimmedLabel = nextField?.label?.trim() || null;
 
@@ -77,14 +91,15 @@ export function buildSignerPreSignChecklistState<TField extends PublicSignNavFie
     totalRequired: progress.total,
     completedRequired: progress.completed,
     remainingRequired: progress.remaining,
+    needsFixCount,
     percentComplete: progress.percent,
-    allRequiredCompleted: progress.isComplete,
+    allRequiredCompleted: !hasBlockingIssues,
     hasRequiredFields: progress.total > 0,
     nextField,
     nextFieldPageNumber: nextField?.pageNumber ?? null,
     nextFieldLabel: trimmedLabel,
     readabilityScale,
     isZoomed: readabilityScale === 125,
-    canJumpToNext: !input.isApproverCeremony && progress.remaining > 0 && nextField !== null,
+    canJumpToNext: !input.isApproverCeremony && hasBlockingIssues && nextField !== null,
   };
 }

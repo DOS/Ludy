@@ -63688,6 +63688,7 @@ export const vi = {
         barAriaLabel: 'Thanh kiểm tra trước khi ký và cỡ chữ',
         remainingCounter: '{completed}/{total} ô bắt buộc · còn {remaining}',
         allDoneCounter: 'Đã xong {completed}/{total} ô bắt buộc',
+        needsFixCounter: 'Cần kiểm tra lại {count} ô',
         noRequiredFieldsCounter: 'Không có ô bắt buộc cần điền',
         jumpNextButton: 'Tới ô tiếp theo',
         zoomGroupAriaLabel: 'Tỷ lệ cỡ chữ dễ đọc',

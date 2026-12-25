@@ -2977,6 +2977,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       buildSignerPreSignChecklistState({
         fields: visibleFields,
         answers,
+        incompleteFields: incompleteRequired,
         currentFieldId: lastJumpedFieldId,
         readabilityScale,
         isApproverCeremony,
@@ -2987,6 +2988,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     [
       visibleFields,
       answers,
+      incompleteRequired,
       lastJumpedFieldId,
       readabilityScale,
       isApproverCeremony,

@@ -67,18 +67,21 @@ export function SignerPreSignChecklistBar({
     };
   }, [sealOpen]);
 
-  const counterText = state.hasRequiredFields
-    ? state.allRequiredCompleted
-      ? t('allDoneCounter', {
-          completed: String(state.completedRequired),
-          total: String(state.totalRequired),
-        })
-      : t('remainingCounter', {
-          completed: String(state.completedRequired),
-          total: String(state.totalRequired),
-          remaining: String(state.remainingRequired),
-        })
-    : t('noRequiredFieldsCounter');
+  const counterText =
+    state.needsFixCount > 0
+      ? t('needsFixCounter', { count: String(state.needsFixCount) })
+      : state.hasRequiredFields
+        ? state.allRequiredCompleted
+          ? t('allDoneCounter', {
+              completed: String(state.completedRequired),
+              total: String(state.totalRequired),
+            })
+          : t('remainingCounter', {
+              completed: String(state.completedRequired),
+              total: String(state.totalRequired),
+              remaining: String(state.remainingRequired),
+            })
+        : t('noRequiredFieldsCounter');
 
   return (
     <section
