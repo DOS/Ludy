@@ -79,7 +79,7 @@ import { ExpiryCountdownBanner } from '../components/sign/expiry-countdown-banne
 import { SignEnvelopeRecoveryBanner } from '../components/sign/SignEnvelopeRecoveryBanner.tsx';
 import { isEnvelopeRecoverable } from '../features/sign/envelope-recovery.ts';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
-import { SignAuditTimelinePanel } from '../components/sign/SignAuditTimelinePanel.tsx';
+import { AuditTimelineExport } from '../components/sign/audit-timeline-export.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
   SignerPanel,
@@ -5490,10 +5490,11 @@ export function SignEnvelopeDetailPage() {
                 ) : null}
 
                 {eventsQuery.data?.events.length ? (
-                  <SignAuditTimelinePanel
+                  <AuditTimelineExport
                     envelopeTitle={envelope.title}
                     envelopeStatus={envelope.status}
                     certificateCode={envelope.certificateCode}
+                    sourceSha256={primarySource?.sourceSha256 ?? envelope.sourceSha256}
                     sealedSha256={envelope.sealedSha256}
                     events={eventsQuery.data.events}
                     formatTimestamp={(iso) => f.dateTime(iso)}
