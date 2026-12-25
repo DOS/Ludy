@@ -4586,6 +4586,14 @@ export function createRpcHandler(
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
         adjust: os.hr.attendance.adjust.handler(hrCommand('hr.attendance.adjust')),
         decideException: os.hr.attendance.decideException.handler(hrCommand('hr.attendance.exception.decide')),
+        exceptionWorkbench: {
+          read: os.hr.attendance.exceptionWorkbench.read.handler(
+            hrQuery('hr.attendance.exception_workbench.read'),
+          ),
+          batchApproveClean: os.hr.attendance.exceptionWorkbench.batchApproveClean.handler(
+            hrCommand('hr.attendance.exception_workbench.batch_approve_clean'),
+          ),
+        },
         corrections: {
           list: os.hr.attendance.corrections.list.handler(hrQuery('hr.attendance.corrections.list')),
           approveL1: os.hr.attendance.corrections.approveL1.handler(hrCommand('hr.attendance.corrections.approve_l1')),

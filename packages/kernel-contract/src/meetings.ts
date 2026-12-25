@@ -2009,6 +2009,8 @@ export const OPEN_ACTIONS_OPTIONS_MAX = 50;
 export const OPEN_ACTIONS_WORDS_MAX = 8;
 export const OPEN_ACTION_OWNER_SCOPES = ['all', 'mine', 'unassigned'] as const;
 export type OpenActionOwnerScope = (typeof OPEN_ACTION_OWNER_SCOPES)[number];
+export const OPEN_ACTION_URGENCIES = ['all', 'overdue', 'today', 'this_week'] as const;
+export type OpenActionUrgency = (typeof OPEN_ACTION_URGENCIES)[number];
 
 export const zOpenActionItemsInput = z.strictObject({
   partyId: zId.optional(),
@@ -2016,6 +2018,9 @@ export const zOpenActionItemsInput = z.strictObject({
   projectId: zId.optional(),
   ownerScope: z.enum(OPEN_ACTION_OWNER_SCOPES).optional(),
   overdueOnly: z.boolean().optional(),
+  urgency: z.enum(OPEN_ACTION_URGENCIES).optional(),
+  assigneeUserId: zId.optional(),
+  meetingId: zId.optional(),
   q: z
     .string()
     .trim()
@@ -2046,6 +2051,8 @@ export const zOpenActionItemRow = z.strictObject({
   whenDate: z.string().nullable(),
   overdue: z.boolean(),
   assigned: z.boolean(),
+  // Caller-readable accepted task id; strictly null when unaccepted or when taskHidden === true (#12887).
+  taskId: zId.nullable().optional(),
   taskStatus: z.enum(SERIES_TASK_STATUSES).nullable(),
   taskHidden: z.boolean().optional(),
   // What the item carries as stored (contact details in the title, asked out loud), as the meeting's own screen shows them (#8857).
@@ -2069,8 +2076,12 @@ export const zOpenActionItemsResponse = z.strictObject({
   hasMore: z.boolean(),
   totalOpen: z.number().int().min(0),
   overdueCount: z.number().int().min(0),
+  todayCount: z.number().int().min(0).optional(),
+  thisWeekCount: z.number().int().min(0).optional(),
   partyOptions: z.array(zOpenActionFilterOption),
   dealOptions: z.array(zOpenActionFilterOption),
   projectOptions: z.array(zOpenActionFilterOption),
+  assigneeOptions: z.array(zOpenActionFilterOption).optional(),
+  meetingOptions: z.array(zOpenActionFilterOption).optional(),
 });
 export type OpenActionItemsResponse = z.infer<typeof zOpenActionItemsResponse>;
