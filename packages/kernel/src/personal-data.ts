@@ -1012,6 +1012,13 @@ export const PERSONAL_DATA_COLUMNS = {
     machinery: true,
     reason: "The raw body of a bank feed provider's signed notice, which carries the transfer content and the payer's name: deleted when the worker claims it, and any notice older than ten minutes by the next claim or the nightly sweep; also deleted by an erasure whose value its text mentions, and with the connection and the org",
   },
+  // The raw body of a payment collection provider's signed webhook notice waiting for the worker (#12908, Wave 25-1): carries payer/transfer text; deleted on worker claim or 10-minute sweep and via personal_data_erase_payment_collection_notice.
+  'ludy_finance.payment_collection_webhook_notice.body': {
+    kind: 'free_text',
+    handling: 'erase',
+    machinery: true,
+    reason: "The raw body of a payment collection provider's signed webhook notice waiting for the worker (#12908): deleted when the worker claims it, and any notice older than ten minutes by the next claim or the nightly sweep; also deleted by an erasure whose value its text mentions, and with the connection and the org",
+  },
   // The raw body of a marketplace push waiting for the worker (#4316, S1 of #4315): ids, statuses and times in the subscribed order, return and authorization topics, but a seller can subscribe chat or address topics, so
   // it is treated as personal data. A claim deletes it when the worker takes it; any push older than ten minutes is deleted by the next claim or the nightly sweep; it is never logged, is deleted by an erasure that its text
   // mentions, and goes with the hook, the connection and the org.
@@ -8703,6 +8710,11 @@ export const personalDataErase = defineCommand({
     const { rows: hookNotices } = await sql<{ rows: number }>`
       SELECT ludy_finance.personal_data_erase_bank_feed_notice(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
     add('ludy_finance.bank_feed_webhook_notice.body', Number(hookNotices[0]?.rows ?? 0));
+
+    // The raw body of a payment collection notice waiting for the worker (#12908): deleted when its text mentions the value.
+    const { rows: paymentCollectionNotices } = await sql<{ rows: number }>`
+      SELECT ludy_finance.personal_data_erase_payment_collection_notice(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
+    add('ludy_finance.payment_collection_webhook_notice.body', Number(paymentCollectionNotices[0]?.rows ?? 0));
 
     // The raw body of a marketplace push that waits for the worker (#4316): the same, deleted when its text mentions the value.
     const { rows: marketplaceNotices } = await sql<{ rows: number }>`
