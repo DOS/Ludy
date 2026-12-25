@@ -67953,6 +67953,7 @@ export const en = {
       kpiDeclined: 'Declined',
       completedValueHeading: 'Completed value',
       noAmount: 'No amount',
+      totalsUnavailable: 'Totals unavailable',
       filterGroupAria: 'Filter counterparty contracts by status',
       filterAll: 'All ({count})',
       filterCompleted: 'Completed ({count})',

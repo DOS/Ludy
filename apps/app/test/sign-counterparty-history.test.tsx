@@ -312,6 +312,50 @@ describe('counterparty-history pure matcher (#12917)', () => {
     expect(identity.mstDigits).toEqual([]);
   });
 
+  it('does not treat internal colleague email as counterparty when external signer has no email', () => {
+    const envelopeWithNameOnlyExternal: CounterpartyHistoryCurrentEnvelope = {
+      id: 'env-ext-no-email',
+      title: 'Hợp đồng ký trực tiếp',
+      signers: [
+        {
+          name: 'Giám đốc nội bộ',
+          email: 'ceo@example.com',
+          roleLabel: 'Giám đốc',
+          signerRole: 'signer',
+          userId: 'user-ceo',
+        },
+        {
+          name: 'Khách hàng ký tại quầy',
+          email: null,
+          roleLabel: 'Đại diện khách hàng',
+          signerRole: 'signer',
+          userId: null,
+        },
+      ],
+    };
+    const identity = extractCounterpartyIdentities(envelopeWithNameOnlyExternal);
+    expect(identity.emails).toEqual([]);
+    expect(identity.hasIdentity).toBe(false);
+  });
+
+  it('classifies unsent drafts under other rather than pending awaiting signature', () => {
+    const result = buildCounterpartyHistory(CURRENT_ENVELOPE, [
+      makeCandidate({
+        id: 'env-draft-1',
+        status: 'draft',
+        completedAt: null,
+        counterpartyEmail: 'billing@example.com',
+      }),
+    ]);
+    expect(result.counts).toEqual({
+      total: 1,
+      completed: 0,
+      pending: 0,
+      declined: 0,
+      other: 1,
+    });
+  });
+
   it('merges authorized envelope list and counterparty lineage groups cleanly', () => {
     const groups: SignCounterpartyGroup[] = [
       {
@@ -428,6 +472,25 @@ describe('CounterpartyHistoryDrawer SSR/DOM & accessibility (#12917)', () => {
     expect(htmlEn).toContain('Counterparty contract history');
     expect(htmlEn).toContain('85,000,000 VND');
     expect(htmlEn).toContain('Open contract');
+  });
+
+  it('hides KPIs, totals, and empty card when load fails with an error', () => {
+    const html = renderWithProviders(
+      'vi',
+      createElement(CounterpartyHistoryDrawer, {
+        open: true,
+        onOpenChange: () => {},
+        slug: 'demo-org',
+        currentEnvelope: CURRENT_ENVELOPE,
+        candidatesOverride: [],
+        errorOverride: 'Network timeout',
+      }),
+    );
+
+    expect(html).toContain('data-testid="sign-counterparty-history-error"');
+    expect(html).not.toContain('data-testid="sign-counterparty-history-kpis"');
+    expect(html).not.toContain('data-testid="sign-counterparty-history-totals"');
+    expect(html).not.toContain('data-testid="sign-counterparty-history-empty"');
   });
 
   it('renders empty-identity state when current envelope has no email or MST', () => {

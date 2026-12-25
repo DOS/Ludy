@@ -67986,6 +67986,7 @@ export const vi = {
       kpiDeclined: 'Bị từ chối',
       completedValueHeading: 'Tổng giá trị đã hoàn tất',
       noAmount: 'Chưa có số tiền',
+      totalsUnavailable: 'Không tải được tổng giá trị',
       filterGroupAria: 'Lọc hợp đồng theo trạng thái',
       filterAll: 'Tất cả ({count})',
       filterCompleted: 'Hoàn tất ({count})',

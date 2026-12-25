@@ -267,7 +267,7 @@ export function extractCounterpartyIdentities(
   const nonCc = allPeople.filter((p) => p.signerRole !== 'cc');
 
   const emailPool =
-    collectEmailsFromPeople(externalActive, ignoredEmails).length > 0
+    externalActive.length > 0
       ? externalActive
       : collectEmailsFromPeople(nonCc, ignoredEmails).length > 0
         ? nonCc
@@ -334,7 +334,7 @@ export function classifyCounterpartyStatusBucket(
   status: SignEnvelopeStatus,
 ): CounterpartyHistoryStatusBucket {
   if (status === 'completed') return 'completed';
-  if (status === 'draft' || status === 'sent' || status === 'in_progress') return 'pending';
+  if (status === 'sent' || status === 'in_progress') return 'pending';
   if (status === 'declined') return 'declined';
   return 'other';
 }
@@ -568,6 +568,7 @@ export function buildCounterpartyHistory(
     }
 
     const candidateMstDigits = extractCounterpartyMstDigits([
+      candidate.counterpartyName,
       candidate.counterpartyTaxCode,
       candidate.counterpartyMst,
       candidate.taxCode,
