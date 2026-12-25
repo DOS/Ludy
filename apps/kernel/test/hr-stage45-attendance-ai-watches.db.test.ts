@@ -522,8 +522,8 @@ suite('HR Stage 45 S45-2 Ly attendance workbench checks, metered brief & 2 Vy wa
     const meterCalls: string[] = [];
     let capturedPrompt = '';
     const fakeMeter: AiMeter = {
-      admit: async (feature) => {
-        meterCalls.push(`admit:${feature}`);
+      admit: async (call: AiCall) => {
+        meterCalls.push(`admit:${call.feature}`);
       },
       record: async (call: AiCall) => {
         meterCalls.push(`record:${call.feature}`);
@@ -781,10 +781,10 @@ suite('HR Stage 45 S45-2 Ly attendance workbench checks, metered brief & 2 Vy wa
 
     const le2Id = (
       await adminPool.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, name, code, is_default)
-         VALUES ($1, 'Phap Nhan 2', 'LE2', false)
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, is_default, created_by)
+         VALUES ($1, 'Phap Nhan 2', 'branch', false, $2)
          RETURNING id`,
-        [o.orgId],
+        [o.orgId, o.owner],
       )
     ).rows[0]!.id;
 

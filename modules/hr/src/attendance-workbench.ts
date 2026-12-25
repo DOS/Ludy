@@ -2390,8 +2390,8 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
         .select([
           'tp.month',
           'tp.legal_entity_id',
-          sql<number>`pg_catalog.count(*) FILTER (WHERE tc.status = 'disputed')::int`.as('disputed'),
-          sql<number>`pg_catalog.count(*) FILTER (WHERE tc.status = 'pending')::int`.as('unconfirmed'),
+          sql<number>`pg_catalog.count(*) FILTER (WHERE e.erased_at IS NULL AND tc.status = 'disputed')::int`.as('disputed'),
+          sql<number>`pg_catalog.count(*) FILTER (WHERE e.erased_at IS NULL AND tc.status = 'pending')::int`.as('unconfirmed'),
           sql<number>`pg_catalog.count(*) FILTER (WHERE e.erased_at IS NULL AND e.status = 'active' AND tc.missing_checkout_count > 0)::int`.as(
             'active_missing_checkout',
           ),
@@ -2407,7 +2407,7 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
         .distinct()
         .where('org_id', '=', ctx.orgId)
         .where('month', 'in', [...targetMonths])
-        .where('status', 'in', ['draft', 'calculated', ...FINALIZED_PAYROLL_STATUSES])
+        .where('status', 'in', ['draft', ...FINALIZED_PAYROLL_STATUSES])
         .where(legalEntityScopeSql('legal_entity_id'))
         .execute(),
     ]);
@@ -2449,7 +2449,7 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
     const finalizedPayrollKeys = new Set<string>();
     for (const r of payrollRows) {
       const k = keyOf(r.month, r.legal_entity_id);
-      if (r.status === 'draft' || r.status === 'calculated') {
+      if (r.status === 'draft') {
         openPayrollKeys.add(k);
       } else {
         finalizedPayrollKeys.add(k);
@@ -2666,6 +2666,7 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
       .where('tp.status', '=', 'published')
       .where('tc.department_id', 'in', deptIdList)
       .where('tc.status', '=', 'disputed')
+      .where('tc.dispute_reason', 'is not', null)
       .where(sql<boolean>`NOT ludy_hr.is_self_employee(tc.org_id, tc.employee_id)`)
       .where(legalEntityScopeSql('tp.legal_entity_id'))
       .groupBy(['tp.month', 'tp.legal_entity_id'])
