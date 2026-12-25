@@ -96,9 +96,9 @@ Practical checklists for the four real-world QA gates in [AGENTS.md](../AGENTS.m
 
 ### Gate 1: Real-Browser Dogfooding (post-deploy `beta` / `Production`)
 
-Run by the Platform PO in a real browser before reporting any Production release green to the owner, using a dedicated test account (credentials stored outside this public repository) on `app.ludy.vn` and `ludy.vn`:
+Run by the Platform PO in a real browser after a `beta` deploy (on the configured `beta` URL) and before reporting any Production release green to the owner (on `app.ludy.vn` and `ludy.vn`), using a dedicated test account (credentials stored outside this public repository):
 
-1. **Auth round-trip:** sign in and sign out cleanly on `app.ludy.vn` and `ludy.vn` with no redirect loop or stale session state.
+1. **Auth round-trip:** sign in and sign out cleanly on the target host (`beta` URL, or `app.ludy.vn` and `ludy.vn` for Production) with no redirect loop or stale session state.
 2. **Live Vy chat:** send a real message to Vy in the app and confirm a real streamed reply arrives from the live AI gateway (`api.dos.ai`), not a fallback error or timeout.
 3. **OAuth connect buttons:** click the OAuth connect actions for Zalo OA, Facebook, Google, and TikTok and verify each reaches a valid provider consent screen with no `redirect_uri` mismatch or `App ID` error.
 4. **Core layout and navigation sanity:** switch across the primary apps/routes and confirm navigation, typography, and core screens render without broken layouts or console/runtime crashes.
@@ -106,7 +106,7 @@ Run by the Platform PO in a real browser before reporting any Production release
 
 ### Gate 2: Live Preflight Healthcheck
 
-Run `tools/deploy/live-preflight.mjs` before and after deploy against the target environment's real `.env` and live external integrations (never mocks or stubbed endpoints):
+Run `tools/deploy/live-preflight.mjs` (once landed; until then, run the equivalent live checks directly against the target `.env` and live endpoints, such as the live `VERCEL_TOKEN` validation in `release-branch.yml`) before and after deploy against the target environment's real `.env` and live external integrations (never mocks or stubbed endpoints):
 
 - **`VERCEL_TOKEN`:** valid against the live Vercel API for the configured team/project.
 - **`AGENT_GATEWAY_URL`:** company-mode token exchange succeeds end to end against the live gateway.
@@ -119,7 +119,7 @@ Treat any failed live check as a deploy blocker until fixed and re-verified.
 
 Required on every customer-facing UI PR touching `apps/app` or `apps/web` before the PO posts `PO acceptance`:
 
-- Inspect rendered real-browser screenshots at both **Desktop (`1440px`)** and **Mobile (`375px`)** viewports (pulled from CI Playwright artifacts or captured in a real browser against a running stack; remember the local resource rule forbids running Playwright locally on the shared machine).
+- Inspect rendered real-browser screenshots at both **Desktop (`1440px`)** and **Mobile (`375px`)** viewports (captured in a real browser against a running stack/preview, or pulled from CI Playwright artifacts once passing UI runs upload them; remember the local resource rule forbids running Playwright locally on the shared machine).
 - Check four criteria explicitly: **spacing and alignment**, **visual hierarchy**, **text truncation / overflow** (especially on `375px` mobile), and **natural Vietnamese copy** (full diacritics, idiomatic phrasing, no leaked keys or awkward literals).
 - Do not grant blind CSS-diff-only or JSX-diff-only acceptance on customer-facing UI changes; note the inspected `1440px` and `375px` screenshot evidence in the PR acceptance record.
 
