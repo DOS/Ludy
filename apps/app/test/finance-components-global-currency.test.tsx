@@ -105,13 +105,18 @@ describe('book currency and chart parity of the accounting cards (#12515)', () =
     expect(html).not.toContain('(4900)');
   });
 
-  it('keeps the Vietnam payroll candidate in VND and a signed deposit in its own currency', () => {
-    const payroll = render(
+  it('formats payroll candidates in org book currency while keeping signed deposits in their own currency', () => {
+    const payrollUsd = render(
       <BankPayrollLine slug="acme" line={bankLine} bankAccount="1010" candidates={[{ runId: 'run-1', month: '2026-11', kind: 'net_pay', amount: '1250', reason: 'amount' } as never]} />,
       'USD',
     );
-    expect(payroll).toContain('₫');
-    expect(payroll).not.toContain('$');
+    expect(payrollUsd).toContain('$');
+    expect(payrollUsd).not.toContain('₫');
+    const payrollVnd = render(
+      <BankPayrollLine slug="acme" line={bankLine} bankAccount="1121" candidates={[{ runId: 'run-1', month: '2026-11', kind: 'net_pay', amount: '1250000', reason: 'amount' } as never]} />,
+      'VND',
+    );
+    expect(payrollVnd).toContain('₫');
     const deposit = render(
       <BankSignDepositLine line={bankLine} onPrepareProposal={() => undefined} candidates={[{ envelopeId: 'env-1', title: 'Lease', memoToken: 'HD1', amount: '1250', currency: 'VND', reason: 'amount_memo' } as never]} />,
       'USD',

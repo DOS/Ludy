@@ -13,6 +13,13 @@ import { recordPartyAttributionTouch } from './attribution.ts';
 import { loadCompactLoyaltyByPartyIds, loadEffectiveLoyaltyConfig, recomputePartyLoyaltyInTrx } from './loyalty.ts';
 import { evaluateAndIssueReferralRewardInTrx, revokeReferralRewardOnOrderCancelInTrx } from './referrals.ts';
 import {
+  computeMilestoneSummary,
+  copyQuoteMilestonesToOrderInTrx,
+  insertDirectOrderMilestonesInTrx,
+  loadOrderMilestones,
+  loadOrderMilestoneSummariesMap,
+} from './payment-milestones.ts';
+import {
   CRM_QUOTE_PUBLIC_DECLINED_EVENT,
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
   CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
@@ -39,6 +46,7 @@ import {
   zSalesOrderRef,
   zSalesOrderUndeliver,
   type DirectOrderLineInput,
+  type MilestoneSummary,
   type OrderLineInvoiceStates,
   type PartyLoyaltyCompact,
   type QuoteAcceptedVia,
@@ -341,6 +349,13 @@ export const quoteAccept = defineCommand({
     if (quote.promo_code_id) {
       await transferQuotePromoToOrder(ctx, { quoteId: quote.id, salesOrderId: orderId });
     }
+    await copyQuoteMilestonesToOrderInTrx(ctx, {
+      quoteId: quote.id,
+      orderId,
+      orderTotal: money(quote.total).toFixed(),
+      orderDate: acceptedOn,
+      currency: quote.currency,
+    });
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({ status: 'accepted', decided_at: ctx.now, accepted_envelope_id: acceptedEnvelopeId, version: quote.version + 1, updated_by: userId, updated_at: ctx.now })
@@ -603,6 +618,13 @@ async function ensurePublicAcceptedSalesOrder(
       orderSubtotal: totals.subtotal,
     });
   }
+  await copyQuoteMilestonesToOrderInTrx(ctx, {
+    quoteId: quote.id,
+    orderId,
+    orderTotal: expectedTotal.toFixed(),
+    orderDate: acceptedOn,
+    currency: quote.currency,
+  });
   await ctx.activity('kernel.party', quote.party_id, 'quote.self_accepted', 'Khách hàng tự chấp nhận báo giá qua liên kết');
   if (quote.payment_status === 'paid') {
     await evaluateAndIssueReferralRewardInTrx(ctx, {
@@ -1357,6 +1379,14 @@ export const salesOrderCreateDirect = defineCommand({
         appliedBy: userId,
       });
     }
+    if (input.milestones && input.milestones.length > 0) {
+      await insertDirectOrderMilestonesInTrx(ctx, {
+        orderId,
+        orderTotal: finalTotal,
+        currency,
+        milestones: input.milestones,
+      });
+    }
 
     ctx.audit({
       orderId,
@@ -1463,7 +1493,11 @@ function base(ctx: Reader) {
     .where('o.org_id', '=', ctx.orgId);
 }
 
-function summary(r: OrderRow, partyLoyalty: PartyLoyaltyCompact | null = null): SalesOrderSummary {
+function summary(
+  r: OrderRow,
+  partyLoyalty: PartyLoyaltyCompact | null = null,
+  milestoneSummary: MilestoneSummary | null = null,
+): SalesOrderSummary {
   return {
     id: r.id,
     number: r.number,
@@ -1501,6 +1535,7 @@ function summary(r: OrderRow, partyLoyalty: PartyLoyaltyCompact | null = null): 
     paymentPaidAt: r.payment_paid_at === null ? null : iso(r.payment_paid_at),
     paymentPaidSource: r.payment_paid_source as SalesOrderPaymentPaidSource | null,
     paymentPaidAmount: r.payment_paid_amount === null ? null : money(r.payment_paid_amount).toFixed(),
+    milestoneSummary,
   };
 }
 
@@ -1568,7 +1603,7 @@ export async function loadDeliveries(ctx: Reader, orderId: string): Promise<Sale
 export async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
   const row = await base(ctx).where('o.id', '=', orderId).executeTakeFirst();
   if (!row) throw orderNotFound();
-  const [extra, loyaltyMap] = await Promise.all([
+  const [extra, loyaltyMap, lines, deliveries, milestones] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_crm.sales_order')
       .select(['issuer_entity_id', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'cancel_reason'])
@@ -1576,9 +1611,13 @@ export async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrde
       .where('id', '=', orderId)
       .executeTakeFirstOrThrow(),
     loadOrderLoyaltyMap(ctx, [row.party_id]),
+    loadLines(ctx, orderId),
+    loadDeliveries(ctx, orderId),
+    loadOrderMilestones(ctx, orderId),
   ]);
+  const milestoneSummary = computeMilestoneSummary(milestones);
   return {
-    ...summary(row, loyaltyMap.get(row.party_id) ?? null),
+    ...summary(row, loyaltyMap.get(row.party_id) ?? null, milestoneSummary),
     issuerEntityId: extra.issuer_entity_id,
     currency: row.currency,
     buyer: buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: extra.buyer_tax_code, buyer_address: extra.buyer_address, buyer_email: extra.buyer_email }),
@@ -1587,8 +1626,9 @@ export async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrde
     landingPageId: row.landing_page_id ?? null,
     sourceChannel: (row.source_channel as SalesOrderSourceChannel | null) ?? null,
     cancelReason: extra.cancel_reason,
-    lines: await loadLines(ctx, orderId),
-    deliveries: await loadDeliveries(ctx, orderId),
+    lines,
+    deliveries,
+    milestones,
   };
 }
 
@@ -1613,8 +1653,11 @@ export const salesOrderList = defineQuery({
     if (input.cursor) q = q.where(sql<boolean>`(o.created_at, o.id) < (${new Date(input.cursor.createdAt)}::timestamptz, ${input.cursor.id}::uuid)`);
     const rows = await q.select('o.created_at').orderBy('o.created_at', 'desc').orderBy('o.id', 'desc').limit(limit + 1).execute();
     const pageRows = rows.slice(0, limit);
-    const loyaltyMap = await loadOrderLoyaltyMap(ctx, pageRows.map((r) => r.party_id));
-    const items = pageRows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null));
+    const [loyaltyMap, milestoneMap] = await Promise.all([
+      loadOrderLoyaltyMap(ctx, pageRows.map((r) => r.party_id)),
+      loadOrderMilestoneSummariesMap(ctx, pageRows.map((r) => r.id)),
+    ]);
+    const items = pageRows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null, milestoneMap.get(r.id) ?? null));
     const last = pageRows.at(-1);
     return { items, next: rows.length > limit && last ? { createdAt: iso(last.created_at), id: last.id } : null };
   },
@@ -1627,8 +1670,11 @@ export const dealSalesOrders = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<SalesOrderSummary[]> => {
     const rows = await base(ctx).where('o.deal_id', '=', input.dealId).orderBy('o.created_at', 'desc').orderBy('o.id', 'desc').limit(100).execute();
-    const loyaltyMap = await loadOrderLoyaltyMap(ctx, rows.map((r) => r.party_id));
-    return rows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null));
+    const [loyaltyMap, milestoneMap] = await Promise.all([
+      loadOrderLoyaltyMap(ctx, rows.map((r) => r.party_id)),
+      loadOrderMilestoneSummariesMap(ctx, rows.map((r) => r.id)),
+    ]);
+    return rows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null, milestoneMap.get(r.id) ?? null));
   },
 });
 
@@ -1928,6 +1974,13 @@ export const salesOrderCancel = defineCommand({
     }
     if (order.payment_status === 'proposed') {
       throw new DomainError('ORDER_PAYMENT_PROPOSAL_PENDING', 409, 'Đơn hàng đang có đề xuất khớp thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi hủy');
+    }
+    const orderMilestones = await loadOrderMilestones(ctx, order.id);
+    if (orderMilestones.some((m) => m.status === 'paid')) {
+      throw new DomainError('ORDER_MILESTONE_ALREADY_PAID', 409, 'Đơn hàng đã có đợt thanh toán được xác nhận nên không thể hủy');
+    }
+    if (orderMilestones.some((m) => m.proposedRefId !== null)) {
+      throw new DomainError('ORDER_PAYMENT_PROPOSAL_PENDING', 409, 'Đơn hàng đang có đợt thanh toán chờ xác nhận khớp sao kê; hãy xác nhận hoặc bỏ qua trước khi hủy');
     }
     // A delivery nobody took back means goods left: the order is kept (the database guard says the same).
     if ((await loadDeliveries(ctx, order.id)).some((d) => !d.reversed)) throw new DomainError('ORDER_DELIVERED', 409, 'Đơn hàng đã giao hàng nên không hủy được');

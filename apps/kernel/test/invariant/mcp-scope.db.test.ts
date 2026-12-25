@@ -160,6 +160,9 @@ const REACHABLE = [
   'crm.wake.referral_rewards:ludy.read',
   // Zero-PII wake read for pending or unpaid self-service landing-page Sales Orders with Wave F5 VIP tier badge (`crm.wake.self_service_orders`, #12504; graduated from CRM_READS in Step 1, step 0 was #12533): owner/admin company grants holding `ludy.read` only; returns ids, status, dates, decimal amounts, currency, and VIP tier slug only (never buyer name, phone, email, or address). Pinned in test/invariant/landing-page-catalog.db.test.ts.
   'crm.wake.self_service_orders:ludy.read',
+  // Sales order payment milestone schedule read (`ludy_order_milestones` -> `crm.mcp.order_milestones`) and due/overdue milestone wake read (`crm.wake.order_milestones`, #12627; graduated from CRM_READS in Step 1, step 0 was #12639): owner/admin company grants holding `ludy.read` only; zero customer PII, zero internal paid/waived notes, `tainted: true` on MCP read. Pinned in test/invariant/crm-payment-milestones.db.test.ts.
+  'crm.mcp.order_milestones:ludy.read',
+  'crm.wake.order_milestones:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -336,9 +339,7 @@ const CRM_READS: readonly string[] = [
   'crm.mcp.group_sessions:ludy.read',
   'crm.wake.group_sessions:ludy.read',
   // #12631 (Wave H5, graduated from Step 0 #12635): crm.mcp.order_return_claims and crm.wake.order_return_claims moved to REACHABLE.
-  // #12627 (Wave H1, Step 0): zero-PII order payment milestone schedule read (`crm.mcp.order_milestones`) and due/overdue milestone wake read (`crm.wake.order_milestones`), owner/admin company grants only.
-  'crm.mcp.order_milestones:ludy.read',
-  'crm.wake.order_milestones:ludy.read',
+  // #12627 (Wave H1, graduated from Step 0 #12639): crm.mcp.order_milestones and crm.wake.order_milestones moved to REACHABLE.
   // #12629 (Wave H3, Step 0): zero-PII digital gift card and prepaid store credit wallet status read (`crm.mcp.gift_cards`) and zero-PII expiry reminder wake read (`crm.wake.gift_cards`) gated to owner/admin company grants holding `ludy.read`.
   'crm.mcp.gift_cards:ludy.read',
   'crm.wake.gift_cards:ludy.read',
