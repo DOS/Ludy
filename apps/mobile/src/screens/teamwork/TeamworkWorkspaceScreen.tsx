@@ -145,6 +145,10 @@ import {
   type ProjectSubcontractsTarget,
 } from './ProjectSubcontractsSheet.tsx';
 import {
+  ProjectMaterialReceiptsSheet,
+  type ProjectMaterialReceiptsTarget,
+} from './ProjectMaterialReceiptsSheet.tsx';
+import {
   ProjectFieldOpsSheet,
   type ProjectFieldOpsTarget,
 } from './ProjectFieldOpsSheet.tsx';
@@ -396,6 +400,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [subcontractsTarget, setSubcontractsTarget] =
     useState<ProjectSubcontractsTarget | null>(null);
   const [subcontractsRefreshToken, setSubcontractsRefreshToken] = useState(0);
+  const [materialReceiptsTarget, setMaterialReceiptsTarget] =
+    useState<ProjectMaterialReceiptsTarget | null>(null);
+  const [materialReceiptsRefreshToken, setMaterialReceiptsRefreshToken] = useState(0);
   const [proofsTarget, setProofsTarget] = useState<ProjectProofsTarget | null>(null);
   const [proofsRefreshToken, setProofsRefreshToken] = useState(0);
   const [siteLogsTarget, setSiteLogsTarget] = useState<ProjectSiteLogsTarget | null>(null);
@@ -543,6 +550,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setSnagsWarrantyTarget(null);
       setBoqTarget(null);
       setSubcontractsTarget(null);
+      setMaterialReceiptsTarget(null);
       setProofsTarget(null);
       setSiteLogsTarget(null);
       setTaskDetailData(null);
@@ -2120,6 +2128,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       if (subcontractsTarget) {
         setSubcontractsRefreshToken((v) => v + 1);
+      }
+      if (materialReceiptsTarget) {
+        setMaterialReceiptsRefreshToken((v) => v + 1);
       }
       if (proofsTarget) {
         setProofsRefreshToken((v) => v + 1);
@@ -6976,6 +6987,29 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             onKernelError={(err) => void session.reportKernelError(err)}
             onBack={() => setSubcontractsTarget(null)}
           />
+        ) : materialReceiptsTarget ? (
+          <ProjectMaterialReceiptsSheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${materialReceiptsTarget.projectId}`}
+            client={client}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={materialReceiptsTarget.projectId}
+            projectName={materialReceiptsTarget.projectName}
+            projectStatus={materialReceiptsTarget.projectStatus}
+            canManage={materialReceiptsTarget.canManage}
+            locale={locale}
+            todayIso={todayIso}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={materialReceiptsRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onBack={() => setMaterialReceiptsTarget(null)}
+          />
         ) : proofsTarget ? (
           <ProjectProofsSheet
             key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${proofsTarget.projectId}`}
@@ -7203,6 +7237,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
               setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setSelectedProjectId(projectId);
@@ -7214,6 +7249,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
               setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setSelectedProjectId(null);
@@ -7225,6 +7261,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
               setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setFieldOpsTarget(target);
@@ -7234,6 +7271,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setBoqTarget(null);
               setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setSnagsWarrantyTarget(target);
@@ -7243,6 +7281,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
               setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setBoqTarget(target);
@@ -7253,9 +7292,20 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
+              setMaterialReceiptsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setSubcontractsTarget(target);
+            }}
+            onOpenMaterialReceipts={(target) => {
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
+              setSubcontractsTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(null);
+              setMaterialReceiptsTarget(target);
             }}
             onOpenProofs={(target) => {
               setSelectedTaskTarget(null);
@@ -7263,6 +7313,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
               setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
               setSiteLogsTarget(null);
               setProofsTarget(target);
             }}
@@ -7272,6 +7323,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
               setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(target);
             }}
