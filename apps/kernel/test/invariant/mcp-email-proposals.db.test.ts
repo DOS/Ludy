@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 49/50/51 (#12847 Wave I3 Step 0 + #12846 Wave I2 Step 0 additive conditional pin for `crm.affiliate.send_settlement_notice_approved` and `crm.lifecycle.send_reminder_approved`).
+    // Approval audit records APPROVAL_POLICY_VERSION = 50 (#12847 Wave I3, graduated from Step 0 #12853; additive +1 when #12846 Wave I2 Step 1 lands).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -454,11 +454,9 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.service_pack.send_renewal_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.group_session.send_waitlist_offer_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved')).toBe(true);
-    const hasAffiliateSettlementNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved');
+    expect(registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved')).toBe(true);
     const hasLifecycleReminderProposal = registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved');
-    expect(approveAudit[0]?.detail.policy_version).toBe(
-      49 + Number(hasAffiliateSettlementNoticeProposal) + Number(hasLifecycleReminderProposal),
-    );
+    expect(approveAudit[0]?.detail.policy_version).toBe(50 + Number(hasLifecycleReminderProposal));
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));

@@ -40,6 +40,7 @@ import {
 } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -1257,9 +1258,9 @@ export function AffiliatesPage() {
           >
             <Field label={t('attributeDialog.partnerLabel')}>
               {(c) => (
-                <select
+                <NativeSelect
                   {...c}
-                  className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm md:h-9"
+                  className={PHONE_TARGET}
                   value={attrPartnerId}
                   onChange={(e) => setAttrPartnerId(e.target.value)}
                 >
@@ -1270,7 +1271,7 @@ export function AffiliatesPage() {
                         {p.code} - {p.partyName}
                       </option>
                     ))}
-                </select>
+                </NativeSelect>
               )}
             </Field>
             <Field label={t('attributeDialog.orderIdLabel')}>

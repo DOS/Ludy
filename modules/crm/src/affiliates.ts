@@ -21,7 +21,6 @@ import {
   statementMonthStartDate,
   zAffiliateAttributeOrderInput,
   zAffiliateAttributeOrderResult,
-  zAffiliateLedgerEntryView,
   zAffiliateMonthlyStatementInput,
   zAffiliateMonthlyStatementResult,
   zAffiliatePartnerDetail,
@@ -31,7 +30,6 @@ import {
   zAffiliatePartnerRegisterInput,
   zAffiliatePartnerSetStatusInput,
   zAffiliatePartnerUpdateInput,
-  zAffiliatePartnerView,
   zAffiliateSendSettlementNoticeInput,
   zAffiliateSendSettlementNoticeResult,
   zAffiliateSettleMonthInput,
@@ -661,7 +659,7 @@ export async function clawbackAffiliateCommissionForOrderCancelInTrx(
 }
 
 // ---------------------------------------------------------------------------
-// Commands (Runtime.execute() — Owner/Admin RBAC on partner, rate & settlement)
+// Commands (Runtime.execute() - Owner/Admin RBAC on partner, rate & settlement)
 // ---------------------------------------------------------------------------
 export const affiliatePartnerRegister = defineCommand({
   name: 'crm.affiliate.partner_register',

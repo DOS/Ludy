@@ -25544,7 +25544,7 @@ export const en = {
     settleDialog: {
       title: 'Lock monthly payout settlement',
       description: 'Confirm payout for {code} in {month} with net payable {amount}.',
-      crmTrackingWarning: 'This locks CRM-side commission tracking only and does not post Finance accounting vouchers. Export the CSV statement for Finance payout execution.',
+      crmTrackingWarning: 'Locks CRM commission tracking only (no Finance voucher posted). Export the CSV statement for Finance payout.',
       payoutRefLabel: 'Bank transfer / payout reference',
       payoutRefPlaceholder: 'e.g. PAYOUT-CTV-202706-01',
       financeHandoffLabel: 'Finance handoff note (optional)',

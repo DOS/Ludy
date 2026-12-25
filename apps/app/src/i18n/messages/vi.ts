@@ -25573,7 +25573,7 @@ export const vi = {
     settleDialog: {
       title: 'Chốt chi trả hoa hồng tháng',
       description: 'Xác nhận chốt chi trả kỳ {month} cho CTV {code} với số tiền ròng {amount}.',
-      crmTrackingWarning: 'Thao tác này chỉ khóa kỳ đối soát hoa hồng tại CRM và không tự tạo bút toán kế toán. Vui lòng chuyển bảng CSV cho bộ phận Tài chính để lập phiếu chi.',
+      crmTrackingWarning: 'Chỉ khóa đối soát tại CRM (không tự tạo bút toán kế toán). Hãy xuất CSV gửi bộ phận Tài chính lập phiếu chi.',
       payoutRefLabel: 'Mã tham chiếu chuyển khoản / phiếu chi',
       payoutRefPlaceholder: 'VD: CK-CTV-202706-01',
       financeHandoffLabel: 'Ghi chú chuyển giao Tài chính (không bắt buộc)',

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { ORDER_MILESTONE_URGENCY_KEY_IDS, SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmGiftCardItems, crmGroupSessionItems, crmItems, crmLoyaltyItems, crmOrderMilestoneItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { ORDER_MILESTONE_URGENCY_KEY_IDS, SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmAffiliateSettlementItems, crmDueBackItems, crmGiftCardItems, crmGroupSessionItems, crmItems, crmLoyaltyItems, crmOrderMilestoneItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -866,5 +866,69 @@ describe('Engage wake feed helpers', () => {
     // Fail-closed: if suppression lookup errors, emit zero gift card expiry wake events.
     const failClosed = await engageWakeFeed(fakeRuntime('throw'), at).read(grant, plan);
     expect(failClosed.filter((i) => i.type === 'engage.gift_card_expiring')).toEqual([]);
+  });
+
+  it('turns unsettled affiliate commission statements into zero-PII engage.affiliate_settlement_due events and fail-closed filters suppressed parties (#12847)', async () => {
+    const [partnerA, partyA, partnerB, partyB] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmAffiliateSettlementItems({
+      statements: [
+        { affiliatePartnerId: partnerA, partyId: partyA, statementMonth: '2026-12', periodStart: '2026-12-01', netPayableVnd: '350000.0000', currency: 'VND', hasClawbacks: false },
+        { affiliatePartnerId: partnerB, partyId: partyB, statementMonth: '2026-12', periodStart: '2026-12-01', netPayableVnd: '180000.0000', currency: 'VND', hasClawbacks: true },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.affiliate_settlement_due',
+        key: `engage_affiliate_settlement_due:${partnerA}:${partyA}:2026-12-01`,
+        data: { affiliate_partner_id: partnerA, party_id: partyA, period_start: '2026-12-01', net_payable: '350000', currency: 'vnd', clawback_flag: 'none' },
+      },
+      {
+        type: 'engage.affiliate_settlement_due',
+        key: `engage_affiliate_settlement_due:${partnerB}:${partyB}:2026-12-01`,
+        data: { affiliate_partner_id: partnerB, party_id: partyB, period_start: '2026-12-01', net_payable: '180000', currency: 'vnd', clawback_flag: 'present' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmAffiliateSettlementItems({ statements: [] })).toEqual([]);
+
+    const fakeRuntime = (suppressed: readonly string[] | 'throw') =>
+      ({
+        query: async (name: string) => {
+          if (name === 'crm.wake.affiliates') {
+            return {
+              statements: [
+                { affiliatePartnerId: partnerA, partyId: partyA, statementMonth: '2026-12', periodStart: '2026-12-01', netPayableVnd: '350000.0000', currency: 'VND', hasClawbacks: false },
+                { affiliatePartnerId: partnerB, partyId: partyB, statementMonth: '2026-12', periodStart: '2026-12-01', netPayableVnd: '180000.0000', currency: 'VND', hasClawbacks: true },
+              ],
+            };
+          }
+          if (name === 'kernel.mail.suppressed_parties') {
+            if (suppressed === 'throw') throw new Error('suppression check failed');
+            return { suppressedPartyIds: suppressed };
+          }
+          return undefined;
+        },
+      }) as unknown as Runtime;
+
+    const grant = { orgId: randomUUID(), grantId: randomUUID(), userId: randomUUID() };
+    const plan = {
+      kind: 'company' as const,
+      scopes: ['ludy.read', 'ludy.engage.write'],
+      appsOff: ['social'],
+      unansweredHours: 4,
+      replyWindowHours: 3,
+      quoteDays: 5,
+    };
+    const at = () => new Date('2026-12-25T05:00:00.000Z');
+    const filtered = await engageWakeFeed(fakeRuntime([partyA]), at).read(grant, plan);
+    expect(filtered.filter((i) => i.type === 'engage.affiliate_settlement_due').map((i) => i.data.affiliate_partner_id)).toEqual([partnerB]);
+
+    // Fail-closed: if suppression lookup errors, emit zero affiliate settlement wake events.
+    const failClosed = await engageWakeFeed(fakeRuntime('throw'), at).read(grant, plan);
+    expect(failClosed.filter((i) => i.type === 'engage.affiliate_settlement_due')).toEqual([]);
   });
 });
