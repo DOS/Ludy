@@ -2,9 +2,9 @@
 // Pure deterministic helpers for Wave 53A Auto-Derived 375px Mobile Form-First Ceremony Mode (/-/sign#<token>, #12993).
 // Evaluates mobile viewport eligibility, natural field grouping, and Vietnam MST/CCCD/phone inline format hints.
 // 100% deterministic, zero LLM calls, AI-off by design.
-import type { EvaluateSignFieldLogicResult } from '@ludy/kernel-contract';
+import { validateSignTextFieldValue, type EvaluateSignFieldLogicResult, type SignFieldValidation } from '@ludy/kernel-contract';
 import type { PublicSignField } from '../../lib/sign-api.ts';
-import { isFieldComplete, type CeremonyFieldAnswer } from '../../lib/sign-ceremony-validation.ts';
+import { isFieldComplete, isFieldFilled, type CeremonyFieldAnswer } from '../../lib/sign-ceremony-validation.ts';
 import type { SignFieldType } from '../../lib/sign-fields.ts';
 import { orderSignFieldsByPosition, type FieldNavDocumentMeta } from './public-sign-field-nav.ts';
 import { validateVietnamMst } from './vietnam-mst.ts';
@@ -200,11 +200,13 @@ export function groupMobileFormFields(params: {
   const sign = summarizeGroup('sign', signFields, params.answers, params.logicEval);
 
   const firstUnfilledSignField =
-    signFields.find((field) => !isFieldComplete(field, params.answers[field.id], params.logicEval)) ?? null;
+    signFields.find((field) => field.required && !isFieldFilled(field, params.answers[field.id], params.logicEval)) ??
+    signFields.find((field) => !isFieldFilled(field, params.answers[field.id], params.logicEval)) ??
+    null;
 
   let signRemainingCount = 0;
   for (const field of signFields) {
-    if (!isFieldComplete(field, params.answers[field.id], params.logicEval)) {
+    if (!isFieldFilled(field, params.answers[field.id], params.logicEval)) {
       signRemainingCount += 1;
     }
   }
@@ -242,10 +244,14 @@ function normalizeAsciiText(raw: string | null | undefined): string {
 const MST_LABEL_RE = /\b(mst|ma so thue|tax code|tax id)\b/;
 const CCCD_LABEL_RE = /\b(cccd|cmnd|can cuoc|chung minh|so dinh danh|national id|citizen id)\b/;
 const PHONE_LABEL_RE = /\b(sdt|so dien thoai|dien thoai|phone|mobile|zalo|hotline|tel)\b/;
+const NON_ID_QUALIFIER_RE =
+  /\b(noi cap|ngay cap|cap ngay|issue date|issue place|date of issue|place of issue|email|dia chi|address|ten|name)\b/;
 
 /**
  * Deterministically detects whether a text field expects a Vietnam MST, CCCD/CMND, or phone number
  * based on its validation preset, fieldKey, or visible label.
+ * Explicit non-Vietnam validation presets (e.g. email, regex) are never overridden by label heuristics,
+ * and metadata labels such as "Nơi cấp CCCD" or "Ngày cấp CCCD" are excluded.
  */
 export function detectVietnamFieldFormat(
   field: Pick<PublicSignField, 'fieldType' | 'label' | 'fieldKey' | 'validation'>,
@@ -256,9 +262,11 @@ export function detectVietnamFieldFormat(
   if (preset === 'vn_mst') return 'mst';
   if (preset === 'vn_cccd') return 'cccd';
   if (preset === 'vn_phone') return 'phone';
+  if (preset && preset !== 'none') return null;
 
   const combined = `${normalizeAsciiText(field.fieldKey)} ${normalizeAsciiText(field.label)}`.trim();
   if (!combined) return null;
+  if (NON_ID_QUALIFIER_RE.test(combined)) return null;
 
   if (MST_LABEL_RE.test(combined)) return 'mst';
   if (CCCD_LABEL_RE.test(combined)) return 'cccd';
@@ -272,19 +280,44 @@ const ALLOWED_DIGITS_SEP_RE = /^[\d\s.+-]+$/;
 
 /**
  * Evaluates inline format hints for Vietnam MST (10/13 digits), CCCD/CMND (9/12 digits),
- * and Vietnam phone numbers (10-digit mobile or 02x landline, supporting +84 prefix).
+ * and Vietnam phone numbers. When an explicit kernel validation preset (`vn_mst`, `vn_cccd`,
+ * `vn_phone`) is present, valid/invalid status delegates to `validateSignTextFieldValue` so the
+ * inline hint never contradicts the submission validator.
  */
 export function evaluateVietnamFormatHint(
   kind: VietnamFieldFormatKind,
   rawValue: string | null | undefined,
+  validation?: SignFieldValidation | null | undefined,
 ): VietnamFormatHintResult {
   const trimmed = (rawValue ?? '').trim();
+  const hasStrictPreset =
+    validation?.preset === 'vn_mst' ||
+    validation?.preset === 'vn_cccd' ||
+    validation?.preset === 'vn_phone';
 
   if (kind === 'mst') {
     if (!trimmed) {
       return { kind, status: 'empty', normalized: '', digitCount: 0, hintCode: 'mst_hint' };
     }
     const res = validateVietnamMst(trimmed);
+    if (hasStrictPreset && validation) {
+      const strict = validateSignTextFieldValue(trimmed, validation);
+      return strict.ok
+        ? {
+            kind,
+            status: 'valid',
+            normalized: res.normalized || trimmed,
+            digitCount: res.digits.length,
+            hintCode: 'mst_valid',
+          }
+        : {
+            kind,
+            status: 'invalid',
+            normalized: res.normalized,
+            digitCount: res.digits.length,
+            hintCode: 'mst_invalid',
+          };
+    }
     if (res.valid) {
       if (res.checksumValid === false) {
         return {
@@ -318,6 +351,12 @@ export function evaluateVietnamFormatHint(
     }
     const digitsOnly = trimmed.replace(/[\s.-]/g, '');
     const digitCount = trimmed.replace(/\D/g, '').length;
+    if (hasStrictPreset && validation) {
+      const strict = validateSignTextFieldValue(trimmed, validation);
+      return strict.ok
+        ? { kind, status: 'valid', normalized: trimmed, digitCount, hintCode: 'cccd_valid' }
+        : { kind, status: 'invalid', normalized: digitsOnly, digitCount, hintCode: 'cccd_invalid' };
+    }
     if (/^\d{9}$/.test(digitsOnly) || /^\d{12}$/.test(digitsOnly)) {
       return {
         kind,
@@ -339,6 +378,13 @@ export function evaluateVietnamFormatHint(
   // kind === 'phone'
   if (!trimmed) {
     return { kind, status: 'empty', normalized: '', digitCount: 0, hintCode: 'phone_hint' };
+  }
+  if (hasStrictPreset && validation) {
+    const strict = validateSignTextFieldValue(trimmed, validation);
+    const digits = trimmed.replace(/\D/g, '');
+    return strict.ok
+      ? { kind, status: 'valid', normalized: trimmed, digitCount: digits.length, hintCode: 'phone_valid' }
+      : { kind, status: 'invalid', normalized: digits, digitCount: digits.length, hintCode: 'phone_invalid' };
   }
   if (!ALLOWED_DIGITS_SEP_RE.test(trimmed)) {
     const digits = trimmed.replace(/\D/g, '');

@@ -24,6 +24,7 @@ import {
   type CeremonyViewMode,
   type MobileFormGroupedFields,
 } from '../../features/sign/ceremony-mobile-form.ts';
+import { formatVietnamMst } from '../../features/sign/vietnam-mst.ts';
 import { isImeComposing } from '../../lib/ime.ts';
 import type { PublicSignField, PublicSignViewState } from '../../lib/sign-api.ts';
 import {
@@ -246,6 +247,7 @@ export interface CeremonyMobileFormSheetProps {
   onClearImageError: (fieldId: string) => void;
   onProceedToPdfAndSign: () => void;
   setFieldCardRef?: ((fieldId: string, el: HTMLDivElement | null) => void) | undefined;
+  sheetRef?: ((el: HTMLDivElement | null) => void) | undefined;
 }
 
 export function CeremonyMobileFormSheet({
@@ -271,6 +273,7 @@ export function CeremonyMobileFormSheet({
   onClearImageError,
   onProceedToPdfAndSign,
   setFieldCardRef,
+  sheetRef,
 }: CeremonyMobileFormSheetProps) {
   const t = useTranslations('sign.ceremony');
   const tMobile = useTranslations('sign.ceremony.mobileForm');
@@ -321,21 +324,39 @@ export function CeremonyMobileFormSheet({
         )}
       >
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <Label
-            htmlFor={
-              field.fieldType === 'checkbox'
-                ? `ceremony-field-checkbox-${field.id}`
-                : `ceremony-field-input-${field.id}`
-            }
-            className="min-w-0 flex-1 text-sm font-semibold text-foreground [overflow-wrap:anywhere]"
-          >
-            {fieldLabel}
-            {field.required ? (
-              <span aria-hidden="true" className="ml-1 text-destructive">
-                *
-              </span>
-            ) : null}
-          </Label>
+          {field.fieldType === 'text' ||
+          field.fieldType === 'number' ||
+          field.fieldType === 'date' ||
+          field.fieldType === 'dropdown' ||
+          field.fieldType === 'checkbox' ? (
+            <Label
+              htmlFor={
+                field.fieldType === 'checkbox'
+                  ? `ceremony-field-checkbox-${field.id}`
+                  : `ceremony-field-input-${field.id}`
+              }
+              className="min-w-0 flex-1 text-sm font-semibold text-foreground [overflow-wrap:anywhere]"
+            >
+              {fieldLabel}
+              {field.required ? (
+                <span aria-hidden="true" className="ml-1 text-destructive">
+                  *
+                </span>
+              ) : null}
+            </Label>
+          ) : (
+            <span
+              id={`mobile-form-field-title-${field.id}`}
+              className="min-w-0 flex-1 text-sm font-semibold text-foreground [overflow-wrap:anywhere]"
+            >
+              {fieldLabel}
+              {field.required ? (
+                <span aria-hidden="true" className="ml-1 text-destructive">
+                  *
+                </span>
+              ) : null}
+            </span>
+          )}
           <div className="flex shrink-0 items-center gap-1.5">
             <Badge variant={filled ? 'success' : field.required ? 'warning' : 'outline'} className="text-xs">
               {filled
@@ -398,15 +419,13 @@ export function CeremonyMobileFormSheet({
         ) : field.fieldType === 'radio' ? (
           <fieldset
             role="radiogroup"
-            aria-labelledby={`mobile-form-radiogroup-legend-${field.id}`}
+            aria-labelledby={`mobile-form-field-title-${field.id}`}
             aria-invalid={isMissingHighlighted ? true : undefined}
             aria-describedby={isMissingHighlighted ? `ceremony-field-error-${field.id}` : undefined}
             className="w-full"
             data-testid={`ceremony-radiogroup-${field.id}`}
           >
-            <legend id={`mobile-form-radiogroup-legend-${field.id}`} className="sr-only">
-              {fieldLabel}
-            </legend>
+            <legend className="sr-only">{fieldLabel}</legend>
             <div className="space-y-2">
               {(Array.isArray(field.options) ? field.options : []).map((opt, idx) => {
                 const radioId =
@@ -473,6 +492,7 @@ export function CeremonyMobileFormSheet({
           <div
             id={`ceremony-field-input-${field.id}`}
             tabIndex={0}
+            aria-labelledby={`mobile-form-field-title-${field.id}`}
             aria-live="polite"
             className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm"
             data-testid={`ceremony-formula-output-${field.id}`}
@@ -626,6 +646,8 @@ export function CeremonyMobileFormSheet({
                 variant={answer?.signaturePngDataUrl ? 'outline' : 'default'}
                 className="min-h-11 w-full"
                 disabled={imageProcessingId === field.id}
+                aria-invalid={isMissingHighlighted ? true : undefined}
+                aria-describedby={isMissingHighlighted ? `ceremony-field-error-${field.id}` : undefined}
                 onClick={() => document.getElementById(`ceremony-image-camera-${field.id}`)?.click()}
               >
                 {answer?.signaturePngDataUrl ? t('imageRetakeCamera') : t('imageCaptureCamera')}
@@ -703,7 +725,9 @@ export function CeremonyMobileFormSheet({
         ) : (
           (() => {
             const vnFormat = detectVietnamFieldFormat(field);
-            const vnHint = vnFormat ? evaluateVietnamFormatHint(vnFormat, answer?.valueText) : null;
+            const vnHint = vnFormat
+              ? evaluateVietnamFormatHint(vnFormat, answer?.valueText, field.validation)
+              : null;
             const hasInteracted = Boolean(blurredFieldIds[field.id] || validationTriggered);
             const textValResult =
               field.fieldType === 'text' && field.validation
@@ -755,7 +779,7 @@ export function CeremonyMobileFormSheet({
                 <Input
                   id={`ceremony-field-input-${field.id}`}
                   type={vnFormat === 'phone' ? 'tel' : 'text'}
-                  inputMode={vnFormat === 'phone' ? 'tel' : vnFormat === 'mst' || vnFormat === 'cccd' ? 'numeric' : 'text'}
+                  inputMode={vnFormat === 'phone' ? 'tel' : vnFormat === 'cccd' ? 'numeric' : 'text'}
                   autoComplete={vnFormat === 'phone' ? 'tel' : vnFormat ? 'off' : undefined}
                   spellCheck={vnFormat ? false : undefined}
                   enterKeyHint="next"
@@ -766,7 +790,15 @@ export function CeremonyMobileFormSheet({
                   placeholder={field.validation?.hint || t('textPlaceholder')}
                   value={answer?.valueText ?? ''}
                   onFocus={() => onActiveFieldChange(field.id)}
-                  onBlur={() => markBlurred(field.id)}
+                  onBlur={() => {
+                    markBlurred(field.id);
+                    if (vnFormat === 'mst' && answer?.valueText) {
+                      const formatted = formatVietnamMst(answer.valueText);
+                      if (formatted && formatted !== answer.valueText) {
+                        onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: formatted }));
+                      }
+                    }
+                  }}
                   onChange={(e) => onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.currentTarget.value ?? '').trim()) {
@@ -804,7 +836,12 @@ export function CeremonyMobileFormSheet({
   };
 
   return (
-    <div className="space-y-4" data-testid="ceremony-mobile-form-sheet">
+    <div
+      ref={sheetRef}
+      tabIndex={-1}
+      className="scroll-mt-36 space-y-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28"
+      data-testid="ceremony-mobile-form-sheet"
+    >
       <Card className="border-primary/30 bg-card shadow-sm">
         <CardHeader className="space-y-2 pb-3">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -824,15 +861,15 @@ export function CeremonyMobileFormSheet({
           <CardDescription className="text-xs [overflow-wrap:anywhere]">{tMobile('subtitle')}</CardDescription>
           <ol className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <li className="rounded-md bg-primary/10 px-2 py-1 font-medium text-primary">
-              {tMobile('step1Label')}
+              {tMobile('stepInfoPill', { step: '1' })}
             </li>
             {grouped.hasPricingGroup ? (
               <li className="rounded-md bg-muted px-2 py-1 font-medium text-foreground">
-                {tMobile('step2Label')}
+                {tMobile('stepPricingPill', { step: '2' })}
               </li>
             ) : null}
             <li className="rounded-md bg-muted px-2 py-1 font-medium text-foreground">
-              {tMobile('step3Label')}
+              {tMobile('stepSignPill', { step: grouped.hasPricingGroup ? '3' : '2' })}
             </li>
           </ol>
         </CardHeader>

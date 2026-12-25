@@ -336,11 +336,36 @@ describe('Wave 53A: ceremony-mobile-form deterministic helpers (#12993)', () => 
     expect(grouped.firstUnfilledSignField?.id).toBe('f-init-1');
   });
 
-  it('detects and validates Vietnam MST (10/13), CCCD (9/12), and phone format hints inline', () => {
+  it('detects and validates Vietnam MST (10/13), CCCD (9/12), and phone format hints inline while excluding metadata labels and respecting presets', () => {
     expect(detectVietnamFieldFormat(MULTI_FIELD_CEREMONY_FIELDS[0]!)).toBe('mst');
     expect(detectVietnamFieldFormat(MULTI_FIELD_CEREMONY_FIELDS[1]!)).toBe('cccd');
     expect(detectVietnamFieldFormat(MULTI_FIELD_CEREMONY_FIELDS[2]!)).toBe('phone');
 
+    // Negative cases: metadata labels and explicit non-VN presets must not be misclassified
+    expect(
+      detectVietnamFieldFormat({
+        fieldType: 'text',
+        fieldKey: 'cccd_issue_place',
+        label: 'Nơi cấp CCCD',
+      }),
+    ).toBeNull();
+    expect(
+      detectVietnamFieldFormat({
+        fieldType: 'text',
+        fieldKey: 'cccd_issue_date',
+        label: 'Ngày cấp CCCD',
+      }),
+    ).toBeNull();
+    expect(
+      detectVietnamFieldFormat({
+        fieldType: 'text',
+        fieldKey: 'contact_email',
+        label: 'Email / Zalo',
+        validation: { preset: 'email' },
+      }),
+    ).toBeNull();
+
+    // Label-inferred (lenient) hints
     expect(evaluateVietnamFormatHint('mst', '').hintCode).toBe('mst_hint');
     expect(evaluateVietnamFormatHint('mst', '0123456787').status).toBe('valid');
     expect(evaluateVietnamFormatHint('mst', '0123456787-001').status).toBe('valid');
@@ -356,6 +381,12 @@ describe('Wave 53A: ceremony-mobile-form deterministic helpers (#12993)', () => 
     expect(evaluateVietnamFormatHint('phone', '+84 912 345 678').status).toBe('valid');
     expect(evaluateVietnamFormatHint('phone', '02838123456').status).toBe('valid');
     expect(evaluateVietnamFormatHint('phone', '0111222').status).toBe('invalid');
+
+    // Preset-strict parity: vn_cccd requires 12 digits starting with 0; vn_mst requires hyphen for 13-digit branch
+    expect(evaluateVietnamFormatHint('cccd', '025123456', { preset: 'vn_cccd' }).status).toBe('invalid');
+    expect(evaluateVietnamFormatHint('cccd', '079095001234', { preset: 'vn_cccd' }).status).toBe('valid');
+    expect(evaluateVietnamFormatHint('mst', '0123456787001', { preset: 'vn_mst' }).status).toBe('invalid');
+    expect(evaluateVietnamFormatHint('mst', '0123456787-001', { preset: 'vn_mst' }).status).toBe('valid');
   });
 });
 
@@ -536,7 +567,8 @@ describe('Wave 53A: SignCeremonyReadyView bilingual SSR & mounted DOM interactio
     expect(byTestId(container, 'ceremony-mobile-form-sheet')).not.toBeNull();
     expect(byTestId(container, 'mobile-form-field-card-f-conditional-email')).not.toBeNull();
 
-    // Click Step 2 CTA -> jumps to PDF preview + 1-tap Signature / Initial-All / Stamp bar
+    // Click Step 2 CTA -> jumps to PDF preview + deferred scroll + 1-tap Signature / Initial-All / Stamp bar
+    scrollSpy.mockClear();
     await act(async () => {
       byTestId(container, 'mobile-form-step2-cta')?.dispatchEvent({
         type: 'click',
@@ -547,6 +579,7 @@ describe('Wave 53A: SignCeremonyReadyView bilingual SSR & mounted DOM interactio
     });
     expect(byTestId(container, 'mock-pdf-viewer')).not.toBeNull();
     expect(byTestId(container, 'ceremony-mobile-step2-sign-bar')).not.toBeNull();
+    expect(scrollSpy).toHaveBeenCalled();
 
     // 1-tap Signature opens pad for f-sig-2
     await act(async () => {
@@ -570,7 +603,7 @@ describe('Wave 53A: SignCeremonyReadyView bilingual SSR & mounted DOM interactio
     });
     expect(onOpenPad).toHaveBeenCalledWith('f-init-1');
 
-    // 1-tap Stamp opens pad for f-stamp-2
+    // 1-tap Stamp opens pad for optional f-stamp-2
     await act(async () => {
       byTestId(container, 'ceremony-step2-stamp-btn')?.dispatchEvent({
         type: 'click',
@@ -580,5 +613,61 @@ describe('Wave 53A: SignCeremonyReadyView bilingual SSR & mounted DOM interactio
       });
     });
     expect(onOpenPad).toHaveBeenCalledWith('f-stamp-2');
+  });
+
+  it('switches from form mode to PDF preview when all fields + consent are ready but PDF has not rendered yet', async () => {
+    harness = createScopedDomHarness();
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    const scrollSpy = vi.fn();
+    (FakeDomNode.prototype as unknown as { scrollIntoView: typeof scrollSpy }).scrollIntoView = scrollSpy;
+
+    const dataOnlyView: Extract<PublicSignViewState, { state: 'ready' }> = {
+      ...READY_VIEW_MULTI,
+      fields: [
+        MULTI_FIELD_CEREMONY_FIELDS[0]!,
+        MULTI_FIELD_CEREMONY_FIELDS[1]!,
+      ],
+    };
+
+    await act(async () => {
+      root?.render(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <SignCeremonyReadyView
+            {...BASE_NOOP_HANDLERS}
+            viewportWidth={375}
+            viewState={dataOnlyView}
+            answers={{
+              'f-mst': { valueText: '0123456787' },
+              'f-cccd': { valueText: '079095001234' },
+            }}
+            consentChecked={true}
+            canSubmit={false}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    expect(byTestId(container, 'ceremony-mobile-form-sheet')).not.toBeNull();
+    expect(byTestId(container, 'mock-pdf-viewer')).toBeNull();
+
+    // Tapping the mobile dock finish button while in form mode switches to PDF preview and scrolls to viewer
+    await act(async () => {
+      byTestId(container, 'ceremony-mobile-finish-btn')?.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+
+    expect(byTestId(container, 'ceremony-mobile-form-sheet')).toBeNull();
+    expect(byTestId(container, 'mock-pdf-viewer')).not.toBeNull();
+    expect(scrollSpy).toHaveBeenCalled();
+    expect(byTestId(container, 'ceremony-field-nav-status')?.textContent).toContain('PDF');
   });
 });
