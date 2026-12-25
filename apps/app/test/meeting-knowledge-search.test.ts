@@ -313,18 +313,18 @@ describe('unified KnowledgeHit aggregation, filtering, jump links, reel cap, bri
     const quoteHit = hits.find((h) => h.key === `quote:${SEG1}`)!;
     expect(quoteHit.isDraft).toBe(false);
     expect(quoteHit.isPaymentPromise).toBe(false);
-    expect(buildKnowledgeJumpHref('acme', quoteHit)).toBe(`/acme/meetings/${M3}?seg=${SEG1}`);
+    expect(buildKnowledgeJumpHref('acme', quoteHit)).toBe(`/acme/meetings/${M3}?seg=${SEG1}&t=75`);
 
     const draftHit = hits.find((h) => h.key === `quote:${SEG2}`)!;
     expect(draftHit.isDraft).toBe(true);
 
-    // Highlight matching query emits ?tab=transcript&hl=&clip=.
+    // Highlight matching query emits ?tab=transcript&hl=&clip=&t=.
     const highlightHits = buildKnowledgeHits({ highlights: [sampleHighlight()] }, 'chuyen khoan');
     expect(highlightHits).toHaveLength(1);
     expect(highlightHits[0]!.isPaymentPromise).toBe(true);
     expect(highlightHits[0]!.promiseDates).toEqual(['2026-12-20']);
     expect(buildKnowledgeJumpHref('acme', highlightHits[0]!)).toBe(
-      `/acme/meetings/${M1}?tab=transcript&hl=${HL1}&clip=120-140`,
+      `/acme/meetings/${M1}?tab=transcript&hl=${HL1}&clip=120-140&t=120`,
     );
 
     // Punctuation-only query must not dump unfiltered highlights (P2-1).
@@ -504,6 +504,12 @@ describe('unified KnowledgeHit aggregation, filtering, jump links, reel cap, bri
       for (const val of Object.values(copy)) {
         if (typeof val === 'string') {
           expect(val).not.toContain('\u2014');
+        } else if (typeof val === 'object' && val !== null) {
+          for (const nested of Object.values(val)) {
+            if (typeof nested === 'string') {
+              expect(nested).not.toContain('\u2014');
+            }
+          }
         }
       }
     }
