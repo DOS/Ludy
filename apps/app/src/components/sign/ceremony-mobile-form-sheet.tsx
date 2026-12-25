@@ -38,7 +38,7 @@ import { CeremonyPricingTableField } from './ceremony-pricing-table-field.tsx';
 
 type ReadySignView = Extract<PublicSignViewState, { state: 'ready' }>;
 
-const MISSING_REASON_KEY: Record<MissingFieldReasonCode, string> = {
+const MISSING_REASON_KEY = {
   missing_signature: 'missingReasonSignature',
   missing_initials: 'missingReasonInitials',
   missing_stamp: 'missingReasonStamp',
@@ -50,7 +50,7 @@ const MISSING_REASON_KEY: Record<MissingFieldReasonCode, string> = {
   missing_choice: 'missingReasonChoice',
   missing_attachment: 'missingReasonAttachment',
   missing_pricing: 'missingReasonPricing',
-};
+} as const satisfies Record<MissingFieldReasonCode, string>;
 
 export interface CeremonyMobileModeToggleProps {
   mode: CeremonyViewMode;

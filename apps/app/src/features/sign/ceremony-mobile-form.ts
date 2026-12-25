@@ -4,15 +4,20 @@
 // 100% deterministic, zero LLM calls, AI-off by design.
 import { validateSignTextFieldValue, type EvaluateSignFieldLogicResult, type SignFieldValidation } from '@ludy/kernel-contract';
 import type { PublicSignField } from '../../lib/sign-api.ts';
-import { isFieldComplete, isFieldFilled, type CeremonyFieldAnswer } from '../../lib/sign-ceremony-validation.ts';
+import {
+  isFieldComplete,
+  isFieldFilled,
+  type CeremonyFieldAnswer,
+  type MissingFieldsDocumentMeta,
+} from '../../lib/sign-ceremony-validation.ts';
 import type { SignFieldType } from '../../lib/sign-fields.ts';
-import { orderSignFieldsByPosition, type FieldNavDocumentMeta } from './public-sign-field-nav.ts';
+import { orderSignFieldsByPosition } from './public-sign-field-nav.ts';
 import { validateVietnamMst } from './vietnam-mst.ts';
 
 export const MOBILE_FORM_VIEWPORT_MAX_PX = 768;
-export const MOBILE_FORM_MIN_DATA_FIELDS = 2;
+const MOBILE_FORM_MIN_DATA_FIELDS = 2;
 
-export const MOBILE_FORM_DATA_FIELD_TYPES = [
+const MOBILE_FORM_DATA_FIELD_TYPES = [
   'text',
   'number',
   'date',
@@ -74,10 +79,6 @@ export interface MobileFormGroupedFields {
   readonly signRemainingCount: number;
   readonly firstUnfilledSignField: PublicSignField | null;
   readonly hasPricingGroup: boolean;
-}
-
-export function isMobileFormDataFieldType(fieldType: SignFieldType): boolean {
-  return MOBILE_FORM_DATA_FIELD_SET.has(fieldType);
 }
 
 export function countMobileFormDataFields(fields: readonly PublicSignField[]): number {
@@ -157,7 +158,7 @@ export function groupMobileFormFields(params: {
   visibleFields: readonly PublicSignField[];
   answers: Readonly<Record<string, CeremonyFieldAnswer>>;
   logicEval?: EvaluateSignFieldLogicResult | undefined;
-  documents?: readonly FieldNavDocumentMeta[] | undefined;
+  documents?: readonly MissingFieldsDocumentMeta[] | undefined;
   doc1Id?: string | null | undefined;
 }): MobileFormGroupedFields {
   const ordered = orderSignFieldsByPosition(params.visibleFields, {
