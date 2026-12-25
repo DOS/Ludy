@@ -260,6 +260,11 @@ const FilingCoverSheetModal = lazy(() =>
     default: m.FilingCoverSheetModal,
   })),
 );
+const PostSignHandoverModal = lazy(() =>
+  import('../components/sign/post-sign-handover-modal.tsx').then((m) => ({
+    default: m.PostSignHandoverModal,
+  })),
+);
 const VersionDiffDialog = lazy(() =>
   import('../components/sign/version-diff-dialog.tsx').then((m) => ({ default: m.VersionDiffDialog })),
 );
@@ -761,12 +766,16 @@ export function SignEnvelopeDetailPage() {
   const [filingCoverOpen, setFilingCoverOpen] = useState(false);
   const mountFilingCoverModal = useEverOpened(filingCoverOpen);
   const filingCoverTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [postSignHandoverOpen, setPostSignHandoverOpen] = useState(false);
+  const mountPostSignHandoverModal = useEverOpened(postSignHandoverOpen);
+  const postSignHandoverTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setDetailTab('documents');
     setDryRunOpen(false);
     setCoverSheetOpen(false);
     setFilingCoverOpen(false);
+    setPostSignHandoverOpen(false);
     setAddendumOpen(false);
     setCloneCounterpartyOpen(false);
     setStudioOpen(typeof window !== 'undefined' ? hasStudioQueryParam(window.location.search) : false);
@@ -3479,16 +3488,28 @@ export function SignEnvelopeDetailPage() {
               {t('coverSheet.openButton')}
             </Button>
             {envelope.status === 'completed' ? (
-              <Button
-                ref={filingCoverTriggerRef}
-                type="button"
-                variant="outline"
-                className="min-h-11"
-                onClick={() => setFilingCoverOpen(true)}
-                data-testid="sign-filing-cover-sheet-open-btn"
-              >
-                {t('filingCover.openButton')}
-              </Button>
+              <>
+                <Button
+                  ref={filingCoverTriggerRef}
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => setFilingCoverOpen(true)}
+                  data-testid="sign-filing-cover-sheet-open-btn"
+                >
+                  {t('filingCover.openButton')}
+                </Button>
+                <Button
+                  ref={postSignHandoverTriggerRef}
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => setPostSignHandoverOpen(true)}
+                  data-testid="sign-post-sign-handover-open-btn"
+                >
+                  {t('postSignHandover.openButton')}
+                </Button>
+              </>
             ) : null}
             {envelope.sourceKind !== 'external_archived' && signers.length > 0 ? (
               <Button
@@ -6122,7 +6143,7 @@ export function SignEnvelopeDetailPage() {
           open={studioOpen}
           onClose={() => setStudioOpen(false)}
           triggerRef={studioTriggerRef}
-          nestedDialogOpen={dryRunOpen || coverSheetOpen || filingCoverOpen || sendDialogOpen || sendLaterOpen || vyOpen}
+          nestedDialogOpen={dryRunOpen || coverSheetOpen || filingCoverOpen || postSignHandoverOpen || sendDialogOpen || sendLaterOpen || vyOpen}
           orgKey={noticeOrg ?? slug ?? 'default'}
           envelopeTitle={dirtyMetaFields.has('title') ? titleInput.trim() || envelope.title : envelope.title}
           pdfBytes={pdfQuery.data ?? null}
@@ -6245,6 +6266,18 @@ export function SignEnvelopeDetailPage() {
             envelope={coverSheetEnvelope}
             parties={signers}
             fields={detailQuery.data?.fields ?? []}
+            orgName={orgQuery.data?.name ?? null}
+          />
+        </Suspense>
+      ) : null}
+      {mountPostSignHandoverModal && coverSheetEnvelope && envelope.status === 'completed' ? (
+        <Suspense fallback={null}>
+          <PostSignHandoverModal
+            open={postSignHandoverOpen}
+            onOpenChange={setPostSignHandoverOpen}
+            triggerRef={postSignHandoverTriggerRef}
+            envelope={coverSheetEnvelope}
+            signers={signers}
             orgName={orgQuery.data?.name ?? null}
           />
         </Suspense>
