@@ -78,11 +78,11 @@ import {
 function renderWithProviders(locale: 'vi' | 'en', node: ReactNode): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
-    createElement(
-      QueryClientProvider,
-      { client: qc },
-      createElement(IntlProvider, { locale, messages: catalog(locale), timeZone: 'Asia/Ho_Chi_Minh' }, node),
-    ),
+    <QueryClientProvider client={qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
   );
 }
 
