@@ -503,6 +503,85 @@ describe('QrStandeePosterModal interactive switching & print fallback', () => {
       (window as unknown as { open?: unknown }).open = origOpen;
     }
   });
+
+  it('opens a CSP-safe blob tab linked to same-origin app stylesheets with no inline styles and revokes after 60s', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const origLocation = (window as unknown as { location?: unknown }).location;
+    const origOpen = (window as unknown as { open?: unknown }).open;
+    const origQuerySelectorAll = (document as unknown as { querySelectorAll?: unknown }).querySelectorAll;
+
+    const replaceSpy = vi.fn();
+    const popupStub = { opener: window as unknown, location: { replace: replaceSpy } };
+    const openSpy = vi.fn(() => popupStub);
+    let capturedBlob: Blob | null = null;
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      capturedBlob = obj as Blob;
+      return 'blob:standee-tab';
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    (window as unknown as { location?: unknown }).location = { origin: 'https://app.ludy.vn' };
+    (window as unknown as { open?: unknown }).open = openSpy;
+    (document as unknown as { querySelectorAll?: unknown }).querySelectorAll = (selector: string) => {
+      if (selector === 'link[rel="stylesheet"]') {
+        return [
+          { href: 'https://app.ludy.vn/assets/app.css', getAttribute: () => 'https://app.ludy.vn/assets/app.css' },
+          { href: 'https://evil.example/inject.css', getAttribute: () => 'https://evil.example/inject.css' },
+        ];
+      }
+      return [];
+    };
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        root.render(
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <QrStandeePosterModal
+              open
+              onOpenChange={() => undefined}
+              documentTitle="Phiếu lễ tân"
+              companyName="Spa An Nhiên"
+              publicHubUrl="https://app.ludy.vn/-/sign/p/spa-an-nhien"
+              defaultSize="a5"
+            />
+          </IntlProvider>,
+        );
+      });
+
+      await act(async () => {
+        byTestId(container, 'qr-standee-print-btn')?.dispatchEvent({ type: 'click', bubbles: true });
+      });
+
+      expect(openSpy).toHaveBeenCalledWith('', '_blank');
+      expect(createUrlSpy).toHaveBeenCalledTimes(1);
+      expect(popupStub.opener).toBeNull();
+      expect(replaceSpy).toHaveBeenCalledWith('blob:standee-tab');
+
+      const blob = capturedBlob as Blob | null;
+      expect(blob).not.toBeNull();
+      const tabHtml = await blob!.text();
+      expect(tabHtml).toContain('<link rel="stylesheet" href="https://app.ludy.vn/assets/app.css" />');
+      expect(tabHtml).not.toContain('evil.example');
+      expect(tabHtml).toContain('sign-standee-poster-a5');
+      expect(tabHtml).toContain('sign-standee-print-tip');
+      expect(tabHtml).not.toContain('<style>');
+      expect(tabHtml).not.toContain('style="');
+
+      vi.advanceTimersByTime(60_000);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:standee-tab');
+    } finally {
+      vi.useRealTimers();
+      (window as unknown as { location?: unknown }).location = origLocation;
+      (window as unknown as { open?: unknown }).open = origOpen;
+      (document as unknown as { querySelectorAll?: unknown }).querySelectorAll = origQuerySelectorAll;
+    }
+  });
 });
 
 describe('standeePoster i18n parity & copy-ratchet', () => {

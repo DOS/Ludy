@@ -17,6 +17,7 @@ import {
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { safeQrSvgPath } from '../../lib/qr-svg.ts';
+import { sameOriginStylesheetHrefs } from '../../lib/sign-completion-handoff.ts';
 import {
   escapeHtml,
   sanitizeAccentColor,
@@ -97,11 +98,32 @@ export interface QrStandeePosterHtmlInput {
   locale: StandeePosterLocale;
   accentColor?: string | null | undefined;
   deskNote?: string | null | undefined;
+  /** Same-origin stylesheet URLs filtered with sameOriginStylesheetHrefs for blob: tab CSP support. */
+  stylesheetHrefs?: readonly string[] | undefined;
+  /** Include inline <style> block for standalone downloaded HTML files (omitted for CSP-strict blob: tabs when stylesheetHrefs are linked). */
+  includeInlineStyle?: boolean | undefined;
+}
+
+function currentStylesheetHrefs(): string[] {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return [];
+  const origin = window.location?.origin;
+  if (!origin || typeof document.querySelectorAll !== 'function') return [];
+  try {
+    const links = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'));
+    const hrefs = links
+      .map((link) => link.href || link.getAttribute('href') || '')
+      .filter((href): href is string => href.length > 0);
+    return sameOriginStylesheetHrefs(hrefs, origin);
+  } catch {
+    return [];
+  }
 }
 
 /**
  * Generates a self-contained, zero-script, 1-page printable A4 or A5 desk standee HTML document.
- * Strict HTML/CSS sanitization prevents XSS, and fallback link text never includes #<token> secrets.
+ * In blob: tabs (which inherit style-src 'self' with no 'unsafe-inline'), styling is provided by
+ * same-origin app stylesheet links plus Tailwind utility classes and named @page rules in styles.css.
+ * Downloaded offline HTML files include an inline <style> fallback.
  */
 export function buildQrStandeePosterHtml(input: QrStandeePosterHtmlInput): string {
   const locale: StandeePosterLocale = input.locale === 'en' ? 'en' : 'vi';
@@ -114,6 +136,8 @@ export function buildQrStandeePosterHtml(input: QrStandeePosterHtmlInput): strin
   const deskNote = sanitizeLine(input.deskNote);
   const fallbackLink = formatStandeeFallbackLink(input.fallbackUrl ?? input.signingUrl);
   const instructions = getStandeePosterInstructions(locale);
+  const stylesheetHrefs = (input.stylesheetHrefs ?? []).filter((href) => /^https?:\/\//i.test(href));
+  const includeInlineStyle = input.includeInlineStyle ?? stylesheetHrefs.length === 0;
 
   const safePath = SAFE_QR_PATH_RE.test(input.qrSvgPath) ? input.qrSvgPath : '';
   const safeViewBoxSize =
@@ -149,13 +173,12 @@ export function buildQrStandeePosterHtml(input: QrStandeePosterHtmlInput): strin
       ? `${docTitle} - ${paperSize.toUpperCase()} QR Standee`
       : `${docTitle} - Standee QR ${paperSize.toUpperCase()}`;
 
-  return `<!DOCTYPE html>
-<html lang="${locale}">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(htmlTitle)}</title>
-  <style>
+  const linkTags = stylesheetHrefs
+    .map((href) => `  <link rel="stylesheet" href="${escapeHtml(href)}" />`)
+    .join('\n');
+
+  const inlineStyleBlock = includeInlineStyle
+    ? `  <style>
     ${pageCss}
     :root {
       color-scheme: light;
@@ -179,7 +202,7 @@ export function buildQrStandeePosterHtml(input: QrStandeePosterHtmlInput): strin
     body {
       padding: 16px;
     }
-    .print-tip {
+    .sign-standee-print-tip {
       max-width: ${isA4 ? '186mm' : '132mm'};
       margin: 0 auto 14px;
       padding: 10px 14px;
@@ -208,9 +231,9 @@ export function buildQrStandeePosterHtml(input: QrStandeePosterHtmlInput): strin
       page-break-inside: avoid;
     }
     .accent-bar {
+      display: block;
       height: ${isA4 ? '14px' : '10px'};
       width: 100%;
-      background: var(--accent);
       flex-shrink: 0;
     }
     .poster-header {
@@ -299,7 +322,7 @@ export function buildQrStandeePosterHtml(input: QrStandeePosterHtmlInput): strin
         padding: 0;
         background: Canvas;
       }
-      .print-tip {
+      .sign-standee-print-tip {
         display: none;
       }
       .poster-page {
@@ -310,35 +333,55 @@ export function buildQrStandeePosterHtml(input: QrStandeePosterHtmlInput): strin
         border-radius: 0;
       }
     }
-  </style>
-</head>
-<body>
-  <div class="print-tip">${escapeHtml(printTip)}</div>
-  <main class="poster-page" data-paper-size="${paperSize}">
-    <div class="accent-bar" aria-hidden="true"></div>
-    <header class="poster-header">
-      <p class="company-name">${escapeHtml(company)}</p>
+  </style>`
+    : '';
+
+  const posterSizeClass = isA4 ? 'sign-standee-poster-a4 max-w-[186mm]' : 'sign-standee-poster-a5 max-w-[132mm]';
+  const tipWidthClass = isA4 ? 'max-w-[186mm]' : 'max-w-[132mm]';
+  const accentBarClass = isA4 ? 'accent-bar block h-3.5 w-full shrink-0' : 'accent-bar block h-2.5 w-full shrink-0';
+  const titleClass = isA4
+    ? 'doc-title m-0 text-3xl font-extrabold leading-tight text-foreground'
+    : 'doc-title m-0 text-xl font-extrabold leading-tight text-foreground';
+  const stepsClass = isA4
+    ? 'steps m-0 flex w-full max-w-md list-none flex-col gap-2 rounded-xl border border-border bg-muted/40 px-5 py-3.5 text-left text-base text-foreground'
+    : 'steps m-0 flex w-full max-w-xs list-none flex-col gap-1.5 rounded-xl border border-border bg-muted/40 px-3.5 py-2.5 text-left text-xs text-foreground';
+
+  return `<!DOCTYPE html>
+<html lang="${locale}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(htmlTitle)}</title>
+${linkTags ? `${linkTags}\n` : ''}${inlineStyleBlock ? `${inlineStyleBlock}\n` : ''}</head>
+<body class="m-0 bg-muted/30 p-4 text-foreground antialiased print:bg-background print:p-0">
+  <div class="sign-standee-print-tip ${tipWidthClass} mx-auto mb-3.5 rounded-lg border border-border bg-card px-4 py-2.5 text-center text-xs text-muted-foreground print:hidden">${escapeHtml(printTip)}</div>
+  <main class="poster-page ${posterSizeClass} mx-auto flex w-full flex-col justify-between overflow-hidden rounded-2xl border border-border bg-card text-center print:max-w-none print:rounded-none" data-paper-size="${paperSize}">
+    <svg class="${accentBarClass}" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
+      <rect width="100" height="4" fill="${safeAccent}"/>
+    </svg>
+    <header class="poster-header px-6 pt-5 pb-2">
+      <p class="company-name m-0 text-base font-bold tracking-wide text-foreground">${escapeHtml(company)}</p>
     </header>
-    <section class="poster-body">
-      <h1 class="doc-title">${escapeHtml(docTitle)}</h1>
-      <p class="subtitle">${escapeHtml(subtitle)}</p>
-      <div class="qr-frame">
+    <section class="poster-body flex flex-col items-center gap-3 px-6 py-3">
+      <h1 class="${titleClass}">${escapeHtml(docTitle)}</h1>
+      <p class="subtitle m-0 max-w-md text-sm text-muted-foreground">${escapeHtml(subtitle)}</p>
+      <div class="qr-frame inline-flex items-center justify-center rounded-2xl border-2 border-border bg-image-surface p-3">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${safeViewBoxSize} ${safeViewBoxSize}" width="${qrPx}" height="${qrPx}" role="img" aria-label="${escapeHtml(qrAria)}" shape-rendering="crispEdges">
-          <rect width="100%" height="100%" fill="${QR_BG_HEX}"/>
+          <rect width="100%" height="100%" fill="${QR_BG_HEX}" stroke="${safeAccent}" stroke-width="0.4"/>
           <path d="${safePath}" fill="${QR_FG_HEX}"/>
         </svg>
       </div>
-      <ol class="steps">
+      <ol class="${stepsClass}">
         ${instructions.map((step) => `<li>${escapeHtml(step)}</li>`).join('\n        ')}
       </ol>
     </section>
-    <footer class="poster-footer">
+    <footer class="poster-footer flex flex-col gap-1 border-t border-border bg-muted/30 px-5 py-3">
       ${
         fallbackLink
-          ? `<div class="fallback-link"><span class="fallback-label">${escapeHtml(fallbackLabel)}</span>${escapeHtml(fallbackLink)}</div>`
-          : `<div class="desk-note">${escapeHtml(staffHelpText)}</div>`
+          ? `<div class="fallback-link break-all text-xs font-semibold text-foreground"><span class="fallback-label mr-1.5 font-medium text-muted-foreground">${escapeHtml(fallbackLabel)}</span>${escapeHtml(fallbackLink)}</div>`
+          : `<div class="desk-note text-xs text-muted-foreground">${escapeHtml(staffHelpText)}</div>`
       }
-      ${deskNote ? `<div class="desk-note">${escapeHtml(deskNote)}</div>` : ''}
+      ${deskNote ? `<div class="desk-note text-xs text-muted-foreground">${escapeHtml(deskNote)}</div>` : ''}
     </footer>
   </main>
 </body>
@@ -438,7 +481,8 @@ export function QrStandeePosterModal({
   const handlePrint = () => {
     if (!qr?.ok || !activeUrl) return;
 
-    const html = buildQrStandeePosterHtml({
+    const stylesheetHrefs = currentStylesheetHrefs();
+    const baseInput: QrStandeePosterHtmlInput = {
       companyName: displayCompany,
       documentTitle,
       signingUrl: activeUrl,
@@ -449,19 +493,29 @@ export function QrStandeePosterModal({
       locale: posterLocale,
       accentColor: safeAccent,
       deskNote: deskNote.trim() || null,
-    });
+    };
 
     if (onPrintHtml) {
+      const html = buildQrStandeePosterHtml({
+        ...baseInput,
+        stylesheetHrefs,
+        includeInlineStyle: stylesheetHrefs.length === 0,
+      });
       onPrintHtml(html, paperSize);
       return;
     }
 
     if (typeof window === 'undefined' || typeof URL === 'undefined') return;
 
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const blobUrl = URL.createObjectURL(blob);
     const win = window.open('', '_blank');
     if (win) {
+      const tabHtml = buildQrStandeePosterHtml({
+        ...baseInput,
+        stylesheetHrefs,
+        includeInlineStyle: stylesheetHrefs.length === 0,
+      });
+      const tabBlob = new Blob([tabHtml], { type: 'text/html;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(tabBlob);
       try {
         win.opener = null;
       } catch {
@@ -475,15 +529,21 @@ export function QrStandeePosterModal({
       return;
     }
 
+    const downloadHtml = buildQrStandeePosterHtml({
+      ...baseInput,
+      includeInlineStyle: true,
+    });
+    const downloadBlob = new Blob([downloadHtml], { type: 'text/html;charset=utf-8' });
+    const downloadUrl = URL.createObjectURL(downloadBlob);
     const anchor = document.createElement('a');
-    anchor.href = blobUrl;
+    anchor.href = downloadUrl;
     anchor.download = `ludy-standee-${paperSize}-${fileSlug}.html`;
     anchor.style.display = 'none';
     document.body.appendChild(anchor);
     anchor.click();
     anchor.parentNode?.removeChild(anchor);
     setTimeout(() => {
-      URL.revokeObjectURL(blobUrl);
+      URL.revokeObjectURL(downloadUrl);
     }, 1000);
     toast(t('printFallbackToast'), 'success');
   };
