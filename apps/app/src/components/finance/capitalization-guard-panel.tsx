@@ -23,12 +23,16 @@ import {
 } from '@ludy/kernel-contract';
 import {
   money,
+  resolveLegalCitation,
   sum,
   type LegalCitationId,
 } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import {
   Table,
   TableBody,
@@ -45,6 +49,15 @@ import { CardSkeleton, ErrorText, LoadError, MoneyText, PeekSheet } from '../ui.
 import { normalizeOrgCurrency, useOrgCurrency } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import {
+  buildCapitalizationGuardCsv,
+  capitalizationGuardCsvFilename,
+  computeCapitalizationFilteredRiskTotals,
+  downloadCapitalizationGuardCsv,
+  resolveCapitalizationDocRef,
+  selectCapitalizationCandidates,
+  type CapitalizationGuardSortOrder,
+} from '../../lib/capitalization-guard-csv.ts';
 import type { FixedAssetKind } from '../../lib/fixed-assets.ts';
 import { formatDate, formatMoney } from '../../lib/format.ts';
 import { scrollBehavior } from '../../lib/media.ts';
@@ -146,12 +159,7 @@ export function formatCandidateDocumentRef(
   candidate: Pick<CapitalizationGuardCandidate, 'invoiceSeries' | 'invoiceNumber' | 'lineNo'>,
   journalLineFallback?: string,
 ): string {
-  const num = candidate.invoiceNumber?.trim() ?? '';
-  if (num !== '') {
-    const series = candidate.invoiceSeries?.trim() ?? '';
-    return series !== '' ? `${series}-${num}` : num;
-  }
-  return journalLineFallback ?? `#${candidate.lineNo}`;
+  return resolveCapitalizationDocRef(candidate, journalLineFallback);
 }
 
 function fnv1a32(input: string, seed: number): number {
@@ -311,14 +319,24 @@ export function CapitalizationGuardPanel({
   const headingId = useId();
   const legalSheetId = useId();
   const reclassSheetId = useId();
+  const searchInputId = useId();
+  const sortSelectId = useId();
   const sectionRef = useRef<HTMLElement | null>(null);
   const legalTriggerRef = useRef<HTMLButtonElement | null>(null);
   const reclassTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const activeScope = `${slug}|${entity.legalEntityId ?? ''}|${period ?? ''}|${fullYear ?? ''}`;
   const activeScopeRef = useRef(activeScope);
   activeScopeRef.current = activeScope;
 
   const [severityFilter, setSeverityFilter] = useState<CapitalizationSeverityFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortOrder, setSortOrder] = useState<CapitalizationGuardSortOrder>('exposure_desc');
+  const [csvStatus, setCsvStatus] = useState<{
+    readonly kind: 'exported' | 'failed';
+    readonly count: number;
+    readonly seq: number;
+  } | null>(null);
   const [legalDrawer, setLegalDrawer] = useState<ActiveLegalDrawerState | null>(null);
   const [reclassDrawer, setReclassDrawer] = useState<ActiveReclassDrawerState | null>(null);
   const [submittedProposals, setSubmittedProposals] = useState<Readonly<Record<string, string>>>({});
@@ -423,11 +441,17 @@ export function CapitalizationGuardPanel({
   const requestResetRef = useRef(requestMutation.reset);
   requestResetRef.current = requestMutation.reset;
 
-  // Reset transient drawers, mutation state, and submitted cache when switching org, legal entity, period, or year.
+  // Reset transient drawers, filters, sort, CSV status, mutation state, and submitted cache when switching org, legal entity, period, or year.
   useEffect(() => {
     setLegalDrawer(null);
     setReclassDrawer(null);
     setSeverityFilter('all');
+    setSearchQuery('');
+    setSortOrder('exposure_desc');
+    setCsvStatus(null);
+    if (searchInputRef.current) {
+      searchInputRef.current.value = '';
+    }
     setSubmittedProposals({});
     requestResetRef.current();
   }, [slug, entity.legalEntityId, period, fullYear]);
@@ -524,6 +548,26 @@ export function CapitalizationGuardPanel({
       (isInternationalRegime(report.regime) || report.localizationPack === 'global'));
   const panelTitle = isGlobal ? t('global.title') : t('title');
 
+  const visibleCandidates = useMemo(() => {
+    if (!report) return [];
+    return selectCapitalizationCandidates(report.candidates, {
+      severity: severityFilter,
+      query: searchQuery,
+      sortOrder,
+      journalLineLabel: (lineNo) => t('journalLineRef', { line: String(lineNo) }),
+    });
+  }, [report, severityFilter, searchQuery, sortOrder, t]);
+
+  const filteredTotals = useMemo(() => {
+    if (!report) return null;
+    return computeCapitalizationFilteredRiskTotals({
+      allCandidates: report.candidates,
+      visibleCandidates,
+      reportTotalAtRisk: report.summary.totalAtRiskVnd,
+      bookCurrency,
+    });
+  }, [report, visibleCandidates, bookCurrency]);
+
   if (baseQuery.isError) {
     return (
       <section
@@ -573,7 +617,7 @@ export function CapitalizationGuardPanel({
   const tscdThresholdText = formatMoney(report.thresholds.tscdMinVnd, locale, bookCurrency);
   const prepaidMinText = formatMoney(report.thresholds.prepaidMinVnd, locale, bookCurrency);
   const hasCandidates = report.candidates.length > 0;
-  const visibleCandidates = filterCandidatesBySeverity(report.candidates, severityFilter);
+  const hasActiveFilters = severityFilter !== 'all' || searchQuery.trim() !== '';
   const aiUsed = report.ai === 'used';
   const activeReclassProposal = reclassDrawer?.candidate.reclassificationProposal ?? null;
   const activeReclassBalanced = activeReclassProposal
@@ -585,6 +629,162 @@ export function CapitalizationGuardPanel({
   const activeCreatedProposalId = reclassDrawer
     ? resolvePendingProposalId(reclassDrawer.candidate)
     : null;
+
+  const resolveSeverityLabel = (severity: CapitalizationSeverity): string =>
+    severity === 'high'
+      ? isGlobal
+        ? t('global.severity.high', { threshold: tscdThresholdText })
+        : t('severity.high')
+      : isGlobal
+        ? t('global.severity.medium', {
+            min: prepaidMinText,
+            max: tscdThresholdText,
+          })
+        : t('severity.medium');
+
+  const resolveVerdictLabel = (candidate: CapitalizationGuardCandidate): string =>
+    isGlobal
+      ? candidate.classification.verdict === 'tscd_211_213'
+        ? t('global.verdicts.tscd_211_213', { accounts: fixedAssetAccountsLabel })
+        : candidate.classification.verdict === 'prepaid_242'
+          ? t('global.verdicts.prepaid_242', { account: prepaidAccountLabel })
+          : t('global.verdicts.valid_period_service')
+      : t(`verdicts.${candidate.classification.verdict}`);
+
+  const resolvePolicyRefLabel = (candidate: CapitalizationGuardCandidate): string => {
+    if (isGlobal) {
+      return candidate.kind === 'tscd_candidate'
+        ? t('global.policyRef.fixedAsset', {
+            standard: policyStandardLabel,
+            threshold: tscdThresholdText,
+          })
+        : t('global.policyRef.prepaid', {
+            standard: policyStandardLabel,
+            min: prepaidMinText,
+          });
+    }
+    try {
+      return resolveLegalCitation(candidate.legalRefId, candidate.entryDate).citation.shortCode;
+    } catch {
+      return candidate.legalRefId;
+    }
+  };
+
+  const handleClearFilters = () => {
+    setSeverityFilter('all');
+    setSearchQuery('');
+    setCsvStatus(null);
+    if (searchInputRef.current) {
+      searchInputRef.current.value = '';
+      if (typeof searchInputRef.current.focus === 'function') {
+        searchInputRef.current.focus();
+      }
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (!orgMatchesSlug) return;
+    // Read live input value synchronously at click time so rapid typing + export never lags behind React state.
+    const liveQuery = searchInputRef.current ? searchInputRef.current.value : searchQuery;
+    const liveCandidates = selectCapitalizationCandidates(report.candidates, {
+      severity: severityFilter,
+      query: liveQuery,
+      sortOrder,
+      journalLineLabel: (lineNo) => t('journalLineRef', { line: String(lineNo) }),
+    });
+    if (liveCandidates.length === 0) return;
+
+    const liveTotals = computeCapitalizationFilteredRiskTotals({
+      allCandidates: report.candidates,
+      visibleCandidates: liveCandidates,
+      reportTotalAtRisk: report.summary.totalAtRiskVnd,
+      bookCurrency,
+    });
+
+    const csv = buildCapitalizationGuardCsv({
+      report,
+      candidates: liveCandidates,
+      totals: liveTotals,
+      bookCurrency,
+      journalLineLabel: (lineNo) => t('journalLineRef', { line: String(lineNo) }),
+      labels: {
+        headers: {
+          entryDate: t('csv.headers.entryDate'),
+          documentRef: t('csv.headers.documentRef'),
+          party: t('csv.headers.party'),
+          expenseAccount: t('csv.headers.expenseAccount'),
+          suggestedAssetAccount: t('csv.headers.suggestedAssetAccount'),
+          description: t('csv.headers.description'),
+          severity: t('csv.headers.severity'),
+          verdict: t('csv.headers.verdict'),
+          classificationSource: t('csv.headers.classificationSource'),
+          usefulLifeMonths: t('csv.headers.usefulLifeMonths'),
+          currency: t('csv.headers.currency'),
+          netAmount: t('csv.headers.netAmount'),
+          reclassificationAmount: t('csv.headers.reclassificationAmount'),
+          policyRef: t('csv.headers.policyRef'),
+          proposalStatus: t('csv.headers.proposalStatus'),
+          reason: t('csv.headers.reason'),
+        },
+        sources: {
+          ai: t('csv.sources.ai'),
+          deterministic: t('csv.sources.deterministic'),
+        },
+        summaryRows: {
+          filteredSubtotal: t('csv.summaryRows.filteredSubtotal', {
+            count: String(liveCandidates.length),
+          }),
+          totalReportRisk: t('csv.summaryRows.totalReportRisk', {
+            count: String(report.candidates.length),
+          }),
+          truncatedWarning: report.summary.truncated
+            ? t('csv.summaryRows.truncatedWarning', { count: String(report.candidates.length) })
+            : undefined,
+        },
+        severityLabel: resolveSeverityLabel,
+        verdictLabel: resolveVerdictLabel,
+        policyRefLabel: resolvePolicyRefLabel,
+        proposalStatusLabel: (candidate) =>
+          resolvePendingProposalId(candidate)
+            ? t('csv.proposalStatuses.pending')
+            : t('csv.proposalStatuses.notProposed'),
+      },
+    });
+
+    const filename = capitalizationGuardCsvFilename({
+      orgSlug: slug,
+      fromDate: report.fromDate,
+      toDate: report.toDate,
+      severity: severityFilter,
+      sortOrder,
+      partial: report.summary.truncated,
+    });
+
+    if (downloadCapitalizationGuardCsv(filename, csv)) {
+      setCsvStatus((prev) => ({
+        kind: 'exported',
+        count: liveCandidates.length,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    } else {
+      setCsvStatus((prev) => ({
+        kind: 'failed',
+        count: 0,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    }
+  };
+
+  const csvDisabled = !orgMatchesSlug || visibleCandidates.length === 0;
+  const csvButtonLabel = report.summary.truncated
+    ? t('csv.exportPartialButton')
+    : t('csv.exportButton');
+  const csvButtonAria = report.summary.truncated
+    ? t('csv.exportPartialButtonAria', {
+        count: String(visibleCandidates.length),
+        total: String(report.candidates.length),
+      })
+    : t('csv.exportButtonAria', { count: String(visibleCandidates.length) });
 
   return (
     <section
@@ -711,14 +911,37 @@ export function CapitalizationGuardPanel({
                 </div>
               )}
             </div>
-            <div className="text-right">
-              <span className="block text-xs text-muted-foreground">{t('totalAtRisk')}</span>
-              <MoneyText
-                className="text-sm font-semibold text-foreground"
-                data-testid="cap-guard-total-at-risk"
-              >
-                {formatMoney(report.summary.totalAtRiskVnd, locale, bookCurrency)}
-              </MoneyText>
+            <div className="flex flex-wrap items-start gap-x-5 gap-y-2 sm:justify-end">
+              {filteredTotals && (
+                <div className="min-w-0 sm:text-right" data-testid="cap-guard-filtered-risk-block">
+                  <span className="block text-xs text-muted-foreground">
+                    {t('filteredTotal.label')}
+                  </span>
+                  <MoneyText
+                    className="text-sm font-semibold text-foreground tabular-nums"
+                    data-testid="cap-guard-filtered-risk-total"
+                  >
+                    {formatMoney(filteredTotals.filteredRiskTotal, locale, bookCurrency)}
+                  </MoneyText>
+                  <span
+                    className="block text-xs text-muted-foreground tabular-nums"
+                    data-testid="cap-guard-filtered-risk-share"
+                  >
+                    {t('filteredTotal.shareOfTotal', {
+                      percent: filteredTotals.shareOfTotalPercent,
+                    })}
+                  </span>
+                </div>
+              )}
+              <div className="min-w-0 sm:text-right">
+                <span className="block text-xs text-muted-foreground">{t('totalAtRisk')}</span>
+                <MoneyText
+                  className="text-sm font-semibold text-foreground tabular-nums"
+                  data-testid="cap-guard-total-at-risk"
+                >
+                  {formatMoney(report.summary.totalAtRiskVnd, locale, bookCurrency)}
+                </MoneyText>
+              </div>
             </div>
           </div>
 
@@ -768,7 +991,10 @@ export function CapitalizationGuardPanel({
                   aria-pressed={active}
                   disabled={!active && item.count === 0}
                   className="h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2"
-                  onClick={() => setSeverityFilter(item.key)}
+                  onClick={() => {
+                    setSeverityFilter(item.key);
+                    setCsvStatus(null);
+                  }}
                   data-testid={`cap-guard-filter-${item.key}`}
                 >
                   {item.label}
@@ -777,12 +1003,141 @@ export function CapitalizationGuardPanel({
             })}
           </div>
 
+          <div
+            className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-end"
+            data-testid="cap-guard-toolbar"
+          >
+            <div className="min-w-0 flex-1 sm:min-w-56 sm:max-w-sm">
+              <Label htmlFor={searchInputId} className="text-xs text-muted-foreground">
+                {t('search.label')}
+              </Label>
+              <Input
+                ref={searchInputRef}
+                id={searchInputId}
+                type="search"
+                value={searchQuery}
+                maxLength={120}
+                placeholder={t('search.placeholder')}
+                className="mt-1 min-h-11 w-full bg-background"
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCsvStatus(null);
+                }}
+                data-testid="cap-guard-search-input"
+              />
+            </div>
+
+            <div className="w-full sm:w-56">
+              <Label htmlFor={sortSelectId} className="text-xs text-muted-foreground">
+                {t('sort.label')}
+              </Label>
+              <NativeSelect
+                id={sortSelectId}
+                value={sortOrder}
+                onChange={(e) => {
+                  setSortOrder(e.target.value as CapitalizationGuardSortOrder);
+                  setCsvStatus(null);
+                }}
+                className="mt-1 w-full bg-background [&_select]:min-h-11"
+                data-testid="cap-guard-sort-select"
+              >
+                <NativeSelectOption value="exposure_desc">
+                  {t('sort.exposureDesc')}
+                </NativeSelectOption>
+                <NativeSelectOption value="entry_date_desc">
+                  {t('sort.entryDateDesc')}
+                </NativeSelectOption>
+                <NativeSelectOption value="entry_date_asc">
+                  {t('sort.entryDateAsc')}
+                </NativeSelectOption>
+              </NativeSelect>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+              {hasActiveFilters && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2"
+                  onClick={handleClearFilters}
+                  data-testid="cap-guard-clear-filters"
+                >
+                  {t('search.clear')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={csvDisabled}
+                aria-label={csvButtonAria}
+                className="h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2 focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={handleExportCsv}
+                data-testid="cap-guard-export-csv"
+              >
+                {csvButtonLabel}
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <p
+              className="text-muted-foreground tabular-nums"
+              data-testid="cap-guard-showing-count"
+            >
+              {t('search.showingCount', {
+                shown: String(visibleCandidates.length),
+                total: String(report.candidates.length),
+              })}
+            </p>
+            <p
+              role="status"
+              aria-live="polite"
+              className={cn(
+                'tabular-nums',
+                csvStatus?.kind === 'failed' ? 'text-destructive' : 'text-success',
+              )}
+              data-testid="cap-guard-csv-status"
+            >
+              {orgMatchesSlug && csvStatus !== null ? (
+                <span key={csvStatus.seq}>
+                  {csvStatus.kind === 'exported'
+                    ? t('csv.exportedStatus', { count: String(csvStatus.count) })
+                    : t('csv.exportFailedStatus')}
+                </span>
+              ) : (
+                ''
+              )}
+            </p>
+          </div>
+
           {!canReclassify && (
             <p className="text-xs text-muted-foreground" data-testid="cap-guard-readonly-notice">
               {t('readOnlyNotice')}
             </p>
           )}
 
+          {visibleCandidates.length === 0 ? (
+            <div
+              role="status"
+              className="rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground"
+              data-testid="cap-guard-no-match"
+            >
+              <p className="font-medium text-foreground">{t('search.noMatchTitle')}</p>
+              <p className="mt-1">{t('search.noMatchHint')}</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="mt-3 h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2"
+                onClick={handleClearFilters}
+                data-testid="cap-guard-no-match-clear"
+              >
+                {t('search.clear')}
+              </Button>
+            </div>
+          ) : (
           <ul className="space-y-2.5" data-testid="cap-guard-candidate-list">
             {visibleCandidates.map((candidate) => {
               const isAiClassification = candidate.classification.source === 'ai';
@@ -794,13 +1149,7 @@ export function CapitalizationGuardPanel({
               const legalExpanded = legalDrawer?.candidateKey === candidate.candidateKey;
               const reclassExpanded =
                 reclassDrawer?.candidate.candidateKey === candidate.candidateKey;
-              const verdictLabel = isGlobal
-                ? candidate.classification.verdict === 'tscd_211_213'
-                  ? t('global.verdicts.tscd_211_213', { accounts: fixedAssetAccountsLabel })
-                  : candidate.classification.verdict === 'prepaid_242'
-                    ? t('global.verdicts.prepaid_242', { account: prepaidAccountLabel })
-                    : t('global.verdicts.valid_period_service')
-                : t(`verdicts.${candidate.classification.verdict}`);
+              const verdictLabel = resolveVerdictLabel(candidate);
 
               return (
                 <li
@@ -816,16 +1165,7 @@ export function CapitalizationGuardPanel({
                           variant={candidate.severity === 'high' ? 'destructive' : 'warning'}
                           className="h-auto max-w-full whitespace-normal text-left leading-snug"
                         >
-                          {candidate.severity === 'high'
-                            ? isGlobal
-                              ? t('global.severity.high', { threshold: tscdThresholdText })
-                              : t('severity.high')
-                            : isGlobal
-                              ? t('global.severity.medium', {
-                                  min: prepaidMinText,
-                                  max: tscdThresholdText,
-                                })
-                              : t('severity.medium')}
+                          {resolveSeverityLabel(candidate.severity)}
                         </Badge>
                         <Badge
                           variant={verdictBadgeVariant(
@@ -982,6 +1322,7 @@ export function CapitalizationGuardPanel({
               );
             })}
           </ul>
+          )}
 
           {report.summary.truncated && (
             <p className="text-xs text-muted-foreground" data-testid="cap-guard-truncated-note">
