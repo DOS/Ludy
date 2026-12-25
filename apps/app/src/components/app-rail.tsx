@@ -51,8 +51,10 @@ type RailLayout = 'icon' | 'stacked' | 'row';
 const RAIL_ITEM_CLASS: Record<RailLayout, string> = {
   // Mobile drawer: icon only, 44px targets; the names are in the menu beside it.
   icon: 'min-h-[44px] min-w-[44px] justify-center',
-  // Collapsed desktop rail: generous vertical breathing room like Lark/Slack (#11755, #12674).
-  stacked: 'min-h-[54px] w-full flex-col justify-center gap-1 px-1 py-1.5 focus-visible:ring-inset',
+  // Collapsed desktop rail: generous vertical breathing room like Lark/Slack (#11755, #12674),
+  // compacting smoothly on short laptop viewports (<= 820px tall, e.g. 1366x768) so all apps fit above the fold.
+  stacked:
+    'min-h-[54px] w-full flex-col justify-center gap-1 px-1 py-1.5 focus-visible:ring-inset [@media(max-height:820px)]:min-h-[50px] [@media(max-height:820px)]:gap-0.5 [@media(max-height:820px)]:py-0.5',
   // Expanded desktop rail.
   row: 'h-10 w-full gap-3 px-2.5',
 };
@@ -112,7 +114,7 @@ function RailItemBody({
       <>
         <span
           className={cn(
-            'relative flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors motion-reduce:transition-none',
+            'relative flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors motion-reduce:transition-none [@media(max-height:820px)]:size-7',
             isSelected
               ? 'bg-primary/12 text-primary dark:bg-primary/25 dark:text-primary'
               : 'text-muted-foreground group-hover:bg-foreground/[0.06] group-hover:text-foreground',
@@ -121,7 +123,7 @@ function RailItemBody({
           {icon}
           {badge}
         </span>
-        <span className="w-full truncate text-center text-xs leading-4 font-medium tracking-[-0.01em]">
+        <span className="w-full truncate text-center text-xs leading-[14px] font-medium tracking-[-0.01em]">
           {label}
         </span>
       </>
@@ -386,7 +388,11 @@ export function AppRail({
         className={cn(
           'flex flex-1 flex-col',
           !isDrawer && 'min-h-0 overflow-y-auto overscroll-contain scroll-smooth',
-          isDrawer ? 'items-center gap-1' : isCollapsed ? 'gap-1.5 px-1.5 py-2.5 [scrollbar-width:none]' : 'gap-1 p-2',
+          isDrawer
+            ? 'items-center gap-1'
+            : isCollapsed
+              ? 'gap-1.5 px-1.5 py-2.5 [@media(max-height:820px)]:gap-0.5 [@media(max-height:820px)]:py-1.5'
+              : 'gap-1 p-2',
         )}
       >
         <Tooltip>
@@ -565,7 +571,12 @@ export function AppRail({
       </div>
 
       {!isDrawer && (
-        <div className={cn('flex shrink-0 flex-col border-t border-sidebar-border/60', isCollapsed ? 'gap-1.5 px-1.5 py-2.5' : 'gap-1 p-2')}>
+        <div
+          className={cn(
+            'flex shrink-0 flex-col border-t border-sidebar-border/60',
+            isCollapsed ? 'gap-1.5 px-1.5 py-2.5 [@media(max-height:820px)]:gap-0.5 [@media(max-height:820px)]:py-1.5' : 'gap-1 p-2',
+          )}
+        >
           {ADMIN_ITEMS.map((item) => {
             const label = t(item.label);
             if (item.to !== '/$slug/settings') {

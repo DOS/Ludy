@@ -266,7 +266,8 @@ function isTasksPath(pathname: string): boolean {
   return rel === 'tasks' || Boolean(rel?.startsWith('tasks/'));
 }
 
-const SIDEBAR_ACTIVE_PILL_CLASS = 'bg-primary/10 font-medium text-primary dark:bg-foreground/10 dark:text-foreground';
+const SIDEBAR_ACTIVE_PILL_CLASS =
+  'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground';
 
 const sidebarRowClass = (active: boolean) =>
   cn(

@@ -124,7 +124,7 @@ describe('Unified desktop sub-sidebar width and Settings non-clipping (#11740, #
     // Desktop nav rows use 36px height (md:min-h-9) while keeping 44px mobile targets (min-h-11) and crisp active pill (#12674).
     expect(teamworkHtml).toContain('md:min-h-9');
     expect(teamworkHtml).toContain('min-h-11');
-    expect(teamworkHtml).toContain('bg-primary/10 font-medium text-primary dark:bg-foreground/10 dark:text-foreground');
+    expect(teamworkHtml).toContain('bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground');
   });
 
   it('applies single-column min-w-0 grid constraints and text wrapping on /{org}/settings', () => {
