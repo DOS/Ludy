@@ -226,15 +226,15 @@ export const coworkerEntitlementManageCheck = defineQuery({
   name: 'kernel.coworker.entitlement.manage_check',
   input: z.object({ coworkerKey: zCoworkerKey }),
   access: ADMIN_ROLES,
-  handler: async (ctx, input): Promise<{ entitlement: CoworkerEntitlementView | null }> => {
+  handler: async (ctx, input): Promise<{ entitlement: CoworkerEntitlementView | null; removalPending: boolean }> => {
     requireUser(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
-      .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by'])
+      .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'removal_pending', 'updated_at', 'updated_by'])
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', input.coworkerKey)
       .executeTakeFirst();
-    return { entitlement: row ? toEntitlementView(row) : null };
+    return { entitlement: row ? toEntitlementView(row) : null, removalPending: row?.removal_pending === true };
   },
 });
 
@@ -301,6 +301,12 @@ export const coworkerEntitlementSet = defineCommand({
         .forUpdate()
         .executeTakeFirst();
 
+      if (current && current.status === 'disabled' && input.onlyIfStatus === 'disabled' && input.status === 'disabled') {
+        // Guard against wiping a brand-new external_agent_id recorded by a concurrent enable while this disable's GET/DELETE was in flight.
+        if ((current.external_agent_id ?? null) !== (input.deletedAgentId ?? null)) {
+          return toEntitlementView(current);
+        }
+      }
       if (current && current.status !== input.onlyIfStatus) {
         // Concurrent disable won while enable POST was in flight: record the newly created agent_id on the disabled row so the sweep deletes it.
         if (input.onlyIfStatus === 'active' && current.status === 'disabled' && externalAgentId !== null) {

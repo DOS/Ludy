@@ -384,7 +384,10 @@ export function mountCoworkerChatRoutes(
 
       // Self-serve 1-click enable via the configured provisioning gateway (#7289).
       if (canAutoProvision && parsed.data.status === 'active' && !hasManualIds) {
-        const { entitlement: existing } = await runtime.query<{ entitlement: CoworkerEntitlementView | null }>(
+        const { entitlement: existing, removalPending: existingRemovalPending } = await runtime.query<{
+          entitlement: CoworkerEntitlementView | null;
+          removalPending: boolean;
+        }>(
           'kernel.coworker.entitlement.manage_check',
           { coworkerKey },
           { actor, orgId },
@@ -404,22 +407,54 @@ export function mountCoworkerChatRoutes(
           },
           { actor, orgId },
         );
+        let provisioned: Awaited<ReturnType<AgentProvisioningPort['setEntitlement']>>;
         try {
           // Do not pass the client abort signal: once provisioning starts, we must record the created agent id even if the browser closes.
-          const provisioned = await agentProvisioning.setEntitlement({
+          provisioned = await agentProvisioning.setEntitlement({
             orgId,
             coworkerKey,
             status: 'active',
             displayName: COWORKER_ROSTER[coworkerKey],
           });
-          if (!provisioned.externalAgentId) {
+        } catch (error) {
+          // Compensate ONLY on an explicit allowlist of definitive 4xx refusals where the gateway did not create an agent.
+          // Everything else (2xx parse/missing-id errors, 502, 409 agent_pending, 5xx, network/timeout) is ambiguous: keep pendingRow so the sweep reconciles it.
+          const isDefinitiveRefusal =
+            error instanceof ExternalAgentHttpError &&
+            (error.status === 400 ||
+              error.status === 401 ||
+              error.status === 402 ||
+              error.status === 403 ||
+              (error.status === 409 && DEFINITIVE_PROVISION_REFUSAL_CODES.has(error.errorCode ?? '')));
+          if (!isDefinitiveRefusal) {
             return c.json({ entitlement: pendingRow });
           }
-          // Only preserve an existing grant_id when the gateway returned the exact same agent_id;
-          // a newly provisioned agent_id without a grant_id must start with null so the sweep reconciles its real grant_id.
-          const nextGrantId =
-            provisioned.externalGrantId ??
-            (existing?.externalAgentId === provisioned.externalAgentId ? existing.externalGrantId : null);
+          await runtime
+            .execute(
+              'kernel.coworker.entitlement.set',
+              {
+                coworkerKey,
+                status: existing?.status ?? 'disabled',
+                externalAgentId: existing?.externalAgentId ?? null,
+                externalGrantId: existing?.externalGrantId ?? null,
+                ...(existing?.status === 'active' ? { allowPendingProvision: true } : {}),
+                removalPending: existingRemovalPending,
+                onlyIfStatus: 'active',
+              },
+              { actor, orgId },
+            )
+            .catch(() => {});
+          throw error;
+        }
+        if (!provisioned.externalAgentId) {
+          return c.json({ entitlement: pendingRow });
+        }
+        // Only preserve an existing grant_id when the gateway returned the exact same agent_id;
+        // a newly provisioned agent_id without a grant_id must start with null so the sweep reconciles its real grant_id.
+        const nextGrantId =
+          provisioned.externalGrantId ??
+          (existing?.externalAgentId === provisioned.externalAgentId ? existing.externalGrantId : null);
+        try {
           const entitlement = await runtime.execute<CoworkerEntitlementView>(
             'kernel.coworker.entitlement.set',
             {
@@ -434,34 +469,9 @@ export function mountCoworkerChatRoutes(
             { actor, orgId },
           );
           return c.json({ entitlement });
-        } catch (error) {
-          const isAmbiguousOrTransient =
-            (error instanceof ExternalAgentHttpError &&
-              !DEFINITIVE_PROVISION_REFUSAL_CODES.has(error.errorCode ?? '') &&
-              (error.retryable || error.status === 409)) ||
-            error instanceof TypeError ||
-            (error instanceof Error && error.name === 'TimeoutError');
-          if (isAmbiguousOrTransient) {
-            return c.json({ entitlement: pendingRow });
-          }
-          // Definitive refusal (400, 401, 402, 403, 409 provision_limit_reached / app_not_provisionable):
-          // compensate the intent row back to its prior state so the sweep does not provision a billed agent behind the admin's back.
-          await runtime
-            .execute(
-              'kernel.coworker.entitlement.set',
-              {
-                coworkerKey,
-                status: existing?.status ?? 'disabled',
-                externalAgentId: existing?.externalAgentId ?? null,
-                externalGrantId: existing?.externalGrantId ?? null,
-                ...(existing?.status === 'active' ? { allowPendingProvision: true } : {}),
-                removalPending: false,
-                onlyIfStatus: 'active',
-              },
-              { actor, orgId },
-            )
-            .catch(() => {});
-          throw error;
+        } catch {
+          // Gateway already created the agent; keep pendingRow active so the background sweep reconciles it cleanly.
+          return c.json({ entitlement: pendingRow });
         }
       }
 

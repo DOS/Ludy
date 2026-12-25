@@ -1015,13 +1015,13 @@ suite('org provisioning sweep (#7278)', () => {
       entitlement: { coworkerKey: 'finance', status: 'active', externalAgentId: null, externalGrantId: null },
     });
 
-    // Definitive refusals (402 payment_required and 409 provision_limit_reached) compensate the intent row back to disabled and return an error.
+    // Definitive refusals (402 payment_required and 409 provision_limit_reached) compensate the intent row back to disabled (preserving removal_pending!) and return an error.
     for (const refusal of [
       new ExternalAgentHttpError(402, 'no payment', { errorCode: 'payment_required', retryable: false }),
       new ExternalAgentHttpError(409, 'limit reached', { errorCode: 'provision_limit_reached', retryable: false }),
     ]) {
       await sqlAdmin(
-        `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL WHERE org_id = $1 AND coworker_key = 'finance'`,
+        `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL, removal_pending = true WHERE org_id = $1 AND coworker_key = 'finance'`,
         [org],
       );
       nextFailure = refusal;
@@ -1032,9 +1032,24 @@ suite('org provisioning sweep (#7278)', () => {
       });
       expect(refusedRes.status).toBe(422);
       const afterRefusal = (
-        await sqlAdmin<{ status: string }>(`SELECT status FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`, [org])
+        await sqlAdmin<{ status: string; removal_pending: boolean }>(
+          `SELECT status, removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+          [org],
+        )
       ).rows[0];
-      expect(afterRefusal).toEqual({ status: 'disabled' });
+      expect(afterRefusal).toEqual({ status: 'disabled', removal_pending: true });
     }
+
+    // Final disable write with deletedAgentId=null must not wipe a new external_agent_id recorded by a concurrent enable.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = 'agent-race-new', external_grant_id = NULL, removal_pending = true WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const raceCleared = await appRuntime.execute<{ externalAgentId: string | null }>(
+      'kernel.coworker.entitlement.set',
+      { coworkerKey: 'finance', status: 'disabled', externalAgentId: null, externalGrantId: null, removalPending: false, onlyIfStatus: 'disabled', deletedAgentId: null },
+      { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org },
+    );
+    expect(raceCleared.externalAgentId).toBe('agent-race-new');
   });
 });

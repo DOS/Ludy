@@ -1209,10 +1209,13 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       }
       return;
     }
-    // No live agent in the list. When the caller holds an agent id for the org (the stored one, used here only to compare, never sent), an absence is not proof that the agent is gone: the list may be a page of
-    // the org's agents or filtered, and clearing the only reference to a running, billed agent would forget it. The row is kept and tried again after the backoff unless the gateway itself lists that agent as gone.
-    if (storedAgentId && (found.partial || !found.gone.has(storedAgentId))) {
-      throw new ExternalAgentHttpError(409, found.partial ? 'The gateway lists only part of the org agents' : 'The gateway does not list the org agent as gone', { errorCode: found.partial ? 'agent_list_incomplete' : 'agent_not_confirmed_gone', retryable: true });
+    // No live agent in the list. A partial page proves nothing (even without a stored agent id), and when the caller holds an agent id for the org (used here only to compare, never sent),
+    // absence is not proof that the agent is gone: the row is kept and tried again after the backoff unless the gateway itself lists that agent as gone.
+    if (found.partial) {
+      throw new ExternalAgentHttpError(409, 'The gateway lists only part of the org agents', { errorCode: 'agent_list_incomplete', retryable: true });
+    }
+    if (storedAgentId && !found.gone.has(storedAgentId)) {
+      throw new ExternalAgentHttpError(409, 'The gateway does not list the org agent as gone', { errorCode: 'agent_not_confirmed_gone', retryable: true });
     }
   }
 
