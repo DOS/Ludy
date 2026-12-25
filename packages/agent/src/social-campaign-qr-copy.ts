@@ -5,7 +5,15 @@
 // always tainted=true until a human reviews and saves. Core QR studio works 100% deterministically with AI off.
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import type { CampaignQrPlacement, CampaignQrTargetKind } from '@ludy/kernel-contract';
+export type CampaignQrCopyPlacement =
+  | 'counter_standee'
+  | 'packaging_card'
+  | 'flyer'
+  | 'menu'
+  | 'event_booth'
+  | 'other';
+
+export type CampaignQrCopyTargetKind = 'landing_page' | 'bio_page' | 'booking_page' | 'feedback';
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
 import { chatModel, type AiConfig } from './index.ts';
 import {
@@ -31,8 +39,8 @@ export const zCampaignQrCopyAiDraftOut = z.object({
 export type CampaignQrCopyAiDraftOut = z.infer<typeof zCampaignQrCopyAiDraftOut>;
 
 export interface CampaignQrCopyAiDraftInput {
-  placement: CampaignQrPlacement;
-  targetKind: CampaignQrTargetKind;
+  placement: CampaignQrCopyPlacement;
+  targetKind: CampaignQrCopyTargetKind;
   name: string;
   offerHint?: string | null;
   language?: 'vi' | 'en';
@@ -67,7 +75,7 @@ export type CampaignQrCopyAiDraftCheckResult =
   | { kind: 'ok'; draft: CampaignQrCopyAiDraftValidated }
   | { kind: 'refused'; code: CampaignQrCopyAiDraftFailureCode };
 
-const PLACEMENT_DESCRIPTIONS: Record<CampaignQrPlacement, string> = {
+const PLACEMENT_DESCRIPTIONS: Record<CampaignQrCopyPlacement, string> = {
   counter_standee: 'counter standee (standee quay thanh toan / ban le tan)',
   packaging_card: 'packaging thank-you insert card (the cam on trong hop hang / tui giao hang)',
   flyer: 'printed event or promotional flyer (to roi su kien / khuyen mai)',
@@ -76,7 +84,7 @@ const PLACEMENT_DESCRIPTIONS: Record<CampaignQrPlacement, string> = {
   other: 'printed offline marketing collateral',
 };
 
-const TARGET_DESCRIPTIONS: Record<CampaignQrTargetKind, string> = {
+const TARGET_DESCRIPTIONS: Record<CampaignQrCopyTargetKind, string> = {
   landing_page: 'campaign landing page / offer form',
   bio_page: 'business link-in-bio hub',
   booking_page: 'online appointment booking page',
@@ -181,40 +189,31 @@ export async function draftCampaignQrCopyWithUy(
     onUsage?: AiUsageSink;
   },
 ): Promise<CampaignQrCopyAiDraftCheckResult> {
-  const prompt = buildCampaignQrCopyPrompt(input);
-  const promptHash = hashPrompt(prompt.system, prompt.prompt);
-  const timeoutMs = config.timeoutMs ?? 60_000;
+  const built = buildCampaignQrCopyPrompt(input);
+  const promptHash = hashPrompt({ system: built.system, prompt: built.prompt });
+  const meta = {
+    promptHash,
+    toolsetHash: EMPTY_TOOLSET_HASH,
+  };
+  const result = options?.generator
+    ? await metered('social.campaign_qr_copy_draft', () => options.generator!(built), options.onUsage, undefined, undefined, meta)
+    : await metered(
+        'social.campaign_qr_copy_draft',
+        () =>
+          generateText({
+            model: chatModel(config),
+            output: Output.object({ schema: zCampaignQrCopyAiDraftOut }),
+            system: built.system,
+            prompt: built.prompt,
+            maxOutputTokens: 400,
+            abortSignal: AbortSignal.timeout(config.timeoutMs ?? 60_000),
+            ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
+          }),
+        options?.onUsage,
+        undefined,
+        undefined,
+        meta,
+      );
 
-  const generate: CampaignQrCopyAiDraftGenerator =
-    options?.generator ??
-    (async ({ system, prompt: userPrompt }) => {
-      const result = await generateText({
-        model: chatModel(config),
-        system,
-        prompt: userPrompt,
-        output: Output.object({ schema: zCampaignQrCopyAiDraftOut }),
-        maxOutputTokens: 400,
-        abortSignal: AbortSignal.timeout(timeoutMs),
-      });
-      return {
-        output: result.output,
-        usage: {
-          inputTokens: result.usage?.inputTokens,
-          outputTokens: result.usage?.outputTokens,
-        },
-      };
-    });
-
-  const raw = await metered(
-    'social.campaign_qr_copy_draft',
-    config.model,
-    async () => {
-      const res = await generate(prompt);
-      return { value: res.output, usage: res.usage };
-    },
-    options?.onUsage,
-    { promptHash, toolsetHash: EMPTY_TOOLSET_HASH },
-  );
-
-  return validateCampaignQrCopyDraft(raw);
+  return validateCampaignQrCopyDraft(result.output);
 }

@@ -673,17 +673,14 @@ export const campaignQrCreate = defineCommand({
       throw new DomainError('CAMPAIGN_QR_CODE_CONFLICT', 500, 'Không thể tạo mã QR ngắn duy nhất, vui lòng thử lại');
     }
 
-    ctx.audit(
-      {
-        id: inserted.id,
-        code: inserted.code,
-        placement: inserted.placement,
-        targetKind: inserted.target_kind,
-        targetSlug: inserted.target_slug,
-        utmCampaign: inserted.utm_campaign,
-      },
-      { type: 'social.campaign_qr', id: inserted.id },
-    );
+    ctx.audit({
+      id: inserted.id,
+      code: inserted.code,
+      placement: inserted.placement,
+      targetKind: inserted.target_kind,
+      targetSlug: inserted.target_slug,
+      utmCampaign: inserted.utm_campaign,
+    });
 
     const bioFeedbackSlugs = isBioFeedback ? new Set([inserted.target_slug]) : new Set<string>();
     return {

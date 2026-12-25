@@ -120,6 +120,7 @@ function QrPreviewSvg({ url, label, size = 180 }: { url: string; label: string; 
 export function SocialQrStudioPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('social.qrStudio');
+  const tCommon = useTranslations('common');
   const f = useFormat();
   const { locale } = useLocaleSetting();
 
@@ -243,6 +244,9 @@ export function SocialQrStudioPage() {
   const archiveMutation = useMutation({
     mutationFn: (req: { id: string; archived: boolean }) => client.social.campaignQr.archive(req),
     onSuccess: () => {
+      if (items.length <= 1 && offset > 0) {
+        setOffset((prev) => Math.max(0, prev - pageSize));
+      }
       invalidateList();
     },
   });
@@ -377,7 +381,7 @@ export function SocialQrStudioPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline" className="tabular-nums">
-              {t('activeQuota', { count: activeCount, limit: CAMPAIGN_QR_MAX_ACTIVE })}
+              {t('activeQuota', { count: f.number(activeCount), limit: f.number(CAMPAIGN_QR_MAX_ACTIVE) })}
             </Badge>
             <Link
               to="/$slug/reports"
@@ -502,11 +506,25 @@ export function SocialQrStudioPage() {
             <EmptyTitle>{t('emptyTitle')}</EmptyTitle>
             <EmptyDescription>{t('emptyDescription')}</EmptyDescription>
           </EmptyHeader>
-          {canEdit && targets.length > 0 && (
-            <Button type="button" size="sm" className="min-h-11 md:min-h-9" onClick={openCreateDialog}>
-              {t('newButton')}
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {offset > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 md:min-h-9"
+                onClick={() => setOffset((prev) => Math.max(0, prev - pageSize))}
+                data-testid="qr-studio-empty-prev"
+              >
+                {t('prevPage')}
+              </Button>
+            )}
+            {canEdit && targets.length > 0 && (
+              <Button type="button" size="sm" className="min-h-11 md:min-h-9" onClick={openCreateDialog}>
+                {t('newButton')}
+              </Button>
+            )}
+          </div>
         </Empty>
       ) : (
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -727,7 +745,11 @@ export function SocialQrStudioPage() {
 
       {/* Create / Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg" data-testid="qr-studio-dialog">
+        <DialogContent
+          closeLabel={tCommon('close')}
+          className="max-h-[90vh] overflow-y-auto sm:max-w-lg"
+          data-testid="qr-studio-dialog"
+        >
           <DialogHeader>
             <DialogTitle>{form.id ? t('dialog.editTitle') : t('dialog.createTitle')}</DialogTitle>
             <DialogDescription>{t('dialog.description')}</DialogDescription>

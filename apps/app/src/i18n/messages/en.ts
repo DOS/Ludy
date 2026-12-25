@@ -54006,6 +54006,10 @@ export const en = {
       LANDING_PAGE_SLUG_TAKEN: 'Another landing page already uses this address',
       LANDING_PAGE_STALE: 'This page was just updated; review your details and submit again',
       LANDING_PAGE_TAINTED_PUBLISH_REQUIRED: 'AI-drafted changes on a published page must be reviewed and published via Approve & publish',
+      CAMPAIGN_QR_CODE_CONFLICT: 'Could not generate a unique short QR code; try again',
+      CAMPAIGN_QR_LIMIT_REACHED: 'Each organization can have at most 100 active campaign QR codes; archive an older code first',
+      CAMPAIGN_QR_NOT_FOUND: 'This campaign QR code was not found',
+      CAMPAIGN_QR_TARGET_INVALID: 'The selected internal destination is invalid or not publicly active',
       COVER_INVALID: 'A cover is a moment in the video or an image',
       COVER_TYPE_UNSUPPORTED: 'A cover must be a JPG or PNG image',
       COVER_TOO_LARGE: 'The cover image is too large for this channel; YouTube takes up to 2 MB, Facebook up to 10 MB',
@@ -54929,6 +54933,7 @@ export const en = {
         record: 'Record a customer attribution touch and UTM parameters',
         record_from_conversation: 'Record a customer attribution touch from a linked conversation',
         report: 'Read cross-channel attribution and UTM-to-revenue funnel report',
+        qr_campaigns: 'Read attribution leads and revenue metrics by campaign QR',
         brief_source: 'Read aggregate attribution metrics for the monthly channel-mix brief',
       },
       items: {
@@ -60183,6 +60188,16 @@ export const en = {
       late_id: {
         record: 'Record a late TikTok post id',
         target: 'Read a TikTok post waiting for its id',
+      },
+      campaign_qr: {
+        ai_status: 'Check AI availability and brand voice for campaign QR studio',
+        archive: 'Archive or restore a campaign QR code',
+        attribution_summary: 'Read offline campaign QR scans and attribution summary',
+        create: 'Create an offline-to-online campaign QR code',
+        get: 'Read details of a campaign QR code',
+        list: 'List campaign QR codes',
+        targets: 'List verified internal destinations for campaign QR codes',
+        update: 'Update a campaign QR code and printable card copy',
       },
       landing_page: {
         ai_status: 'Check AI availability and brand voice for campaign landing pages',

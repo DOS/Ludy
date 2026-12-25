@@ -301,7 +301,7 @@ suite('offline-to-online campaign QR studio end-to-end attribution (#12630)', ()
         pageId: lp.id,
         name: 'Anh Minh QR',
         email: `minh-${randomUUID().slice(0, 6)}@cqr-e2e.test`,
-        phone: '0900000002',
+        phone: '0900000003',
         consent: true,
         consentVersion: LANDING_PAGE_CONSENT_VERSION,
         utm_source: 'qr',
@@ -335,7 +335,7 @@ suite('offline-to-online campaign QR studio end-to-end attribution (#12630)', ()
 
     const dateParty = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
-      { kind: 'person', name: 'Anh Minh QR', email: `minh2-${randomUUID().slice(0, 6)}@cqr-e2e.test`, phone: '0900000002' },
+      { kind: 'person', name: 'Anh Minh QR', email: `minh2-${randomUUID().slice(0, 6)}@cqr-e2e.test`, phone: '0900000003' },
       { actor: asUser(owner), orgId },
     );
     await workerRt.execute(

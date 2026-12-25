@@ -131,14 +131,15 @@ describe('social.campaign_qr_copy_draft security invariants (#12630)', () => {
   it('meters usage under social.campaign_qr_copy_draft and returns validated draft', async () => {
     const recorded: Array<{ feature: string; inputTokens: number; outputTokens: number }> = [];
     const meter: AiMeter = {
-      preflight: async () => ({ ok: true, state: 'ok', remaining: '10', warn: false }),
-      record: async (entry) => {
+      admit: async () => undefined,
+      record: async (call, used) => {
         recorded.push({
-          feature: entry.feature,
-          inputTokens: entry.inputTokens,
-          outputTokens: entry.outputTokens,
+          feature: call.feature,
+          inputTokens: used.inputTokens,
+          outputTokens: used.outputTokens,
         });
       },
+      release: async () => undefined,
     };
     const res = await withAiScope({ orgId: 'org-test', meter }, () =>
       draftCampaignQrCopyWithUy(

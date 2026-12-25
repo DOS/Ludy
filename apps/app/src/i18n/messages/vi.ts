@@ -54039,6 +54039,10 @@ export const vi = {
       LANDING_PAGE_SLUG_TAKEN: 'Địa chỉ này đã có trang khác dùng',
       LANDING_PAGE_STALE: 'Trang vừa được cập nhật, vui lòng kiểm tra lại thông tin và gửi lại',
       LANDING_PAGE_TAINTED_PUBLISH_REQUIRED: 'Nội dung do AI soạn trên trang đang công khai cần được bạn kiểm tra và bấm Duyệt & xuất bản thay vì lưu trực tiếp',
+      CAMPAIGN_QR_CODE_CONFLICT: 'Không thể tạo mã QR ngắn duy nhất, vui lòng thử lại',
+      CAMPAIGN_QR_LIMIT_REACHED: 'Mỗi tổ chức chỉ có tối đa 100 mã QR chiến dịch đang hoạt động; hãy lưu trữ bớt mã cũ',
+      CAMPAIGN_QR_NOT_FOUND: 'Không tìm thấy mã QR chiến dịch này',
+      CAMPAIGN_QR_TARGET_INVALID: 'Đích đến nội bộ không hợp lệ hoặc chưa sẵn sàng công khai',
       COVER_INVALID: 'Ảnh bìa phải là một khoảnh khắc trong video hoặc một ảnh',
       COVER_TYPE_UNSUPPORTED: 'Ảnh bìa phải là ảnh JPG hoặc PNG',
       COVER_TOO_LARGE: 'Ảnh bìa quá lớn cho kênh này; YouTube nhận ảnh tối đa 2 MB, Facebook tối đa 10 MB',
@@ -54962,6 +54966,7 @@ export const vi = {
         record: 'Ghi nhận điểm chạm nguồn khách hàng và tham số UTM',
         record_from_conversation: 'Ghi nhận điểm chạm nguồn khách hàng từ hội thoại đã gắn liên hệ',
         report: 'Xem báo cáo nguồn khách hàng và phễu chuyển đổi UTM',
+        qr_campaigns: 'Xem số liệu chuyển đổi và doanh thu theo mã QR chiến dịch',
         brief_source: 'Đọc số liệu tổng hợp nguồn khách cho bản tóm tắt tháng',
       },
       items: {
@@ -60216,6 +60221,16 @@ export const vi = {
       late_id: {
         record: 'Ghi mã bài TikTok trả về muộn',
         target: 'Đọc bài TikTok đang chờ mã',
+      },
+      campaign_qr: {
+        ai_status: 'Kiểm tra trạng thái AI và giọng thương hiệu cho mã QR chiến dịch',
+        archive: 'Lưu trữ hoặc khôi phục mã QR chiến dịch',
+        attribution_summary: 'Xem tổng hợp lượt quét và chuyển đổi của các mã QR ngoại tuyến',
+        create: 'Tạo mã QR chiến dịch ngoại tuyến',
+        get: 'Xem chi tiết một mã QR chiến dịch',
+        list: 'Xem danh sách mã QR chiến dịch',
+        targets: 'Xem các đích đến nội bộ hợp lệ để gắn mã QR chiến dịch',
+        update: 'Cập nhật cấu hình và nội dung in của mã QR chiến dịch',
       },
       landing_page: {
         ai_status: 'Kiểm tra trạng thái AI và giọng thương hiệu cho trang đích chiến dịch',

@@ -1575,7 +1575,7 @@ const socialCampaignQrRow = (o: { id: string; owner: string }) => ({
   placement: 'counter_standee',
   target_kind: 'landing_page',
   target_slug: `rls-lp-${tag()}`,
-  utm_campaign: `qr-${tag()}`,
+  utm_campaign: 'rls-qr-campaign',
   created_by: o.owner,
 });
 const socialIdeaRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), title: 'RLS matrix idea', stage: 'new', created_by: o.owner });
