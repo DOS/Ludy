@@ -3,15 +3,25 @@
 // and quick scratchpad drafts (issue #12747, Initiative 4H-3).
 // Strictly scoped by (serverUrl, orgId, userId), chunked to <= 1600 UTF-8 bytes per key
 // with generation/epoch isolation, fail-closed validation, and automatic wipe on stop/discard/
-// scope-switch/sign-out.
+// scope-switch/sign-out (bound at module load via RecordMeetingScreen -> ensureDefaultLiveNotesSessionWipeBound).
 
 import type { SessionState } from '../../auth/session.ts';
 import type { KeyValue } from '../../auth/vault.ts';
+import { isValidUuid } from '../conversations/model.ts';
 import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import { sanitizeLiveDraftText, truncateUtf16Safe } from './live-notes-model.ts';
+import type { MeetingVisibility } from './model.ts';
 import {
+  isBuiltInSummaryTemplate,
+  isLiveConsentMethod,
+  isMeetingLanguage,
+  isMeetingVisibility,
   MEETING_TITLE_MAX,
   sanitizePendingRecordingNotes,
+  type BuiltInSummaryTemplate,
+  type LiveConsentMethod,
+  type MeetingConsentPolicy,
+  type MeetingLanguage,
   type PendingRecordingNote,
 } from './recording-model.ts';
 import { splitUtf8Chunks } from './recording-queue.ts';
@@ -41,6 +51,14 @@ export interface PersistedLiveRecordingNotes {
   pendingNotes: PendingRecordingNote[];
   draftText: string;
   updatedAtMs: number;
+  language?: MeetingLanguage;
+  visibility?: MeetingVisibility;
+  summaryTemplate?: BuiltInSummaryTemplate;
+  consentMethod?: LiveConsentMethod;
+  consentPolicy?: MeetingConsentPolicy;
+  projectId?: string | null;
+  partyId?: string | null;
+  agendaId?: string | null;
 }
 
 export interface LiveNotesWriteOptions {
@@ -99,6 +117,14 @@ interface StoredPayload {
   pendingNotes: PendingRecordingNote[];
   draftText: string;
   updatedAtMs: number;
+  language?: MeetingLanguage;
+  visibility?: MeetingVisibility;
+  summaryTemplate?: BuiltInSummaryTemplate;
+  consentMethod?: LiveConsentMethod;
+  consentPolicy?: MeetingConsentPolicy;
+  projectId?: string | null;
+  partyId?: string | null;
+  agendaId?: string | null;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -226,6 +252,58 @@ function sanitizeTitle(raw: unknown): string {
   return truncateUtf16Safe(sanitizeHermesDisplayLine(raw), MEETING_TITLE_MAX).trim();
 }
 
+function normalizeOptionalUuid(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value === 'string' && isValidUuid(value)) return value.toLowerCase();
+  return null;
+}
+
+function isMeetingConsentPolicy(value: unknown): value is MeetingConsentPolicy {
+  return value === 'standard' || value === 'strict';
+}
+
+function extractValidatedMetadata(raw: Record<string, unknown>): Pick<
+  PersistedLiveRecordingNotes,
+  | 'language'
+  | 'visibility'
+  | 'summaryTemplate'
+  | 'consentMethod'
+  | 'consentPolicy'
+  | 'projectId'
+  | 'partyId'
+  | 'agendaId'
+> {
+  const out: Pick<
+    PersistedLiveRecordingNotes,
+    | 'language'
+    | 'visibility'
+    | 'summaryTemplate'
+    | 'consentMethod'
+    | 'consentPolicy'
+    | 'projectId'
+    | 'partyId'
+    | 'agendaId'
+  > = {};
+  const language = ownProp(raw, 'language');
+  if (isMeetingLanguage(language)) out.language = language;
+  const visibility = ownProp(raw, 'visibility');
+  if (isMeetingVisibility(visibility)) out.visibility = visibility;
+  const summaryTemplate = ownProp(raw, 'summaryTemplate');
+  if (isBuiltInSummaryTemplate(summaryTemplate)) out.summaryTemplate = summaryTemplate;
+  const consentMethod = ownProp(raw, 'consentMethod');
+  if (isLiveConsentMethod(consentMethod)) out.consentMethod = consentMethod;
+  const consentPolicy = ownProp(raw, 'consentPolicy');
+  if (isMeetingConsentPolicy(consentPolicy)) out.consentPolicy = consentPolicy;
+  const projectId = normalizeOptionalUuid(ownProp(raw, 'projectId'));
+  if (projectId !== undefined) out.projectId = projectId;
+  const partyId = normalizeOptionalUuid(ownProp(raw, 'partyId'));
+  if (partyId !== undefined) out.partyId = partyId;
+  const agendaId = normalizeOptionalUuid(ownProp(raw, 'agendaId'));
+  if (agendaId !== undefined) out.agendaId = agendaId;
+  return out;
+}
+
 function validateAndSanitizePayload(
   raw: unknown,
   expectedScope: LiveRecordingNotesScope,
@@ -261,6 +339,7 @@ function validateAndSanitizePayload(
     pendingNotes: sanitizePendingRecordingNotes(rawPendingNotes),
     draftText: sanitizeLiveDraftText(rawDraftText),
     updatedAtMs,
+    ...extractValidatedMetadata(raw),
   };
 }
 
@@ -423,6 +502,7 @@ export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordin
         pendingNotes: sanitizePendingRecordingNotes(draft.pendingNotes),
         draftText: sanitizeLiveDraftText(draft.draftText),
         updatedAtMs,
+        ...extractValidatedMetadata(draft as unknown as Record<string, unknown>),
       };
       const json = JSON.stringify(payload);
       const chunks = splitUtf8Chunks(json, LIVE_NOTES_CHUNK_MAX_BYTES);

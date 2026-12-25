@@ -1291,7 +1291,7 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
     expect(await store.load(scope)).not.toBeNull();
 
     // Sign-out from another screen after unmount still wipes Keychain immediately.
-    state = { status: 'signed-out' };
+    state = { status: 'signed-out', notice: null };
     boundUser = null;
     emit();
     await Promise.resolve();
@@ -1439,5 +1439,272 @@ describe('LiveRecordingNotesPanel & RecordMeetingScreen offline workflow (#12747
       (el) => el.props['accessibilityLabel'] === tVi('meetings.record.quickNoteLabel'),
     );
     expect(input?.props['value']).toBe('');
+  });
+
+  it('does not self-cancel rehydration when recorder.getStatus flips isActiveRecording before load() settles', async () => {
+    const loadGate: {
+      resolve:
+        | ((
+            value: {
+              startedAtMs: number;
+              title: string;
+              pendingNotes: { elapsedSeconds: number; text: string }[];
+              draftText: string;
+              updatedAtMs: number;
+            } | null,
+          ) => void)
+        | null;
+    } = { resolve: null };
+    const delayedOfflineStore: ReturnType<typeof createLiveRecordingNotesOfflineStore> = {
+      epoch: () => 0,
+      load: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            loadGate.resolve = resolve;
+          }),
+      ),
+      save: vi.fn(async () => true),
+      clearScope: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    };
+
+    const activeStore = createActiveRecordingStore();
+    activeStore.set(
+      makeActiveMeta({
+        title: 'Auto-lock remount test',
+        startedAtMs: 1_700_000_040_000,
+        pendingNotes: [],
+      }),
+    );
+
+    const recorder = createFakeRecorder({
+      state: 'recording',
+      durationMs: 32_000,
+      canPause: true,
+      backgroundEnabled: true,
+    });
+
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: recorder.port,
+        activeStore,
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: delayedOfflineStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    // recorder.getStatus() settles immediately (flipping idle -> recording), while load() is still pending.
+    await activeDriver.settle();
+    expect(delayedOfflineStore.load).toHaveBeenCalledTimes(1);
+    expect(loadGate.resolve).not.toBeNull();
+
+    // Now load() finishes AFTER the isActiveRecording re-render and must still restore notes & draft.
+    loadGate.resolve!({
+      startedAtMs: 1_700_000_040_000,
+      title: 'Auto-lock remount test',
+      pendingNotes: [{ elapsedSeconds: 32, text: '[Rủi ro] Không mất sau khóa màn hình' }],
+      draftText: 'Bản nháp trước khi khóa máy',
+      updatedAtMs: 1_700_000_040_500,
+    });
+    const tree = await activeDriver.settle();
+    expect(activeStore.get()?.pendingNotes).toEqual([
+      { elapsedSeconds: 32, text: '[Rủi ro] Không mất sau khóa màn hình' },
+    ]);
+    const input = findElementsByType(tree, stubComponents.TextInput).find(
+      (el) => el.props['accessibilityLabel'] === tVi('meetings.record.quickNoteLabel'),
+    );
+    expect(input?.props['value']).toBe('Bản nháp trước khi khóa máy');
+  });
+
+  it('surfaces cold-crash recovery when recorder restarts idle, restores full metadata, and protects Keychain until restored or discarded', async () => {
+    const offlineStore = createLiveRecordingNotesOfflineStore(memoryStore());
+    const projectId = '00000000-0000-4000-8000-000000000771';
+    const partyId = '00000000-0000-4000-8000-000000000772';
+    const agendaId = '00000000-0000-4000-8000-000000000773';
+    await offlineStore.save(SCOPE_A, {
+      startedAtMs: 1_700_000_050_000,
+      title: 'Họp khách hàng bị ngắt đột ngột',
+      pendingNotes: [{ elapsedSeconds: 50, text: '[Giá/Chốt] Đề xuất giảm 5%' }],
+      draftText: 'Cần xác nhận hợp đồng',
+      updatedAtMs: 1_700_000_050_500,
+      language: 'en',
+      visibility: 'org',
+      summaryTemplate: 'customer',
+      consentMethod: 'in_writing',
+      consentPolicy: 'standard',
+      projectId,
+      partyId,
+      agendaId,
+    });
+
+    const activeStore = createActiveRecordingStore();
+    const recorder = createFakeRecorder({
+      state: 'idle',
+      durationMs: 0,
+      canPause: false,
+      backgroundEnabled: false,
+    });
+
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: recorder.port,
+        activeStore,
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: offlineStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    let tree = await activeDriver.settle();
+
+    // Recovery banner is shown and Start button is blocked until Restore or Discard is chosen.
+    expect(collectText(tree)).toContain(liveNotesText('vi', 'recovery.heading'));
+    const startBtnBefore = findElementsByType(tree, stubComponents.PrimaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.startButton'),
+    );
+    expect(startBtnBefore?.props['disabled']).toBe(true);
+
+    // Choose Restore -> prefills title/metadata and carries notes + draft into the next recording.
+    const restoreBtn = findElementsByType(tree, stubComponents.Pressable).find(
+      (el) =>
+        el.props['accessibilityLabel'] ===
+        liveNotesText('vi', 'recovery.restoreButtonA11y', { count: '1' }),
+    );
+    expect(restoreBtn).toBeDefined();
+    (restoreBtn!.props['onPress'] as () => void)();
+    tree = await activeDriver.settle();
+    expect(collectText(tree)).toContain(liveNotesText('vi', 'recovery.attachedNotice'));
+
+    const startBtnAfter = findElementsByType(tree, stubComponents.PrimaryButton).find(
+      (el) => el.props['label'] === tVi('meetings.record.startButton'),
+    );
+    expect(startBtnAfter?.props['disabled']).toBe(false);
+    (startBtnAfter!.props['onPress'] as () => void)();
+    tree = await activeDriver.settle();
+
+    const started = activeStore.get();
+    expect(started?.title).toBe('Họp khách hàng bị ngắt đột ngột');
+    expect(started?.language).toBe('en');
+    expect(started?.visibility).toBe('org');
+    expect(started?.summaryTemplate).toBe('customer');
+    expect(started?.agendaId).toBe(agendaId);
+    expect(started?.pendingNotes).toEqual([{ elapsedSeconds: 50, text: '[Giá/Chốt] Đề xuất giảm 5%' }]);
+    const input = findElementsByType(tree, stubComponents.TextInput).find(
+      (el) => el.props['accessibilityLabel'] === tVi('meetings.record.quickNoteLabel'),
+    );
+    expect(input?.props['value']).toBe('Cần xác nhận hợp đồng');
+
+    // Also verify Discard wipes persisted crash notes cleanly on a fresh cold mount.
+    activeDriver.unmount();
+    activeDriver = null;
+    const discardStore = createLiveRecordingNotesOfflineStore(memoryStore());
+    await discardStore.save(SCOPE_A, {
+      startedAtMs: 1_700_000_060_000,
+      title: 'Discardable crash',
+      pendingNotes: [{ elapsedSeconds: 15, text: '[Rủi ro] Bỏ qua' }],
+      draftText: '',
+      updatedAtMs: 1_700_000_060_100,
+    });
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: createFakeRecorder({
+          state: 'idle',
+          durationMs: 0,
+          canPause: false,
+          backgroundEnabled: false,
+        }).port,
+        activeStore: createActiveRecordingStore(),
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: discardStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    tree = await activeDriver.settle();
+    const discardBtn = findElementsByType(tree, stubComponents.Pressable).find(
+      (el) => el.props['accessibilityLabel'] === liveNotesText('vi', 'recovery.discardButtonA11y'),
+    );
+    expect(discardBtn).toBeDefined();
+    (discardBtn!.props['onPress'] as () => void)();
+    await activeDriver.settle();
+    expect(await discardStore.load(SCOPE_A)).toBeNull();
+  });
+
+  it('wipes Keychain on cold-launch loading -> locked -> signed-out transition and flushes pending draft on unmount', async () => {
+    const store = createLiveRecordingNotesOfflineStore(memoryStore());
+    await store.save(SCOPE_A, {
+      startedAtMs: 1_700_000_070_000,
+      title: 'Cold locked sign-out check',
+      pendingNotes: [{ elapsedSeconds: 5, text: '[Câu hỏi] Test' }],
+      draftText: 'Nháp nhạy cảm',
+      updatedAtMs: 1_700_000_070_100,
+    });
+
+    let state: SessionState = { status: 'loading' };
+    const listeners = new Set<() => void>();
+    const coldSession = {
+      state: () => state,
+      boundUserId: () => null as string | null,
+      subscribe: (fn: () => void) => {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      },
+    };
+    const emit = () => {
+      for (const fn of listeners) fn();
+    };
+
+    expect(ensureDefaultLiveNotesSessionWipeBound(coldSession, store)).toBe(true);
+    state = { status: 'locked', serverUrl: SERVER };
+    emit();
+    await Promise.resolve();
+    expect(await store.load(SCOPE_A)).not.toBeNull();
+
+    state = { status: 'signed-out', notice: null };
+    emit();
+    await Promise.resolve();
+    expect(await store.load(SCOPE_A)).toBeNull();
+
+    // Unmount within 250ms debounce window flushes the latest typed draft immediately.
+    const flushStore = createLiveRecordingNotesOfflineStore(memoryStore());
+    const activeStore = createActiveRecordingStore();
+    activeStore.set(makeActiveMeta({ startedAtMs: 1_700_000_080_000 }));
+    const recorder = createFakeRecorder({
+      state: 'recording',
+      durationMs: 10_000,
+      canPause: true,
+      backgroundEnabled: true,
+    });
+    activeDriver = createScreenDriver();
+    activeDriver.render(
+      makeProps({
+        recorderPort: recorder.port,
+        activeStore,
+        heldStore: createHeldRecordingStore(),
+        liveNotesOfflineStore: flushStore,
+        isReadOnly: false,
+        locale: 'vi',
+      }),
+    );
+    const tree = await activeDriver.settle();
+    const input = findElementsByType(tree, stubComponents.TextInput).find(
+      (el) => el.props['accessibilityLabel'] === tVi('meetings.record.quickNoteLabel'),
+    );
+    expect(input).toBeDefined();
+    (input!.props['onChangeText'] as (v: string) => void)('Lưu ngay khi unmount');
+    activeDriver.flushDirty();
+
+    // Unmount immediately before the 250ms debounce timer fires.
+    activeDriver.unmount();
+    activeDriver = null;
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    const persistedOnUnmount = await flushStore.load(SCOPE_A);
+    expect(persistedOnUnmount?.draftText).toBe('Lưu ngay khi unmount');
   });
 });

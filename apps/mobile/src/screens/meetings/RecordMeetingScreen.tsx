@@ -83,6 +83,7 @@ import {
   getDefaultLiveRecordingNotesOfflineStore,
   type LiveRecordingNotesOfflineStore,
   type LiveRecordingNotesScope,
+  type PersistedLiveRecordingNotes,
 } from './live-notes-offline-store.ts';
 import {
   acquireQueueItemLock,
@@ -90,6 +91,7 @@ import {
   appendPendingMomentNote,
   appendPendingRecordingNote,
   collectNewConsentRejectionIds,
+  consentMethodAllowedForPolicy,
   consentMethodLabelKey,
   MOBILE_MOMENT_TAGS,
   countNotesBodyPoints,
@@ -132,6 +134,15 @@ import {
   type QueuedMeetingRecording,
 } from './recording-queue.ts';
 import type { MeetingRecordingController } from './recording-uploader.ts';
+
+// RecordMeetingScreen is statically imported at app startup via App -> ui/screens -> MeetingsListScreen.
+// Binding here ensures sign-out (including from cold locked state) or org/user/server switch wipes
+// Keychain-persisted live notes immediately even before RecordMeetingScreen ever mounts.
+try {
+  ensureDefaultLiveNotesSessionWipeBound(session);
+} catch {
+  // Safe no-op in partial test mocks where session lacks lifecycle methods.
+}
 
 export interface RecordMeetingScreenProps {
   serverUrl: string;
@@ -355,9 +366,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [liveNotesFilter, setLiveNotesFilter] = useState<LiveNoteFilterKey>('all');
   const [lastRemovedNote, setLastRemovedNote] = useState<RemovedPendingNoteRecord | null>(null);
   const [rehydratedFromOffline, setRehydratedFromOffline] = useState(false);
+  const [recoveredOfflineNotes, setRecoveredOfflineNotes] = useState<PersistedLiveRecordingNotes | null>(null);
+  const [recoveredCarryoverAccepted, setRecoveredCarryoverAccepted] = useState(false);
   const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rehydratedKeyRef = useRef<string>('');
+  const rehydrateReqSeqRef = useRef(0);
   const localNotesMutationSeqRef = useRef(0);
+  const activeStoreRef = useRef(activeStore);
+  activeStoreRef.current = activeStore;
+  const persistLiveNotesNowRef = useRef<(meta: ActiveRecordingSessionMeta | null, draftText: string) => void>(
+    () => undefined,
+  );
 
   const [busyAction, setBusyAction] = useState<'starting' | 'pausing' | 'stopping' | 'discarding' | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(null);
@@ -413,6 +432,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       if (draftSaveTimerRef.current !== null) {
         clearTimeout(draftSaveTimerRef.current);
         draftSaveTimerRef.current = null;
+        persistLiveNotesNowRef.current(activeStoreRef.current.get(), noteDraftRef.current);
       }
     };
   }, []);
@@ -480,6 +500,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   const wipeOfflineLiveNotes = useCallback(() => {
     localNotesMutationSeqRef.current += 1;
+    rehydrateReqSeqRef.current += 1;
     clearDraftSaveTimer();
     rehydratedKeyRef.current = '';
     void offlineNotesStore.clear().catch(() => undefined);
@@ -506,6 +527,14 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             pendingNotes: meta.pendingNotes ?? [],
             draftText,
             updatedAtMs: Date.now(),
+            language: meta.language,
+            visibility: meta.visibility,
+            summaryTemplate: meta.summaryTemplate ?? DEFAULT_SUMMARY_TEMPLATE,
+            consentMethod: meta.consentMethod,
+            consentPolicy: meta.consentPolicy,
+            projectId: meta.projectId ?? null,
+            partyId: meta.partyId ?? null,
+            agendaId: meta.agendaId ?? null,
           },
           {
             expectedEpoch: expectedStoreEpoch,
@@ -525,6 +554,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     },
     [clearDraftSaveTimer, offlineNotesStore, activeStore],
   );
+  persistLiveNotesNowRef.current = persistLiveNotesNow;
 
   const scheduleDraftPersist = useCallback(
     (nextDraft: string) => {
@@ -546,6 +576,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     policyRefetchSeqRef.current += 1;
     rejectPolicyUpdatedAtRef.current = 0;
     localNotesMutationSeqRef.current += 1;
+    rehydrateReqSeqRef.current += 1;
     clearDraftSaveTimer();
     rehydratedKeyRef.current = '';
     setPolicyRefetchingAfterReject(false);
@@ -556,6 +587,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setLiveNotesFilter('all');
     setLastRemovedNote(null);
     setRehydratedFromOffline(false);
+    setRecoveredOfflineNotes(null);
+    setRecoveredCarryoverAccepted(false);
     setFeedback(null);
     discardConfirmRef.current = null;
     setConfirmingDiscard(false);
@@ -576,8 +609,13 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     }
     return bindLiveNotesSessionWipe(session, offlineNotesStore, () => {
       localNotesMutationSeqRef.current += 1;
+      rehydrateReqSeqRef.current += 1;
       clearDraftSaveTimer();
       rehydratedKeyRef.current = '';
+      if (mountedRef.current) {
+        setRecoveredOfflineNotes(null);
+        setRecoveredCarryoverAccepted(false);
+      }
     });
   }, [props.liveNotesOfflineStore, offlineNotesStore, clearDraftSaveTimer]);
 
@@ -1077,6 +1115,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       return;
     }
 
+    // Never silently overwrite persisted notes from a cold-crashed recording before the member chooses Restore or Discard.
+    if (recoveredOfflineNotes !== null && !recoveredCarryoverAccepted) {
+      setFeedback({ tone: 'warn', text: liveNotesText(locale, 'recovery.resolveBeforeStart') });
+      return;
+    }
+
     const targetScope = scope;
     const keyBefore = scopeKeyRef.current;
     const epochBefore = meetingRecordingQueueStore.epoch();
@@ -1160,8 +1204,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
 
+      const carriedNotes =
+        recoveredOfflineNotes !== null && recoveredCarryoverAccepted
+          ? recoveredOfflineNotes.pendingNotes
+          : [];
+      const carriedDraft =
+        recoveredOfflineNotes !== null && recoveredCarryoverAccepted
+          ? recoveredOfflineNotes.draftText
+          : '';
       const startedAtMs = Date.now();
       localNotesMutationSeqRef.current += 1;
+      rehydrateReqSeqRef.current += 1;
       rehydratedKeyRef.current = `${targetScope.serverUrl}|${targetScope.orgId}|${targetScope.userId}|${startedAtMs}|meta`;
       const nextActiveMeta: ActiveRecordingSessionMeta = {
         serverUrl: targetScope.serverUrl,
@@ -1177,19 +1230,21 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         projectId: effectiveProjectId,
         partyId: effectivePartyId,
         agendaId: pendingAgendaId,
-        pendingNotes: [],
+        pendingNotes: carriedNotes,
         startedAtMs,
       };
       activeStore.set(nextActiveMeta);
       setConsentConfirmed(false);
-      noteDraftRef.current = '';
-      setNoteDraft('');
+      noteDraftRef.current = carriedDraft;
+      setNoteDraft(carriedDraft);
       setNoteError(null);
       setMomentFeedback(null);
       setLiveNotesFilter('all');
       setLastRemovedNote(null);
-      setRehydratedFromOffline(false);
-      persistLiveNotesNow(nextActiveMeta, '');
+      setRecoveredOfflineNotes(null);
+      setRecoveredCarryoverAccepted(false);
+      setRehydratedFromOffline(carriedNotes.length > 0 || carriedDraft.length > 0);
+      persistLiveNotesNow(nextActiveMeta, carriedDraft);
       const nextStatus: AudioRecorderStatus = status ?? {
         state: 'recording',
         durationMs: 0,
@@ -1664,13 +1719,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   useEffect(() => {
     if (!scope || !scopeKey) return;
     if (activeRecording !== null && !activeMetaHere) return;
-    if (!activeMetaHere && (!isActiveRecording || consentPolicy !== 'standard')) return;
 
-    const attemptKey = `${scopeKey}|${activeMetaHere?.startedAtMs ?? 0}|${activeMetaHere ? 'meta' : `crash:${consentPolicy}`}`;
+    const mode = activeMetaHere
+      ? 'meta'
+      : isActiveRecording
+        ? `crash:${consentPolicy}`
+        : 'idle';
+    const attemptKey = `${scopeKey}|${activeMetaHere?.startedAtMs ?? 0}|${mode}`;
     if (rehydratedKeyRef.current === attemptKey) return;
     rehydratedKeyRef.current = attemptKey;
 
-    let cancelled = false;
+    const reqSeq = ++rehydrateReqSeqRef.current;
     const expectedQueueEpoch = meetingRecordingQueueStore.epoch();
     const mutationSeqBefore = localNotesMutationSeqRef.current;
     const targetScope: LiveRecordingNotesScope = {
@@ -1683,8 +1742,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       .load(targetScope)
       .then((persisted) => {
         if (
-          cancelled ||
           !mountedRef.current ||
+          rehydrateReqSeqRef.current !== reqSeq ||
+          rehydratedKeyRef.current !== attemptKey ||
           scopeKeyRef.current !== scopeKey ||
           meetingRecordingQueueStore.epoch() !== expectedQueueEpoch ||
           localNotesMutationSeqRef.current !== mutationSeqBefore ||
@@ -1729,38 +1789,58 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           return;
         }
 
-        if (
-          (recorderStatusStateRef.current === 'recording' ||
-            recorderStatusStateRef.current === 'paused') &&
-          consentPolicy === 'standard' &&
-          persisted.title.length > 0
-        ) {
-          activeStore.set({
-            serverUrl: scope.serverUrl,
-            orgId: scope.orgId,
-            orgSlug: scope.orgSlug,
-            userId: scope.userId,
-            title: persisted.title,
-            language,
-            visibility,
-            summaryTemplate,
-            consentMethod: DEFAULT_STANDARD_CONSENT_METHOD,
-            consentPolicy,
-            pendingNotes: persisted.pendingNotes,
-            startedAtMs: persisted.startedAtMs,
-          });
-          if (noteDraftRef.current.length === 0 && persisted.draftText.length > 0) {
-            noteDraftRef.current = persisted.draftText;
-            setNoteDraft(persisted.draftText);
+        const recorderRunning =
+          recorderStatusStateRef.current === 'recording' ||
+          recorderStatusStateRef.current === 'paused';
+
+        if (recorderRunning) {
+          const recoveredMethod =
+            persisted.consentMethod && consentMethodAllowedForPolicy(consentPolicy, persisted.consentMethod)
+              ? persisted.consentMethod
+              : consentPolicy === 'standard'
+                ? DEFAULT_STANDARD_CONSENT_METHOD
+                : null;
+          if (recoveredMethod !== null && persisted.title.length > 0) {
+            activeStore.set({
+              serverUrl: scope.serverUrl,
+              orgId: scope.orgId,
+              orgSlug: scope.orgSlug,
+              userId: scope.userId,
+              title: persisted.title,
+              language: persisted.language ?? language,
+              visibility: persisted.visibility ?? visibility,
+              summaryTemplate: persisted.summaryTemplate ?? summaryTemplate,
+              consentMethod: recoveredMethod,
+              consentPolicy,
+              projectId: persisted.projectId ?? null,
+              partyId: persisted.partyId ?? null,
+              agendaId: persisted.agendaId ?? null,
+              pendingNotes: persisted.pendingNotes,
+              startedAtMs: persisted.startedAtMs,
+            });
+            if (noteDraftRef.current.length === 0 && persisted.draftText.length > 0) {
+              noteDraftRef.current = persisted.draftText;
+              setNoteDraft(persisted.draftText);
+            }
+            setRecoveredOfflineNotes(null);
+            setRecoveredCarryoverAccepted(false);
+            setRehydratedFromOffline(true);
           }
-          setRehydratedFromOffline(true);
+          return;
+        }
+
+        // Real cold-crash recovery: JS memory & recorder reset to idle after OS process kill.
+        // Surface persisted notes/draft for explicit Restore or Discard before a new recording can overwrite them.
+        if (persisted.pendingNotes.length > 0 || persisted.draftText.trim().length > 0) {
+          setRecoveredOfflineNotes(persisted);
+          setRecoveredCarryoverAccepted(false);
         }
       })
-      .catch(() => undefined);
-
-    return () => {
-      cancelled = true;
-    };
+      .catch(() => {
+        if (rehydrateReqSeqRef.current === reqSeq && rehydratedKeyRef.current === attemptKey) {
+          rehydratedKeyRef.current = '';
+        }
+      });
   }, [
     scope,
     scopeKey,
@@ -1781,6 +1861,49 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const showRetryAllFailed = shouldShowRetryAllFailed(items);
   const hasBusyQueueItem = Object.keys(queueLocks).length > 0;
   const sanitizedNoteDraft = sanitizeNoteDraft(noteDraft);
+
+  function handleRestoreRecoveredNotes() {
+    if (!recoveredOfflineNotes || busyAction !== null || actionLockRef.current || startLockRef.current) {
+      return;
+    }
+    if (!titleDirtyRef.current && recoveredOfflineNotes.title.length > 0) {
+      setTitle(recoveredOfflineNotes.title);
+    }
+    if (recoveredOfflineNotes.language) {
+      setLanguage(recoveredOfflineNotes.language);
+    }
+    if (recoveredOfflineNotes.visibility) {
+      setVisibility(recoveredOfflineNotes.visibility);
+    }
+    if (recoveredOfflineNotes.summaryTemplate) {
+      setSummaryTemplate(recoveredOfflineNotes.summaryTemplate);
+    }
+    if (recoveredOfflineNotes.projectId !== undefined) {
+      setSelectedProjectId(recoveredOfflineNotes.projectId);
+    }
+    if (recoveredOfflineNotes.partyId !== undefined) {
+      setSelectedPartyId(recoveredOfflineNotes.partyId);
+    }
+    if (recoveredOfflineNotes.agendaId !== undefined) {
+      setPendingAgendaId(recoveredOfflineNotes.agendaId);
+    }
+    if (
+      recoveredOfflineNotes.consentMethod &&
+      consentMethodAllowedForPolicy(consentPolicy, recoveredOfflineNotes.consentMethod)
+    ) {
+      setConsentMethod(recoveredOfflineNotes.consentMethod);
+    }
+    setRecoveredCarryoverAccepted(true);
+    setFeedback(null);
+  }
+
+  function handleDiscardRecoveredNotes() {
+    if (busyAction !== null || actionLockRef.current || startLockRef.current) return;
+    setRecoveredOfflineNotes(null);
+    setRecoveredCarryoverAccepted(false);
+    setFeedback(null);
+    wipeOfflineLiveNotes();
+  }
 
   function handleBack() {
     if (
@@ -2239,6 +2362,89 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
           <SectionHeading>{t('meetings.record.setupHeading')}</SectionHeading>
 
+          {recoveredOfflineNotes ? (
+            <View
+              accessibilityLiveRegion="polite"
+              style={{
+                gap: 8,
+                borderWidth: 1,
+                borderColor: recoveredCarryoverAccepted ? palette.success : palette.warning,
+                borderRadius: 10,
+                backgroundColor: palette.background,
+                padding: 12,
+              }}
+            >
+              <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
+                {liveNotesText(locale, 'recovery.heading')}
+              </Text>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {recoveredOfflineNotes.pendingNotes.length > 0
+                  ? liveNotesText(locale, 'recovery.summary', {
+                      title: recoveredOfflineNotes.title || t('meetings.record.title'),
+                      count: String(recoveredOfflineNotes.pendingNotes.length),
+                    })
+                  : liveNotesText(locale, 'recovery.draftSummary', {
+                      title: recoveredOfflineNotes.title || t('meetings.record.title'),
+                    })}
+              </Text>
+              {recoveredCarryoverAccepted ? (
+                <Text style={[styles.meta, { color: palette.success, fontWeight: '600' }]}>
+                  {liveNotesText(locale, 'recovery.attachedNotice')}
+                </Text>
+              ) : null}
+              <View style={styles.actionsRow}>
+                {!recoveredCarryoverAccepted ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={liveNotesText(locale, 'recovery.restoreButtonA11y', {
+                      count: String(recoveredOfflineNotes.pendingNotes.length),
+                    })}
+                    disabled={busyAction !== null}
+                    onPress={handleRestoreRecoveredNotes}
+                    style={{
+                      minHeight: 48,
+                      minWidth: 48,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: palette.primary,
+                      backgroundColor: palette.primary,
+                      paddingHorizontal: 14,
+                      paddingVertical: 10,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Text style={{ fontSize: 14, fontWeight: '600', color: palette.primaryText }}>
+                      {liveNotesText(locale, 'recovery.restoreButton')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={liveNotesText(locale, 'recovery.discardButtonA11y')}
+                  disabled={busyAction !== null}
+                  onPress={handleDiscardRecoveredNotes}
+                  style={{
+                    minHeight: 48,
+                    minWidth: 48,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: palette.border,
+                    backgroundColor: palette.background,
+                    paddingHorizontal: 14,
+                    paddingVertical: 10,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 14, fontWeight: '600', color: palette.danger }}>
+                    {liveNotesText(locale, 'recovery.discardButton')}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+
           {pendingAgendaId ? (
             <View style={{ gap: 6 }}>
               <View accessibilityLiveRegion="polite">
@@ -2462,6 +2668,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               busyAction !== null ||
               !scope ||
               heldRecording !== null ||
+              (recoveredOfflineNotes !== null && !recoveredCarryoverAccepted) ||
               !queueHasRoom ||
               isPolicyPending
             }
