@@ -195,6 +195,7 @@ export const zOrderReturnClaimItem = z.strictObject({
   closedAt: z.string().nullable(),
   replacementOrderId: zId.nullable(),
   replacementOrderNumber: z.string().nullable(),
+  replacementOrderStatus: z.enum(['pending_confirmation', 'confirmed', 'cancelled']).nullable(),
   tainted: z.boolean(),
   erasedAt: z.string().nullable(),
   createdBy: zId.nullable(),

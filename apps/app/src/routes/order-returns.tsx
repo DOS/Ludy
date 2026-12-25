@@ -137,7 +137,7 @@ function ClaimRowCard({
 
   const canCreateReplacement =
     canEdit &&
-    !item.replacementOrderId &&
+    (!item.replacementOrderId || item.replacementOrderStatus === 'cancelled') &&
     (item.status === 'approved_exchange' || item.status === 'warranty_repair');
 
   const actionError =

@@ -364,14 +364,8 @@ CREATE POLICY sales_order_insert ON ludy_crm.sales_order AS RESTRICTIVE FOR INSE
             WHERE rc.org_id = sales_order.org_id
               AND rc.party_id = sales_order.party_id
               AND rc.status IN ('approved_exchange', 'warranty_repair')
+              AND rc.replacement_order_id IS NULL
               AND rc.erased_at IS NULL
-              AND (
-                rc.replacement_order_id IS NULL
-                OR EXISTS (
-                  SELECT 1 FROM ludy_crm.sales_order ro
-                  WHERE ro.org_id = rc.org_id AND ro.id = rc.replacement_order_id AND ro.status = 'cancelled'
-                )
-              )
           ))
       )));
 
@@ -503,7 +497,6 @@ BEGIN
       AND c.sales_order_id = v_order.id
       AND c.line_no = v_line.line_no
       AND c.erased_at IS NULL
-      AND c.claim_type IN ('return', 'exchange')
       AND (
         c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
         OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
@@ -820,7 +813,6 @@ BEGIN
       AND c.sales_order_id = v_order.id
       AND c.line_no = v_line.line_no
       AND c.erased_at IS NULL
-      AND c.claim_type IN ('return', 'exchange')
       AND (
         c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
         OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
@@ -1276,7 +1268,7 @@ BEGIN
           'phone', s.phone,
           'email', s.email,
           'bankNote', CASE
-            WHEN v_order.status IN ('pending_confirmation', 'confirmed') AND v_effective_payment_status = 'unpaid' AND NOT v_has_partial_collection
+            WHEN v_order.status IN ('pending_confirmation', 'confirmed') AND v_order.total > 0 AND v_effective_payment_status = 'unpaid' AND NOT v_has_partial_collection
             THEN s.bank_note
             ELSE NULL
           END
@@ -1628,7 +1620,7 @@ BEGIN
     ),
     '[]'::jsonb
   ),
-  COALESCE(pg_catalog.bool_or(ox.status = 'confirmed' AND ox.effective_payment_status = 'unpaid' AND NOT ox.has_partial_collection), false)
+  COALESCE(pg_catalog.bool_or(ox.status = 'confirmed' AND ox.total > 0 AND ox.effective_payment_status = 'unpaid' AND NOT ox.has_partial_collection), false)
   INTO v_orders, v_has_unpaid_order
   FROM (
     SELECT

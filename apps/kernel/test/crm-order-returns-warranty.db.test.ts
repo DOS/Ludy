@@ -349,5 +349,55 @@ suite('Sales Order Returns, Exchanges & Warranty Claims product flows (#12631)',
     expect(triageOn.ai).toBe('used');
     expect(triageOn.tainted).toBe(true);
     expect(triageOn.replyDraft).toContain(order3.number);
+
+    // 9. Cumulative quantity guard prevents double-compensation across both rejected->re-approved and warranty-refunded->return sequences.
+    const orderCap = await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId,
+        currency: 'VND',
+        lines: [
+          {
+            kind: 'item',
+            description: 'Binh giu nhiet 1L',
+            unit: 'cai',
+            quantity: '1',
+            unitPrice: '300000',
+            vatRate: '10%',
+            warrantyMonths: 6,
+          },
+        ],
+      },
+      { actor: asUser(member), orgId },
+    );
+    await rt.execute('crm.sales_order.deliver', { orderId: orderCap.id, lineNo: 1, quantity: '1' }, { actor: asUser(member), orgId });
+
+    // Sequence A: claim A rejected, claim B (warranty) approved for refund -> re-approving claim A must fail with CLAIM_QUANTITY_EXCEEDS_DELIVERED.
+    const claimCapA = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      { salesOrderId: orderCap.id, lineNo: 1, claimType: 'return', quantity: '1', reason: 'First attempt rejected' },
+      { actor: asUser(member), orgId },
+    );
+    await rt.execute('crm.order_return_claim.decide', { claimId: claimCapA.id, status: 'rejected' }, { actor: asUser(member), orgId });
+
+    const claimCapB = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      { salesOrderId: orderCap.id, lineNo: 1, claimType: 'warranty', quantity: '1', reason: 'Warranty converted to refund' },
+      { actor: asUser(member), orgId },
+    );
+    await rt.execute('crm.order_return_claim.decide', { claimId: claimCapB.id, status: 'approved_refund_pending' }, { actor: asUser(member), orgId });
+
+    await expect(
+      rt.execute('crm.order_return_claim.decide', { claimId: claimCapA.id, status: 'approved_credit' }, { actor: asUser(member), orgId }),
+    ).rejects.toMatchObject({ code: 'CLAIM_QUANTITY_EXCEEDS_DELIVERED' });
+
+    // Sequence B: after warranty claim B is approved for refund, creating a new return claim for the same 1 unit is refused.
+    await expect(
+      rt.execute(
+        'crm.order_return_claim.create',
+        { salesOrderId: orderCap.id, lineNo: 1, claimType: 'return', quantity: '1', reason: 'Second refund attempt' },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CLAIM_QUANTITY_EXCEEDS_DELIVERED' });
   });
 });

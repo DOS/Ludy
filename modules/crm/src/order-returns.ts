@@ -101,6 +101,7 @@ interface RawClaimRow {
   closed_at: Date | string | null;
   replacement_order_id: string | null;
   replacement_order_number: string | null;
+  replacement_order_status: string | null;
   tainted: boolean;
   erased_at: Date | string | null;
   created_by: string | null;
@@ -141,6 +142,7 @@ function mapClaimRow(r: RawClaimRow): OrderReturnClaimItem {
     closedAt: isoOrNull(r.closed_at),
     replacementOrderId: r.replacement_order_id,
     replacementOrderNumber: r.replacement_order_number,
+    replacementOrderStatus: (r.replacement_order_status as 'pending_confirmation' | 'confirmed' | 'cancelled' | null) ?? null,
     tainted: r.tainted,
     erasedAt: isoOrNull(r.erased_at),
     createdBy: r.created_by,
@@ -187,6 +189,7 @@ async function loadClaimItem(
            c.closed_at,
            c.replacement_order_id,
            ro.number AS replacement_order_number,
+           ro.status AS replacement_order_status,
            c.tainted,
            c.erased_at,
            c.created_by,
@@ -344,6 +347,7 @@ export const orderReturnClaimList = defineQuery({
                c.closed_at,
                c.replacement_order_id,
                ro.number AS replacement_order_number,
+               ro.status AS replacement_order_status,
                c.tainted,
                c.erased_at,
                c.created_by,
@@ -479,7 +483,6 @@ export const orderReturnClaimCreate = defineCommand({
           AND c.sales_order_id = ${order.id}::uuid
           AND c.line_no = ${line.line_no}
           AND c.erased_at IS NULL
-          AND c.claim_type IN ('return', 'exchange')
           AND (
             c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
             OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
@@ -577,9 +580,29 @@ export const orderReturnClaimDecide = defineCommand({
   handler: async (ctx, input): Promise<OrderReturnClaimItem> => {
     const userId = requireHumanUser(ctx);
 
+    // Lock sales_order before order_return_claim (matching create lock order) to prevent deadlocks
+    // while enforcing cumulative delivered-quantity limits on compensating decisions.
+    const claimRef = await ctx.trx
+      .selectFrom('ludy_crm.order_return_claim')
+      .select(['sales_order_id', 'line_no'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.claimId)
+      .executeTakeFirst();
+    if (!claimRef) {
+      throw new DomainError('ORDER_RETURN_CLAIM_NOT_FOUND', 404, 'Không tìm thấy yêu cầu đổi trả / bảo hành này');
+    }
+    await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', claimRef.sales_order_id)
+      .forUpdate()
+      .executeTakeFirst();
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.order_return_claim:${ctx.orgId}:${claimRef.sales_order_id}:${claimRef.line_no}`}, 0))`.execute(ctx.trx);
+
     const claim = await ctx.trx
       .selectFrom('ludy_crm.order_return_claim')
-      .select(['id', 'sales_order_id', 'party_id', 'status', 'replacement_order_id', 'erased_at'])
+      .select(['id', 'sales_order_id', 'line_no', 'party_id', 'quantity', 'status', 'replacement_order_id', 'erased_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.claimId)
       .forUpdate()
@@ -589,6 +612,49 @@ export const orderReturnClaimDecide = defineCommand({
     }
     if (claim.status === 'closed') {
       throw new DomainError('ORDER_RETURN_CLAIM_CLOSED', 409, 'Yêu cầu đã đóng, không thể thay đổi quyết định');
+    }
+
+    if (
+      input.status === 'approved_exchange' ||
+      input.status === 'approved_credit' ||
+      input.status === 'approved_refund_pending'
+    ) {
+      const { rows: qtyRows } = await sql<{ delivered_qty: string; other_approved_qty: string }>`
+        SELECT
+          (
+            SELECT COALESCE(pg_catalog.sum(d.quantity), 0)::text
+            FROM ludy_crm.sales_order_delivery d
+            WHERE d.org_id = ${ctx.orgId}::uuid
+              AND d.order_id = ${claim.sales_order_id}::uuid
+              AND d.line_no = ${claim.line_no}
+              AND d.kind = 'delivery'
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_crm.sales_order_delivery r
+                WHERE r.org_id = d.org_id AND r.reverses_id = d.id AND r.kind = 'reversal'
+              )
+          ) AS delivered_qty,
+          (
+            SELECT COALESCE(pg_catalog.sum(c.quantity), 0)::text
+            FROM ludy_crm.order_return_claim c
+            WHERE c.org_id = ${ctx.orgId}::uuid
+              AND c.sales_order_id = ${claim.sales_order_id}::uuid
+              AND c.line_no = ${claim.line_no}
+              AND c.id <> ${claim.id}::uuid
+              AND c.erased_at IS NULL
+              AND (
+                c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
+                OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
+              )
+          ) AS other_approved_qty`.execute(ctx.trx);
+      const deliveredQty = money(qtyRows[0]?.delivered_qty ?? '0');
+      const otherApprovedQty = money(qtyRows[0]?.other_approved_qty ?? '0');
+      if (otherApprovedQty.plus(money(claim.quantity)).greaterThan(deliveredQty)) {
+        throw new DomainError(
+          'CLAIM_QUANTITY_EXCEEDS_DELIVERED',
+          422,
+          'Tổng số lượng đã duyệt đổi trả / hoàn tiền vượt quá số lượng đã giao của dòng hàng này',
+        );
+      }
     }
 
     if (
@@ -758,6 +824,14 @@ export const orderReturnClaimCreateReplacementDraft = defineCommand({
       if (existingReplacement && existingReplacement.status !== 'cancelled') {
         throw new DomainError('REPLACEMENT_ORDER_ALREADY_CREATED', 409, 'Yêu cầu này đã có đơn đổi / bảo hành nháp');
       }
+      // Clear the cancelled replacement link before inserting the new order so sales_order_insert
+      // RLS sees replacement_order_id IS NULL without querying sales_order recursively.
+      await ctx.trx
+        .updateTable('ludy_crm.order_return_claim')
+        .set({ replacement_order_id: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', claim.id)
+        .execute();
     }
 
     const origOrder = await ctx.trx
