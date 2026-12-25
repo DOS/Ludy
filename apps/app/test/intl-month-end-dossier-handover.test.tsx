@@ -500,11 +500,8 @@ function clickFakeNode(node: FakeDomNode | null): void {
   const propsKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'));
   const props = propsKey ? (node as unknown as Record<string, Record<string, unknown>>)[propsKey] : undefined;
   const onClick = props?.onClick as ((ev: { preventDefault: () => void; stopPropagation: () => void }) => void) | undefined;
-  if (onClick) {
-    onClick({ preventDefault: () => undefined, stopPropagation: () => undefined });
-    return;
-  }
-  node.click();
+  if (!onClick) throw new Error('Expected React onClick handler on DOM node');
+  onClick({ preventDefault: () => undefined, stopPropagation: () => undefined });
 }
 
 function wrapRender(

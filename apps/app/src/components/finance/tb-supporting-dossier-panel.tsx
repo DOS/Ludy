@@ -859,7 +859,7 @@ export function TbSupportingDossierPanel({
                 {formatSignedMoneyDelta(row.deltaNet, locale, displayCurrency)}
               </MoneyText>
               <span
-                className="font-mono text-[11px] uppercase text-muted-foreground"
+                className="font-mono text-xs uppercase text-muted-foreground"
                 data-testid={`tb-delta-currency-${row.accountCode}`}
               >
                 {displayCurrency}
