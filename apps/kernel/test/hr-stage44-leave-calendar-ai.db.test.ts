@@ -300,11 +300,16 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
     await createDb(adminPool)
       .transaction()
       .execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1,
+          'org', ${o.orgId}::uuid,
+          'actor', 'user',
+          'user', ${o.admin}::uuid,
+          'role', 'admin',
+          'le_scope', jsonb_build_array(${leScopeValue}::text),
+          'flags', '[]'::jsonb
+        ))`.execute(trx);
         await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
-        await sql`SELECT set_config('ludy.org_id', ${o.orgId}, true)`.execute(trx);
-        await sql`SELECT set_config('ludy.role', 'admin', true)`.execute(trx);
-        await sql`SELECT set_config('ludy.actor_id', ${o.admin}, true)`.execute(trx);
-        await sql`SELECT set_config('ludy.le_scope', ${leScopeValue}, true)`.execute(trx);
         const ctx = {
           trx,
           orgId: o.orgId,
@@ -647,14 +652,13 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
     });
 
     // Active hr_operational delegation from mgrA -> delegateA in default legal entity.
-    await o.exec(o.owner, 'hr.approval_delegation.create', {
+    await o.exec(o.owner, 'hr.approvals.delegation.create', {
       legalEntityId: o.legalEntityId,
       delegatorUserId: o.mgrA,
       delegateUserId: o.delegateA,
-      scope: 'hr_operational',
       startsOn: addDaysIso(todayVn, -1),
       endsOn: addDaysIso(todayVn, 14),
-      reason: 'Nghi phep quan ly A',
+      note: 'Nghi phep quan ly A',
     });
 
     const addEmp = async (name: string, userId: string, deptId: string, leId: string) => {
@@ -790,40 +794,40 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
 
     // 5a. Partial mid-call delegation revocation (delegateA covers Dept A + Dept B without filter;
     // revoking ONLY mgrB's delegation mid-call while mgrA stays active must still fail closed 403).
-    await o.exec(o.owner, 'hr.approval_delegation.create', {
+    await o.exec(o.owner, 'hr.approvals.delegation.create', {
       legalEntityId: le2Id,
       delegatorUserId: o.mgrB,
       delegateUserId: o.delegateA,
-      scope: 'hr_operational',
       startsOn: addDaysIso(todayVn, -1),
       endsOn: addDaysIso(todayVn, 14),
-      reason: 'Nghi phep quan ly B',
+      note: 'Nghi phep quan ly B',
     });
     const fakeMeter: AiMeter = {
       admit: async () => {},
       record: async () => {},
     };
     const partialRevokingReader: HrLeaveCalendarAi['reader'] = {
-      hrLeaveCalendarBrief: async (briefInput, options) => {
-        // Revoke ONLY mgrB's delegation mid-call; mgrA's delegation remains active.
-        await adminPool.query(
-          `UPDATE ludy_hr.approval_delegation SET status = 'revoked'
-            WHERE org_id = $1 AND delegator_user_id = $2 AND delegate_user_id = $3`,
-          [o.orgId, o.mgrB, o.delegateA],
-        );
-        return askLeaveCalendarBrief(briefInput, {
+      hrLeaveCalendarBrief: async (briefInput, options) =>
+        askLeaveCalendarBrief(briefInput, {
           ...options,
           generate: async () =>
-            metered('hr.leave_calendar_brief', async () => ({
-              output: {
-                summary: `Giai đoạn ${windowStart} đến ${windowEnd} tại D1 và D2.`,
-                highlights: ['D1 và D2 cần rà soát.'],
-                nextActions: ['Kiểm tra đơn nghỉ tại D1 và D2.'],
-              },
-              usage: { inputTokens: 80, outputTokens: 40 },
-            })),
-        });
-      },
+            metered('hr.leave_calendar_brief', async () => {
+              // Revoke ONLY mgrB's delegation mid-flight while the LLM call is running; mgrA stays active.
+              await adminPool.query(
+                `UPDATE ludy_hr.approval_delegation SET status = 'revoked'
+                  WHERE org_id = $1 AND delegator_user_id = $2 AND delegate_user_id = $3`,
+                [o.orgId, o.mgrB, o.delegateA],
+              );
+              return {
+                output: {
+                  summary: `Giai đoạn ${windowStart} đến ${windowEnd} tại D1 và D2.`,
+                  highlights: ['D1 và D2 cần rà soát.'],
+                  nextActions: ['Kiểm tra đơn nghỉ tại D1 và D2.'],
+                },
+                usage: { inputTokens: 80, outputTokens: 40 },
+              };
+            }),
+        }),
     };
     await expect(
       o.runBrief(
@@ -837,26 +841,27 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
 
     // 5b. Full mid-call delegation revocation fails closed with 403 before returning LLM text.
     const revokingReader: HrLeaveCalendarAi['reader'] = {
-      hrLeaveCalendarBrief: async (briefInput, options) => {
-        // Revoke delegateA's remaining delegation mid-call while the LLM call is in flight!
-        await adminPool.query(
-          `UPDATE ludy_hr.approval_delegation SET status = 'revoked'
-            WHERE org_id = $1 AND delegate_user_id = $2`,
-          [o.orgId, o.delegateA],
-        );
-        return askLeaveCalendarBrief(briefInput, {
+      hrLeaveCalendarBrief: async (briefInput, options) =>
+        askLeaveCalendarBrief(briefInput, {
           ...options,
           generate: async () =>
-            metered('hr.leave_calendar_brief', async () => ({
-              output: {
-                summary: `Giai đoạn ${windowStart} đến ${windowEnd} tại D1.`,
-                highlights: ['D1 cần rà soát.'],
-                nextActions: ['Kiểm tra đơn nghỉ tại D1.'],
-              },
-              usage: { inputTokens: 80, outputTokens: 40 },
-            })),
-        });
-      },
+            metered('hr.leave_calendar_brief', async () => {
+              // Revoke delegateA's remaining delegation mid-flight while the LLM call is running!
+              await adminPool.query(
+                `UPDATE ludy_hr.approval_delegation SET status = 'revoked'
+                  WHERE org_id = $1 AND delegate_user_id = $2`,
+                [o.orgId, o.delegateA],
+              );
+              return {
+                output: {
+                  summary: `Giai đoạn ${windowStart} đến ${windowEnd} tại D1.`,
+                  highlights: ['D1 cần rà soát.'],
+                  nextActions: ['Kiểm tra đơn nghỉ tại D1.'],
+                },
+                usage: { inputTokens: 80, outputTokens: 40 },
+              };
+            }),
+        }),
     };
     await expect(
       o.runBrief(
@@ -880,26 +885,27 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
       managerUserId: o.admin,
     });
     const demotingReader: HrLeaveCalendarAi['reader'] = {
-      hrLeaveCalendarBrief: async (briefInput, options) => {
-        // Demote o.admin from 'admin' to 'member' mid-call while LLM call is in flight!
-        await adminPool.query(
-          `UPDATE ludy_kernel.tenant_member SET role = 'member'
-            WHERE org_id = $1 AND user_id = $2`,
-          [o.orgId, o.admin],
-        );
-        return askLeaveCalendarBrief(briefInput, {
+      hrLeaveCalendarBrief: async (briefInput, options) =>
+        askLeaveCalendarBrief(briefInput, {
           ...options,
           generate: async () =>
-            metered('hr.leave_calendar_brief', async () => ({
-              output: {
-                summary: `Giai đoạn ${windowStart} đến ${windowEnd} tại D1.`,
-                highlights: ['D1 cần rà soát.'],
-                nextActions: ['Kiểm tra đơn nghỉ tại D1.'],
-              },
-              usage: { inputTokens: 80, outputTokens: 40 },
-            })),
-        });
-      },
+            metered('hr.leave_calendar_brief', async () => {
+              // Demote o.admin from 'admin' to 'member' mid-flight while LLM call is running!
+              await adminPool.query(
+                `UPDATE ludy_kernel.tenant_member SET role = 'member'
+                  WHERE org_id = $1 AND user_id = $2`,
+                [o.orgId, o.admin],
+              );
+              return {
+                output: {
+                  summary: `Giai đoạn ${windowStart} đến ${windowEnd} tại D1.`,
+                  highlights: ['D1 cần rà soát.'],
+                  nextActions: ['Kiểm tra đơn nghỉ tại D1.'],
+                },
+                usage: { inputTokens: 80, outputTokens: 40 },
+              };
+            }),
+        }),
     };
     await expect(
       o.runBrief(
