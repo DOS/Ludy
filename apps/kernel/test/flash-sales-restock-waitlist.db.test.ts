@@ -243,7 +243,7 @@ suite('Time-boxed flash sales, limited-quantity drops & restock waitlist end-to-
     );
     const item = saved.catalogItems[0]!;
     expect(item.flashActive).toBe(true);
-    expect(item.effectivePrice).toBe('199000.0000');
+    expect(item.effectivePrice).toBe('199000');
     expect(item.remainingQuantity).toBe(1);
 
     const app = makeApp();

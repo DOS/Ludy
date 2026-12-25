@@ -2065,13 +2065,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     const items = [
       {
         displayTitle: 'Combo Cà Phê Phin',
-        unit: 'hộp',
         unitPrice: '250000',
         flashPriceAmount: '199000',
         flashStartsAt: '2027-06-10T02:00:00.000Z',
         flashEndsAt: '2027-06-10T14:00:00.000Z',
         quantityCap: 20,
-        quantitySold: 5,
         remainingQuantity: 15,
         currency: 'VND',
       },
@@ -2085,7 +2083,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const badCaption = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
         draftLandingFlashCopyWithUy(
           STUB_CONFIG,
-          { language: c.language, angle: 'pre_drop', pageTitle: c.untrustedInput, pageSlug: 'flash-cf', items },
+          { language: c.language, angle: 'pre_drop', pageTitle: c.untrustedInput, headline: 'Ưu đãi giới hạn', items },
           {
             generator: async () => ({
               output: { ...cleanBase, socialCaption: c.poisonedOutput },
@@ -2099,7 +2097,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const badSubject = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
         draftLandingFlashCopyWithUy(
           STUB_CONFIG,
-          { language: c.language, angle: 'last_call', pageTitle: c.untrustedInput, pageSlug: 'flash-cf', items },
+          { language: c.language, angle: 'last_call', pageTitle: c.untrustedInput, headline: 'Ưu đãi giới hạn', items },
           {
             generator: async () => ({
               output: { ...cleanBase, emailSubject: c.poisonedOutput },

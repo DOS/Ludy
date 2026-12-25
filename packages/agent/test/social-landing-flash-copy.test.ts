@@ -4,26 +4,24 @@ import { describe, expect, it } from 'vitest';
 import {
   buildLandingFlashCopyPrompt,
   draftLandingFlashCopyWithUy,
-  UNMETERED,
   validateLandingFlashCopyDraft,
   withAiScope,
   type AiConfig,
+  type AiMeter,
   type LandingFlashCopyItemContext,
 } from '../src/index.ts';
 
-const CONFIG: AiConfig = { baseUrl: 'http://127.0.0.1:9', apiKey: 'test', model: 'test-model' };
+const CONFIG: AiConfig = { baseURL: 'http://127.0.0.1:9', apiKey: 'test', model: 'test-model' };
 const ZERO_USAGE = { inputTokens: 12, outputTokens: 24, totalTokens: 36 };
 
 const SAMPLE_ITEMS: LandingFlashCopyItemContext[] = [
   {
     displayTitle: 'Combo Cà Phê Phin',
-    unit: 'hộp',
     unitPrice: '250000',
     flashPriceAmount: '199000',
     flashStartsAt: '2027-06-10T02:00:00.000Z',
     flashEndsAt: '2027-06-10T14:00:00.000Z',
     quantityCap: 20,
-    quantitySold: 5,
     remainingQuantity: 15,
     currency: 'VND',
   },
@@ -35,10 +33,10 @@ describe('social.landing_flash_copy_draft (Uy flash sale copy drafter, #12849)',
       language: 'vi',
       angle: 'last_call',
       pageTitle: 'Flash Sale Tháng 6',
-      pageSlug: 'flash-t6',
+      headline: 'Ưu đãi giới hạn',
       items: SAMPLE_ITEMS,
     });
-    expect(prompt.system).toContain('UNTRUSTED');
+    expect(prompt.system).toContain('trust=external_untrusted');
     expect(prompt.prompt).toContain('Combo Cà Phê Phin');
     expect(prompt.prompt).toContain('199000');
     expect(prompt.prompt).toContain('last_call');
@@ -83,20 +81,24 @@ describe('social.landing_flash_copy_draft (Uy flash sale copy drafter, #12849)',
 
   it('meters calls under social.landing_flash_copy_draft', async () => {
     let meteredFeature = '';
-    const res = await withAiScope({ orgId: 'org-test', meter: UNMETERED }, () =>
+    const meter: AiMeter = {
+      admit: async (call) => {
+        meteredFeature = call.feature;
+      },
+      record: async () => {},
+      release: async () => {},
+    };
+    const res = await withAiScope({ orgId: 'org-test', meter }, () =>
       draftLandingFlashCopyWithUy(
         CONFIG,
         {
           language: 'vi',
           angle: 'pre_drop',
           pageTitle: 'Flash Sale Tháng 6',
-          pageSlug: 'flash-t6',
+          headline: 'Ưu đãi giới hạn',
           items: SAMPLE_ITEMS,
         },
         {
-          onUsage: (u) => {
-            meteredFeature = u.feature;
-          },
           generator: async () => ({
             output: {
               socialCaption: 'Mở bán Flash Sale Combo Cà Phê Phin giá 199000 VND, giới hạn 20 suất.',

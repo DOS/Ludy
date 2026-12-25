@@ -2143,7 +2143,7 @@ export const salesOrderCancel = defineCommand({
     if ((await loadDeliveries(ctx, order.id)).some((d) => !d.reversed)) throw new DomainError('ORDER_DELIVERED', 409, 'Đơn hàng đã giao hàng nên không hủy được');
     await assertOrderNotInvoiced(ctx, order.id);
     // Release reserved limited-drop catalog slots BEFORE locking promo_code and gift_card so lock order
-    // matches ludy_social.landing_page_checkout (catalog items ASC -> promo_code -> gift_card) with zero AB-BA deadlock (#12849).
+    // matches the Social landing-page checkout RPC (catalog items ASC -> promo_code -> gift_card) with zero AB-BA deadlock (#12849).
     if (order.landing_page_id !== null && ctx.installed('social')) {
       const reservedLines = await ctx.trx
         .selectFrom('ludy_crm.sales_order_line')

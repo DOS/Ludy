@@ -209,11 +209,15 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     expect(rows).toHaveLength(1);
     expect(rows[0]!.secdef).toBe(true);
     expect(rows[0]!.config).toContain('search_path=pg_catalog, pg_temp');
-    const grants = await withAdmin((c) => auditRoleFunctionExecute(c, fn, dbIds));
-    expect(grants.ludy_app).toBe(true);
-    expect(grants.ludy_worker).toBe(false);
-    expect(grants.ludy_tenant).toBe(false);
-    expect(grants.public).toBe(false);
+    const { rows: roleRows } = await withAdmin((c) => auditRoleFunctionExecute(c, dbIds, fn, ['ludy_app']));
+    expect(roleRows.length).toBeGreaterThan(0);
+    for (const row of roleRows) {
+      expect(row.ok, `role ${row.rolname}`).toBe(row.expected);
+    }
+    const { rows: pubPriv } = await withAdmin((c) =>
+      c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`, [fn]),
+    );
+    expect(pubPriv[0]!.ok).toBe(false);
   });
 
   it('prevents concurrent overselling under parallel checkouts and releases reserved slots when an unpaid order is cancelled', async () => {
@@ -423,7 +427,7 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     const expiredItem = saved.catalogItems[0]!;
     const soldOutItem = saved.catalogItems[1]!;
     expect(expiredItem.flashActive).toBe(false);
-    expect(expiredItem.effectivePrice).toBe('250000.0000');
+    expect(expiredItem.effectivePrice).toBe('250000');
 
     const app = makeApp();
     // Stale expectedUnitPrice on promo-check (buyer saw flash price 150000 before window closed) -> 409 LANDING_PAGE_STALE, never 500.
@@ -577,7 +581,7 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name, phone, phone_trust, email, source_trust)
-         VALUES ($1::uuid, $2::uuid, 'person', 'Phone Only VIP', '0900000004', 'verified', NULL, 'internal')`,
+         VALUES ($1::uuid, $2::uuid, 'person', 'Phone Only VIP', '0900000004', NULL, NULL, 'internal')`,
         [org.orgId, existingPhoneOnlyPartyId],
       ),
     );

@@ -3401,7 +3401,6 @@ export const KERNEL_ERROR_CODES = [
   'LANDING_PAGE_TAINTED_PUBLISH_REQUIRED',
   // Flash sales & limited-quantity drops on mini-catalog (#12849, Wave I5).
   'CATALOG_ITEM_IN_STOCK',
-  'CATALOG_ITEM_IN_USE',
   'CATALOG_ITEM_NOT_FOUND',
   'CATALOG_ITEM_OUT_OF_STOCK',
   'FLASH_PRICE_INVALID',

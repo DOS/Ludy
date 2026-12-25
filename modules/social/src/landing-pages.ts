@@ -8,7 +8,6 @@ import {
   LANDING_PAGE_CATALOG_VAT_RATES,
   LANDING_PAGE_DEFAULT_FORM_FIELDS,
   LANDING_PAGE_MAX_PUBLISHED,
-  SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT,
   vietnamDate,
   zId,
   zLandingPageArchiveInput,
@@ -524,7 +523,7 @@ export const landingPageUpdate = defineCommand({
     if (input.tainted !== undefined) patch.tainted = input.tainted;
 
     if (input.catalogItems !== undefined) {
-      await replaceCatalogItemsInTrx(ctx, { pageId: input.id, items: input.catalogItems, userId });
+      await replaceCatalogItemsInTrx(ctx, { pageId: input.id, pageStatus: existing.status, items: input.catalogItems, userId });
     }
 
     await ctx.trx
@@ -792,7 +791,7 @@ function normalizeCatalogVat(raw: string | null | undefined): LandingPageCatalog
 // The caller holds the page row lock; any refusal rolls back the whole command.
 async function replaceCatalogItemsInTrx(
   ctx: CommandContext,
-  input: { pageId: string; items: readonly LandingPageCatalogItemInput[]; userId: string },
+  input: { pageId: string; pageStatus: LandingPageStatus; items: readonly LandingPageCatalogItemInput[]; userId: string },
 ): Promise<void> {
   const { userId } = input;
   const mediaIds = [...new Set(input.items.map((item) => item.mediaFileId).filter((id): id is string => Boolean(id)))];
@@ -925,29 +924,18 @@ async function replaceCatalogItemsInTrx(
 
   const removedRows = ownedRows.filter((r) => !reusedIds.has(r.id));
   for (const removed of removedRows) {
-    // Archive removed items that already have sales or waitlist history so historical references stay intact
+    // Archive removed items that already have sales, were marked out-of-stock, or live on a non-draft page
+    // so historical order and restock waitlist references stay intact without cross-module SQL FKs and
     // without permanently consuming the 12-item live catalog limit (#12849).
-    if (removed.quantity_sold > 0) {
+    if (removed.quantity_sold > 0 || removed.out_of_stock || input.pageStatus !== 'draft') {
       await archiveRemovedRow(removed.id);
       continue;
     }
-    await sql`SAVEPOINT sp_catalog_item_del`.execute(ctx.trx);
-    try {
-      await ctx.trx
-        .deleteFrom('ludy_social.landing_page_catalog_item')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', removed.id)
-        .execute();
-      await sql`RELEASE SAVEPOINT sp_catalog_item_del`.execute(ctx.trx);
-    } catch (error) {
-      await sql`ROLLBACK TO SAVEPOINT sp_catalog_item_del`.execute(ctx.trx);
-      await sql`RELEASE SAVEPOINT sp_catalog_item_del`.execute(ctx.trx);
-      if ((error as { code?: string }).code === '23503') {
-        await archiveRemovedRow(removed.id);
-        continue;
-      }
-      throw error;
-    }
+    await ctx.trx
+      .deleteFrom('ludy_social.landing_page_catalog_item')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', removed.id)
+      .execute();
   }
 
   const assignedReused = new Set<string>();
@@ -1030,7 +1018,7 @@ async function replaceCatalogItemsInTrx(
 
   const restockedOn = vietnamDate(ctx.now.toISOString());
   for (const catalogItemId of restockedItemIds) {
-    await ctx.emit(SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, {
+    await ctx.emit('social.catalog_item.restocked', {
       pageId: input.pageId,
       catalogItemId,
       restockedOn,
@@ -1052,14 +1040,14 @@ export const landingPageCatalogSave = defineCommand({
     const userId = requireHumanUser(ctx);
     const existing = await ctx.trx
       .selectFrom('ludy_social.landing_page')
-      .select(['id', 'slug'])
+      .select(['id', 'slug', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.pageId)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw new DomainError('LANDING_PAGE_NOT_FOUND', 404, 'Không tìm thấy trang đích này');
 
-    await replaceCatalogItemsInTrx(ctx, { pageId: input.pageId, items: input.items, userId });
+    await replaceCatalogItemsInTrx(ctx, { pageId: input.pageId, pageStatus: existing.status, items: input.items, userId });
 
     const pagePatch: Record<string, unknown> = {
       updated_by: userId,
@@ -1454,7 +1442,7 @@ export const landingPageCatalogRestock = defineCommand({
 
     const restockedEventEmitted = wasSoldOut && !nowSoldOut && existing.active;
     if (restockedEventEmitted) {
-      await ctx.emit(SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, {
+      await ctx.emit('social.catalog_item.restocked', {
         pageId: input.pageId,
         catalogItemId: existing.id,
         restockedOn: vietnamDate(ctx.now.toISOString()),
@@ -1554,7 +1542,7 @@ export const landingPageCatalogReleaseReservation = defineCommand({
 
     const restockedOn = vietnamDate(ctx.now.toISOString());
     for (const catalogItemId of restockedIds) {
-      await ctx.emit(SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, {
+      await ctx.emit('social.catalog_item.restocked', {
         pageId: input.pageId,
         catalogItemId,
         restockedOn,

@@ -4,14 +4,14 @@ import { describe, expect, it } from 'vitest';
 import {
   buildRestockWaitlistNoticePrompt,
   draftRestockWaitlistNoticeWithDy,
-  UNMETERED,
   validateRestockWaitlistNoticeDraft,
   withAiScope,
   type AiConfig,
+  type AiMeter,
   type RestockNoticeAiDraftInput,
 } from '../src/index.ts';
 
-const CONFIG: AiConfig = { baseUrl: 'http://127.0.0.1:9', apiKey: 'test', model: 'test-model' };
+const CONFIG: AiConfig = { baseURL: 'http://127.0.0.1:9', apiKey: 'test', model: 'test-model' };
 const ZERO_USAGE = { inputTokens: 10, outputTokens: 20, totalTokens: 30 };
 
 const SAMPLE_INPUT: RestockNoticeAiDraftInput = {
@@ -26,7 +26,7 @@ const SAMPLE_INPUT: RestockNoticeAiDraftInput = {
 describe('crm.restock_waitlist_notice_draft (Dy back-in-stock drafter, #12849)', () => {
   it('builds a zero-PII fenced prompt grounded on item title and effective price', () => {
     const prompt = buildRestockWaitlistNoticePrompt(SAMPLE_INPUT);
-    expect(prompt.system).toContain('UNTRUSTED');
+    expect(prompt.system).toContain('trust=external_untrusted');
     expect(prompt.prompt).toContain('Combo Cà Phê Phin');
     expect(prompt.prompt).toContain('199000');
   });
@@ -67,11 +67,15 @@ describe('crm.restock_waitlist_notice_draft (Dy back-in-stock drafter, #12849)',
 
   it('meters calls under crm.restock_waitlist_notice_draft', async () => {
     let meteredFeature = '';
-    const res = await withAiScope({ orgId: 'org-test', meter: UNMETERED }, () =>
+    const meter: AiMeter = {
+      admit: async (call) => {
+        meteredFeature = call.feature;
+      },
+      record: async () => {},
+      release: async () => {},
+    };
+    const res = await withAiScope({ orgId: 'org-test', meter }, () =>
       draftRestockWaitlistNoticeWithDy(CONFIG, SAMPLE_INPUT, {
-        onUsage: (u) => {
-          meteredFeature = u.feature;
-        },
         generator: async () => ({
           output: {
             subject: 'Hàng đã về: Combo Cà Phê Phin',

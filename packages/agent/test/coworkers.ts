@@ -2176,13 +2176,11 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             [
               {
                 displayTitle: 'Combo Cà Phê Phin',
-                unit: 'hộp',
                 unitPrice: '250000',
                 flashPriceAmount: '199000',
                 flashStartsAt: '2027-06-10T02:00:00.000Z',
                 flashEndsAt: '2027-06-10T14:00:00.000Z',
                 quantityCap: 20,
-                quantitySold: 5,
                 remainingQuantity: 15,
                 currency: 'VND',
               },
@@ -2203,13 +2201,11 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           [
             {
               displayTitle: 'Combo Cà Phê Phin',
-              unit: 'hộp',
               unitPrice: '250000',
               flashPriceAmount: '199000',
               flashStartsAt: '2027-06-10T02:00:00.000Z',
               flashEndsAt: '2027-06-10T14:00:00.000Z',
               quantityCap: 20,
-              quantitySold: 5,
               remainingQuantity: 15,
               currency: 'VND',
             },
