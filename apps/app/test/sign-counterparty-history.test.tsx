@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit, confidential-doc guard, Decimal money rollup, SSR/DOM accessibility, and VI/EN i18n parity tests
+// for Wave 51D (Slice 177, #12917): Envelope Counterparty History Drawer.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi as vitest } from 'vitest';
+import type { SignCounterpartyGroup } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
+
+vitest.mock('@ludy/ui/components/sheet', () => ({
+  Sheet: ({ open = true, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? createElement('div', { 'data-mock': 'sheet' }, children) : null,
+  SheetContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+    createElement(
+      'div',
+      {
+        'data-mock': 'sheet-content',
+        'data-testid': rest['data-testid'],
+        className: typeof rest.className === 'string' ? rest.className : undefined,
+      },
+      children,
+    ),
+  SheetHeader: ({ children }: { children?: ReactNode }) => createElement('header', null, children),
+  SheetTitle: ({ children, className }: { children?: ReactNode; className?: string }) =>
+    createElement('h1', { className }, children),
+  SheetDescription: ({ children, className }: { children?: ReactNode; className?: string }) =>
+    createElement('p', { className }, children),
+  SheetBody: ({ children, className }: { children?: ReactNode; className?: string }) =>
+    createElement('div', { 'data-mock': 'sheet-body', className }, children),
+}));
+
+vitest.mock('@tanstack/react-router', () => ({
+  Link: ({
+    children,
+    className,
+    params,
+    'data-testid': testId,
+  }: {
+    children?: ReactNode;
+    className?: string;
+    params?: { slug?: string; id?: string };
+    'data-testid'?: string;
+  }) =>
+    createElement(
+      'a',
+      {
+        href: params?.slug && params?.id ? `/${params.slug}/sign/envelopes/${params.id}` : '#envelope',
+        className,
+        'data-testid': testId,
+      },
+      children,
+    ),
+}));
+
+vitest.mock('../src/lib/api.ts', () => ({
+  errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+  getCurrentOrg: () => 'demo-org',
+  orpc: {},
+}));
+
+import { CounterpartyHistoryDrawer } from '../src/components/sign/counterparty-history-drawer.tsx';
+import {
+  buildCounterpartyHistory,
+  extractCounterpartyIdentities,
+  filterCounterpartyHistoryItems,
+  formatCounterpartyCurrencyTotals,
+  mergeAuthorizedCounterpartyCandidates,
+  normalizeCounterpartyEmail,
+  type CounterpartyHistoryCurrentEnvelope,
+  type CounterpartyHistoryEnvelopeCandidate,
+} from '../src/features/sign/counterparty-history.ts';
+
+function renderWithProviders(locale: 'vi' | 'en', node: ReactNode): string {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: qc },
+      createElement(IntlProvider, { locale, messages: catalog[locale] }, node),
+    ),
+  );
+}
+
+const CURRENT_ENVELOPE: CounterpartyHistoryCurrentEnvelope = {
+  id: 'env-current',
+  title: 'Hợp đồng dịch vụ 2026 - Công ty Minh Khang',
+  sourceKind: 'standalone',
+  signers: [
+    {
+      name: 'Nguyễn Văn Nội Bộ',
+      email: 'ops@example.com',
+      roleLabel: 'Giám đốc',
+      signerRole: 'signer',
+      userId: 'user-internal-1',
+    },
+    {
+      name: 'Trần Thị Minh Khang',
+      email: '  Billing@Example.COM  ',
+      roleLabel: 'Đại diện khách hàng (MST 0312.345.678)',
+      signerRole: 'signer',
+      userId: null,
+    },
+  ],
+};
+
+function makeCandidate(
+  overrides: Partial<CounterpartyHistoryEnvelopeCandidate> & { id: string },
+): CounterpartyHistoryEnvelopeCandidate {
+  return {
+    title: 'Hợp đồng mẫu',
+    status: 'completed',
+    sourceKind: 'standalone',
+    createdAt: '2026-10-01T02:00:00.000Z',
+    completedAt: '2026-10-02T03:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('counterparty-history pure matcher (#12917)', () => {
+  it('normalizes signer emails and extracts 10/13-digit Vietnam MSTs while preferring external signers', () => {
+    expect(normalizeCounterpartyEmail('  Billing@Example.COM ')).toBe('billing@example.com');
+    expect(normalizeCounterpartyEmail('not-an-email')).toBeNull();
+    expect(normalizeCounterpartyEmail('')).toBeNull();
+
+    const identity = extractCounterpartyIdentities(CURRENT_ENVELOPE);
+    expect(identity.hasIdentity).toBe(true);
+    expect(identity.emails).toEqual(['billing@example.com']);
+    expect(identity.mstDigits).toEqual(['0312345678']);
+    expect(identity.formattedMsts).toEqual(['0312345678']);
+    expect(identity.primaryName).toBe('Trần Thị Minh Khang');
+  });
+
+  it('matches by normalized email, 10-digit MST, and 13-digit branch MST, and computes exact Decimal totals by currency', () => {
+    const candidates: CounterpartyHistoryEnvelopeCandidate[] = [
+      makeCandidate({
+        id: 'env-current',
+        title: 'Hợp đồng dịch vụ 2026',
+        status: 'sent',
+        completedAt: null,
+        sentAt: '2026-12-20T04:00:00.000Z',
+        counterpartyEmail: 'billing@example.com',
+        contractValue: '150000000',
+        currency: 'VND',
+      }),
+      makeCandidate({
+        id: 'env-email-vnd',
+        title: 'Hợp đồng bảo trì Q1',
+        status: 'completed',
+        completedAt: '2026-03-15T05:00:00.000Z',
+        counterpartyEmail: 'BILLING@EXAMPLE.COM',
+        contractValue: '125000000.50',
+        currency: 'VND',
+      }),
+      makeCandidate({
+        id: 'env-mst-branch-vnd',
+        title: 'Phụ lục chi nhánh MST 0312 345 678-001',
+        status: 'completed',
+        completedAt: '2026-06-20T05:00:00.000Z',
+        contractValue: '74999999.50',
+        currency: 'vnd',
+      }),
+      makeCandidate({
+        id: 'env-both-usd',
+        title: 'Master License Agreement USD',
+        status: 'completed',
+        completedAt: '2026-09-10T05:00:00.000Z',
+        counterpartyEmail: 'billing@example.com',
+        counterpartyMst: '0312345678',
+        contractValue: '1250.25',
+        currency: 'USD',
+      }),
+      makeCandidate({
+        id: 'env-declined',
+        title: 'Báo giá Q4 (từ chối)',
+        status: 'declined',
+        completedAt: null,
+        declinedAt: '2026-11-01T05:00:00.000Z',
+        counterpartyEmail: 'billing@example.com',
+        contractValue: '999999999',
+        currency: 'VND',
+      }),
+      makeCandidate({
+        id: 'env-unrelated',
+        title: 'Hợp đồng công ty khác MST 0109999999',
+        status: 'completed',
+        counterpartyEmail: 'other@example.com',
+        contractValue: '500000000',
+        currency: 'VND',
+      }),
+    ];
+
+    const result = buildCounterpartyHistory(CURRENT_ENVELOPE, candidates);
+
+    expect(result.counts).toEqual({
+      total: 5,
+      completed: 3,
+      pending: 1,
+      declined: 1,
+      other: 0,
+    });
+    expect(result.items.map((item) => item.envelopeId)).toEqual([
+      'env-current',
+      'env-declined',
+      'env-both-usd',
+      'env-mst-branch-vnd',
+      'env-email-vnd',
+    ]);
+    expect(result.items.find((i) => i.envelopeId === 'env-email-vnd')?.matchedBy).toBe('email');
+    expect(result.items.find((i) => i.envelopeId === 'env-mst-branch-vnd')?.matchedBy).toBe('mst');
+    expect(result.items.find((i) => i.envelopeId === 'env-both-usd')?.matchedBy).toBe('both');
+
+    // Exact Decimal totals (125000000.50 + 74999999.50 = 200000000) and USD kept separate; declined/pending excluded.
+    expect(result.completedTotalsByCurrency).toEqual([
+      { currency: 'VND', total: '200000000', count: 2 },
+      { currency: 'USD', total: '1250.25', count: 1 },
+    ]);
+    expect(formatCounterpartyCurrencyTotals(result.completedTotalsByCurrency, 'vi', 'Chưa có')).toBe(
+      '200.000.000 VND + 1.250,25 USD',
+    );
+    expect(formatCounterpartyCurrencyTotals(result.completedTotalsByCurrency, 'en', 'No amount')).toBe(
+      '200,000,000 VND + 1,250.25 USD',
+    );
+
+    expect(filterCounterpartyHistoryItems(result.items, 'completed')).toHaveLength(3);
+    expect(filterCounterpartyHistoryItems(result.items, 'pending')).toHaveLength(1);
+    expect(filterCounterpartyHistoryItems(result.items, 'declined')).toHaveLength(1);
+  });
+
+  it('keeps 13-digit branch MST matching strict so sibling branches do not cross-match', () => {
+    const branchEnvelope: CounterpartyHistoryCurrentEnvelope = {
+      id: 'env-branch-1',
+      title: 'Hợp đồng chi nhánh 001',
+      signers: [
+        {
+          name: 'Chi nhánh 1',
+          roleLabel: 'MST 0312345678-001',
+          signerRole: 'signer',
+        },
+      ],
+    };
+    const candidates = [
+      makeCandidate({ id: 'env-same-branch', title: 'Phụ lục MST 0312.345.678-001' }),
+      makeCandidate({ id: 'env-other-branch', title: 'Phụ lục MST 0312345678-002' }),
+    ];
+
+    const result = buildCounterpartyHistory(branchEnvelope, candidates);
+    expect(result.items.map((i) => i.envelopeId)).toEqual(['env-same-branch']);
+  });
+
+  it('strictly excludes confidential hr_contract and meeting_minutes unless viewer already has access in loaded list', () => {
+    const candidates: CounterpartyHistoryEnvelopeCandidate[] = [
+      makeCandidate({
+        id: 'env-public',
+        sourceKind: 'standalone',
+        counterpartyEmail: 'billing@example.com',
+      }),
+      makeCandidate({
+        id: 'env-hr-unauthorized',
+        sourceKind: 'hr_contract',
+        counterpartyEmail: 'billing@example.com',
+      }),
+      makeCandidate({
+        id: 'env-minutes-authorized',
+        sourceKind: 'meeting_minutes',
+        counterpartyEmail: 'billing@example.com',
+      }),
+    ];
+
+    // Default fail-closed: both confidential docs excluded when no authorized set is passed.
+    const defaultResult = buildCounterpartyHistory(CURRENT_ENVELOPE, candidates);
+    expect(defaultResult.items.map((i) => i.envelopeId)).toEqual(['env-public']);
+    expect(defaultResult.excludedConfidentialCount).toBe(2);
+
+    // With loaded authorizedEnvelopeIds: only the confidential doc present in the viewer's loaded list is included.
+    const authorizedResult = buildCounterpartyHistory(CURRENT_ENVELOPE, candidates, {
+      authorizedEnvelopeIds: new Set(['env-public', 'env-minutes-authorized']),
+    });
+    expect(authorizedResult.items.map((i) => i.envelopeId)).toEqual([
+      'env-minutes-authorized',
+      'env-public',
+    ]);
+    expect(authorizedResult.excludedConfidentialCount).toBe(1);
+  });
+
+  it('does not leak internal org signer MST when external counterparty signer has email only', () => {
+    const envelopeWithInternalMst: CounterpartyHistoryCurrentEnvelope = {
+      id: 'env-internal-mst',
+      title: 'Hợp đồng dịch vụ',
+      signers: [
+        {
+          name: 'Giám đốc nội bộ',
+          email: 'ceo@example.com',
+          roleLabel: 'Giám đốc (MST 0101111111)',
+          signerRole: 'signer',
+          userId: 'user-ceo',
+        },
+        {
+          name: 'Khách hàng B',
+          email: 'buyer@example.com',
+          roleLabel: 'Đại diện khách hàng',
+          signerRole: 'signer',
+          userId: null,
+        },
+      ],
+    };
+    const identity = extractCounterpartyIdentities(envelopeWithInternalMst);
+    expect(identity.emails).toEqual(['buyer@example.com']);
+    expect(identity.mstDigits).toEqual([]);
+  });
+
+  it('merges authorized envelope list and counterparty lineage groups cleanly', () => {
+    const groups: SignCounterpartyGroup[] = [
+      {
+        counterpartyKey: 'email:billing@example.com',
+        displayName: 'Công ty Minh Khang',
+        email: 'billing@example.com',
+        totalContracts: 1,
+        activeCount: 1,
+        expiringCount: 0,
+        latestActivityAt: '2026-10-02T03:00:00.000Z',
+        chains: [
+          {
+            rootEnvelopeId: 'env-1',
+            nodes: [
+              {
+                id: 'env-1',
+                title: 'Hợp đồng khung 2026',
+                status: 'completed',
+                sourceKind: 'standalone',
+                parentEnvelopeId: null,
+                relationshipKind: null,
+                depth: 0,
+                createdAt: '2026-10-01T02:00:00.000Z',
+                completedAt: '2026-10-02T03:00:00.000Z',
+                effectiveDate: '2026-10-02',
+                expiryDate: '2027-10-02',
+                contractValue: '50000000',
+                currency: 'VND',
+                obligationStatus: 'active',
+                sourceFileId: 'file-1',
+              },
+            ],
+            latestTerms: {
+              sourceEnvelopeId: 'env-1',
+              sourceTitle: 'Hợp đồng khung 2026',
+              sourceStatus: 'completed',
+              relationshipKind: null,
+              effectiveDate: '2026-10-02',
+              expiryDate: '2027-10-02',
+              contractValue: '50000000',
+              currency: 'VND',
+              isExpiringSoon: false,
+              isExpired: false,
+            },
+          },
+        ],
+      },
+    ];
+
+    const merged = mergeAuthorizedCounterpartyCandidates([], groups);
+    expect(merged.authorizedIds.has('env-1')).toBe(true);
+    expect(merged.candidates).toHaveLength(1);
+    expect(merged.candidates[0]?.contractValue).toBe('50000000');
+  });
+});
+
+describe('CounterpartyHistoryDrawer SSR/DOM & accessibility (#12917)', () => {
+  it('renders drawer with KPI counts, Decimal totals, 1-click jump links, min-h-11 targets, and overflow-wrap:anywhere', () => {
+    const candidates: CounterpartyHistoryEnvelopeCandidate[] = [
+      makeCandidate({
+        id: 'env-current',
+        title: 'Hợp đồng dịch vụ 2026 - Công ty Minh Khang',
+        status: 'sent',
+        completedAt: null,
+        sentAt: '2026-12-20T04:00:00.000Z',
+        counterpartyEmail: 'billing@example.com',
+      }),
+      makeCandidate({
+        id: 'env-past-1',
+        title: 'Hợp đồng nguyên tắc siêu dài không có khoảng trắng 0312345678',
+        status: 'completed',
+        completedAt: '2026-08-10T04:00:00.000Z',
+        counterpartyEmail: 'billing@example.com',
+        contractValue: '85000000',
+        currency: 'VND',
+        certificateCode: 'CERT-MK-2026',
+      }),
+    ];
+
+    const htmlVi = renderWithProviders(
+      'vi',
+      createElement(CounterpartyHistoryDrawer, {
+        open: true,
+        onOpenChange: () => {},
+        slug: 'demo-org',
+        currentEnvelope: CURRENT_ENVELOPE,
+        candidatesOverride: candidates,
+        authorizedEnvelopeIdsOverride: new Set(['env-current', 'env-past-1']),
+      }),
+    );
+
+    expect(htmlVi).toContain('Lịch sử với đối tác này');
+    expect(htmlVi).toContain('billing@example.com');
+    expect(htmlVi).toContain('MST 0312345678');
+    expect(htmlVi).toContain('85.000.000 VND');
+    expect(htmlVi).toContain('href="/demo-org/sign/envelopes/env-past-1"');
+    expect(htmlVi).toContain('min-h-11');
+    expect(htmlVi).toContain('[overflow-wrap:anywhere]');
+    expect(htmlVi).toContain('data-testid="sign-counterparty-history-open-env-past-1"');
+    expect(htmlVi).toContain('data-testid="sign-counterparty-history-current-badge"');
+
+    const htmlEn = renderWithProviders(
+      'en',
+      createElement(CounterpartyHistoryDrawer, {
+        open: true,
+        onOpenChange: () => {},
+        slug: 'demo-org',
+        currentEnvelope: CURRENT_ENVELOPE,
+        candidatesOverride: candidates,
+        authorizedEnvelopeIdsOverride: new Set(['env-current', 'env-past-1']),
+      }),
+    );
+
+    expect(htmlEn).toContain('Counterparty contract history');
+    expect(htmlEn).toContain('85,000,000 VND');
+    expect(htmlEn).toContain('Open contract');
+  });
+
+  it('renders empty-identity state when current envelope has no email or MST', () => {
+    const html = renderWithProviders(
+      'vi',
+      createElement(CounterpartyHistoryDrawer, {
+        open: true,
+        onOpenChange: () => {},
+        slug: 'demo-org',
+        currentEnvelope: {
+          id: 'env-no-id',
+          title: 'Hợp đồng nội bộ',
+          signers: [{ name: 'Người ký không email', signerRole: 'signer' }],
+        },
+        candidatesOverride: [],
+      }),
+    );
+
+    expect(html).toContain('data-testid="sign-counterparty-history-no-identity"');
+    expect(html).toContain('Chưa có email hoặc MST của đối tác');
+  });
+});
+
+describe('counterpartyHistory i18n parity & hygiene (#12917)', () => {
+  it('enforces exact VI/EN key parity, <= 140 chars per key, and zero em/en dashes', () => {
+    const enSection = en.sign.counterpartyHistory;
+    const viSection = viCatalog.sign.counterpartyHistory;
+
+    expect(Object.keys(viSection).sort()).toEqual(Object.keys(enSection).sort());
+
+    for (const [key, value] of Object.entries(enSection)) {
+      expect(typeof value).toBe('string');
+      expect(value.length, `en.sign.counterpartyHistory.${key} exceeds 140 chars`).toBeLessThanOrEqual(140);
+      expect(value, `en.sign.counterpartyHistory.${key} contains em/en dash`).not.toMatch(/[\u2013\u2014]/);
+    }
+
+    for (const [key, value] of Object.entries(viSection)) {
+      expect(typeof value).toBe('string');
+      expect(value.length, `vi.sign.counterpartyHistory.${key} exceeds 140 chars`).toBeLessThanOrEqual(140);
+      expect(value, `vi.sign.counterpartyHistory.${key} contains em/en dash`).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+});
