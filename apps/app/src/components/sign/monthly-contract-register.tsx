@@ -212,6 +212,16 @@ export function MonthlyContractRegisterDrawer({
 
   const renewals: readonly SignObligationRenewalListItem[] =
     renewalsOverride !== undefined ? renewalsOverride : (renewalsQuery.data?.items ?? []);
+  const valuesStatus =
+    renewalsOverride !== undefined || envelopesOverride !== undefined || !renewalsSupported
+      ? 'ready'
+      : renewalsQuery.isLoading
+        ? 'loading'
+        : renewalsQuery.isError
+          ? 'error'
+          : renewals.length >= 100
+            ? 'partial'
+            : 'ready';
 
   const envelopes: readonly SignEnvelopeSummary[] =
     envelopesOverride !== undefined ? envelopesOverride : (completedQuery.data?.items ?? []);
@@ -737,6 +747,7 @@ export function MonthlyContractRegisterDrawer({
               hashMap={hashMap}
               renewals={renewals}
               truncated={truncated}
+              valuesStatus={valuesStatus}
               disabled={verifyingHashes}
               onEnsureHashesVerified={() => ensureHashesVerified(quarterRows)}
             />

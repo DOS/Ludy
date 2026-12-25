@@ -22,6 +22,7 @@ import { validateVietnamMst } from './vietnam-mst.ts';
 
 export type QuarterlyPackLocale = 'vi' | 'en';
 export type QuarterlyPackQuarter = 1 | 2 | 3 | 4;
+export type QuarterlyPackValuesStatus = 'ready' | 'loading' | 'error' | 'partial';
 
 export interface QuarterlyPackPeriod {
   readonly year: number;
@@ -80,6 +81,7 @@ export interface QuarterlyPackSummary {
   readonly unvaluedDocuments: number;
   readonly verifiedHashCount: number;
   readonly missingMstCount: number;
+  readonly excludedHrCount: number;
   readonly missingMstRows: readonly QuarterlyPackRow[];
   readonly currencyTotals: readonly QuarterlyPackCurrencyTotal[];
   readonly rows: readonly QuarterlyPackRow[];
@@ -94,6 +96,7 @@ export interface BuildQuarterlyPackInput {
   readonly valueByEnvelopeId?: Readonly<Record<string, QuarterlyPackValueMeta>> | undefined;
   readonly renewals?: readonly SignObligationRenewalListItem[] | undefined;
   readonly mstByEnvelopeId?: Readonly<Record<string, string | null | undefined>> | undefined;
+  readonly includeHrContracts?: boolean | undefined;
 }
 
 export interface BuildQuarterlyPackHtmlInput {
@@ -102,6 +105,7 @@ export interface BuildQuarterlyPackHtmlInput {
   readonly orgName?: string | null | undefined;
   readonly generatedAtLabel: string;
   readonly truncated?: boolean | undefined;
+  readonly valuesStatus?: QuarterlyPackValuesStatus | undefined;
 }
 
 const STRICT_DECIMAL_RE = /^[+-]?\d+(?:\.\d+)?$/;
@@ -243,8 +247,11 @@ export function formatQuarterlyPackMoney(
   return `${formattedNumber} ${normalizedCurrency}`;
 }
 
-function extractFirstValidMst(candidates: readonly (string | null | undefined)[]): string | null {
-  for (const candidate of candidates) {
+function extractFirstValidMst(
+  explicitCandidates: readonly (string | null | undefined)[],
+  freeTextCandidates: readonly (string | null | undefined)[],
+): string | null {
+  for (const candidate of explicitCandidates) {
     if (typeof candidate !== 'string' || !candidate.trim()) continue;
     const direct = validateVietnamMst(candidate);
     if (direct.valid) {
@@ -256,6 +263,24 @@ function extractFirstValidMst(candidates: readonly (string | null | undefined)[]
       if (!formatted) continue;
       const check = validateVietnamMst(formatted);
       if (check.valid) {
+        return check.normalized;
+      }
+    }
+  }
+  // Free-text fields (title, folder, recipient name) require a passing mod-11 check digit
+  // so 10-digit Vietnam mobile phone numbers (e.g. 0912345678) are not misclassified as MSTs.
+  for (const candidate of freeTextCandidates) {
+    if (typeof candidate !== 'string' || !candidate.trim()) continue;
+    const direct = validateVietnamMst(candidate);
+    if (direct.valid && direct.checksumValid === true) {
+      return direct.normalized;
+    }
+    const extracted = extractMstDigitsFromText(candidate);
+    for (const digits of extracted) {
+      const formatted = formatNormalizedMstDigits(digits);
+      if (!formatted) continue;
+      const check = validateVietnamMst(formatted);
+      if (check.valid && check.checksumValid === true) {
         return check.normalized;
       }
     }
@@ -310,8 +335,11 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
   const rows: QuarterlyPackRow[] = [];
   const currencyBuckets = new Map<string, { sum: DecimalValue; count: number }>();
 
+  const includeHr = input.includeHrContracts === true;
+
   let valuedDocuments = 0;
   let verifiedHashCount = 0;
+  let excludedHrCount = 0;
 
   for (const env of input.envelopes) {
     if (env.status !== 'completed') continue;
@@ -323,6 +351,11 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
     if (!parts) continue;
     if (parts.ymd < period.dateFrom || parts.ymd > period.dateTo) continue;
 
+    if (!includeHr && env.sourceKind === 'hr_contract') {
+      excludedHrCount += 1;
+      continue;
+    }
+
     const meta = valueLookup.get(env.id);
     const activeMeta = isInactiveObligation(meta) ? undefined : meta;
 
@@ -330,15 +363,15 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
     const parties = partyList.join('; ');
     const counterpartyName = activeMeta?.counterpartyName?.trim() || partyList[0] || null;
 
-    const mstCandidates: (string | null | undefined)[] = [
-      mstMap[env.id],
-      activeMeta?.counterpartyTaxCode,
-      activeMeta?.counterpartyName,
-      env.title,
-      env.folderName,
-      ...(env.recipients ?? []).map((r) => r.displayName),
-    ];
-    const mst = extractFirstValidMst(mstCandidates);
+    const mst = extractFirstValidMst(
+      [mstMap[env.id], activeMeta?.counterpartyTaxCode],
+      [
+        activeMeta?.counterpartyName,
+        env.title,
+        env.folderName,
+        ...(env.recipients ?? []).map((r) => r.displayName),
+      ],
+    );
     const missingMst = mst === null;
 
     const parsedAmount = parsePositiveDecimal(activeMeta?.contractValue);
@@ -424,6 +457,7 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
     unvaluedDocuments: rows.length - valuedDocuments,
     verifiedHashCount,
     missingMstCount: missingMstRows.length,
+    excludedHrCount,
     missingMstRows,
     currencyTotals,
     rows,
@@ -491,6 +525,11 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
         missingMstBanner: `${summary.missingMstCount} document(s) are missing a counterparty Vietnam tax code (MST). Review before quarterly tax filing.`,
         truncatedBanner:
           'Partial pack: loaded the newest 10,100 completed contracts (API limit). Older contracts may be omitted.',
+        valuesPartialBanner:
+          'Partial contract values: loaded at most 100 confirmed obligation records. Currency totals may be understated.',
+        valuesErrorBanner:
+          'Contract values could not be loaded. Currency totals are unavailable in this export.',
+        excludedHrBanner: `Excluded ${summary.excludedHrCount} confidential HR employment contract(s) from commercial totals and MST checks.`,
         tableHeading: 'Quarterly contract index',
         colIdx: '#',
         colTitle: 'Document title',
@@ -521,6 +560,11 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
         missingMstBanner: `Có ${summary.missingMstCount} chứng từ chưa ghi nhận mã số thuế (MST) đối tác. Kế toán cần bổ sung trước khi khóa sổ quý.`,
         truncatedBanner:
           'Lưu ý bản kê một phần: chỉ tải tối đa 10.100 hợp đồng hoàn tất gần nhất theo giới hạn API; hợp đồng cũ hơn có thể thiếu.',
+        valuesPartialBanner:
+          'Lưu ý tổng giá trị một phần: chỉ tải tối đa 100 hồ sơ nghĩa vụ hợp đồng; tổng theo loại tiền có thể chưa đầy đủ.',
+        valuesErrorBanner:
+          'Không tải được dữ liệu giá trị hợp đồng; tổng theo loại tiền hiện chưa có trong bản kê này.',
+        excludedHrBanner: `Đã loại trừ ${summary.excludedHrCount} hợp đồng lao động nhân sự bảo mật khỏi tổng giá trị thương mại và cảnh báo MST.`,
         tableHeading: 'Danh mục chứng từ hợp đồng trong quý',
         colIdx: 'STT',
         colTitle: 'Tên hợp đồng / chứng từ',
@@ -598,6 +642,18 @@ ${summary.currencyTotals
     ? `<div class="warn-box">${escapeQuarterlyPackHtml(labels.truncatedBanner)}</div>`
     : '';
 
+  const valuesNoticeHtml =
+    input.valuesStatus === 'error'
+      ? `<div class="warn-box">${escapeQuarterlyPackHtml(labels.valuesErrorBanner)}</div>`
+      : input.valuesStatus === 'partial'
+        ? `<div class="warn-box">${escapeQuarterlyPackHtml(labels.valuesPartialBanner)}</div>`
+        : '';
+
+  const excludedHrHtml =
+    summary.excludedHrCount > 0
+      ? `<div class="muted" style="margin-bottom:8px;">${escapeQuarterlyPackHtml(labels.excludedHrBanner)}</div>`
+      : '';
+
   const missingMstHtml =
     summary.missingMstCount > 0
       ? `<div class="warn-box">${escapeQuarterlyPackHtml(labels.missingMstBanner)}</div>`
@@ -652,7 +708,9 @@ td.empty { text-align: center; opacity: 0.7; padding: 12px; }
 </div>
 
 ${truncatedHtml}
+${valuesNoticeHtml}
 ${missingMstHtml}
+${excludedHrHtml}
 
 <div class="kpis">
   <div class="kpi"><div class="kpi-label">${escapeQuarterlyPackHtml(labels.totalDocs)}</div><div class="kpi-value">${escapeQuarterlyPackHtml(String(summary.totalDocuments))}</div></div>

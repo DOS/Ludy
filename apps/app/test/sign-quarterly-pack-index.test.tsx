@@ -107,7 +107,7 @@ function makeEnvelope(overrides: Partial<SignEnvelopeSummary> = {}): SignEnvelop
     folderName: '2026 - Q4',
     recipients: [
       {
-        displayName: 'Công ty TNHH Minh An (MST 0312345678)',
+        displayName: 'Công ty TNHH Minh An (MST 0123456787)',
         initials: 'MA',
         status: 'signed',
         signerRole: 'signer',
@@ -150,6 +150,8 @@ function makeRenewal(
     daysUntilNotice: 300,
     daysUntilExpiry: 330,
     pendingObligationCount: 0,
+    overdueObligationCount: 0,
+    nextObligationDueDate: null,
   };
 }
 
@@ -274,42 +276,52 @@ describe('quarterly-pack-index pure helper', () => {
     expect(formatQuarterlyPackMoney('150000000.25', 'VND', 'en')).toBe('150,000,000.25 VND');
   });
 
-  it('detects 10-digit enterprise and 13-digit branch MSTs and flags missing-MST rows', () => {
+  it('detects 10-digit enterprise and 13-digit branch MSTs, rejects phone numbers in free text, and excludes hr_contract', () => {
     const withEnterpriseMst = makeEnvelope({
       id: 'mst-10',
       title: 'HD 10-digit',
       recipients: [
-        { displayName: 'Cong ty A - MST 0312345678', initials: 'CA', status: 'signed', signerRole: 'signer' },
+        { displayName: 'Cong ty A - MST 0123456787', initials: 'CA', status: 'signed', signerRole: 'signer' },
       ],
     });
     const withBranchMst = makeEnvelope({
       id: 'mst-13',
-      title: 'HD Branch 0312.345.678-001',
+      title: 'HD Branch 0123.456.787-001',
       recipients: [
         { displayName: 'Chi nhanh B', initials: 'CB', status: 'signed', signerRole: 'signer' },
       ],
     });
-    const missingMstEnv = makeEnvelope({
-      id: 'mst-none',
-      title: 'HD Khong Co Ma So Thue',
+    const phoneOnlyEnv = makeEnvelope({
+      id: 'mst-phone',
+      title: 'HD Lien He 0912345678',
       recipients: [
         { displayName: 'Nguyen Van C', initials: 'NC', status: 'signed', signerRole: 'signer' },
       ],
     });
+    const hrEnv = makeEnvelope({
+      id: 'hr-1',
+      title: 'HDLD Nhan vien A',
+      sourceKind: 'hr_contract',
+      recipients: [
+        { displayName: 'Nhan vien A', initials: 'NA', status: 'signed', signerRole: 'signer' },
+      ],
+    });
 
     const summary = buildQuarterlyPackSummary({
-      envelopes: [withEnterpriseMst, withBranchMst, missingMstEnv],
+      envelopes: [withEnterpriseMst, withBranchMst, phoneOnlyEnv, hrEnv],
       year: 2026,
       quarter: 4,
       locale: 'vi',
     });
 
     const byId = new Map(summary.rows.map((r) => [r.envelopeId, r]));
-    expect(byId.get('mst-10')).toMatchObject({ mst: '0312345678', missingMst: false });
-    expect(byId.get('mst-13')).toMatchObject({ mst: '0312345678-001', missingMst: false });
-    expect(byId.get('mst-none')).toMatchObject({ mst: null, missingMst: true });
+    expect(byId.get('mst-10')).toMatchObject({ mst: '0123456787', missingMst: false });
+    expect(byId.get('mst-13')).toMatchObject({ mst: '0123456787-001', missingMst: false });
+    expect(byId.get('mst-phone')).toMatchObject({ mst: null, missingMst: true });
+    expect(byId.has('hr-1')).toBe(false);
+    expect(summary.excludedHrCount).toBe(1);
     expect(summary.missingMstCount).toBe(1);
-    expect(summary.missingMstRows.map((r) => r.envelopeId)).toEqual(['mst-none']);
+    expect(summary.missingMstRows.map((r) => r.envelopeId)).toEqual(['mst-phone']);
   });
 
   it('generates strictly XSS-escaped printable A4 index sheet HTML', () => {

@@ -16,6 +16,7 @@ import {
   resolveQuarterFromRegisterPeriod,
   type QuarterlyPackLocale,
   type QuarterlyPackValueMeta,
+  type QuarterlyPackValuesStatus,
 } from '../../features/sign/quarterly-pack-index.ts';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
@@ -36,6 +37,7 @@ export interface QuarterlyPackPreviewCardProps {
   readonly valueByEnvelopeId?: Readonly<Record<string, QuarterlyPackValueMeta>> | undefined;
   readonly mstByEnvelopeId?: Readonly<Record<string, string | null | undefined>> | undefined;
   readonly truncated?: boolean | undefined;
+  readonly valuesStatus?: QuarterlyPackValuesStatus | undefined;
   readonly disabled?: boolean | undefined;
   readonly onEnsureHashesVerified?:
     | (() => Promise<Readonly<Record<string, MonthlyRegisterHashInfo>> | null>)
@@ -69,6 +71,7 @@ export function QuarterlyPackPreviewCard({
   valueByEnvelopeId,
   mstByEnvelopeId,
   truncated = false,
+  valuesStatus = 'ready',
   disabled = false,
   onEnsureHashesVerified,
 }: QuarterlyPackPreviewCardProps) {
@@ -93,7 +96,8 @@ export function QuarterlyPackPreviewCard({
     [envelopes, quarterRef.year, quarterRef.quarter, locale, hashMap, renewals, valueByEnvelopeId, mstByEnvelopeId],
   );
 
-  const actionsDisabled = disabled || busyAction !== null || summary.totalDocuments === 0;
+  const actionsDisabled =
+    disabled || busyAction !== null || valuesStatus === 'loading' || summary.totalDocuments === 0;
   const missingPreviewRows = summary.missingMstRows.slice(0, MISSING_MST_PREVIEW_LIMIT);
   const missingOverflow = Math.max(0, summary.missingMstCount - missingPreviewRows.length);
 
@@ -101,6 +105,7 @@ export function QuarterlyPackPreviewCard({
     html: string;
     filename: string;
     missingMstCount: number;
+    unverifiedCount: number;
   } | null> => {
     let resolvedHashMap = hashMap;
     if (onEnsureHashesVerified) {
@@ -127,9 +132,50 @@ export function QuarterlyPackPreviewCard({
       orgName,
       generatedAtLabel: f.dateTime(new Date().toISOString()),
       truncated,
+      valuesStatus,
     });
     const filename = quarterlyPackHtmlFilename(resolvedSummary.period.key, undefined, truncated);
-    return { html, filename, missingMstCount: resolvedSummary.missingMstCount };
+    const unverifiedCount = Math.max(
+      0,
+      resolvedSummary.totalDocuments - resolvedSummary.verifiedHashCount,
+    );
+    return {
+      html,
+      filename,
+      missingMstCount: resolvedSummary.missingMstCount,
+      unverifiedCount,
+    };
+  };
+
+  const notifyExportResult = (
+    kind: 'print' | 'download' | 'fallback',
+    payload: { missingMstCount: number; unverifiedCount: number },
+  ) => {
+    if (payload.unverifiedCount > 0) {
+      toast(
+        kind === 'print'
+          ? t('printUnverifiedToast', { count: String(payload.unverifiedCount) })
+          : t('downloadUnverifiedToast', { count: String(payload.unverifiedCount) }),
+        'error',
+      );
+      return;
+    }
+    if (payload.missingMstCount > 0) {
+      toast(
+        kind === 'print'
+          ? t('printMissingMstToast', { count: String(payload.missingMstCount) })
+          : t('downloadMissingMstToast', { count: String(payload.missingMstCount) }),
+        'error',
+      );
+      return;
+    }
+    if (kind === 'print') {
+      toast(t('printOpenedToast'), 'success');
+    } else if (kind === 'fallback') {
+      toast(t('printFallbackToast'), 'success');
+    } else {
+      toast(t('downloadSuccessToast'), 'success');
+    }
   };
 
   const handlePrintA4 = async () => {
@@ -160,25 +206,11 @@ export function QuarterlyPackPreviewCard({
         setTimeout(() => {
           URL.revokeObjectURL(url);
         }, BULK_ROSTER_PRINT_REVOKE_MS);
-        toast(
-          payload.missingMstCount > 0
-            ? t('printMissingMstToast', { count: String(payload.missingMstCount) })
-            : t('printOpenedToast'),
-          payload.missingMstCount > 0 ? 'error' : 'success',
-        );
+        notifyExportResult('print', payload);
         return;
       }
       const opened = openBulkRosterPrintableSheet(payload.html, payload.filename);
-      if (opened) {
-        toast(
-          payload.missingMstCount > 0
-            ? t('printMissingMstToast', { count: String(payload.missingMstCount) })
-            : t('printOpenedToast'),
-          payload.missingMstCount > 0 ? 'error' : 'success',
-        );
-      } else {
-        toast(t('printFallbackToast'), 'success');
-      }
+      notifyExportResult(opened ? 'print' : 'fallback', payload);
     } catch (err) {
       preOpenedWin?.close();
       toast(errorMessage(err), 'error');
@@ -194,12 +226,7 @@ export function QuarterlyPackPreviewCard({
       const payload = await buildResolvedHtml();
       if (!payload) return;
       triggerHtmlDownload(payload.filename, payload.html);
-      toast(
-        payload.missingMstCount > 0
-          ? t('downloadMissingMstToast', { count: String(payload.missingMstCount) })
-          : t('downloadSuccessToast'),
-        payload.missingMstCount > 0 ? 'error' : 'success',
-      );
+      notifyExportResult('download', payload);
     } catch (err) {
       toast(errorMessage(err), 'error');
     } finally {
@@ -299,7 +326,21 @@ export function QuarterlyPackPreviewCard({
 
         <div className="space-y-1.5" data-testid="sign-quarterly-pack-currencies">
           <p className="text-xs font-medium text-foreground">{t('currencyTotalsHeading')}</p>
-          {summary.currencyTotals.length === 0 ? (
+          {valuesStatus === 'loading' ? (
+            <p
+              className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+              role="status"
+              data-testid="sign-quarterly-pack-values-loading"
+            >
+              {t('valuesLoadingHint')}
+            </p>
+          ) : valuesStatus === 'error' ? (
+            <Alert data-testid="sign-quarterly-pack-values-error">
+              <AlertDescription className="text-xs [overflow-wrap:anywhere]">
+                {t('valuesErrorNotice')}
+              </AlertDescription>
+            </Alert>
+          ) : summary.currencyTotals.length === 0 ? (
             <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
               {summary.totalDocuments === 0 ? t('emptyQuarterHint') : t('noCurrencyTotalsHint')}
             </p>
@@ -321,6 +362,22 @@ export function QuarterlyPackPreviewCard({
               ))}
             </ul>
           )}
+          {valuesStatus === 'partial' ? (
+            <p
+              className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+              data-testid="sign-quarterly-pack-values-partial"
+            >
+              {t('valuesPartialNotice')}
+            </p>
+          ) : null}
+          {summary.excludedHrCount > 0 ? (
+            <p
+              className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+              data-testid="sign-quarterly-pack-excluded-hr"
+            >
+              {t('excludedHrNotice', { count: String(summary.excludedHrCount) })}
+            </p>
+          ) : null}
         </div>
 
         {summary.missingMstCount > 0 ? (
