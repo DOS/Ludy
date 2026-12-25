@@ -44,6 +44,7 @@ export interface BuildMobileDailyRitualInput {
   readonly isOffline: boolean;
   readonly isBlocked: boolean;
   readonly isRecordingActive: boolean;
+  readonly hasMoreMeetings?: boolean | undefined;
   readonly pendingAgendaIds?: ReadonlySet<string> | undefined;
   readonly searchQuery?: string | undefined;
   readonly nowMs?: number | undefined;
@@ -57,6 +58,7 @@ export interface MobileDailyRitualModel {
   readonly followUpCount: number;
   readonly followUpMeetingsCount: number;
   readonly followUpSource: 'server' | 'loaded' | 'offline-cache';
+  readonly hasMoreFollowUpPages: boolean;
   readonly canOpenActionsTab: boolean;
 }
 
@@ -72,7 +74,7 @@ export interface MobileDailyRitualCopy {
   readonly viewBriefA11y: (title: string) => string;
   readonly pendingUploadBadge: string;
   readonly followUpPill: (count: number) => string;
-  readonly followUpLoadedPill: (count: number) => string;
+  readonly followUpLoadedPill: (count: number, hasMore: boolean) => string;
   readonly followUpOfflinePill: (count: number) => string;
   readonly openActionsTab: string;
   readonly filterNeedsAction: string;
@@ -97,7 +99,8 @@ const MOBILE_DAILY_RITUAL_COPY: Readonly<Record<Locale, MobileDailyRitualCopy>> 
     viewBriefA11y: (title) => `Xem tóm tắt trước họp cho ${title}`,
     pendingUploadBadge: 'Đang chờ tải lên',
     followUpPill: (count) => `${count} việc sau họp đang mở`,
-    followUpLoadedPill: (count) => `${count}+ việc sau họp đang mở`,
+    followUpLoadedPill: (count, hasMore) =>
+      hasMore ? `${count}+ việc sau họp đang mở` : `${count} việc sau họp đang mở`,
     followUpOfflinePill: (count) => `${count} việc sau họp (trên máy)`,
     openActionsTab: 'Mở việc sau họp',
     filterNeedsAction: 'Lọc việc cần làm',
@@ -126,7 +129,10 @@ const MOBILE_DAILY_RITUAL_COPY: Readonly<Record<Locale, MobileDailyRitualCopy>> 
     viewBriefA11y: (title) => `View pre-meeting brief for ${title}`,
     pendingUploadBadge: 'Pending upload',
     followUpPill: (count) => `${count} open follow-up${count === 1 ? '' : 's'}`,
-    followUpLoadedPill: (count) => `${count}+ open follow-up${count === 1 ? '' : 's'}`,
+    followUpLoadedPill: (count, hasMore) =>
+      hasMore
+        ? `${count}+ open follow-up${count === 1 ? '' : 's'}`
+        : `${count} open follow-up${count === 1 ? '' : 's'}`,
     followUpOfflinePill: (count) => `${count} follow-up${count === 1 ? '' : 's'} (cached)`,
     openActionsTab: 'Open follow-ups',
     filterNeedsAction: 'Needs action',
@@ -195,19 +201,49 @@ interface CandidateItem {
   readonly briefDealsCount: number;
 }
 
+const MAX_MEETING_DURATION_MS = 12 * 60 * 60 * 1000;
+
+function isTodayOrInProgressEvent(
+  event: UpcomingAgendaEvent,
+  todayDay: string,
+  nowMs: number,
+): boolean {
+  const startMs = parseIsoMs(event.startsAt);
+  if (!Number.isFinite(startMs)) return false;
+  if (vietnamDayOfMs(startMs) === todayDay) return true;
+  const endMs = parseIsoMs(event.endsAt);
+  return Number.isFinite(endMs) && startMs <= nowMs && endMs > nowMs;
+}
+
+function isMeetingLikeUpcomingEvent(event: UpcomingAgendaEvent): boolean {
+  const hasSignal =
+    (typeof event.joinUrl === 'string' && event.joinUrl.trim() !== '') ||
+    (typeof event.invitees === 'number' && Number.isFinite(event.invitees) && event.invitees > 0);
+  if (!hasSignal) return false;
+  const startMs = parseIsoMs(event.startsAt);
+  const endMs = parseIsoMs(event.endsAt);
+  return (
+    Number.isFinite(startMs) &&
+    Number.isFinite(endMs) &&
+    endMs > startMs &&
+    endMs - startMs <= MAX_MEETING_DURATION_MS
+  );
+}
+
 function collectTodayCandidates(
   today: MeetingsTodayFacts | null | undefined,
   upcomingEvents: readonly UpcomingAgendaEvent[] | null | undefined,
   todayDay: string,
+  nowMs: number,
 ): readonly CandidateItem[] {
   if (today?.enabled === true && Array.isArray(today.items)) {
+    if (today.items.length === 0) return [];
     const out: CandidateItem[] = [];
     for (const entry of today.items as readonly MeetingsTodayItem[]) {
       if (!entry || typeof entry !== 'object' || !entry.event || typeof entry.event !== 'object') {
         continue;
       }
-      const startMs = parseIsoMs(entry.event.startsAt);
-      if (!Number.isFinite(startMs) || vietnamDayOfMs(startMs) !== todayDay) {
+      if (!isTodayOrInProgressEvent(entry.event, todayDay, nowMs)) {
         continue;
       }
       const brief = entry.brief;
@@ -231,9 +267,8 @@ function collectTodayCandidates(
     const out: CandidateItem[] = [];
     for (const event of upcomingEvents) {
       if (!event || typeof event !== 'object') continue;
-      const startMs = parseIsoMs(event.startsAt);
-      if (!Number.isFinite(startMs)) continue;
-      if (vietnamDayOfMs(startMs) !== todayDay) continue;
+      if (!isTodayOrInProgressEvent(event, todayDay, nowMs)) continue;
+      if (!isMeetingLikeUpcomingEvent(event)) continue;
       out.push({
         event,
         briefDecisionsCount: 0,
@@ -276,6 +311,7 @@ const HIDDEN_MODEL: MobileDailyRitualModel = Object.freeze({
   followUpCount: 0,
   followUpMeetingsCount: 0,
   followUpSource: 'offline-cache',
+  hasMoreFollowUpPages: false,
   canOpenActionsTab: false,
 });
 
@@ -299,7 +335,7 @@ export function buildMobileDailyRitual(
   let nextMeeting: MobileDailyRitualNextMeeting | null = null;
 
   if (!input.isOffline && input.role !== 'viewer') {
-    const candidates = collectTodayCandidates(input.today, input.upcomingEvents, todayDay);
+    const candidates = collectTodayCandidates(input.today, input.upcomingEvents, todayDay, nowMs);
     const seen = new Set<string>();
     const actionable: Array<{
       model: MobileDailyRitualNextMeeting;
@@ -317,13 +353,13 @@ export function buildMobileDailyRitual(
       const endMs = parseIsoMs(candidate.event.endsAt);
       const { status, isEnded } = resolveStatus(startMs, endMs, nowMs);
       const recordedMeetingId = sanitizeHermesDisplayLine(candidate.event.meetingId) || null;
+      const isPendingUpload = pendingSet.has(idKey);
 
       if (isEnded) continue;
-      if (recordedMeetingId === null) {
+      if (recordedMeetingId === null && !isPendingUpload) {
         todayRemainingUnrecordedCount += 1;
       }
 
-      const isPendingUpload = pendingSet.has(idKey);
       const cleanTitle = truncateSafe(
         sanitizeHermesDisplayLine(candidate.event.title),
         MAX_DISPLAY_TITLE_LEN,
@@ -352,7 +388,7 @@ export function buildMobileDailyRitual(
           briefOpenItemsCount: candidate.briefOpenItemsCount,
           briefDealsCount: candidate.briefDealsCount,
         },
-        rank: rankCandidate(status, recordedMeetingId !== null),
+        rank: rankCandidate(status, recordedMeetingId !== null || isPendingUpload),
         startMs: Number.isFinite(startMs) ? startMs : Number.POSITIVE_INFINITY,
       });
     }
@@ -387,6 +423,8 @@ export function buildMobileDailyRitual(
       ? 'server'
       : 'loaded';
 
+  const hasMoreFollowUpPages = followUpSource === 'loaded' && input.hasMoreMeetings === true;
+
   const visible =
     todayRemainingUnrecordedCount > 0 || nextMeeting !== null || followUpCount > 0;
 
@@ -398,6 +436,7 @@ export function buildMobileDailyRitual(
     followUpCount,
     followUpMeetingsCount,
     followUpSource,
+    hasMoreFollowUpPages,
     canOpenActionsTab: !input.isBlocked,
   };
 }

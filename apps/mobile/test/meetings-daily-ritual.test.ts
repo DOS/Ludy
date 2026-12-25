@@ -232,8 +232,35 @@ describe('buildMobileDailyRitual (#12634)', () => {
       pendingAgendaIds: new Set([AGENDA_2.toUpperCase()]),
       nowMs: NOW_MS,
     });
+    expect(pending.todayRemainingUnrecordedCount).toBe(0);
     expect(pending.nextMeeting?.isPendingUpload).toBe(true);
     expect(pending.nextMeeting?.canRecordNow).toBe(false);
+  });
+
+  it('does not fall through to solo/all-day upcomingEvents when today.facts is loaded and empty', () => {
+    const emptyToday = buildMobileDailyRitual({
+      today: { enabled: true, totalMinutes: 0, moreEvents: false, briefsFor: null, items: [] },
+      upcomingEvents: [
+        makeEvent({
+          id: AGENDA_1,
+          title: 'Focus time',
+          startsAt: '2026-12-25T03:10:00.000Z',
+          endsAt: '2026-12-25T04:10:00.000Z',
+          joinUrl: null,
+          invitees: 0,
+        }),
+      ],
+      openActionsTotal: null,
+      displayedItems: [],
+      role: 'member',
+      isOffline: false,
+      isBlocked: false,
+      isRecordingActive: false,
+      nowMs: NOW_MS,
+    });
+    expect(emptyToday.visible).toBe(false);
+    expect(emptyToday.todayRemainingUnrecordedCount).toBe(0);
+    expect(emptyToday.nextMeeting).toBeNull();
   });
 
   it('filters stale yesterday today items after midnight rollover and falls back to upcomingEvents', () => {
@@ -272,13 +299,29 @@ describe('buildMobileDailyRitual (#12634)', () => {
       isOffline: false,
       isBlocked: false,
       isRecordingActive: false,
+      hasMoreMeetings: false,
       nowMs: NOW_MS,
     });
 
     expect(onlineInitial.visible).toBe(true);
     expect(onlineInitial.followUpCount).toBe(5);
     expect(onlineInitial.followUpSource).toBe('loaded');
+    expect(onlineInitial.hasMoreFollowUpPages).toBe(false);
     expect(onlineInitial.followUpMeetingsCount).toBe(2);
+
+    const onlinePaginated = buildMobileDailyRitual({
+      today: makeTodayFacts(),
+      openActionsTotal: null,
+      displayedItems: [makeMeeting(MEETING_1, 3)],
+      role: 'member',
+      isOffline: false,
+      isBlocked: false,
+      isRecordingActive: false,
+      hasMoreMeetings: true,
+      nowMs: NOW_MS,
+    });
+    expect(onlinePaginated.followUpSource).toBe('loaded');
+    expect(onlinePaginated.hasMoreFollowUpPages).toBe(true);
   });
 
   it('falls back to sum of preserved cached item.openActionCount offline (#12602)', () => {
@@ -345,7 +388,8 @@ describe('buildMobileDailyRitual (#12634)', () => {
         copy.viewBriefA11y('Demo'),
         copy.pendingUploadBadge,
         copy.followUpPill(3),
-        copy.followUpLoadedPill(3),
+        copy.followUpLoadedPill(3, false),
+        copy.followUpLoadedPill(3, true),
         copy.followUpOfflinePill(3),
         copy.openActionsTab,
         copy.filterNeedsAction,

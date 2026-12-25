@@ -373,10 +373,35 @@ interface CandidateTodayEntry {
   readonly brief: BriefFacts | null;
 }
 
+const DAILY_RITUAL_MAX_MEETING_DURATION_MS = 12 * 60 * 60 * 1000;
+
+function isTodayOrInProgressEvent(event: AgendaEvent, todayDay: string, nowMs: number): boolean {
+  if (isAgendaEventToday(event, todayDay)) return true;
+  const startMs = parseIsoMs(event.startsAt);
+  const endMs = parseIsoMs(event.endsAt);
+  return Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= nowMs && endMs > nowMs;
+}
+
+function isMeetingLikeUpcomingEvent(event: AgendaEvent): boolean {
+  const hasMeetingSignal =
+    (typeof event.joinUrl === 'string' && event.joinUrl.trim() !== '') ||
+    (typeof event.invitees === 'number' && Number.isFinite(event.invitees) && event.invitees > 0);
+  if (!hasMeetingSignal) return false;
+  const startMs = parseIsoMs(event.startsAt);
+  const endMs = parseIsoMs(event.endsAt);
+  return (
+    Number.isFinite(startMs) &&
+    Number.isFinite(endMs) &&
+    endMs > startMs &&
+    endMs - startMs <= DAILY_RITUAL_MAX_MEETING_DURATION_MS
+  );
+}
+
 function collectTodayCandidates(
   todayFacts: MeetingsTodayFacts | null | undefined,
   upcomingAgenda: MeetingsDailyRitualUpcomingInput | null | undefined,
   todayDay: string,
+  nowMs: number,
 ): { calendarEnabled: boolean | null; entries: readonly CandidateTodayEntry[] } {
   const calendarEnabled =
     todayFacts !== undefined && todayFacts !== null
@@ -389,7 +414,7 @@ function collectTodayCandidates(
     const entries: CandidateTodayEntry[] = [];
     for (const item of todayFacts.items as readonly MeetingsTodayItem[]) {
       if (!item || typeof item !== 'object' || !item.event || typeof item.event !== 'object') continue;
-      if (!isAgendaEventToday(item.event, todayDay)) continue;
+      if (!isTodayOrInProgressEvent(item.event, todayDay, nowMs)) continue;
       entries.push({ event: item.event, brief: item.brief ?? null });
     }
     return { calendarEnabled: true, entries };
@@ -399,7 +424,8 @@ function collectTodayCandidates(
     const entries: CandidateTodayEntry[] = [];
     for (const event of upcomingAgenda.events) {
       if (!event || typeof event !== 'object') continue;
-      if (!isAgendaEventToday(event, todayDay)) continue;
+      if (!isTodayOrInProgressEvent(event, todayDay, nowMs)) continue;
+      if (!isMeetingLikeUpcomingEvent(event)) continue;
       entries.push({ event, brief: null });
     }
     return { calendarEnabled: true, entries };
@@ -436,6 +462,7 @@ export function buildMeetingsDailyRitual(
     input.todayFacts,
     input.upcomingAgenda,
     todayDay,
+    nowMs,
   );
 
   const seenIds = new Set<string>();

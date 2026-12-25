@@ -577,7 +577,6 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
   const handleRecordingUploaded = useCallback(() => {
     if (!userId) return;
-    setOpenActionsTotal(null);
     void Promise.all([
       qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug, userId ?? ''] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'today', serverUrl, orgSlug, userId ?? ''] }),
@@ -1337,7 +1336,6 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setAgendaClockMs(Date.now());
     if (isReadOnly || !isSessionBoundToScope()) return;
     setChildRevocationReason(null);
-    setOpenActionsTotal(null);
     void meetingsQuery.refetch();
     if (!isReadOnly && !isBlocked) {
       void upcomingAgendaQuery.refetch();
@@ -1721,6 +1719,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     isOffline,
     isBlocked,
     isRecordingActive,
+    hasMoreMeetings: meetingsQuery.hasNextPage === true,
     pendingAgendaIds,
     searchQuery: debouncedQuery,
     nowMs: hubNowMs,
@@ -1881,7 +1880,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                         dailyRitual.followUpSource === 'offline-cache'
                           ? dailyRitualCopy.followUpOfflinePill(dailyRitual.followUpCount)
                           : dailyRitual.followUpSource === 'loaded'
-                            ? dailyRitualCopy.followUpLoadedPill(dailyRitual.followUpCount)
+                            ? dailyRitualCopy.followUpLoadedPill(
+                                dailyRitual.followUpCount,
+                                dailyRitual.hasMoreFollowUpPages,
+                              )
                             : dailyRitualCopy.followUpPill(dailyRitual.followUpCount)
                       }
                       tone="warn"

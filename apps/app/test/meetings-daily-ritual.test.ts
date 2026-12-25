@@ -266,6 +266,24 @@ describe('meetings-daily-ritual pure model (#12634)', () => {
             startsAt: '2026-12-25T16:30:00.000Z',
             endsAt: '2026-12-25T16:55:00.000Z',
           }),
+          // Solo focus block (no joinUrl, 0 invitees) -> excluded from upcoming fallback
+          makeEvent({
+            id: AGENDA_ID_3,
+            title: 'Focus time',
+            startsAt: '2026-12-25T05:00:00.000Z',
+            endsAt: '2026-12-25T06:00:00.000Z',
+            joinUrl: null,
+            invitees: 0,
+          }),
+          // All-day / > 12h block -> excluded from upcoming fallback
+          makeEvent({
+            id: AGENDA_ID_4,
+            title: 'Company offsite',
+            startsAt: '2026-12-25T01:00:00.000Z',
+            endsAt: '2026-12-25T15:00:00.000Z',
+            joinUrl: 'https://meet.google.com/offsite',
+            invitees: 10,
+          }),
           // 2026-12-26 00:30 VN (UTC+7) = 2026-12-25T17:30:00Z -> Dec 26 in Vietnam (excluded!)
           makeEvent({
             id: AGENDA_ID_2,
