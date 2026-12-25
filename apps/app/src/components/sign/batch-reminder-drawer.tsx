@@ -136,6 +136,7 @@ export function BatchReminderDrawer({
   const activeSlugRef = useRef(normalizedSlug);
   activeSlugRef.current = normalizedSlug;
   const dispatchSeqRef = useRef(0);
+  const sessionListenerAbortedSeqRef = useRef(-1);
   const pinnedSessionIdRef = useRef<string | null | undefined>(undefined);
   const abortedSessionNoticeRef = useRef('');
   abortedSessionNoticeRef.current = t('abortedSessionNotice');
@@ -167,6 +168,7 @@ export function BatchReminderDrawer({
       if (!shouldInvalidateBatchReminderSession(event, nextSessionId, pinnedSessionIdRef.current)) {
         return;
       }
+      sessionListenerAbortedSeqRef.current = dispatchSeqRef.current;
       dispatchSeqRef.current += 1;
       pinnedSessionIdRef.current = undefined;
       if (mountedRef.current && openRef.current) {
@@ -346,7 +348,17 @@ export function BatchReminderDrawer({
         },
       });
 
-      if (!isScopeCurrent()) return;
+      if (!isScopeCurrent()) {
+        if (
+          mountedRef.current &&
+          summary.aborted &&
+          !summary.abortedBySessionError &&
+          sessionListenerAbortedSeqRef.current !== seq
+        ) {
+          toast(t('abortedScopeNotice'), 'error');
+        }
+        return;
+      }
 
       if (summary.aborted) {
         const notice = summary.abortedBySessionError

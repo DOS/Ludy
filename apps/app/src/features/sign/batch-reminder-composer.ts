@@ -427,6 +427,7 @@ export async function dispatchScopedBatchEmailReminders(
 
       let remindedThisEnvelope = 0;
       let firstSignerError: unknown = null;
+      let rateLimitedError: unknown = null;
       let abortedMidEnvelope = false;
 
       for (const signer of emailDue) {
@@ -468,7 +469,7 @@ export async function dispatchScopedBatchEmailReminders(
             break;
           }
           if (isRemindRateLimitedError(signerErr)) {
-            remindedThisEnvelope += 1;
+            if (rateLimitedError === null) rateLimitedError = signerErr;
             continue;
           }
           if (firstSignerError === null) firstSignerError = signerErr;
@@ -485,6 +486,13 @@ export async function dispatchScopedBatchEmailReminders(
           status: 'error',
           remindedSignerCount: remindedThisEnvelope,
           errorMessage: formatErr(firstSignerError),
+        });
+      } else if (remindedThisEnvelope === 0 && rateLimitedError !== null) {
+        record({
+          envelopeId,
+          status: 'error',
+          remindedSignerCount: 0,
+          errorMessage: formatErr(rateLimitedError),
         });
       } else {
         record({

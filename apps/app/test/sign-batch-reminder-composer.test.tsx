@@ -419,6 +419,60 @@ describe('Wave 48B BatchReminderComposer (#12780)', () => {
     ]);
   });
 
+  it('handles SIGN_REMIND_RATE_LIMITED accurately for all-limited vs partly-limited mixed envelopes', async () => {
+    const rateLimited = Object.assign(new Error('SIGN_REMIND_RATE_LIMITED'), {
+      code: 'SIGN_REMIND_RATE_LIMITED',
+    });
+
+    const allLimited = await dispatchScopedBatchEmailReminders({
+      envelopeIds: ['env-all-limited'],
+      targetSlug: 'org-alpha',
+      expectedSessionId: 'sess-alpha',
+      isScopeCurrent: () => true,
+      getEnvelope: async () => ({
+        signers: [
+          { id: 's1', signerRole: 'signer', status: 'pending', deliveryMode: 'email', email: 's1@example.com' },
+          { id: 's2', signerRole: 'signer', status: 'pending', deliveryMode: 'link', email: null },
+        ],
+      }),
+      remindEnvelope: async () => {
+        throw rateLimited;
+      },
+    });
+    expect(allLimited.errorCount).toBe(1);
+    expect(allLimited.sentCount).toBe(0);
+    expect(allLimited.results[0]).toEqual({
+      envelopeId: 'env-all-limited',
+      status: 'error',
+      remindedSignerCount: 0,
+      errorMessage: 'SIGN_REMIND_RATE_LIMITED',
+    });
+
+    const partlyLimited = await dispatchScopedBatchEmailReminders({
+      envelopeIds: ['env-partly-limited'],
+      targetSlug: 'org-alpha',
+      expectedSessionId: 'sess-alpha',
+      isScopeCurrent: () => true,
+      getEnvelope: async () => ({
+        signers: [
+          { id: 's1', signerRole: 'signer', status: 'pending', deliveryMode: 'email', email: 's1@example.com' },
+          { id: 's2', signerRole: 'signer', status: 'pending', deliveryMode: 'email', email: 's2@example.com' },
+          { id: 's3', signerRole: 'signer', status: 'pending', deliveryMode: 'link', email: null },
+        ],
+      }),
+      remindEnvelope: async (_id, signerId) => {
+        if (signerId === 's1') throw rateLimited;
+      },
+    });
+    expect(partlyLimited.sentCount).toBe(1);
+    expect(partlyLimited.errorCount).toBe(0);
+    expect(partlyLimited.results[0]).toEqual({
+      envelopeId: 'env-partly-limited',
+      status: 'sent',
+      remindedSignerCount: 1,
+    });
+  });
+
   it('ignores same-session SIGNED_IN / TOKEN_REFRESHED events and invalidates only on real session loss or switch', () => {
     expect(shouldInvalidateBatchReminderSession('SIGNED_IN', 'sess-1', undefined)).toBe(false);
     expect(shouldInvalidateBatchReminderSession('SIGNED_IN', 'sess-1', 'sess-1')).toBe(false);
