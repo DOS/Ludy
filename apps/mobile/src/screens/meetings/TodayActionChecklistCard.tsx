@@ -58,6 +58,8 @@ export interface TodayActionChecklistCardProps {
   feedbackByItemId?: Readonly<Record<string, { tone: 'info' | 'danger'; text: string }>>;
   bannerFeedback?: { tone: 'info' | 'danger'; text: string } | null;
   canOpenActionsTab: boolean;
+  joiningAgendaId?: string | null;
+  onJoinMeeting?: (agendaId: string, joinUrl: string) => void;
   onOpenMeeting: (meetingId: string) => void;
   onRecordEvent: (event: UpcomingAgendaEvent) => void;
   onOpenBrief: (event: UpcomingAgendaEvent) => void;
@@ -85,6 +87,8 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
     feedbackByItemId,
     bannerFeedback = null,
     canOpenActionsTab,
+    joiningAgendaId = null,
+    onJoinMeeting,
     onOpenMeeting,
     onRecordEvent,
     onOpenBrief,
@@ -96,6 +100,7 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
   const palette = usePalette();
   const copy = useMemo(() => getTodayChecklistCopy(locale), [locale]);
   const [quickFilter, setQuickFilter] = useState<TodayChecklistQuickFilter>('all');
+  const [expandedTodayMeetings, setExpandedTodayMeetings] = useState(false);
 
   const todayBundle = useMemo(
     () =>
@@ -107,9 +112,18 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
         isRecordingActive,
         role,
         nowMs,
-        limit: TODAY_CHECKLIST_MEETINGS_MAX,
+        limit: expandedTodayMeetings ? null : TODAY_CHECKLIST_MEETINGS_MAX,
       }),
-    [today, pendingAgendaIds, isOffline, isBlocked, isRecordingActive, role, nowMs],
+    [
+      today,
+      pendingAgendaIds,
+      isOffline,
+      isBlocked,
+      isRecordingActive,
+      role,
+      nowMs,
+      expandedTodayMeetings,
+    ],
   );
 
   const normalizedActions = useMemo(
@@ -259,6 +273,16 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
                     disabled={!meeting.canOpenBrief}
                     onPress={() => onOpenBrief(meeting.event)}
                   />
+                  {meeting.joinUrl && onJoinMeeting ? (
+                    <SecondaryButton
+                      label={copy.joinButton}
+                      accessibilityLabel={copy.joinA11y(displayTitle)}
+                      accessibilityHint={isOffline ? copy.offlineMutationHint : undefined}
+                      busy={joiningAgendaId === meeting.agendaId}
+                      disabled={!meeting.canJoinMeeting || joiningAgendaId !== null}
+                      onPress={() => onJoinMeeting(meeting.agendaId, meeting.joinUrl!)}
+                    />
+                  ) : null}
                   {meeting.recordedMeetingId ? (
                     <SecondaryButton
                       label={copy.openMeeting}
@@ -279,10 +303,16 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
             );
           })}
 
-          {todayBundle.extraCount > 0 ? (
-            <Text style={[styles.meta, { color: palette.muted }]}>
-              {copy.moreTodayMeetingsHint(todayBundle.extraCount)}
-            </Text>
+          {todayBundle.totalCount > TODAY_CHECKLIST_MEETINGS_MAX ? (
+            <SecondaryButton
+              label={
+                expandedTodayMeetings
+                  ? copy.showLessTodayMeetings
+                  : copy.showMoreTodayMeetings(todayBundle.extraCount)
+              }
+              expanded={expandedTodayMeetings}
+              onPress={() => setExpandedTodayMeetings((prev) => !prev)}
+            />
           ) : null}
         </View>
       ) : null}

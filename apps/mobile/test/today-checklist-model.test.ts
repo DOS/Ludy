@@ -35,7 +35,9 @@ import {
   getTodayChecklistCopy,
   isActionRowMine,
   isActionRowOptimisticallyDone,
+  mergeRetainedCompletedRows,
   nextOptimisticTaskStatusMap,
+  reconcileOptimisticCompletedAfterFetch,
   revertOptimisticTaskStatusMap,
 } from '../src/screens/meetings/today-checklist-model.ts';
 
@@ -190,6 +192,9 @@ describe('4J-3 static Hermes hygiene, SPDX, touch targets, and Vy-only guardrail
     );
     expect(listSrc).toContain('<TodayActionChecklistCard');
     expect(listSrc).toContain('getRegisteredTodayChecklistCache');
+    expect(listSrc).toContain('itemId: row.id');
+    expect(listSrc).toContain('savedAt: Date.now()');
+    expect(listSrc).not.toContain('actionItemId: row.id');
 
     const openActionsSrc = readFileSync(
       join(MOBILE_ROOT, 'src/screens/meetings/OpenActionsView.tsx'),
@@ -333,6 +338,21 @@ describe('buildTodayMeetingCarryoverSummary & buildTodayChecklistMeetings', () =
     ]);
     expect(online.rows[0]?.canRecordNow).toBe(true);
     expect(online.rows[0]?.canOpenBrief).toBe(true);
+    expect(online.rows[0]?.joinUrl).toBe('https://meet.google.com/abc-defg-hij');
+    expect(online.rows[0]?.canJoinMeeting).toBe(true);
+
+    // Expanding past 3 meetings (limit: null) returns all 4 today meetings.
+    const expanded = buildTodayChecklistMeetings({
+      today,
+      isOffline: false,
+      isBlocked: false,
+      isRecordingActive: false,
+      role: 'member',
+      nowMs: NOW_MS,
+      limit: null,
+    });
+    expect(expanded.rows).toHaveLength(4);
+    expect(expanded.extraCount).toBe(0);
 
     const offline = buildTodayChecklistMeetings({
       today,
@@ -344,6 +364,7 @@ describe('buildTodayMeetingCarryoverSummary & buildTodayChecklistMeetings', () =
     });
     expect(offline.rows[0]?.canRecordNow).toBe(false);
     expect(offline.rows[0]?.canOpenBrief).toBe(false);
+    expect(offline.rows[0]?.canJoinMeeting).toBe(false);
 
     const viewer = buildTodayChecklistMeetings({
       today,
@@ -460,6 +481,51 @@ describe('Quick filters, live badge counters, and optimistic Complete/Reopen tra
       makeActionRow({ id: ITEM_3, assigned: false, clean: true, positions: [] }),
     ]);
     expect(noSeatClean[0]?.canAcceptClean).toBe(false);
+  });
+
+  it('retains completed rows across openList refetch for 1-tap Reopen and clears stale done if reopened elsewhere', () => {
+    const completedRow = makeActionRow({ id: ITEM_1, taskId: TASK_1, overdue: true });
+    const remainingRow = makeActionRow({ id: ITEM_2, whoUserId: USER_B, overdue: false });
+    const optimisticMap = nextOptimisticTaskStatusMap({}, ITEM_1, 'done');
+    const retainedMap = { [ITEM_1]: completedRow };
+
+    // 1. Server refetches openList and omits completed ITEM_1.
+    const refetchedWithoutItem1 = [remainingRow];
+    const step1 = reconcileOptimisticCompletedAfterFetch({
+      optimisticMap,
+      retainedMap,
+      confirmedDroppedIds: new Set(),
+      fetchedRows: refetchedWithoutItem1,
+    });
+    expect(step1.confirmedDroppedIds.has(ITEM_1)).toBe(true);
+    expect(step1.optimisticMap[ITEM_1]).toBe('done');
+
+    // Merged list still includes completed ITEM_1 with taskId so 1-tap Reopen stays available.
+    const mergedAfterDrop = mergeRetainedCompletedRows(
+      refetchedWithoutItem1,
+      step1.retainedMap,
+      step1.optimisticMap,
+    );
+    expect(mergedAfterDrop.map((r) => r.id)).toEqual([ITEM_2, ITEM_1]);
+    const checklistRows = applyOptimisticTaskStatus(mergedAfterDrop, {
+      optimisticMap: step1.optimisticMap,
+    });
+    const retainedEntry = checklistRows.find((r) => r.row.id === ITEM_1);
+    expect(retainedEntry?.isCompleted).toBe(true);
+    expect(retainedEntry?.canToggleComplete).toBe(true);
+    expect(retainedEntry?.resolvedTaskId).toBe(TASK_1);
+
+    // 2. Later, task is reopened on another device and reappears in openList -> stale done cleared!
+    const step2 = reconcileOptimisticCompletedAfterFetch({
+      optimisticMap: step1.optimisticMap,
+      retainedMap: step1.retainedMap,
+      confirmedDroppedIds: step1.confirmedDroppedIds,
+      fetchedRows: [completedRow, remainingRow],
+    });
+    expect(step2.changed).toBe(true);
+    expect(step2.optimisticMap[ITEM_1]).toBeUndefined();
+    expect(step2.retainedMap[ITEM_1]).toBeUndefined();
+    expect(step2.confirmedDroppedIds.has(ITEM_1)).toBe(false);
   });
 
   it('extracts optional taskId and formats due labels safely', () => {

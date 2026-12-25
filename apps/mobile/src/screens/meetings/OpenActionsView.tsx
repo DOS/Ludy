@@ -79,10 +79,13 @@ import {
   getTodayChecklistCopy,
   isActionRowMine,
   isActionRowOptimisticallyDone,
+  mergeRetainedCompletedRows,
   nextOptimisticTaskStatusMap,
+  reconcileOptimisticCompletedAfterFetch,
   revertOptimisticTaskStatusMap,
   type MobileActionTaskToggleStatus,
   type OptimisticTaskStatusMap,
+  type RetainedCompletedRowsMap,
 } from './today-checklist-model.ts';
 import { copyOrShareQuoteText } from './transcript-search.ts';
 
@@ -825,6 +828,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const [acceptedIds, setAcceptedIds] = useState<Record<string, boolean>>({});
   const [acceptedTaskIds, setAcceptedTaskIds] = useState<Record<string, string>>({});
   const [optimisticStatuses, setOptimisticStatuses] = useState<OptimisticTaskStatusMap>({});
+  const [retainedCompletedRows, setRetainedCompletedRows] = useState<RetainedCompletedRowsMap>({});
   const [cachedChecklist, setCachedChecklist] = useState<CachedTodayChecklistSnapshot | null>(null);
   const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
   const [itemFeedback, setItemFeedback] = useState<Record<string, { tone: 'info' | 'danger'; text: string }>>({});
@@ -843,6 +847,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const mountedRef = useRef(true);
   const actingItemRef = useRef<string | null>(null);
   const actingSeqRef = useRef(0);
+  const confirmedDroppedRef = useRef<ReadonlySet<string>>(new Set());
   const focusSeqRef = useRef(0);
   const focusBusyRef = useRef(false);
   const shareSeqRef = useRef(0);
@@ -899,6 +904,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     setAcceptedIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setAcceptedTaskIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setOptimisticStatuses((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setRetainedCompletedRows((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    confirmedDroppedRef.current = new Set();
     setDismissedIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setItemFeedback((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setBannerNotice(null);
@@ -1536,6 +1543,22 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       if (isSameTenantEpoch(activeScope, startEpoch)) {
         resetFocusState();
         setAcceptedTaskIds((prev) => ({ ...prev, [row.id]: outcome.taskId }));
+        const nextDropped = new Set(confirmedDroppedRef.current);
+        nextDropped.delete(row.id);
+        confirmedDroppedRef.current = nextDropped;
+        if (nextStatus === 'done') {
+          setRetainedCompletedRows((prev) => ({
+            ...prev,
+            [row.id]: { ...rowWithTaskId, assigned: true, taskId: outcome.taskId },
+          }));
+        } else {
+          setRetainedCompletedRows((prev) => {
+            if (!Object.hasOwn(prev, row.id)) return prev;
+            const next = { ...prev };
+            delete next[row.id];
+            return next;
+          });
+        }
         setItemFeedback((prev) => ({
           ...prev,
           [row.id]: {
@@ -1737,6 +1760,23 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         : [],
     [actionsQuery.data],
   );
+  useEffect(() => {
+    if (!actionsQuery.data) return;
+    const reconciled = reconcileOptimisticCompletedAfterFetch({
+      optimisticMap: optimisticStatuses,
+      retainedMap: retainedCompletedRows,
+      confirmedDroppedIds: confirmedDroppedRef.current,
+      fetchedRows: mergedRows,
+    });
+    if (!reconciled.changed) return;
+    confirmedDroppedRef.current = reconciled.confirmedDroppedIds;
+    if (reconciled.optimisticMap !== optimisticStatuses) {
+      setOptimisticStatuses(reconciled.optimisticMap);
+    }
+    if (reconciled.retainedMap !== retainedCompletedRows) {
+      setRetainedCompletedRows(reconciled.retainedMap);
+    }
+  }, [actionsQuery.data, mergedRows, optimisticStatuses, retainedCompletedRows]);
   const offlineFilteredRows = useMemo(() => {
     if (!hasOfflineCachedChecklist || !cachedChecklist) return [];
     const queryLower = debouncedQuery.trim().toLowerCase();
@@ -1756,8 +1796,17 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     () =>
       hasOfflineCachedChecklist
         ? offlineFilteredRows
-        : mergedRows.filter((row) => !dismissedIds[row.id]),
-    [hasOfflineCachedChecklist, offlineFilteredRows, mergedRows, dismissedIds],
+        : mergeRetainedCompletedRows(mergedRows, retainedCompletedRows, optimisticStatuses).filter(
+            (row) => !dismissedIds[row.id],
+          ),
+    [
+      hasOfflineCachedChecklist,
+      offlineFilteredRows,
+      mergedRows,
+      retainedCompletedRows,
+      optimisticStatuses,
+      dismissedIds,
+    ],
   );
   const blockedList =
     isViewer ||
@@ -1852,7 +1901,9 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     const seq = ++refreshSeqRef.current;
     refreshingRef.current = true;
     setBannerNotice(null);
+    confirmedDroppedRef.current = new Set();
     setOptimisticStatuses({});
+    setRetainedCompletedRows({});
     try {
       void Promise.resolve(actionsQuery.refetch())
         .catch(() => undefined)

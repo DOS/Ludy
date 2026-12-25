@@ -94,6 +94,7 @@ import {
   nextUpcomingExpiryDelayMs,
   normalizeMeetingSearchQuery,
   resolveMeetingsListAccessState,
+  safeAgendaJoinUrl,
   safeMeetingErrorKey,
   splitMatchedSnippetParts,
   type MeetingListItem,
@@ -146,11 +147,14 @@ import {
 import {
   buildTodayChecklistMeetings,
   getTodayChecklistCopy,
+  mergeRetainedCompletedRows,
   nextOptimisticTaskStatusMap,
+  reconcileOptimisticCompletedAfterFetch,
   revertOptimisticTaskStatusMap,
   type AcceptedTaskRecord,
   type MobileActionTaskToggleStatus,
   type OptimisticTaskStatusMap,
+  type RetainedCompletedRowsMap,
 } from './today-checklist-model.ts';
 import { TodayActionChecklistCard } from './TodayActionChecklistCard.tsx';
 import { copyOrShareQuoteText } from './transcript-search.ts';
@@ -411,11 +415,14 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     useState<CachedTodayChecklistSnapshot | null>(null);
   const [checklistOptimisticStatus, setChecklistOptimisticStatus] =
     useState<OptimisticTaskStatusMap>({});
+  const [checklistRetainedCompleted, setChecklistRetainedCompleted] =
+    useState<RetainedCompletedRowsMap>({});
   const [checklistAcceptedMap, setChecklistAcceptedMap] = useState<
     Readonly<Record<string, AcceptedTaskRecord | boolean>>
   >({});
   const [checklistBusyItemId, setChecklistBusyItemId] = useState<string | null>(null);
   const [checklistBusyMode, setChecklistBusyMode] = useState<'toggle' | 'accept' | null>(null);
+  const [joiningChecklistAgendaId, setJoiningChecklistAgendaId] = useState<string | null>(null);
   const [checklistFeedbackByItem, setChecklistFeedbackByItem] = useState<
     Readonly<Record<string, { tone: 'info' | 'danger'; text: string }>>
   >({});
@@ -452,6 +459,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const copyingQuoteRef = useRef(false);
   const checklistActionSeqRef = useRef(0);
   const checklistActionBusyRef = useRef(false);
+  const checklistConfirmedDroppedRef = useRef<ReadonlySet<string>>(new Set());
+  const joinChecklistSeqRef = useRef(0);
+  const joiningChecklistRef = useRef(false);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const prevScopeRef = useRef<string | null>(null);
@@ -470,6 +480,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       copyingQuoteRef.current = false;
       checklistActionSeqRef.current += 1;
       checklistActionBusyRef.current = false;
+      joinChecklistSeqRef.current += 1;
+      joiningChecklistRef.current = false;
       debouncer.cancel();
     };
   }, []);
@@ -499,10 +511,15 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setCachedTodayChecklist(null);
     checklistActionSeqRef.current += 1;
     checklistActionBusyRef.current = false;
+    checklistConfirmedDroppedRef.current = new Set();
+    joinChecklistSeqRef.current += 1;
+    joiningChecklistRef.current = false;
     setChecklistOptimisticStatus({});
+    setChecklistRetainedCompleted({});
     setChecklistAcceptedMap({});
     setChecklistBusyItemId(null);
     setChecklistBusyMode(null);
+    setJoiningChecklistAgendaId(null);
     setChecklistFeedbackByItem({});
     setChecklistBannerFeedback(null);
     openWebSeqRef.current += 1;
@@ -1056,6 +1073,25 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     }
   }, [qc, openActionsPreviewQueryKey, isReadOnly, listScopeBlocked]);
 
+  const fetchedChecklistPreviewRows = openActionsPreviewQuery?.data?.result?.rows ?? null;
+  useEffect(() => {
+    if (!fetchedChecklistPreviewRows) return;
+    const reconciled = reconcileOptimisticCompletedAfterFetch({
+      optimisticMap: checklistOptimisticStatus,
+      retainedMap: checklistRetainedCompleted,
+      confirmedDroppedIds: checklistConfirmedDroppedRef.current,
+      fetchedRows: fetchedChecklistPreviewRows,
+    });
+    if (!reconciled.changed) return;
+    checklistConfirmedDroppedRef.current = reconciled.confirmedDroppedIds;
+    if (reconciled.optimisticMap !== checklistOptimisticStatus) {
+      setChecklistOptimisticStatus(reconciled.optimisticMap);
+    }
+    if (reconciled.retainedMap !== checklistRetainedCompleted) {
+      setChecklistRetainedCompleted(reconciled.retainedMap);
+    }
+  }, [fetchedChecklistPreviewRows, checklistOptimisticStatus, checklistRetainedCompleted]);
+
   useEffect(() => {
     return () => {
       qc.removeQueries({ queryKey: todayQueryKey, exact: true });
@@ -1505,10 +1541,15 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       setCachedTodayChecklist(null);
       checklistActionSeqRef.current += 1;
       checklistActionBusyRef.current = false;
+      checklistConfirmedDroppedRef.current = new Set();
+      joinChecklistSeqRef.current += 1;
+      joiningChecklistRef.current = false;
       setChecklistOptimisticStatus({});
+      setChecklistRetainedCompleted({});
       setChecklistAcceptedMap({});
       setChecklistBusyItemId(null);
       setChecklistBusyMode(null);
+      setJoiningChecklistAgendaId(null);
       setChecklistFeedbackByItem({});
       setChecklistBannerFeedback(null);
       setOpenActionsTotal(null);
@@ -1560,7 +1601,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setAgendaClockMs(Date.now());
     if (isReadOnly || !isSessionBoundToScope()) return;
     setChildRevocationReason(null);
+    checklistConfirmedDroppedRef.current = new Set();
     setChecklistOptimisticStatus({});
+    setChecklistRetainedCompleted({});
     setChecklistFeedbackByItem({});
     setChecklistBannerFeedback(null);
     void meetingsQuery.refetch();
@@ -1576,6 +1619,50 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     }
     if (transcriptSearchEnabled) {
       void transcriptSearchQuery.refetch();
+    }
+  }
+
+  async function handleJoinChecklistMeeting(agendaId: string, rawJoinUrl: string) {
+    if (isOffline || isBlocked || joiningChecklistRef.current) return;
+    const safeUrl = safeAgendaJoinUrl(rawJoinUrl);
+    if (!safeUrl) {
+      setChecklistBannerFeedback({ tone: 'danger', text: todayChecklistCopy.joinError });
+      return;
+    }
+
+    joiningChecklistRef.current = true;
+    const seq = ++joinChecklistSeqRef.current;
+    const activeScope = scopeRef.current;
+    setJoiningChecklistAgendaId(agendaId);
+    setChecklistBannerFeedback(null);
+    try {
+      let ok = false;
+      try {
+        ok = await externalBrowser.openWeb(safeUrl, new URL(safeUrl).origin);
+      } catch {
+        ok = false;
+      }
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        joinChecklistSeqRef.current !== seq
+      ) {
+        return;
+      }
+      if (!ok) {
+        setChecklistBannerFeedback({ tone: 'danger', text: todayChecklistCopy.joinError });
+      }
+    } finally {
+      if (joinChecklistSeqRef.current === seq) {
+        joiningChecklistRef.current = false;
+      }
+      if (
+        mountedRef.current &&
+        scopeRef.current === activeScope &&
+        joinChecklistSeqRef.current === seq
+      ) {
+        setJoiningChecklistAgendaId(null);
+      }
     }
   }
 
@@ -1705,6 +1792,25 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         ...prev,
         [row.id]: { taskId: outcome.taskId },
       }));
+      if (nextStatus === 'done') {
+        const nextDropped = new Set(checklistConfirmedDroppedRef.current);
+        nextDropped.delete(row.id);
+        checklistConfirmedDroppedRef.current = nextDropped;
+        setChecklistRetainedCompleted((prev) => ({
+          ...prev,
+          [row.id]: { ...rowWithKnownTaskId, assigned: true, taskId: outcome.taskId },
+        }));
+      } else {
+        const nextDropped = new Set(checklistConfirmedDroppedRef.current);
+        nextDropped.delete(row.id);
+        checklistConfirmedDroppedRef.current = nextDropped;
+        setChecklistRetainedCompleted((prev) => {
+          if (!Object.prototype.hasOwnProperty.call(prev, row.id)) return prev;
+          const next = { ...prev };
+          delete next[row.id];
+          return next;
+        });
+      }
       setChecklistFeedbackByItem((prev) => ({
         ...prev,
         [row.id]: {
@@ -1816,11 +1922,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             serverUrl,
             orgSlug,
             userId,
+            savedAt: Date.now(),
             meetingId: row.meetingId,
-            actionItemId: row.id,
+            itemId: row.id,
             taskId: outcome.value.taskId,
             expectedEpoch: startEpoch,
-            isSessionStillActive: () => isSessionBoundToScope(),
           })
           .catch(() => undefined);
       }
@@ -2224,7 +2330,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         ? isSameTenantActiveForOfflineCache
           ? (cachedTodayChecklist?.openActions ?? [])
           : []
-        : (openActionsPreviewQuery?.data?.result?.rows ?? []);
+        : mergeRetainedCompletedRows(
+            openActionsPreviewQuery?.data?.result?.rows ?? [],
+            checklistRetainedCompleted,
+            checklistOptimisticStatus,
+          );
   const checklistTodayPreview = buildTodayChecklistMeetings({
     today: checklistTodayData,
     pendingAgendaIds,
@@ -2399,6 +2509,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 feedbackByItemId={checklistFeedbackByItem}
                 bannerFeedback={checklistBannerFeedback}
                 canOpenActionsTab={access.showSubTabs && role !== 'viewer'}
+                joiningAgendaId={joiningChecklistAgendaId}
+                onJoinMeeting={(agendaId, joinUrl) =>
+                  void handleJoinChecklistMeeting(agendaId, joinUrl)
+                }
                 onOpenMeeting={handleOpenMeetingById}
                 onRecordEvent={handleRecordTodayEvent}
                 onOpenBrief={(event) => setBriefSheetEvent(event)}

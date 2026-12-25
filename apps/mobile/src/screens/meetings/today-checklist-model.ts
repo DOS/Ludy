@@ -10,6 +10,7 @@ import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   formatIsoDayForLocale,
   formatTodayEventTimeRange,
+  safeAgendaJoinUrl,
   type MeetingsTodayFacts,
   type MeetingsTodayItem,
   type OpenActionItemRow,
@@ -49,6 +50,8 @@ export interface TodayChecklistMeetingRow {
   readonly timeRange: string;
   readonly status: TodayChecklistMeetingStatus;
   readonly recordedMeetingId: string | null;
+  readonly joinUrl: string | null;
+  readonly canJoinMeeting: boolean;
   readonly isPendingUpload: boolean;
   readonly canRecordNow: boolean;
   readonly canOpenBrief: boolean;
@@ -92,6 +95,11 @@ export interface TodayChecklistCopy {
   readonly recordNowA11y: (title: string) => string;
   readonly openMeeting: string;
   readonly openMeetingA11y: (title: string) => string;
+  readonly joinButton: string;
+  readonly joinA11y: (title: string) => string;
+  readonly joinError: string;
+  readonly showMoreTodayMeetings: (extraCount: number) => string;
+  readonly showLessTodayMeetings: string;
   readonly pendingUploadBadge: string;
   readonly filterMine: string;
   readonly filterOverdue: string;
@@ -162,6 +170,11 @@ const TODAY_CHECKLIST_COPY: Readonly<Record<Locale, TodayChecklistCopy>> = {
     recordNowA11y: (title) => `Ghi âm ngay cuộc họp ${title}`,
     openMeeting: 'Mở cuộc họp',
     openMeetingA11y: (title) => `Mở cuộc họp ${title}`,
+    joinButton: 'Tham gia',
+    joinA11y: (title) => `Tham gia cuộc họp ${title}`,
+    joinError: 'Không thể mở đường dẫn cuộc họp.',
+    showMoreTodayMeetings: (extraCount) => `Xem thêm ${extraCount} cuộc họp hôm nay`,
+    showLessTodayMeetings: 'Thu gọn lịch hôm nay',
     pendingUploadBadge: 'Đang chờ tải lên',
     filterMine: 'Của tôi',
     filterOverdue: 'Quá hạn',
@@ -230,6 +243,12 @@ const TODAY_CHECKLIST_COPY: Readonly<Record<Locale, TodayChecklistCopy>> = {
     recordNowA11y: (title) => `Record meeting ${title} now`,
     openMeeting: 'Open meeting',
     openMeetingA11y: (title) => `Open meeting ${title}`,
+    joinButton: 'Join',
+    joinA11y: (title) => `Join meeting ${title}`,
+    joinError: 'Could not open the meeting link.',
+    showMoreTodayMeetings: (extraCount) =>
+      `Show ${extraCount} more meeting${extraCount === 1 ? '' : 's'} today`,
+    showLessTodayMeetings: 'Show fewer meetings',
     pendingUploadBadge: 'Pending upload',
     filterMine: 'Mine',
     filterOverdue: 'Overdue',
@@ -481,7 +500,7 @@ export function buildTodayChecklistMeetings(input: {
   readonly isRecordingActive: boolean;
   readonly role: OrgRole;
   readonly nowMs?: number | undefined;
-  readonly limit?: number | undefined;
+  readonly limit?: number | null | undefined;
 }): { rows: TodayChecklistMeetingRow[]; totalCount: number; extraCount: number } {
   if (input.isBlocked || !input.today?.enabled || !Array.isArray(input.today.items)) {
     return { rows: [], totalCount: 0, extraCount: 0 };
@@ -492,9 +511,11 @@ export function buildTodayChecklistMeetings(input: {
   const todayDay = vietnamDayOfMs(nowMs);
   const pendingSet = normalizePendingSet(input.pendingAgendaIds);
   const maxRows =
-    typeof input.limit === 'number' && Number.isInteger(input.limit) && input.limit > 0
-      ? input.limit
-      : TODAY_CHECKLIST_MEETINGS_MAX;
+    input.limit === null
+      ? Number.POSITIVE_INFINITY
+      : typeof input.limit === 'number' && Number.isInteger(input.limit) && input.limit > 0
+        ? input.limit
+        : TODAY_CHECKLIST_MEETINGS_MAX;
 
   const seen = new Set<string>();
   const built: Array<{ row: TodayChecklistMeetingRow; rank: number; startMs: number }> = [];
@@ -511,6 +532,8 @@ export function buildTodayChecklistMeetings(input: {
 
     const status = resolveMeetingStatus(entry.event.startsAt, entry.event.endsAt, nowMs);
     const recordedMeetingId = sanitizeHermesDisplayLine(entry.event.meetingId) || null;
+    const joinUrl = safeAgendaJoinUrl(entry.event.joinUrl);
+    const canJoinMeeting = !input.isOffline && !input.isBlocked && joinUrl !== null;
     const isPendingUpload = pendingSet.has(idKey);
     const cleanTitle = truncateHermesSafe(
       sanitizeHermesDisplayLine(entry.event.title),
@@ -539,6 +562,8 @@ export function buildTodayChecklistMeetings(input: {
         timeRange,
         status,
         recordedMeetingId,
+        joinUrl,
+        canJoinMeeting,
         isPendingUpload,
         canRecordNow,
         canOpenBrief,
@@ -558,11 +583,118 @@ export function buildTodayChecklistMeetings(input: {
   });
 
   const totalCount = built.length;
-  const sliced = built.slice(0, maxRows).map((entry) => entry.row);
+  const sliced =
+    Number.isFinite(maxRows)
+      ? built.slice(0, maxRows).map((entry) => entry.row)
+      : built.map((entry) => entry.row);
   return {
     rows: sliced,
     totalCount,
     extraCount: Math.max(0, totalCount - sliced.length),
+  };
+}
+
+export type RetainedCompletedRowsMap = Readonly<
+  Record<string, OpenActionItemRow & { taskId?: string | null }>
+>;
+
+/**
+ * Merges server open action rows with locally completed rows retained so users can 1-tap Reopen
+ * even after the server's openList refetch excludes completed tasks.
+ */
+export function mergeRetainedCompletedRows(
+  serverRows: readonly OpenActionItemRow[],
+  retainedMap?: RetainedCompletedRowsMap | null,
+  optimisticMap?: OptimisticTaskStatusMap | null,
+): OpenActionItemRow[] {
+  const out: OpenActionItemRow[] = [];
+  const seen = new Set<string>();
+  for (const row of serverRows) {
+    if (!row || typeof row !== 'object' || typeof row.id !== 'string' || row.id.trim() === '') {
+      continue;
+    }
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row);
+  }
+  if (!retainedMap || !optimisticMap) return out;
+  for (const id of Object.keys(retainedMap)) {
+    if (seen.has(id)) continue;
+    if (!Object.hasOwn(optimisticMap, id) || optimisticMap[id] !== 'done') continue;
+    const retained = retainedMap[id];
+    if (!retained || typeof retained !== 'object') continue;
+    seen.add(id);
+    out.push(retained);
+  }
+  return out;
+}
+
+/**
+ * Reconciles optimistic `done` entries against a fresh server fetch:
+ * - When a locally completed row disappears from openList, marks its ID as confirmed-dropped.
+ * - When a confirmed-dropped row reappears in a later openList fetch (e.g. reopened elsewhere),
+ *   clears its stale local `done` flag and retained copy so server truth takes over immediately.
+ */
+export function reconcileOptimisticCompletedAfterFetch(input: {
+  optimisticMap: OptimisticTaskStatusMap;
+  retainedMap: RetainedCompletedRowsMap;
+  confirmedDroppedIds: ReadonlySet<string>;
+  fetchedRows: readonly OpenActionItemRow[];
+}): {
+  optimisticMap: OptimisticTaskStatusMap;
+  retainedMap: RetainedCompletedRowsMap;
+  confirmedDroppedIds: ReadonlySet<string>;
+  changed: boolean;
+} {
+  const doneIds = Object.keys(input.optimisticMap).filter(
+    (id) => Object.hasOwn(input.optimisticMap, id) && input.optimisticMap[id] === 'done',
+  );
+  if (doneIds.length === 0) {
+    return {
+      optimisticMap: input.optimisticMap,
+      retainedMap: input.retainedMap,
+      confirmedDroppedIds: input.confirmedDroppedIds,
+      changed: false,
+    };
+  }
+
+  const fetchedIds = new Set<string>();
+  for (const row of input.fetchedRows) {
+    if (row && typeof row.id === 'string' && row.id.trim() !== '') {
+      fetchedIds.add(row.id);
+    }
+  }
+
+  let nextOptimistic: Record<string, MobileActionTaskToggleStatus> | null = null;
+  let nextRetained: Record<string, OpenActionItemRow & { taskId?: string | null }> | null = null;
+  let nextDropped: Set<string> | null = null;
+
+  for (const id of doneIds) {
+    if (!fetchedIds.has(id)) {
+      if (!input.confirmedDroppedIds.has(id)) {
+        nextDropped ??= new Set(input.confirmedDroppedIds);
+        nextDropped.add(id);
+      }
+      continue;
+    }
+    if (input.confirmedDroppedIds.has(id)) {
+      nextOptimistic ??= { ...input.optimisticMap };
+      delete nextOptimistic[id];
+      if (Object.hasOwn(input.retainedMap, id)) {
+        nextRetained ??= { ...input.retainedMap };
+        delete nextRetained[id];
+      }
+      nextDropped ??= new Set(input.confirmedDroppedIds);
+      nextDropped.delete(id);
+    }
+  }
+
+  const changed = nextOptimistic !== null || nextRetained !== null || nextDropped !== null;
+  return {
+    optimisticMap: nextOptimistic ?? input.optimisticMap,
+    retainedMap: nextRetained ?? input.retainedMap,
+    confirmedDroppedIds: nextDropped ?? input.confirmedDroppedIds,
+    changed,
   };
 }
 
