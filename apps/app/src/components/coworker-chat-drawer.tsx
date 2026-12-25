@@ -38,6 +38,7 @@ import { isKernelErrorCode } from '../lib/kernel-errors.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import type { VyBackgroundRunStatus } from '../lib/vy-floating-dock.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
+import { SafeChatMarkdown } from './safe-chat-markdown.tsx';
 import { ErrorText } from './ui.tsx';
 
 function errorCodeOf(error: unknown): string | null {
@@ -671,7 +672,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             </div>
           ) : null}
 
-          {/* Transcript log: all AI output rendered strictly as plain text (ADR-0018) */}
+          {/* Transcript log: user/system as plain text; Vy replies via strictly XSS-safe React Markdown (ADR-0018) */}
           <div
             role="log"
             aria-live="polite"
@@ -753,9 +754,13 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                           {message.role === 'system' ? t('systemLabel') : t('aiBadge', { name: selectedName })}
                         </Badge>
                       </div>
-                      <p className="text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
-                        {message.text}
-                      </p>
+                      {message.role === 'system' ? (
+                        <p className="text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+                          {message.text}
+                        </p>
+                      ) : (
+                        <SafeChatMarkdown text={message.text} />
+                      )}
                     </ProposalSurface>
                   ),
                 )}
@@ -767,9 +772,13 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                         <span className="text-xs text-muted-foreground">{t('streamingLabel', { name: selectedName })}</span>
                       )}
                     </div>
-                    <p className="text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
-                      {chatState.streamingText || (isStreaming ? t('streamingLabel', { name: selectedName }) : '')}
-                    </p>
+                    {chatState.streamingText ? (
+                      <SafeChatMarkdown text={chatState.streamingText} />
+                    ) : isStreaming ? (
+                      <p className="text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+                        {t('streamingLabel', { name: selectedName })}
+                      </p>
+                    ) : null}
                   </ProposalSurface>
                 )}
               </>

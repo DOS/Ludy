@@ -123,7 +123,7 @@ export function VyTasksRail({
     <aside
       aria-label={t('title')}
       data-testid="vy-tasks-rail"
-      className="flex max-h-[40vh] w-full shrink-0 flex-col border-t border-border bg-muted/20 lg:h-full lg:max-h-none lg:w-80 lg:border-t-0 lg:border-l"
+      className="flex max-h-[40vh] w-full shrink-0 flex-col border-t border-border bg-muted/20 lg:h-full lg:max-h-none lg:w-[22rem] lg:border-t-0 lg:border-l"
     >
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
@@ -138,7 +138,7 @@ export function VyTasksRail({
           role="tablist"
           aria-label={t('filterLabel')}
           data-testid="vy-rail-filter-tabs"
-          className="grid grid-cols-4 gap-1 rounded-lg bg-muted/60 p-1"
+          className="flex flex-wrap items-center gap-1 rounded-lg bg-muted/60 p-1"
         >
           {VY_RAIL_FILTERS.map((tab, index) => {
             const selected = activeFilter === tab;
@@ -155,14 +155,14 @@ export function VyTasksRail({
                 onClick={() => onFilterChange(tab)}
                 onKeyDown={(event) => handleTabKeyDown(event, index)}
                 className={cn(
-                  'inline-flex items-center justify-center truncate rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                  'inline-flex flex-auto items-center justify-center whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-w-11',
                   PHONE_TARGET,
                   selected
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                <span className="truncate">{t(`tabs.${tab}`)}</span>
+                <span>{t(`tabs.${tab}`)}</span>
               </button>
             );
           })}

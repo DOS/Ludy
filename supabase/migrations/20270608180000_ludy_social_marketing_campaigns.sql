@@ -8,7 +8,7 @@
 --   Promo codes to a campaign (composite FK to marketing_campaign, zero cross-module FKs).
 -- - Indexed canonical lowercase utm_campaign lookup on ludy_crm.attribution_touch and ludy_email.campaign
 --   for zero-full-scan combined ROI aggregation and campaign asset readiness checks.
--- - ludy_kernel.org_purge(integer): verbatim carry-forward from 20270608170000_ludy_projects_equipment.sql
+-- - ludy_kernel.org_purge(integer): verbatim carry-forward from 20270608180000_ludy_finance_recurring_invoices.sql
 --   adding ludy_social.marketing_campaign_item and ludy_social.marketing_campaign to v_social.
 
 -- ============================================================================
@@ -92,7 +92,7 @@ CREATE INDEX IF NOT EXISTS email_campaign_org_utm_campaign_idx
 -- ============================================================================
 -- 3. Restate ludy_kernel.org_purge(integer) verbatim with marketing_campaign tables
 -- ============================================================================
--- migration-lint: cross-module #12848 restate ludy_kernel.org_purge verbatim from 20270608170000_ludy_projects_equipment.sql adding ludy_social.marketing_campaign_item and ludy_social.marketing_campaign
+-- migration-lint: cross-module #12848 restate ludy_kernel.org_purge verbatim from 20270608180000_ludy_finance_recurring_invoices.sql adding ludy_social.marketing_campaign_item and ludy_social.marketing_campaign
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -278,6 +278,12 @@ BEGIN
   DELETE FROM ludy_finance.supplier_bank_account b WHERE b.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.supplier_bank_account', v_n);
+  DELETE FROM ludy_finance.recurring_invoice_generation rig WHERE rig.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_invoice_generation', v_n);
+  DELETE FROM ludy_finance.recurring_invoice_template rit WHERE rit.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_invoice_template', v_n);
   DELETE FROM ludy_finance.recurring_sales_invoice_run rsr WHERE rsr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_sales_invoice_run', v_n);
