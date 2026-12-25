@@ -3,13 +3,24 @@
 // Token stays strictly in the URL fragment and goes to POST /api/order/view & POST /api/order/logo in JSON body only.
 // Strictly zero buyer PII, zero recipient PII, zero internal UUIDs; renders pure-SVG EMVCo VietQR or Tingee link
 // with bank-note fallback, line items, fulfillment progress, and zero-PII shipment tracking.
-import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { isSafeHttpsUrl, type OrderPublicDocument } from '@ludy/kernel-contract';
+import {
+  isSafeHttpsUrl,
+  ORDER_RETURN_CLAIM_EVIDENCE_MAX,
+  ORDER_RETURN_CLAIM_REASON_MAX,
+  type OrderPublicDocument,
+  type OrderReturnClaimPublicSubmitResult,
+  type OrderReturnClaimType,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, isEmailAddress, Logo, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiUrl } from '../lib/api-base.ts';
@@ -46,6 +57,25 @@ async function loadOrderLogo(token: string): Promise<Blob | null> {
   if (!res.ok) throw new Error(`order logo: ${res.status}`);
   const blob = await res.blob();
   return blob.type === 'image/png' || blob.type === 'image/jpeg' ? blob : null;
+}
+
+async function submitOrderReturnClaim(payload: {
+  token: string;
+  lineNo: number;
+  claimType: OrderReturnClaimType;
+  quantity: string;
+  reason: string;
+  evidenceNote: string | null;
+}): Promise<OrderReturnClaimPublicSubmitResult> {
+  const res = await fetch(apiUrl('/api/order/return-claim'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return (await res.json()) as OrderReturnClaimPublicSubmitResult;
 }
 
 function useOrderLogoUrl(token: string | null, wanted: boolean): string | null {
@@ -128,6 +158,28 @@ function OrderDocumentView({ token }: { token: string | null }) {
   const logoUrl = useOrderLogoUrl(token, doc?.hasLogo === true);
   const loading = token !== null && page.isLoading;
   const [copyStatus, setCopyStatus] = useState('');
+  const [claimFormOpen, setClaimFormOpen] = useState(false);
+  const [claimLineNo, setClaimLineNo] = useState<number>(0);
+  const [claimType, setClaimType] = useState<OrderReturnClaimType>('return');
+  const [claimQty, setClaimQty] = useState('1');
+  const [claimReason, setClaimReason] = useState('');
+  const [claimEvidence, setClaimEvidence] = useState('');
+  const [claimValidationError, setClaimValidationError] = useState<string | null>(null);
+  const [claimSuccessMsg, setClaimSuccessMsg] = useState<string | null>(null);
+
+  const claimMutation = useMutation({
+    mutationFn: submitOrderReturnClaim,
+    onSuccess: (res) => {
+      setClaimFormOpen(false);
+      setClaimReason('');
+      setClaimEvidence('');
+      setClaimValidationError(null);
+      setClaimSuccessMsg(
+        res.status === 'already_open' ? t('returns.alreadyOpenNote') : t('returns.submittedSuccess'),
+      );
+      void page.refetch();
+    },
+  });
 
   const handleCopy = async (value: string, labelKey: 'copiedAccount' | 'copiedAmount' | 'copiedCode' | 'copiedTracking') => {
     const ok = await copyTextToClipboard(value);
@@ -180,6 +232,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
   const isPendingConfirmation = doc.status === 'pending_confirmation';
   const isCancelled = doc.status === 'cancelled';
   const isPayable = isConfirmed || isPendingConfirmation;
+  const isZeroTotal = !/[1-9]/.test(doc.total);
   const isPaid = doc.paymentStatus === 'paid';
   const pc = doc.paymentCollection;
   const hasPartialCollection = doc.hasPartialCollection === true;
@@ -247,12 +300,14 @@ function OrderDocumentView({ token }: { token: string | null }) {
               >
                 {t(`status.${doc.status}`)}
               </Badge>
-              <Badge
-                variant={isPaid ? 'success' : doc.paymentStatus === 'proposed' ? 'warning' : 'outline'}
-                data-testid="order-document-payment-status"
-              >
-                {t(`paymentStatus.${doc.paymentStatus}`)}
-              </Badge>
+              {(!isZeroTotal || doc.paymentStatus !== 'unpaid') && (
+                <Badge
+                  variant={isPaid ? 'success' : doc.paymentStatus === 'proposed' ? 'warning' : 'outline'}
+                  data-testid="order-document-payment-status"
+                >
+                  {t(`paymentStatus.${doc.paymentStatus}`)}
+                </Badge>
+              )}
               {isConfirmed && (
                 <Badge
                   variant={doc.fulfillment.status === 'delivered' ? 'success' : doc.fulfillment.status === 'partial' ? 'warning' : 'outline'}
@@ -266,6 +321,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
         </header>
 
         {/* Payment section */}
+        {(!isZeroTotal || isPaid || isAwaitingConfirm) && (
         <section aria-labelledby="order-payment-heading" className="space-y-3" data-testid="order-document-payment">
           <h2 id="order-payment-heading" className="text-sm font-semibold text-foreground">
             {t('payment.heading')}
@@ -513,6 +569,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
             </p>
           )}
         </section>
+        )}
 
         {/* Line items */}
         <section aria-labelledby="order-lines-heading" className="space-y-3">
@@ -554,6 +611,27 @@ function OrderDocumentView({ token }: { token: string | null }) {
                         {delivStr && delivStr !== '0' && (
                           <div className="text-xs text-muted-foreground">
                             {t('lines.deliveredProgress', { delivered: delivStr, ordered: qtyStr })}
+                          </div>
+                        )}
+                        {line.warrantyStatus === 'active' && line.warrantyExpiresOn && (
+                          <div className="mt-1">
+                            <Badge variant="success" data-testid={`order-line-warranty-${line.lineNo}`}>
+                              {t('returns.warrantyActiveUntil', { date: f.date(line.warrantyExpiresOn) })}
+                            </Badge>
+                          </div>
+                        )}
+                        {line.warrantyStatus === 'expired' && line.warrantyExpiresOn && (
+                          <div className="mt-1">
+                            <Badge variant="outline" data-testid={`order-line-warranty-${line.lineNo}`}>
+                              {t('returns.warrantyExpiredOn', { date: f.date(line.warrantyExpiresOn) })}
+                            </Badge>
+                          </div>
+                        )}
+                        {line.warrantyStatus === 'none' && line.warrantyMonths && (
+                          <div className="mt-1">
+                            <Badge variant="secondary" data-testid={`order-line-warranty-${line.lineNo}`}>
+                              {t('returns.warrantyMonthsPending', { months: String(line.warrantyMonths) })}
+                            </Badge>
                           </div>
                         )}
                       </TableCell>
@@ -672,6 +750,244 @@ function OrderDocumentView({ token }: { token: string | null }) {
             )}
           </section>
         )}
+
+        {/* Returns, Exchanges & Digital Warranty Claims (#12631, Wave H5) */}
+        {isConfirmed && (() => {
+          const existingClaims = doc.returnClaims ?? [];
+          const deliveredLines = items.filter(
+            (l) => l.deliveredQuantity !== null && !/^0+(?:\.0+)?$/.test(l.deliveredQuantity),
+          );
+          const eligibleLines = deliveredLines.filter((l) => !l.hasOpenClaim);
+          if (deliveredLines.length === 0 && existingClaims.length === 0) return null;
+
+          const activeLine =
+            eligibleLines.find((l) => l.lineNo === claimLineNo) ?? eligibleLines[0] ?? null;
+
+          const handleClaimSubmit = (event: FormEvent<HTMLFormElement>) => {
+            event.preventDefault();
+            if (!activeLine) return;
+            const trimmedReason = claimReason.trim();
+            if (!trimmedReason) {
+              setClaimValidationError(t('returns.reasonRequired'));
+              return;
+            }
+            const trimmedQty = claimQty.trim().replace(',', '.');
+            if (!/^\d{1,12}(?:\.\d{1,4})?$/.test(trimmedQty) || /^0+(?:\.0+)?$/.test(trimmedQty)) {
+              setClaimValidationError(t('returns.quantityInvalid'));
+              return;
+            }
+            if (claimType === 'warranty' && !activeLine.warrantyMonths) {
+              setClaimValidationError(t('returns.warrantyNotAvailable'));
+              return;
+            }
+            setClaimValidationError(null);
+            claimMutation.mutate({
+              token,
+              lineNo: activeLine.lineNo,
+              claimType,
+              quantity: trimmedQty,
+              reason: trimmedReason,
+              evidenceNote: claimEvidence.trim() || null,
+            });
+          };
+
+          return (
+            <section
+              aria-labelledby="order-returns-heading"
+              className="space-y-3 border-t border-border pt-5 print:hidden"
+              data-testid="order-document-returns"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 id="order-returns-heading" className="text-sm font-semibold text-foreground">
+                  {t('returns.heading')}
+                </h2>
+                {eligibleLines.length > 0 && !claimFormOpen && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={PHONE_TARGET}
+                    data-testid="order-document-claim-open"
+                    onClick={() => {
+                      const first = eligibleLines[0];
+                      if (first) {
+                        setClaimLineNo(first.lineNo);
+                        setClaimQty(plain(first.deliveredQuantity) || '1');
+                        setClaimType(first.warrantyMonths ? 'warranty' : 'return');
+                      }
+                      setClaimSuccessMsg(null);
+                      setClaimFormOpen(true);
+                    }}
+                  >
+                    {t('returns.requestButton')}
+                  </Button>
+                )}
+              </div>
+
+              {claimSuccessMsg && (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="rounded-lg border border-border bg-muted/30 p-3 text-xs font-medium text-foreground"
+                  data-testid="order-document-claim-success"
+                >
+                  {claimSuccessMsg}
+                </p>
+              )}
+
+              {existingClaims.length > 0 && (
+                <ul className="space-y-2" data-testid="order-document-claims-list">
+                  {existingClaims.map((claim, idx) => {
+                    const line = items.find((l) => l.lineNo === claim.lineNo);
+                    return (
+                      <li
+                        key={`${claim.lineNo}-${claim.submittedAt}-${idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-foreground">
+                              {line?.description ?? `#${claim.lineNo}`}
+                            </span>
+                            <Badge variant="secondary">{t(`returns.claimType.${claim.claimType}`)}</Badge>
+                            <Badge variant={claim.status === 'rejected' ? 'destructive' : claim.status === 'closed' ? 'outline' : 'warning'}>
+                              {t(`returns.claimStatus.${claim.status}`)}
+                            </Badge>
+                          </div>
+                          <p className="text-muted-foreground tabular-nums">
+                            {t('returns.claimMeta', {
+                              qty: plain(claim.quantity),
+                              date: f.date(claim.submittedAt.slice(0, 10)),
+                            })}
+                          </p>
+                        </div>
+                        {claim.warrantyExpiresOn && (
+                          <Badge variant={claim.warrantyValidAtClaim ? 'success' : 'outline'}>
+                            {claim.warrantyValidAtClaim
+                              ? t('returns.warrantyActiveUntil', { date: f.date(claim.warrantyExpiresOn) })
+                              : t('returns.warrantyExpiredOn', { date: f.date(claim.warrantyExpiresOn) })}
+                          </Badge>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+
+              {claimFormOpen && activeLine && (
+                <form
+                  className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+                  noValidate
+                  onSubmit={handleClaimSubmit}
+                  data-testid="order-document-claim-form"
+                >
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="order-claim-line" className="text-xs">
+                        {t('returns.lineLabel')}
+                      </Label>
+                      <NativeSelect
+                        id="order-claim-line"
+                        value={String(activeLine.lineNo)}
+                        onChange={(e) => {
+                          const nextNo = Number(e.target.value);
+                          setClaimLineNo(nextNo);
+                          const chosen = eligibleLines.find((l) => l.lineNo === nextNo);
+                          if (chosen) {
+                            setClaimQty(plain(chosen.deliveredQuantity) || '1');
+                            if (claimType === 'warranty' && !chosen.warrantyMonths) setClaimType('return');
+                          }
+                        }}
+                      >
+                        {eligibleLines.map((l) => (
+                          <NativeSelectOption key={l.lineNo} value={String(l.lineNo)}>
+                            {l.description} ({plain(l.deliveredQuantity)})
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="order-claim-type" className="text-xs">
+                          {t('returns.typeLabel')}
+                        </Label>
+                        <NativeSelect
+                          id="order-claim-type"
+                          value={claimType}
+                          onChange={(e) => setClaimType(e.target.value as OrderReturnClaimType)}
+                        >
+                          <NativeSelectOption value="return">{t('returns.claimType.return')}</NativeSelectOption>
+                          <NativeSelectOption value="exchange">{t('returns.claimType.exchange')}</NativeSelectOption>
+                          {activeLine.warrantyMonths ? (
+                            <NativeSelectOption value="warranty">{t('returns.claimType.warranty')}</NativeSelectOption>
+                          ) : null}
+                        </NativeSelect>
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="order-claim-qty" className="text-xs">
+                          {t('returns.qtyLabel')}
+                        </Label>
+                        <Input
+                          id="order-claim-qty"
+                          inputMode="decimal"
+                          value={claimQty}
+                          onChange={(e) => setClaimQty(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="order-claim-reason" className="text-xs">
+                      {t('returns.reasonLabel')}
+                    </Label>
+                    <Textarea
+                      id="order-claim-reason"
+                      rows={3}
+                      maxLength={ORDER_RETURN_CLAIM_REASON_MAX}
+                      placeholder={t('returns.reasonPlaceholder')}
+                      value={claimReason}
+                      onChange={(e) => setClaimReason(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="order-claim-evidence" className="text-xs">
+                      {t('returns.evidenceLabel')}
+                    </Label>
+                    <Input
+                      id="order-claim-evidence"
+                      maxLength={ORDER_RETURN_CLAIM_EVIDENCE_MAX}
+                      placeholder={t('returns.evidencePlaceholder')}
+                      value={claimEvidence}
+                      onChange={(e) => setClaimEvidence(e.target.value)}
+                    />
+                  </div>
+                  {claimValidationError && <ErrorText>{claimValidationError}</ErrorText>}
+                  {claimMutation.error && <ErrorText>{errorMessage(claimMutation.error)}</ErrorText>}
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      className={PHONE_TARGET}
+                      loading={claimMutation.isPending}
+                      data-testid="order-document-claim-submit"
+                    >
+                      {t('returns.submitButton')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className={PHONE_TARGET}
+                      onClick={() => setClaimFormOpen(false)}
+                    >
+                      {t('returns.cancelButton')}
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </section>
+          );
+        })()}
 
         {/* Seller contact actions */}
         {(phoneDial || phoneZalo || sellerMail) && (

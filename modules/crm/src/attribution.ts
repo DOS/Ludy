@@ -802,6 +802,7 @@ function queryFunnelGroups(
        AND t.touch_role = ${model}
       WHERE so.org_id = ${orgId}::uuid
         AND so.status = 'confirmed'
+        AND so.total > 0
         AND so.deal_id IS NOT NULL
         AND coalesce(so.confirmed_at, so.created_at) >= ${fromDate}
         AND coalesce(so.confirmed_at, so.created_at) <= ${toDate}
@@ -1041,6 +1042,7 @@ export async function loadAttributionReport(
        AND t.touch_role = ${input.model}
       WHERE so.org_id = ${ctx.orgId}::uuid
         AND so.status = 'confirmed'
+        AND so.total > 0
         AND so.deal_id IS NOT NULL
         AND coalesce(so.confirmed_at, so.created_at) >= ${fromDate}
         AND coalesce(so.confirmed_at, so.created_at) <= ${toDate}

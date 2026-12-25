@@ -4,6 +4,11 @@
 // quantity is a decimal string, never a number. No agent holds a command of this file.
 import { z } from 'zod';
 import { zPartyLoyaltyCompact } from './crm-loyalty.ts';
+import {
+  zWarrantyMonthsOptional,
+  type OrderWarrantyPublicStatus,
+  type PublicOrderReturnClaim,
+} from './crm-order-returns.ts';
 import { zResolvedPartyPriceListInfo, zSuggestedBundle } from './crm-price-lists.ts';
 import {
   zChatOrderSuggestedPromo,
@@ -248,6 +253,7 @@ const zDirectOrderItemLineInput = z.strictObject({
   discountPercent: zDirectDiscount.optional(),
   vatRate: z.string().trim().min(1).max(DIRECT_VAT_RATE_INPUT_MAX).optional(),
   stockItemId: zId.nullable().optional(),
+  warrantyMonths: zWarrantyMonthsOptional,
 });
 const zDirectOrderTextLineInput = z.strictObject({
   kind: z.literal('text'),
@@ -567,6 +573,11 @@ export interface OrderPublicDocument {
     amount: string;
     vatAmount: string;
     deliveredQuantity: string;
+    deliveredOn?: string | null;
+    warrantyMonths?: number | null;
+    warrantyExpiresOn?: string | null;
+    warrantyStatus?: OrderWarrantyPublicStatus;
+    hasOpenClaim?: boolean;
   }[];
   fulfillment: {
     status: OrderFulfillmentStatus;
@@ -574,6 +585,7 @@ export interface OrderPublicDocument {
     totalLines: number;
     shipments: PublicOrderShipment[];
   };
+  returnClaims?: PublicOrderReturnClaim[];
   paymentCollection: PublicPaymentCollectionView | null;
   vietQr: PublicOrderVietQr | null;
   hasPartialCollection?: boolean;

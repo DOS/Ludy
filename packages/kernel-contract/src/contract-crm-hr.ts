@@ -177,6 +177,12 @@ import {
   zHrPayrollGuidedSyncAllInput,
   zHrPayrollGuidedSyncAllResult,
 } from './hr-stage42.ts';
+import {
+  zHrSelfLeavePreviewInput,
+  zHrSelfLeavePreviewResult,
+  zHrTeamLeaveCalendarReadInput,
+  zHrTeamLeaveCalendarReadResult,
+} from './hr-stage44.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -577,6 +583,19 @@ import {
   zTestimonialSocialDraftInput,
   zTestimonialSocialDraftOutput,
 } from './crm-feedback.ts';
+import {
+  zOrderReturnClaimCloseInput,
+  zOrderReturnClaimCreateInput,
+  zOrderReturnClaimCreateReplacementInput,
+  zOrderReturnClaimDecideInput,
+  zOrderReturnClaimGetInput,
+  zOrderReturnClaimItem,
+  zOrderReturnClaimListInput,
+  zOrderReturnClaimListResult,
+  zOrderReturnClaimReplacementCreated,
+  zOrderReturnClaimTriageDraftInput,
+  zOrderReturnClaimTriageDraftOutput,
+} from './crm-order-returns.ts';
 import {
   zCustomerPortalInboxSuggestInput,
   zCustomerPortalInboxSuggestion,
@@ -2005,6 +2024,16 @@ export const crmContract = {
     draftRecovery: oc.input(zFeedbackRecoveryDraftInput).output(zFeedbackRecoveryDraftOutput),
     draftSocialQuote: oc.input(zTestimonialSocialDraftInput).output(zTestimonialSocialDraftOutput),
   },
+  // Sales Order Returns, Exchanges, and Warranty Claims (#12631, Wave H5).
+  orderReturns: {
+    list: oc.input(zOrderReturnClaimListInput).output(zOrderReturnClaimListResult),
+    get: oc.input(zOrderReturnClaimGetInput).output(zOrderReturnClaimItem),
+    create: oc.input(zOrderReturnClaimCreateInput).output(zOrderReturnClaimItem),
+    decide: oc.input(zOrderReturnClaimDecideInput).output(zOrderReturnClaimItem),
+    close: oc.input(zOrderReturnClaimCloseInput).output(zOrderReturnClaimItem),
+    createReplacementDraft: oc.input(zOrderReturnClaimCreateReplacementInput).output(zOrderReturnClaimReplacementCreated),
+    draftTriage: oc.input(zOrderReturnClaimTriageDraftInput).output(zOrderReturnClaimTriageDraftOutput),
+  },
   // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
   promoCodes: {
     list: oc.input(zPromoCodeListQuery).output(zPromoCodePage),
@@ -2079,6 +2108,7 @@ export const hrContract = {
     profile: { get: oc.input(zHrSelfProfileAsk).output(zHrSelfProfile) },
     leave: {
       balance: oc.input(zHrSelfLeaveBalanceAsk).output(zHrSelfLeaveBalanceResult),
+      preview: oc.input(zHrSelfLeavePreviewInput).output(zHrSelfLeavePreviewResult),
       requests: oc.input(zHrSelfLeaveRequestList).output(z.array(zHrLeaveRequestView)),
       submit: oc.input(zHrSelfLeaveRequestSubmit).output(zHrSelfLeaveSubmitResult),
       cancel: oc.input(zHrLeaveRequestRef).output(zHrLeaveRequestActionResult),
@@ -2308,6 +2338,10 @@ export const hrContract = {
     absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
     celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
     absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
+    // Stage 44 (S44-1, #12703): Role-differentiated Team Out-of-Office Calendar.
+    leaveCalendar: {
+      read: oc.input(zHrTeamLeaveCalendarReadInput).output(zHrTeamLeaveCalendarReadResult),
+    },
     // Stage 29 (S29-1, #9076): L1 Team Manager Console & zero-PII metered Ly coverage advisor.
     managerConsole: {
       read: oc.input(zHrTeamManagerConsoleReadInput).output(zHrTeamManagerConsoleResult),

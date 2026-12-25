@@ -672,6 +672,7 @@ import {
   draftSocialQuoteForTestimonial,
   suggestTestimonialsForLandingPage,
 } from './crm-feedback-ai.ts';
+import { crmOrderReturnAi, draftTriageForOrderReturn } from './crm-order-return-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -2308,6 +2309,14 @@ export function createRpcHandler(
         : null,
       suggestLandingTestimonials: socialWriter?.suggestLandingTestimonials
         ? socialWriter.suggestLandingTestimonials.bind(socialWriter)
+        : null,
+    },
+    suggestionBudget(),
+  );
+  const crmOrderReturnCoworker = crmOrderReturnAi(
+    {
+      draftOrderReturnTriage: conversationReader?.draftOrderReturnTriage
+        ? conversationReader.draftOrderReturnTriage.bind(conversationReader)
         : null,
     },
     suggestionBudget(),
@@ -4090,6 +4099,7 @@ export function createRpcHandler(
         profile: { get: os.hr.self.profile.get.handler(hrQuery('hr.self.profile.get')) },
         leave: {
           balance: os.hr.self.leave.balance.handler(hrQuery('hr.self.leave.balance')),
+          preview: os.hr.self.leave.preview.handler(hrQuery('hr.self.leave.preview')),
           requests: os.hr.self.leave.requests.handler(hrQuery('hr.self.leave.requests')),
           submit: os.hr.self.leave.submit.handler(hrCommand('hr.self.leave.request_submit')),
           cancel: os.hr.self.leave.cancel.handler(hrCommand('hr.self.leave.request_cancel')),
@@ -4454,6 +4464,9 @@ export function createRpcHandler(
             generateAbsenceCoverageBrief(absenceCoverageAi, absenceCoveragePorts(orgId, actor), orgId, actor.userId, input),
           ),
         ),
+        leaveCalendar: {
+          read: os.hr.team.leaveCalendar.read.handler(hrQuery('hr.team.leave_calendar.read')),
+        },
         managerConsole: {
           read: os.hr.team.managerConsole.read.handler(hrQuery('hr.team.manager_console.read')),
           aiStatus: os.hr.team.managerConsole.aiStatus.handler(
@@ -6714,6 +6727,23 @@ export function createRpcHandler(
         ),
         draftSocialQuote: os.crm.feedback.draftSocialQuote.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => draftSocialQuoteForTestimonial(runtime, crmFeedbackCoworker, orgId, actor, input)),
+        ),
+      },
+      orderReturns: {
+        list: os.crm.orderReturns.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.order_return_claim.list', input, { actor, orgId })),
+        ),
+        get: os.crm.orderReturns.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.order_return_claim.get', input, { actor, orgId })),
+        ),
+        create: os.crm.orderReturns.create.handler(crmCommand('crm.order_return_claim.create')),
+        decide: os.crm.orderReturns.decide.handler(crmCommand('crm.order_return_claim.decide')),
+        close: os.crm.orderReturns.close.handler(crmCommand('crm.order_return_claim.close')),
+        createReplacementDraft: os.crm.orderReturns.createReplacementDraft.handler(
+          crmOptionalKeyCommand('crm.order_return_claim.create_replacement_draft'),
+        ),
+        draftTriage: os.crm.orderReturns.draftTriage.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftTriageForOrderReturn(runtime, crmOrderReturnCoworker, orgId, actor, input)),
         ),
       },
       dealSetting: {

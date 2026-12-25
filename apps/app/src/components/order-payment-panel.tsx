@@ -165,6 +165,7 @@ export function OrderPaymentPanel({
   const activeStatus = info?.status ?? orderStatus;
   const confirmed = activeStatus === 'confirmed' || activeStatus === 'pending_confirmation';
   const canConfirmPaid = activeStatus === 'confirmed';
+  const isZeroTotal = info !== undefined && !/[1-9]/.test(info.total);
 
   return (
     <section
@@ -175,7 +176,7 @@ export function OrderPaymentPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <h4 className="text-sm font-medium text-foreground">{t('heading')}</h4>
-          {info && (
+          {info && (!isZeroTotal || info.paymentStatus !== 'unpaid') && (
             <Badge
               variant={
                 info.paymentStatus === 'paid'
@@ -229,7 +230,7 @@ export function OrderPaymentPanel({
           >
             {t('copyLink')}
           </Button>
-          {canConfirmPaid && (!info || (info.paymentStatus === 'unpaid' && !linkedQuoteSettled && !info.hasPartialCollection)) && (
+          {canConfirmPaid && !isZeroTotal && (!info || (info.paymentStatus === 'unpaid' && !linkedQuoteSettled && !info.hasPartialCollection)) && (
             <Button
               type="button"
               size="sm"
@@ -302,7 +303,7 @@ export function OrderPaymentPanel({
       )}
 
       {/* VietQR / Payment Collection preview */}
-      {info && confirmed && info.paymentStatus !== 'paid' && !linkedQuoteSettled && !info.hasPartialCollection && (
+      {info && confirmed && !isZeroTotal && info.paymentStatus !== 'paid' && !linkedQuoteSettled && !info.hasPartialCollection && (
         <>
           {pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl) ? (
             <div className="flex flex-wrap items-start gap-3 rounded-md border border-border bg-background p-3" data-testid="order-payment-collection-preview">
@@ -408,7 +409,7 @@ export function OrderPaymentPanel({
         </div>
       )}
 
-      {info && confirmed && info.paymentStatus === 'unpaid' && canEdit && (
+      {info && confirmed && !isZeroTotal && info.paymentStatus === 'unpaid' && canEdit && (
         <div className="space-y-2 border-t border-border/70 pt-2.5">
           <div className="flex flex-wrap items-center gap-2">
             {withFinance && info.paymentCode && (
