@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Staff advance settlement candidate review & Ly proposal panel (#6927, slice 2).
+// Staff advance settlement candidate review & Ly proposal panel (#6927, slice 2; Global & multi-currency precision #12693).
 // - Loads deterministic candidate purchase documents via financeStaffAdvances.settleCandidates so the core
 //   workflow works cleanly with AI off.
-// - Lets the bookkeeper ask Ly (finance coworker) to propose a batch <= open 141 balance via
+// - Lets the bookkeeper request a batch proposal <= open advance balance (141 for VN, 1130 for Global) via
 //   financeStaffAdvances.proposeSettle (out-of-transaction metered call).
 // - Never posts anything: approving the selected batch opens the existing JournalVoucherFormPanel pre-filled
-//   with Dr 331 (per selected supplier) / Cr 141 (employee) for human review and R3 approval.
+//   with Dr 331/2000 (per selected supplier) / Cr 141/1130 (employee) for human review and R3 approval.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ADVANCE_SETTLE_SELECTED_MAX,
+  isInternationalRegime,
+  type AccountingRegime,
   type AdvanceSettleCandidate,
   type AdvanceSettleCandidates,
   type AdvanceSettleProposal,
   type AdvanceSettleWarning,
   type StaffAdvance,
 } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -26,14 +28,18 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AiActionButton, useAiBlock } from './ai-action-button.tsx';
 import { DataTable, ErrorText, LoadError, Notice } from './ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { advanceAccountFor, parseStaffAdvanceDecimal, staffAdvanceMinorUnits } from '../lib/staff-advances.ts';
 
-function computeSelectedTotal(candidates: readonly AdvanceSettleCandidate[], selected: ReadonlySet<string>): InstanceType<typeof Decimal> {
-  let sum: InstanceType<typeof Decimal> = new Decimal(0);
+function computeSelectedTotal(candidates: readonly AdvanceSettleCandidate[], selected: ReadonlySet<string>): DecimalValue {
+  let sum: DecimalValue = new Decimal(0);
   for (const c of candidates) {
     if (selected.has(c.documentId)) {
-      sum = sum.plus(c.total);
+      const amt = parseStaffAdvanceDecimal(c.total);
+      if (amt && amt.greaterThan(0)) {
+        sum = sum.plus(amt);
+      }
     }
   }
   return sum;
@@ -48,6 +54,9 @@ export interface AdvanceSettlePanelViewProps {
   proposeError: unknown;
   onApprove: (selected: AdvanceSettleCandidate[]) => void;
   onClose: () => void;
+  regime?: AccountingRegime | undefined;
+  bookCurrency?: string | undefined;
+  isGlobalOrg?: boolean | undefined;
 }
 
 export function AdvanceSettlePanelView({
@@ -59,15 +68,31 @@ export function AdvanceSettlePanelView({
   proposeError,
   onApprove,
   onClose,
+  regime,
+  bookCurrency,
+  isGlobalOrg,
 }: AdvanceSettlePanelViewProps) {
   const t = useTranslations('financeOverview.staffAdvances');
   const f = useFormat();
+  const orgCurrency = useOrgCurrency();
+  const resolvedCurrency = bookCurrency ?? orgCurrency;
+  const isGlobal = isGlobalOrg ?? (regime !== undefined && isInternationalRegime(regime));
+  const advanceAccount = advanceAccountFor(regime ?? (isGlobal ? 'us_gaap' : undefined));
+  const minor = staffAdvanceMinorUnits(resolvedCurrency, regime);
+  const formatMoney = (value: string) => f.money(value, resolvedCurrency);
+
+  const scopeKey = `${data.legalEntityId}:${data.partyId}`;
+  const [seenScopeKey, setSeenScopeKey] = useState(scopeKey);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() =>
     proposal?.aiStatus === 'ok' ? new Set(proposal.selectedIds) : new Set(),
   );
+  if (seenScopeKey !== scopeKey) {
+    setSeenScopeKey(scopeKey);
+    setSelectedIds(proposal?.aiStatus === 'ok' ? new Set(proposal.selectedIds) : new Set());
+  }
   const lastProposalRef = useRef<AdvanceSettleProposal | null>(proposal);
 
-  // Sync Ly's newly returned proposed selection into checkboxes via effect (never setState during render).
+  // Sync newly returned proposed selection into checkboxes via effect (never setState during render).
   useEffect(() => {
     if (proposal !== null && proposal !== lastProposalRef.current) {
       lastProposalRef.current = proposal;
@@ -90,7 +115,8 @@ export function AdvanceSettlePanelView({
   };
 
   const selectedTotal = computeSelectedTotal(data.candidates, selectedIds);
-  const cap: InstanceType<typeof Decimal> = new Decimal(data.openBalance);
+  const selectedTotalFormatted = selectedTotal.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP).toFixed(minor);
+  const cap = parseStaffAdvanceDecimal(data.openBalance) ?? new Decimal(0);
   const exceedsBalance = selectedTotal.greaterThan(cap);
   const selectedDocs = data.candidates.filter((c) => selectedIds.has(c.documentId));
 
@@ -132,13 +158,21 @@ export function AdvanceSettlePanelView({
           <h3 className="text-sm font-semibold text-foreground">
             {t('proposePanelTitle', { name: data.partyName })}
           </h3>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t('proposePanelSubtitle', { amount: f.money(data.openBalance) })}
+          <p className="mt-1 text-xs text-muted-foreground" data-testid="advance-settle-panel-subtitle">
+            {isGlobal
+              ? t('global.proposePanelSubtitle', { account: advanceAccount, amount: formatMoney(data.openBalance) })
+              : t('proposePanelSubtitle', { amount: formatMoney(data.openBalance) })}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Badge variant="secondary">{t('humanApprovalBadge')}</Badge>
-          <Button type="button" variant="outline" size="sm" className="min-h-11 md:min-h-0" onClick={onClose}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={onClose}
+          >
             {t('closePanel')}
           </Button>
         </div>
@@ -154,7 +188,9 @@ export function AdvanceSettlePanelView({
 
       {data.candidates.length === 0 ? (
         <p className="mt-3 text-sm text-muted-foreground" data-testid="advance-settle-no-candidates">
-          {t('noCandidates')}
+          {isGlobal || resolvedCurrency !== 'VND'
+            ? t('global.noCandidates', { currency: resolvedCurrency })
+            : t('noCandidates')}
         </p>
       ) : (
         <div className="mt-4 space-y-3">
@@ -166,7 +202,7 @@ export function AdvanceSettlePanelView({
               loading={proposePending}
               disabled={proposePending}
               onClick={onAskLy}
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="advance-settle-ask-ly-btn"
             >
               {t('askLyPropose')}
@@ -176,7 +212,7 @@ export function AdvanceSettlePanelView({
               variant="outline"
               disabled={selectedIds.size === 0}
               onClick={() => setSelectedIds(new Set())}
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('clearSelection')}
             </Button>
@@ -241,7 +277,7 @@ export function AdvanceSettlePanelView({
                     <Badge variant="outline">{matchReasonLabel(doc.matchReason)}</Badge>
                   </TableCell>
                   <TableCell className="tabular-nums" data-label={t('colAmount')}>
-                    {f.money(doc.total)}
+                    {formatMoney(doc.total)}
                   </TableCell>
                 </TableRow>
               );
@@ -257,11 +293,11 @@ export function AdvanceSettlePanelView({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex flex-wrap items-center gap-4 text-sm">
               <span className={exceedsBalance ? 'font-medium text-destructive' : 'text-foreground'} data-testid="advance-settle-selected-total">
-                {t('selectedTotal', { amount: f.money(selectedTotal.toFixed(0)), count: String(selectedDocs.length) })}
+                {t('selectedTotal', { amount: formatMoney(selectedTotalFormatted), count: String(selectedDocs.length) })}
               </span>
               {exceedsBalance && (
                 <span className="text-xs text-destructive" data-testid="advance-settle-exceeds-balance">
-                  {t('selectedExceedsBalance', { amount: f.money(data.openBalance) })}
+                  {t('selectedExceedsBalance', { amount: formatMoney(data.openBalance) })}
                 </span>
               )}
             </div>
@@ -269,7 +305,7 @@ export function AdvanceSettlePanelView({
               type="button"
               disabled={selectedDocs.length === 0 || exceedsBalance}
               onClick={() => onApprove(selectedDocs)}
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="advance-settle-approve-btn"
             >
               {t('approveBatchToVoucher')}
@@ -284,11 +320,17 @@ export function AdvanceSettlePanelView({
 export function AdvanceSettlePanel({
   person,
   legalEntityId,
+  regime,
+  bookCurrency,
+  isGlobalOrg,
   onApprove,
   onClose,
 }: {
   person: StaffAdvance;
   legalEntityId?: string | undefined;
+  regime?: AccountingRegime | undefined;
+  bookCurrency?: string | undefined;
+  isGlobalOrg?: boolean | undefined;
   onApprove: (selected: AdvanceSettleCandidate[]) => void;
   onClose: () => void;
 }) {
@@ -327,6 +369,9 @@ export function AdvanceSettlePanel({
     <AdvanceSettlePanelView
       data={candidatesQuery.data}
       aiBlock={aiBlock}
+      regime={regime}
+      bookCurrency={bookCurrency}
+      isGlobalOrg={isGlobalOrg}
       onAskLy={() =>
         propose.mutate({
           partyId: person.partyId,
