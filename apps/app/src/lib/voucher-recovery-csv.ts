@@ -1,23 +1,50 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vietnamese-diacritic-insensitive search and formula-safe RFC 4180 UTF-8 BOM CSV export
+// Vietnamese-diacritic-insensitive search, decimal.js multi-currency exposure summarization,
+// deterministic exposure/date sorting, and formula-safe RFC 4180 UTF-8 BOM CSV export
 // for the Voided & Reversed Voucher Recovery Hub (/$slug/accounting/recovery).
 import {
+  CURRENCY_MINOR_UNITS,
   vietnamToday,
   type VoucherRecoveryFilterKind,
   type VoucherRecoveryItem,
 } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 
 export const VOUCHER_RECOVERY_CSV_UTF8_BOM = '\uFEFF';
 export const VOUCHER_RECOVERY_CSV_REVOKE_DELAY_MS = 1000;
 
-const FORMULA_INJECTION_PREFIX = /^[=+\-@\t\r]/;
+export const VOUCHER_RECOVERY_SORT_KEYS = [
+  'newestReversed',
+  'largestAmount',
+  'voucherDate',
+] as const;
+export type VoucherRecoverySortKey = (typeof VOUCHER_RECOVERY_SORT_KEYS)[number];
+
+export interface VoucherRecoveryCurrencyExposure {
+  readonly currency: string;
+  readonly minorUnits: number;
+  readonly totalAmount: string;
+  readonly count: number;
+}
+
+export interface VoucherRecoveryExposureSummary {
+  readonly totalCount: number;
+  readonly totalByCurrency: readonly VoucherRecoveryCurrencyExposure[];
+  readonly filteredCount: number;
+  readonly filteredByCurrency: readonly VoucherRecoveryCurrencyExposure[];
+  readonly hasUnparseableAmount: boolean;
+  readonly isFiltered: boolean;
+}
+
+const ZERO = new Decimal(0);
+const FORMULA_INJECTION_PREFIX = /^[=+\-@\t\r\n]/;
 // Strip standard whitespace plus invisible Unicode format/control/filler characters
-// before testing for spreadsheet formula triggers (=, +, -, @, \t, \r).
+// before testing for spreadsheet formula triggers (=, +, -, @, \t, \r, \n).
 const LEADING_WHITESPACE_AND_INVISIBLE_RE =
-  /^[\s\p{Cf}\p{Cc}\u034F\u115F\u1160\u17B4\u17B5\u3164\uFFA0]+/u;
+  /^[\s\p{Cf}\p{Cc}\p{Cs}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]+/u;
 const SAFE_SIGNED_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
+const ISO_DATE_PARTS_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
 export interface VoucherRecoveryCsvLabels {
   headers: {
@@ -95,7 +122,209 @@ export function filterVoucherRecoveryItems(
 }
 
 /**
- * Neutralizes spreadsheet formula injection triggers (=, +, -, @, \t, \r) both at index 0
+ * Normalizes an ISO 4217 currency code to uppercase 3-letter format, falling back to VND.
+ */
+export function normalizeVoucherRecoveryCurrency(
+  currency: string | null | undefined,
+  fallback = 'VND',
+): string {
+  const trimmed = (currency ?? '').trim().toUpperCase();
+  if (trimmed && ISO_CURRENCY_RE.test(trimmed)) return trimmed;
+  const fallbackTrimmed = fallback.trim().toUpperCase();
+  return ISO_CURRENCY_RE.test(fallbackTrimmed) ? fallbackTrimmed : 'VND';
+}
+
+/**
+ * Returns ISO 4217 minor-unit scale from CURRENCY_MINOR_UNITS
+ * (0 for VND/JPY/KRW, 2 for USD/EUR/GBP/SGD, 3 for KWD/BHD, 4 for CLF).
+ */
+export function voucherRecoveryCurrencyMinorUnits(currency: string | null | undefined): number {
+  const code = normalizeVoucherRecoveryCurrency(currency);
+  return Object.hasOwn(CURRENCY_MINOR_UNITS, code) ? CURRENCY_MINOR_UNITS[code]! : 2;
+}
+
+function parseVoucherRecoveryDecimal(raw: string | null | undefined): DecimalValue | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || !SAFE_SIGNED_DECIMAL_RE.test(trimmed)) return null;
+  try {
+    const dec = new Decimal(trimmed);
+    return dec.isFinite() ? dec : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatExposureDecimal(dec: DecimalValue, minorUnits: number): string {
+  if (dec.isZero()) {
+    return minorUnits > 0 ? ZERO.toFixed(minorUnits) : '0';
+  }
+  const places = Math.max(minorUnits, dec.decimalPlaces());
+  return dec.toFixed(places);
+}
+
+function compareAsciiAsc(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareIsoDateDesc(a: string, b: string): number {
+  const aValid = ISO_DATE_PARTS_RE.test(a);
+  const bValid = ISO_DATE_PARTS_RE.test(b);
+  if (aValid && !bValid) return -1;
+  if (!aValid && bValid) return 1;
+  return compareAsciiAsc(b, a);
+}
+
+function compareTimestampDesc(a: string, b: string): number {
+  const parsedA = Date.parse(a);
+  const parsedB = Date.parse(b);
+  const aFinite = Number.isFinite(parsedA);
+  const bFinite = Number.isFinite(parsedB);
+  if (aFinite && bFinite && parsedA !== parsedB) {
+    return parsedB - parsedA;
+  }
+  if (aFinite && !bFinite) return -1;
+  if (!aFinite && bFinite) return 1;
+  return compareAsciiAsc(b, a);
+}
+
+function compareAmountAbsDesc(a: string, b: string): number {
+  const decA = parseVoucherRecoveryDecimal(a);
+  const decB = parseVoucherRecoveryDecimal(b);
+  if (decA && decB) {
+    return decB.abs().comparedTo(decA.abs());
+  }
+  if (decA && !decB) return -1;
+  if (!decA && decB) return 1;
+  return 0;
+}
+
+function summarizeByCurrency(
+  items: readonly VoucherRecoveryItem[],
+  primaryCurrency?: string | undefined,
+): {
+  readonly buckets: VoucherRecoveryCurrencyExposure[];
+  readonly hasUnparseableAmount: boolean;
+} {
+  const normalizedPrimary = primaryCurrency
+    ? normalizeVoucherRecoveryCurrency(primaryCurrency)
+    : undefined;
+  const map = new Map<
+    string,
+    { currency: string; minorUnits: number; total: DecimalValue; count: number }
+  >();
+  let hasUnparseableAmount = false;
+
+  for (const item of items) {
+    const currency = normalizeVoucherRecoveryCurrency(item.currency, normalizedPrimary ?? 'VND');
+    const minorUnits = voucherRecoveryCurrencyMinorUnits(currency);
+    const parsed = parseVoucherRecoveryDecimal(item.amount);
+    if (parsed === null) {
+      hasUnparseableAmount = true;
+    }
+    const magnitude = parsed ? parsed.abs() : ZERO;
+    const existing = map.get(currency);
+    if (existing) {
+      existing.total = existing.total.plus(magnitude);
+      existing.count += 1;
+    } else {
+      map.set(currency, { currency, minorUnits, total: magnitude, count: 1 });
+    }
+  }
+
+  const ordered = [...map.values()].sort((a, b) => {
+    if (normalizedPrimary) {
+      const aPrimary = a.currency === normalizedPrimary ? 0 : 1;
+      const bPrimary = b.currency === normalizedPrimary ? 0 : 1;
+      if (aPrimary !== bPrimary) return aPrimary - bPrimary;
+    }
+    if (b.count !== a.count) return b.count - a.count;
+    const amountCmp = b.total.comparedTo(a.total);
+    if (amountCmp !== 0) return amountCmp;
+    return compareAsciiAsc(a.currency, b.currency);
+  });
+
+  return {
+    buckets: ordered.map((entry) => ({
+      currency: entry.currency,
+      minorUnits: entry.minorUnits,
+      totalAmount: formatExposureDecimal(entry.total, entry.minorUnits),
+      count: entry.count,
+    })),
+    hasUnparseableAmount,
+  };
+}
+
+/**
+ * Computes exact decimal.js multi-currency reversed-amount exposure totals across all loaded
+ * items and currently filtered items. Sums absolute decimal magnitudes per ISO 4217 currency
+ * so reversed exposure never nets to zero across signed rows.
+ */
+export function summarizeVoucherRecoveryExposure(
+  allItems: readonly VoucherRecoveryItem[],
+  filteredItems: readonly VoucherRecoveryItem[],
+  options?: {
+    readonly primaryCurrency?: string | undefined;
+    readonly isFiltered?: boolean | undefined;
+  },
+): VoucherRecoveryExposureSummary {
+  const totalSummary = summarizeByCurrency(allItems, options?.primaryCurrency);
+  const filteredSummary = summarizeByCurrency(filteredItems, options?.primaryCurrency);
+  return {
+    totalCount: allItems.length,
+    totalByCurrency: totalSummary.buckets,
+    filteredCount: filteredItems.length,
+    filteredByCurrency: filteredSummary.buckets,
+    hasUnparseableAmount:
+      totalSummary.hasUnparseableAmount || filteredSummary.hasUnparseableAmount,
+    isFiltered: options?.isFiltered ?? filteredItems.length !== allItems.length,
+  };
+}
+
+/**
+ * Deterministically sorts voided/reversed vouchers by exposure or date using exact decimal.js
+ * comparisons and stable tie-breakers so UI list order and CSV export order always match 1:1.
+ */
+export function sortVoucherRecoveryItems(
+  items: readonly VoucherRecoveryItem[],
+  sortBy: VoucherRecoverySortKey,
+): VoucherRecoveryItem[] {
+  return [...items].sort((a, b) => {
+    let cmp = 0;
+    if (sortBy === 'largestAmount') {
+      cmp =
+        compareAmountAbsDesc(a.amount, b.amount) ||
+        compareAsciiAsc(
+          normalizeVoucherRecoveryCurrency(a.currency),
+          normalizeVoucherRecoveryCurrency(b.currency),
+        ) ||
+        compareIsoDateDesc(a.reversedDate, b.reversedDate) ||
+        compareTimestampDesc(a.reversedAt, b.reversedAt) ||
+        compareIsoDateDesc(a.voucherDate, b.voucherDate);
+    } else if (sortBy === 'voucherDate') {
+      cmp =
+        compareIsoDateDesc(a.voucherDate, b.voucherDate) ||
+        compareIsoDateDesc(a.reversedDate, b.reversedDate) ||
+        compareTimestampDesc(a.reversedAt, b.reversedAt) ||
+        compareAmountAbsDesc(a.amount, b.amount);
+    } else {
+      cmp =
+        compareIsoDateDesc(a.reversedDate, b.reversedDate) ||
+        compareTimestampDesc(a.reversedAt, b.reversedAt) ||
+        compareAmountAbsDesc(a.amount, b.amount) ||
+        compareIsoDateDesc(a.voucherDate, b.voucherDate);
+    }
+    return (
+      cmp ||
+      compareAsciiAsc(a.reference, b.reference) ||
+      compareAsciiAsc(a.id, b.id) ||
+      compareAsciiAsc(a.reversalEntryId, b.reversalEntryId)
+    );
+  });
+}
+
+/**
+ * Neutralizes spreadsheet formula injection triggers (=, +, -, @, \t, \r, \n) both at index 0
  * and after leading whitespace or invisible Unicode format/control characters.
  */
 export function neutralizeVoucherRecoveryCsvFormula(raw: string): string {
@@ -227,11 +456,52 @@ export function sanitizeVoucherRecoveryCsvFilename(
   return `${base}.csv`;
 }
 
+function isValidIsoCalendarDate(raw: string): boolean {
+  const match = ISO_DATE_PARTS_RE.exec(raw.trim());
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+/**
+ * Resolves the YYYY-MM-DD calendar date used in voucher recovery audit CSV filenames:
+ * - Valid explicit `dateStr` is preserved verbatim.
+ * - Global orgs (`isGlobalPack === true`) use the user's local calendar ISO date.
+ * - Vietnam orgs (`isGlobalPack !== true`) preserve `vietnamToday(now)` for 100% VN parity.
+ */
+export function resolveVoucherRecoveryCsvDate(options?: {
+  readonly isGlobalPack?: boolean | undefined;
+  readonly dateStr?: string | undefined;
+  readonly now?: Date | undefined;
+}): string {
+  if (options?.dateStr && isValidIsoCalendarDate(options.dateStr)) {
+    return options.dateStr.trim();
+  }
+  const safeNow =
+    options?.now && Number.isFinite(options.now.getTime()) ? options.now : new Date();
+  if (options?.isGlobalPack === true) {
+    const year = String(safeNow.getFullYear()).padStart(4, '0');
+    const month = String(safeNow.getMonth() + 1).padStart(2, '0');
+    const day = String(safeNow.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
+  return vietnamToday(safeNow);
+}
+
 export function voucherRecoveryCsvFilename(options: {
   orgSlug?: string | undefined;
   days: number;
   kind: VoucherRecoveryFilterKind;
   dateStr?: string | undefined;
+  isGlobalPack?: boolean | undefined;
+  now?: Date | undefined;
 }): string {
   const slugSegment = options.orgSlug
     ? sanitizeVoucherRecoveryFilenameSegment(options.orgSlug, '')
@@ -239,8 +509,11 @@ export function voucherRecoveryCsvFilename(options: {
   const daysSegment =
     Number.isInteger(options.days) && options.days > 0 ? `${String(options.days)}d` : '90d';
   const kindSegment = sanitizeVoucherRecoveryFilenameSegment(options.kind, 'all', 24);
-  const safeDate =
-    options.dateStr && ISO_DATE_RE.test(options.dateStr) ? options.dateStr : vietnamToday();
+  const safeDate = resolveVoucherRecoveryCsvDate({
+    isGlobalPack: options.isGlobalPack,
+    dateStr: options.dateStr,
+    now: options.now,
+  });
   const prefix = slugSegment ? `${slugSegment}-` : '';
   return sanitizeVoucherRecoveryCsvFilename(
     `${prefix}voucher-recovery-${kindSegment}-${daysSegment}-${safeDate}.csv`,
