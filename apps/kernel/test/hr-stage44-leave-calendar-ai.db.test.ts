@@ -652,7 +652,7 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
     });
 
     // Active hr_operational delegation from mgrA -> delegateA in default legal entity.
-    await o.exec(o.owner, 'hr.approvals.delegation.create', {
+    const delA = await o.exec<{ id: string }>(o.owner, 'hr.approvals.delegation.create', {
       legalEntityId: o.legalEntityId,
       delegatorUserId: o.mgrA,
       delegateUserId: o.delegateA,
@@ -794,7 +794,7 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
 
     // 5a. Partial mid-call delegation revocation (delegateA covers Dept A + Dept B without filter;
     // revoking ONLY mgrB's delegation mid-call while mgrA stays active must still fail closed 403).
-    await o.exec(o.owner, 'hr.approvals.delegation.create', {
+    const delB = await o.exec<{ id: string }>(o.owner, 'hr.approvals.delegation.create', {
       legalEntityId: le2Id,
       delegatorUserId: o.mgrB,
       delegateUserId: o.delegateA,
@@ -813,11 +813,7 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
           generate: async () =>
             metered('hr.leave_calendar_brief', async () => {
               // Revoke ONLY mgrB's delegation mid-flight while the LLM call is running; mgrA stays active.
-              await adminPool.query(
-                `UPDATE ludy_hr.approval_delegation SET status = 'revoked'
-                  WHERE org_id = $1 AND delegator_user_id = $2 AND delegate_user_id = $3`,
-                [o.orgId, o.mgrB, o.delegateA],
-              );
+              await o.exec(o.owner, 'hr.approvals.delegation.revoke', { delegationId: delB.id });
               return {
                 output: {
                   summary: `Giai đoạn ${windowStart} đến ${windowEnd} tại D1 và D2.`,
@@ -847,11 +843,7 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
           generate: async () =>
             metered('hr.leave_calendar_brief', async () => {
               // Revoke delegateA's remaining delegation mid-flight while the LLM call is running!
-              await adminPool.query(
-                `UPDATE ludy_hr.approval_delegation SET status = 'revoked'
-                  WHERE org_id = $1 AND delegate_user_id = $2`,
-                [o.orgId, o.delegateA],
-              );
+              await o.exec(o.owner, 'hr.approvals.delegation.revoke', { delegationId: delA.id });
               return {
                 output: {
                   summary: `Giai đoạn ${windowStart} đến ${windowEnd} tại D1.`,
