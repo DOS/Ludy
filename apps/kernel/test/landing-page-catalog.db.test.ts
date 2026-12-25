@@ -560,4 +560,192 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
       ]);
     });
   });
+
+  const item = (title: string, unitPrice: string, currency = 'VND') => ({
+    sourceKind: 'custom' as const,
+    sourceId: null,
+    displayTitle: title,
+    unitPrice,
+    currency,
+    vatRate: '0%' as const,
+    maxQty: 5,
+    active: true,
+  });
+
+  it('saves the order switch and the catalog in one command: a refused catalog changes nothing on a live page (#12659)', async () => {
+    const org = await makeOrg('atomic-save');
+    const as = { actor: asUser(org.owner), orgId: org.orgId };
+    const slug = `atomic-${randomUUID().slice(0, 8)}`;
+    const page = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug, title: 'Trà', headline: 'Trà cũ', catalogEnabled: false },
+      as,
+    );
+    await rt.execute('social.landing_page.catalog_save', { pageId: page.id, items: [item('Trà cũ', '100000')] }, as);
+    await rt.execute('social.landing_page.publish', { id: page.id, publish: true }, as);
+
+    const stored = () =>
+      admin(async (c) => {
+        const p = await c.query<{ catalog_enabled: boolean; headline: string }>(
+          `SELECT catalog_enabled, headline FROM ludy_social.landing_page WHERE org_id = $1 AND id = $2`,
+          [org.orgId, page.id],
+        );
+        const i = await c.query<{ display_title: string; unit_price: string }>(
+          `SELECT display_title, trim_scale(unit_price)::text AS unit_price
+           FROM ludy_social.landing_page_catalog_item WHERE org_id = $1 AND page_id = $2 ORDER BY sort_order`,
+          [org.orgId, page.id],
+        );
+        return { page: p.rows[0], items: i.rows };
+      });
+    const before = {
+      page: { catalog_enabled: false, headline: 'Trà cũ' },
+      items: [{ display_title: 'Trà cũ', unit_price: '100000' }],
+    };
+    expect(await stored()).toEqual(before);
+
+    // Refused by the input rule (two currencies) and by the database lookup (unknown currency).
+    for (const catalogItems of [
+      [item('Trà mới', '200000'), item('Tea', '9', 'USD')],
+      [item('Trà mới', '200000', 'ZZZ')],
+    ]) {
+      await expect(
+        rt.execute(
+          'social.landing_page.update',
+          { id: page.id, headline: 'Trà mới', catalogEnabled: true, catalogItems },
+          as,
+        ),
+      ).rejects.toBeInstanceOf(DomainError);
+      expect(await stored()).toEqual(before);
+    }
+
+    const saved = await rt.execute<LandingPageDetail>(
+      'social.landing_page.update',
+      { id: page.id, headline: 'Trà mới', catalogEnabled: true, catalogItems: [item('Trà mới', '200000')] },
+      as,
+    );
+    expect(saved.catalogItems).toHaveLength(1);
+    expect(await stored()).toEqual({
+      page: { catalog_enabled: true, headline: 'Trà mới' },
+      items: [{ display_title: 'Trà mới', unit_price: '200000' }],
+    });
+
+    // An update that does not name the catalog keeps it.
+    await rt.execute('social.landing_page.update', { id: page.id, headline: 'Trà mới 2' }, as);
+    expect((await stored()).items).toEqual([{ display_title: 'Trà mới', unit_price: '200000' }]);
+  });
+
+  it('rewards the referrer once when a self-service order is paid before the worker records the referral (#12659)', async () => {
+    const org = await makeOrg('paid-first');
+    const as = { actor: asUser(org.owner, true), orgId: org.orgId };
+    await rt.execute(
+      'crm.referral.program_save',
+      {
+        enabled: true,
+        refereeDiscountKind: 'percent',
+        refereeDiscountValue: '10',
+        refereeMaxDiscountAmount: '100000',
+        referrerRewardKind: 'fixed',
+        referrerRewardValue: '100000',
+        referrerMaxDiscountAmount: null,
+        currency: 'VND',
+        minOrderAmount: '200000',
+        voucherValidityDays: 90,
+        monthlyRewardCapPerReferrer: 10,
+      },
+      as,
+    );
+    const { partyId: advocate } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Người giới thiệu', email: `advocate-${randomUUID().slice(0, 8)}@lp-cat-e2e.test` },
+      { ...as, idempotencyKey: randomUUID() },
+    );
+    const ensured = await rt.execute<{ code: string | null }>('crm.referral.code_ensure', { partyId: advocate }, as);
+    const slug = `ref-${randomUUID().slice(0, 8)}`;
+    const page = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug, title: 'Trà', headline: 'Trà', catalogEnabled: true },
+      as,
+    );
+    const withItems = await rt.execute<LandingPageDetail>(
+      'social.landing_page.update',
+      { id: page.id, catalogItems: [item('Trà ô long', '250000')] },
+      as,
+    );
+    const published = await rt.execute<LandingPageDetail>('social.landing_page.publish', { id: page.id, publish: true }, as);
+
+    const checkout = async (name: string, phone: string) => {
+      const res = await makeApp().request(`/p/${slug}/checkout`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          pageId: page.id,
+          pageUpdatedAt: published.updatedAt,
+          items: [{ itemId: withItems.catalogItems[0]!.id, quantity: 1 }],
+          buyerName: name,
+          phone,
+          consent: true,
+          consentVersion: LANDING_PAGE_CONSENT_VERSION,
+          referralCode: ensured.code,
+        }),
+      });
+      expect(res.status).toBe(201);
+      const { orderNumber } = (await res.json()) as { orderNumber: string };
+      const listed = await rt.query<SalesOrderPage>('crm.sales_order.list', {}, as);
+      return listed.items.find((o) => o.number === orderNumber)!;
+    };
+    const pay = async (order: { id: string; version: number }) => {
+      const confirmed = await rt.execute<SalesOrderSummary>(
+        'crm.sales_order.confirm',
+        { orderId: order.id, version: order.version },
+        as,
+      );
+      await rt.execute(
+        'crm.sales_order.confirm_payment',
+        { orderId: order.id, version: confirmed.version, mode: 'manual' },
+        { ...as, idempotencyKey: randomUUID() },
+      );
+    };
+    const conversions = async (refereePartyId: string) =>
+      (
+        await admin((c) =>
+          c.query<{ status: string; sales_order_id: string | null; rewarded: boolean }>(
+            `SELECT status, sales_order_id, reward_promo_code_id IS NOT NULL AS rewarded
+             FROM ludy_crm.referral_conversion WHERE org_id = $1 AND referee_party_id = $2`,
+            [org.orgId, refereePartyId],
+          ),
+        )
+      ).rows;
+    const drain = () => runConversationIntake({ workerDb, runtime: workerRt, log: () => {} });
+
+    // Paid first, worker second.
+    const early = await checkout('Khách trả sớm', '0900000001');
+    await pay(early);
+    expect(await conversions(early.partyId)).toEqual([]);
+    // A person cannot name a referrer for an order that is already paid.
+    const byHand = await rt.execute<{ attributed: boolean }>(
+      'crm.referral.attribute_party',
+      { refereePartyId: early.partyId, referralCode: ensured.code, sourceKind: 'manual', salesOrderId: early.id },
+      as,
+    );
+    expect(byHand.attributed).toBe(false);
+    expect(await conversions(early.partyId)).toEqual([]);
+    await drain();
+    const rewarded = [{ status: 'rewarded', sales_order_id: early.id, rewarded: true }];
+    expect(await conversions(early.partyId)).toEqual(rewarded);
+
+    // The same notice again (a retry after a crash) does not reward twice.
+    await workerRt.execute(
+      'crm.referral.attribute_party',
+      { refereePartyId: early.partyId, referralCode: ensured.code, sourceKind: 'landing_page', salesOrderId: early.id },
+      { actor: { type: 'system', component: 'test.landing.catalog' }, orgId: org.orgId },
+    );
+    expect(await conversions(early.partyId)).toEqual(rewarded);
+
+    // Worker first, paid second: unchanged.
+    const late = await checkout('Khách trả sau', '0900000003');
+    await drain();
+    expect(await conversions(late.partyId)).toEqual([{ status: 'pending', sales_order_id: late.id, rewarded: false }]);
+    await pay(late);
+    expect(await conversions(late.partyId)).toEqual([{ status: 'rewarded', sales_order_id: late.id, rewarded: true }]);
+  });
 });

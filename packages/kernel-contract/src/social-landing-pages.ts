@@ -123,19 +123,22 @@ export const zLandingPageCatalogItemInput = z
   });
 export type LandingPageCatalogItemInput = z.infer<typeof zLandingPageCatalogItemInput>;
 
-export const zLandingPageCatalogSaveInput = z
-  .strictObject({
-    pageId: zId,
-    catalogEnabled: z.boolean().optional(),
-    checkoutCtaLabel: zSafeText(0, 60).nullable().optional(),
-    items: z.array(zLandingPageCatalogItemInput).max(LANDING_PAGE_CATALOG_ITEMS_MAX),
-  })
-  .superRefine((v, ctx) => {
-    const currencies = new Set(v.items.filter((i) => i.active).map((i) => i.currency));
+const zLandingPageCatalogItemsInput = z
+  .array(zLandingPageCatalogItemInput)
+  .max(LANDING_PAGE_CATALOG_ITEMS_MAX)
+  .superRefine((items, ctx) => {
+    const currencies = new Set(items.filter((i) => i.active).map((i) => i.currency));
     if (currencies.size > 1) {
-      ctx.addIssue({ code: 'custom', message: 'all active catalog items on a page must share one currency', path: ['items'] });
+      ctx.addIssue({ code: 'custom', message: 'all active catalog items on a page must share one currency' });
     }
   });
+
+export const zLandingPageCatalogSaveInput = z.strictObject({
+  pageId: zId,
+  catalogEnabled: z.boolean().optional(),
+  checkoutCtaLabel: zSafeText(0, 60).nullable().optional(),
+  items: zLandingPageCatalogItemsInput,
+});
 export type LandingPageCatalogSaveInput = z.infer<typeof zLandingPageCatalogSaveInput>;
 
 export const zLandingPageCatalogSourceItem = z.strictObject({
@@ -284,6 +287,8 @@ export const zLandingPageUpdateInput = z.strictObject({
   checkoutCtaLabel: zSafeText(0, 60).nullable().optional(),
   showTestimonials: z.boolean().optional(),
   testimonialIds: z.array(zId).max(LANDING_PAGE_TESTIMONIALS_MAX).optional(),
+  // Replaces the page's catalog in the same transaction, so a refused catalog never leaves the page half saved (#12659).
+  catalogItems: zLandingPageCatalogItemsInput.optional(),
   tainted: z.boolean().optional(),
 });
 export type LandingPageUpdateInput = z.infer<typeof zLandingPageUpdateInput>;

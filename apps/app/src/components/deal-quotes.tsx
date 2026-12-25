@@ -388,6 +388,8 @@ export function QuoteSuggestions({
         floorUnitPrice: l.floorUnitPrice ?? null,
         baseUnitPrice: null,
         basePriceCurrency: null,
+        // The suggested price is in the currency it was asked for, so a currency switch must clear it (#12659).
+        autoPriceCurrency: l.unitPrice === null ? null : currency.trim().toUpperCase(),
         priceOrigin: 'manual',
         lastResolvedQty: l.quantity,
         optional: false,
@@ -835,7 +837,7 @@ export function QuoteEditor({
   // Picking a description the customer was quoted before offers that price, unit and rate; a person edits them.
   const describe = (line: LineDraft, description: string) => {
     const hint = hints.find((h) => h.description.toLowerCase() === description.trim().toLowerCase());
-    patch(line.key, hint && !line.unitPrice ? { description, unit: line.unit || (hint.unit ?? ''), unitPrice: hint.unitPrice, vatRate: hint.vatRate } : { description });
+    patch(line.key, hint && !line.unitPrice ? { description, unit: line.unit || (hint.unit ?? ''), unitPrice: hint.unitPrice, vatRate: hint.vatRate, autoPriceCurrency: quoteCurrency.trim().toUpperCase() } : { description });
   };
 
   // The totals as the server will compute them (the same rule), summing selected item lines only while typing.

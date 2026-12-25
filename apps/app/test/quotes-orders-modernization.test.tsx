@@ -783,4 +783,63 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
     expect(container.querySelector('[data-testid="quote-suggest-line"]')).toBeNull();
     expect(container.querySelector('[data-testid="quote-suggest-state"]')).toBeNull();
   });
+
+  it('clears an applied price-list price when the quote currency switches, so VND figures are never saved as USD (#12659)', async () => {
+    setActiveLocale('en');
+    testState.saveCalls = [];
+    testState.suggestCalls = [];
+    testState.suggestResponses = [
+      {
+        ai: 'used',
+        lines: [{ description: 'Oolong tea', unit: 'box', quantity: '1', unitPrice: '100000', priceFrom: 'price_list', vatRate: '0%' }],
+      },
+    ];
+    testState.org = { role: 'owner', members: [], baseCurrency: 'VND', localizationPack: 'vn' };
+    testState.queryClient.setQueryData(['org', 'get'], testState.org);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    const draft = makeQuoteDetail(QUOTE_1_ID, { status: 'draft', currency: 'VND', lines: [] });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <QuoteEditor quote={draft} canEdit sent={null} onSent={() => undefined} onClose={() => undefined} fallbackCurrency="VND" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(() => container.querySelector('[data-testid="quote-suggest-ask"]') !== null, 'quote editor mounted');
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="quote-suggest-ask"]')!);
+    });
+    await waitUntil(() => container.querySelector('[data-testid="quote-suggest-line"]') !== null, 'price-list suggestion shown');
+    const applyBtn = container
+      .querySelector('[data-testid="quote-suggest-line"]')!
+      .querySelectorAll('button')
+      .find((b) => (b.textContent ?? '').trim() === en.quotes.suggest.apply);
+    expect(applyBtn).toBeDefined();
+    await act(async () => {
+      clickNode(applyBtn!);
+    });
+    const lineValues = () =>
+      container
+        .querySelector('[data-testid="quote-line"]')!
+        .querySelectorAll('input')
+        .map((input) => String(input.value ?? ''));
+    await waitUntil(() => container.querySelector('[data-testid="quote-line"]') !== null, 'suggested line applied');
+    expect(lineValues()).toContain('100000');
+
+    const currencySelect = container.querySelector('[data-testid="quote-currency-select"]');
+    const selectValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+    await act(async () => {
+      selectValueSetter.call(currencySelect!, 'USD');
+      currencySelect!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    expect(lineValues()).not.toContain('100000');
+    expect(lineValues()).toContain('Oolong tea');
+  });
 });
