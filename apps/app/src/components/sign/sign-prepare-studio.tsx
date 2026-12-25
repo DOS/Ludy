@@ -54,6 +54,7 @@ import { FieldOverlayLayer, SignStudioRoleBalanceBar } from './field-placer.tsx'
 import { PdfCanvasViewer } from './pdf-canvas-viewer.tsx';
 import { PdfPageThumbnailsRail, type PdfPagePrepOp } from './pdf-page-thumbnails-rail.tsx';
 import { SignStudioCoachmark } from './sign-studio-coachmark.tsx';
+import { StudioFieldChecklist, type StudioFieldChecklistEntry } from './studio-field-checklist.tsx';
 
 function FieldTypeIcon({ fieldType, className }: { fieldType: SignFieldType; className?: string }) {
   const cls = cn('size-4 shrink-0', className);
@@ -904,6 +905,7 @@ export function SignPrepareStudio({
   const skipClearExtraForIdRef = useRef<string | null>(null);
   const pendingFocusFieldChangeRef = useRef(false);
   const pendingJumpFieldIdRef = useRef<string | null>(null);
+  const pendingQuickAddSignatureSignerIdRef = useRef<string | null>(null);
   const [pendingJumpNonce, setPendingJumpNonce] = useState(0);
 
   const selectedField = useMemo(
@@ -1219,8 +1221,9 @@ export function SignPrepareStudio({
     [onSelectDocument],
   );
 
-  const handleSelectRoleFromBalanceBar = useCallback(
-    (entry: StudioRoleBalanceEntry) => {
+  const handleSelectRoleOrChecklistEntry = useCallback(
+    (entry: StudioRoleBalanceEntry | StudioFieldChecklistEntry) => {
+      pendingQuickAddSignatureSignerIdRef.current = null;
       onSelectSigner(entry.signerId);
       if (entry.firstFieldId !== null && entry.firstFieldPage !== null) {
         let switchedDoc = false;
@@ -1260,6 +1263,41 @@ export function SignPrepareStudio({
       );
     },
     [documents, onPageChange, onSelectDocument, onSelectField, onSelectSigner, pageNumber, tStudio],
+  );
+
+  // Flush deferred 1-click 'Add Signature' from StudioFieldChecklist once activeSignerId switches.
+  useEffect(() => {
+    if (!open) {
+      pendingQuickAddSignatureSignerIdRef.current = null;
+      return;
+    }
+    const targetSignerId = pendingQuickAddSignatureSignerIdRef.current;
+    if (!targetSignerId || activeSignerId !== targetSignerId) return;
+    pendingQuickAddSignatureSignerIdRef.current = null;
+    onAddField('signature');
+    const targetIndex = signers.findIndex((s) => s.id === targetSignerId);
+    const rawName = (signerNameById.get(targetSignerId) ?? '').trim();
+    const targetName = rawName.length > 0 ? rawName : `#${Math.max(0, targetIndex) + 1}`;
+    setAnnouncement(
+      tStudio('fieldChecklist.announceAddedSignature', { name: targetName }),
+    );
+  }, [open, activeSignerId, onAddField, signerNameById, signers, tStudio]);
+
+  const handleQuickAddSignatureFromChecklist = useCallback(
+    (entry: StudioFieldChecklistEntry) => {
+      pendingJumpFieldIdRef.current = null;
+      if (entry.signerId === activeSignerId) {
+        pendingQuickAddSignatureSignerIdRef.current = null;
+        onAddField('signature');
+        setAnnouncement(
+          tStudio('fieldChecklist.announceAddedSignature', { name: entry.name }),
+        );
+        return;
+      }
+      pendingQuickAddSignatureSignerIdRef.current = entry.signerId;
+      onSelectSigner(entry.signerId);
+    },
+    [activeSignerId, onAddField, onSelectSigner, tStudio],
   );
 
   // Focus management: focus studio heading on open; restore triggerRef on close.
@@ -1765,7 +1803,15 @@ export function SignPrepareStudio({
             fields={fields}
             activeDocFields={fieldsOnDoc}
             activeSignerId={activeSignerId}
-            onSelectRole={handleSelectRoleFromBalanceBar}
+            onSelectRole={handleSelectRoleOrChecklistEntry}
+          />
+          <StudioFieldChecklist
+            signers={signers}
+            fields={fields}
+            activeDocFields={fieldsOnDoc}
+            activeSignerId={activeSignerId}
+            onSelectSigner={handleSelectRoleOrChecklistEntry}
+            onQuickAddSignature={handleQuickAddSignatureFromChecklist}
           />
           <SignStudioCoachmark orgKey={orgKey} />
           {canvasBanner}
