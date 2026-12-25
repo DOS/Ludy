@@ -9,7 +9,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CustomerPortalPublicHub, CustomerPortalPublicOrder, OrderPublicDocument } from '@ludy/kernel-contract';
-import { catalog } from '../src/i18n/runtime.ts';
+import { activeLocale, catalog } from '../src/i18n/runtime.ts';
+import { formatMoney } from '../src/lib/format.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -168,11 +169,12 @@ describe('Gift card net-due rendering on Customer Portal and Public Order page (
   });
 
   it('CustomerPortalPage renders net due and keeps paymentCode for partial gift card coverage', () => {
+    const locale = activeLocale();
     const html = renderPortal({ giftCardAppliedAmount: '200000' });
     expect(html).toContain('data-testid="customer-portal-order-amount"');
-    expect(html).toContain('300.000');
+    expect(html).toContain(formatMoney('300000', locale, 'VND'));
     expect(html).toContain('data-testid="customer-portal-order-gift-card"');
-    expect(html).toContain('200.000');
+    expect(html).toContain(formatMoney('200000', locale, 'VND'));
     expect(html).toContain('LUDY1234');
   });
 
@@ -184,13 +186,14 @@ describe('Gift card net-due rendering on Customer Portal and Public Order page (
   });
 
   it('OrderDocumentPage shows bank transfer fallback when partial gift card leaves positive net due', () => {
+    const locale = activeLocale();
     const html = renderOrderDoc({ giftCardAppliedAmount: '200000', giftCardCode: '••••-ABCD' });
     expect(html).toContain('data-testid="order-document-payment"');
     expect(html).toContain('data-testid="order-document-bank-note"');
     expect(html).toContain('VCB 0123456789');
     expect(html).toContain('LUDY5678');
     expect(html).toContain('data-testid="order-document-amount-due"');
-    expect(html).toContain('300.000');
+    expect(html).toContain(formatMoney('300000', locale, 'VND'));
   });
 
   it('OrderDocumentPage hides bank transfer fallback and paymentCode when gift card covers 100%', () => {

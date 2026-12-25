@@ -54432,6 +54432,7 @@ export const en = {
       GIFT_CARD_RESTORE_EXCEEDS_INITIAL: 'Restore amount exceeds the restorable balance for this card.',
       GIFT_CARD_RESTORE_FAILED: 'Could not restore the gift card balance for this transaction.',
       GIFT_CARD_STATE_CHANGED: 'This gift card balance or expiry date changed; reload before sending the reminder.',
+      GIFT_CARD_RECIPIENT_CHANGED: 'The recipient email for this gift card changed; reload and create a new reminder proposal.',
       GIFT_CARD_STILL_APPLIED: 'This gift card is still applied to an active quote or sales order and cannot be restored yet.',
       GIFT_CARD_VOIDED: 'This gift card or store credit wallet has been voided.',
       CURRENCY_NOT_SUPPORTED: 'This currency is not supported for gift cards or store credit wallets.',

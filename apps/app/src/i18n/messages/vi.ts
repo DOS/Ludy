@@ -54465,6 +54465,7 @@ export const vi = {
       GIFT_CARD_RESTORE_EXCEEDS_INITIAL: 'Số tiền hoàn lại vượt quá giới hạn có thể hoàn của thẻ.',
       GIFT_CARD_RESTORE_FAILED: 'Không thể hoàn lại số dư thẻ quà tặng cho giao dịch này.',
       GIFT_CARD_STATE_CHANGED: 'Số dư hoặc ngày hết hạn của thẻ quà tặng đã thay đổi; vui lòng tải lại trước khi gửi nhắc hạn.',
+      GIFT_CARD_RECIPIENT_CHANGED: 'Địa chỉ email nhận nhắc hạn của khách hàng đã thay đổi; vui lòng tải lại và tạo lại đề xuất mới.',
       GIFT_CARD_STILL_APPLIED: 'Thẻ quà tặng vẫn đang áp dụng trên báo giá hoặc đơn hàng đang hoạt động nên chưa thể hoàn lại số dư.',
       GIFT_CARD_VOIDED: 'Thẻ quà tặng hoặc ví trả trước này đã bị hủy.',
       CURRENCY_NOT_SUPPORTED: 'Loại tiền tệ này chưa được hỗ trợ cho thẻ quà tặng hoặc ví trả trước.',
