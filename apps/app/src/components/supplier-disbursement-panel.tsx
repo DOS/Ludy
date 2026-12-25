@@ -446,11 +446,11 @@ export function SupplierDisbursementPanel({
                         className="flex flex-col gap-1.5 rounded-md border border-border bg-card p-2.5"
                       >
                         <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="min-w-0">
-                            <span className="text-sm font-medium text-foreground truncate">
+                          <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="max-w-full text-sm font-medium text-foreground truncate">
                               {item.supplierName}
                             </span>
-                            <span className="ml-2 text-xs text-muted-foreground">
+                            <span className="text-xs text-muted-foreground shrink-0">
                               {t('advisor.invoiceMeta', { number: item.invoiceNumber })}
                             </span>
                           </div>

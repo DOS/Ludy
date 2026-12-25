@@ -304,7 +304,18 @@ export function suggestDisbursementBatch(
         ...classifyUrgency(candidate.dueDate, input.todayYmd, dueSoonDays),
       }))
       .sort(compareRanked);
-    scopedEntityId = rankedAll[0]!.candidate.legalEntityId;
+    const firstActionable = rankedAll.find(
+      ({ candidate: c }) =>
+        c.currency.trim().toUpperCase() === 'VND' &&
+        !c.voided &&
+        c.amountMatchesProposal &&
+        !c.inLiveDisbursement &&
+        !c.docInLiveDisbursement &&
+        c.exportCount === 0 &&
+        c.accountOk &&
+        !isHeld24h(c, nowMs),
+    );
+    scopedEntityId = (firstActionable ?? rankedAll[0]!).candidate.legalEntityId;
     scopedCandidates = input.candidates.filter((c) => c.legalEntityId === scopedEntityId);
   }
 
