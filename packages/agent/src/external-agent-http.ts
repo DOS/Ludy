@@ -1189,7 +1189,7 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     return { live, pending, gone, partial };
   }
 
-  async function removeAgent(orgId: string, role: GatewayProvisionRole, storedAgentId: string | undefined, signal?: AbortSignal): Promise<void> {
+  async function removeAgent(orgId: string, role: GatewayProvisionRole, storedAgentId: string | undefined, signal?: AbortSignal): Promise<string | null> {
     // A stored agent id is an admin-editable value, so it is never sent: only the agent the gateway lists for this org and role is ended (an id of another org or a malformed one would otherwise reach the gateway under the app-wide token).
     const found = await findAgent(orgId, role, signal);
     // An agent that is still being made cannot be ended yet: this is an answer about the org, so the caller keeps the row and tries again after its backoff instead of losing track of the agent.
@@ -1207,7 +1207,7 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       if (storedAgentId && storedAgentId !== agentId && (found.partial || !found.gone.has(storedAgentId))) {
         throw new ExternalAgentHttpError(409, found.partial ? 'The gateway lists only part of the org agents' : 'The gateway does not list the stored org agent as gone', { errorCode: found.partial ? 'agent_list_incomplete' : 'agent_not_confirmed_gone', retryable: true });
       }
-      return;
+      return agentId;
     }
     // No live agent in the list. A partial page proves nothing (even without a stored agent id), and when the caller holds an agent id for the org (used here only to compare, never sent),
     // absence is not proof that the agent is gone: the row is kept and tried again after the backoff unless the gateway itself lists that agent as gone.
@@ -1217,6 +1217,7 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     if (storedAgentId && !found.gone.has(storedAgentId)) {
       throw new ExternalAgentHttpError(409, 'The gateway does not list the org agent as gone', { errorCode: 'agent_not_confirmed_gone', retryable: true });
     }
+    return null;
   }
 
   return {
@@ -1238,8 +1239,8 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
         // A suspension keeps the agent: Ludy stops chat turns itself, so nothing is destroyed and nothing is called.
         return { ...base, externalAgentId: input.externalAgentId ?? null, externalGrantId: input.externalGrantId ?? null };
       }
-      await removeAgent(input.orgId, role, input.externalAgentId, input.signal);
-      return { ...base, externalAgentId: null, externalGrantId: null };
+      const removedAgentId = await removeAgent(input.orgId, role, input.externalAgentId, input.signal);
+      return { ...base, externalAgentId: null, externalGrantId: null, ...(removedAgentId !== null ? { removedAgentId } : {}) };
     },
 
     close(): void {

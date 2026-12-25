@@ -91,35 +91,41 @@ export function createCoworkerProvisionBackoff(): CoworkerProvisionBackoff {
   return { gateway: { failures: 0, retryAt: 0 }, stuckLogged: new Set() };
 }
 
-// Writes an org's retry state. A failing write is only logged: it must not end the pass or hide the answer already counted (the next due list simply lists the org again).
-async function recordRetry(workerDb: Db, orgId: string, blame: boolean): Promise<number | null> {
+// Writes a role's retry state. A failing write is only logged: it must not end the pass or hide the answer already counted (the next due list simply lists the role again).
+async function recordRetry(workerDb: Db, orgId: string, coworkerKey: ProvisionableCoworkerKey, blame: boolean): Promise<number | null> {
   try {
-    const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_provision_retry_fail(${orgId}::uuid, ${blame}) AS failures`.execute(workerDb);
+    const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_provision_retry_fail_role(${orgId}::uuid, ${coworkerKey}::text, ${blame}) AS failures`.execute(workerDb);
     return rows[0]?.failures ?? null;
   } catch (error) {
-    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} ${coworkerKey} retry state`, codeOf(error));
     return null;
   }
 }
 
-// A success clears the org's retry state. A failing clear is only logged (it must not turn a success into a counted failure); a stale row only delays the org's next listing, never its handling.
-// Answers whether the org had a retry row, that is whether it had failed before.
-async function clearRetry(workerDb: Db, orgId: string): Promise<boolean> {
+// A success clears the role's retry state. A failing clear is only logged (it must not turn a success into a counted failure); a stale row only delays the role's next listing, never its handling.
+// Answers whether the role had a retry row, that is whether it had failed before.
+async function clearRetry(workerDb: Db, orgId: string, coworkerKey: ProvisionableCoworkerKey): Promise<boolean> {
   try {
-    const { rows } = await sql<{ cleared: boolean }>`SELECT ludy_kernel.coworker_provision_retry_clear(${orgId}::uuid) AS cleared`.execute(workerDb);
+    const { rows } = await sql<{ cleared: boolean }>`SELECT ludy_kernel.coworker_provision_retry_clear_role(${orgId}::uuid, ${coworkerKey}::text) AS cleared`.execute(workerDb);
     return rows[0]?.cleared === true;
   } catch (error) {
-    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} ${coworkerKey} retry state`, codeOf(error));
     return false;
   }
 }
 
-// Tells the org's owners and admins (#7660) that the sweep keeps failing for it, or takes the notice back once it succeeded. A failing notice is only logged: the sweep's own work is done.
-async function noticeStuck(runtime: Runtime, orgId: string, input: { state: 'stuck'; action: 'provision' | 'remove' } | { state: 'recovered' }): Promise<void> {
+// Tells the org's owners and admins (#7660, #7289) that the sweep keeps failing for a role, or takes that role's notice back once it succeeded. A failing notice is only logged: the sweep's own work is done.
+async function noticeStuck(
+  runtime: Runtime,
+  orgId: string,
+  input:
+    | { state: 'stuck'; action: 'provision' | 'remove'; coworkerKey: ProvisionableCoworkerKey }
+    | { state: 'recovered'; coworkerKey: ProvisionableCoworkerKey },
+): Promise<void> {
   try {
     await runtime.execute('kernel.coworker.provision.notify', input, { actor: ACTOR, orgId });
   } catch (error) {
-    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} notice`, codeOf(error));
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} ${input.coworkerKey} notice`, codeOf(error));
   }
 }
 
@@ -166,7 +172,8 @@ export async function sweepCoworkerProvisioning(deps: {
     SELECT org_id, coworker_key, action, external_agent_id FROM ludy_kernel.coworker_provision_due_roles(${COWORKER_PROVISION_RECENT_DAYS}::int, ${COWORKER_PROVISION_ORGS_PER_PASS}::int)`.execute(deps.workerDb);
   let gatewayFailed = false;
   for (const row of ready) {
-    // True only while awaiting the gateway port: any error before (pre-check) or after (record step) is local to this org and never stops the pass.
+    const stuckKey = row.coworker_key === 'gm' ? row.org_id : `${row.org_id}:${row.coworker_key}`;
+    // True only while awaiting the gateway port: any error before (pre-check) or after (record step) is local to this role and never stops the pass.
     let callingGateway = false;
     try {
       if (row.action === 'provision' || row.action === 'reconcile_grant') {
@@ -181,7 +188,7 @@ export async function sweepCoworkerProvisioning(deps: {
         callingGateway = false;
         if (row.action === 'reconcile_grant' && made.externalGrantId === null) {
           // Still booting without a grant_id yet: defer without counting a failure so we do not spam the gateway.
-          await recordRetry(deps.workerDb, row.org_id, false);
+          await recordRetry(deps.workerDb, row.org_id, row.coworker_key, false);
           continue;
         }
         const recorded = await deps.runtime.execute<{ recorded: boolean }>(
@@ -196,7 +203,7 @@ export async function sweepCoworkerProvisioning(deps: {
         );
         if (row.action === 'reconcile_grant' && !recorded.recorded) {
           // Stored agent_id did not match the gateway's answer: defer without clearing retry so we do not spin every tick.
-          await recordRetry(deps.workerDb, row.org_id, false);
+          await recordRetry(deps.workerDb, row.org_id, row.coworker_key, false);
           continue;
         }
         pass.provisioned += 1;
@@ -210,14 +217,14 @@ export async function sweepCoworkerProvisioning(deps: {
           { actor: ACTOR, orgId: row.org_id },
         );
         if (!stillDue.due) {
-          if (await clearRetry(deps.workerDb, row.org_id)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered' });
-          backoff.stuckLogged.delete(row.org_id);
+          if (await clearRetry(deps.workerDb, row.org_id, row.coworker_key)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered', coworkerKey: row.coworker_key });
+          backoff.stuckLogged.delete(stuckKey);
           continue;
         }
         // The port ends the agent the gateway lists for the org and role, never the stored id; the record clears the row (or resets an active row pointing at the deleted agent).
         reserveGatewaySlot(2);
         callingGateway = true;
-        await deps.port.setEntitlement({
+        const removed = await deps.port.setEntitlement({
           orgId: row.org_id,
           coworkerKey: row.coworker_key,
           status: 'disabled',
@@ -230,33 +237,34 @@ export async function sweepCoworkerProvisioning(deps: {
             coworkerKey: row.coworker_key,
             outcome: 'removed',
             externalAgentId: row.external_agent_id,
+            removedAgentId: removed.removedAgentId ?? row.external_agent_id,
             resetActiveIfDeleted: true,
           },
           { actor: ACTOR, orgId: row.org_id },
         );
         pass.removed += 1;
       }
-      // An org that had failed and now succeeded: its stuck notice, if it was told, goes.
-      if (await clearRetry(deps.workerDb, row.org_id)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered' });
-      backoff.stuckLogged.delete(row.org_id);
+      // A role that had failed and now succeeded: its stuck notice, if it was told, goes.
+      if (await clearRetry(deps.workerDb, row.org_id, row.coworker_key)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered', coworkerKey: row.coworker_key });
+      backoff.stuckLogged.delete(stuckKey);
     } catch (error) {
       pass.failed += 1;
-      console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.action}`, codeOf(error));
+      console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.coworker_key} ${row.action}`, codeOf(error));
       if (callingGateway && stopsThePass(error)) {
-        // The answer is about the gateway, not the org: the org is not blamed (no failure counted) but moves back in line, and the whole sweep waits.
+        // The answer is about the gateway, not the role: the role is not blamed (no failure counted) but moves back in line, and the whole sweep waits.
         pass.stopped = true;
         gatewayFailed = true;
-        await recordRetry(deps.workerDb, row.org_id, false);
+        await recordRetry(deps.workerDb, row.org_id, row.coworker_key, false);
         break;
       }
-      const failures = await recordRetry(deps.workerDb, row.org_id, true);
-      if (failures !== null && failures >= COWORKER_STUCK_AFTER && markStuckLogged(backoff, row.org_id)) {
-        console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} failures ${failures} code`, codeOf(error));
+      const failures = await recordRetry(deps.workerDb, row.org_id, row.coworker_key, true);
+      if (failures !== null && failures >= COWORKER_STUCK_AFTER && markStuckLogged(backoff, stuckKey)) {
+        console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} ${row.coworker_key} failures ${failures} code`, codeOf(error));
       }
       // The notice is asked for at the sixth failure and every one after it: its key makes a repeat a no-op while it stands, and a notice that could not be written is made on the next failure.
       if (failures !== null && failures >= COWORKER_STUCK_AFTER) {
         const noticeAction = row.action === 'remove' ? 'remove' : 'provision';
-        await noticeStuck(deps.runtime, row.org_id, { state: 'stuck', action: noticeAction });
+        await noticeStuck(deps.runtime, row.org_id, { state: 'stuck', action: noticeAction, coworkerKey: row.coworker_key });
       }
     }
   }

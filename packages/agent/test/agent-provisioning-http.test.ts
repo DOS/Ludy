@@ -79,7 +79,7 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
     const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
     // No stored id (a disabled row that holds none): the org's live agent is ended, and an agent that is already gone (404) counts as removed.
     const result = await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' });
-    expect(result).toEqual({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: null, externalGrantId: null });
+    expect(result).toEqual({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: null, externalGrantId: null, removedAgentId: AGENT });
     // The stored id is another org's agent (an admin typed it): it is never sent anywhere. The live agent is still ended, but the row is kept (the gateway has not listed the stored id as gone).
     await expect(client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: 'foreign-agent' })).rejects.toMatchObject({ status: 409, errorCode: 'agent_not_confirmed_gone', retryable: true });
     const removals = gateway.calls.filter((c) => c.method === 'DELETE');
@@ -267,6 +267,7 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
         status: 'disabled',
         externalAgentId: null,
         externalGrantId: null,
+        removedAgentId: item.agentId,
       });
     }
 

@@ -189,6 +189,7 @@ export interface SetEntitlementResult {
   status: CoworkerEntitlementStatus;
   externalAgentId: string | null;
   externalGrantId: string | null;
+  removedAgentId?: string | null | undefined;
 }
 
 export interface AgentProvisioningPort {

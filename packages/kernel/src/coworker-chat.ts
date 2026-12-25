@@ -250,6 +250,7 @@ export const coworkerEntitlementSet = defineCommand({
       allowPendingProvision: z.boolean().optional(),
       removalPending: z.boolean().optional(),
       onlyIfStatus: zCoworkerEntitlementStatus.optional(),
+      expectedAgentId: zBoundedExternalId.nullable().optional(),
       deletedAgentId: zBoundedExternalId.nullable().optional(),
     })
     .superRefine((val, issueCtx) => {
@@ -301,9 +302,15 @@ export const coworkerEntitlementSet = defineCommand({
         .forUpdate()
         .executeTakeFirst();
 
+      if (current && current.status === input.onlyIfStatus && input.expectedAgentId !== undefined) {
+        // Compare-and-set on external_agent_id: never overwrite a newer agent id recorded by a concurrent enable or sweep.
+        if ((current.external_agent_id ?? null) !== input.expectedAgentId) {
+          return toEntitlementView(current);
+        }
+      }
       if (current && current.status === 'disabled' && input.onlyIfStatus === 'disabled' && input.status === 'disabled') {
         // Guard against wiping a brand-new external_agent_id recorded by a concurrent enable while this disable's GET/DELETE was in flight.
-        if ((current.external_agent_id ?? null) !== (input.deletedAgentId ?? null)) {
+        if (input.expectedAgentId === undefined && (current.external_agent_id ?? null) !== (input.deletedAgentId ?? null)) {
           return toEntitlementView(current);
         }
       }
@@ -398,6 +405,7 @@ export const coworkerProvisionRecord = defineCommand({
     outcome: z.enum(['provisioned', 'removed']),
     externalAgentId: zBoundedExternalId.nullable().optional(),
     externalGrantId: zBoundedExternalId.nullable().optional(),
+    removedAgentId: zBoundedExternalId.nullable().optional(),
     resetActiveIfDeleted: z.boolean().optional(),
   }).superRefine((val, issueCtx) => {
     if (val.outcome === 'provisioned' && !val.externalAgentId) {
@@ -488,14 +496,15 @@ export const coworkerProvisionRecord = defineCommand({
         return { recorded: true };
       }
       // If an admin concurrently re-enabled this row pointing at the exact agent we just deleted, reset its ids (keeping status = 'active') so the next sweep re-provisions a fresh live agent.
-      if (input.resetActiveIfDeleted === true) {
+      const resetTargetId = input.removedAgentId ?? targetAgentId;
+      if (input.resetActiveIfDeleted === true && resetTargetId !== null) {
         const reset = await ctx.trx
           .updateTable('ludy_kernel.org_coworker_entitlement')
           .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
           .where('org_id', '=', ctx.orgId)
           .where('coworker_key', '=', input.coworkerKey)
           .where('status', '=', 'active')
-          .where('external_agent_id', '=', targetAgentId)
+          .where('external_agent_id', '=', resetTargetId)
           .returning('id')
           .executeTakeFirst();
         if (reset !== undefined) {
@@ -524,8 +533,28 @@ export const coworkerProvisionRecord = defineCommand({
       )
       .returning('id')
       .executeTakeFirst();
-    ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: clearedNull !== undefined });
-    return { recorded: clearedNull !== undefined };
+    if (clearedNull !== undefined) {
+      ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: true });
+      return { recorded: true };
+    }
+    // If a concurrent re-enable stored the exact agent id we just deleted during a null-id removal, reset its ids so the next sweep re-provisions a fresh live agent.
+    if (input.resetActiveIfDeleted === true && input.removedAgentId) {
+      const resetNullRace = await ctx.trx
+        .updateTable('ludy_kernel.org_coworker_entitlement')
+        .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
+        .where('org_id', '=', ctx.orgId)
+        .where('coworker_key', '=', input.coworkerKey)
+        .where('status', '=', 'active')
+        .where('external_agent_id', '=', input.removedAgentId)
+        .returning('id')
+        .executeTakeFirst();
+      if (resetNullRace !== undefined) {
+        ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: true, active_deleted_agent_reset: true });
+        return { recorded: true };
+      }
+    }
+    ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: false });
+    return { recorded: false };
   },
 });
 
@@ -533,16 +562,18 @@ const zCoworkerProvisionNotifyInput = z.discriminatedUnion('state', [
   z.strictObject({
     state: z.literal('stuck'),
     action: z.enum(['provision', 'remove']),
+    coworkerKey: zCoworkerKey.default('gm'),
   }),
   z.strictObject({
     state: z.literal('recovered'),
+    coworkerKey: zCoworkerKey.default('gm'),
   }),
 ]);
 
-// What the worker's provisioning sweep tells the org's owners and admins about a coworker that keeps failing (#7660), in the org's system context:
-//  - 'stuck': the sweep failed this many tries for the org (the same threshold as its STUCK log line): one notice, kernel.coworker_provision_stuck, naming only what failed ('provision' or 'remove');
-//    the key is per action, so a repeat call while the notice exists adds nothing;
-//  - 'recovered': the sweep succeeded for an org that had failed before, so its notice goes.
+// What the worker's provisioning sweep tells the org's owners and admins about a coworker that keeps failing (#7660, #7289), in the org's system context:
+//  - 'stuck': the sweep failed this many tries for the role (the same threshold as its STUCK log line): one notice, kernel.coworker_provision_stuck, naming only what failed ('provision' or 'remove');
+//    the key is per role and action, so a repeat call while the notice exists adds nothing;
+//  - 'recovered': the sweep succeeded for a role that had failed before, so its notice goes without clearing another role's active notice.
 // The input names no gateway text and no agent id, and the notice is not one a member can turn off.
 export const coworkerProvisionNotify = defineCommand({
   name: 'kernel.coworker.provision.notify',
@@ -552,20 +583,26 @@ export const coworkerProvisionNotify = defineCommand({
   access: 'system',
   handler: async (ctx, input): Promise<{ told: number; cleared: number }> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    const rolePrefix = input.coworkerKey === 'gm' ? 'coworker_provision_stuck' : `coworker_provision_stuck:${input.coworkerKey}`;
     if (input.state === 'stuck') {
       const told = await notifyMembers(ctx, {
         kind: COWORKER_PROVISION_STUCK,
         users: await ownersAndAdmins(ctx),
-        key: `coworker_provision_stuck:${input.action}`,
+        key: `${rolePrefix}:${input.action}`,
         required: true,
-        detail: { action: input.action },
+        detail: input.coworkerKey === 'gm' ? { action: input.action } : { action: input.action, coworkerKey: input.coworkerKey },
       });
-      ctx.audit({ state: input.state, action: input.action, told });
+      ctx.audit({ state: input.state, action: input.action, coworker_key: input.coworkerKey, told });
       return { told, cleared: 0 };
     }
-    const cleared = await sql`DELETE FROM ludy_kernel.notification WHERE org_id = ${ctx.orgId} AND kind = ${COWORKER_PROVISION_STUCK}`.execute(ctx.trx);
+    const keys = [`${rolePrefix}:provision`, `${rolePrefix}:remove`];
+    const cleared = await sql`
+      DELETE FROM ludy_kernel.notification
+      WHERE org_id = ${ctx.orgId}
+        AND kind = ${COWORKER_PROVISION_STUCK}
+        AND dedupe_key = ANY(${keys}::text[])`.execute(ctx.trx);
     const count = Number(cleared.numAffectedRows ?? 0);
-    ctx.audit({ state: input.state, cleared: count });
+    ctx.audit({ state: input.state, coworker_key: input.coworkerKey, cleared: count });
     return { told: 0, cleared: count };
   },
 });

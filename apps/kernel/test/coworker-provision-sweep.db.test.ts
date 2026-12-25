@@ -1051,5 +1051,32 @@ suite('org provisioning sweep (#7278)', () => {
       { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org },
     );
     expect(raceCleared.externalAgentId).toBe('agent-race-new');
+
+    // Refusal compensation with expectedAgentId=null must not overwrite a concurrent enable that already recorded a live agent id.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'active', external_agent_id = 'agent-live-b', external_grant_id = 'grant-live-b', removal_pending = false WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const guardedComp = await appRuntime.execute<{ status: string; externalAgentId: string | null }>(
+      'kernel.coworker.entitlement.set',
+      { coworkerKey: 'finance', status: 'disabled', externalAgentId: null, externalGrantId: null, removalPending: false, onlyIfStatus: 'active', expectedAgentId: null },
+      { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org },
+    );
+    expect(guardedComp).toMatchObject({ status: 'active', externalAgentId: 'agent-live-b' });
+
+    // Null-id removal returning removedAgentId resets a concurrently re-enabled active row pointing at that deleted agent so the sweep re-provisions it.
+    const resetRes = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { coworkerKey: 'finance', outcome: 'removed', externalAgentId: null, removedAgentId: 'agent-live-b', resetActiveIfDeleted: true },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: org },
+    );
+    expect(resetRes.recorded).toBe(true);
+    const afterReset = (
+      await sqlAdmin<{ status: string; external_agent_id: string | null }>(
+        `SELECT status, external_agent_id FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+        [org],
+      )
+    ).rows[0];
+    expect(afterReset).toEqual({ status: 'active', external_agent_id: null });
   });
 });

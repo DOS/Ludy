@@ -379,8 +379,8 @@ export function mountCoworkerChatRoutes(
       const canAutoProvision =
         agentProvisioningEnabled && gatewayRoleForCoworkerKey(coworkerKey) !== null;
       const hasManualIds =
-        typeof parsed.data.externalAgentId === 'string' ||
-        typeof parsed.data.externalGrantId === 'string';
+        parsed.data.externalAgentId !== undefined ||
+        parsed.data.externalGrantId !== undefined;
 
       // Self-serve 1-click enable via the configured provisioning gateway (#7289).
       if (canAutoProvision && parsed.data.status === 'active' && !hasManualIds) {
@@ -440,6 +440,7 @@ export function mountCoworkerChatRoutes(
                 ...(existing?.status === 'active' ? { allowPendingProvision: true } : {}),
                 removalPending: existingRemovalPending,
                 onlyIfStatus: 'active',
+                expectedAgentId: pendingRow.externalAgentId,
               },
               { actor, orgId },
             )
@@ -494,14 +495,16 @@ export function mountCoworkerChatRoutes(
           },
           { actor, orgId },
         );
+        let removedAgentId: string | null = existing?.externalAgentId ?? null;
         try {
           // Do not pass the client abort signal: complete the gateway DELETE and clear ids cleanly.
-          await agentProvisioning.setEntitlement({
+          const removed = await agentProvisioning.setEntitlement({
             orgId,
             coworkerKey,
             status: 'disabled',
             ...(existing?.externalAgentId ? { externalAgentId: existing.externalAgentId } : {}),
           });
+          removedAgentId = removed.removedAgentId ?? existing?.externalAgentId ?? null;
         } catch {
           // Leave every gateway failure to the background sweep; chat is already stopped and removalPending=true guarantees retry.
           return c.json({ entitlement: disabledRow });
@@ -515,7 +518,8 @@ export function mountCoworkerChatRoutes(
             externalGrantId: null,
             removalPending: false,
             onlyIfStatus: 'disabled',
-            deletedAgentId: existing?.externalAgentId ?? null,
+            expectedAgentId: existing?.externalAgentId ?? null,
+            deletedAgentId: removedAgentId,
           },
           { actor, orgId },
         );

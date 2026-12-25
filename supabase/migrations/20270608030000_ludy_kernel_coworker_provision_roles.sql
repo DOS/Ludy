@@ -12,6 +12,92 @@ ALTER TABLE ludy_kernel.org_coworker_entitlement
   ADD COLUMN IF NOT EXISTS removal_pending boolean NOT NULL DEFAULT false;
 GRANT UPDATE (removal_pending) ON ludy_kernel.org_coworker_entitlement TO ludy_tenant;
 
+ALTER TABLE ludy_kernel.coworker_provision_retry
+  ADD COLUMN IF NOT EXISTS coworker_key text NOT NULL DEFAULT 'gm'
+  CHECK (coworker_key IN ('gm', 'finance', 'sales', 'marketing'));
+ALTER TABLE ludy_kernel.coworker_provision_retry
+  DROP CONSTRAINT IF EXISTS coworker_provision_retry_org_uq;
+CREATE UNIQUE INDEX IF NOT EXISTS coworker_provision_retry_org_role_uq
+  ON ludy_kernel.coworker_provision_retry (org_id, coworker_key);
+
+CREATE OR REPLACE FUNCTION ludy_kernel.coworker_provision_retry_fail_role(p_org_id uuid, p_coworker_key text, p_blame boolean)
+RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_failures integer;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'COWORKER_PROVISION_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  PERFORM 1 FROM ludy_kernel.tenant t WHERE t.org_id = p_org_id AND t.status IN ('active', 'offboarding') FOR KEY SHARE;
+  IF NOT FOUND THEN
+    RETURN 0;
+  END IF;
+  INSERT INTO ludy_kernel.coworker_provision_retry AS r (org_id, coworker_key, failures, next_attempt_at, updated_at)
+  VALUES (
+    p_org_id,
+    p_coworker_key,
+    CASE WHEN p_blame THEN 1 ELSE 0 END,
+    pg_catalog.now() + pg_catalog.make_interval(mins => 5),
+    pg_catalog.now())
+  ON CONFLICT (org_id, coworker_key) DO UPDATE
+  SET failures = CASE WHEN p_blame THEN LEAST(r.failures + 1, 1000) ELSE r.failures END,
+      next_attempt_at = pg_catalog.now() + pg_catalog.make_interval(mins => CASE WHEN p_blame THEN LEAST(5 * pg_catalog.power(2, LEAST(r.failures, 4))::integer, 60) ELSE 5 END),
+      updated_at = pg_catalog.now()
+  RETURNING r.failures INTO v_failures;
+  RETURN v_failures;
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.coworker_provision_retry_clear_role(p_org_id uuid, p_coworker_key text)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_n bigint;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'COWORKER_PROVISION_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  DELETE FROM ludy_kernel.coworker_provision_retry r WHERE r.org_id = p_org_id AND r.coworker_key = p_coworker_key;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_n > 0;
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.coworker_provision_retry_fail(p_org_id uuid, p_blame boolean)
+RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  RETURN ludy_kernel.coworker_provision_retry_fail_role(p_org_id, 'gm', p_blame);
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.coworker_provision_retry_clear(p_org_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  RETURN ludy_kernel.coworker_provision_retry_clear_role(p_org_id, 'gm');
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.coworker_provision_retry_fail_role(uuid, text, boolean) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+REVOKE ALL ON FUNCTION ludy_kernel.coworker_provision_retry_clear_role(uuid, text) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+DO $$
+DECLARE
+  v_fn text;
+  v_role name;
+BEGIN
+  FOREACH v_fn IN ARRAY ARRAY[
+    'ludy_kernel.coworker_provision_retry_fail_role(uuid, text, boolean)',
+    'ludy_kernel.coworker_provision_retry_clear_role(uuid, text)'
+  ] LOOP
+    FOR v_role IN
+      SELECT rolname FROM pg_catalog.pg_roles
+      WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+    LOOP
+      EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM %I', v_fn, v_role);
+    END LOOP;
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_provision_retry_fail_role(uuid, text, boolean) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_provision_retry_clear_role(uuid, text) TO ludy_worker;
+
 CREATE OR REPLACE FUNCTION ludy_kernel.coworker_provision_due_roles(p_recent_days integer, p_limit integer)
 RETURNS TABLE (org_id uuid, coworker_key text, action text, external_agent_id text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -56,7 +142,7 @@ BEGIN
           OR (t.status = 'offboarding' AND e.external_agent_id IS NULL AND (e.status = 'active' OR e.removal_pending))
         )
     ) d
-    LEFT JOIN ludy_kernel.coworker_provision_retry r ON r.org_id = d.org_id
+    LEFT JOIN ludy_kernel.coworker_provision_retry r ON r.org_id = d.org_id AND r.coworker_key = d.coworker_key
     WHERE r.next_attempt_at IS NULL OR r.next_attempt_at <= pg_catalog.now()
     ORDER BY COALESCE(r.next_attempt_at, '-infinity'::timestamptz), d.org_id, d.coworker_key, d.action
     LIMIT LEAST(GREATEST(p_limit, 1), 500);
