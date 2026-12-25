@@ -14,11 +14,17 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { CardSkeleton, ErrorText, LoadError } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  buildYearEndSignoffCsv,
+  downloadCloseReadinessCsv,
+  yearEndSignoffCsvFilename,
+} from '../lib/close-readiness-csv.ts';
 import { effectiveFiscalYearEndMonth } from '../lib/legal-entity-choice.ts';
 import {
   COUNTED_ITEMS,
@@ -91,12 +97,11 @@ function ItemLink({
   }
 }
 
-function Row({ item, slug, year, isGlobal }: { item: YearEndItem; slug: string; year: number; isGlobal: boolean }) {
-  const t = useTranslations('financeOverview.yearEnd');
-  const f = useFormat();
-  const ready = isReady(item);
-  const counted = COUNTED_ITEMS.includes(item.key);
-  const status = item.state === 'done' ? 'done' : item.state === 'na' ? 'na' : item.waiting ? 'waiting' : 'open';
+function yearEndItemText(
+  item: YearEndItem,
+  isGlobal: boolean,
+  t: ReturnType<typeof useTranslations<'financeOverview.yearEnd'>>,
+): string {
   // Partyless AR/AP balances (131/331 on VN, 1100/2000 on Global) link straight to the party ledger's "No party" row.
   const partyless = item.key === 'balances' && item.state === 'open' && item.partyless ? item.partyless : 0;
   // Depreciation also says how many purchase lines on an asset account the register does not know (#6641), then the months not posted when there are some.
@@ -108,7 +113,7 @@ function Row({ item, slug, year, isGlobal }: { item: YearEndItem; slug: string; 
       : null;
   // A closing that is in force but out of date (#6761): the coworker says so in one sentence and names the two steps; the item is open, so the status badge and the link are the open ones.
   const stale = item.key === 'closing_entry' && item.state === 'open' && item.stale === true;
-  const text = stale
+  return stale
     ? isGlobal
       ? t('items.closing_entry.staleGlobal')
       : t('items.closing_entry.stale')
@@ -141,6 +146,17 @@ function Row({ item, slug, year, isGlobal }: { item: YearEndItem; slug: string; 
                 : isGlobal && (item.key === 'closing_entry' || item.key === 'result_carried' || item.key === 'statements')
                   ? t(`items.${item.key}.openGlobal`)
                   : t(`items.${item.key}.open`, { count: item.count });
+}
+
+function Row({ item, slug, year, isGlobal }: { item: YearEndItem; slug: string; year: number; isGlobal: boolean }) {
+  const t = useTranslations('financeOverview.yearEnd');
+  const f = useFormat();
+  const ready = isReady(item);
+  const counted = COUNTED_ITEMS.includes(item.key);
+  const status = item.state === 'done' ? 'done' : item.state === 'na' ? 'na' : item.waiting ? 'waiting' : 'open';
+  const partyless = item.key === 'balances' && item.state === 'open' && item.partyless ? item.partyless : 0;
+  const stale = item.key === 'closing_entry' && item.state === 'open' && item.stale === true;
+  const text = yearEndItemText(item, isGlobal, t);
   const basis = item.due !== null && item.state === 'open' ? yearEndBasisKey(item.key, { isGlobal }) : null;
   const linkLabel = stale
     ? t('items.closing_entry.staleLink')
@@ -248,11 +264,13 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
   const t = useTranslations('financeOverview.yearEnd');
   const entity = useChosenEntity();
   const [pickedYear, setPickedYear] = useState<number | null>(null);
-  // Reset local picker state immediately when switching tenant or legal entity.
+  const [exportStatus, setExportStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  // Reset local picker and export announcement immediately when switching tenant or legal entity.
   const [seenScope, setSeenScope] = useState(() => ({ slug, legalEntityId: entity.legalEntityId }));
   if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
     setSeenScope({ slug, legalEntityId: entity.legalEntityId });
     setPickedYear(null);
+    setExportStatus(null);
   }
   const org = useQuery(orpc.org.get.queryOptions());
   // Fail-closed org slug guard: never fire queries or leak a previous org's Global pack or year-end checklist while org is pending or mismatched.
@@ -260,7 +278,7 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
   const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
   const taxProfile = useQuery({ ...orpc.org.taxProfile.queryOptions(), enabled: orgMatchesSlug });
   const fyEndMonth = effectiveFiscalYearEndMonth(
-    entity.entities,
+    entity.entities ?? [],
     entity.legalEntityId,
     orgMatchesSlug ? taxProfile.data?.fiscalYearEndMonth : undefined,
   );
@@ -285,6 +303,69 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
   const applicable = items.filter((item) => item.state !== 'na');
   const openCount = applicable.filter((item) => item.state === 'open').length;
   const carryReady = items.some((item) => item.key === 'result_carried' && isReady(item));
+  const chosenEntity =
+    entity.entities?.find((entry) => entry.id === entity.legalEntityId) ??
+    entity.entities?.find((entry) => entry.isDefault) ??
+    entity.entities?.[0];
+  const isHouseholdEntity = chosenEntity?.kind === 'household';
+  const fyEndMonthReady =
+    isHouseholdEntity || (orgMatchesSlug && taxProfile.data !== undefined && !taxProfile.isError);
+  const entityName = chosenEntity?.name ?? slug;
+  const exportButtonLabel = t('signoffCsv.button');
+  // WCAG 2.5.3: aria-label begins verbatim with the visible button label in both EN and VI.
+  const exportButtonAriaLabel = `${exportButtonLabel} (${year})`;
+  const canExportSignoff = orgMatchesSlug && fyEndMonthReady && Boolean(data) && items.length > 0;
+  const handleExportSignoffCsv = () => {
+    if (!orgMatchesSlug || !fyEndMonthReady || !data || items.length === 0) return;
+    const csv = buildYearEndSignoffCsv({
+      year,
+      fiscalYearEndMonth: fyEndMonth,
+      over: data.over,
+      entityName,
+      isGlobal: isGlobalOrg,
+      items,
+      labels: {
+        headers: {
+          fiscalYear: t('signoffCsv.headers.fiscalYear'),
+          fiscalYearEndMonth: t('signoffCsv.headers.fiscalYearEndMonth'),
+          pack: t('signoffCsv.headers.pack'),
+          entity: t('signoffCsv.headers.entity'),
+          yearStatus: t('signoffCsv.headers.yearStatus'),
+          completionPct: t('signoffCsv.headers.completionPct'),
+          openItemsTotal: t('signoffCsv.headers.openItemsTotal'),
+          phase: t('signoffCsv.headers.phase'),
+          itemKey: t('signoffCsv.headers.itemKey'),
+          status: t('signoffCsv.headers.status'),
+          openCount: t('signoffCsv.headers.openCount'),
+          dueDate: t('signoffCsv.headers.dueDate'),
+          details: t('signoffCsv.headers.details'),
+        },
+        packLabel: isGlobalOrg ? t('signoffCsv.packGlobal') : t('signoffCsv.packVn'),
+        yearStatusLabel: data.over ? t('signoffCsv.yearEndedYes') : t('signoffCsv.yearEndedNo'),
+        phaseLabel: (phase) =>
+          phase === 'statementsFilings' && isGlobalOrg
+            ? t('signoffCsv.phases.statementsGlobal')
+            : t(`signoffCsv.phases.${phase}`),
+        statusLabel: (status) => t(`status.${status}`),
+        itemDetail: (item) => {
+          const base = yearEndItemText(item, isGlobalOrg, t);
+          const basis = item.due !== null && item.state === 'open' ? yearEndBasisKey(item.key, { isGlobal: isGlobalOrg }) : null;
+          return basis ? `${base}. ${t(`basis.${basis}`)}` : base;
+        },
+      },
+    });
+    const filename = yearEndSignoffCsvFilename({
+      orgSlug: slug,
+      year,
+      fiscalYearEndMonth: fyEndMonth,
+      isGlobal: isGlobalOrg,
+    });
+    const downloaded = downloadCloseReadinessCsv(filename, csv);
+    setExportStatus({
+      ok: downloaded,
+      text: downloaded ? t('signoffCsv.done', { filename }) : t('signoffCsv.failed'),
+    });
+  };
   return (
     <section className="mt-6" aria-labelledby="year-end-title" data-testid="year-end">
       <Card className="p-4">
@@ -300,17 +381,57 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
               {isGlobalOrg ? t('subtitleGlobal') : t('subtitle')}
             </p>
           </div>
-          <label className="flex items-center gap-2 text-xs text-subtle-foreground">
-            <span className="whitespace-nowrap">{t('year.label')}</span>
-            <NativeSelect className="w-40 [&_select]:min-h-11" value={String(year)} onChange={(e) => setPickedYear(Number(e.target.value))} data-testid="year-end-year">
-              {years.map((y) => (
-                <NativeSelectOption key={y} value={String(y)}>
-                  {t('year.option', { year: String(y) })}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!canExportSignoff}
+              aria-label={exportButtonAriaLabel}
+              className="h-auto min-h-11 gap-1.5 whitespace-normal py-2"
+              onClick={handleExportSignoffCsv}
+              data-testid="year-end-signoff-csv-btn"
+            >
+              <ProjectIcon name="download" className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{exportButtonLabel}</span>
+            </Button>
+            <label className="flex items-center gap-2 text-xs text-subtle-foreground">
+              <span className="whitespace-nowrap">{t('year.label')}</span>
+              <NativeSelect
+                className="w-40 [&_select]:min-h-11"
+                value={String(year)}
+                onChange={(e) => {
+                  setPickedYear(Number(e.target.value));
+                  setExportStatus(null);
+                }}
+                data-testid="year-end-year"
+              >
+                {years.map((y) => (
+                  <NativeSelectOption key={y} value={String(y)}>
+                    {t('year.option', { year: String(y) })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </label>
+          </div>
         </div>
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid="year-end-signoff-csv-status"
+          className={
+            exportStatus
+              ? exportStatus.ok
+                ? 'mt-2 text-xs text-success'
+                : 'mt-2 text-xs text-destructive'
+              : 'sr-only'
+          }
+        >
+          {exportStatus?.text ?? ''}
+        </p>
+        {orgMatchesSlug && !isHouseholdEntity && taxProfile.isError && (
+          <LoadError error={taxProfile.error} refetch={taxProfile.refetch} isFetching={taxProfile.isFetching} />
+        )}
         {orgMatchesSlug && checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
         {!data && (!orgMatchesSlug || !checklist.isError) && (
           <div aria-busy="true" className="mt-3">
