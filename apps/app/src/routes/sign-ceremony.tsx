@@ -21,6 +21,7 @@ import { CeremonyMissingFieldsGuard } from '../components/sign/ceremony-missing-
 import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-preview-dialog.tsx';
 import { CeremonyDraftRestoreBanner } from '../components/sign/ceremony-draft-restore-banner.tsx';
 import { CeremonyPreSignSummaryCard } from '../components/sign/ceremony-pre-sign-summary-card.tsx';
+import { SignerPreSignChecklistBar } from '../components/sign/signer-presign-checklist-bar.tsx';
 import { SignCeremonyStepper } from '../components/sign/SignCeremonyStepper.tsx';
 import { PostSignReceiptCard } from '../components/sign/post-sign-receipt-card.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
@@ -71,6 +72,11 @@ import {
   hasCeremonySharedSummary,
   type CeremonyStepId,
 } from '../features/sign/ceremony-stepper.ts';
+import {
+  buildSignerPreSignChecklistState,
+  getReadabilityScaleClassName,
+  type SignerReadabilityScale,
+} from '../features/sign/signer-presign-checklist.ts';
 import {
   clearDirectHandoffReceiptMeta,
   consumeDirectHandoffReceiptMeta,
@@ -2745,6 +2751,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const [sharedSummaryHighlighted, setSharedSummaryHighlighted] = useState(false);
   const [submitDockHighlighted, setSubmitDockHighlighted] = useState(false);
   const [lastJumpedFieldId, setLastJumpedFieldId] = useState<string | null>(null);
+  const [readabilityScale, setReadabilityScale] = useState<SignerReadabilityScale>(100);
   const [fieldNavAnnouncement, setFieldNavAnnouncement] = useState('');
   const consentHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sharedSummaryHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2965,6 +2972,32 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     ],
   );
 
+  const presignChecklistState = useMemo(
+    () =>
+      buildSignerPreSignChecklistState({
+        fields: visibleFields,
+        answers,
+        incompleteFields: incompleteRequired,
+        currentFieldId: lastJumpedFieldId,
+        readabilityScale,
+        isApproverCeremony,
+        logicEval,
+        documents: packetDocuments,
+        doc1Id,
+      }),
+    [
+      visibleFields,
+      answers,
+      incompleteRequired,
+      lastJumpedFieldId,
+      readabilityScale,
+      isApproverCeremony,
+      logicEval,
+      packetDocuments,
+      doc1Id,
+    ],
+  );
+
   const triggerGuidedJump = () => {
     const nextField = nextIncompleteField;
     if (!nextField) return;
@@ -3152,8 +3185,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       className={cn(
         'space-y-4 overflow-x-clip',
         !isApproverCeremony ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] sm:pb-8' : '',
+        getReadabilityScaleClassName(readabilityScale),
       )}
       data-testid="sign-ceremony-ready"
+      data-readability-scale={String(readabilityScale)}
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm sm:px-4 sm:py-3">
         <div className="min-w-0 flex-1 space-y-0.5">
@@ -3235,6 +3270,12 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         state={stepperState}
         onSelectStep={handleSelectStepperStep}
         onJumpToSharedSummary={hasSharedSummary ? handleJumpToSharedSummary : undefined}
+      />
+
+      <SignerPreSignChecklistBar
+        state={presignChecklistState}
+        onJumpNext={triggerGuidedJump}
+        onToggleReadabilityScale={setReadabilityScale}
       />
 
       <CeremonyPreSignSummaryCard
