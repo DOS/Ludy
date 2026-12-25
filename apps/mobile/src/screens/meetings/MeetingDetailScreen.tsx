@@ -142,6 +142,7 @@ import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
 import { SmartShareAudienceCard } from './SmartShareAudienceCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
+import { MobileCallScorecardCard } from './MobileCallScorecardCard.tsx';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
 import {
   aggregateSpeakers,
@@ -1737,6 +1738,23 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     () => buildTranscriptContentSignature(transcript),
     [transcript],
   );
+  const scorecardLinks = useMemo(() => {
+    const liveLinks =
+      typeof qc?.getQueryData === 'function'
+        ? qc.getQueryData<readonly { kind: string; name?: string | null }[]>([
+            'meetings',
+            'links',
+            serverUrl,
+            orgSlug,
+            userId ?? '',
+            meetingId,
+          ])
+        : undefined;
+    if (Array.isArray(liveLinks) && liveLinks.length > 0) {
+      return liveLinks;
+    }
+    return initialMeeting?.links ?? cachedListLinks ?? null;
+  }, [qc, serverUrl, orgSlug, userId, meetingId, initialMeeting?.links, cachedListLinks]);
   const effectiveIsRecorder = transcript?.isRecorder ?? isRecorder;
   const distinctSpeakerLabels = useMemo(
     () => collectDistinctSpeakerLabels(transcriptSegments, { stage: 'draft' }),
@@ -6401,6 +6419,29 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               sharePort={activeSharePort}
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
+          {role !== 'viewer' && !accessRevoked && !resultsRestricted ? (
+            <MobileCallScorecardCard
+              key={`call-scorecard:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              meetingTitle={meeting.title}
+              summaryTemplate={meeting.summaryTemplate}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              locale={locale}
+              transcriptSegments={transcriptSegments}
+              results={results}
+              links={scorecardLinks}
+              transcriptSignature={transcriptSignature}
+              isReadOnly={effectiveReadOnly}
+              resultsRestricted={resultsRestricted}
+              accessRevoked={accessRevoked}
+              sharePort={activeSharePort}
+              onJumpToSecond={handleJumpToChapter}
             />
           ) : null}
 

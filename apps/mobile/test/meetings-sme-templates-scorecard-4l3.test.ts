@@ -1,0 +1,1162 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Comprehensive test suite for Initiative 4L-3 (issue #13009):
+// 1. Static Hermes safety, SPDX, zero em dashes, zero hardcoded hex colors, Vy-only compliance,
+//    and runtime.ts session-wipe / fan-out wiring guards.
+// 2. Pure model tests: 8 Vietnam SME templates, smart recommender, non-destructive note scaffold
+//    builder (honoring NOTES_BODY_MAX), linear-time PII/UUID/token scrubber, 60-second Weekly
+//    Executive Summary calculator, and deterministic 0-100 Call Quality Scorecard rubric.
+// 3. Tenant-scoped offline cache isolation, chunking (<= 1600 UTF-8 bytes), LRU max 50 meetings,
+//    600-char coaching note cap, 7-day TTL + 5-min future clock-skew guard, transcript redaction
+//    invalidation, clearEpoch fencing, and bindScorecardCacheSessionWipe.
+// 4. Component rendering & interaction tests for MobileSmeTemplatePickerCard and MobileCallScorecardCard.
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionState } from '../src/auth/session.ts';
+import type { KeyValue } from '../src/auth/vault.ts';
+import type { SharePort } from '../src/platform/share.ts';
+import { hasLoneSurrogate } from '../src/screens/meetings/hermes-unicode.ts';
+import type { DigestFacts, MeetingResults, MeetingTranscriptSegment } from '../src/screens/meetings/model.ts';
+import {
+  MEETING_SUMMARY_TEMPLATES,
+  NOTES_BODY_MAX,
+} from '../src/screens/meetings/recording-model.ts';
+import {
+  bindScorecardCacheSessionWipe,
+  createScorecardOfflineCache,
+  SCORECARD_CACHE_MAX_CHUNK_BYTES,
+  SCORECARD_CACHE_MAX_FUTURE_SKEW_MS,
+  SCORECARD_CACHE_MAX_MEETINGS,
+  SCORECARD_CACHE_MAX_NOTE_LEN,
+  SCORECARD_CACHE_TTL_MS,
+} from '../src/screens/meetings/scorecard-offline-cache.ts';
+import {
+  buildSmeTemplateNoteScaffold,
+  computeCallScorecard,
+  computeWeeklyExecutiveSummary,
+  countCodePoints,
+  foldVietnameseAscii,
+  formatCallScorecardShareText,
+  recommendSmeQuickTemplate,
+  scrubExecutiveShareLine,
+  scrubExecutiveShareText,
+  selectDefaultScorecardRubric,
+  SME_QUICK_TEMPLATES,
+  type SmeQuickTemplateId,
+} from '../src/screens/meetings/sme-templates-scorecard-model.ts';
+
+const MOBILE_ROOT = join(import.meta.dirname, '..');
+const SERVER_A = 'https://api.example.test';
+const SERVER_B = 'https://other.example.test';
+const ORG_A = 'org-alpha';
+const ORG_B = 'org-beta';
+const USER_A = '00000000-0000-4000-8000-000000000101';
+const USER_B = '00000000-0000-4000-8000-000000000102';
+const MEETING_1 = '00000000-0000-4000-8000-000000000901';
+const MEETING_2 = '00000000-0000-4000-8000-000000000902';
+
+function makeMemoryKeyValue(): { kv: KeyValue; raw: Map<string, string> } {
+  const raw = new Map<string, string>();
+  const kv: KeyValue = {
+    get: async (key) => raw.get(key) ?? null,
+    set: async (key, value) => {
+      raw.set(key, value);
+    },
+    remove: async (key) => {
+      raw.delete(key);
+    },
+  };
+  return { kv, raw };
+}
+
+function makeFakeSession(initial?: {
+  status?: SessionState['status'];
+  serverUrl?: string;
+  orgSlug?: string;
+  userId?: string | null;
+}) {
+  const listeners = new Set<() => void>();
+  let state: SessionState =
+    initial?.status === 'signed-out'
+      ? { status: 'signed-out' }
+      : {
+          status: 'active',
+          serverUrl: initial?.serverUrl ?? SERVER_A,
+          orgSlug: initial?.orgSlug ?? ORG_A,
+        };
+  let boundUserId: string | null =
+    initial?.userId !== undefined ? initial.userId : USER_A;
+
+  return {
+    state: () => state,
+    boundUserId: () => boundUserId,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set(next: { state: SessionState; userId?: string | null }) {
+      state = next.state;
+      if (next.userId !== undefined) boundUserId = next.userId;
+      for (const listener of Array.from(listeners)) listener();
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Static Guardrails: Hermes, SPDX, Em Dash, Hex Colors, Vy-Only, Runtime Wiring
+// ---------------------------------------------------------------------------
+
+describe('Initiative 4L-3 static guardrails & wiring (#13009)', () => {
+  const newSourceFiles = [
+    'src/screens/meetings/sme-templates-scorecard-model.ts',
+    'src/screens/meetings/scorecard-offline-cache.ts',
+    'src/screens/meetings/MobileSmeTemplatePickerCard.tsx',
+    'src/screens/meetings/MobileCallScorecardCard.tsx',
+  ] as const;
+
+  const editedSourceFiles = [
+    'src/runtime.ts',
+    'src/screens/meetings/RecordMeetingScreen.tsx',
+    'src/screens/meetings/WeeklyDigestView.tsx',
+    'src/screens/meetings/MeetingDetailScreen.tsx',
+  ] as const;
+
+  const forbiddenRegexTokens = [
+    `\\${'p'}{`,
+    `\\${'P'}{`,
+    `(?<${'='}`,
+    `(?<${'!'}`,
+  ] as const;
+
+  const forbiddenCoworkerChat = [
+    'Hỏi Ly',
+    'Hỏi Uy',
+    'Hỏi Dy',
+    'Hỏi My',
+    'Hỏi Ty',
+  ] as const;
+
+  it('enforces SPDX, Hermes-safe regexes, zero em dashes, zero contract imports, and Vy-only across all touched files', () => {
+    const forbiddenContract = ['@ludy', 'kernel-contract'].join('/');
+    for (const rel of [...newSourceFiles, ...editedSourceFiles]) {
+      const src = readFileSync(join(MOBILE_ROOT, rel), 'utf8');
+      expect(src.split('\n')[0], `${rel} must carry SPDX header`).toBe(
+        '// SPDX-License-Identifier: AGPL-3.0-only',
+      );
+      for (const token of forbiddenRegexTokens) {
+        expect(src, `${rel} must not contain ${token}`).not.toContain(token);
+      }
+      expect(src, `${rel} must not contain em dash`).not.toContain('\u2014');
+      expect(src, `${rel} must not import contract package`).not.toContain(forbiddenContract);
+      for (const phrase of forbiddenCoworkerChat) {
+        expect(src, `${rel} must stay Vy-only (no ${phrase})`).not.toContain(phrase);
+      }
+    }
+  });
+
+  it('enforces palette-only styling (zero hardcoded hex colors) and minHeight: 48 in new TSX cards', () => {
+    const hexColorRe = /["'`]#[0-9a-fA-F]{3,8}["'`]/;
+    for (const rel of [
+      'src/screens/meetings/MobileSmeTemplatePickerCard.tsx',
+      'src/screens/meetings/MobileCallScorecardCard.tsx',
+    ]) {
+      const src = readFileSync(join(MOBILE_ROOT, rel), 'utf8');
+      expect(src, `${rel} must use usePalette() without hardcoded hex`).not.toMatch(hexColorRe);
+      expect(src, `${rel} must enforce 48px touch targets`).toContain('minHeight: 48');
+      expect(src, `${rel} must use usePalette`).toContain('usePalette()');
+    }
+  });
+
+  it('wires scorecardOfflineCache registration, session wipe, and meetingsCache fan-out in runtime.ts', () => {
+    const runtimeSrc = readFileSync(join(MOBILE_ROOT, 'src/runtime.ts'), 'utf8');
+    expect(runtimeSrc).toContain('createScorecardOfflineCache(secureKeyValue)');
+    expect(runtimeSrc).toContain('registerScorecardOfflineCache(scorecardOfflineCache)');
+    expect(runtimeSrc).toContain('bindScorecardCacheSessionWipe(session, scorecardOfflineCache)');
+    expect(runtimeSrc).toContain('scorecardOfflineCache.evictMeeting(');
+    expect(runtimeSrc).toContain('scorecardOfflineCache.clearScope(params)');
+    expect(runtimeSrc).toContain('scorecardOfflineCache.clear()');
+  });
+
+  it('mounts MobileSmeTemplatePickerCard in RecordMeetingScreen and MobileCallScorecardCard below SpeakingStyleCard', () => {
+    const recordSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/meetings/RecordMeetingScreen.tsx'),
+      'utf8',
+    );
+    expect(recordSrc).toContain('<MobileSmeTemplatePickerCard');
+
+    const detailSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/meetings/MeetingDetailScreen.tsx'),
+      'utf8',
+    );
+    const styleIdx = detailSrc.indexOf('<SpeakingStyleCard');
+    const scorecardIdx = detailSrc.indexOf('<MobileCallScorecardCard');
+    expect(styleIdx).toBeGreaterThan(0);
+    expect(scorecardIdx).toBeGreaterThan(styleIdx);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2. Pure Model Tests
+// ---------------------------------------------------------------------------
+
+describe('Vietnam SME Quick Templates & Smart Recommender (#13009)', () => {
+  it('defines all 8 Vietnam SME templates mapped strictly to BuiltInSummaryTemplate', () => {
+    expect(SME_QUICK_TEMPLATES).toHaveLength(8);
+    const ids = SME_QUICK_TEMPLATES.map((t) => t.id);
+    expect(ids).toEqual([
+      'sales_b2b_discovery',
+      'quote_contract_close',
+      'product_demo',
+      'project_progress',
+      'hiring_interview',
+      'cs_renewal',
+      'weekly_standup',
+      'supplier_negotiation',
+    ]);
+    for (const tpl of SME_QUICK_TEMPLATES) {
+      expect(MEETING_SUMMARY_TEMPLATES).toContain(tpl.builtInTemplate);
+      expect(tpl.sectionCuesVi.length).toBeGreaterThanOrEqual(4);
+      expect(tpl.sectionCuesEn.length).toBeGreaterThanOrEqual(4);
+    }
+  });
+
+  it('recommends templates deterministically from title, customer, and project context (NFC & NFD)', () => {
+    expect(
+      recommendSmeQuickTemplate({ title: 'Báo giá & chốt hợp đồng quý 1'.normalize('NFD') }).templateId,
+    ).toBe('quote_contract_close');
+    expect(recommendSmeQuickTemplate({ title: 'Demo sản phẩm cho đối tác' }).templateId).toBe(
+      'product_demo',
+    );
+    expect(recommendSmeQuickTemplate({ title: 'Phỏng vấn ứng viên kế toán' }).templateId).toBe(
+      'hiring_interview',
+    );
+    expect(recommendSmeQuickTemplate({ title: 'CSKH & gia hạn gói năm 2027' }).templateId).toBe(
+      'cs_renewal',
+    );
+    expect(
+      recommendSmeQuickTemplate({ title: 'Đàm phán giá nhập với nhà cung cấp A' }).templateId,
+    ).toBe('supplier_negotiation');
+    expect(
+      recommendSmeQuickTemplate({ title: 'Họp nhanh', customerName: 'Công ty Minh An' }).templateId,
+    ).toBe('sales_b2b_discovery');
+    expect(
+      recommendSmeQuickTemplate({ title: 'Họp nhanh', projectName: 'Dự án kho Bình Dương' }).templateId,
+    ).toBe('project_progress');
+    expect(recommendSmeQuickTemplate({ title: '' }).templateId).toBe('weekly_standup');
+  });
+
+  it('builds structured note scaffold non-destructively, prevents duplicates, and honors NOTES_BODY_MAX', () => {
+    const first = buildSmeTemplateNoteScaffold({
+      existingDraft: 'Khách cần triển khai cho 25 nhân sự.',
+      templateId: 'sales_b2b_discovery',
+      locale: 'vi',
+    });
+    expect(first.inserted).toBe(true);
+    expect(first.alreadyPresent).toBe(false);
+    expect(first.draft).toContain('Khách cần triển khai cho 25 nhân sự.');
+    expect(first.draft).toContain('[Khung ghi chú: Khảo sát B2B]');
+    expect(first.draft).toContain('- Nhu cầu & nỗi đau hiện tại:');
+    expect(countCodePoints(first.draft)).toBeLessThanOrEqual(NOTES_BODY_MAX);
+
+    // Idempotent repeat tap
+    const repeat = buildSmeTemplateNoteScaffold({
+      existingDraft: first.draft,
+      templateId: 'sales_b2b_discovery',
+      locale: 'vi',
+    });
+    expect(repeat.inserted).toBe(false);
+    expect(repeat.alreadyPresent).toBe(true);
+    expect(repeat.draft).toBe(first.draft);
+
+    // Near NOTES_BODY_MAX with astral emoji: never splits surrogate pairs or exceeds cap
+    const nearLimit = '🚀'.repeat(NOTES_BODY_MAX - 10);
+    const limited = buildSmeTemplateNoteScaffold({
+      existingDraft: nearLimit,
+      templateId: 'weekly_standup',
+      locale: 'vi',
+    });
+    expect(limited.limitReached).toBe(true);
+    expect(limited.inserted).toBe(false);
+    expect(hasLoneSurrogate(limited.draft)).toBe(false);
+    expect(countCodePoints(limited.draft)).toBeLessThanOrEqual(NOTES_BODY_MAX);
+  });
+
+  it('folds Vietnamese diacritics and đ/Đ purely without ES2018 escapes', () => {
+    expect(foldVietnameseAscii('Đàm phán hợp đồng quý 4'.normalize('NFD'))).toBe(
+      'dam phan hop dong quy 4',
+    );
+  });
+});
+
+describe('Linear-time PII / UUID / Token Scrubber & 60s Weekly Executive Summary (#13009)', () => {
+  it('scrubs emails, phones, UUIDs, tokens, URLs, CCCD/MST/STK while keeping VND amounts and dates', () => {
+    const fakeJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3OCJ9', 'abcdefghijklmno'].join(
+      '.',
+    );
+    const fakeApiKey = ['sk', 'demo', '1234567890abcdef'].join('_');
+    const fakeIntlPhone = ['+84', '988', '111', '222'].join(' ');
+    const fakeMobile = ['091', '234', '5678'].join('');
+    const dirty = [
+      `Liên hệ anh Minh ${fakeMobile} hoặc ${fakeIntlPhone} (minh@acme.example.com) về hợp đồng 499.000 đ/tháng.`,
+      'Mã cuộc họp 123e4567-e89b-12d3-a456-426614174000, link https://app.ludy.vn/api/meetings/secret',
+      `Token Bearer ${fakeJwt} và ${fakeApiKey}`,
+      'CCCD: 079091001234, MST 0312345678, ngày ký 25/12/2026 \u2014 chốt 50 triệu.',
+    ].join('\n');
+
+    const clean = scrubExecutiveShareText(dirty);
+    expect(clean).not.toContain(fakeMobile);
+    expect(clean).not.toContain(fakeIntlPhone);
+    expect(clean).not.toContain('minh@acme.example.com');
+    expect(clean).not.toContain('123e4567-e89b-12d3-a456-426614174000');
+    expect(clean).not.toContain('https://app.ludy.vn');
+    expect(clean).not.toContain('/api/meetings');
+    expect(clean).not.toContain(fakeJwt);
+    expect(clean).not.toContain(fakeApiKey);
+    expect(clean).not.toContain('079091001234');
+    expect(clean).not.toContain('0312345678');
+    expect(clean).not.toContain('\u2014');
+    // Preserves VND amounts and date
+    expect(clean).toContain('499.000 đ');
+    expect(clean).toContain('25/12/2026');
+    expect(clean).toContain('50 triệu');
+
+    expect(scrubExecutiveShareLine('A\ud800B test@corp.example.com \u2014 C', 50)).toBe('AB - C');
+  });
+
+  it('calculates exact 60-second SME Weekly Summary KPIs from DigestFacts', () => {
+    const fakeTitlePhone = ['090', '911', '1222'].join('');
+    const facts = {
+      days: 7,
+      cut: false,
+      empty: false,
+      meetings: [
+        {
+          meetingId: MEETING_1,
+          title: `Chốt hợp đồng với khách ${fakeTitlePhone}`,
+          startedAt: '2026-12-23T08:00:00.000Z',
+          decisions: ['Chốt gói 499.000 đ/tháng cho năm 2027'],
+          items: [
+            {
+              id: '00000000-0000-4000-8000-000000000401',
+              title: 'Gửi hợp đồng cho sales@acme.example.com',
+              who: 'Lan',
+              whoUserId: USER_A,
+              assigneeSeat: 'Kinh doanh',
+              when: 'Hôm qua',
+              whenDate: '2026-12-20',
+              due: '2026-12-20T10:00:00.000Z',
+              assigned: true,
+              taskStatus: 'todo',
+            },
+            {
+              id: '00000000-0000-4000-8000-000000000402',
+              title: 'Xác nhận lịch triển khai',
+              who: '',
+              whoUserId: null,
+              assigneeSeat: null,
+              when: 'Tuần sau',
+              whenDate: '2026-12-28',
+              due: null,
+              assigned: false,
+              taskStatus: null,
+            },
+          ],
+        },
+        {
+          meetingId: MEETING_2,
+          title: 'Giao ban sản phẩm',
+          startedAt: '2026-12-24T02:00:00.000Z',
+          decisions: [],
+          items: [],
+        },
+      ],
+    } as unknown as DigestFacts;
+
+    const nowMs = Date.parse('2026-12-25T05:00:00.000Z');
+    const summary = computeWeeklyExecutiveSummary({ facts, locale: 'vi', nowMs });
+    expect(summary).not.toBeNull();
+    expect(summary!.meetingsCount).toBe(2);
+    expect(summary!.publishedDecisionsCount).toBe(1);
+    expect(summary!.openItemsCount).toBe(2);
+    expect(summary!.overdueItemsCount).toBe(1);
+    expect(summary!.unassignedItemsCount).toBe(1);
+    expect(summary!.assignedItemsCount).toBe(1);
+    expect(summary!.topMeeting?.meetingId).toBe(MEETING_1);
+    expect(summary!.topMeeting?.title).not.toContain(fakeTitlePhone);
+    expect(summary!.shareText).not.toContain('sales@acme.example.com');
+    expect(summary!.shareText).not.toContain(fakeTitlePhone);
+    expect(summary!.shareText).toContain('499.000 đ');
+
+    expect(
+      computeWeeklyExecutiveSummary({
+        facts: { ...facts, empty: true, meetings: [] } as unknown as DigestFacts,
+        locale: 'vi',
+        nowMs,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe('Deterministic 0-100 Call Quality Scorecard (#13009)', () => {
+  const sampleSegments: MeetingTranscriptSegment[] = [
+    {
+      id: '00000000-0000-4000-8000-000000000601',
+      speaker: 'Minh (Sales)',
+      text: 'Nhu cầu hiện tại của bên anh là giảm thời gian lập biên bản sau họp.',
+      startMs: 15_000,
+      endMs: 22_000,
+      stage: 'published',
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000602',
+      speaker: 'Anh Hùng (Khách)',
+      text: 'Ngân sách dự kiến khoảng 50 triệu/năm, anh sẽ trình giám đốc phê duyệt tuần sau.',
+      startMs: 75_000,
+      endMs: 88_000,
+      stage: 'published',
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000603',
+      speaker: 'Minh (Sales)',
+      text: `Bước tiếp theo em gửi báo giá qua hung@khachhang.example.com hoặc ${['090', '123', '4567'].join('')} trước thứ 6.`,
+      startMs: 135_000,
+      endMs: 145_000,
+      stage: 'published',
+    },
+  ] as unknown as MeetingTranscriptSegment[];
+
+  it('auto-selects rubric from CRM links and meeting title', () => {
+    expect(
+      selectDefaultScorecardRubric({
+        meetingTitle: 'Trao đổi triển khai',
+        links: [{ kind: 'deal', name: 'Gói SME Q1' }],
+      }).rubricId,
+    ).toBe('sales_bant_vn');
+    expect(
+      selectDefaultScorecardRubric({
+        meetingTitle: 'CSKH định kỳ & gia hạn năm 2027',
+        links: [{ kind: 'party', name: 'Công ty An Khang' }],
+      }).rubricId,
+    ).toBe('cs_renewal');
+    expect(
+      selectDefaultScorecardRubric({
+        meetingTitle: 'Giao ban kỹ thuật thứ 2',
+        links: [],
+      }).rubricId,
+    ).toBe('general');
+  });
+
+  it('computes 0-100 score, [mm:ss] citations, manual overrides, and scrubbed coaching share text', () => {
+    const scorecard = computeCallScorecard({
+      rubricId: 'sales_bant_vn',
+      transcriptSegments: sampleSegments,
+      results: null,
+      links: [{ kind: 'deal', name: 'Deal SME' }],
+      locale: 'vi',
+    });
+    expect(scorecard.score).toBe(100);
+    expect(scorecard.grade).toBe('A');
+    expect(scorecard.criteria).toHaveLength(5);
+    expect(scorecard.criteria[0]?.clockLabel).toBe('[00:15]');
+    expect(scorecard.criteria[0]?.jumpSeconds).toBe(15);
+    expect(scorecard.criteria[1]?.clockLabel).toBe('[01:15]');
+    expect(scorecard.criteria[4]?.evidenceSnippet).not.toContain('hung@khachhang.example.com');
+    expect(scorecard.criteria[4]?.evidenceSnippet).not.toContain(['090', '123', '4567'].join(''));
+
+    // Manual override downgrades budget_pricing (20 pts) -> 80/100 Grade B
+    const overridden = computeCallScorecard({
+      rubricId: 'sales_bant_vn',
+      transcriptSegments: sampleSegments,
+      results: null,
+      overrides: { budget_pricing: 'needs_work' },
+      locale: 'vi',
+    });
+    expect(overridden.score).toBe(80);
+    expect(overridden.grade).toBe('B');
+    expect(overridden.hasAnyOverrides).toBe(true);
+
+    const shareText = formatCallScorecardShareText({
+      meetingTitle: `Khảo sát bán hàng với ${['090', '123', '4567'].join('')}`,
+      scorecard: overridden,
+      coachingNote: 'Cần xác nhận chiết khấu với sep@acme.example.com, mã 123e4567-e89b-12d3-a456-426614174000',
+      locale: 'vi',
+    });
+    expect(shareText).toContain('80/100');
+    expect(shareText).toContain('[00:15]');
+    expect(shareText).not.toContain(['090', '123', '4567'].join(''));
+    expect(shareText).not.toContain('sep@acme.example.com');
+    expect(shareText).not.toContain('123e4567-e89b-12d3-a456-426614174000');
+    expect(shareText).not.toContain('\u2014');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. Tenant-Scoped Offline Cache Isolation, Redaction Invalidation & Session Wipe
+// ---------------------------------------------------------------------------
+
+describe('Tenant-scoped scorecardOfflineCache (#13009)', () => {
+  const baseNow = 1_760_000_000_000;
+
+  it('isolates data by normalized (serverUrl, orgSlug, userId) and caps chunks <= 1600 UTF-8 bytes', async () => {
+    const { kv, raw } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+
+    await cache.saveMeetingScorecard({
+      serverUrl: `${SERVER_A}/`,
+      orgSlug: 'ORG-ALPHA',
+      userId: USER_A.toUpperCase(),
+      meetingId: MEETING_1,
+      transcriptSignature: 'sig-v1',
+      rubricId: 'sales_bant_vn',
+      overrides: { need_pain: 'pass', budget_pricing: 'needs_work' },
+      coachingNote: 'Khách cần chốt trước thứ 6. '.repeat(40),
+      savedAt: baseNow,
+    });
+
+    // Normalized scope matches
+    const loaded = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'sig-v1',
+      now: baseNow + 1000,
+    });
+    expect(loaded).not.toBeNull();
+    expect(loaded!.overrides.budget_pricing).toBe('needs_work');
+    expect(countCodePoints(loaded!.coachingNote)).toBeLessThanOrEqual(SCORECARD_CACHE_MAX_NOTE_LEN);
+
+    // Every stored chunk strictly <= 1600 UTF-8 bytes
+    const encoder = new TextEncoder();
+    for (const [key, val] of raw.entries()) {
+      if (key.startsWith('ludy.meetings.scorecard.v1.')) {
+        expect(encoder.encode(val).length).toBeLessThanOrEqual(SCORECARD_CACHE_MAX_CHUNK_BYTES);
+      }
+    }
+
+    // Cross-org, cross-user, and cross-server reads return null
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_B,
+        userId: USER_A,
+        meetingId: MEETING_1,
+        transcriptSignature: 'sig-v1',
+        now: baseNow + 1000,
+      }),
+    ).toBeNull();
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_B,
+        meetingId: MEETING_1,
+        transcriptSignature: 'sig-v1',
+        now: baseNow + 1000,
+      }),
+    ).toBeNull();
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_B,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_1,
+        transcriptSignature: 'sig-v1',
+        now: baseNow + 1000,
+      }),
+    ).toBeNull();
+  });
+
+  it('invalidates and evicts cached overrides & coaching note when transcriptSignature changes after redaction', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'sig-before-redaction',
+      rubricId: 'cs_renewal',
+      overrides: { issue_risk: 'pass' },
+      coachingNote: 'Ghi chú trước khi ẩn nội dung',
+      savedAt: baseNow,
+    });
+
+    // After transcript redaction -> signature changes -> returns null AND evicts stale entry
+    const afterRedaction = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'sig-after-redaction',
+      now: baseNow + 5000,
+    });
+    expect(afterRedaction).toBeNull();
+
+    // Even querying old signature again finds it evicted
+    const retryOld = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'sig-before-redaction',
+      now: baseNow + 6000,
+    });
+    expect(retryOld).toBeNull();
+  });
+
+  it('enforces 7-day TTL, 5-min future clock-skew guard, max 50 meetings LRU, and sanitized weekly snapshot', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+
+    const savedWeekly = await cache.saveWeeklySummary({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      savedAt: baseNow,
+      summary: {
+        days: 7,
+        meetingsCount: 3,
+        publishedDecisionsCount: 4,
+        openItemsCount: 5,
+        overdueItemsCount: 1,
+        unassignedItemsCount: 2,
+        assignedItemsCount: 3,
+        topMeeting: {
+          meetingId: MEETING_1,
+          title: 'Họp với 0912345678',
+          dateIso: '2026-12-24T08:00:00.000Z',
+          decisionCount: 2,
+          openItemCount: 3,
+          overdueItemCount: 1,
+        },
+        highlightLines: ['Liên hệ ceo@acme.example.com để ký 50 triệu'],
+        shareText: `Bản tóm tắt ${['091', '234', '5678'].join('')} ceo@acme.example.com 123e4567-e89b-12d3-a456-426614174000 50 triệu`,
+        generatedAtMs: baseNow,
+      },
+    });
+    expect(savedWeekly).not.toBeNull();
+    expect(savedWeekly!.topMeeting?.title).not.toContain(['091', '234', '5678'].join(''));
+    expect(savedWeekly!.shareText).not.toContain('ceo@acme.example.com');
+    expect(savedWeekly!.shareText).not.toContain('123e4567-e89b-12d3-a456-426614174000');
+
+    // Future clock skew (> 5 min ahead of now) -> rejected
+    expect(
+      await cache.loadWeeklySummary(SERVER_A, ORG_A, USER_A, {
+        now: baseNow - SCORECARD_CACHE_MAX_FUTURE_SKEW_MS - 10_000,
+      }),
+    ).toBeNull();
+
+    // Re-save and verify 7-day TTL expiry
+    await cache.saveWeeklySummary({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      savedAt: baseNow,
+      summary: { ...savedWeekly!, generatedAtMs: baseNow },
+    });
+    expect(
+      await cache.loadWeeklySummary(SERVER_A, ORG_A, USER_A, {
+        now: baseNow + SCORECARD_CACHE_TTL_MS + 1,
+      }),
+    ).toBeNull();
+
+    // Max 50 meetings LRU cap
+    for (let i = 1; i <= SCORECARD_CACHE_MAX_MEETINGS + 5; i += 1) {
+      const suffix = String(i).padStart(12, '0');
+      await cache.saveMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: `00000000-0000-4000-8000-${suffix}`,
+        transcriptSignature: `sig-${i}`,
+        rubricId: 'general',
+        overrides: { agenda_objective: 'pass' },
+        coachingNote: `Note ${i}`,
+        savedAt: baseNow + i * 1000,
+      });
+    }
+    const snap = await cache.load(SERVER_A, ORG_A, USER_A, { now: baseNow + 100_000 });
+    expect(snap).not.toBeNull();
+    expect(Object.keys(snap!.meetings).length).toBeLessThanOrEqual(SCORECARD_CACHE_MAX_MEETINGS);
+  });
+
+  it('fences stale writes by clearEpoch and wipes immediately on sign-out or org/user switch', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+    const fakeSession = makeFakeSession();
+    const unsub = bindScorecardCacheSessionWipe(fakeSession, cache);
+
+    const epochBefore = cache.epoch();
+    await cache.clear();
+    expect(cache.epoch()).toBeGreaterThan(epochBefore);
+
+    // Write using stale expectedEpoch is fenced out
+    const fenced = await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'sig-1',
+      rubricId: 'general',
+      overrides: { agenda_objective: 'pass' },
+      coachingNote: 'Stale write',
+      savedAt: baseNow,
+      expectedEpoch: epochBefore,
+    });
+    expect(fenced).toBeNull();
+
+    // Fresh write succeeds, then org switch wipes immediately
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'sig-1',
+      rubricId: 'general',
+      overrides: { agenda_objective: 'pass' },
+      coachingNote: 'Live write',
+      savedAt: baseNow,
+    });
+
+    fakeSession.set({
+      state: { status: 'active', serverUrl: SERVER_A, orgSlug: ORG_B },
+      userId: USER_A,
+    });
+    await Promise.resolve();
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_1,
+        transcriptSignature: 'sig-1',
+        now: baseNow + 1000,
+      }),
+    ).toBeNull();
+
+    // Sign-out wipes too
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_B,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'sig-1',
+      rubricId: 'general',
+      overrides: { agenda_objective: 'pass' },
+      coachingNote: 'Before sign-out',
+      savedAt: baseNow,
+    });
+    fakeSession.set({ state: { status: 'signed-out' }, userId: null });
+    await Promise.resolve();
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_B,
+        userId: USER_A,
+        meetingId: MEETING_1,
+        transcriptSignature: 'sig-1',
+        now: baseNow + 1000,
+      }),
+    ).toBeNull();
+
+    unsub();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. Component Rendering & Interaction Tests
+// ---------------------------------------------------------------------------
+
+type Cleanup = (() => void) | void;
+
+const hookDriver = vi.hoisted(() => ({
+  states: [] as unknown[],
+  stateCursor: 0,
+  refs: [] as Array<{ current: unknown }>,
+  refCursor: 0,
+  memos: [] as Array<{ deps: readonly unknown[] | undefined; value: unknown }>,
+  memoCursor: 0,
+  effects: [] as Array<{ deps: readonly unknown[] | undefined; cleanup: Cleanup } | undefined>,
+  effectCursor: 0,
+  pendingEffects: [] as Array<{
+    idx: number;
+    effect: () => Cleanup;
+    deps: readonly unknown[] | undefined;
+  }>,
+  dirty: false,
+}));
+
+function depsChanged(
+  prev: readonly unknown[] | undefined,
+  next: readonly unknown[] | undefined,
+): boolean {
+  if (prev === undefined || next === undefined) return true;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < next.length; i += 1) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
+
+const uiStubs = vi.hoisted(() => {
+  const mk = () => (props: Record<string, unknown>) => props;
+  return {
+    Pressable: mk(),
+    ScrollView: mk(),
+    Text: mk(),
+    TextInput: mk(),
+    View: mk(),
+    Badge: mk(),
+    Banner: mk(),
+    Body: mk(),
+    ChoiceChip: mk(),
+    SecondaryButton: mk(),
+    SectionHeading: mk(),
+  };
+});
+
+const runtimeStub = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  return {
+    epoch: 1,
+    sessionState: {
+      status: 'active',
+      serverUrl: 'https://api.example.test',
+      orgSlug: 'org-alpha',
+    } as SessionState,
+    boundUserId: '00000000-0000-4000-8000-000000000101' as string | null,
+    listeners,
+    emitSessionChange() {
+      for (const listener of Array.from(listeners)) listener();
+    },
+  };
+});
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useState: (<S,>(initialState?: S | (() => S)) => {
+      const idx = hookDriver.stateCursor++;
+      if (idx >= hookDriver.states.length) {
+        hookDriver.states.push(
+          typeof initialState === 'function' ? (initialState as () => S)() : initialState,
+        );
+      }
+      const setState = (action: S | ((prev: S) => S)) => {
+        const prev = hookDriver.states[idx] as S;
+        const next = typeof action === 'function' ? (action as (p: S) => S)(prev) : action;
+        if (!Object.is(prev, next)) {
+          hookDriver.states[idx] = next;
+          hookDriver.dirty = true;
+        }
+      };
+      return [hookDriver.states[idx] as S, setState] as const;
+    }) as unknown as typeof actual.useState,
+    useRef: (<T,>(initialValue?: T) => {
+      const idx = hookDriver.refCursor++;
+      if (idx >= hookDriver.refs.length) {
+        hookDriver.refs.push({ current: initialValue });
+      }
+      return hookDriver.refs[idx] as { current: T };
+    }) as typeof actual.useRef,
+    useMemo: (<T,>(factory: () => T, deps: readonly unknown[] | undefined) => {
+      const idx = hookDriver.memoCursor++;
+      const existing = hookDriver.memos[idx];
+      if (!existing || depsChanged(existing.deps, deps)) {
+        const value = factory();
+        hookDriver.memos[idx] = { deps, value };
+        return value;
+      }
+      return existing.value as T;
+    }) as typeof actual.useMemo,
+    useEffect: ((effect: () => Cleanup, deps?: readonly unknown[]) => {
+      const idx = hookDriver.effectCursor++;
+      const existing = hookDriver.effects[idx];
+      if (!existing || depsChanged(existing.deps, deps)) {
+        hookDriver.pendingEffects.push({ idx, effect, deps });
+      }
+    }) as typeof actual.useEffect,
+  };
+});
+
+vi.mock('react-native', () => ({
+  Pressable: uiStubs.Pressable,
+  ScrollView: uiStubs.ScrollView,
+  Text: uiStubs.Text,
+  TextInput: uiStubs.TextInput,
+  View: uiStubs.View,
+}));
+
+vi.mock('../src/ui/parts.tsx', () => ({
+  Badge: uiStubs.Badge,
+  Banner: uiStubs.Banner,
+  Body: uiStubs.Body,
+  ChoiceChip: uiStubs.ChoiceChip,
+  SecondaryButton: uiStubs.SecondaryButton,
+  SectionHeading: uiStubs.SectionHeading,
+}));
+
+vi.mock('../src/ui/theme.ts', () => ({
+  styles: new Proxy<Record<string, Record<string, unknown>>>({}, { get: () => ({}) }),
+  usePalette: () => ({
+    background: '#ffffff',
+    surface: '#f8fafc',
+    border: '#6b7280',
+    text: '#111827',
+    muted: '#4b5563',
+    primary: '#1d4ed8',
+    primaryText: '#ffffff',
+    danger: '#b91c1c',
+    dangerText: '#ffffff',
+    warning: '#92400e',
+    warningBg: '#fef3c7',
+    success: '#166534',
+    badgeBg: '#e0e7ff',
+    badgeText: '#1e3a8a',
+  }),
+}));
+
+vi.mock('../src/runtime.ts', () => ({
+  meetingsCache: {
+    epoch: () => runtimeStub.epoch,
+  },
+  session: {
+    state: () => runtimeStub.sessionState,
+    boundUserId: () => runtimeStub.boundUserId,
+    subscribe: (listener: () => void) => {
+      runtimeStub.listeners.add(listener);
+      return () => {
+        runtimeStub.listeners.delete(listener);
+      };
+    },
+  },
+}));
+
+const { MobileSmeTemplatePickerCard } = await import(
+  '../src/screens/meetings/MobileSmeTemplatePickerCard.tsx'
+);
+const { MobileCallScorecardCard } = await import(
+  '../src/screens/meetings/MobileCallScorecardCard.tsx'
+);
+
+function resetHookDriver() {
+  for (const record of hookDriver.effects) {
+    if (record && typeof record.cleanup === 'function') record.cleanup();
+  }
+  hookDriver.states = [];
+  hookDriver.refs = [];
+  hookDriver.memos = [];
+  hookDriver.effects = [];
+  hookDriver.pendingEffects = [];
+  hookDriver.dirty = false;
+  runtimeStub.epoch = 1;
+  runtimeStub.sessionState = { status: 'active', serverUrl: SERVER_A, orgSlug: ORG_A };
+  runtimeStub.boundUserId = USER_A;
+  runtimeStub.listeners.clear();
+}
+
+function renderWithDriver<P>(Component: (props: P) => ReactNode, props: P): ReactNode {
+  let tree: ReactNode = null;
+  let safety = 0;
+  do {
+    hookDriver.stateCursor = 0;
+    hookDriver.refCursor = 0;
+    hookDriver.memoCursor = 0;
+    hookDriver.effectCursor = 0;
+    hookDriver.pendingEffects = [];
+    hookDriver.dirty = false;
+    tree = Component(props);
+    for (const item of hookDriver.pendingEffects.splice(0)) {
+      const prev = hookDriver.effects[item.idx];
+      if (prev && typeof prev.cleanup === 'function') prev.cleanup();
+      hookDriver.effects[item.idx] = { deps: item.deps, cleanup: item.effect() };
+    }
+    safety += 1;
+  } while (hookDriver.dirty && safety < 15);
+  return tree;
+}
+
+function findElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+): Array<ReactElement<Record<string, unknown>>> {
+  const found: Array<ReactElement<Record<string, unknown>>> = [];
+  const walk = (cur: ReactNode) => {
+    if (Array.isArray(cur)) {
+      for (const child of cur) walk(child);
+      return;
+    }
+    if (!isValidElement(cur)) return;
+    const el = cur as ReactElement<Record<string, unknown>>;
+    if (predicate(el)) found.push(el);
+    walk(el.props.children as ReactNode);
+  };
+  walk(node);
+  return found;
+}
+
+describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13009)', () => {
+  beforeEach(() => {
+    resetHookDriver();
+  });
+
+  afterEach(() => {
+    resetHookDriver();
+  });
+
+  it('renders 8 SME chips, recommendation pill, and invokes template selection + 1-tap scaffold insert', () => {
+    const onSelectTemplate = vi.fn();
+    const onInsertScaffold = vi.fn();
+    const tree = renderWithDriver(MobileSmeTemplatePickerCard, {
+      title: 'Báo giá hợp đồng năm 2027',
+      projectName: null,
+      customerName: 'Công ty Minh An',
+      hasProject: false,
+      hasCustomer: true,
+      selectedTemplateId: null,
+      activeBuiltInTemplate: 'general',
+      noteDraftLength: 0,
+      locale: 'vi',
+      onSelectTemplate,
+      onInsertScaffold,
+    });
+
+    const chips = findElements(
+      tree,
+      (el) =>
+        typeof el.props.testID === 'string' &&
+        el.props.testID.startsWith('sme-template-chip-'),
+    );
+    expect(chips).toHaveLength(8);
+
+    const supplierChip = chips.find(
+      (el) => el.props.testID === 'sme-template-chip-supplier_negotiation',
+    );
+    expect(supplierChip).toBeDefined();
+    (supplierChip!.props.onPress as () => void)();
+    expect(onSelectTemplate).toHaveBeenCalledWith('supplier_negotiation', 'supplier');
+
+    const [insertBtn] = findElements(
+      tree,
+      (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Chèn khung ghi chú',
+    );
+    expect(insertBtn).toBeDefined();
+    (insertBtn!.props.onPress as () => void)();
+    expect(onInsertScaffold).toHaveBeenCalledWith('quote_contract_close' satisfies SmeQuickTemplateId);
+  });
+
+  it('hides MobileCallScorecardCard for viewer role and supports jump, offline overrides, note save, and scrubbed share', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+    const sharePort: SharePort = {
+      copyText: vi.fn(async () => true),
+      shareText: vi.fn(async () => 'shared' as const),
+    };
+    const onJumpToSecond = vi.fn();
+
+    const viewerTree = renderWithDriver(MobileCallScorecardCard, {
+      meetingId: MEETING_1,
+      meetingTitle: 'Khảo sát bán hàng',
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      role: 'viewer',
+      locale: 'vi',
+      transcriptSegments: [],
+      results: null,
+      transcriptSignature: 'sig-1',
+      isReadOnly: false,
+      accessRevoked: false,
+      sharePort,
+      scorecardCache: cache,
+      onJumpToSecond,
+    });
+    expect(viewerTree).toBeNull();
+
+    resetHookDriver();
+    const props = {
+      meetingId: MEETING_1,
+      meetingTitle: 'Khảo sát bán hàng B2B',
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      role: 'member' as const,
+      locale: 'vi' as const,
+      transcriptSegments: [
+        {
+          id: '00000000-0000-4000-8000-000000000701',
+          speaker: 'Sales',
+          text: 'Nhu cầu khách là đồng bộ báo giá 0909123456',
+          startMs: 42_000,
+          endMs: 50_000,
+          stage: 'published',
+        },
+      ] as unknown as MeetingTranscriptSegment[],
+      results: null as MeetingResults | null,
+      links: [{ kind: 'deal', name: 'Deal A' }],
+      transcriptSignature: 'sig-live-1',
+      isReadOnly: false,
+      accessRevoked: false,
+      sharePort,
+      scorecardCache: cache,
+      onJumpToSecond,
+    };
+
+    let tree = renderWithDriver(MobileCallScorecardCard, props);
+
+    // Click [00:42] jump citation
+    const [jumpBtn] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-jump-need_pain',
+    );
+    expect(jumpBtn).toBeDefined();
+    (jumpBtn!.props.onPress as () => void)();
+    expect(onJumpToSecond).toHaveBeenCalledWith(42);
+
+    // Toggle manual override for budget_pricing -> persists offline
+    const [overridePassBtn] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-override-pass-budget_pricing',
+    );
+    expect(overridePassBtn).toBeDefined();
+    (overridePassBtn!.props.onPress as () => void)();
+    tree = renderWithDriver(MobileCallScorecardCard, props);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    const stored = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'sig-live-1',
+    });
+    expect(stored?.overrides.budget_pricing).toBe('pass');
+
+    // Type coaching note & share scrubbed summary
+    const [noteInput] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    (noteInput!.props.onChangeText as (v: string) => void)('Liên hệ an@khach.example.com sau buổi demo');
+    tree = renderWithDriver(MobileCallScorecardCard, props);
+
+    const [shareBtn] = findElements(
+      tree,
+      (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Chia sẻ chấm điểm',
+    );
+    expect(shareBtn).toBeDefined();
+    await (shareBtn!.props.onPress as () => Promise<void>)();
+    expect(sharePort.copyText).toHaveBeenCalledTimes(1);
+    const sharedText = (sharePort.copyText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as string;
+    expect(sharedText).not.toContain('an@khach.example.com');
+    expect(sharedText).not.toContain('0909123456');
+    expect(sharedText).toContain('[00:42]');
+  });
+});

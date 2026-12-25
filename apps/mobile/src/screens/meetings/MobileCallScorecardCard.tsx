@@ -1,0 +1,780 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Offline-Capable Sales/CS Call Quality Scorecard Card for Mobile MeetingDetailScreen
+// (Initiative 4L-3, issue #13009).
+// Mounted below SpeakingStyleCard for non-viewer users (role !== 'viewer').
+// Computes a deterministic 0-100 score from already-loaded transcript, results, and links
+// (ZERO extra network calls, 100% AI-off & offline-safe), supports interactive 5-point
+// checklist overrides + private coaching note persisted offline-first in tenant-scoped
+// scorecardOfflineCache (invalidated on transcriptSignature change after redaction and
+// wiped on sign-out / org or user switch), clickable [mm:ss] jump via onJumpToSecond,
+// and 1-tap scrubbed coaching summary copy/share via sharePort.
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, Text, TextInput, View } from 'react-native';
+import type { SharePort } from '../../platform/share.ts';
+import { meetingsCache, session } from '../../runtime.ts';
+import {
+  Badge,
+  Banner,
+  Body,
+  ChoiceChip,
+  SecondaryButton,
+  SectionHeading,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import type { Locale } from '../approvals/format.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import type { MeetingResults, MeetingTranscriptSegment } from './model.ts';
+import {
+  getRegisteredScorecardOfflineCache,
+  SCORECARD_CACHE_MAX_NOTE_LEN,
+  type ScorecardOfflineCache,
+} from './scorecard-offline-cache.ts';
+import {
+  computeCallScorecard,
+  countCodePoints,
+  formatCallScorecardShareText,
+  SCORECARD_RUBRIC_IDS,
+  scorecardRubricLabel,
+  selectDefaultScorecardRubric,
+  truncateCodePointsSafe,
+  type ScorecardLinkInput,
+  type ScorecardManualOverride,
+  type ScorecardRubricId,
+} from './sme-templates-scorecard-model.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
+import { copyOrShareQuoteText } from './transcript-search.ts';
+
+export interface MobileCallScorecardCardProps {
+  meetingId: string;
+  meetingTitle: string;
+  summaryTemplate?: string | null;
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+  role: OrgRole;
+  locale: Locale;
+  transcriptSegments: readonly MeetingTranscriptSegment[];
+  results: MeetingResults | null;
+  links?: readonly ScorecardLinkInput[] | null;
+  transcriptSignature: string;
+  isReadOnly: boolean;
+  resultsRestricted?: boolean;
+  accessRevoked: boolean;
+  sharePort: SharePort;
+  scorecardCache?: ScorecardOfflineCache | null;
+  onJumpToSecond?: (seconds: number) => void;
+}
+
+function isSessionMatchingScope(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+): boolean {
+  if (!serverUrl.trim() || !orgSlug.trim() || !userId || !userId.trim()) return false;
+  if (typeof session?.state !== 'function' || typeof session?.boundUserId !== 'function') {
+    return true;
+  }
+  const st = session.state();
+  const bound = session.boundUserId();
+  return (
+    st.status === 'active' &&
+    st.serverUrl === serverUrl &&
+    st.orgSlug === orgSlug &&
+    typeof bound === 'string' &&
+    bound.trim() === userId.trim()
+  );
+}
+
+function readMeetingsEpoch(): number {
+  return typeof meetingsCache?.epoch === 'function' ? meetingsCache.epoch() : 0;
+}
+
+export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
+  const {
+    meetingId,
+    meetingTitle,
+    summaryTemplate = null,
+    serverUrl,
+    orgSlug,
+    userId,
+    role,
+    locale,
+    transcriptSegments,
+    results,
+    links = null,
+    transcriptSignature,
+    isReadOnly,
+    resultsRestricted = false,
+    accessRevoked,
+    sharePort,
+    onJumpToSecond,
+  } = props;
+
+  const palette = usePalette();
+  const isEn = locale === 'en';
+  const activeCache =
+    props.scorecardCache !== undefined
+      ? props.scorecardCache
+      : getRegisteredScorecardOfflineCache();
+
+  const normalizedUserId = typeof userId === 'string' ? userId.trim() : '';
+  const eligible =
+    role !== 'viewer' &&
+    !accessRevoked &&
+    !resultsRestricted &&
+    meetingId.trim().length > 0 &&
+    serverUrl.trim().length > 0 &&
+    orgSlug.trim().length > 0 &&
+    normalizedUserId.length > 0;
+
+  const defaultRubric = useMemo(
+    () =>
+      selectDefaultScorecardRubric({
+        meetingTitle,
+        summaryTemplate,
+        links,
+      }),
+    [meetingTitle, summaryTemplate, links],
+  );
+
+  const [selectedRubricId, setSelectedRubricId] = useState<ScorecardRubricId | null>(null);
+  const [overrides, setOverrides] = useState<Record<string, ScorecardManualOverride>>({});
+  const [coachingNote, setCoachingNote] = useState('');
+  const [saveFeedback, setSaveFeedback] = useState<{
+    tone: 'info' | 'warn' | 'danger';
+    text: string;
+  } | null>(null);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
+
+  const currentScopeKey = `${serverUrl}\u001f${orgSlug}\u001f${normalizedUserId}\u001f${meetingId}\u001f${transcriptSignature}`;
+  const mountedRef = useRef(true);
+  const scopeKeyRef = useRef(currentScopeKey);
+  const loadSeqRef = useRef(0);
+  const saveSeqRef = useRef(0);
+  const shareSeqRef = useRef(0);
+  const shareInFlightRef = useRef(false);
+  const observedEpochRef = useRef(readMeetingsEpoch());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      saveSeqRef.current += 1;
+      shareSeqRef.current += 1;
+      shareInFlightRef.current = false;
+    };
+  }, []);
+
+  // Reset state and rehydrate offline overrides/notes whenever scope or transcriptSignature changes
+  // (transcript redaction alters transcriptSignature, invalidating stale overrides & coaching note).
+  useEffect(() => {
+    scopeKeyRef.current = currentScopeKey;
+    loadSeqRef.current += 1;
+    saveSeqRef.current += 1;
+    shareSeqRef.current += 1;
+    shareInFlightRef.current = false;
+    observedEpochRef.current = readMeetingsEpoch();
+
+    setSelectedRubricId(null);
+    setOverrides({});
+    setCoachingNote('');
+    setSaveFeedback(null);
+    setShareBusy(false);
+    setShareFeedback(null);
+
+    if (!eligible || !activeCache || !isSessionMatchingScope(serverUrl, orgSlug, userId)) {
+      return;
+    }
+
+    const seq = loadSeqRef.current;
+    const startScope = currentScopeKey;
+    const startEpoch = observedEpochRef.current;
+
+    void activeCache
+      .loadMeetingScorecard({
+        serverUrl,
+        orgSlug,
+        userId: normalizedUserId,
+        meetingId,
+        transcriptSignature,
+      })
+      .then((entry) => {
+        if (
+          !mountedRef.current ||
+          scopeKeyRef.current !== startScope ||
+          loadSeqRef.current !== seq ||
+          readMeetingsEpoch() !== startEpoch ||
+          !isSessionMatchingScope(serverUrl, orgSlug, userId)
+        ) {
+          return;
+        }
+        if (entry) {
+          setSelectedRubricId(entry.rubricId);
+          setOverrides({ ...entry.overrides });
+          setCoachingNote(entry.coachingNote);
+        }
+      })
+      .catch(() => undefined);
+  }, [
+    currentScopeKey,
+    eligible,
+    activeCache,
+    serverUrl,
+    orgSlug,
+    userId,
+    normalizedUserId,
+    meetingId,
+    transcriptSignature,
+  ]);
+
+  // Immediately clear local state on sign-out, org switch, user switch, or epoch bump.
+  useEffect(() => {
+    if (typeof session?.subscribe !== 'function') return;
+    return session.subscribe(() => {
+      const curEpoch = readMeetingsEpoch();
+      const epochChanged = curEpoch !== observedEpochRef.current;
+      observedEpochRef.current = curEpoch;
+      if (epochChanged || !isSessionMatchingScope(serverUrl, orgSlug, userId)) {
+        loadSeqRef.current += 1;
+        saveSeqRef.current += 1;
+        shareSeqRef.current += 1;
+        shareInFlightRef.current = false;
+        if (mountedRef.current) {
+          setSelectedRubricId(null);
+          setOverrides({});
+          setCoachingNote('');
+          setSaveFeedback(null);
+          setShareBusy(false);
+          setShareFeedback(null);
+        }
+      }
+    });
+  }, [serverUrl, orgSlug, userId]);
+
+  const effectiveRubricId = selectedRubricId ?? defaultRubric.rubricId;
+
+  const scorecard = useMemo(
+    () =>
+      computeCallScorecard({
+        rubricId: effectiveRubricId,
+        transcriptSegments,
+        results,
+        links,
+        overrides,
+        locale,
+      }),
+    [effectiveRubricId, transcriptSegments, results, links, overrides, locale],
+  );
+
+  if (!eligible) {
+    return null;
+  }
+
+  function persistState(
+    nextRubricId: ScorecardRubricId | null,
+    nextOverrides: Record<string, ScorecardManualOverride>,
+    nextNote: string,
+    announceSaved: boolean,
+  ) {
+    if (!activeCache || !isSessionMatchingScope(serverUrl, orgSlug, userId)) {
+      if (announceSaved) {
+        setSaveFeedback({
+          tone: 'info',
+          text: isEn
+            ? 'Updated in current session.'
+            : 'Đã cập nhật trong phiên hiện tại.',
+        });
+      }
+      return;
+    }
+
+    const startScope = currentScopeKey;
+    const startMeetingsEpoch = readMeetingsEpoch();
+    const expectedCacheEpoch = activeCache.epoch();
+    const seq = ++saveSeqRef.current;
+
+    void activeCache
+      .saveMeetingScorecard({
+        serverUrl,
+        orgSlug,
+        userId: normalizedUserId,
+        meetingId,
+        transcriptSignature,
+        rubricId: nextRubricId,
+        overrides: nextOverrides,
+        coachingNote: nextNote,
+        savedAt: Date.now(),
+        expectedEpoch: expectedCacheEpoch,
+        isSessionStillActive: () =>
+          mountedRef.current &&
+          scopeKeyRef.current === startScope &&
+          readMeetingsEpoch() === startMeetingsEpoch &&
+          isSessionMatchingScope(serverUrl, orgSlug, userId),
+      })
+      .then(() => {
+        if (
+          !mountedRef.current ||
+          scopeKeyRef.current !== startScope ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
+        if (announceSaved) {
+          setSaveFeedback({
+            tone: 'info',
+            text: isEn
+              ? 'Saved offline on this device (tenant-isolated).'
+              : 'Đã lưu ngoại tuyến trên máy (tách riêng theo doanh nghiệp).',
+          });
+        }
+      })
+      .catch(() => {
+        if (
+          !mountedRef.current ||
+          scopeKeyRef.current !== startScope ||
+          saveSeqRef.current !== seq
+        ) {
+          return;
+        }
+        setSaveFeedback({
+          tone: 'danger',
+          text: isEn
+            ? 'Could not save offline right now.'
+            : 'Chưa lưu được bản ghi ngoại tuyến lúc này.',
+        });
+      });
+  }
+
+  function handleSelectRubric(rubricId: ScorecardRubricId) {
+    setSelectedRubricId(rubricId);
+    setSaveFeedback(null);
+    setShareFeedback(null);
+    persistState(rubricId, overrides, coachingNote, false);
+  }
+
+  function handleToggleOverride(criterionId: string, nextValue: ScorecardManualOverride) {
+    const nextOverrides: Record<string, ScorecardManualOverride> = { ...overrides };
+    if (nextOverrides[criterionId] === nextValue) {
+      delete nextOverrides[criterionId];
+    } else {
+      nextOverrides[criterionId] = nextValue;
+    }
+    setOverrides(nextOverrides);
+    setShareFeedback(null);
+    persistState(selectedRubricId, nextOverrides, coachingNote, true);
+  }
+
+  function handleNoteChange(raw: string) {
+    const capped =
+      countCodePoints(raw) > SCORECARD_CACHE_MAX_NOTE_LEN
+        ? truncateCodePointsSafe(raw, SCORECARD_CACHE_MAX_NOTE_LEN)
+        : raw;
+    setCoachingNote(capped);
+    setSaveFeedback(null);
+  }
+
+  function handleSaveNote() {
+    setShareFeedback(null);
+    persistState(selectedRubricId, overrides, coachingNote, true);
+  }
+
+  async function handleShareScorecard() {
+    if (
+      !mountedRef.current ||
+      shareInFlightRef.current ||
+      shareBusy ||
+      !isSessionMatchingScope(serverUrl, orgSlug, userId)
+    ) {
+      return;
+    }
+    const text = formatCallScorecardShareText({
+      meetingTitle,
+      scorecard,
+      coachingNote,
+      locale,
+    });
+    if (!text) return;
+
+    const startScope = currentScopeKey;
+    const startEpoch = readMeetingsEpoch();
+    const seq = ++shareSeqRef.current;
+    shareInFlightRef.current = true;
+    setShareBusy(true);
+    setShareFeedback(null);
+
+    try {
+      const outcome = await copyOrShareQuoteText(
+        text,
+        sharePort,
+        sanitizeHermesDisplayLine(
+          isEn ? 'Call Quality Scorecard' : 'Bảng chấm điểm cuộc họp',
+        ),
+      );
+      if (
+        !mountedRef.current ||
+        scopeKeyRef.current !== startScope ||
+        shareSeqRef.current !== seq ||
+        readMeetingsEpoch() !== startEpoch ||
+        !isSessionMatchingScope(serverUrl, orgSlug, userId)
+      ) {
+        return;
+      }
+      if (outcome === 'copied') {
+        setShareFeedback({
+          tone: 'info',
+          text: isEn
+            ? 'Copied scrubbed coaching summary.'
+            : 'Đã sao chép bản chấm điểm (đã ẩn dữ liệu nhạy cảm).',
+        });
+      } else if (outcome === 'shared') {
+        setShareFeedback({
+          tone: 'info',
+          text: isEn
+            ? 'Shared scrubbed coaching summary.'
+            : 'Đã chia sẻ bản chấm điểm (đã ẩn dữ liệu nhạy cảm).',
+        });
+      } else if (outcome === 'unavailable') {
+        setShareFeedback({
+          tone: 'danger',
+          text: isEn
+            ? 'Sharing is unavailable on this device.'
+            : 'Thiết bị hiện không hỗ trợ chia sẻ.',
+        });
+      }
+    } finally {
+      if (shareSeqRef.current === seq) {
+        shareInFlightRef.current = false;
+        if (mountedRef.current && scopeKeyRef.current === startScope) {
+          setShareBusy(false);
+        }
+      }
+    }
+  }
+
+  const scoreTone: 'success' | 'info' | 'warn' | 'danger' =
+    scorecard.score >= 85
+      ? 'success'
+      : scorecard.score >= 70
+        ? 'info'
+        : scorecard.score >= 50
+          ? 'warn'
+          : 'danger';
+  const noteCharCount = countCodePoints(coachingNote);
+
+  return (
+    <View
+      testID="mobile-call-scorecard-card"
+      style={[
+        styles.card,
+        {
+          borderColor: palette.border,
+          backgroundColor: palette.surface,
+          gap: 10,
+        },
+      ]}
+    >
+      <View style={styles.row}>
+        <SectionHeading>
+          {isEn ? 'Call Quality Scorecard' : 'Chấm điểm chất lượng cuộc gọi'}
+        </SectionHeading>
+        <View style={styles.actionsRow}>
+          <Badge
+            label={`${scorecard.score}/100 · ${scorecard.grade}`}
+            tone={scoreTone}
+          />
+          {isReadOnly ? (
+            <Badge label={isEn ? 'Offline' : 'Ngoại tuyến'} tone="warn" />
+          ) : null}
+        </View>
+      </View>
+
+      <Body tone="muted">
+        {isEn
+          ? `${scorecard.rubricLabel}: ${scorecard.passedCount}/${scorecard.totalCriteria} criteria met (${scorecard.gradeLabel}). Deterministic from loaded transcript & minutes.`
+          : `${scorecard.rubricLabel}: đạt ${scorecard.passedCount}/${scorecard.totalCriteria} tiêu chí (${scorecard.gradeLabel}). Tự chấm từ bản ghi đã tải, hoạt động cả khi tắt AI.`}
+      </Body>
+
+      <View
+        accessibilityRole="radiogroup"
+        accessibilityLabel={isEn ? 'Scorecard rubric' : 'Chọn bộ tiêu chí chấm điểm'}
+        style={styles.actionsRow}
+      >
+        {SCORECARD_RUBRIC_IDS.map((rId) => {
+          const rLabel = scorecardRubricLabel(rId, locale);
+          return (
+            <ChoiceChip
+              key={rId}
+              label={rLabel}
+              accessibilityLabel={
+                isEn ? `Select rubric ${rLabel}` : `Chọn bộ tiêu chí ${rLabel}`
+              }
+              selected={effectiveRubricId === rId}
+              onPress={() => handleSelectRubric(rId)}
+            />
+          );
+        })}
+      </View>
+
+      <View style={{ gap: 8 }}>
+        {scorecard.criteria.map((criterion) => {
+          const isPass = criterion.effectiveStatus === 'pass';
+          const isManualPass = criterion.override === 'pass';
+          const isManualNeedsWork = criterion.override === 'needs_work';
+          return (
+            <View
+              key={criterion.id}
+              testID={`scorecard-criterion-${criterion.id}`}
+              style={{
+                borderWidth: 1,
+                borderColor: palette.border,
+                borderRadius: 10,
+                padding: 10,
+                backgroundColor: palette.background,
+                gap: 6,
+              }}
+            >
+              <View style={styles.row}>
+                <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                  {criterion.label}
+                </Text>
+                <Badge
+                  label={`${criterion.earnedPoints}/${criterion.weight}`}
+                  tone={isPass ? 'success' : 'warn'}
+                />
+              </View>
+
+              <View style={styles.actionsRow}>
+                <Badge
+                  label={
+                    isPass
+                      ? isEn
+                        ? 'Pass'
+                        : 'Đạt'
+                      : isEn
+                        ? 'Needs work'
+                        : 'Cần bổ sung'
+                  }
+                  tone={isPass ? 'success' : 'warn'}
+                />
+                {criterion.override ? (
+                  <Badge
+                    label={isEn ? 'Manual override' : 'Đã chỉnh tay'}
+                    tone="info"
+                  />
+                ) : null}
+                {criterion.clockLabel && criterion.jumpSeconds !== null && onJumpToSecond ? (
+                  <Pressable
+                    testID={`scorecard-jump-${criterion.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      isEn
+                        ? `Jump to ${criterion.clockLabel} for ${criterion.label}`
+                        : `Nhảy tới mốc ${criterion.clockLabel} cho tiêu chí ${criterion.label}`
+                    }
+                    onPress={() => onJumpToSecond(criterion.jumpSeconds!)}
+                    style={{
+                      minHeight: 48,
+                      minWidth: 48,
+                      paddingHorizontal: 10,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: palette.border,
+                      backgroundColor: palette.badgeBg,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '700',
+                        fontVariant: ['tabular-nums'],
+                        color: palette.badgeText,
+                      }}
+                    >
+                      {criterion.clockLabel}
+                    </Text>
+                  </Pressable>
+                ) : criterion.clockLabel ? (
+                  <Badge label={criterion.clockLabel} tone="info" />
+                ) : null}
+              </View>
+
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {criterion.evidenceSnippet || criterion.hint}
+              </Text>
+
+              <View style={styles.actionsRow}>
+                <Pressable
+                  testID={`scorecard-override-pass-${criterion.id}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isEn
+                      ? `Mark ${criterion.label} as Pass`
+                      : `Đánh dấu Đạt cho ${criterion.label}`
+                  }
+                  accessibilityState={{ selected: isManualPass }}
+                  onPress={() => handleToggleOverride(criterion.id, 'pass')}
+                  style={{
+                    minHeight: 48,
+                    minWidth: 48,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: isManualPass ? palette.primary : palette.border,
+                    backgroundColor: isManualPass ? palette.primary : palette.surface,
+                    paddingHorizontal: 14,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 14,
+                      fontWeight: '600',
+                      color: isManualPass ? palette.primaryText : palette.text,
+                    }}
+                  >
+                    {isEn ? 'Pass' : 'Đạt'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  testID={`scorecard-override-needs-work-${criterion.id}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isEn
+                      ? `Mark ${criterion.label} as Needs work`
+                      : `Đánh dấu Cần bổ sung cho ${criterion.label}`
+                  }
+                  accessibilityState={{ selected: isManualNeedsWork }}
+                  onPress={() => handleToggleOverride(criterion.id, 'needs_work')}
+                  style={{
+                    minHeight: 48,
+                    minWidth: 48,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: isManualNeedsWork ? palette.warning : palette.border,
+                    backgroundColor: isManualNeedsWork ? palette.warningBg : palette.surface,
+                    paddingHorizontal: 14,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 14,
+                      fontWeight: '600',
+                      color: isManualNeedsWork ? palette.warning : palette.text,
+                    }}
+                  >
+                    {isEn ? 'Needs work' : 'Cần bổ sung'}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          );
+        })}
+      </View>
+
+      <View style={{ gap: 6 }}>
+        <View style={styles.row}>
+          <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+            {isEn ? 'Private coaching note (offline)' : 'Ghi chú huấn luyện riêng (lưu trên máy)'}
+          </Text>
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {`${noteCharCount}/${SCORECARD_CACHE_MAX_NOTE_LEN}`}
+          </Text>
+        </View>
+
+        <TextInput
+          testID="scorecard-coaching-note-input"
+          accessibilityLabel={
+            isEn ? 'Private coaching note' : 'Nhập ghi chú huấn luyện riêng cho cuộc họp'
+          }
+          value={coachingNote}
+          onChangeText={handleNoteChange}
+          onBlur={handleSaveNote}
+          multiline
+          maxLength={SCORECARD_CACHE_MAX_NOTE_LEN}
+          placeholder={
+            isEn
+              ? 'Key coaching takeaway for next call...'
+              : 'Ghi nhanh điểm cần cải thiện cho cuộc gọi tiếp theo...'
+          }
+          placeholderTextColor={palette.muted}
+          style={[
+            styles.input,
+            {
+              minHeight: 72,
+              borderColor: palette.border,
+              color: palette.text,
+              backgroundColor: palette.background,
+              textAlignVertical: 'top',
+            },
+          ]}
+        />
+
+        <View style={styles.actionsRow}>
+          <SecondaryButton
+            label={isEn ? 'Save note offline' : 'Lưu ghi chú'}
+            accessibilityLabel={
+              isEn
+                ? 'Save private coaching note offline'
+                : 'Lưu ghi chú huấn luyện ngoại tuyến trên máy'
+            }
+            onPress={handleSaveNote}
+          />
+          <SecondaryButton
+            label={isEn ? 'Share scorecard' : 'Chia sẻ chấm điểm'}
+            accessibilityLabel={
+              isEn
+                ? 'Copy or share scrubbed call scorecard summary'
+                : 'Sao chép hoặc chia sẻ tóm tắt chấm điểm đã ẩn dữ liệu nhạy cảm'
+            }
+            busy={shareBusy}
+            disabled={shareBusy}
+            onPress={() => void handleShareScorecard()}
+          />
+        </View>
+      </View>
+
+      {saveFeedback ? (
+        <Banner
+          tone={saveFeedback.tone}
+          accessibilityRole="alert"
+          accessibilityLiveRegion={saveFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+        >
+          <Body
+            tone={
+              saveFeedback.tone === 'danger'
+                ? 'danger'
+                : saveFeedback.tone === 'warn'
+                  ? 'warning'
+                  : 'normal'
+            }
+          >
+            {saveFeedback.text}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {shareFeedback ? (
+        <Banner
+          tone={shareFeedback.tone}
+          accessibilityRole="alert"
+          accessibilityLiveRegion={shareFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+        >
+          <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+            {shareFeedback.text}
+          </Body>
+        </Banner>
+      ) : null}
+    </View>
+  );
+}

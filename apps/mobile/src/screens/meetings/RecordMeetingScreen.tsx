@@ -54,6 +54,15 @@ import { formatFileSize } from '../capture/validation.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { loadMeetingLinkTargets } from './actions.ts';
 import { PreRecordBriefCard } from './PreMeetingBriefSheet.tsx';
+import { MobileSmeTemplatePickerCard } from './MobileSmeTemplatePickerCard.tsx';
+import {
+  buildSmeTemplateNoteScaffold,
+  countCodePoints,
+  getSmeQuickTemplate,
+  smeQuickTemplateLabel,
+  truncateCodePointsSafe,
+  type SmeQuickTemplateId,
+} from './sme-templates-scorecard-model.ts';
 import {
   meetingVisibilityLabelKey,
   type MeetingLinkTargetOption,
@@ -355,6 +364,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [language, setLanguage] = useState<MeetingLanguage>(locale === 'en' ? 'en' : 'vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   const [summaryTemplate, setSummaryTemplate] = useState<BuiltInSummaryTemplate>(DEFAULT_SUMMARY_TEMPLATE);
+  const [selectedSmeTemplateId, setSelectedSmeTemplateId] = useState<SmeQuickTemplateId | null>(null);
+  const [smeScaffoldFeedback, setSmeScaffoldFeedback] = useState<{
+    tone: 'info' | 'warn';
+    text: string;
+  } | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | null>(null);
@@ -654,6 +668,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setConsentConfirmed(false);
     setConsentMethod(null);
     setMomentFeedback(null);
+    setSmeScaffoldFeedback(null);
+    setSelectedSmeTemplateId(null);
     setLiveNotesFilter('all');
     setLastRemovedNote(null);
     setRehydratedFromOffline(false);
@@ -980,6 +996,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       (restoredPartyId !== null && selectedPartyId === restoredPartyId))
       ? selectedPartyId
       : null;
+  const effectiveProjectName =
+    effectiveProjectId
+      ? (projectTargets.find((p) => p.id === effectiveProjectId)?.name ?? null)
+      : null;
   const effectivePartyName =
     effectivePartyId
       ? (partyTargets.find((p) => p.id === effectivePartyId)?.name ?? null)
@@ -989,6 +1009,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     const prev = prevScopeKeyRef.current;
     prevScopeKeyRef.current = scopeKey;
     setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
+    setSelectedSmeTemplateId(null);
+    setSmeScaffoldFeedback(null);
     setSelectedProjectId(null);
     setSelectedPartyId(null);
     noteDraftRef.current = '';
@@ -1350,10 +1372,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         recoveredOfflineNotes !== null && recoveredCarryoverAccepted
           ? recoveredOfflineNotes.pendingNotes
           : [];
-      const carriedDraft =
+      const preInsertedDraft = noteDraftRef.current;
+      const recoveredDraft =
         recoveredOfflineNotes !== null && recoveredCarryoverAccepted
           ? recoveredOfflineNotes.draftText
           : '';
+      const carriedDraft =
+        recoveredDraft.length > 0 && preInsertedDraft.trim().length > 0
+          ? recoveredDraft.includes(preInsertedDraft.trim())
+            ? recoveredDraft
+            : truncateCodePointsSafe(`${recoveredDraft}\n\n${preInsertedDraft}`, NOTES_BODY_MAX)
+          : recoveredDraft || preInsertedDraft;
       const startedAtMs = Date.now();
       localNotesMutationSeqRef.current += 1;
       rehydrateReqSeqRef.current += 1;
@@ -1493,6 +1522,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setNoteDraft('');
     setNoteError(null);
     setMomentFeedback(null);
+    setSmeScaffoldFeedback(null);
+    setSelectedSmeTemplateId(null);
     setLiveNotesFilter('all');
     setLastRemovedNote(null);
     setRehydratedFromOffline(false);
@@ -2369,6 +2400,65 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     }
   }
 
+  function handleSelectSmeTemplate(
+    templateId: SmeQuickTemplateId,
+    builtInTemplate: BuiltInSummaryTemplate,
+  ) {
+    setSelectedSmeTemplateId(templateId);
+    setSummaryTemplate(builtInTemplate);
+    setSmeScaffoldFeedback(null);
+  }
+
+  function handleInsertSmeTemplateScaffold(templateId: SmeQuickTemplateId) {
+    const tpl = getSmeQuickTemplate(templateId);
+    setSelectedSmeTemplateId(templateId);
+    setSummaryTemplate(tpl.builtInTemplate);
+    const outcome = buildSmeTemplateNoteScaffold({
+      existingDraft: noteDraftRef.current,
+      templateId,
+      locale,
+      maxChars: NOTES_BODY_MAX,
+    });
+    const label = smeQuickTemplateLabel(tpl, locale);
+    if (outcome.alreadyPresent) {
+      setSmeScaffoldFeedback({
+        tone: 'info',
+        text:
+          locale === 'en'
+            ? `Note scaffold "${label}" is already in your draft.`
+            : `Khung ghi chú "${label}" đã có sẵn trong bản nháp.`,
+      });
+      return;
+    }
+    if (outcome.limitReached) {
+      setSmeScaffoldFeedback({
+        tone: 'warn',
+        text:
+          locale === 'en'
+            ? `Draft notes reached the ${NOTES_BODY_MAX}-character limit.`
+            : `Bản nháp ghi chú đã gần đủ ${NOTES_BODY_MAX} ký tự, không thể chèn thêm.`,
+      });
+      return;
+    }
+    localNotesMutationSeqRef.current += 1;
+    draftUserEditedRef.current = true;
+    draftHydratedRef.current = true;
+    noteDraftRef.current = outcome.draft;
+    setNoteDraft(outcome.draft);
+    setNoteError(null);
+    const live = activeStore.get();
+    if (live && recordingBelongsTo(live, scopeIdentityRef.current)) {
+      void persistLiveNotesNow(live, outcome.draft);
+    }
+    setSmeScaffoldFeedback({
+      tone: outcome.truncated ? 'warn' : 'info',
+      text:
+        locale === 'en'
+          ? `Inserted "${label}" note scaffold into draft notes.`
+          : `Đã chèn khung ghi chú "${label}" vào bản nháp (tự mang vào khi bắt đầu ghi âm).`,
+    });
+  }
+
   function handleChangeNoteDraft(nextDraft: string) {
     localNotesMutationSeqRef.current += 1;
     draftUserEditedRef.current = true;
@@ -2944,6 +3034,22 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               })}
             </View>
           </View>
+
+          <MobileSmeTemplatePickerCard
+            title={title}
+            projectName={effectiveProjectName}
+            customerName={effectivePartyName}
+            hasProject={effectiveProjectId !== null}
+            hasCustomer={effectivePartyId !== null}
+            selectedTemplateId={selectedSmeTemplateId}
+            activeBuiltInTemplate={summaryTemplate}
+            noteDraftLength={countCodePoints(noteDraft)}
+            locale={locale}
+            disabled={busyAction !== null}
+            scaffoldFeedback={smeScaffoldFeedback}
+            onSelectTemplate={handleSelectSmeTemplate}
+            onInsertScaffold={handleInsertSmeTemplateScaffold}
+          />
 
           <LinkTargetPicker
             label={t('meetings.record.projectPickerLabel')}
