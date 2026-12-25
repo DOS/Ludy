@@ -5,7 +5,7 @@
 // human-reviewed 1-to-1 reminder send, and monthly birthday campaign draft (draft only; never auto-sends).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   LIFECYCLE_DEFAULT_VOUCHER_PERCENT,
@@ -68,6 +68,7 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
   const [messageSubject, setMessageSubject] = useState('');
   const [messageBody, setMessageBody] = useState('');
   const [messageDraftMeta, setMessageDraftMeta] = useState<LifecycleSuggestMessageResult | null>(null);
+  const messageDraftReqRef = useRef(0);
 
   // Monthly birthday campaign draft dialog state (draft only; human approves before send)
   const [campaignOpen, setCampaignOpen] = useState(false);
@@ -173,6 +174,7 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
 
   const suggestMessage = useMutation({
     mutationFn: (vars: {
+      requestId: number;
       item: LifecycleDueItem;
       promoCodeId: string | null;
       checkoutSlug: string | null;
@@ -185,7 +187,8 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
         checkoutSlug: vars.checkoutSlug,
         locale: localeCode,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
+      if (vars.requestId !== messageDraftReqRef.current) return;
       setMessageDraftMeta(res);
       setMessageSubject(res.subject);
       setMessageBody(res.body);
@@ -212,6 +215,7 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
     },
     onSuccess: () => {
       const targetName = messageItem?.partyName ?? '';
+      messageDraftReqRef.current += 1;
       setMessageItem(null);
       setMessageDraftMeta(null);
       setNotice(t('messageSentResult', { name: targetName }));
@@ -240,6 +244,8 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
     const promoId = issued?.promoCodeId ?? item.existingPromoCodeId ?? null;
     // Party-restricted personal vouchers apply on staff quotes/orders, never on unauthenticated public /p/<slug> checkouts.
     const defaultSlug = promoId ? '' : (item.suggestedCheckoutSlug ?? '');
+    const requestId = messageDraftReqRef.current + 1;
+    messageDraftReqRef.current = requestId;
     setMessageItem(item);
     setMessagePromoId(promoId);
     setMessageCheckoutSlug(defaultSlug);
@@ -249,6 +255,7 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
     sendReminder.reset();
     suggestMessage.reset();
     suggestMessage.mutate({
+      requestId,
       item,
       promoCodeId: promoId,
       checkoutSlug: defaultSlug || null,
@@ -270,6 +277,14 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const checkoutSlugs = dueQuery.data?.availableCheckoutSlugs ?? [];
   const mutationError = issueVoucher.error ?? enrollSequence.error ?? snooze.error;
+
+  useEffect(() => {
+    if (!dueQuery.data || offset === 0) return;
+    if (offset >= totalCount) {
+      const lastValidOffset = totalCount > 0 ? Math.floor((totalCount - 1) / pageSize) * pageSize : 0;
+      setOffset(lastValidOffset);
+    }
+  }, [dueQuery.data, offset, totalCount, pageSize]);
 
   return (
     <section
@@ -536,7 +551,7 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
         </ul>
       )}
 
-      {totalCount > pageSize && (
+      {(totalCount > pageSize || offset > 0) && (
         <div
           className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground"
           data-testid="lifecycle-pagination"
@@ -576,6 +591,7 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
         open={messageItem !== null}
         onOpenChange={(open) => {
           if (!open) {
+            messageDraftReqRef.current += 1;
             setMessageItem(null);
             setMessageDraftMeta(null);
           }
@@ -619,8 +635,11 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
                     value={messageCheckoutSlug}
                     onChange={(e) => {
                       const nextSlug = e.target.value;
+                      const requestId = messageDraftReqRef.current + 1;
+                      messageDraftReqRef.current = requestId;
                       setMessageCheckoutSlug(nextSlug);
                       suggestMessage.mutate({
+                        requestId,
                         item: messageItem,
                         promoCodeId: messagePromoId,
                         checkoutSlug: nextSlug || null,

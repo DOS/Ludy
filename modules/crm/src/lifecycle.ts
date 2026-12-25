@@ -1332,6 +1332,43 @@ export const lifecycleEnrollSequence = defineCommand({
 
     const verified = await resolveVerifiedLifecycleCycle(ctx, party.canonicalId, input);
 
+    // Serialize concurrent enrollments across the canonical merge cluster before calling email.sequence.enroll
+    // so two staff members cannot enroll the same lifecycle cycle into two different sequences.
+    const existingEnrollRes = await sql<{
+      id: string;
+      action_kind: LifecycleActionKind;
+      sequence_id: string | null;
+    }>`
+      SELECT lr.id, lr.action_kind, lr.sequence_id
+      FROM ludy_crm.lifecycle_reminder lr
+      JOIN ludy_kernel.party lrp
+        ON lrp.org_id = lr.org_id
+       AND lrp.id = lr.party_id
+      WHERE lr.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(lrp.duplicate_of, lrp.id) = ${party.canonicalId}::uuid
+        AND lr.kind = ${input.kind}
+        AND lr.cycle_key = ${verified.cycleKey}
+      ORDER BY
+        (lr.action_kind = 'sequence_enrolled') DESC,
+        (lr.sequence_id IS NOT NULL) DESC,
+        lr.updated_at DESC
+      FOR UPDATE OF lr
+    `.execute(ctx.trx);
+    const existingEnrolled = existingEnrollRes.rows.find(
+      (r) => r.action_kind === 'sequence_enrolled' || r.sequence_id !== null,
+    );
+    if (existingEnrolled) {
+      if (existingEnrolled.sequence_id === input.sequenceId) {
+        return zLifecycleEnrollSequenceResult.parse({
+          reminderId: existingEnrolled.id,
+          sequenceId: input.sequenceId,
+          enrolled: true,
+          alreadyEnrolled: true,
+        });
+      }
+      throw new DomainError('LIFECYCLE_ALREADY_ENROLLED', 409, 'Khách hàng đã được đưa vào chuỗi Email cho kỳ này');
+    }
+
     const cpResolved = await resolveEmailSequenceContactPoint(
       ctx,
       input.sequenceId,

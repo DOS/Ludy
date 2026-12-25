@@ -8602,7 +8602,7 @@ export const personalDataErase = defineCommand({
          RETURNING o.body_text IS NOT NULL AS body_text`.execute(ctx.trx);
       add('ludy_kernel.inbound_message.from_address', inbound.length);
       add('ludy_kernel.inbound_message.body_text', inbound.filter((m) => m.body_text).length);
-      // Scrub any remaining gift card / service pack reminder mails matched directly by recipient address (e.g. if party.email changed after sending; #12629, #12506).
+      // Scrub any remaining gift card / service pack / lifecycle reminder mails matched directly by recipient address (e.g. if party.email changed after sending; #12629, #12506, #12846).
       const { rows: clearedCrmReminderMailsByEmail } = await sql<{
         had_payload: boolean;
         had_subject: boolean;
@@ -8618,7 +8618,7 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = m.org_id
            AND o.id = m.id
            AND m.org_id = ${ctx.orgId}::uuid
-           AND m.source IN ('crm.gift_card.send_expiry_reminder', 'crm.service_pack.send_renewal')
+           AND m.source IN ('crm.gift_card.send_expiry_reminder', 'crm.service_pack.send_renewal', 'crm.lifecycle.send_reminder')
            AND ${match('email', 'm.to_address') ?? never}
         RETURNING o.payload IS NOT NULL AS had_payload,
                   o.subject IS NOT NULL AS had_subject,
