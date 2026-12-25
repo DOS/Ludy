@@ -926,6 +926,26 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_legal',
     reason: 'Append-only accountant explanation for a tax risk audit finding, kept with the books by law (Accounting Law 88/2015, Art. 41) (#8645)',
   },
+  'ludy_finance.period_review_query.subject': {
+    kind: 'free_text',
+    handling: 'keep_legal',
+    reason: 'External accountant period review query subject tied to books periods/vouchers, kept with the books by law (Accounting Law 88/2015, Art. 41) (#12905)',
+  },
+  'ludy_finance.period_review_query.question': {
+    kind: 'free_text',
+    handling: 'keep_legal',
+    reason: 'External accountant period review query details tied to books periods/vouchers, kept with the books by law (Accounting Law 88/2015, Art. 41) (#12905)',
+  },
+  'ludy_finance.period_review_query.replies': {
+    kind: 'free_text',
+    handling: 'keep_legal',
+    reason: 'Structured period review query replies between business and external accountant, kept with the books by law (Accounting Law 88/2015, Art. 41) (#12905)',
+  },
+  'ludy_finance.period_review_signoff.notes': {
+    kind: 'free_text',
+    handling: 'keep_legal',
+    reason: 'Per-entity external accountant period review sign-off notes, kept with the books by law (Accounting Law 88/2015, Art. 41) (#12905)',
+  },
   // Free text that can name a person (#1948): searched for the value anywhere inside it. Social's posts and comments
   // are left out while Social is paused (decision D5).
   'ludy_kernel.activity.summary': {
