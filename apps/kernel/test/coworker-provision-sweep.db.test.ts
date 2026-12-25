@@ -994,5 +994,47 @@ suite('org provisioning sweep (#7278)', () => {
         SELECT coworker_key, action, external_agent_id FROM ludy_kernel.coworker_provision_due_roles(7, 20) WHERE org_id = ${org}::uuid AND coworker_key = 'gm'`.execute(workerDb)
     ).rows;
     expect(pendingDue).toEqual([{ coworker_key: 'gm', action: 'remove', external_agent_id: null }]);
+
+    // Re-enabling a disabled row that still holds old ids followed by a POST timeout clears old ids to null (preparing, never "active" on a dead agent).
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id, external_grant_id)
+       VALUES ($1, 'finance', 'disabled', 'agent-dead-ly', 'grant-dead-ly')
+       ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = 'disabled', external_agent_id = 'agent-dead-ly', external_grant_id = 'grant-dead-ly'`,
+      [org],
+    );
+    const timeoutErr = new Error('timed out');
+    timeoutErr.name = 'TimeoutError';
+    nextFailure = timeoutErr;
+    const timeoutEnable = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(timeoutEnable.status).toBe(200);
+    expect(await timeoutEnable.json()).toMatchObject({
+      entitlement: { coworkerKey: 'finance', status: 'active', externalAgentId: null, externalGrantId: null },
+    });
+
+    // Definitive refusals (402 payment_required and 409 provision_limit_reached) compensate the intent row back to disabled and return an error.
+    for (const refusal of [
+      new ExternalAgentHttpError(402, 'no payment', { errorCode: 'payment_required', retryable: false }),
+      new ExternalAgentHttpError(409, 'limit reached', { errorCode: 'provision_limit_reached', retryable: false }),
+    ]) {
+      await sqlAdmin(
+        `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL WHERE org_id = $1 AND coworker_key = 'finance'`,
+        [org],
+      );
+      nextFailure = refusal;
+      const refusedRes = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'active' }),
+      });
+      expect(refusedRes.status).toBe(422);
+      const afterRefusal = (
+        await sqlAdmin<{ status: string }>(`SELECT status FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`, [org])
+      ).rows[0];
+      expect(afterRefusal).toEqual({ status: 'disabled' });
+    }
   });
 });

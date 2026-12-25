@@ -461,48 +461,65 @@ export const coworkerProvisionRecord = defineCommand({
       return { recorded: row !== undefined };
     }
     const targetAgentId = input.externalAgentId ?? null;
-    let clearQuery = ctx.trx
-      .updateTable('ludy_kernel.org_coworker_entitlement')
-      .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
-      .where('org_id', '=', ctx.orgId)
-      .where('coworker_key', '=', input.coworkerKey);
     if (targetAgentId !== null) {
-      clearQuery = clearQuery.where('external_agent_id', '=', targetAgentId);
-    } else {
-      clearQuery = clearQuery.where('external_agent_id', 'is', null).where('removal_pending', '=', true);
-    }
-    const cleared = await clearQuery
-      // A disabled row, or any row of an org that is offboarding (it is leaving, so its agent is ended whatever the row says; the row's status is not touched).
-      .where((eb) =>
-        eb.or([
-          eb('status', '=', 'disabled'),
-          eb.exists(eb.selectFrom('ludy_kernel.tenant as t').select('t.org_id').whereRef('t.org_id', '=', 'ludy_kernel.org_coworker_entitlement.org_id').where('t.status', '=', 'offboarding')),
-        ]),
-      )
-      .returning('id')
-      .executeTakeFirst();
-    if (cleared !== undefined) {
-      ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: true });
-      return { recorded: true };
-    }
-    // If an admin concurrently re-enabled this row pointing at the exact agent we just deleted, reset its ids (keeping status = 'active') so the next sweep re-provisions a fresh live agent.
-    if (input.resetActiveIfDeleted === true && targetAgentId !== null) {
-      const reset = await ctx.trx
+      const cleared = await ctx.trx
         .updateTable('ludy_kernel.org_coworker_entitlement')
         .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
         .where('org_id', '=', ctx.orgId)
         .where('coworker_key', '=', input.coworkerKey)
-        .where('status', '=', 'active')
         .where('external_agent_id', '=', targetAgentId)
+        // A disabled row, or any row of an org that is offboarding (it is leaving, so its agent is ended whatever the row says; the row's status is not touched).
+        .where((eb) =>
+          eb.or([
+            eb('status', '=', 'disabled'),
+            eb.exists(eb.selectFrom('ludy_kernel.tenant as t').select('t.org_id').whereRef('t.org_id', '=', 'ludy_kernel.org_coworker_entitlement.org_id').where('t.status', '=', 'offboarding')),
+          ]),
+        )
         .returning('id')
         .executeTakeFirst();
-      if (reset !== undefined) {
-        ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: true, active_deleted_agent_reset: true });
+      if (cleared !== undefined) {
+        ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: true });
         return { recorded: true };
       }
+      // If an admin concurrently re-enabled this row pointing at the exact agent we just deleted, reset its ids (keeping status = 'active') so the next sweep re-provisions a fresh live agent.
+      if (input.resetActiveIfDeleted === true) {
+        const reset = await ctx.trx
+          .updateTable('ludy_kernel.org_coworker_entitlement')
+          .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('coworker_key', '=', input.coworkerKey)
+          .where('status', '=', 'active')
+          .where('external_agent_id', '=', targetAgentId)
+          .returning('id')
+          .executeTakeFirst();
+        if (reset !== undefined) {
+          ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: true, active_deleted_agent_reset: true });
+          return { recorded: true };
+        }
+      }
+      ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: false });
+      return { recorded: false };
     }
-    ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: false });
-    return { recorded: false };
+    // Null-id removal (a pending agent disabled before getting an agent_id, or an offboarding org with an active/pending null-id row): mark disabled + removal_pending = false so it is not listed again.
+    const clearedNull = await ctx.trx
+      .updateTable('ludy_kernel.org_coworker_entitlement')
+      .set({ status: 'disabled', external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
+      .where('org_id', '=', ctx.orgId)
+      .where('coworker_key', '=', input.coworkerKey)
+      .where('external_agent_id', 'is', null)
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('status', '=', 'disabled'), eb('removal_pending', '=', true)]),
+          eb.and([
+            eb.or([eb('status', '=', 'active'), eb('removal_pending', '=', true)]),
+            eb.exists(eb.selectFrom('ludy_kernel.tenant as t').select('t.org_id').whereRef('t.org_id', '=', 'ludy_kernel.org_coworker_entitlement.org_id').where('t.status', '=', 'offboarding')),
+          ]),
+        ]),
+      )
+      .returning('id')
+      .executeTakeFirst();
+    ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: clearedNull !== undefined });
+    return { recorded: clearedNull !== undefined };
   },
 });
 
@@ -868,8 +885,12 @@ export const coworkerProvisionRemovalDue = defineQuery({
     } else {
       query = query
         .where('e.external_agent_id', 'is', null)
-        .where('e.status', '=', 'disabled')
-        .where('e.removal_pending', '=', true);
+        .where((eb) =>
+          eb.or([
+            eb.and([eb('e.status', '=', 'disabled'), eb('e.removal_pending', '=', true)]),
+            eb.and([eb('t.status', '=', 'offboarding'), eb.or([eb('e.status', '=', 'active'), eb('e.removal_pending', '=', true)])]),
+          ]),
+        );
     }
     const row = await query.executeTakeFirst();
     return { due: row !== undefined };

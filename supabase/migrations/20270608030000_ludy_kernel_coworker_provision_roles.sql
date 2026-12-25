@@ -53,6 +53,7 @@ BEGIN
         AND (
           (e.external_agent_id IS NOT NULL AND (e.status = 'disabled' OR t.status = 'offboarding'))
           OR (e.status = 'disabled' AND e.removal_pending)
+          OR (t.status = 'offboarding' AND e.external_agent_id IS NULL AND (e.status = 'active' OR e.removal_pending))
         )
     ) d
     LEFT JOIN ludy_kernel.coworker_provision_retry r ON r.org_id = d.org_id
@@ -78,6 +79,11 @@ GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_provision_due_roles(integer, inte
 ALTER TABLE ludy_kernel.coworker_agent_end
   ADD COLUMN IF NOT EXISTS coworker_key text NOT NULL DEFAULT 'gm'
   CHECK (coworker_key IN ('gm', 'finance', 'sales', 'marketing'));
+ALTER TABLE ludy_kernel.coworker_agent_end
+  ALTER COLUMN external_agent_id DROP NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS coworker_agent_end_role_null_uq
+  ON ludy_kernel.coworker_agent_end (org_id, coworker_key)
+  WHERE external_agent_id IS NULL;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.coworker_agent_end_due_roles(p_limit integer)
 RETURNS TABLE (org_id uuid, id uuid, coworker_key text, external_agent_id text, failures integer)
@@ -602,8 +608,10 @@ BEGIN
   INSERT INTO ludy_kernel.coworker_agent_end (org_id, coworker_key, external_agent_id)
   SELECT e.org_id, e.coworker_key, e.external_agent_id
   FROM ludy_kernel.org_coworker_entitlement e
-  WHERE e.org_id = v_org AND e.coworker_key IN ('gm', 'finance', 'sales', 'marketing') AND e.external_agent_id IS NOT NULL
-  ON CONFLICT (org_id, external_agent_id) DO NOTHING;
+  WHERE e.org_id = v_org
+    AND e.coworker_key IN ('gm', 'finance', 'sales', 'marketing')
+    AND (e.external_agent_id IS NOT NULL OR e.status = 'active' OR e.removal_pending)
+  ON CONFLICT DO NOTHING;
 
   UPDATE ludy_hr.payroll_employee pe SET manager_employee_id = NULL
   WHERE pe.org_id = v_org AND pe.manager_employee_id IS NOT NULL;

@@ -263,13 +263,18 @@ export async function sweepCoworkerProvisioning(deps: {
   // The hand-off queue (#7291): the agent ids org_purge moved here before it deleted an org's entitlement row. The purge never called the gateway; this does, through the same port and with the
   // same rule: an entry leaves the queue only when the port answers (it ends the org's live agent, or the gateway lists the stored one as gone), so a failed or unconfirmed try keeps it for the next one.
   if (!gatewayFailed) {
-    const queue = await sql<{ org_id: string; id: string; coworker_key: ProvisionableCoworkerKey; external_agent_id: string }>`
+    const queue = await sql<{ org_id: string; id: string; coworker_key: ProvisionableCoworkerKey; external_agent_id: string | null }>`
       SELECT org_id, id, coworker_key, external_agent_id FROM ludy_kernel.coworker_agent_end_due_roles(${COWORKER_AGENT_END_PER_PASS}::int)`.execute(deps.workerDb);
     for (const entry of queue.rows) {
       try {
         await waitForGatewayTurn();
         reserveGatewaySlot(2);
-        await deps.port.setEntitlement({ orgId: entry.org_id, coworkerKey: entry.coworker_key, status: 'disabled', externalAgentId: entry.external_agent_id });
+        await deps.port.setEntitlement({
+          orgId: entry.org_id,
+          coworkerKey: entry.coworker_key,
+          status: 'disabled',
+          ...(entry.external_agent_id ? { externalAgentId: entry.external_agent_id } : {}),
+        });
       } catch (error) {
         pass.failed += 1;
         console.warn(`[coworker-provision] org ${entry.org_id.slice(0, 8)} agent-end`, codeOf(error));

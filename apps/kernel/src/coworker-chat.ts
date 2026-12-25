@@ -55,6 +55,7 @@ function hasAsciiControlChars(value: string): boolean {
 const DEFAULT_CONCURRENT_TURNS_TOTAL = 64;
 const DEFAULT_CONCURRENT_TURNS_PER_MEMBER = 2;
 const TURN_BUSY_RETRY_SECONDS = 2;
+const DEFINITIVE_PROVISION_REFUSAL_CODES = new Set(['provision_limit_reached', 'app_not_provisionable']);
 
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
@@ -389,14 +390,15 @@ export function mountCoworkerChatRoutes(
           { actor, orgId },
         );
         // Commit intent first so an interrupted/timed-out/pending POST never orphans an add-on agent:
-        // the background sweep reconciles any active row with missing agent_id or grant_id.
+        // when re-enabling a non-active row, clear old/possibly dead ids so a transient failure shows "preparing" (never "active" on a dead agent).
+        const keepExistingIds = existing?.status === 'active';
         const pendingRow = await runtime.execute<CoworkerEntitlementView>(
           'kernel.coworker.entitlement.set',
           {
             coworkerKey,
             status: 'active',
-            externalAgentId: existing?.externalAgentId ?? null,
-            externalGrantId: existing?.externalGrantId ?? null,
+            externalAgentId: keepExistingIds ? (existing.externalAgentId ?? null) : null,
+            externalGrantId: keepExistingIds ? (existing.externalGrantId ?? null) : null,
             allowPendingProvision: true,
             removalPending: false,
           },
@@ -433,14 +435,32 @@ export function mountCoworkerChatRoutes(
           );
           return c.json({ entitlement });
         } catch (error) {
-          // On transient/pending/timeout/502 errors, keep the active preparing row so the sweep finishes provisioning.
-          if (
-            (error instanceof ExternalAgentHttpError && (error.retryable || error.status === 409 || error.status === 502)) ||
+          const isAmbiguousOrTransient =
+            (error instanceof ExternalAgentHttpError &&
+              !DEFINITIVE_PROVISION_REFUSAL_CODES.has(error.errorCode ?? '') &&
+              (error.retryable || error.status === 409)) ||
             error instanceof TypeError ||
-            (error instanceof Error && error.name === 'TimeoutError')
-          ) {
+            (error instanceof Error && error.name === 'TimeoutError');
+          if (isAmbiguousOrTransient) {
             return c.json({ entitlement: pendingRow });
           }
+          // Definitive refusal (400, 401, 402, 403, 409 provision_limit_reached / app_not_provisionable):
+          // compensate the intent row back to its prior state so the sweep does not provision a billed agent behind the admin's back.
+          await runtime
+            .execute(
+              'kernel.coworker.entitlement.set',
+              {
+                coworkerKey,
+                status: existing?.status ?? 'disabled',
+                externalAgentId: existing?.externalAgentId ?? null,
+                externalGrantId: existing?.externalGrantId ?? null,
+                ...(existing?.status === 'active' ? { allowPendingProvision: true } : {}),
+                removalPending: false,
+                onlyIfStatus: 'active',
+              },
+              { actor, orgId },
+            )
+            .catch(() => {});
           throw error;
         }
       }

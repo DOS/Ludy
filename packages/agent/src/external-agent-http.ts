@@ -1034,11 +1034,14 @@ function readOptionalProvisionId(record: Record<string, unknown>, keys: readonly
 }
 
 function readProvisionedAgent(raw: Record<string, unknown>): ProvisionedAgent {
+  const status = readOptionalString(raw, 'status') ?? 'provisioning';
   const agentId = readOptionalProvisionId(raw, ['agent_id', 'agentId'], 'agent_id');
   if (agentId === undefined) {
+    if (status === 'pending') {
+      throw new ExternalAgentHttpError(409, 'The org agent is still being provisioned', { errorCode: 'agent_pending', retryable: true });
+    }
     throw new ExternalAgentHttpError(502, 'Provisioning endpoint response missing agent_id', { retryable: false });
   }
-  const status = readOptionalString(raw, 'status') ?? 'provisioning';
   // A pending or gone agent has no active grant to wire; omit any grant_id in those states.
   const grantId = status === 'pending' || status === 'gone' ? undefined : readOptionalProvisionId(raw, ['grant_id', 'grantId'], 'grant_id');
   return { agentId, ...(grantId !== undefined ? { grantId } : {}), status };
