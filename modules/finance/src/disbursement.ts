@@ -19,7 +19,7 @@ import {
   hasFreshMfa,
   type CommandContext,
 } from '@ludy/kernel-runtime';
-import { VOUCHER_COMMAND, VOUCHER_KIND } from './cash-voucher.ts';
+import { VOUCHER_COMMAND } from './cash-voucher.ts';
 import { HOLDER_PLACE, NUMBER_PLACE, supplierSubject } from './supplier-bank-account.ts';
 import { SUPPLIER_PAYMENT_COMMAND } from './supplier-payment.ts';
 
@@ -454,12 +454,12 @@ export const disbursementBatchPrepare = defineCommand({
 
 export const disbursementBatchApproveDispatch = defineCommand({
   name: 'finance.disbursement_batch.approve_dispatch',
-  input: zDisbursementBatchApprovePayload,
+  input: z.object({ payload: zDisbursementBatchApprovePayload, acceptFailedChecks: z.boolean().default(false) }),
   risk: 'R3',
   sideEffect: 'external',
   access: 'proposal',
   proposalKind: DISBURSEMENT_BATCH_KIND,
-  handler: async (ctx, input) => {
+  handler: async (ctx, { payload: input }) => {
     if (!ctx.proposalId) {
       throw new DomainError('PROPOSAL_REQUIRED', 403, 'Cần phê duyệt đề xuất R3 trước khi gửi chi hộ');
     }
@@ -747,12 +747,20 @@ const zDisbursementReconcileStatus = z.strictObject({
   provider: z.enum(DISBURSEMENT_PROVIDERS),
   idempotencyKey: z.string().regex(/^LUDY-[0-9a-f]{24}$/),
   status: z.enum(['submitted', 'succeeded', 'failed', 'ambiguous']),
+  reportedAmount: zVndAmount.optional(),
   providerTxId: z.string().max(128).optional(),
   providerCode: z.string().max(64).optional(),
   settledAt: z.string().optional(),
   externalTxId: z.string().min(1).max(128).optional(),
   signatureSha512: z.string().regex(/^[0-9a-f]{128}$/).optional(),
 });
+
+const RECOVERABLE_VOUCHER_PROPOSAL_ERRORS = new Set([
+  'PERIOD_LOCKED',
+  'BOOKS_NOT_CONFIGURED',
+  'ACCOUNT_NOT_FOUND',
+  'VALIDATION',
+]);
 
 export const disbursementReconcileStatus = defineCommand({
   name: 'finance.disbursement.reconcile_status',
@@ -804,34 +812,32 @@ export const disbursementReconcileStatus = defineCommand({
       return { duplicate: false, found: true, voucherProposalId: item.voucher_proposal_id };
     }
 
-    let voucherProposalId = item.voucher_proposal_id;
-    const settledAt = input.settledAt ? new Date(input.settledAt) : input.status === 'succeeded' ? ctx.now : null;
+    // P1 guard: if a verified webhook reports an amount that differs from the approved item amount,
+    // mark the item ambiguous with AMOUNT_MISMATCH and do NOT create a voucher proposal.
+    const amountMismatch =
+      input.reportedAmount !== undefined && !money(input.reportedAmount).eq(money(item.amount));
+    const effectiveStatus: DisbursementItemStatus = amountMismatch ? 'ambiguous' : input.status;
+    const effectiveProviderCode = amountMismatch ? 'AMOUNT_MISMATCH' : (input.providerCode ?? null);
 
-    // Layer 3: reconciliation creates ONLY a pending finance.voucher.record proposal matching zCashVoucherProposal
-    // (zero automatic ledger posting; human approval in Inbox posts the voucher and marks supplier_payment paid).
-    if (input.status === 'succeeded' && !voucherProposalId) {
+    let voucherProposalId = item.voucher_proposal_id;
+    const settledAt =
+      effectiveStatus === 'succeeded' ? (input.settledAt ? new Date(input.settledAt) : ctx.now) : null;
+
+    // Layer 3: reconciliation routes through kernel.proposal.request_system (finance.voucher.prepare ->
+    // stamped zCashVoucherProposal, eligible_approvers, authors, activity, kernel.proposal.created) and
+    // NEVER auto-posts journal_entry/journal_line or marks supplier_payment paid before human approval.
+    if (effectiveStatus === 'succeeded' && !voucherProposalId) {
       const payment = await ctx.trx
         .selectFrom('ludy_finance.supplier_payment as p')
         .innerJoin('ludy_finance.purchase_document as d', (join) =>
           join.onRef('d.org_id', '=', 'p.org_id').onRef('d.id', '=', 'p.purchase_document_id'),
         )
-        .innerJoin('ludy_kernel.party as pa', (join) =>
-          join.onRef('pa.org_id', '=', 'p.org_id').onRef('pa.id', '=', 'p.party_id'),
-        )
-        .select([
-          'p.party_id',
-          'p.legal_entity_id',
-          'p.amount',
-          'd.invoice_number',
-          'pa.name as party_name',
-          'pa.tax_code',
-        ])
+        .select(['p.party_id', 'p.legal_entity_id', 'd.invoice_number'])
         .where('p.org_id', '=', ctx.orgId)
         .where('p.id', '=', item.supplier_payment_id)
         .executeTakeFirst();
 
       if (payment) {
-        const proposalId = randomUUID();
         const txRef = input.providerTxId ?? input.externalTxId ?? input.idempotencyKey;
         const entryDate = await vietnamToday(ctx.trx);
         const wholeVnd = money(item.amount).toDecimalPlaces(0).toFixed(0);
@@ -839,48 +845,33 @@ export const disbursementReconcileStatus = defineCommand({
           0,
           300,
         );
-
-        await ctx.trx
-          .insertInto('ludy_kernel.proposal')
-          .values({
-            org_id: ctx.orgId,
-            id: proposalId,
-            legal_entity_id: payment.legal_entity_id,
-            kind: VOUCHER_KIND,
-            command: VOUCHER_COMMAND,
-            title: `Đề xuất ghi sổ phiếu chi hộ ${wholeVnd} VND`.slice(0, 300),
-            status: 'pending',
-            payload: JSON.stringify({
-              payload: {
-                type: 'bank_debit',
-                date: entryDate,
-                cashAccount: '1121',
-                party: {
-                  id: payment.party_id,
-                  name: payment.party_name.slice(0, 500),
-                  taxCode: payment.tax_code ? payment.tax_code.slice(0, 20) : null,
-                },
-                personName: null,
-                description,
-                lines: [{ account: '331', amount: wholeVnd }],
-                total: wholeVnd,
-                invoiceAllocations: [{ documentId: item.purchase_document_id, amount: wholeVnd }],
-                legalEntityId: payment.legal_entity_id,
-              },
-              acceptFailedChecks: false,
-            }),
-          })
-          .execute();
-        voucherProposalId = proposalId;
+        const voucherRequest = {
+          type: 'bank_debit' as const,
+          legalEntityId: payment.legal_entity_id,
+          date: entryDate,
+          cashAccount: '1121',
+          partyId: payment.party_id,
+          description,
+          lines: [{ account: '331', amount: wholeVnd }],
+          invoiceAllocations: [{ documentId: item.purchase_document_id, amount: wholeVnd }],
+        };
+        const attempt = await ctx.tryRun<{ proposalId: string }>(
+          'kernel.proposal.request_system',
+          { command: VOUCHER_COMMAND, input: voucherRequest },
+          { recover: (refusal) => RECOVERABLE_VOUCHER_PROPOSAL_ERRORS.has(refusal.code) },
+        );
+        if (attempt.status === 'ok') {
+          voucherProposalId = attempt.value.proposalId;
+        }
       }
     }
 
     await ctx.trx
       .updateTable('ludy_finance.disbursement_batch_item')
       .set({
-        status: input.status,
+        status: effectiveStatus,
         provider_tx_id: input.providerTxId ?? input.externalTxId ?? null,
-        provider_code: input.providerCode ?? null,
+        provider_code: effectiveProviderCode,
         settled_at: settledAt,
         voucher_proposal_id: voucherProposalId,
         updated_at: sql`pg_catalog.now()`,
@@ -907,7 +898,10 @@ export const disbursementReconcileStatus = defineCommand({
     if (input.externalTxId) {
       await ctx.trx
         .updateTable('ludy_finance.disbursement_webhook_event')
-        .set({ processing_status: 'processed', proposal_id: voucherProposalId })
+        .set({
+          processing_status: amountMismatch ? 'failed' : 'processed',
+          proposal_id: voucherProposalId,
+        })
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', input.provider)
         .where('external_tx_id', '=', input.externalTxId)
@@ -917,11 +911,12 @@ export const disbursementReconcileStatus = defineCommand({
     ctx.audit({
       batchId: item.batch_id,
       itemId: item.id,
-      status: input.status,
+      status: effectiveStatus,
+      amountMismatch,
       hasVoucherProposal: Boolean(voucherProposalId),
     });
 
-    return { duplicate: false, found: true, status: input.status, voucherProposalId };
+    return { duplicate: false, found: true, status: effectiveStatus, voucherProposalId };
   },
 });
 

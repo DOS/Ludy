@@ -339,7 +339,7 @@ export function SupplierDisbursementPanel({
                   <div className="text-xs text-muted-foreground">
                     <a
                       href={`/${slug}/inbox`}
-                      className="underline underline-offset-2 hover:text-foreground"
+                      className="inline-flex min-h-11 items-center rounded-sm underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {t('voucherProposalLink')}
                     </a>

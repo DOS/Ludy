@@ -125,6 +125,7 @@ const POLICIES: Record<string, CommandPolicy> = {
   'ads.schedule.extend': ADS,
   'finance.einvoice.issue': EINVOICE,
   'finance.supplier_payment.record': SUPPLIER_PAYMENT,
+  'finance.disbursement_batch.approve_dispatch': SUPPLIER_PAYMENT,
   // Accounting Partner Connect Slice 2 bank-line reconciliation proposal (#11760, ADR-0070): owner or admin approves with four-eyes and step-up; runs finance.bank.link_voucher.
   'finance.partner_reconciliation.apply': SUPPLIER_PAYMENT,
   // The proposal-only twins of the Engage commands (E4 #3863): the list is ENGAGE_PROPOSALS, which the database's policy function must name too (a test compares the two).

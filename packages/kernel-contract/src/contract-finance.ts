@@ -999,16 +999,8 @@ export const financeContractParts = {
       )
       .output(
         z.object({
-          kind: z.string(),
-          command: z.string(),
+          proposalId: zId,
           title: z.string(),
-          legalEntityId: zId,
-          payload: z.object({
-            provider: z.enum(['disbursement_tingee', 'disbursement_sandbox']),
-            legalEntityId: zId,
-            supplierPaymentIds: z.array(zId),
-            totalAmount: z.string(),
-          }),
         }),
       ),
     batchCancel: oc

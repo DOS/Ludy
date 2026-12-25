@@ -3880,6 +3880,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               provider: notice.provider as 'disbursement_tingee' | 'disbursement_sandbox',
               idempotencyKey: verdict.event.idempotencyKey,
               status: verdict.event.status,
+              reportedAmount: verdict.event.amount,
               providerTxId: verdict.event.externalTxId,
               providerCode: verdict.event.providerCode,
               settledAt: verdict.event.settledAt,
