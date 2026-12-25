@@ -43,6 +43,7 @@ import {
   fetchCompletedRegisterEnvelopes,
   formatMonthlyRegisterHashKind,
   formatMonthlyRegisterHashStatus,
+  formatVyRegisterNote,
   getCurrentVietnamPeriod,
   monthlyRegisterCsvFilename,
   monthlyRegisterPrintFilename,
@@ -81,6 +82,7 @@ export {
   fetchCompletedRegisterEnvelopes,
   formatMonthlyRegisterHashKind,
   formatMonthlyRegisterHashStatus,
+  formatVyRegisterNote,
   getCurrentVietnamPeriod,
   monthlyRegisterCsvFilename,
   monthlyRegisterPrintFilename,
@@ -109,9 +111,16 @@ export interface MonthlyContractRegisterDrawerProps {
   readonly hasMore?: boolean | undefined;
   readonly canAskVy?: boolean | undefined;
   readonly initialHashes?: Readonly<Record<string, MonthlyRegisterHashInfo>> | undefined;
+  readonly initialVyResult?: SignAuditReadinessAiResult | null | undefined;
   readonly onVerifyEnvelopeOverride?: ((envelopeId: string, sourceKind: string) => Promise<MonthlyRegisterHashInfo>) | undefined;
   readonly onVySummaryOverride?: ((input: SignAuditReadinessAiInput) => Promise<SignAuditReadinessAiResult>) | undefined;
 }
+
+const VY_FINDING_SEVERITY_VARIANT = {
+  info: 'secondary',
+  warn: 'warning',
+  critical: 'destructive',
+} as const;
 
 function hashBadgeVariant(
   status: MonthlyRegisterHashStatus,
@@ -155,6 +164,7 @@ export function MonthlyContractRegisterDrawer({
   hasMore: hasMoreOverride,
   canAskVy = true,
   initialHashes,
+  initialVyResult = null,
   onVerifyEnvelopeOverride,
   onVySummaryOverride,
 }: MonthlyContractRegisterDrawerProps) {
@@ -253,7 +263,7 @@ export function MonthlyContractRegisterDrawer({
   const activeVyResult =
     vyState && vyState.slug === normalizedSlug && vyState.periodKey === periodRange.key
       ? vyState.result
-      : null;
+      : initialVyResult;
 
   const vyMutation = useMutation({
     mutationFn: async (vars: {
@@ -315,10 +325,15 @@ export function MonthlyContractRegisterDrawer({
     const resolvedMap = await ensureHashesVerified(periodRows);
     if (!resolvedMap) return;
     const resolvedRows = buildMonthlyRegisterRows(envelopes, period, locale, resolvedMap, '');
-    const csv = buildMonthlyRegisterCsv(resolvedRows, locale);
-    const filename = monthlyRegisterCsvFilename(periodRange.key);
+    const csv = buildMonthlyRegisterCsv(resolvedRows, locale, { truncated });
+    const filename = monthlyRegisterCsvFilename(periodRange.key, undefined, truncated);
     downloadBulkRosterCsv(filename, csv);
-    toast(t('exportCsvSuccess', { count: String(resolvedRows.length) }), 'success');
+    toast(
+      truncated
+        ? t('exportCsvPartialToast', { count: String(resolvedRows.length) })
+        : t('exportCsvSuccess', { count: String(resolvedRows.length) }),
+      truncated ? 'info' : 'success',
+    );
   };
 
   const handlePrintSheet = async () => {
@@ -344,7 +359,7 @@ export function MonthlyContractRegisterDrawer({
         orgName,
         generatedAtLabel: f.dateTime(new Date().toISOString()),
         locale,
-        vySummaryText: activeVyResult?.summaryText ?? null,
+        vySummaryText: formatVyRegisterNote(activeVyResult, locale),
         truncated,
       });
       if (preOpenedWin && !preOpenedWin.closed) {
@@ -357,7 +372,10 @@ export function MonthlyContractRegisterDrawer({
         toast(t('printOpenedToast'), 'success');
         return;
       }
-      const opened = openBulkRosterPrintableSheet(html, monthlyRegisterPrintFilename(periodRange.key));
+      const opened = openBulkRosterPrintableSheet(
+        html,
+        monthlyRegisterPrintFilename(periodRange.key, undefined, truncated),
+      );
       toast(opened ? t('printOpenedToast') : t('printFallbackToast'), 'success');
     } catch (err) {
       preOpenedWin?.close();
@@ -668,33 +686,75 @@ export function MonthlyContractRegisterDrawer({
             ) : null}
 
             {activeVyResult ? (
-              <ProposalSurface proposed data-testid="sign-monthly-register-vy-proposal">
-                <div className="space-y-2">
-                  <CoworkerAttribution coworker="gm" title={t('vyProposalTitle')} />
-                  {activeVyResult.summaryText ? (
-                    <p className="whitespace-pre-wrap text-xs text-foreground [overflow-wrap:anywhere]">
-                      {activeVyResult.summaryText}
-                    </p>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">{t('vyNoSummaryNote')}</p>
-                  )}
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="min-h-11"
-                      onClick={() => {
-                        vyReqSeqRef.current += 1;
-                        setVyState(null);
-                      }}
-                      data-testid="sign-monthly-register-vy-dismiss-btn"
-                    >
-                      {t('vyDismissButton')}
-                    </Button>
-                  </div>
+              activeVyResult.ai === 'off' || activeVyResult.ai === 'budget' ? (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="sign-monthly-register-vy-budget-notice"
+                >
+                  {t('vyAiOffNotice')}
+                </p>
+              ) : activeVyResult.ai === 'busy' || activeVyResult.ai === 'failed' ? (
+                <div data-testid="sign-monthly-register-vy-failed-notice">
+                  <ErrorText>{t('vyUnavailableToast')}</ErrorText>
                 </div>
-              </ProposalSurface>
+              ) : activeVyResult.ai === 'empty' ||
+                (!activeVyResult.summaryText?.trim() && activeVyResult.findings.length === 0) ? (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="sign-monthly-register-vy-empty-notice"
+                >
+                  {t('vyNoSummaryNote')}
+                </p>
+              ) : (
+                <ProposalSurface proposed data-testid="sign-monthly-register-vy-proposal">
+                  <div className="space-y-2">
+                    <CoworkerAttribution coworker="gm" title={t('vyProposalTitle')} />
+                    {activeVyResult.summaryText?.trim() ? (
+                      <p className="whitespace-pre-wrap text-xs text-foreground [overflow-wrap:anywhere]">
+                        {activeVyResult.summaryText}
+                      </p>
+                    ) : null}
+                    {activeVyResult.findings.length > 0 ? (
+                      <ul
+                        className="space-y-1.5"
+                        data-testid="sign-monthly-register-vy-findings"
+                      >
+                        {activeVyResult.findings.map((finding, idx) => (
+                          <li
+                            key={`${finding.envelopeId}-${idx}`}
+                            className="rounded border border-border bg-card p-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant={VY_FINDING_SEVERITY_VARIANT[finding.severity]}>
+                                {finding.severity}
+                              </Badge>
+                              <span className="font-medium text-foreground">{finding.title}</span>
+                            </div>
+                            <p className="mt-1 text-muted-foreground [overflow-wrap:anywhere]">
+                              {finding.recommendation}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11"
+                        onClick={() => {
+                          vyReqSeqRef.current += 1;
+                          setVyState(null);
+                        }}
+                        data-testid="sign-monthly-register-vy-dismiss-btn"
+                      >
+                        {t('vyDismissButton')}
+                      </Button>
+                    </div>
+                  </div>
+                </ProposalSurface>
+              )
             ) : null}
           </div>
 
@@ -705,7 +765,9 @@ export function MonthlyContractRegisterDrawer({
           {!isLoadingEnvelopes && !loadError && visibleRows.length === 0 ? (
             <Alert data-testid="sign-monthly-register-empty">
               <AlertDescription>
-                {t('emptyPeriod', { period: periodRange.label })}
+                {periodRows.length > 0
+                  ? t('emptySearch')
+                  : t('emptyPeriod', { period: periodRange.label })}
               </AlertDescription>
             </Alert>
           ) : null}

@@ -78,6 +78,7 @@ import {
   describeMonthlyRegisterPeriod,
   extractEnvelopeParties,
   fetchCompletedRegisterEnvelopes,
+  formatVyRegisterNote,
   monthlyRegisterCsvFilename,
   monthlyRegisterPrintFilename,
   sanitizeMonthlyRegisterCsvCell,
@@ -356,7 +357,14 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
     expect(csv).toContain(sampleSha);
     expect(csv).toContain('Verified');
     expect(monthlyRegisterCsvFilename('2026-12', '2026-12-25')).toBe('ludy-contract-register-2026-12-2026-12-25.csv');
+    expect(monthlyRegisterCsvFilename('2026-12', '2026-12-25', true)).toBe(
+      'ludy-contract-register-2026-12-partial-2026-12-25.csv',
+    );
     expect(monthlyRegisterPrintFilename('2026-Q4', '2026-12-25')).toBe('ludy-contract-register-2026-Q4-2026-12-25.html');
+
+    const partialCsv = buildMonthlyRegisterCsv(rows, 'en', { truncated: true });
+    expect(partialCsv).toContain('Register completeness');
+    expect(partialCsv).toContain('Partial (page cap reached)');
   });
 
   it('builds a clean 1-page printable audit binder HTML with escaped HTML, SHA-256 hash, hashKind, truncation marker, and Vy note', () => {
@@ -415,6 +423,76 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
     expect(html).toContain('min-h-11');
     expect(html).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
     expect(html).not.toMatch(/[\u2014\u2013]/);
+  });
+
+  it('handles Vy ai states: failed/busy show error notice, used with null summary renders findings', () => {
+    const baseReadiness = {
+      totalMatched: 1,
+      truncated: false,
+      readyCount: 0,
+      incompleteCount: 1,
+      attentionCount: 0,
+      items: [],
+    };
+
+    const failedHtml = renderDrawer(
+      <MonthlyContractRegisterDrawer
+        open
+        onOpenChange={() => {}}
+        envelopes={[decEnvelope]}
+        slug="demo"
+        initialVyResult={{ ai: 'failed', readiness: baseReadiness, summaryText: null, findings: [] }}
+      />,
+      'en',
+    );
+    expect(failedHtml).toContain('data-testid="sign-monthly-register-vy-failed-notice"');
+    expect(failedHtml).not.toContain('data-testid="sign-monthly-register-vy-proposal"');
+    expect(failedHtml).not.toContain('No additional audit notes');
+
+    const busyHtml = renderDrawer(
+      <MonthlyContractRegisterDrawer
+        open
+        onOpenChange={() => {}}
+        envelopes={[decEnvelope]}
+        slug="demo"
+        initialVyResult={{ ai: 'busy', readiness: baseReadiness, summaryText: null, findings: [] }}
+      />,
+      'en',
+    );
+    expect(busyHtml).toContain('data-testid="sign-monthly-register-vy-failed-notice"');
+
+    const findingsResult = {
+      ai: 'used' as const,
+      readiness: baseReadiness,
+      summaryText: null,
+      findings: [
+        {
+          envelopeId: decEnvelope.id,
+          title: 'Missing tax code',
+          severity: 'warn' as const,
+          recommendation: 'Add counterparty tax code before tax filing.',
+          proposedByAi: true as const,
+        },
+      ],
+    };
+    const findingsHtml = renderDrawer(
+      <MonthlyContractRegisterDrawer
+        open
+        onOpenChange={() => {}}
+        envelopes={[decEnvelope]}
+        slug="demo"
+        initialVyResult={findingsResult}
+      />,
+      'en',
+    );
+    expect(findingsHtml).toContain('data-testid="sign-monthly-register-vy-proposal"');
+    expect(findingsHtml).toContain('data-testid="sign-monthly-register-vy-findings"');
+    expect(findingsHtml).toContain('Missing tax code');
+    expect(findingsHtml).toContain('Add counterparty tax code before tax filing.');
+
+    const printNote = formatVyRegisterNote(findingsResult, 'en');
+    expect(printNote).toContain('[WARN] Missing tax code');
+    expect(formatVyRegisterNote({ ai: 'failed', readiness: baseReadiness, summaryText: 'ignored', findings: [] }, 'en')).toBeNull();
   });
 
   it('maintains strict EN/VI i18n key parity, <= 140 char copy ratchet, and zero em dashes', () => {

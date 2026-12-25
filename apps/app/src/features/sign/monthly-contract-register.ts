@@ -3,7 +3,10 @@
 // Completed Contract Register Export: paginated completed-envelope loading, ICT month/quarter
 // filtering, party extraction, strict sealed SHA-256 verification classification, Excel-safe
 // UTF-8 BOM CSV with formula-injection neutralization, and clean 1-page printable audit binder HTML.
-import type { ZSignEnvelopeVerifyResultShape } from '@ludy/kernel-contract';
+import type {
+  SignAuditReadinessAiResult,
+  ZSignEnvelopeVerifyResultShape,
+} from '@ludy/kernel-contract';
 import {
   getCurrentVietnamYear,
   getVietnamTodayYmd,
@@ -479,23 +482,53 @@ function formatCompletedDisplay(iso: string | null, locale: MonthlyRegisterLocal
   return formatIctDateTime(ms, locale);
 }
 
-export function monthlyRegisterCsvFilename(periodKey: string, todayYmd?: string): string {
-  const safePeriod = periodKey.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 24) || 'period';
-  const datePart = todayYmd && /^\d{4}-\d{2}-\d{2}$/.test(todayYmd) ? todayYmd : getVietnamTodayYmd();
-  return `ludy-contract-register-${safePeriod}-${datePart}.csv`;
+export function formatVyRegisterNote(
+  result: SignAuditReadinessAiResult | null | undefined,
+  locale: MonthlyRegisterLocale,
+): string | null {
+  if (!result || result.ai !== 'used') return null;
+  const parts: string[] = [];
+  const summary = result.summaryText?.trim();
+  if (summary) parts.push(summary);
+  if (result.findings.length > 0) {
+    const header = locale === 'en' ? 'Audit findings:' : 'Lưu ý kiểm toán:';
+    const lines = result.findings.map(
+      (item) => `[${item.severity.toUpperCase()}] ${item.title}: ${item.recommendation}`,
+    );
+    parts.push(`${header}\n${lines.join('\n')}`);
+  }
+  return parts.length > 0 ? parts.join('\n\n') : null;
 }
 
-export function monthlyRegisterPrintFilename(periodKey: string, todayYmd?: string): string {
+export function monthlyRegisterCsvFilename(
+  periodKey: string,
+  todayYmd?: string,
+  truncated = false,
+): string {
   const safePeriod = periodKey.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 24) || 'period';
   const datePart = todayYmd && /^\d{4}-\d{2}-\d{2}$/.test(todayYmd) ? todayYmd : getVietnamTodayYmd();
-  return `ludy-contract-register-${safePeriod}-${datePart}.html`;
+  const suffix = truncated ? '-partial' : '';
+  return `ludy-contract-register-${safePeriod}${suffix}-${datePart}.csv`;
+}
+
+export function monthlyRegisterPrintFilename(
+  periodKey: string,
+  todayYmd?: string,
+  truncated = false,
+): string {
+  const safePeriod = periodKey.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 24) || 'period';
+  const datePart = todayYmd && /^\d{4}-\d{2}-\d{2}$/.test(todayYmd) ? todayYmd : getVietnamTodayYmd();
+  const suffix = truncated ? '-partial' : '';
+  return `ludy-contract-register-${safePeriod}${suffix}-${datePart}.html`;
 }
 
 export function buildMonthlyRegisterCsv(
   rows: readonly MonthlyRegisterRow[],
   locale: MonthlyRegisterLocale,
+  options?: { readonly truncated?: boolean | undefined },
 ): string {
   const isEn = locale === 'en';
+  const truncated = Boolean(options?.truncated);
   const headers = isEn
     ? [
         '#',
@@ -507,6 +540,7 @@ export function buildMonthlyRegisterCsv(
         'Hash type',
         'Verification status',
         'Folder / Source',
+        ...(truncated ? ['Register completeness'] : []),
       ]
     : [
         'STT',
@@ -518,8 +552,10 @@ export function buildMonthlyRegisterCsv(
         'Loại mã băm',
         'Trạng thái xác thực',
         'Thư mục / Nguồn',
+        ...(truncated ? ['Độ đầy đủ sổ'] : []),
       ];
 
+  const partialLabel = isEn ? 'Partial (page cap reached)' : 'Một phần (vượt giới hạn tải)';
   const lines: string[] = [headers.map(sanitizeMonthlyRegisterCsvCell).join(',')];
 
   rows.forEach((row, idx) => {
@@ -533,6 +569,7 @@ export function buildMonthlyRegisterCsv(
       formatMonthlyRegisterHashKind(row.hashKind, locale),
       formatMonthlyRegisterHashStatus(row.hashStatus, locale),
       row.folderLabel,
+      ...(truncated ? [partialLabel] : []),
     ];
     lines.push(cells.map(sanitizeMonthlyRegisterCsvCell).join(','));
   });
