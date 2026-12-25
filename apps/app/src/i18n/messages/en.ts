@@ -65585,7 +65585,7 @@ export const en = {
       draftResume: {
         badge: 'Saved in this tab',
         title: 'Resume your form entries',
-        summary: '{count} form fields saved at {time}. Signatures and files are never autosaved.',
+        summary: '{count} form fields saved at {time}. This tab copy excludes signatures and files.',
         restoreButton: 'Restore entries',
         discardButton: 'Discard',
         restoredToast: 'Restored {count} form entries from this tab.',

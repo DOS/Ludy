@@ -229,7 +229,7 @@ describe('eSign Wave 51B Slice 175: session-safe draft autosave helper (#12915)'
     expect(storage.data.has(key)).toBe(false);
   });
 
-  it('clears immediately on submit, decline, or explicit discard', () => {
+  it('clears the stored session draft immediately via clearCeremonySessionDraft', () => {
     const storage = createMemorySessionStorage();
     const now = 1_760_000_000_000;
 
@@ -441,10 +441,11 @@ describe('eSign Wave 51B Slice 175: CeremonyDraftResumeBanner SSR, DOM & i18n (#
 
   it('invokes onRestore and onDiscard callbacks cleanly when clicked in a mounted DOM', async () => {
     const harness = createScopedDomHarness();
-    harness.installScopedDom();
-    const container = harness.document.createElement('div');
-    harness.document.body.appendChild(container);
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
     const onRestore = vi.fn();
     const onDiscard = vi.fn();
@@ -467,20 +468,19 @@ describe('eSign Wave 51B Slice 175: CeremonyDraftResumeBanner SSR, DOM & i18n (#
       const discardBtn = byTestId(container, 'ceremony-draft-resume-discard-btn');
       expect(restoreBtn).not.toBeNull();
       expect(discardBtn).not.toBeNull();
+      expect(restoreBtn?.getAttribute('class') ?? '').toContain('min-h-11');
+      expect(discardBtn?.getAttribute('class') ?? '').toContain('min-h-11');
 
       await act(async () => {
-        restoreBtn!.click();
+        restoreBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
       expect(onRestore).toHaveBeenCalledTimes(1);
 
       await act(async () => {
-        discardBtn!.click();
+        discardBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
       expect(onDiscard).toHaveBeenCalledTimes(1);
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
       await harness.teardownScopedDom();
     }
   });

@@ -65618,7 +65618,7 @@ export const vi = {
       draftResume: {
         badge: 'Đã lưu tạm trong tab này',
         title: 'Tiếp tục thông tin bạn đang điền',
-        summary: 'Đã lưu {count} ô nhập liệu lúc {time}. Chữ ký và tệp đính kèm không được lưu tạm.',
+        summary: 'Đã lưu {count} ô nhập liệu lúc {time}. Bản lưu trong tab này không gồm chữ ký và tệp.',
         restoreButton: 'Khôi phục dữ liệu',
         discardButton: 'Bỏ bản lưu tạm',
         restoredToast: 'Đã khôi phục {count} ô nhập liệu từ phiên tab này.',
