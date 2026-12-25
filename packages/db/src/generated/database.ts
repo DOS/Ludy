@@ -4589,8 +4589,8 @@ export interface FinanceRecurringInvoiceGenerationTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   template_id: ColumnType<string | null, string | null, NotGranted>;
   period_ym: ColumnType<string, string, NotGranted>;
-  einvoice_draft_id: ColumnType<string | null, string | null | undefined, NotGranted>;
-  payment_collection_intent_id: ColumnType<string | null, string | null | undefined, NotGranted>;
+  einvoice_draft_id: ColumnType<string | null, string | null, NotGranted>;
+  payment_collection_intent_id: ColumnType<string | null, string | null, NotGranted>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
@@ -4605,7 +4605,7 @@ export interface FinanceRecurringInvoiceTemplateTable {
   frequency: string;
   day_of_month: number;
   currency: Generated<string>;
-  lines_json: JsonValue;
+  lines_json: ColumnType<unknown, string, string>;
   auto_payment_link: Generated<boolean>;
   active: Generated<boolean>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
