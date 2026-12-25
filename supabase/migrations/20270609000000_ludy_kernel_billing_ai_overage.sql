@@ -51,7 +51,7 @@ AS $$
   JOIN ludy_kernel.tenant t ON t.org_id = e.org_id
   WHERE e.reported_at IS NULL
     AND e.next_attempt_at <= pg_catalog.now()
-    AND t.status = 'active'
+    AND t.status IN ('active', 'offboarding')
   GROUP BY e.org_id
   ORDER BY pg_catalog.min(e.next_attempt_at), e.org_id
   LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 50), 200))

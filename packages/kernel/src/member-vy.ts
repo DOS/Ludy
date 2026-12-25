@@ -368,6 +368,18 @@ const buildMemberVyRunStart = (billingSnapshot?: BillingSnapshotPort) =>
           throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
         }
       }
+      if (commercialBudget !== null) {
+        // Disarm any legacy deployment-default org hard_stop row so enter_member_vy_context never blocks paid orgs.
+        await ctx.trx
+          .updateTable('ludy_kernel.budget_policy')
+          .set({ hard_stop: false, updated_at: sql<Date>`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('scope', '=', 'org')
+          .where('target', '=', '*')
+          .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
+          .where('hard_stop', '=', true)
+          .execute();
+      }
       const agent = await ensureMemberVyAgent(ctx, feature.module, userId, 'Bạn chưa được phép làm việc với Vy', commercialBudget);
     // A run abandoned by a crashed request does not block the next one: a member has one live run PER FEATURE (ADR-0049 decision 1, amended 2026-11-12, #3029), so a start
     // supersedes only a running run of the same feature. A run of another feature (a transcription that is still going) is left alone. A run whose result is already stored
@@ -534,6 +546,17 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
         SELECT ludy_kernel.member_vy_member_active(${ctx.orgId}::uuid, ${input.userId}::uuid) AS active`.execute(ctx.trx);
       if (activeRows[0]?.active !== true) {
         throw new DomainError('VY_NOT_ALLOWED', 403, 'Thành viên chưa được phép làm việc với Vy');
+      }
+      if (commercialBudget !== null) {
+        await ctx.trx
+          .updateTable('ludy_kernel.budget_policy')
+          .set({ hard_stop: false, updated_at: sql<Date>`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('scope', '=', 'org')
+          .where('target', '=', '*')
+          .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
+          .where('hard_stop', '=', true)
+          .execute();
       }
       const agent = await ensureMemberVyAgent(ctx, feature.module, input.userId, 'Thành viên chưa được phép làm việc với Vy', commercialBudget);
     // System context cannot read member_vy rows on ai_run (member_vy_read checks ctx_acting_user_id()); this worker-only definer rejects active unexpired runs (false -> VY_RUN_BUSY) and closes expired ones so future days are never stranded.

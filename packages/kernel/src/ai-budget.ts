@@ -160,6 +160,20 @@ export async function reserveAiBudget(
 
   const commercial = params.commercialBudget ?? null;
 
+  if (commercial !== null) {
+    // Disarm any legacy deployment-default org hard_stop row so DB functions like ai_budget_exhausted()
+    // (enter_member_vy_context, enter_agent_context, agent_wakeups_due) never block a paid org on it.
+    await trx
+      .updateTable("ludy_kernel.budget_policy")
+      .set({ hard_stop: false, updated_at: sql<Date>`pg_catalog.now()` })
+      .where("org_id", "=", canonicalOrgId)
+      .where("scope", "=", "org")
+      .where("target", "=", "*")
+      .where("updated_by", "=", DEPLOYMENT_DEFAULT_SETTER)
+      .where("hard_stop", "=", true)
+      .execute();
+  }
+
   const readCheck = async () => {
     if (commercial !== null) {
       const { rows } = await sql<{
@@ -295,18 +309,32 @@ export async function recordAiUsageWithOverage(
   const commercial = params.commercialBudget ?? null;
 
   let spentBefore = "0";
+  let recordedOverage = "0";
   let currentMonth = "";
   if (commercial !== null) {
-    const { rows } = await sql<{ spent_before: string; current_month: string }>`
+    const { rows } = await sql<{
+      spent_before: string;
+      current_month: string;
+      recorded_overage: string;
+    }>`
+      WITH m AS (
+        SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS current_month
+      )
       SELECT
         ludy_kernel.ai_budget_spent(${canonicalOrgId}::uuid, 'org', '*')::text AS spent_before,
-        pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS current_month`.execute(
-      trx,
-    );
+        m.current_month,
+        COALESCE((
+          SELECT pg_catalog.sum(e.amount)
+          FROM ludy_kernel.ai_overage_event e
+          WHERE e.org_id = ${canonicalOrgId}::uuid
+            AND e.billing_period = m.current_month
+        ), 0::numeric)::text AS recorded_overage
+      FROM m`.execute(trx);
     const snap = rows[0];
     if (!snap) throw new Error("ai usage overage baseline query returned no row");
     spentBefore = snap.spent_before;
     currentMonth = snap.current_month;
+    recordedOverage = snap.recorded_overage;
   }
 
   const insertedUsage = await trx
@@ -331,8 +359,15 @@ export async function recordAiUsageWithOverage(
     const { rows } = await sql<{ id: string; amount: string }>`
       WITH calc AS (
         SELECT
-          GREATEST(0::numeric, (${spentBefore}::numeric + ${params.cost}::numeric) - ${commercial.monthlyCap}::numeric)
-          - GREATEST(0::numeric, ${spentBefore}::numeric - ${commercial.monthlyCap}::numeric) AS overage_amount
+          LEAST(
+            ${params.cost}::numeric,
+            GREATEST(
+              0::numeric,
+              (${spentBefore}::numeric + ${params.cost}::numeric)
+                - ${commercial.monthlyCap}::numeric
+                - ${recordedOverage}::numeric
+            )
+          ) AS overage_amount
       )
       INSERT INTO ludy_kernel.ai_overage_event (
         org_id,
@@ -913,36 +948,98 @@ export interface AiMeterStatus {
 
 // What the small meter beside the AI panels shows: where the tightest org or module budget stands. No amounts: every
 // member sees it, the report with the money is the owners' and admins'.
-export const aiMeterStatus = defineQuery({
-  name: "kernel.ai.meter.status",
-  input: z.strictObject({ module: zModule.optional() }),
-  access: ["owner", "admin", "member", "viewer"],
-  handler: async (ctx, input): Promise<AiMeterStatus> => {
-    const budgets = (
-      await coveringBudgets(ctx, input.module ?? "", null)
-    ).filter((b) => b.scope !== "agent");
-    const { rows } = await sql<{ reset_at: Date }>`
-      SELECT ((pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + pg_catalog.make_interval(months => 1)) AT TIME ZONE 'Asia/Ho_Chi_Minh') AS reset_at`.execute(
-      ctx.trx,
-    );
-    const resetAt = (rows[0]?.reset_at ?? new Date()).toISOString();
-    let worst: BudgetRow | null = null;
-    for (const b of budgets)
-      if (worst === null || b.percent > worst.percent) worst = b;
-    if (!worst) return { state: "none", percent: null, scope: null, resetAt };
-    const spentOut = worst.percent >= 100 && worst.hard_stop;
-    return {
-      state: spentOut
-        ? "stop"
-        : worst.percent >= worst.warn_percent
-          ? "warn"
-          : "ok",
-      percent: Math.min(worst.percent, 100),
-      scope: worst.scope,
-      resetAt,
-    };
-  },
-});
+const buildAiMeterStatus = (billingSnapshot?: BillingSnapshotPort) =>
+  defineQuery({
+    name: "kernel.ai.meter.status",
+    input: z.strictObject({ module: zModule.optional() }),
+    access: ["owner", "admin", "member", "viewer"],
+    handler: async (ctx, input): Promise<AiMeterStatus> => {
+      const commercial = extractCommercialAiBudget(
+        await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId),
+      );
+      const { rows } = await sql<{ reset_at: Date }>`
+        SELECT ((pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + pg_catalog.make_interval(months => 1)) AT TIME ZONE 'Asia/Ho_Chi_Minh') AS reset_at`.execute(
+        ctx.trx,
+      );
+      const resetAt = (rows[0]?.reset_at ?? new Date()).toISOString();
+      if (commercial !== null) {
+        const { rows: ownerBudgets } = await sql<BudgetRow>`
+          SELECT b.scope, b.target, b.monthly_limit::text AS monthly_limit, b.warn_percent, b.hard_stop,
+                 s.spent::text AS spent,
+                 CASE WHEN b.monthly_limit = 0 THEN 100 ELSE LEAST(pg_catalog.floor(s.spent * 100 / b.monthly_limit), 100000)::int END AS percent,
+                 pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS month
+          FROM ludy_kernel.budget_policy b
+          CROSS JOIN LATERAL (SELECT ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target) AS spent) s
+          WHERE b.org_id = ${ctx.orgId}::uuid
+            AND b.scope <> 'agent'
+            AND NOT (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid)
+            AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${input.module ?? ""}))
+          ORDER BY b.scope, b.target`.execute(ctx.trx);
+        const { rows: commRows } = await sql<{ percent: number }>`
+          WITH c AS (
+            SELECT
+              ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*') AS spent,
+              (
+                ${commercial.monthlyCap}::numeric
+                + ${commercial.topUpBalance}::numeric
+                + CASE
+                    WHEN ${commercial.billingPeriod}::text < pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM')
+                      THEN 0::numeric
+                    ELSE ${commercial.topUpDeductedThisPeriod}::numeric
+                  END
+              ) AS ceiling
+          )
+          SELECT CASE WHEN c.ceiling <= 0 THEN 100 ELSE LEAST(pg_catalog.floor(c.spent * 100 / c.ceiling), 100000)::int END AS percent
+          FROM c`.execute(ctx.trx);
+        const commercialRow: BudgetRow = {
+          scope: "org",
+          target: "*",
+          monthly_limit: commercial.monthlyCap,
+          warn_percent: 80,
+          hard_stop: true,
+          spent: "0",
+          percent: commRows[0]?.percent ?? 0,
+          month: commercial.billingPeriod,
+        };
+        const allBudgets = [...ownerBudgets, commercialRow];
+        let worst: BudgetRow | null = null;
+        for (const b of allBudgets) {
+          if (worst === null || b.percent > worst.percent) worst = b;
+        }
+        if (!worst) return { state: "none", percent: null, scope: null, resetAt };
+        const spentOut = worst.percent >= 100 && worst.hard_stop;
+        return {
+          state: spentOut
+            ? "stop"
+            : worst.percent >= worst.warn_percent
+              ? "warn"
+              : "ok",
+          percent: Math.min(worst.percent, 100),
+          scope: worst.scope,
+          resetAt,
+        };
+      }
+      const budgets = (
+        await coveringBudgets(ctx, input.module ?? "", null)
+      ).filter((b) => b.scope !== "agent");
+      let worst: BudgetRow | null = null;
+      for (const b of budgets)
+        if (worst === null || b.percent > worst.percent) worst = b;
+      if (!worst) return { state: "none", percent: null, scope: null, resetAt };
+      const spentOut = worst.percent >= 100 && worst.hard_stop;
+      return {
+        state: spentOut
+          ? "stop"
+          : worst.percent >= worst.warn_percent
+            ? "warn"
+            : "ok",
+        percent: Math.min(worst.percent, 100),
+        scope: worst.scope,
+        resetAt,
+      };
+    },
+  });
+export const aiMeterStatus = buildAiMeterStatus();
 
 export interface AiUsageReport {
   month: string;
@@ -1206,7 +1303,7 @@ export function buildAiBudgetQueries(options?: {
   return [
     checkQuery("kernel.ai.budget.check", "system", snap),
     checkQuery("kernel.ai.budget.check_member", AI_MEMBER_ROLES, snap),
-    aiMeterStatus,
+    buildAiMeterStatus(snap),
     aiUsageReport,
     aiOveragePending,
   ];

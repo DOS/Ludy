@@ -466,4 +466,56 @@ suite('open-core AiMeter commercial ceiling and overage reporting on PostgreSQL 
     );
     expect(passRow.rows[0]?.reported_at).not.toBeNull();
   });
+
+  it('(e) does not double-charge overage when monthlyCap increases mid-month', async () => {
+    const o = await createTestOrg();
+    // Initial plan: monthlyCap = 100, topUpBalance = 500, topUpDeductedThisPeriod = 0.
+    snapshots.set(
+      o.orgId,
+      makeCommercialSnapshot({
+        monthlyCap: '100.000000',
+        topUpBalance: '500.000000',
+        topUpDeductedThisPeriod: '0.000000',
+      }),
+    );
+
+    // Spend 150 -> records 50 overage.
+    await worker.execute(
+      'kernel.ai.usage.record',
+      { feature: 'social.draft', module: 'social', agentId: null, inputTokens: 150, outputTokens: 0, cost: '150.000000' },
+      { actor: system, orgId: o.orgId },
+    );
+
+    // Org upgrades mid-month to monthlyCap = 200 (with 50 already settled from Top-up).
+    snapshots.set(
+      o.orgId,
+      makeCommercialSnapshot({
+        monthlyCap: '200.000000',
+        topUpBalance: '450.000000',
+        topUpDeductedThisPeriod: '50.000000',
+      }),
+    );
+
+    // Spend 100 more (total spent = 250; cumulative overage above 200 is 50, which was ALREADY recorded -> 0 new overage).
+    await worker.execute(
+      'kernel.ai.usage.record',
+      { feature: 'social.draft', module: 'social', agentId: null, inputTokens: 100, outputTokens: 0, cost: '100.000000' },
+      { actor: system, orgId: o.orgId },
+    );
+
+    // Spend 30 more (total spent = 280; cumulative overage above 200 is 80 -> 30 new overage).
+    await worker.execute(
+      'kernel.ai.usage.record',
+      { feature: 'social.draft', module: 'social', agentId: null, inputTokens: 30, outputTokens: 0, cost: '30.000000' },
+      { actor: system, orgId: o.orgId },
+    );
+
+    const rows = await admin((c) =>
+      c.query<{ amount: string }>(
+        'SELECT amount::text FROM ludy_kernel.ai_overage_event WHERE org_id = $1 ORDER BY created_at, id',
+        [o.orgId],
+      ),
+    );
+    expect(rows.rows.map((r) => r.amount)).toEqual(['50.000000', '30.000000']);
+  });
 });
