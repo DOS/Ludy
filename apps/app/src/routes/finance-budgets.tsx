@@ -5,7 +5,7 @@
 // Recurring draft generation creates unposted voucher proposals requiring human approval in Pending approval.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   EXPENSE_BUDGET_CATEGORIES,
@@ -565,8 +565,11 @@ export function FinanceBudgetsPage() {
     legalEntityId: entity.legalEntityId ?? null,
   }));
 
-  // Synchronous render-time reset on [slug, legalEntityId] change so stale editing/filter state never flashes.
   const currentLegalEntityId = entity.legalEntityId ?? null;
+  const scopeRef = useRef({ slug, legalEntityId: currentLegalEntityId });
+  scopeRef.current = { slug, legalEntityId: currentLegalEntityId };
+
+  // Synchronous render-time reset on [slug, legalEntityId] change so stale editing/filter state never flashes.
   if (seenScope.slug !== slug || seenScope.legalEntityId !== currentLegalEntityId) {
     setSeenScope({ slug, legalEntityId: currentLegalEntityId });
     setEditingRow(null);
@@ -668,19 +671,27 @@ export function FinanceBudgetsPage() {
   });
 
   const generateDraftsMutation = useMutation({
-    mutationFn: (templateIds?: readonly string[]) => {
+    mutationFn: async (templateIds?: readonly string[]) => {
       if (!orgMatchesSlug) {
-        return Promise.reject(new Error('Organization context is still syncing.'));
+        throw new Error('Organization context is still syncing.');
       }
-      return orpc.financeExpenseBudgets.generateDrafts.call({
+      const capturedScope = { slug, legalEntityId: currentLegalEntityId };
+      const result = await orpc.financeExpenseBudgets.generateDrafts.call({
         month,
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
         ...(templateIds && templateIds.length > 0 ? { templateIds: [...templateIds] } : {}),
       });
+      return { result, capturedScope };
     },
-    onSuccess: async (result) => {
-      setLastGenerateResult(result);
+    onSuccess: async ({ result, capturedScope }) => {
       await queryClient.invalidateQueries({ queryKey: orpc.financeExpenseBudgets.key() });
+      if (
+        scopeRef.current.slug !== capturedScope.slug ||
+        scopeRef.current.legalEntityId !== capturedScope.legalEntityId
+      ) {
+        return;
+      }
+      setLastGenerateResult(result);
       if (result.created.length > 0) {
         toast(
           t('recurring.result.created', {
@@ -692,6 +703,11 @@ export function FinanceBudgetsPage() {
       }
     },
   });
+
+  const resetGenerateDrafts = generateDraftsMutation.reset;
+  useEffect(() => {
+    resetGenerateDrafts();
+  }, [slug, currentLegalEntityId, resetGenerateDrafts]);
 
   const data = orgMatchesSlug ? budgetsQuery.data : undefined;
   const scopedTemplates = orgMatchesSlug ? (templatesQuery.data?.templates ?? []) : [];
@@ -761,6 +777,7 @@ export function FinanceBudgetsPage() {
 
   const handleExportRecurringCsv = () => {
     if (!orgMatchesSlug || scopedTemplates.length === 0) return;
+    const exportMonth = templatesQuery.data?.month ?? month;
     const categoryNames: Partial<Record<ExpenseBudgetCategory, string>> = {};
     for (const cat of EXPENSE_BUDGET_CATEGORIES) {
       categoryNames[cat] = t(`categories.${cat}`);
@@ -775,7 +792,7 @@ export function FinanceBudgetsPage() {
     }
     try {
       const csv = buildRecurringScheduleCsv({
-        period: month,
+        period: exportMonth,
         currency: bookCurrency,
         templates: scopedTemplates,
         headers: {
@@ -801,8 +818,8 @@ export function FinanceBudgetsPage() {
         activeStatusLabel: t('recurringCsv.statusActive'),
         pausedStatusLabel: t('recurringCsv.statusPaused'),
       });
-      if (downloadBudgetVsActualCsv(recurringScheduleCsvFilename(month, slug), csv)) {
-        toast(t('recurringCsv.exportDone', { count: String(scopedTemplates.length), month }), 'success');
+      if (downloadBudgetVsActualCsv(recurringScheduleCsvFilename(exportMonth, slug), csv)) {
+        toast(t('recurringCsv.exportDone', { count: String(scopedTemplates.length), month: exportMonth }), 'success');
       }
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -942,11 +959,7 @@ export function FinanceBudgetsPage() {
               <CardSkeleton key={i} className="min-h-[112px]" />
             ))}
           </StatStrip>
-          <TableSkeleton
-            columns={(pacingSummary.isActiveMonth ? 7 : 6) + (canManage ? 1 : 0)}
-            rows={7}
-            rowClassName="min-h-11 py-2"
-          />
+          <TableSkeleton columns={canManage ? 7 : 6} rows={7} rowClassName="min-h-11 py-2" />
         </div>
       ) : (
         <>
@@ -1014,8 +1027,12 @@ export function FinanceBudgetsPage() {
                     canManage={canManage}
                     canGenerate={canGenerate}
                     isGenerating={generateDraftsMutation.isPending}
-                    lastResult={lastGenerateResult}
-                    generateError={generateDraftsMutation.error}
+                    lastResult={
+                      lastGenerateResult && lastGenerateResult.legalEntityId === activeLegalEntityId
+                        ? lastGenerateResult
+                        : null
+                    }
+                    generateError={orgMatchesSlug ? generateDraftsMutation.error : null}
                     onAddTemplate={() => {
                       setEditingTemplate(null);
                       setTemplateSheetOpen(true);

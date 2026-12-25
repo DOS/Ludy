@@ -708,9 +708,29 @@ describe('UI components: EOM pacing, Recurring Commitment strip, WCAG 2.5.3, and
 
 describe('FinanceBudgetsPage tenant isolation, fail-closed orgMatchesSlug, and [slug, legalEntityId] reset', () => {
   const dom = createScopedDomHarness();
+  let originalLocationDescriptor: PropertyDescriptor | undefined;
+
+  async function flushQueries(): Promise<void> {
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+    });
+  }
 
   beforeEach(() => {
     dom.installScopedDom();
+    originalLocationDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'location');
+    Object.defineProperty(globalThis, 'location', {
+      configurable: true,
+      writable: true,
+      value: {
+        search: '',
+        hash: '',
+        pathname: '/org-a/budgets',
+        href: 'https://ludy.test/org-a/budgets',
+      },
+    });
     harness.qc.clear();
     harness.calledEndpoints = [];
     harness.slug = 'org-a';
@@ -722,6 +742,7 @@ describe('FinanceBudgetsPage tenant isolation, fail-closed orgMatchesSlug, and [
       role: 'owner',
       baseCurrency: 'VND',
       country: 'VN',
+      localizationPack: 'vn',
       accountingRegime: 'tt133',
     };
     harness.budgetsResponse = {
@@ -747,12 +768,19 @@ describe('FinanceBudgetsPage tenant isolation, fail-closed orgMatchesSlug, and [
 
   afterEach(async () => {
     await dom.teardownScopedDom();
+    if (originalLocationDescriptor) {
+      Object.defineProperty(globalThis, 'location', originalLocationDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, 'location');
+    }
   });
 
   it('fails closed on org slug mismatch and resets statusFilter/editing state on [slug, legalEntityId] switch', async () => {
-    const container = dom.document.createElement('div') as unknown as FakeDomNode;
-    dom.document.body.appendChild(container as unknown as Node);
-    const root = createRoot(container as unknown as HTMLElement);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    dom.setMountedRoot(root);
+    const rootNode = container as unknown as FakeDomNode;
 
     const renderPage = () => (
       <QueryClientProvider client={harness.qc}>
@@ -764,25 +792,28 @@ describe('FinanceBudgetsPage tenant isolation, fail-closed orgMatchesSlug, and [
       </QueryClientProvider>
     );
 
-    // 1. Seed org-a (owner, VND) and verify manager controls + filter pill interaction.
+    // 1. Seed org-a (owner, VN pack, VND) and verify manager controls, edit state, and filter pill interaction.
     await act(async () => {
       root.render(renderPage());
     });
+    await flushQueries();
+
+    const editBtnA = rootNode.querySelector('[data-testid="budget-edit-rent"]');
+    expect(editBtnA).not.toBeNull();
+    // Open the edit dialog on org-a so we also verify editingRow resets on tenant switch.
     await act(async () => {
-      await Promise.resolve();
+      editBtnA!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
 
-    const editBtnA = container.querySelector('[data-testid="budget-edit-rent"]');
-    expect(editBtnA).not.toBeNull();
-    const overFilterBtn = container.querySelector('[data-testid="budgets-filter-over"]');
+    const overFilterBtn = rootNode.querySelector('[data-testid="budgets-filter-over"]');
     expect(overFilterBtn).not.toBeNull();
 
     // Activate 'over' filter on org-a so only logistics row is visible.
     await act(async () => {
       overFilterBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    expect(container.querySelector('[data-testid="budget-row-rent"]')).toBeNull();
-    expect(container.querySelector('[data-testid="budget-row-logistics"]')).not.toBeNull();
+    expect(rootNode.querySelector('[data-testid="budget-row-rent"]')).toBeNull();
+    expect(rootNode.querySelector('[data-testid="budget-row-logistics"]')).not.toBeNull();
 
     // 2. Switch URL slug to 'org-b' while QueryClient org.get cache STILL holds org-a (owner, VND)!
     harness.slug = 'org-b';
@@ -790,12 +821,14 @@ describe('FinanceBudgetsPage tenant isolation, fail-closed orgMatchesSlug, and [
     await act(async () => {
       root.render(renderPage());
     });
+    await flushQueries();
 
-    // Fail-closed: prior org's data, edit buttons, reset button, and export action MUST NOT leak!
-    expect(container.querySelector('[data-testid="budget-edit-rent"]')).toBeNull();
-    expect(container.querySelector('[data-testid="budgets-reset-all"]')).toBeNull();
-    expect(container.querySelector('[data-testid="budget-row-logistics"]')).toBeNull();
-    const exportWhileMismatched = container.querySelector('[data-testid="budgets-export-csv"]');
+    // Fail-closed: prior org's data, edit dialog/buttons, reset button, and export action MUST NOT leak!
+    expect(rootNode.querySelector('[data-testid="budget-edit-dialog"]')).toBeNull();
+    expect(rootNode.querySelector('[data-testid="budget-edit-rent"]')).toBeNull();
+    expect(rootNode.querySelector('[data-testid="budgets-reset-all"]')).toBeNull();
+    expect(rootNode.querySelector('[data-testid="budget-row-logistics"]')).toBeNull();
+    const exportWhileMismatched = rootNode.querySelector('[data-testid="budgets-export-csv"]');
     expect(exportWhileMismatched?.disabled).toBe(true);
     // No budget query fired for org-b while org.get still points to org-a.
     expect(harness.calledEndpoints.includes('financeExpenseBudgets.get')).toBe(false);
@@ -809,6 +842,7 @@ describe('FinanceBudgetsPage tenant isolation, fail-closed orgMatchesSlug, and [
       role: 'viewer',
       baseCurrency: 'USD',
       country: 'US',
+      localizationPack: 'global',
       accountingRegime: 'us_gaap',
     };
     harness.budgetsResponse = {
@@ -847,20 +881,14 @@ describe('FinanceBudgetsPage tenant isolation, fail-closed orgMatchesSlug, and [
     await act(async () => {
       root.render(renderPage());
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushQueries();
 
     // Status filter was reset to 'all' (so 'ok' rent row is visible!), viewer cannot edit/reset, and USD is used.
-    expect(container.querySelector('[data-testid="budget-row-rent"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="budget-edit-rent"]')).toBeNull();
-    expect(container.querySelector('[data-testid="budgets-reset-all"]')).toBeNull();
-    const exportBtnB = container.querySelector('[data-testid="budgets-export-csv"]');
+    expect(rootNode.querySelector('[data-testid="budget-row-rent"]')).not.toBeNull();
+    expect(rootNode.querySelector('[data-testid="budget-edit-rent"]')).toBeNull();
+    expect(rootNode.querySelector('[data-testid="budgets-reset-all"]')).toBeNull();
+    const exportBtnB = rootNode.querySelector('[data-testid="budgets-export-csv"]');
     expect(exportBtnB?.getAttribute('aria-label')).toContain('USD');
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 });
 
