@@ -86,6 +86,7 @@ export interface LudyCrmSchema {
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.quote_link': CrmQuoteLinkTable;
+  'ludy_crm.quote_payment_milestone': CrmQuotePaymentMilestoneTable;
   'ludy_crm.quote_preset': CrmQuotePresetTable;
   'ludy_crm.quote_setting': CrmQuoteSettingTable;
   'ludy_crm.referral_conversion': CrmReferralConversionTable;
@@ -97,6 +98,7 @@ export interface LudyCrmSchema {
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_crm.sales_order_link': CrmSalesOrderLinkTable;
+  'ludy_crm.sales_order_payment_milestone': CrmSalesOrderPaymentMilestoneTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.service_pack_template': CrmServicePackTemplateTable;
@@ -2018,6 +2020,23 @@ export interface CrmQuoteLinkTable {
   views: ColumnType<number, number | undefined, NotGranted>;
 }
 
+/** ludy_crm.quote_payment_milestone */
+export interface CrmQuotePaymentMilestoneTable {
+  org_id: string;
+  id: Generated<string>;
+  quote_id: string;
+  position: number;
+  label: string;
+  percent: string | null;
+  amount: string;
+  due_kind: Generated<string>;
+  due_days: number | null;
+  due_date: string | null;
+  payment_code: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.quote_preset */
 export interface CrmQuotePresetTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2281,6 +2300,34 @@ export interface CrmSalesOrderLinkTable {
   revoked_by: string | null;
   first_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   views: ColumnType<number, number | undefined, NotGranted>;
+}
+
+/** ludy_crm.sales_order_payment_milestone */
+export interface CrmSalesOrderPaymentMilestoneTable {
+  org_id: string;
+  id: Generated<string>;
+  order_id: string;
+  position: number;
+  label: string;
+  percent: string | null;
+  amount: string;
+  due_date: string | null;
+  payment_code: string | null;
+  status: Generated<string>;
+  proposed_source: string | null;
+  proposed_ref_id: string | null;
+  proposed_amount: string | null;
+  proposed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  dismissed_source: string | null;
+  dismissed_ref_id: string | null;
+  paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  paid_by: string | null;
+  paid_note: string | null;
+  waived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  waived_by: string | null;
+  waived_note: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.sales_order_shipment */

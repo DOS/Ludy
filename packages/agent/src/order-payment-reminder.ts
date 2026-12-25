@@ -22,6 +22,7 @@ export interface OrderPaymentReminderWordsRequest {
   paymentStatus: 'unpaid' | 'proposed' | 'paid';
   hasPublicUrl: boolean;
   hasVietQr: boolean;
+  isMilestone?: boolean;
 }
 
 export interface OrderPaymentReminderWords {
@@ -43,6 +44,10 @@ export interface OrderPaymentReminderFacts {
   hasVietQr?: boolean;
   sellerName: string;
   publicUrl: string | null;
+  milestonePosition?: number | null;
+  milestoneCount?: number | null;
+  milestoneLabel?: string | null;
+  milestoneDueDate?: string | null;
 }
 
 export const ORDER_PAYMENT_REMINDER_LEAD_MAX = 320;
@@ -85,6 +90,7 @@ export function orderPaymentReminderPrompt(request: OrderPaymentReminderWordsReq
   const parts = [
     `Language: ${request.locale === 'en' ? 'English' : 'Vietnamese'}.`,
     `Order payment state: ${request.paymentStatus}.`,
+    `Payment scope: ${request.isMilestone ? 'single installment milestone' : 'full order'}.`,
     `Includes public order tracking/payment link: ${request.hasPublicUrl ? 'yes' : 'no'}.`,
     `Includes VietQR transfer code: ${request.hasVietQr ? 'yes' : 'no'}.`,
     'Write only the lead-in and closing.',
@@ -138,10 +144,26 @@ function formatFactAmount(total: string, currency: string, locale: OrderPaymentR
 
 export function composeOrderPaymentReminder(facts: OrderPaymentReminderFacts, words: OrderPaymentReminderWords): string {
   const amountText = formatFactAmount(facts.total, facts.currency, facts.locale);
+  const isMilestone =
+    facts.milestonePosition !== undefined &&
+    facts.milestonePosition !== null &&
+    facts.milestoneCount !== undefined &&
+    facts.milestoneCount !== null &&
+    facts.milestoneLabel !== undefined &&
+    facts.milestoneLabel !== null &&
+    facts.milestoneLabel.trim().length > 0;
   const lines: string[] = [words.lead, ''];
   if (facts.locale === 'en') {
     lines.push(`Order: ${facts.orderNumber}`);
-    lines.push(`Total: ${amountText}`);
+    if (isMilestone) {
+      lines.push(`Installment ${facts.milestonePosition}/${facts.milestoneCount}: ${facts.milestoneLabel}`);
+      lines.push(`Amount due: ${amountText}`);
+      if (facts.milestoneDueDate) {
+        lines.push(`Due date: ${facts.milestoneDueDate}`);
+      }
+    } else {
+      lines.push(`Total: ${amountText}`);
+    }
     if (facts.paymentCode) {
       lines.push(`Transfer memo: ${facts.paymentCode}`);
     }
@@ -150,7 +172,15 @@ export function composeOrderPaymentReminder(facts: OrderPaymentReminderFacts, wo
     }
   } else {
     lines.push(`Đơn hàng: ${facts.orderNumber}`);
-    lines.push(`Tổng tiền: ${amountText}`);
+    if (isMilestone) {
+      lines.push(`Đợt thanh toán ${facts.milestonePosition}/${facts.milestoneCount}: ${facts.milestoneLabel}`);
+      lines.push(`Số tiền đợt này: ${amountText}`);
+      if (facts.milestoneDueDate) {
+        lines.push(`Hạn thanh toán: ${facts.milestoneDueDate}`);
+      }
+    } else {
+      lines.push(`Tổng tiền: ${amountText}`);
+    }
     if (facts.paymentCode) {
       lines.push(`Nội dung chuyển khoản: ${facts.paymentCode}`);
     }

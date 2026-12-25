@@ -9,18 +9,23 @@ import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   isSafeHttpsUrl,
+  vietnamToday,
   type OrderLinkCreated,
   type OrderPaymentReminderDraft,
+  type SalesOrderPaymentMilestone,
+  type SalesOrderPaymentMilestoneInput,
   type SalesOrderStatus,
 } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { formatDateTime, formatMoney } from '../lib/format.ts';
+import { formatDate, formatDateTime, formatMoney } from '../lib/format.ts';
 import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { copyTextToClipboard } from '../lib/sign-hash.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { PaymentMilestoneEditor } from './payment-milestone-editor.tsx';
 import { ProposalSurface } from './proposal-surface.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { financeModuleInstalled } from './quote-sign-handoff.tsx';
@@ -48,6 +53,7 @@ export function OrderPaymentPanel({
 }) {
   const t = useTranslations('quotes.orders.paymentLink');
   const tPay = useTranslations('quotes.payment');
+  const tMs = useTranslations('quotes.orders.milestones');
   const { locale } = useLocaleSetting();
   const withFinance = financeModuleInstalled();
 
@@ -59,6 +65,10 @@ export function OrderPaymentPanel({
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [reminderDraft, setReminderDraft] = useState<OrderPaymentReminderDraft | null>(null);
   const [confirmManualOpen, setConfirmManualOpen] = useState(false);
+  const [confirmMilestoneAction, setConfirmMilestoneAction] = useState<{
+    milestoneId: string;
+    kind: 'paid' | 'waive';
+  } | null>(null);
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
@@ -102,11 +112,12 @@ export function OrderPaymentPanel({
   });
 
   const reminderMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (milestoneId?: string) => {
       const created = await ensureLink(false);
       const publicUrl = fullOrderUrl(created.path);
       const draft = await client.crm.salesOrders.draftPaymentReminder({
         orderId,
+        ...(milestoneId ? { milestoneId } : {}),
         locale: locale === 'en' ? 'en' : 'vi',
         publicUrl,
       });
@@ -122,6 +133,60 @@ export function OrderPaymentPanel({
     onSuccess: (draft) => {
       setReminderDraft(draft);
       setStatusNote(conversationId ? t('insertedIntoReply') : t('reminderDraftReady'));
+    },
+  });
+
+  const setMilestonesMutation = useMutation({
+    mutationFn: (milestones: SalesOrderPaymentMilestoneInput[]) =>
+      client.crm.salesOrders.setMilestones({
+        orderId,
+        version: infoQuery.data?.version ?? version,
+        milestones,
+      }),
+    onSuccess: () => {
+      setStatusNote(tMs('scheduleSaved'));
+      refresh();
+    },
+  });
+
+  const markMilestonePaidMutation = useMutation({
+    mutationFn: (milestoneId: string) =>
+      client.crm.salesOrders.markMilestonePaid({
+        orderId,
+        milestoneId,
+        version: infoQuery.data?.version ?? version,
+      }),
+    onSuccess: () => {
+      setConfirmMilestoneAction(null);
+      setStatusNote(tMs('milestonePaidNotice'));
+      refresh();
+    },
+  });
+
+  const waiveMilestoneMutation = useMutation({
+    mutationFn: (milestoneId: string) =>
+      client.crm.salesOrders.waiveMilestone({
+        orderId,
+        milestoneId,
+        version: infoQuery.data?.version ?? version,
+      }),
+    onSuccess: () => {
+      setConfirmMilestoneAction(null);
+      setStatusNote(tMs('milestoneWaivedNotice'));
+      refresh();
+    },
+  });
+
+  const dismissMilestoneProposalMutation = useMutation({
+    mutationFn: (milestoneId: string) =>
+      client.crm.salesOrders.dismissMilestoneProposal({
+        orderId,
+        milestoneId,
+        version: infoQuery.data?.version ?? version,
+      }),
+    onSuccess: () => {
+      setStatusNote(tMs('milestoneProposalDismissed'));
+      refresh();
     },
   });
 
@@ -166,6 +231,37 @@ export function OrderPaymentPanel({
   const confirmed = activeStatus === 'confirmed' || activeStatus === 'pending_confirmation';
   const canConfirmPaid = activeStatus === 'confirmed';
   const isZeroTotal = info !== undefined && !/[1-9]/.test(info.total);
+  const milestones: readonly SalesOrderPaymentMilestone[] = info?.milestones ?? [];
+  const milestoneSummary = info?.milestoneSummary ?? null;
+  const hasMilestones = milestones.length > 0 && milestoneSummary !== null;
+  const canEditSchedule =
+    canEdit &&
+    confirmed &&
+    !isZeroTotal &&
+    info?.paymentStatus === 'unpaid' &&
+    !linkedQuoteSettled &&
+    !info?.hasPartialCollection &&
+    milestones.every((m) => m.status === 'pending' && m.proposedRefId === null);
+  const todayVn = vietnamToday(new Date());
+  const nextMilestoneQr = hasMilestones
+    ? milestones.find((m) => m.status === 'pending' && m.vietQr?.status === 'pending' && m.vietQr.qrData)
+    : undefined;
+  const nextMilestoneQrSvg =
+    nextMilestoneQr?.vietQr?.qrData ? safeQrSvgPath(nextMilestoneQr.vietQr.qrData, 2) : null;
+  const hasAnyMilestonePaymentCode = milestones.some((m) => m.paymentCode !== null);
+  const milestoneProgressPct =
+    hasMilestones && info
+      ? (() => {
+          try {
+            const totalDec = money(info.total);
+            if (totalDec.lessThanOrEqualTo(0)) return 0;
+            const settled = money(milestoneSummary.paidAmount).plus(money(milestoneSummary.waivedAmount));
+            return Math.min(100, Math.max(0, Math.round(settled.dividedBy(totalDec).times(100).toNumber())));
+          } catch {
+            return 0;
+          }
+        })()
+      : 0;
 
   return (
     <section
@@ -230,7 +326,7 @@ export function OrderPaymentPanel({
           >
             {t('copyLink')}
           </Button>
-          {canConfirmPaid && !isZeroTotal && (!info || (info.paymentStatus === 'unpaid' && !linkedQuoteSettled && !info.hasPartialCollection)) && (
+          {canConfirmPaid && !isZeroTotal && (!info || (info.paymentStatus === 'unpaid' && !linkedQuoteSettled && !info.hasPartialCollection && (!hasMilestones || milestoneSummary.nextUnpaidPosition !== null))) && (
             <Button
               type="button"
               size="sm"
@@ -238,7 +334,7 @@ export function OrderPaymentPanel({
               className={PHONE_TARGET}
               loading={reminderMutation.isPending}
               disabled={copyLinkMutation.isPending || reminderMutation.isPending}
-              onClick={() => reminderMutation.mutate()}
+              onClick={() => reminderMutation.mutate(undefined)}
               data-testid="order-draft-reminder"
             >
               {conversationId ? t('insertIntoReply') : t('draftReminder')}
@@ -302,8 +398,268 @@ export function OrderPaymentPanel({
         </ProposalSurface>
       )}
 
-      {/* VietQR / Payment Collection preview */}
-      {info && confirmed && !isZeroTotal && info.paymentStatus !== 'paid' && !linkedQuoteSettled && !info.hasPartialCollection && (
+      {/* Split-milestone payment schedule (#12627, Wave H1) */}
+      {info && hasMilestones && (
+        <div className="space-y-2.5 rounded-md border border-border bg-background p-3" data-testid="order-milestones-panel">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {tMs('progressSummary', {
+                  paid: formatMoney(milestoneSummary.paidAmount, locale, currency),
+                  total: formatMoney(info.total, locale, currency),
+                  paidCount: String(milestoneSummary.paidCount),
+                  count: String(milestoneSummary.count),
+                })}
+              </span>
+              <span className="tabular-nums text-muted-foreground">
+                {tMs('remainingLabel', { amount: formatMoney(milestoneSummary.remainingAmount, locale, currency) })}
+              </span>
+            </div>
+            <div
+              className="h-2 w-full overflow-hidden rounded-full bg-muted"
+              role="progressbar"
+              aria-label={tMs('progressSummary', {
+                paid: formatMoney(milestoneSummary.paidAmount, locale, currency),
+                total: formatMoney(info.total, locale, currency),
+                paidCount: String(milestoneSummary.paidCount),
+                count: String(milestoneSummary.count),
+              })}
+              aria-valuenow={milestoneProgressPct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div className="h-full bg-primary transition-all motion-reduce:transition-none" style={{ width: `${milestoneProgressPct}%` }} />
+            </div>
+          </div>
+
+          {nextMilestoneQr && nextMilestoneQr.vietQr && nextMilestoneQrSvg && nextMilestoneQrSvg.ok && !linkedQuoteSettled && !info.hasPartialCollection && (
+            <div className="flex flex-wrap items-start gap-3 rounded-md border border-border bg-muted/20 p-2.5" data-testid="order-milestone-next-vietqr">
+              <div className="w-fit rounded border border-border bg-image-surface p-1.5 text-foreground dark:text-background">
+                <svg viewBox={nextMilestoneQrSvg.viewBox} className="h-28 w-28" role="img" aria-label={t('qrAria')} shapeRendering="crispEdges">
+                  <path d={nextMilestoneQrSvg.d} fill="currentColor" />
+                </svg>
+              </div>
+              <div className="space-y-1">
+                <p className="font-medium text-foreground">
+                  {tMs('nextTrancheQrTitle', { n: String(nextMilestoneQr.position), label: nextMilestoneQr.label })}
+                </p>
+                {nextMilestoneQr.vietQr.bankCode && (
+                  <p className="text-muted-foreground">
+                    {nextMilestoneQr.vietQr.bankCode} · <span className="font-mono text-foreground">{nextMilestoneQr.vietQr.accountNumber}</span>
+                  </p>
+                )}
+                <p className="font-mono text-foreground" data-testid="order-milestone-next-code">{nextMilestoneQr.vietQr.transferCode}</p>
+                <p className="font-semibold tabular-nums text-foreground">{formatMoney(nextMilestoneQr.vietQr.amount, locale, currency)}</p>
+              </div>
+            </div>
+          )}
+
+          <ul className="space-y-2">
+            {milestones.map((m) => {
+              const isOverdue = m.status === 'pending' && m.dueDate !== null && m.dueDate < todayVn;
+              const isProposed = m.status === 'pending' && m.proposedRefId !== null;
+              const confirmActive = confirmMilestoneAction?.milestoneId === m.id ? confirmMilestoneAction.kind : null;
+              return (
+                <li
+                  key={m.id}
+                  className="space-y-2 rounded-md border border-border/80 bg-muted/10 p-2.5"
+                  data-testid={`order-milestone-item-${m.position}`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-foreground">
+                          #{m.position} · {m.label}
+                        </span>
+                        {m.percent && <span className="text-muted-foreground">({m.percent}%)</span>}
+                        <Badge
+                          variant={
+                            m.status === 'paid'
+                              ? 'success'
+                              : m.status === 'waived'
+                                ? 'secondary'
+                                : isProposed
+                                  ? 'warning'
+                                  : 'outline'
+                          }
+                          data-testid={`order-milestone-status-${m.position}`}
+                        >
+                          {m.status === 'paid'
+                            ? tMs('statusPaid')
+                            : m.status === 'waived'
+                              ? tMs('statusWaived')
+                              : isProposed
+                                ? tMs('statusProposed')
+                                : tMs('statusPending')}
+                        </Badge>
+                        {isOverdue && (
+                          <Badge variant="destructive" data-testid={`order-milestone-overdue-${m.position}`}>
+                            {tMs('overdueBadge')}
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                        {m.dueDate && <span>{tMs('dueOn', { date: formatDate(m.dueDate, locale) })}</span>}
+                        {m.paymentCode && <span className="font-mono">{m.paymentCode}</span>}
+                      </div>
+                    </div>
+                    <span className="font-semibold tabular-nums text-foreground">
+                      {formatMoney(m.amount, locale, currency)}
+                    </span>
+                  </div>
+
+                  {isProposed && (
+                    <div className="space-y-1.5 rounded border border-border bg-background p-2" data-testid={`order-milestone-proposal-${m.position}`}>
+                      <p className="text-foreground">
+                        {tMs('proposalBanner', {
+                          amount: formatMoney(m.proposedAmount ?? m.amount, locale, currency),
+                          code: m.paymentCode ?? '',
+                        })}
+                      </p>
+                      {canEdit && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {canConfirmPaid && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="default"
+                              className={PHONE_TARGET}
+                              loading={markMilestonePaidMutation.isPending && markMilestonePaidMutation.variables === m.id}
+                              onClick={() => markMilestonePaidMutation.mutate(m.id)}
+                              data-testid={`order-milestone-confirm-proposal-${m.position}`}
+                            >
+                              {tMs('confirmPaidAction')}
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className={PHONE_TARGET}
+                            loading={dismissMilestoneProposalMutation.isPending && dismissMilestoneProposalMutation.variables === m.id}
+                            onClick={() => dismissMilestoneProposalMutation.mutate(m.id)}
+                            data-testid={`order-milestone-dismiss-proposal-${m.position}`}
+                          >
+                            {tMs('dismissProposalButton')}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {m.status === 'pending' && !isProposed && canEdit && canConfirmPaid && (
+                    <div className="space-y-2">
+                      {confirmActive === null ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            className={PHONE_TARGET}
+                            onClick={() => setConfirmMilestoneAction({ milestoneId: m.id, kind: 'paid' })}
+                            data-testid={`order-milestone-mark-paid-${m.position}`}
+                          >
+                            {tMs('markPaidButton')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className={PHONE_TARGET}
+                            onClick={() => setConfirmMilestoneAction({ milestoneId: m.id, kind: 'waive' })}
+                            data-testid={`order-milestone-waive-${m.position}`}
+                          >
+                            {tMs('waiveButton')}
+                          </Button>
+                          {m.position === milestoneSummary?.nextUnpaidPosition && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className={PHONE_TARGET}
+                              loading={reminderMutation.isPending && reminderMutation.variables === m.id}
+                              onClick={() => reminderMutation.mutate(m.id)}
+                              data-testid={`order-milestone-draft-reminder-${m.position}`}
+                            >
+                              {tMs('draftReminderButton')}
+                            </Button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 rounded border border-border bg-background p-2">
+                          <p className="text-foreground">
+                            {confirmActive === 'paid'
+                              ? tMs('markPaidConfirmHint', {
+                                  n: String(m.position),
+                                  amount: formatMoney(m.amount, locale, currency),
+                                })
+                              : tMs('waiveConfirmHint', {
+                                  n: String(m.position),
+                                  amount: formatMoney(m.amount, locale, currency),
+                                })}
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={confirmActive === 'paid' ? 'default' : 'destructive'}
+                              className={PHONE_TARGET}
+                              loading={
+                                (confirmActive === 'paid' && markMilestonePaidMutation.isPending) ||
+                                (confirmActive === 'waive' && waiveMilestoneMutation.isPending)
+                              }
+                              onClick={() => {
+                                if (confirmActive === 'paid') {
+                                  markMilestonePaidMutation.mutate(m.id);
+                                } else {
+                                  waiveMilestoneMutation.mutate(m.id);
+                                }
+                              }}
+                              data-testid={`order-milestone-confirm-${confirmActive}-${m.position}`}
+                            >
+                              {confirmActive === 'paid' ? tMs('confirmPaidAction') : tMs('confirmWaiveAction')}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className={PHONE_TARGET}
+                              onClick={() => setConfirmMilestoneAction(null)}
+                            >
+                              {t('cancel')}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+
+          {markMilestonePaidMutation.error && <ErrorText>{errorMessage(markMilestonePaidMutation.error)}</ErrorText>}
+          {waiveMilestoneMutation.error && <ErrorText>{errorMessage(waiveMilestoneMutation.error)}</ErrorText>}
+          {dismissMilestoneProposalMutation.error && <ErrorText>{errorMessage(dismissMilestoneProposalMutation.error)}</ErrorText>}
+        </div>
+      )}
+
+      {/* Optional milestone schedule setup/editing on unpaid orders with no settled/proposed milestones */}
+      {info && canEditSchedule && (
+        <PaymentMilestoneEditor
+          mode="order"
+          total={info.total}
+          currency={currency}
+          existing={milestones}
+          saving={setMilestonesMutation.isPending}
+          error={setMilestonesMutation.error ? errorMessage(setMilestonesMutation.error) : null}
+          onSave={(items) => setMilestonesMutation.mutate(items)}
+          testIdPrefix="order-milestone"
+        />
+      )}
+
+      {/* VietQR / Payment Collection preview (single-payment orders only) */}
+      {info && confirmed && !isZeroTotal && !hasMilestones && info.paymentStatus !== 'paid' && !linkedQuoteSettled && !info.hasPartialCollection && (
         <>
           {pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl) ? (
             <div className="flex flex-wrap items-start gap-3 rounded-md border border-border bg-background p-3" data-testid="order-payment-collection-preview">
@@ -412,7 +768,7 @@ export function OrderPaymentPanel({
       {info && confirmed && !isZeroTotal && info.paymentStatus === 'unpaid' && canEdit && (
         <div className="space-y-2 border-t border-border/70 pt-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            {withFinance && info.paymentCode && (
+            {withFinance && (info.paymentCode || hasAnyMilestonePaymentCode) && (
               <Button
                 type="button"
                 size="sm"
@@ -425,7 +781,7 @@ export function OrderPaymentPanel({
                 {tPay('checkBankMatch')}
               </Button>
             )}
-            {canConfirmPaid &&
+            {canConfirmPaid && !hasMilestones &&
               (!confirmManualOpen ? (
                 <Button
                   type="button"

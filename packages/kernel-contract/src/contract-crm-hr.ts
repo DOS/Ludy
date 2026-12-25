@@ -471,6 +471,13 @@ import {
   zSalesTargetUpsertInput,
 } from './crm-targets.ts';
 import {
+  zQuoteSetMilestones,
+  zSalesOrderDismissMilestoneProposal,
+  zSalesOrderMarkMilestonePaid,
+  zSalesOrderSetMilestones,
+  zSalesOrderWaiveMilestone,
+} from './crm-payment-milestones.ts';
+import {
   zChatOrderSuggested,
   zChatOrderSuggestInput,
   zOrderConfirmPayment,
@@ -1869,6 +1876,7 @@ export const crmContract = {
       archive: oc.input(zQuotePresetArchive).output(zQuotePreset),
     },
     save: oc.input(zQuoteSave).output(zQuote),
+    setMilestones: oc.input(zQuoteSetMilestones).output(zQuote),
     applyPromo: oc.input(zQuoteApplyPromo).output(zQuote),
     removePromo: oc.input(zQuoteRemovePromo).output(zQuote),
     deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
@@ -1903,6 +1911,10 @@ export const crmContract = {
     paymentInfo: oc.input(zSalesOrderRef).output(zOrderPaymentInfo),
     confirmPayment: oc.input(zOrderConfirmPayment).output(zSalesOrder),
     dismissPaymentProposal: oc.input(zOrderDismissPaymentProposal).output(zSalesOrder),
+    setMilestones: oc.input(zSalesOrderSetMilestones).output(zSalesOrder),
+    markMilestonePaid: oc.input(zSalesOrderMarkMilestonePaid).output(zSalesOrder),
+    waiveMilestone: oc.input(zSalesOrderWaiveMilestone).output(zSalesOrder),
+    dismissMilestoneProposal: oc.input(zSalesOrderDismissMilestoneProposal).output(zSalesOrder),
     syncPaymentMatches: oc.input(zOrderSyncPaymentMatches).output(zOrderSyncPaymentMatchesResult),
     draftPaymentReminder: oc.input(zOrderPaymentReminderDraftInput).output(zOrderPaymentReminderDraft),
     handoff: oc.input(zSalesOrderRef).output(zSalesOrderHandoff),
