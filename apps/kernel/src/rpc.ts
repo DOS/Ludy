@@ -126,7 +126,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceRecurringInvoiceTemplatesList, FinanceRecurringInvoiceTemplateSaved, FinanceRecurringInvoiceTemplateRemoved, FinanceRecurringInvoiceGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -298,6 +298,11 @@ import {
   hrLeaveCalendarAi,
   type HrLeaveCalendarBriefPorts,
 } from './hr-leave-calendar-ai.ts';
+import {
+  generateHrAttendanceWorkbenchBrief,
+  hrAttendanceWorkbenchAi,
+  type HrAttendanceWorkbenchBriefPorts,
+} from './hr-attendance-workbench-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -501,6 +506,7 @@ import type {
   HrGuidedPayrollBriefSourceData,
   HrJobPayChangeBriefSourceData,
   HrTeamLeaveCalendarBriefSourceData,
+  HrAttendanceWorkbenchBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -1963,6 +1969,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const attendanceWorkbenchAi = hrAttendanceWorkbenchAi(
+    conversationReader?.hrAttendanceWorkbenchBrief
+      ? {
+          hrAttendanceWorkbenchBrief:
+            conversationReader.hrAttendanceWorkbenchBrief.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -3274,6 +3289,27 @@ export function createRpcHandler(
       ).aiStopped,
     record: (input) =>
       runtime.execute('hr.team.leave_calendar.brief_audit', input, { actor, orgId }),
+  });
+  const hrAttendanceWorkbenchPorts = (
+    orgId: string,
+    actor: UserActor,
+  ): HrAttendanceWorkbenchBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrAttendanceWorkbenchBriefSourceData>(
+        'hr.attendance.exception_workbench.brief_read',
+        input,
+        { actor, orgId },
+      ),
+    isAiStopped: async (statusInput) =>
+      (
+        await runtime.query<{ aiStopped: boolean }>(
+          'hr.attendance.exception_workbench.ai_status',
+          statusInput,
+          { actor, orgId },
+        )
+      ).aiStopped,
+    record: (input) =>
+      runtime.execute('hr.attendance.exception_workbench.brief_audit', input, { actor, orgId }),
   });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
@@ -4592,6 +4628,23 @@ export function createRpcHandler(
           ),
           batchApproveClean: os.hr.attendance.exceptionWorkbench.batchApproveClean.handler(
             hrCommand('hr.attendance.exception_workbench.batch_approve_clean'),
+          ),
+          aiStatus: os.hr.attendance.exceptionWorkbench.aiStatus.handler(
+            hrQuery('hr.attendance.exception_workbench.ai_status'),
+          ),
+          brief: os.hr.attendance.exceptionWorkbench.brief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrAttendanceWorkbenchBrief(
+                attendanceWorkbenchAi,
+                hrAttendanceWorkbenchPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
           ),
         },
         corrections: {
@@ -11351,6 +11404,20 @@ export function createRpcHandler(
       ),
       generateDrafts: os.financeExpenseBudgets.generateDrafts.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringExpenseGenerateDraftsResult>('finance.recurring_expense.generate_drafts', input, { actor, orgId })),
+      ),
+    },
+    financeRecurringInvoices: {
+      templatesList: os.financeRecurringInvoices.templatesList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query<FinanceRecurringInvoiceTemplatesList>('finance.recurring_invoice_templates.list', input, { actor, orgId })),
+      ),
+      templateSet: os.financeRecurringInvoices.templateSet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceTemplateSaved>('finance.recurring_invoice_template.set', input, { actor, orgId })),
+      ),
+      templateRemove: os.financeRecurringInvoices.templateRemove.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceTemplateRemoved>('finance.recurring_invoice_template.remove', input, { actor, orgId })),
+      ),
+      generateDrafts: os.financeRecurringInvoices.generateDrafts.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceGenerateDraftsResult>('finance.recurring_invoice.generate_drafts', input, { actor, orgId })),
       ),
     },
     financeUnusualEntries: {

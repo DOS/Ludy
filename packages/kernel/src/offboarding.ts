@@ -246,6 +246,9 @@ export const EXPORT_TABLES = {
   'finance.expense_budget': { from: 'ludy_finance.expense_budget', omit: [] },
   'finance.recurring_expense_template': { from: 'ludy_finance.recurring_expense_template', omit: [] },
   'finance.recurring_expense_generation': { from: 'ludy_finance.recurring_expense_generation', omit: [] },
+  // Recurring customer invoice templates and append-only period generation log (#12904, Wave 25-5).
+  'finance.recurring_invoice_template': { from: 'ludy_finance.recurring_invoice_template', omit: [] },
+  'finance.recurring_invoice_generation': { from: 'ludy_finance.recurring_invoice_generation', omit: [] },
   // What a person told Ludy about an entity and tax year for the CIT estimate (#6774): the founding date, the revenue of a filed return, an expected revenue and a related-company flag. Planning input, no names.
   'finance.cit_year_input': { from: 'ludy_finance.cit_year_input', omit: [] },
   // Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).

@@ -2108,6 +2108,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrAttendanceWorkbenchBrief: async () => ({
+      output: {
+        summary: 'For 2026-10, 2 blockers remain open before timesheet lock, including 1 missing check-out for E1 on 2026-10-05.',
+        highlights: ['E1 in D1 has 1 missing check-out and 1 pending overtime request of 4h on 2026-10-06.'],
+        nextActions: ['Close the missing check-out for E1 and review the pending overtime request before lock.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
