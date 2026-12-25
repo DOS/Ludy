@@ -23,7 +23,7 @@ import {
 } from '@ludy/kernel-contract';
 import { sum, toMoney } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
-import { buttonVariants } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
@@ -35,6 +35,12 @@ import { CashForecastScenarioPanel } from './cash-forecast-scenario-panel.tsx';
 import { LoadError, MoneyText } from './ui.tsx';
 import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import {
+  baselineRunwayCsvFilename,
+  buildCashForecastBaselineCsv,
+  downloadCashForecastCsv,
+  type BaselineRunwayCsvLabels,
+} from '../lib/cash-forecast-csv.ts';
 import {
   DEFAULT_SCENARIO_INPUTS,
   projectCashForecastScenario,
@@ -107,11 +113,13 @@ function Explanation({
   version,
   includeTaxEstimates,
   includeProjectInflows,
+  enabled = true,
 }: {
   legalEntityId: string;
   version: string;
   includeTaxEstimates: boolean;
   includeProjectInflows?: boolean | undefined;
+  enabled?: boolean | undefined;
 }) {
   const t = useTranslations('financeCashForecast');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
@@ -126,6 +134,7 @@ function Explanation({
   const explain = useQuery({
     ...base,
     queryKey: [...base.queryKey, version],
+    enabled,
     staleTime: (q) => cashForecastExplainRetryMs(q.state.data, q.state.status) || Infinity,
     refetchInterval: (q) => cashForecastExplainRetryMs(q.state.data, q.state.status),
     retry: false,
@@ -557,6 +566,8 @@ export function CashForecastView({
   onScenarioOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   const t = useTranslations('financeCashForecast');
+  const tItems = useTranslations('financeCashForecast.items');
+  const tBaselineCsv = useTranslations('financeOverview.cashForecast.baselineCsv');
   const obligations = useTranslations('taxCalendar.obligations');
   const f = useFormat();
   const orgCurrency = useOrgCurrency();
@@ -564,6 +575,11 @@ export function CashForecastView({
   const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
   const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
   const bookCurrency = orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency;
+  const enteredItemsQuery = useQuery({
+    ...orpc.financeCashForecast.items.queryOptions({ input: { legalEntityId: data.legalEntityId } }),
+    enabled: orgMatchesSlug,
+  });
+  const enteredItems = orgMatchesSlug ? (enteredItemsQuery.data?.items ?? []) : [];
   const explainVersion = useMemo(() => version ?? cashForecastExplainFingerprint(data), [data, version]);
   const negative = isNegative(data.low.balance);
   const left = data.notIncluded
@@ -573,6 +589,21 @@ export function CashForecastView({
   const showProjectInflowsSection = projectsAppEnabled || data.projectInflows !== undefined;
   const recurringExpenses = data.recurringExpenses ?? [];
   const scenarioScopeKey = `${slug ?? ''}:${data.legalEntityId}`;
+  const [baselineCsvState, setBaselineCsvState] = useState<{
+    scopeKey: string;
+    status: string | null;
+  }>(() => ({
+    scopeKey: scenarioScopeKey,
+    status: null,
+  }));
+  if (baselineCsvState.scopeKey !== scenarioScopeKey) {
+    setBaselineCsvState({
+      scopeKey: scenarioScopeKey,
+      status: null,
+    });
+  }
+  const baselineCsvStatus =
+    baselineCsvState.scopeKey === scenarioScopeKey ? baselineCsvState.status : null;
   const [uncontrolledScenarioState, setUncontrolledScenarioState] = useState<{
     scopeKey: string;
     inputs: ScenarioInputs;
@@ -634,17 +665,163 @@ export function CashForecastView({
       open: nextOpen,
     }));
   };
+  const handleExportBaselineCsv = (): void => {
+    if (!orgMatchesSlug) return;
+    const csvLabels: BaselineRunwayCsvLabels = {
+      headers: {
+        section: tBaselineCsv('headers.section'),
+        item: tBaselineCsv('headers.item'),
+        category: tBaselineCsv('headers.category'),
+        direction: tBaselineCsv('headers.direction'),
+        date: tBaselineCsv('headers.date'),
+        period: tBaselineCsv('headers.period'),
+        amount: tBaselineCsv('headers.amount'),
+        inflows: tBaselineCsv('headers.inflows'),
+        outflows: tBaselineCsv('headers.outflows'),
+        currency: tBaselineCsv('headers.currency'),
+        notes: tBaselineCsv('headers.notes'),
+      },
+      sections: {
+        overview: tBaselineCsv('sections.overview'),
+        checkpoints: tBaselineCsv('sections.checkpoints'),
+        recurringExpenses: tBaselineCsv('sections.recurringExpenses'),
+        payroll: isGlobalOrg ? tBaselineCsv('sections.payrollGlobal') : tBaselineCsv('sections.payroll'),
+        taxEstimates: tBaselineCsv('sections.taxEstimates'),
+        taxMarkers: tBaselineCsv('sections.taxMarkers'),
+        enteredItems: tBaselineCsv('sections.enteredItems'),
+        caveats: tBaselineCsv('sections.caveats'),
+      },
+      directions: {
+        balance: tBaselineCsv('directions.balance'),
+        inflow: tBaselineCsv('directions.inflow'),
+        outflow: tBaselineCsv('directions.outflow'),
+        net: tBaselineCsv('directions.net'),
+        notice: tBaselineCsv('directions.notice'),
+      },
+      rows: {
+        openingCash: tBaselineCsv('rows.openingCash'),
+        lowestBalance: tBaselineCsv('rows.lowestBalance'),
+        cashDip30: tBaselineCsv('rows.cashDip30'),
+        overdueNotCounted: tBaselineCsv('rows.overdueNotCounted'),
+        unlinkedNotCounted: tBaselineCsv('rows.unlinkedNotCounted'),
+        checkpointHorizon: (days) => tBaselineCsv('rows.checkpointHorizon', { days: String(days) }),
+        payrollBaseline: tBaselineCsv('rows.payrollBaseline'),
+        payrollOccurrence: (period) => tBaselineCsv('rows.payrollOccurrence', { period }),
+        payrollAllDeduped: tBaselineCsv('rows.payrollAllDeduped'),
+        enteredInflowTotal: tBaselineCsv('rows.enteredInflowTotal'),
+        enteredOutflowTotal: tBaselineCsv('rows.enteredOutflowTotal'),
+        enteredNetTotal: tBaselineCsv('rows.enteredNetTotal'),
+        payableTermsBasis: tBaselineCsv('rows.payableTermsBasis'),
+        notIncluded: tBaselineCsv('rows.notIncluded'),
+        truncatedWarning: tBaselineCsv('rows.truncatedWarning'),
+        enteredItemsUnavailable: tBaselineCsv('rows.enteredItemsUnavailable'),
+      },
+      notes: {
+        asOfOpening: (date) => tBaselineCsv('notes.asOfOpening', { date }),
+        negativeLow: tBaselineCsv('notes.negativeLow'),
+        cashDipDetail: (balance, payroll, tax, total) =>
+          tBaselineCsv('notes.cashDipDetail', { balance, payroll, tax, total }),
+        netChangeFromOpening: (delta) => tBaselineCsv('notes.netChangeFromOpening', { delta }),
+        checkpointShortHorizon: tBaselineCsv('notes.checkpointShortHorizon'),
+        recurringAutoProjected: tBaselineCsv('notes.recurringAutoProjected'),
+        payrollBaselineDetail: (period, day) =>
+          tBaselineCsv('notes.payrollBaselineDetail', { period, day: String(day) }),
+        payrollAllDedupedDetail: (period, monthly) =>
+          tBaselineCsv('notes.payrollAllDedupedDetail', { period, monthly }),
+        taxEstimateNote: tBaselineCsv('notes.taxEstimateNote'),
+        taxMarkerNote: tBaselineCsv('notes.taxMarkerNote'),
+        enteredSummaryCount: (count) => tBaselineCsv('notes.enteredSummaryCount', { count: String(count) }),
+        enteredItemSchedule: (firstDate, endDate, nextDate) => {
+          const nextLabel = nextDate ?? tBaselineCsv('notes.noNextOccurrence');
+          return endDate
+            ? tBaselineCsv('notes.enteredItemScheduleWithEnd', { firstDate, endDate, nextDate: nextLabel })
+            : tBaselineCsv('notes.enteredItemSchedule', { firstDate, nextDate: nextLabel });
+        },
+        payableTermsDetail:
+          data.estimatedPayables === false ? t('termsConcrete') : t('estimates', { days: String(data.payableTermsDays) }),
+        notIncludedDetail: left,
+        truncatedDetail: t('truncated'),
+        enteredItemsUnavailableDetail: tBaselineCsv('notes.enteredItemsUnavailableDetail'),
+      },
+      expenseCategoryLabel: (category) => {
+        const key = isExpenseCategory(category) ? category : 'office_other';
+        return isGlobalOrg && key === 'payroll_bhxh'
+          ? t('autoOutflows.payrollCategoryGlobal')
+          : t(`autoOutflows.categories.${key}`);
+      },
+      taxEstimateLabel: (kind, period) =>
+        kind === 'vat_payable'
+          ? t('taxEstimates.vatPayable', { period })
+          : kind === 'fct_payable'
+            ? t('taxEstimates.fctPayable', { period })
+            : t('taxEstimates.citProvisional', { period }),
+      taxObligationLabel: (obligation) => (isObligation(obligation) ? obligations(obligation) : obligation),
+      enteredCategoryLabel: (category) => tItems(`category.${category}`),
+      enteredDirectionLabel: (direction) => tItems(`direction.${direction}`),
+      enteredRecurrenceLabel: (recurrence) => tItems(`recurrence.${recurrence}`),
+    };
+    try {
+      const csv = buildCashForecastBaselineCsv({
+        data,
+        enteredItems,
+        enteredItemsUnavailable: enteredItemsQuery.isError,
+        currency: bookCurrency,
+        isGlobalOrg,
+        labels: csvLabels,
+      });
+      const filename = downloadCashForecastCsv(
+        baselineRunwayCsvFilename(data.asOf, slug),
+        csv,
+      );
+      setBaselineCsvState({
+        scopeKey: scenarioScopeKey,
+        status: tBaselineCsv('exportedStatus', { filename }),
+      });
+    } catch {
+      setBaselineCsvState({
+        scopeKey: scenarioScopeKey,
+        status: tBaselineCsv('exportFailed'),
+      });
+    }
+  };
   return (
     <section aria-labelledby="cash-forecast-title" className="mt-8" data-testid="cash-forecast">
-      <div className="flex items-center gap-1.5">
-        <h2 id="cash-forecast-title" className="text-sm font-semibold">
-          {t('title')}
-        </h2>
-        <InfoPopover label={t('title')} side="bottom" align="start">
-          {t('subtitleInfo')}
-        </InfoPopover>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <h2 id="cash-forecast-title" className="text-sm font-semibold">
+              {t('title')}
+            </h2>
+            <InfoPopover label={t('title')} side="bottom" align="start">
+              {t('subtitleInfo')}
+            </InfoPopover>
+          </div>
+          <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!orgMatchesSlug}
+          onClick={handleExportBaselineCsv}
+          aria-label={tBaselineCsv('exportAria')}
+          className="h-auto min-h-11 shrink-0 whitespace-normal px-3 py-2 text-left"
+          data-testid="cash-forecast-baseline-csv-btn"
+        >
+          <ProjectIcon name="download" className="size-4 shrink-0" />
+          <span>{tBaselineCsv('exportButton')}</span>
+        </Button>
       </div>
-      <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
+      {baselineCsvStatus && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="mt-2 break-words text-xs text-muted-foreground"
+          data-testid="cash-forecast-baseline-csv-status"
+        >
+          {baselineCsvStatus}
+        </p>
+      )}
       <Card className="mt-3 p-4">
         <p className="text-sm text-muted-foreground">{t('opening', { date: f.date(data.asOf), amount: f.money(data.openingCash, bookCurrency) })}</p>
         <p className={negative ? 'mt-1 text-base font-semibold text-destructive' : 'mt-1 text-base font-semibold text-foreground'} data-testid="cash-forecast-low">
@@ -712,6 +889,7 @@ export function CashForecastView({
           version={explainVersion}
           includeTaxEstimates={isGlobalOrg ? false : includeTaxEstimates}
           includeProjectInflows={includeProjectInflows}
+          enabled={orgMatchesSlug}
         />
         {showProjectInflowsSection && (
           <ProjectInflowsSection
@@ -790,7 +968,12 @@ export function CashForecastView({
             </li>
           )}
         </ul>
-        <CashForecastItems legalEntityId={data.legalEntityId} currency={bookCurrency} isGlobalOrg={isGlobalOrg} />
+        <CashForecastItems
+          slug={slug}
+          legalEntityId={data.legalEntityId}
+          currency={bookCurrency}
+          isGlobalOrg={isGlobalOrg}
+        />
       </Card>
     </section>
   );
@@ -798,14 +981,34 @@ export function CashForecastView({
 
 // The card of the Tổng quan: the forecast of the chosen legal entity, read again with the screen.
 export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string | undefined; legalEntityId: string | undefined; ready: boolean }) {
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
   const live = useStreamLive();
-  const projectsAppEnabled = useProjectsAppEnabled(ready);
-  const [includeTaxEstimates, setIncludeTaxEstimates] = useState(true);
-  const [includeProjectInflows, setIncludeProjectInflows] = useState(false);
-  // Hold What-If scenario state above CashForecastCard's early returns so toggling tax/project inflows
-  // or transient background refetch errors never discard the user's scenario levers, while still resetting
-  // immediately whenever [slug, legalEntityId] changes.
+  const projectsAppEnabled = useProjectsAppEnabled(ready && orgMatchesSlug);
+  // Hold toggles and What-If scenario state scoped to [slug, legalEntityId] above CashForecastCard's early returns
+  // so toggling tax/project inflows or transient background refetch errors never discard scenario levers, while
+  // immediately resetting toggles and scenario state whenever [slug, legalEntityId] changes.
   const cardScenarioScopeKey = `${slug ?? ''}:${legalEntityId ?? ''}`;
+  const [cardToggleState, setCardToggleState] = useState<{
+    scopeKey: string;
+    includeTaxEstimates: boolean;
+    includeProjectInflows: boolean;
+  }>(() => ({
+    scopeKey: cardScenarioScopeKey,
+    includeTaxEstimates: true,
+    includeProjectInflows: false,
+  }));
+  if (cardToggleState.scopeKey !== cardScenarioScopeKey) {
+    setCardToggleState({
+      scopeKey: cardScenarioScopeKey,
+      includeTaxEstimates: true,
+      includeProjectInflows: false,
+    });
+  }
+  const includeTaxEstimates =
+    cardToggleState.scopeKey === cardScenarioScopeKey ? cardToggleState.includeTaxEstimates : true;
+  const includeProjectInflows =
+    cardToggleState.scopeKey === cardScenarioScopeKey ? cardToggleState.includeProjectInflows : false;
   const [cardScenarioState, setCardScenarioState] = useState<{
     scopeKey: string;
     inputs: ScenarioInputs;
@@ -832,11 +1035,16 @@ export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string
     includeTaxEstimates,
     ...(effectiveIncludeProjectInflows ? { includeProjectInflows: true } : {}),
   };
-  const query = useQuery({ ...orpc.financeCashForecast.get.queryOptions({ input }), enabled: ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
+  const query = useQuery({
+    ...orpc.financeCashForecast.get.queryOptions({ input }),
+    enabled: ready && orgMatchesSlug,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
   const explainFingerprint = useMemo(
-    () => (query.data && !query.data.empty ? cashForecastExplainFingerprint(query.data) : ''),
-    [query.data],
+    () => (orgMatchesSlug && query.data && !query.data.empty ? cashForecastExplainFingerprint(query.data) : ''),
+    [orgMatchesSlug, query.data],
   );
+  if (!orgMatchesSlug) return null;
   if (query.isError) {
     return (
       <section className="mt-8">
@@ -851,10 +1059,26 @@ export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string
       version={explainFingerprint}
       slug={slug}
       includeTaxEstimates={includeTaxEstimates}
-      onToggleTaxEstimates={() => setIncludeTaxEstimates((on) => !on)}
+      onToggleTaxEstimates={() =>
+        setCardToggleState((prev) => ({
+          scopeKey: cardScenarioScopeKey,
+          includeTaxEstimates:
+            prev.scopeKey === cardScenarioScopeKey ? !prev.includeTaxEstimates : false,
+          includeProjectInflows:
+            prev.scopeKey === cardScenarioScopeKey ? prev.includeProjectInflows : false,
+        }))
+      }
       projectsAppEnabled={projectsAppEnabled}
       includeProjectInflows={effectiveIncludeProjectInflows}
-      onToggleProjectInflows={() => setIncludeProjectInflows((on) => !on)}
+      onToggleProjectInflows={() =>
+        setCardToggleState((prev) => ({
+          scopeKey: cardScenarioScopeKey,
+          includeTaxEstimates:
+            prev.scopeKey === cardScenarioScopeKey ? prev.includeTaxEstimates : true,
+          includeProjectInflows:
+            prev.scopeKey === cardScenarioScopeKey ? !prev.includeProjectInflows : true,
+        }))
+      }
       scenarioInputs={activeCardScenarioInputs}
       scenarioOpen={activeCardScenarioOpen}
       onScenarioInputsChange={(next) =>
