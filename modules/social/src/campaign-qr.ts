@@ -307,12 +307,13 @@ async function loadBioFeedbackSlugs(ctx: Pick<QueryContext, 'trx' | 'orgId'>): P
 }
 
 async function loadScanTotalsMap(
-  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'now'>,
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   qrIds: readonly string[],
+  now?: Date,
 ): Promise<Map<string, { totalScans: number; scans30d: number }>> {
   const out = new Map<string, { totalScans: number; scans30d: number }>();
   if (qrIds.length === 0) return out;
-  const today = vietnamToday(ctx.now);
+  const today = vietnamToday(now);
   const from30d = shiftIsoDay(today, -29);
   const { rows } = await sql<{ campaign_qr_id: string; total_scans: string; scans_30d: string }>`
     SELECT
@@ -464,7 +465,7 @@ export const campaignQrList = defineQuery({
       utmQuery = utmQuery.where('placement', '=', input.placement);
     }
 
-    const today = vietnamToday(ctx.now);
+    const today = vietnamToday();
     const from30d = shiftIsoDay(today, -29);
     const statusFilter = input.status ?? null;
     const placementFilter = input.placement ?? null;
@@ -557,7 +558,7 @@ export const campaignQrGet = defineQuery({
       throw new DomainError('CAMPAIGN_QR_NOT_FOUND', 404, 'Không tìm thấy mã QR chiến dịch này');
     }
 
-    const today = vietnamToday(ctx.now);
+    const today = vietnamToday();
     const from30d = shiftIsoDay(today, -29);
     const [orgSlug, bioFeedbackSlugs, scanTotals, crmAttr, dailyRows] = await Promise.all([
       loadOrgSlug(ctx),
@@ -774,7 +775,7 @@ export const campaignQrUpdate = defineCommand({
     const [orgSlug, bioFeedbackSlugs, scanTotals, crmAttr] = await Promise.all([
       loadOrgSlug(ctx),
       loadBioFeedbackSlugs(ctx),
-      loadScanTotalsMap(ctx, [updated.id]),
+      loadScanTotalsMap(ctx, [updated.id], ctx.now),
       loadCrmQrAttribution(ctx, [updated.utm_campaign]),
     ]);
     return {
@@ -872,7 +873,7 @@ export const campaignQrArchive = defineCommand({
     const [orgSlug, bioFeedbackSlugs, scanTotals, crmAttr] = await Promise.all([
       loadOrgSlug(ctx),
       loadBioFeedbackSlugs(ctx),
-      loadScanTotalsMap(ctx, [updated.id]),
+      loadScanTotalsMap(ctx, [updated.id], ctx.now),
       loadCrmQrAttribution(ctx, [updated.utm_campaign]),
     ]);
     return {
