@@ -70,6 +70,7 @@ import {
   MAX_OFFLINE_PHOTOS_PER_DRAFT,
   MAX_OFFLINE_PUNCH_ITEMS,
   MAX_OFFLINE_PUNCH_PHOTOS,
+  MAX_PUNCH_PHOTO_PREVIEW_CACHE,
   PUNCH_ITEM_CODE_MAX,
   PUNCH_ITEM_DESCRIPTION_MAX,
   PUNCH_ITEM_LIST_LIMIT_MAX,
@@ -350,6 +351,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
   const [fullscreenPhoto, setFullscreenPhoto] = useState<PunchItemPhotoItem | null>(null);
   const fullscreenPhotoIdRef = useRef<string | null>(null);
   fullscreenPhotoIdRef.current = fullscreenPhoto?.id ?? null;
+  const [requestedPreviewPhotoId, setRequestedPreviewPhotoId] = useState<string | null>(null);
   const [previewRetryNonce, setPreviewRetryNonce] = useState(0);
 
   // Punch item create / edit / edit-queued modal state
@@ -883,15 +885,42 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
     });
   }, [client, projectId, scopeKey, isOfflineOrReadOnly, canMutatePunch, effectiveCanManage, canStillApply]);
 
-  // Lazy authenticated preview download for photos in the selected punch detail (zero URL tokens)
+  // Lazy authenticated preview download for currently filtered visible photos (strictly capped to MAX_PUNCH_PHOTO_PREVIEW_CACHE)
   const selectedPhotos = selectedPunchDetail?.photos ?? [];
+  useEffect(() => {
+    setRequestedPreviewPhotoId(null);
+  }, [selectedPunchId, photoKindFilter, scopeKey]);
+
   useEffect(() => {
     if (isOfflineOrReadOnly || !selectedPunchId || selectedPhotos.length === 0) return;
     const controller = new AbortController();
-    const visibleIds = new Set(selectedPhotos.map((p) => p.id));
-    if (fullscreenPhotoIdRef.current) visibleIds.add(fullscreenPhotoIdRef.current);
+    const filteredForPreview =
+      photoKindFilter === 'all'
+        ? selectedPhotos
+        : selectedPhotos.filter((p) => p.kind === photoKindFilter);
+    const prioritized: PunchItemPhotoItem[] = [];
+    const seenIds = new Set<string>();
+    const addCandidate = (photo: PunchItemPhotoItem | undefined) => {
+      if (!photo || seenIds.has(photo.id) || prioritized.length >= MAX_PUNCH_PHOTO_PREVIEW_CACHE) {
+        return;
+      }
+      seenIds.add(photo.id);
+      prioritized.push(photo);
+    };
+    const fsId = fullscreenPhotoIdRef.current;
+    if (fsId) {
+      addCandidate(selectedPhotos.find((p) => p.id === fsId));
+    }
+    if (requestedPreviewPhotoId) {
+      addCandidate(selectedPhotos.find((p) => p.id === requestedPreviewPhotoId));
+    }
+    for (const photo of filteredForPreview) {
+      if (prioritized.length >= MAX_PUNCH_PHOTO_PREVIEW_CACHE) break;
+      addCandidate(photo);
+    }
+    const visibleIds = new Set(prioritized.map((p) => p.id));
 
-    const toFetch = selectedPhotos.filter((photo) => {
+    const toFetch = prioritized.filter((photo) => {
       const entry = photoPreviewsRef.current[photo.id];
       return !entry;
     });
@@ -925,7 +954,14 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
         );
         if (controller.signal.aborted || !canStillApply()) break;
         const keepNow = new Set(visibleIds);
-        if (fullscreenPhotoIdRef.current) keepNow.add(fullscreenPhotoIdRef.current);
+        const currentFsId = fullscreenPhotoIdRef.current;
+        if (currentFsId && !keepNow.has(currentFsId)) {
+          if (keepNow.size >= MAX_PUNCH_PHOTO_PREVIEW_CACHE) {
+            const firstId = keepNow.values().next().value;
+            if (firstId) keepNow.delete(firstId);
+          }
+          keepNow.add(currentFsId);
+        }
         setPhotoPreviews((prev) => {
           const next: Record<string, PunchPhotoPreviewCacheEntry> = { ...prev };
           if (res.ok) {
@@ -978,6 +1014,8 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
     isOfflineOrReadOnly,
     selectedPunchId,
     selectedPhotos,
+    photoKindFilter,
+    requestedPreviewPhotoId,
     serverUrl,
     orgSlug,
     previewRetryNonce,
@@ -1768,7 +1806,10 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
         }
         return;
       }
+      listFenceRef.current.invalidate();
       detailFenceRef.current.invalidate();
+      setLoadingList(false);
+      setLoadingMore(false);
       setPunchItems((prev) => removeDeletedPunchItemFromList(prev, item.id));
       setSummary(outcome.value.summary);
       setSelectedPunchId(null);
@@ -2604,7 +2645,9 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
         }
         return;
       }
+      handoversFenceRef.current.invalidate();
       handoverDetailFenceRef.current.invalidate();
+      setLoadingHandovers(false);
       setHandovers((prev) => removeDeletedHandoverFromList(prev, handover.id));
       setSelectedHandoverId(null);
       setSelectedHandoverDetail(null);
@@ -3416,18 +3459,27 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
                                               delete next[photo.id];
                                               return next;
                                             });
+                                            setRequestedPreviewPhotoId(photo.id);
                                             setPreviewRetryNonce((n) => n + 1);
                                           }}
                                         />
                                       ) : null}
                                     </View>
-                                  ) : !isOfflineOrReadOnly ? (
+                                  ) : preview?.status === 'loading' ? (
                                     <View style={[styles.row, { minHeight: 48 }]}>
                                       <ActivityIndicator color={palette.primary} />
                                       <Text style={[styles.meta, { color: palette.muted }]}>
                                         {t('teamwork.punchHandover.photos.loadingPreview')}
                                       </Text>
                                     </View>
+                                  ) : !isOfflineOrReadOnly ? (
+                                    <SecondaryButton
+                                      label={t('teamwork.punchHandover.photos.retryPreview')}
+                                      onPress={() => {
+                                        setRequestedPreviewPhotoId(photo.id);
+                                        setPreviewRetryNonce((n) => n + 1);
+                                      }}
+                                    />
                                   ) : null}
 
                                   {photo.caption ? (

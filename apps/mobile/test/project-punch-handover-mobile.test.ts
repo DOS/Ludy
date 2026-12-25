@@ -1276,20 +1276,24 @@ describe('persistent encrypted offline field snag & photo queue + authenticated 
     const failQueue = createTeamworkPunchHandoverQueue(failingSetKv);
     await failQueue.enqueueDraft(
       scope,
-      { projectId: TEST_PROJECT_ID, projectName: 'Tower A', title: 'Storage fail test', severity: 'minor' },
+      { projectId: TEST_PROJECT_ID, projectName: 'Tower A', title: 'Storage fail test 1', severity: 'minor' },
+      { crypto },
+    );
+    await failQueue.enqueueDraft(
+      scope,
+      { projectId: TEST_PROJECT_ID, projectName: 'Tower A', title: 'Storage fail test 2', severity: 'minor' },
       { crypto },
     );
     const client2 = makeMockClient();
     const origSet = failingSetKv.set;
-    let setCalls = 0;
+    let failWrites = false;
     failingSetKv.set = async (k, v) => {
-      setCalls += 1;
-      if (setCalls > 4) throw new Error('Keychain write full');
+      if (failWrites) throw new Error('Keychain write full');
       return origSet(k, v);
     };
-    vi.mocked(client2.projects.punchItems.create).mockResolvedValue({
-      item: makePunchItem({ title: 'Storage fail test' }),
-      summary: makeSummary(),
+    vi.mocked(client2.projects.punchItems.create).mockImplementation(async () => {
+      failWrites = true;
+      return { item: makePunchItem({ title: 'Storage fail test 1' }), summary: makeSummary() };
     });
     let notifiedOnRelease = 0;
     const unsubFail = failQueue.subscribe(() => {

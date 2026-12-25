@@ -1943,9 +1943,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           punchHandoverCooldownUntilRef.current = Date.now() + 2_000;
         }
       } finally {
-        if (isScopeStillActive()) {
-          setSyncingPunchHandover(false);
-        }
+        setSyncingPunchHandover(false);
       }
     },
     [
@@ -2103,17 +2101,22 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   useEffect(() => {
     punchHandoverAuthPausedRef.current = false;
     punchHandoverCooldownUntilRef.current = 0;
+    setSyncingPunchHandover(false);
     if (!queueScope) {
       setQueuedPunchHandover({ drafts: [], photos: [] });
       return;
     }
+    let active = true;
     const refreshPunchQueue = () => {
       void teamworkPunchHandoverQueue.load(queueScope).then((state) => {
-        if (isScopeStillActive()) setQueuedPunchHandover(state);
+        if (active && isScopeStillActive()) setQueuedPunchHandover(state);
       });
     };
     const unsub = teamworkPunchHandoverQueue.subscribe(refreshPunchQueue);
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [isScopeStillActive, queueScope]);
 
   // Schedule automatic backoff retry for queued punch snags/photos across all projects when sheet is closed.

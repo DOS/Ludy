@@ -100,7 +100,9 @@ export function PunchHandoverAdvisorCard(props: PunchHandoverAdvisorCardProps) {
   const defaultSharePort = useMemo(
     () =>
       createSharePort({
-        setClipboardString: (text) => Clipboard.setString(text),
+        ...(typeof Clipboard?.setString === 'function'
+          ? { setClipboardString: (text: string) => Clipboard.setString(text) }
+          : {}),
         openShareSheet: (content) => Share.share(content),
         dismissedAction: Share.dismissedAction,
       }),
