@@ -347,7 +347,7 @@ export async function queryDueBirthdays(
   const isUpcoming7d = window === 'upcoming_7d';
 
   const { rows } = await sql<RawBirthdayRow>`
-    WITH candidates AS (
+    WITH preferred_profiles AS (
       SELECT DISTINCT ON (COALESCE(p0.duplicate_of, p0.id))
         COALESCE(p0.duplicate_of, p0.id) AS party_id,
         p.name AS party_name,
@@ -367,13 +367,18 @@ export async function queryDueBirthdays(
         ON kp.org_id = p.org_id
        AND kp.party_id = p.id
       WHERE pp.org_id = ${ctx.orgId}::uuid
-        AND pp.birth_month = ANY(${targetMonths}::smallint[])
+        AND pp.birth_month IS NOT NULL
         AND pp.birth_day IS NOT NULL
         AND pp.archived_at IS NULL
         AND kp.archived_at IS NULL
         AND p.erased_at IS NULL
         AND p.kind = 'person'
       ORDER BY COALESCE(p0.duplicate_of, p0.id), (p0.duplicate_of IS NULL) DESC, pp.updated_at DESC
+    ),
+    candidates AS (
+      SELECT *
+      FROM preferred_profiles
+      WHERE birth_month = ANY(${targetMonths}::smallint[])
     ),
     with_dates AS (
       SELECT
@@ -435,13 +440,24 @@ export async function queryDueBirthdays(
       pc.code AS existing_promo_code,
       lr.snoozed_until AS existing_snoozed_until
     FROM in_window iw
-    LEFT JOIN ludy_crm.lifecycle_reminder lr
-      ON lr.org_id = ${ctx.orgId}::uuid
-     AND lr.party_id = iw.party_id
-     AND lr.kind = 'birthday'
-     AND lr.cycle_key = iw.cycle_key
+    LEFT JOIN LATERAL (
+      SELECT lr.id, lr.action_kind, lr.promo_code_id, lr.snoozed_until
+      FROM ludy_crm.lifecycle_reminder lr
+      JOIN ludy_kernel.party lrp
+        ON lrp.org_id = lr.org_id
+       AND lrp.id = lr.party_id
+      WHERE lr.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(lrp.duplicate_of, lrp.id) = iw.party_id
+        AND lr.kind = 'birthday'
+        AND lr.cycle_key = iw.cycle_key
+      ORDER BY
+        (lr.action_kind = 'message_sent') DESC,
+        (lr.action_kind = 'sequence_enrolled') DESC,
+        lr.updated_at DESC
+      LIMIT 1
+    ) lr ON true
     LEFT JOIN ludy_crm.promo_code pc
-      ON pc.org_id = lr.org_id
+      ON pc.org_id = ${ctx.orgId}::uuid
      AND pc.id = lr.promo_code_id
      AND pc.status = 'active'
      AND (pc.expires_at IS NULL OR pc.expires_at > ${now}::timestamptz)
@@ -665,13 +681,24 @@ export async function queryDueReorders(
       pc.code AS existing_promo_code,
       lr.snoozed_until AS existing_snoozed_until
     FROM in_window iw
-    LEFT JOIN ludy_crm.lifecycle_reminder lr
-      ON lr.org_id = ${ctx.orgId}::uuid
-     AND lr.party_id = iw.party_id
-     AND lr.kind = 'reorder'
-     AND lr.cycle_key = (iw.quote_preset_id::text || ':' || iw.source_order_id::text)
+    LEFT JOIN LATERAL (
+      SELECT lr.id, lr.action_kind, lr.promo_code_id, lr.snoozed_until
+      FROM ludy_crm.lifecycle_reminder lr
+      JOIN ludy_kernel.party lrp
+        ON lrp.org_id = lr.org_id
+       AND lrp.id = lr.party_id
+      WHERE lr.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(lrp.duplicate_of, lrp.id) = iw.party_id
+        AND lr.kind = 'reorder'
+        AND lr.cycle_key = (iw.quote_preset_id::text || ':' || iw.source_order_id::text)
+      ORDER BY
+        (lr.action_kind = 'message_sent') DESC,
+        (lr.action_kind = 'sequence_enrolled') DESC,
+        lr.updated_at DESC
+      LIMIT 1
+    ) lr ON true
     LEFT JOIN ludy_crm.promo_code pc
-      ON pc.org_id = lr.org_id
+      ON pc.org_id = ${ctx.orgId}::uuid
      AND pc.id = lr.promo_code_id
      AND pc.status = 'active'
      AND (pc.expires_at IS NULL OR pc.expires_at > ${now}::timestamptz)
@@ -779,11 +806,22 @@ async function queryReorderDuePartyIds(ctx: DbReader, now: Date, limit = 5000): 
       LEFT JOIN ludy_crm.party_profile pp
         ON pp.org_id = p.org_id
        AND pp.party_id = p.id
-      LEFT JOIN ludy_crm.lifecycle_reminder lr
-        ON lr.org_id = ${ctx.orgId}::uuid
-       AND lr.party_id = lp.party_id
-       AND lr.kind = 'reorder'
-       AND lr.cycle_key = (lp.quote_preset_id::text || ':' || lp.source_order_id::text)
+      LEFT JOIN LATERAL (
+        SELECT lr.id, lr.action_kind, lr.snoozed_until
+        FROM ludy_crm.lifecycle_reminder lr
+        JOIN ludy_kernel.party lrp
+          ON lrp.org_id = lr.org_id
+         AND lrp.id = lr.party_id
+        WHERE lr.org_id = ${ctx.orgId}::uuid
+          AND COALESCE(lrp.duplicate_of, lrp.id) = lp.party_id
+          AND lr.kind = 'reorder'
+          AND lr.cycle_key = (lp.quote_preset_id::text || ':' || lp.source_order_id::text)
+        ORDER BY
+          (lr.action_kind = 'message_sent') DESC,
+          (lr.action_kind = 'sequence_enrolled') DESC,
+          lr.updated_at DESC
+        LIMIT 1
+      ) lr ON true
       WHERE p.erased_at IS NULL
         AND pp.archived_at IS NULL
         AND lp.due_on <= ${todayVn}::date
@@ -1101,29 +1139,54 @@ export const lifecycleIssueVoucher = defineCommand({
     const verifiedPresetId = verified.quotePresetId;
     const verifiedOrderId = verified.sourceOrderId;
 
-    // Idempotent cycle check: return an existing voucher only if active, unexpired, and unredeemed.
-    // If redeemed, refuse a duplicate voucher; if expired or archived unredeemed, mint a replacement.
-    const existing = await ctx.trx
-      .selectFrom('ludy_crm.lifecycle_reminder as lr')
-      .leftJoin('ludy_crm.promo_code as pc', (j) => j.onRef('pc.org_id', '=', 'lr.org_id').onRef('pc.id', '=', 'lr.promo_code_id'))
-      .select([
-        'lr.id as reminder_id',
-        'lr.promo_code_id',
-        'pc.code',
-        'pc.status',
-        'pc.discount_kind',
-        'pc.discount_value',
-        'pc.currency',
-        'pc.expires_at',
-        'pc.max_total_uses',
-        'pc.redemption_count',
-      ])
-      .where('lr.org_id', '=', ctx.orgId)
-      .where('lr.party_id', '=', party.canonicalId)
-      .where('lr.kind', '=', input.kind)
-      .where('lr.cycle_key', '=', verifiedCycleKey)
-      .forUpdate('lr')
-      .executeTakeFirst();
+    // Idempotent cycle check across the entire canonical merge cluster: return an existing voucher only if
+    // active, unexpired, and unredeemed. If redeemed, refuse a duplicate voucher; if expired or archived unredeemed, mint a replacement.
+    const existingRes = await sql<{
+      reminder_id: string;
+      action_kind: LifecycleActionKind;
+      promo_code_id: string | null;
+      code: string | null;
+      status: string | null;
+      discount_kind: string | null;
+      discount_value: string | null;
+      currency: string | null;
+      expires_at: Date | string | null;
+      max_total_uses: number | null;
+      redemption_count: number | null;
+    }>`
+      SELECT
+        lr.id AS reminder_id,
+        lr.action_kind,
+        lr.promo_code_id,
+        pc.code,
+        pc.status,
+        pc.discount_kind,
+        pc.discount_value::text AS discount_value,
+        pc.currency,
+        pc.expires_at,
+        pc.max_total_uses,
+        pc.redemption_count
+      FROM ludy_crm.lifecycle_reminder lr
+      JOIN ludy_kernel.party lrp
+        ON lrp.org_id = lr.org_id
+       AND lrp.id = lr.party_id
+      LEFT JOIN ludy_crm.promo_code pc
+        ON pc.org_id = lr.org_id
+       AND pc.id = lr.promo_code_id
+      WHERE lr.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(lrp.duplicate_of, lrp.id) = ${party.canonicalId}::uuid
+        AND lr.kind = ${input.kind}
+        AND lr.cycle_key = ${verifiedCycleKey}
+      ORDER BY
+        (lr.action_kind = 'message_sent') DESC,
+        (lr.action_kind = 'sequence_enrolled') DESC,
+        (lr.promo_code_id IS NOT NULL) DESC,
+        lr.updated_at DESC
+      FOR UPDATE OF lr
+    `.execute(ctx.trx);
+    const existing = existingRes.rows[0];
+    const clusterPriorAction =
+      existingRes.rows.find((r) => r.action_kind === 'message_sent' || r.action_kind === 'sequence_enrolled')?.action_kind ?? null;
 
     if (existing && existing.promo_code_id && existing.code && existing.discount_kind && existing.discount_value) {
       const exhausted =
@@ -1156,6 +1219,8 @@ export const lifecycleIssueVoucher = defineCommand({
       input.kind === 'birthday'
         ? `Ưu đãi sinh nhật (${verifiedCycleKey})`
         : 'Ưu đãi mua lại sản phẩm định kỳ';
+    const promoCurrency =
+      input.discountKind === 'fixed' || minOrder !== null || maxDiscount !== null ? orgCurrency : null;
 
     const insertedPromo = await ctx.trx
       .insertInto('ludy_crm.promo_code')
@@ -1169,7 +1234,7 @@ export const lifecycleIssueVoucher = defineCommand({
             : 'Single-use consumable product reorder voucher',
         discount_kind: input.discountKind,
         discount_value: parsedDiscount.toFixed(),
-        currency: input.discountKind === 'fixed' ? orgCurrency : null,
+        currency: promoCurrency,
         min_order_amount: minOrder,
         max_discount_amount: maxDiscount,
         starts_at: ctx.now,
@@ -1186,6 +1251,7 @@ export const lifecycleIssueVoucher = defineCommand({
       .returning(['id', 'code', 'discount_kind', 'discount_value', 'currency', 'expires_at'])
       .executeTakeFirstOrThrow();
 
+    const targetActionKind: LifecycleActionKind = clusterPriorAction ?? 'voucher_issued';
     const upserted = await sql<{ id: string }>`
       INSERT INTO ludy_crm.lifecycle_reminder (
         org_id, party_id, kind, cycle_key, quote_preset_id, source_order_id, due_on,
@@ -1199,7 +1265,7 @@ export const lifecycleIssueVoucher = defineCommand({
         ${verifiedPresetId}::uuid,
         ${verifiedOrderId}::uuid,
         ${verifiedDueOn}::date,
-        'voucher_issued',
+        ${targetActionKind},
         ${insertedPromo.id}::uuid,
         NULL,
         ${userId}::uuid,
@@ -1343,15 +1409,23 @@ export const lifecycleSnooze = defineCommand({
     const userId = requireUserActor(ctx.actor);
     const party = await resolveCanonicalPartyForWrite(ctx, input.partyId);
     const verified = await resolveVerifiedLifecycleCycle(ctx, party.canonicalId, input);
-    const existingReminder = await ctx.trx
-      .selectFrom('ludy_crm.lifecycle_reminder')
-      .select(['action_kind'])
-      .where('org_id', '=', ctx.orgId)
-      .where('party_id', '=', party.canonicalId)
-      .where('kind', '=', input.kind)
-      .where('cycle_key', '=', verified.cycleKey)
-      .forUpdate()
-      .executeTakeFirst();
+    const existingRes = await sql<{ action_kind: LifecycleActionKind }>`
+      SELECT lr.action_kind
+      FROM ludy_crm.lifecycle_reminder lr
+      JOIN ludy_kernel.party lrp
+        ON lrp.org_id = lr.org_id
+       AND lrp.id = lr.party_id
+      WHERE lr.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(lrp.duplicate_of, lrp.id) = ${party.canonicalId}::uuid
+        AND lr.kind = ${input.kind}
+        AND lr.cycle_key = ${verified.cycleKey}
+      ORDER BY
+        (lr.action_kind = 'message_sent') DESC,
+        (lr.action_kind = 'sequence_enrolled') DESC,
+        lr.updated_at DESC
+      FOR UPDATE OF lr
+    `.execute(ctx.trx);
+    const existingReminder = existingRes.rows[0];
     if (existingReminder && existingReminder.action_kind === 'message_sent') {
       throw new DomainError('LIFECYCLE_ALREADY_SENT', 409, 'Lời nhắc cho kỳ này đã được gửi cho khách hàng');
     }
@@ -1488,33 +1562,63 @@ export const lifecycleSendReminder = defineCommand({
     // pending proposals from sending after a customer has already reordered, cleared birthday, or been archived.
     const verified = await resolveVerifiedLifecycleCycle(ctx, party.canonicalId, input);
 
-    // Prevent duplicate outbound sends for the same verified cycle.
-    const existingReminder = await ctx.trx
-      .selectFrom('ludy_crm.lifecycle_reminder')
-      .select(['id', 'action_kind'])
-      .where('org_id', '=', ctx.orgId)
-      .where('party_id', '=', party.canonicalId)
-      .where('kind', '=', input.kind)
-      .where('cycle_key', '=', verified.cycleKey)
-      .forUpdate()
-      .executeTakeFirst();
-    if (existingReminder && existingReminder.action_kind === 'message_sent') {
+    // Prevent duplicate outbound sends for the same verified cycle across the entire canonical merge cluster.
+    const existingRes = await sql<{ id: string; action_kind: LifecycleActionKind }>`
+      SELECT lr.id, lr.action_kind
+      FROM ludy_crm.lifecycle_reminder lr
+      JOIN ludy_kernel.party lrp
+        ON lrp.org_id = lr.org_id
+       AND lrp.id = lr.party_id
+      WHERE lr.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(lrp.duplicate_of, lrp.id) = ${party.canonicalId}::uuid
+        AND lr.kind = ${input.kind}
+        AND lr.cycle_key = ${verified.cycleKey}
+      ORDER BY (lr.action_kind = 'message_sent') DESC, lr.updated_at DESC
+      FOR UPDATE OF lr
+    `.execute(ctx.trx);
+    if (existingRes.rows.some((r) => r.action_kind === 'message_sent')) {
       throw new DomainError('LIFECYCLE_ALREADY_SENT', 409, 'Lời nhắc cho kỳ này đã được gửi cho khách hàng');
     }
 
     let promoCode: string | null = null;
+    let promoIsPartyRestricted = false;
     if (input.promoCodeId) {
-      const pc = await ctx.trx
-        .selectFrom('ludy_crm.promo_code')
-        .select(['id', 'code', 'status', 'restricted_party_id', 'expires_at', 'max_total_uses', 'redemption_count'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.promoCodeId)
-        .executeTakeFirst();
+      const pcRes = await sql<{
+        id: string;
+        code: string;
+        status: string;
+        restricted_party_id: string | null;
+        restricted_canonical_id: string | null;
+        expires_at: Date | string | null;
+        max_total_uses: number | null;
+        redemption_count: number;
+      }>`
+        SELECT
+          pc.id,
+          pc.code,
+          pc.status,
+          pc.restricted_party_id,
+          COALESCE(rp.duplicate_of, rp.id) AS restricted_canonical_id,
+          pc.expires_at,
+          pc.max_total_uses,
+          pc.redemption_count
+        FROM ludy_crm.promo_code pc
+        LEFT JOIN ludy_kernel.party rp
+          ON rp.org_id = pc.org_id
+         AND rp.id = pc.restricted_party_id
+        WHERE pc.org_id = ${ctx.orgId}::uuid
+          AND pc.id = ${input.promoCodeId}::uuid
+        LIMIT 1
+      `.execute(ctx.trx);
+      const pc = pcRes.rows[0];
       if (!pc || pc.status !== 'active') {
         throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi còn hiệu lực');
       }
-      if (pc.restricted_party_id && pc.restricted_party_id !== party.canonicalId) {
-        throw new DomainError('PROMO_PARTY_RESTRICTED', 422, 'Mã ưu đãi này thuộc về khách hàng khác');
+      if (pc.restricted_party_id) {
+        promoIsPartyRestricted = true;
+        if (pc.restricted_canonical_id !== party.canonicalId) {
+          throw new DomainError('PROMO_PARTY_RESTRICTED', 422, 'Mã ưu đãi này thuộc về khách hàng khác');
+        }
       }
       if (pc.expires_at && new Date(pc.expires_at).getTime() <= ctx.now.getTime()) {
         throw new DomainError('PROMO_CODE_EXPIRED', 422, 'Mã ưu đãi này đã hết hạn sử dụng');
@@ -1523,6 +1627,14 @@ export const lifecycleSendReminder = defineCommand({
         throw new DomainError('PROMO_CODE_EXHAUSTED', 422, 'Mã ưu đãi này đã hết lượt sử dụng');
       }
       promoCode = pc.code;
+    }
+
+    if (promoIsPartyRestricted && input.checkoutSlug) {
+      throw new DomainError(
+        'LIFECYCLE_VOUCHER_CHECKOUT_CONFLICT',
+        422,
+        'Mã ưu đãi cá nhân áp dụng trực tiếp khi nhân viên tạo báo giá hoặc đơn hàng, không kết hợp với link đặt hàng công khai',
+      );
     }
 
     let itemName: string | null = null;
@@ -1675,14 +1787,13 @@ export const crmMcpLifecycleDue = defineQuery({
     const now = new Date();
     const kind = input.kind ?? 'all';
     const limit = input.limit ?? 30;
-    const [birthdays, reorders, checkoutOptions] = await Promise.all([
+    const [birthdays, reorders] = await Promise.all([
       kind === 'reorder'
         ? Promise.resolve<LifecycleDueItem[]>([])
         : queryDueBirthdays(ctx, { now, window: 'upcoming_7d', includeMailSuppression: false, includeActed: false, limit }),
       kind === 'birthday'
         ? Promise.resolve<LifecycleDueItem[]>([])
         : queryDueReorders(ctx, { now, includeMailSuppression: false, includeActed: false, limit }),
-      loadPublishedCheckoutSlugs(ctx),
     ]);
     const merged = [...birthdays, ...reorders]
       .sort((a, b) => a.dueOn.localeCompare(b.dueOn) || a.kind.localeCompare(b.kind) || a.partyId.localeCompare(b.partyId))
@@ -1698,11 +1809,13 @@ export const crmMcpLifecycleDue = defineQuery({
         sourceOrderId: item.sourceOrderId,
         hasEmail: Boolean(item.email && item.email.includes('@')),
       }));
+    // `checkoutSlugs` is populated outside `mcp_company` by `apps/kernel/src/mcp-endpoint.ts` via
+    // `social.landing_page.list` as the granting owner/admin, alongside SYSTEM suppression post-filtering.
     return zMcpLifecycleDueResult.parse({
       tainted: true,
       birthdayCount: birthdays.length,
       reorderCount: reorders.length,
-      checkoutSlugs: checkoutOptions.map((o) => o.slug).slice(0, 20),
+      checkoutSlugs: [],
       items: merged,
     });
   },
@@ -1722,24 +1835,32 @@ export const crmSegmentLifecycleParties = defineQuery({
     if (input.birthdayMonth !== undefined) {
       const month = input.birthdayMonth === 'current' ? Number(todayVn.slice(5, 7)) : input.birthdayMonth;
       const { rows } = await sql<{ party_id: string }>`
-        SELECT DISTINCT COALESCE(p0.duplicate_of, p0.id) AS party_id
-        FROM ludy_crm.party_profile pp
-        JOIN ludy_kernel.party p0
-          ON p0.org_id = pp.org_id
-         AND p0.id = pp.party_id
-        JOIN ludy_kernel.party p
-          ON p.org_id = p0.org_id
-         AND p.id = COALESCE(p0.duplicate_of, p0.id)
-        LEFT JOIN ludy_crm.party_profile kp
-          ON kp.org_id = p.org_id
-         AND kp.party_id = p.id
-        WHERE pp.org_id = ${ctx.orgId}::uuid
-          AND pp.birth_month = ${month}::smallint
-          AND pp.birth_day IS NOT NULL
-          AND pp.archived_at IS NULL
-          AND kp.archived_at IS NULL
-          AND p.erased_at IS NULL
-          AND p.kind = 'person'
+        WITH preferred_profiles AS (
+          SELECT DISTINCT ON (COALESCE(p0.duplicate_of, p0.id))
+            COALESCE(p0.duplicate_of, p0.id) AS party_id,
+            pp.birth_month
+          FROM ludy_crm.party_profile pp
+          JOIN ludy_kernel.party p0
+            ON p0.org_id = pp.org_id
+           AND p0.id = pp.party_id
+          JOIN ludy_kernel.party p
+            ON p.org_id = p0.org_id
+           AND p.id = COALESCE(p0.duplicate_of, p0.id)
+          LEFT JOIN ludy_crm.party_profile kp
+            ON kp.org_id = p.org_id
+           AND kp.party_id = p.id
+          WHERE pp.org_id = ${ctx.orgId}::uuid
+            AND pp.birth_month IS NOT NULL
+            AND pp.birth_day IS NOT NULL
+            AND pp.archived_at IS NULL
+            AND kp.archived_at IS NULL
+            AND p.erased_at IS NULL
+            AND p.kind = 'person'
+          ORDER BY COALESCE(p0.duplicate_of, p0.id), (p0.duplicate_of IS NULL) DESC, pp.updated_at DESC
+        )
+        SELECT party_id
+        FROM preferred_profiles
+        WHERE birth_month = ${month}::smallint
         LIMIT 5000
       `.execute(ctx.trx);
       sets.push(new Set(rows.map((r) => r.party_id)));
@@ -1762,23 +1883,26 @@ export const crmSegmentLifecycleParties = defineQuery({
 
 // Internal AI source queries (read under RLS before calling metered Dy/Uy helpers outside any DB transaction).
 async function isCrmAiBlocked(ctx: QueryContext): Promise<boolean> {
-  const [globalOff, scopedOff, setting] = await Promise.all([
-    sql<{ on: boolean }>`SELECT ludy_kernel.global_kill_switch_on('ai') AS on`.execute(ctx.trx),
-    ctx.trx
-      .selectFrom('ludy_kernel.kill_switch')
-      .select('scope')
-      .where('org_id', '=', ctx.orgId)
-      .where('active', '=', true)
-      .where('scope', 'in', ['ai', 'crm'])
-      .executeTakeFirst(),
+  const [killRes, setting] = await Promise.all([
+    sql<{ ai_stopped: boolean }>`
+      SELECT (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_kernel.kill_switch k
+          WHERE k.org_id = ${ctx.orgId}::uuid
+            AND k.released_at IS NULL
+            AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+        )
+      ) AS ai_stopped
+    `.execute(ctx.trx),
     ctx.trx
       .selectFrom('ludy_kernel.conversation_setting')
       .select('auto_draft')
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst(),
   ]);
-  if (globalOff.rows[0]?.on) return true;
-  if (scopedOff) return true;
+  if (killRes.rows[0]?.ai_stopped === true) return true;
   if (setting && setting.auto_draft === false) return true;
   return false;
 }
@@ -1845,26 +1969,44 @@ export const lifecycleSuggestMessageSource = defineQuery({
     }
 
     let promoCode: string | null = null;
+    let promoIsPartyRestricted = false;
     if (input.promoCodeId) {
-      const pc = await ctx.trx
-        .selectFrom('ludy_crm.promo_code')
-        .select(['code', 'status', 'restricted_party_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.promoCodeId)
-        .executeTakeFirst();
-      if (pc && pc.status === 'active' && (!pc.restricted_party_id || pc.restricted_party_id === canonicalId)) {
+      const pcRes = await sql<{
+        code: string;
+        status: string;
+        restricted_party_id: string | null;
+        restricted_canonical_id: string | null;
+      }>`
+        SELECT
+          pc.code,
+          pc.status,
+          pc.restricted_party_id,
+          COALESCE(rp.duplicate_of, rp.id) AS restricted_canonical_id
+        FROM ludy_crm.promo_code pc
+        LEFT JOIN ludy_kernel.party rp
+          ON rp.org_id = pc.org_id
+         AND rp.id = pc.restricted_party_id
+        WHERE pc.org_id = ${ctx.orgId}::uuid
+          AND pc.id = ${input.promoCodeId}::uuid
+        LIMIT 1
+      `.execute(ctx.trx);
+      const pc = pcRes.rows[0];
+      if (pc && pc.status === 'active' && (!pc.restricted_party_id || pc.restricted_canonical_id === canonicalId)) {
         promoCode = pc.code;
+        promoIsPartyRestricted = pc.restricted_party_id !== null;
       }
     }
 
     let checkoutPath: string | null = null;
-    if (input.checkoutSlug) {
-      const verifiedSlug = await verifyPublishedCheckoutSlug(ctx, input.checkoutSlug);
-      const built = buildPublicCheckoutUrl(verifiedSlug);
-      checkoutPath = built.url ?? built.path;
-    } else if (slugs[0]) {
-      const built = buildPublicCheckoutUrl(slugs[0].slug);
-      checkoutPath = built.url ?? built.path;
+    if (!promoIsPartyRestricted) {
+      if (input.checkoutSlug) {
+        const verifiedSlug = await verifyPublishedCheckoutSlug(ctx, input.checkoutSlug);
+        const built = buildPublicCheckoutUrl(verifiedSlug);
+        checkoutPath = built.url ?? built.path;
+      } else if (slugs[0]) {
+        const built = buildPublicCheckoutUrl(slugs[0].slug);
+        checkoutPath = built.url ?? built.path;
+      }
     }
     return {
       aiBlocked,
@@ -1910,8 +2052,10 @@ export const lifecycleSuggestBirthdayCampaignSource = defineQuery({
       isCrmAiBlocked(ctx),
       loadPublishedCheckoutSlugs(ctx),
       sql<{ n: string }>`
-        WITH candidates AS (
-          SELECT DISTINCT COALESCE(p0.duplicate_of, p0.id) AS party_id
+        WITH preferred_profiles AS (
+          SELECT DISTINCT ON (COALESCE(p0.duplicate_of, p0.id))
+            COALESCE(p0.duplicate_of, p0.id) AS party_id,
+            pp.birth_month
           FROM ludy_crm.party_profile pp
           JOIN ludy_kernel.party p0
             ON p0.org_id = pp.org_id
@@ -1923,12 +2067,18 @@ export const lifecycleSuggestBirthdayCampaignSource = defineQuery({
             ON kp.org_id = p.org_id
            AND kp.party_id = p.id
           WHERE pp.org_id = ${ctx.orgId}::uuid
-            AND pp.birth_month = ${month}::smallint
+            AND pp.birth_month IS NOT NULL
             AND pp.birth_day IS NOT NULL
             AND pp.archived_at IS NULL
             AND kp.archived_at IS NULL
             AND p.erased_at IS NULL
             AND p.kind = 'person'
+          ORDER BY COALESCE(p0.duplicate_of, p0.id), (p0.duplicate_of IS NULL) DESC, pp.updated_at DESC
+        ),
+        candidates AS (
+          SELECT party_id
+          FROM preferred_profiles
+          WHERE birth_month = ${month}::smallint
         ),
         party_members AS (
           SELECT DISTINCT

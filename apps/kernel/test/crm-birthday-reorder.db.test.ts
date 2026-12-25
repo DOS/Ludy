@@ -385,15 +385,32 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
         kind: 'birthday',
         cycleKey: bdayItem.cycleKey,
         dueOn: bdayItem.dueOn,
-        discountKind: 'fixed',
-        discountValue: '50000',
-        currency: 'VND',
+        discountKind: 'percent',
+        discountValue: '10',
+        maxDiscountAmount: '50000',
         validityDays: 14,
       },
       { actor: asUser(owner), orgId },
     );
     expect(replacementVoucher.alreadyIssued).toBe(false);
     expect(replacementVoucher.promoCodeId).not.toBe(voucher.promoCodeId);
+    expect(replacementVoucher.currency).toBe('VND');
+
+    // Pairing a party-restricted personal voucher with a public /p/<slug> checkoutSlug is refused cleanly.
+    await expect(
+      rt.execute(
+        'crm.lifecycle.send_reminder',
+        {
+          partyId: bdayItem.partyId,
+          kind: 'birthday',
+          cycleKey: bdayItem.cycleKey,
+          dueOn: bdayItem.dueOn,
+          promoCodeId: replacementVoucher.promoCodeId,
+          checkoutSlug: 'shop-test-slug',
+        },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LIFECYCLE_VOUCHER_CHECKOUT_CONFLICT', status: 422 });
 
     const sent = await rt.execute<LifecycleSendReminderResult>(
       'crm.lifecycle.send_reminder',
@@ -407,6 +424,38 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
       { actor: asUser(owner), orgId },
     );
     expect(sent.promoCode).toBe(replacementVoucher.code);
+
+    // End-to-end personal voucher redemption: bdayParty can redeem replacementVoucher on a direct order,
+    // while reorderParty cannot reuse bdayParty's personal voucher.
+    await expect(
+      rt.execute(
+        'crm.sales_order.create_direct',
+        {
+          partyId: reorderParty,
+          currency: 'VND',
+          promoCode: replacementVoucher.code,
+          lines: [
+            { kind: 'item', description: preset.name, unit: preset.unit, quantity: '1', unitPrice: '200000', vatRate: '8%' },
+          ],
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toThrow();
+
+    const redeemedOrder = await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: bdayParty,
+        currency: 'VND',
+        promoCode: replacementVoucher.code,
+        lines: [
+          { kind: 'item', description: preset.name, unit: preset.unit, quantity: '1', unitPrice: '200000', vatRate: '8%' },
+        ],
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(redeemedOrder.promoCode).toBe(replacementVoucher.code);
+    expect(Number(redeemedOrder.promoDiscountAmount ?? '0')).toBeGreaterThan(0);
 
     // Duplicate send for the same cycle is refused with 409 LIFECYCLE_ALREADY_SENT.
     await expect(

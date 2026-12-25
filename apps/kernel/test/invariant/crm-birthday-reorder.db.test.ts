@@ -417,7 +417,7 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     })) as { proposalId: string; status: string };
     expect(proposed.status).toBe('pending');
 
-    // AI-off / kill-switch parity for metered Dy & Uy helpers.
+    // AI-off / kill-switch parity for metered Dy & Uy helpers (including live org & CRM module kill_switch rows).
     const aiOff = lifecycleAi(null, new DraftBudget());
     const msgFallback = await suggestLifecycleMessageForParty(rt, aiOff, orgA.orgId, asUser(orgA.owner), {
       partyId: orgA.partyId,
@@ -435,6 +435,33 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     expect(campFallback.ai).toBe('off');
     expect(campFallback.tainted).toBe(false);
     expect(campFallback.eligibleCount).toBe(1);
+
+    // Engage org-level and CRM module-level kill switches (`released_at IS NULL`) and verify source queries report aiBlocked = true.
+    for (const [scope, target] of [
+      ['org', '*'],
+      ['module', 'crm'],
+    ] as const) {
+      const ksId = randomUUID();
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.kill_switch (org_id, id, scope, target, reason, engaged_by)
+           VALUES ($1::uuid, $2::uuid, $3, $4, 'invariant test', $5::uuid)`,
+          [orgA.orgId, ksId, scope, target, orgA.owner],
+        ),
+      );
+      const src = await rt.query<{ aiBlocked: boolean }>(
+        'crm.lifecycle.suggest_message_source',
+        { partyId: orgA.partyId, kind: 'birthday', locale: 'vi' },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId },
+      );
+      expect(src.aiBlocked, `kill_switch ${scope}/${target}`).toBe(true);
+      await admin((c) =>
+        c.query(
+          `UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $3::uuid WHERE org_id = $1::uuid AND id = $2::uuid`,
+          [orgA.orgId, ksId, orgA.owner],
+        ),
+      );
+    }
 
     // Create a lifecycle_reminder row in Org A and Org B before export & purge checks.
     await rt.execute(

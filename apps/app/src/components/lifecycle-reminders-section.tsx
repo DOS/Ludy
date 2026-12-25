@@ -234,7 +234,8 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
     const rowKey = `${item.kind}:${item.partyId}:${item.cycleKey}`;
     const issued = issuedPromoByKey[rowKey] ?? null;
     const promoId = issued?.promoCodeId ?? item.existingPromoCodeId ?? null;
-    const defaultSlug = item.suggestedCheckoutSlug ?? '';
+    // Party-restricted personal vouchers apply on staff quotes/orders, never on unauthenticated public /p/<slug> checkouts.
+    const defaultSlug = promoId ? '' : (item.suggestedCheckoutSlug ?? '');
     setMessageItem(item);
     setMessagePromoId(promoId);
     setMessageCheckoutSlug(defaultSlug);
@@ -547,7 +548,7 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
               </div>
             )}
 
-            {checkoutSlugs.length > 0 && messageItem && (
+            {checkoutSlugs.length > 0 && messageItem && !messagePromoId && (
               <Field label={t('checkoutLinkLabel')} id="lifecycle-checkout-slug">
                 {(c) => (
                   <NativeSelect
