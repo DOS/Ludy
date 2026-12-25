@@ -291,7 +291,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "ce3562fdd4e7e20a90b26e6324dd6ac0db8736c16fb04dd0aae9dd14f4c717b2",
-      "outputSchemaSha256": "a9fc407a2a825386f08aebf5cf92b9112f355a0d1d08bedbc46f46fc5026aac3"
+      "outputSchemaSha256": "45b245e3600fc623ac0fc49aafa10265af3f944740aac850bb8f7e38207fab37"
     },
     {
       "name": "ludy_crm_loyalty_status",
@@ -2318,7 +2318,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "ce3562fdd4e7e20a90b26e6324dd6ac0db8736c16fb04dd0aae9dd14f4c717b2",
-      "outputSchemaSha256": "a9fc407a2a825386f08aebf5cf92b9112f355a0d1d08bedbc46f46fc5026aac3"
+      "outputSchemaSha256": "45b245e3600fc623ac0fc49aafa10265af3f944740aac850bb8f7e38207fab37"
     },
     {
       "name": "ludy_crm_lifecycle_send_reminder",
@@ -2333,6 +2333,7 @@
       "inputProperties": [
         "body",
         "checkoutSlug",
+        "contactPointId",
         "cycleKey",
         "dueOn",
         "kind",
@@ -2344,12 +2345,13 @@
         "subject"
       ],
       "required": [
+        "contactPointId",
         "cycleKey",
         "dueOn",
         "kind",
         "partyId"
       ],
-      "inputSchemaSha256": "94c905cacec31baf14ebd339f3d5ca796189e6aeed55d085a97317ce7dba31f1",
+      "inputSchemaSha256": "bb07e808c6b2e1194f4ee0e2e7afe35e894003c9b908c44bfa7397e93fece4f6",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
@@ -3882,7 +3884,7 @@
       "required": [
         "lines"
       ],
-      "inputSchemaSha256": "14bec52c418a1c2084fc8e014d8ae367fffe1a43fc645f0e595176942e2385a7",
+      "inputSchemaSha256": "54ba9b757a3c856837b866e9314e3fc9edda2cd2bb0e4e6aeab12a4c7e8edfd3",
       "outputSchemaSha256": "98f21e47bda6c89e0a79072942da0f8b531c75e5f1e790186fb8720ba06135f2"
     },
     {
@@ -4055,7 +4057,7 @@
         "lines",
         "messageId"
       ],
-      "inputSchemaSha256": "3101f1463090c40051bab1799b9655472753c776f3b9d9eec5c3955acdce8e7b",
+      "inputSchemaSha256": "22cb9f9a4ede94461d452b3ca2eaf0d09cefcb1e5be5182e8914037c2e44f5f2",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
@@ -4793,7 +4795,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "ce3562fdd4e7e20a90b26e6324dd6ac0db8736c16fb04dd0aae9dd14f4c717b2",
-      "outputSchemaSha256": "a9fc407a2a825386f08aebf5cf92b9112f355a0d1d08bedbc46f46fc5026aac3"
+      "outputSchemaSha256": "45b245e3600fc623ac0fc49aafa10265af3f944740aac850bb8f7e38207fab37"
     },
     {
       "name": "ludy_crm_loyalty_status",
@@ -5267,7 +5269,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "ce3562fdd4e7e20a90b26e6324dd6ac0db8736c16fb04dd0aae9dd14f4c717b2",
-      "outputSchemaSha256": "a9fc407a2a825386f08aebf5cf92b9112f355a0d1d08bedbc46f46fc5026aac3"
+      "outputSchemaSha256": "45b245e3600fc623ac0fc49aafa10265af3f944740aac850bb8f7e38207fab37"
     },
     {
       "name": "ludy_crm_loyalty_status",

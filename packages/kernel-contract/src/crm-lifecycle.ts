@@ -80,6 +80,7 @@ export type LifecycleCheckoutOption = z.infer<typeof zLifecycleCheckoutOption>;
 export const zLifecycleDueItem = z.strictObject({
   kind: zLifecycleReminderKind,
   partyId: zId,
+  contactPointId: zId.nullable(),
   partyName: z.string(),
   email: z.string().nullable(),
   phone: z.string().nullable(),
@@ -178,6 +179,7 @@ export type LifecycleSnoozeResult = z.infer<typeof zLifecycleSnoozeResult>;
 
 export const zLifecycleSendReminderInput = z.strictObject({
   partyId: zId,
+  contactPointId: zId.nullable().optional(),
   kind: zLifecycleReminderKind,
   cycleKey: z.string().trim().min(1).max(LIFECYCLE_CYCLE_KEY_MAX),
   dueOn: zLocalDate,
@@ -280,8 +282,14 @@ export const zMcpLifecycleDueInput = z.strictObject({
 });
 export type McpLifecycleDueInput = z.infer<typeof zMcpLifecycleDueInput>;
 
+export const zMcpLifecycleDueQueryInput = zMcpLifecycleDueInput.extend({
+  offset: z.number().int().min(0).max(5000).optional(),
+});
+export type McpLifecycleDueQueryInput = z.infer<typeof zMcpLifecycleDueQueryInput>;
+
 export const zMcpLifecycleDueItem = z.strictObject({
   partyId: zId,
+  contactPointId: zId,
   kind: zLifecycleReminderKind,
   dueOn: zLocalDate,
   daysDelta: z.number().int(),

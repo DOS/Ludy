@@ -25,6 +25,7 @@ import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { lifecycleAi, suggestLifecycleBirthdayCampaignForOrg, suggestLifecycleMessageForParty } from '../../src/lifecycle-ai.ts';
 import { toolsFor } from '../../src/mcp-endpoint.ts';
+import { crmLifecycleDueItems } from '../../src/mcp-wake-engage.ts';
 import { McpWriteBudget } from '../../src/mcp-write-limit.ts';
 import { enterUser } from './fixtures/context-token.ts';
 import {
@@ -459,13 +460,32 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     const propTool = tools.find((t) => t.name === 'ludy_crm_lifecycle_send_reminder');
     expect(propTool).toBeDefined();
     const wakeItem = wake.items[0]!;
+    const dueItem = dueToolRes.items[0]!;
+    expect(dueItem.contactPointId).toMatch(/^[0-9a-f-]{36}$/);
+
+    // Verify crmLifecycleDueItems emits keys strictly matching mcp_wake_line_check regex.
+    const wakeLineItems = crmLifecycleDueItems(wake);
+    expect(wakeLineItems.length).toBe(1);
+    expect(wakeLineItems[0]!.key).toMatch(
+      /^engage_customer_lifecycle_due(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
+    );
+
     const proposed = (await propTool!.read({
       partyId: wakeItem.partyId,
+      contactPointId: dueItem.contactPointId,
       kind: wakeItem.kind,
       cycleKey: wakeItem.cycleKey,
       dueOn: wakeItem.dueOn,
     })) as { proposalId: string; status: string };
     expect(proposed.status).toBe('pending');
+
+    // Verify approval card `about` resolves the exact pinned subscribed email (not a stale party.email).
+    const inboxDetail = await rt.query<{ engage?: { about: Array<{ label: string; value: string }> } | null }>(
+      'kernel.inbox.get',
+      { id: proposed.proposalId },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(inboxDetail.engage?.about.find((a) => a.label === 'partyEmail')?.value).toBe(orgA.partyEmail);
 
     // AI-off / kill-switch parity for metered Dy & Uy helpers (including live org & CRM module kill_switch rows).
     const aiOff = lifecycleAi(null, new DraftBudget());

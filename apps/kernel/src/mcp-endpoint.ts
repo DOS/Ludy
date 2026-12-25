@@ -2878,7 +2878,7 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       name: 'ludy_crm_lifecycle_due',
       title: 'Customer birthday perks and consumable reorder due queue',
       description:
-        'Lists opted-in contacts with upcoming birthdays (7-day window) or due consumable product reorders (last confirmed paid order + reorder_cycle_days elapsed within the 60-day lookback, excluding opted-out, suppressed, erased, archived, snoozed, and already-reordered contacts) with strictly zero customer PII (returns partyId, kind, Vietnam dueOn date, daysDelta, cycleKey, quotePresetId, reorderCycleDays, sourceOrderId, hasEmail, and published checkoutSlugs; never returns names, emails, phones, or notes). Use after engage.customer_lifecycle_due wakes before proposing a human-approved 1-to-1 care or reorder reminder via ludy_crm_lifecycle_send_reminder. Read only.',
+        'Lists opted-in contacts with upcoming birthdays (7-day window) or due consumable product reorders (last confirmed paid order + reorder_cycle_days elapsed within the 60-day lookback, excluding opted-out, suppressed, erased, archived, snoozed, and already-reordered contacts) with strictly zero customer PII (returns partyId, contactPointId, kind, Vietnam dueOn date, daysDelta, cycleKey, quotePresetId, reorderCycleDays, sourceOrderId, hasEmail, and published checkoutSlugs; never returns names, emails, phones, or notes). Use after engage.customer_lifecycle_due wakes before proposing a human-approved 1-to-1 care or reorder reminder via ludy_crm_lifecycle_send_reminder (passing the pinned contactPointId). Read only.',
       module: 'crm',
       inputSchema: {
         type: 'object',
@@ -2902,6 +2902,7 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
               type: 'object',
               properties: {
                 partyId: { type: 'string' },
+                contactPointId: { type: 'string' },
                 kind: { enum: [...LIFECYCLE_REMINDER_KINDS] },
                 dueOn: { type: 'string' },
                 daysDelta: { type: 'integer' },
@@ -2913,6 +2914,7 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
               },
               required: [
                 'partyId',
+                'contactPointId',
                 'kind',
                 'dueOn',
                 'daysDelta',
@@ -2929,10 +2931,24 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       },
       annotations: READ_ONLY,
       read: async (args) => {
-        const res = await runtime.query<McpLifecycleDueResult>('crm.mcp.lifecycle_due', args, { actor, orgId });
-        let items = res.items;
-        if (items.length > 0) {
-          const partyIds = [...new Set(items.map((i) => i.partyId))];
+        const requestedLimit = typeof args.limit === 'number' ? args.limit : 30;
+        const pageLimit = 50;
+        const maxPages = 10;
+        const collected: McpLifecycleDueResult['items'] = [];
+        let checkoutSlugs: string[] = [];
+        let offset = 0;
+
+        for (let page = 0; page < maxPages && collected.length < requestedLimit; page += 1) {
+          const res = await runtime.query<McpLifecycleDueResult>(
+            'crm.mcp.lifecycle_due',
+            { ...args, limit: pageLimit, offset },
+            { actor, orgId },
+          );
+          if (page === 0) checkoutSlugs = res.checkoutSlugs;
+          if (res.items.length === 0) break;
+
+          let pageItems = res.items;
+          const partyIds = [...new Set(pageItems.map((i) => i.partyId))];
           try {
             const sup = await runtime.query<{ suppressedPartyIds: string[] }>(
               'kernel.mail.suppressed_parties',
@@ -2941,14 +2957,22 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
             );
             if (sup.suppressedPartyIds.length > 0) {
               const suppressed = new Set(sup.suppressedPartyIds);
-              items = items.filter((i) => !suppressed.has(i.partyId));
+              pageItems = pageItems.filter((i) => !suppressed.has(i.partyId));
             }
           } catch {
             // Fail closed: never return due contacts if suppression status cannot be verified.
-            items = [];
+            collected.length = 0;
+            break;
           }
+
+          for (const item of pageItems) {
+            if (collected.length >= requestedLimit) break;
+            collected.push(item);
+          }
+          if (res.items.length < pageLimit) break;
+          offset += res.items.length;
         }
-        let checkoutSlugs = res.checkoutSlugs;
+        const items = collected;
         if (checkoutSlugs.length === 0 && actor.type === 'user') {
           try {
             const pagesRes = await runtime.query<{

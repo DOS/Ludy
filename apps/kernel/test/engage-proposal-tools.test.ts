@@ -568,8 +568,10 @@ describe('the Gift Card expiry reminder proposal tool (#12629)', () => {
 
 describe('ludy_crm_lifecycle_send_reminder (#12846, Wave I2)', () => {
   const partyId = '00000000-0000-4000-8000-000000000246';
+  const contactPointId = '00000000-0000-4000-8000-000000000247';
   const validArgs = {
     partyId,
+    contactPointId,
     kind: 'birthday' as const,
     cycleKey: 'bday:2027',
     dueOn: '2027-06-12',
@@ -578,17 +580,19 @@ describe('ludy_crm_lifecycle_send_reminder (#12846, Wave I2)', () => {
   };
   const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_crm_lifecycle_send_reminder');
 
-  it('requires partyId, kind, cycleKey, dueOn, enforces strict schema, and hands crm.lifecycle.send_reminder_approved the payload', async () => {
+  it('requires partyId, contactPointId, kind, cycleKey, dueOn, enforces strict schema, and hands crm.lifecycle.send_reminder_approved the payload', async () => {
     expect(tool()).toBeDefined();
     expect(tool()?.module).toBe('crm');
-    expect(tool()?.argsSchema.safeParse({ partyId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' }).success).toBe(true);
+    expect(tool()?.argsSchema.safeParse({ partyId, contactPointId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' }).success).toBe(true);
     expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
     for (const bad of [
       {},
-      { partyId: 'not-a-uuid', kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
-      { partyId, kind: 'unknown', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
-      { partyId, kind: 'birthday', cycleKey: '', dueOn: '2027-06-12' },
-      { partyId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: 'not-a-date' },
+      { partyId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
+      { partyId: 'not-a-uuid', contactPointId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
+      { partyId, contactPointId: 'not-a-uuid', kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
+      { partyId, contactPointId, kind: 'unknown', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
+      { partyId, contactPointId, kind: 'birthday', cycleKey: '', dueOn: '2027-06-12' },
+      { partyId, contactPointId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: 'not-a-date' },
       { ...validArgs, extra: 'smuggled' },
     ]) {
       expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);

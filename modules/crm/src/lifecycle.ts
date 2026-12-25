@@ -26,6 +26,7 @@ import {
 } from '@ludy/kernel';
 import {
   BIRTHDAY_LOOKAHEAD_DAYS,
+  ENGAGE_WAKE_PAGES_MAX,
   ENGAGE_WAKE_ROWS_MAX,
   LIFECYCLE_DEFAULT_VOUCHER_VALIDITY_DAYS,
   LIFECYCLE_LIST_LIMIT_MAX,
@@ -45,7 +46,7 @@ import {
   zLifecycleSendReminderResult,
   zLifecycleSnoozeInput,
   zLifecycleSnoozeResult,
-  zMcpLifecycleDueInput,
+  zMcpLifecycleDueQueryInput,
   zMcpLifecycleDueResult,
   type CrmSegmentLifecyclePartiesResult,
   type EngageWakeLifecycleDue,
@@ -246,6 +247,7 @@ async function resolveSubscribedMarketingTarget(
   ctx: CommandContext,
   canonicalPartyId: string,
   preferredEmail: string | null,
+  pinnedContactPointId: string | null = null,
 ): Promise<{ contactPointId: string; topicId: string; email: string } | null> {
   if (!ctx.installed('email')) return null;
   if (ctx.appEnabled && !(await ctx.appEnabled('email'))) return null;
@@ -278,11 +280,13 @@ async function resolveSubscribedMarketingTarget(
     WHERE p.org_id = ${ctx.orgId}::uuid
       AND p.erased_at IS NULL
       AND COALESCE(p.duplicate_of, p.id) = ${canonicalPartyId}::uuid
+      AND (${pinnedContactPointId}::uuid IS NULL OR cp.id = ${pinnedContactPointId}::uuid)
     ORDER BY
       (${preferredNorm !== null}::boolean AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${preferredNorm}) DESC,
       (p.duplicate_of IS NULL) DESC,
       tp.is_default DESC,
-      s.updated_at DESC
+      s.updated_at DESC,
+      cp.id ASC
     LIMIT 1
   `.execute(ctx.trx);
   const row = res.rows[0];
@@ -385,8 +389,9 @@ function mailSuppressionSql(orgId: string, includeMailSuppression: boolean, part
 
 interface RawBirthdayRow {
   party_id: string;
+  contact_point_id: string;
   party_name: string;
-  email: string | null;
+  email: string;
   phone: string | null;
   birth_month: number;
   birth_day: number;
@@ -398,9 +403,12 @@ interface RawBirthdayRow {
   existing_promo_code_id: string | null;
   existing_promo_code: string | null;
   existing_snoozed_until: Date | string | null;
+  total_count: number;
 }
 
-export async function queryDueBirthdays(
+const LIFECYCLE_QUERY_MAX_LIMIT = 5100;
+
+async function queryDueBirthdaysPage(
   ctx: DbReader,
   opts: {
     now?: Date;
@@ -408,14 +416,17 @@ export async function queryDueBirthdays(
     includeMailSuppression?: boolean;
     includeActed?: boolean;
     limit?: number;
+    offset?: number;
   } = {},
-): Promise<LifecycleDueItem[]> {
+): Promise<{ items: LifecycleDueItem[]; total: number }> {
+  if (!ctx.installed('email')) return { items: [], total: 0 };
   const now = opts.now ?? new Date();
   const todayVn = vietnamToday(now);
   const window: LifecycleBirthdayWindow = opts.window ?? 'upcoming_7d';
   const includeMailSuppression = opts.includeMailSuppression !== false;
   const includeActed = opts.includeActed === true;
-  const limit = Math.min(Math.max(1, opts.limit ?? LIFECYCLE_LIST_LIMIT_MAX), ENGAGE_WAKE_ROWS_MAX);
+  const limit = Math.min(Math.max(1, opts.limit ?? LIFECYCLE_LIST_LIMIT_MAX), LIFECYCLE_QUERY_MAX_LIMIT);
+  const offset = Math.max(0, Math.min(5000, opts.offset ?? 0));
 
   const todayYear = Number(todayVn.slice(0, 4));
   const todayMonth = Number(todayVn.slice(5, 7));
@@ -509,8 +520,9 @@ export async function queryDueBirthdays(
     )
     SELECT
       iw.party_id,
+      sub_cp.contact_point_id,
       iw.party_name,
-      iw.email,
+      sub_cp.email,
       iw.phone,
       iw.birth_month,
       iw.birth_day,
@@ -521,8 +533,40 @@ export async function queryDueBirthdays(
       lr.action_kind AS existing_action,
       pc_lat.id AS existing_promo_code_id,
       pc_lat.code AS existing_promo_code,
-      lr.snoozed_until AS existing_snoozed_until
+      lr.snoozed_until AS existing_snoozed_until,
+      COUNT(*) OVER ()::int AS total_count
     FROM in_window iw
+    JOIN LATERAL (
+      SELECT
+        cp_opt.id AS contact_point_id,
+        pg_catalog.btrim(cp_opt.value_norm) AS email
+      FROM ludy_kernel.party pm_opt
+      JOIN ludy_kernel.contact_point cp_opt
+        ON cp_opt.org_id = ${ctx.orgId}::uuid
+       AND cp_opt.party_id = pm_opt.id
+       AND cp_opt.kind = 'email'
+       AND cp_opt.erased_at IS NULL
+       AND cp_opt.value_norm IS NOT NULL
+       AND pg_catalog.btrim(cp_opt.value_norm) <> ''
+      JOIN ludy_email.subscription sub_opt
+        ON sub_opt.org_id = cp_opt.org_id
+       AND sub_opt.contact_point_id = cp_opt.id
+       AND sub_opt.status = 'subscribed'
+      JOIN ludy_email.topic tp_opt
+        ON tp_opt.org_id = sub_opt.org_id
+       AND tp_opt.id = sub_opt.topic_id
+       AND tp_opt.archived_at IS NULL
+      WHERE pm_opt.org_id = ${ctx.orgId}::uuid
+        AND pm_opt.erased_at IS NULL
+        AND COALESCE(pm_opt.duplicate_of, pm_opt.id) = iw.party_id
+      ORDER BY
+        (iw.email IS NOT NULL AND pg_catalog.btrim(iw.email) <> '' AND pg_catalog.lower(pg_catalog.btrim(cp_opt.value_norm)) = pg_catalog.lower(pg_catalog.btrim(iw.email))) DESC,
+        (pm_opt.duplicate_of IS NULL) DESC,
+        tp_opt.is_default DESC,
+        sub_opt.updated_at DESC,
+        cp_opt.id ASC
+      LIMIT 1
+    ) sub_cp ON true
     LEFT JOIN LATERAL (
       SELECT lr.id, lr.action_kind, lr.snoozed_until
       FROM ludy_crm.lifecycle_reminder lr
@@ -548,10 +592,15 @@ export async function queryDueBirthdays(
       JOIN ludy_crm.promo_code pc
         ON pc.org_id = lrv.org_id
        AND pc.id = lrv.promo_code_id
+      JOIN ludy_kernel.party rp
+        ON rp.org_id = pc.org_id
+       AND rp.id = pc.restricted_party_id
       WHERE lrv.org_id = ${ctx.orgId}::uuid
         AND COALESCE(lrpv.duplicate_of, lrpv.id) = iw.party_id
         AND lrv.kind = 'birthday'
         AND lrv.cycle_key = iw.cycle_key
+        AND pc.restricted_party_id IS NOT NULL
+        AND COALESCE(rp.duplicate_of, rp.id) = iw.party_id
         AND pc.status = 'active'
         AND (pc.expires_at IS NULL OR pc.expires_at > ${now}::timestamptz)
         AND (pc.max_total_uses IS NULL OR pc.redemption_count < pc.max_total_uses)
@@ -559,7 +608,6 @@ export async function queryDueBirthdays(
       LIMIT 1
     ) pc_lat ON true
     WHERE true
-      ${subscribedEmailMarketingSql(ctx, sql.raw('iw.party_id'))}
       ${notUnsubscribedEmailSql(ctx, sql.raw('iw.party_id'))}
       ${mailSuppressionSql(ctx.orgId, includeMailSuppression, 'iw.party_id')}
       AND (
@@ -568,11 +616,22 @@ export async function queryDueBirthdays(
         OR lr.action_kind = 'voucher_issued'
         OR (lr.action_kind = 'snoozed' AND lr.snoozed_until IS NOT NULL AND lr.snoozed_until <= ${now}::timestamptz)
       )
-    ORDER BY iw.due_on ASC, iw.party_id ASC
+    ORDER BY
+      (CASE WHEN ${isUpcoming7d}::boolean THEN true ELSE iw.due_on >= ${todayVn}::date END) DESC,
+      (CASE WHEN ${isUpcoming7d}::boolean OR iw.due_on >= ${todayVn}::date THEN iw.due_on END) ASC,
+      iw.due_on DESC,
+      iw.party_id ASC
     LIMIT ${limit}
+    OFFSET ${offset}
   `.execute(ctx.trx);
 
-  return rows.map((r) => {
+  if (rows.length === 0 && offset > 0) {
+    const countProbe = await queryDueBirthdaysPage(ctx, { ...opts, limit: 1, offset: 0 });
+    return { items: [], total: countProbe.total };
+  }
+
+  const total = rows[0] ? Number(rows[0].total_count) : 0;
+  const items = rows.map((r) => {
     const activeSnooze =
       r.existing_action === 'snoozed' &&
       r.existing_snoozed_until !== null &&
@@ -581,6 +640,7 @@ export async function queryDueBirthdays(
     return {
       kind: 'birthday' as const,
       partyId: r.party_id,
+      contactPointId: r.contact_point_id,
       partyName: r.party_name,
       email: r.email,
       phone: r.phone,
@@ -603,12 +663,28 @@ export async function queryDueBirthdays(
       existingSnoozedUntil: activeSnooze && r.existing_snoozed_until ? iso(r.existing_snoozed_until) : null,
     };
   });
+  return { items, total };
+}
+
+export async function queryDueBirthdays(
+  ctx: DbReader,
+  opts: {
+    now?: Date;
+    window?: LifecycleBirthdayWindow;
+    includeMailSuppression?: boolean;
+    includeActed?: boolean;
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<LifecycleDueItem[]> {
+  return (await queryDueBirthdaysPage(ctx, opts)).items;
 }
 
 interface RawReorderRow {
   party_id: string;
+  contact_point_id: string;
   party_name: string;
-  email: string | null;
+  email: string;
   phone: string | null;
   quote_preset_id: string;
   item_name: string;
@@ -622,22 +698,26 @@ interface RawReorderRow {
   existing_promo_code_id: string | null;
   existing_promo_code: string | null;
   existing_snoozed_until: Date | string | null;
+  total_count: number;
 }
 
-export async function queryDueReorders(
+async function queryDueReordersPage(
   ctx: DbReader,
   opts: {
     now?: Date;
     includeMailSuppression?: boolean;
     includeActed?: boolean;
     limit?: number;
+    offset?: number;
   } = {},
-): Promise<LifecycleDueItem[]> {
+): Promise<{ items: LifecycleDueItem[]; total: number }> {
+  if (!ctx.installed('email')) return { items: [], total: 0 };
   const now = opts.now ?? new Date();
   const todayVn = vietnamToday(now);
   const includeMailSuppression = opts.includeMailSuppression !== false;
   const includeActed = opts.includeActed === true;
-  const limit = Math.min(Math.max(1, opts.limit ?? LIFECYCLE_LIST_LIMIT_MAX), ENGAGE_WAKE_ROWS_MAX);
+  const limit = Math.min(Math.max(1, opts.limit ?? LIFECYCLE_LIST_LIMIT_MAX), LIFECYCLE_QUERY_MAX_LIMIT);
+  const offset = Math.max(0, Math.min(5000, opts.offset ?? 0));
   const lookbackStart = addDaysYmd(todayVn, -REORDER_LOOKBACK_DAYS);
 
   const { rows } = await sql<RawReorderRow>`
@@ -764,8 +844,9 @@ export async function queryDueReorders(
     )
     SELECT
       iw.party_id,
+      sub_cp.contact_point_id,
       iw.party_name,
-      iw.email,
+      sub_cp.email,
       iw.phone,
       iw.quote_preset_id,
       iw.item_name,
@@ -778,8 +859,40 @@ export async function queryDueReorders(
       lr.action_kind AS existing_action,
       pc_lat.id AS existing_promo_code_id,
       pc_lat.code AS existing_promo_code,
-      lr.snoozed_until AS existing_snoozed_until
+      lr.snoozed_until AS existing_snoozed_until,
+      COUNT(*) OVER ()::int AS total_count
     FROM in_window iw
+    JOIN LATERAL (
+      SELECT
+        cp_opt.id AS contact_point_id,
+        pg_catalog.btrim(cp_opt.value_norm) AS email
+      FROM ludy_kernel.party pm_opt
+      JOIN ludy_kernel.contact_point cp_opt
+        ON cp_opt.org_id = ${ctx.orgId}::uuid
+       AND cp_opt.party_id = pm_opt.id
+       AND cp_opt.kind = 'email'
+       AND cp_opt.erased_at IS NULL
+       AND cp_opt.value_norm IS NOT NULL
+       AND pg_catalog.btrim(cp_opt.value_norm) <> ''
+      JOIN ludy_email.subscription sub_opt
+        ON sub_opt.org_id = cp_opt.org_id
+       AND sub_opt.contact_point_id = cp_opt.id
+       AND sub_opt.status = 'subscribed'
+      JOIN ludy_email.topic tp_opt
+        ON tp_opt.org_id = sub_opt.org_id
+       AND tp_opt.id = sub_opt.topic_id
+       AND tp_opt.archived_at IS NULL
+      WHERE pm_opt.org_id = ${ctx.orgId}::uuid
+        AND pm_opt.erased_at IS NULL
+        AND COALESCE(pm_opt.duplicate_of, pm_opt.id) = iw.party_id
+      ORDER BY
+        (iw.email IS NOT NULL AND pg_catalog.btrim(iw.email) <> '' AND pg_catalog.lower(pg_catalog.btrim(cp_opt.value_norm)) = pg_catalog.lower(pg_catalog.btrim(iw.email))) DESC,
+        (pm_opt.duplicate_of IS NULL) DESC,
+        tp_opt.is_default DESC,
+        sub_opt.updated_at DESC,
+        cp_opt.id ASC
+      LIMIT 1
+    ) sub_cp ON true
     LEFT JOIN LATERAL (
       SELECT lr.id, lr.action_kind, lr.snoozed_until
       FROM ludy_crm.lifecycle_reminder lr
@@ -805,10 +918,15 @@ export async function queryDueReorders(
       JOIN ludy_crm.promo_code pc
         ON pc.org_id = lrv.org_id
        AND pc.id = lrv.promo_code_id
+      JOIN ludy_kernel.party rp
+        ON rp.org_id = pc.org_id
+       AND rp.id = pc.restricted_party_id
       WHERE lrv.org_id = ${ctx.orgId}::uuid
         AND COALESCE(lrpv.duplicate_of, lrpv.id) = iw.party_id
         AND lrv.kind = 'reorder'
         AND lrv.cycle_key = (iw.quote_preset_id::text || ':' || iw.source_order_id::text)
+        AND pc.restricted_party_id IS NOT NULL
+        AND COALESCE(rp.duplicate_of, rp.id) = iw.party_id
         AND pc.status = 'active'
         AND (pc.expires_at IS NULL OR pc.expires_at > ${now}::timestamptz)
         AND (pc.max_total_uses IS NULL OR pc.redemption_count < pc.max_total_uses)
@@ -816,7 +934,6 @@ export async function queryDueReorders(
       LIMIT 1
     ) pc_lat ON true
     WHERE true
-      ${subscribedEmailMarketingSql(ctx, sql.raw('iw.party_id'))}
       ${notUnsubscribedEmailSql(ctx, sql.raw('iw.party_id'))}
       ${mailSuppressionSql(ctx.orgId, includeMailSuppression, 'iw.party_id')}
       AND (
@@ -827,9 +944,16 @@ export async function queryDueReorders(
       )
     ORDER BY iw.due_on ASC, iw.party_id ASC, iw.quote_preset_id ASC
     LIMIT ${limit}
+    OFFSET ${offset}
   `.execute(ctx.trx);
 
-  return rows.map((r) => {
+  if (rows.length === 0 && offset > 0) {
+    const countProbe = await queryDueReordersPage(ctx, { ...opts, limit: 1, offset: 0 });
+    return { items: [], total: countProbe.total };
+  }
+
+  const total = rows[0] ? Number(rows[0].total_count) : 0;
+  const items = rows.map((r) => {
     const activeSnooze =
       r.existing_action === 'snoozed' &&
       r.existing_snoozed_until !== null &&
@@ -838,6 +962,7 @@ export async function queryDueReorders(
     return {
       kind: 'reorder' as const,
       partyId: r.party_id,
+      contactPointId: r.contact_point_id,
       partyName: r.party_name,
       email: r.email,
       phone: r.phone,
@@ -860,6 +985,20 @@ export async function queryDueReorders(
       existingSnoozedUntil: activeSnooze && r.existing_snoozed_until ? iso(r.existing_snoozed_until) : null,
     };
   });
+  return { items, total };
+}
+
+export async function queryDueReorders(
+  ctx: DbReader,
+  opts: {
+    now?: Date;
+    includeMailSuppression?: boolean;
+    includeActed?: boolean;
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<LifecycleDueItem[]> {
+  return (await queryDueReordersPage(ctx, opts)).items;
 }
 
 export async function queryLifecycleDueSummary(
@@ -867,13 +1006,13 @@ export async function queryLifecycleDueSummary(
   opts: { now?: Date; includeMailSuppression?: boolean } = {},
 ): Promise<{ birthdayCount: number; reorderCount: number; total: number }> {
   const [birthdays, reorders] = await Promise.all([
-    queryDueBirthdays(ctx, { now: opts.now, window: 'upcoming_7d', includeMailSuppression: opts.includeMailSuppression }),
-    queryDueReorders(ctx, { now: opts.now, includeMailSuppression: opts.includeMailSuppression }),
+    queryDueBirthdaysPage(ctx, { now: opts.now, window: 'upcoming_7d', includeMailSuppression: opts.includeMailSuppression, limit: 1 }),
+    queryDueReordersPage(ctx, { now: opts.now, includeMailSuppression: opts.includeMailSuppression, limit: 1 }),
   ]);
   return {
-    birthdayCount: birthdays.length,
-    reorderCount: reorders.length,
-    total: birthdays.length + reorders.length,
+    birthdayCount: birthdays.total,
+    reorderCount: reorders.total,
+    total: birthdays.total + reorders.total,
   };
 }
 
@@ -888,25 +1027,63 @@ export const lifecycleDueList = defineQuery({
     const limit = input.limit ?? 50;
     const offset = input.offset ?? 0;
     const now = new Date();
+    const todayVn = vietnamToday(now);
 
-    const [birthdays, reorders, checkoutSlugs] = await Promise.all([
-      queryDueBirthdays(ctx, { now, window: birthdayWindow, includeMailSuppression: true, includeActed, limit: LIFECYCLE_LIST_LIMIT_MAX }),
-      queryDueReorders(ctx, { now, includeMailSuppression: true, includeActed, limit: LIFECYCLE_LIST_LIMIT_MAX }),
+    const [birthdaysPage, reordersPage, checkoutSlugs] = await Promise.all([
+      queryDueBirthdaysPage(ctx, {
+        now,
+        window: birthdayWindow,
+        includeMailSuppression: true,
+        includeActed,
+        limit: kind === 'reorder' ? 1 : kind === 'birthday' ? limit : offset + limit,
+        offset: kind === 'birthday' ? offset : 0,
+      }),
+      queryDueReordersPage(ctx, {
+        now,
+        includeMailSuppression: true,
+        includeActed,
+        limit: kind === 'birthday' ? 1 : kind === 'reorder' ? limit : offset + limit,
+        offset: kind === 'reorder' ? offset : 0,
+      }),
       loadPublishedCheckoutSlugs(ctx),
     ]);
 
     const defaultSlug = checkoutSlugs[0]?.slug ?? null;
-    const filtered =
-      kind === 'birthday' ? birthdays : kind === 'reorder' ? reorders : [...birthdays, ...reorders];
-    const combined = filtered
-      .map((item) => ({ ...item, suggestedCheckoutSlug: defaultSlug }))
-      .sort((a, b) => a.dueOn.localeCompare(b.dueOn) || a.kind.localeCompare(b.kind) || a.partyId.localeCompare(b.partyId));
+    const withSlug = (items: readonly LifecycleDueItem[]) =>
+      items.map((item) => ({ ...item, suggestedCheckoutSlug: defaultSlug }));
+
+    let pageItems: LifecycleDueItem[];
+    let total: number;
+    if (kind === 'birthday') {
+      pageItems = withSlug(birthdaysPage.items);
+      total = birthdaysPage.total;
+    } else if (kind === 'reorder') {
+      pageItems = withSlug(reordersPage.items);
+      total = reordersPage.total;
+    } else {
+      const combined = withSlug([...birthdaysPage.items, ...reordersPage.items]).sort((a, b) => {
+        const aPastBirthday = birthdayWindow === 'this_month' && a.kind === 'birthday' && a.dueOn < todayVn ? 1 : 0;
+        const bPastBirthday = birthdayWindow === 'this_month' && b.kind === 'birthday' && b.dueOn < todayVn ? 1 : 0;
+        if (aPastBirthday !== bPastBirthday) return aPastBirthday - bPastBirthday;
+        if (aPastBirthday === 1) {
+          return b.dueOn.localeCompare(a.dueOn) || a.partyId.localeCompare(b.partyId);
+        }
+        return (
+          a.dueOn.localeCompare(b.dueOn) ||
+          a.kind.localeCompare(b.kind) ||
+          a.partyId.localeCompare(b.partyId) ||
+          a.cycleKey.localeCompare(b.cycleKey)
+        );
+      });
+      pageItems = combined.slice(offset, offset + limit);
+      total = birthdaysPage.total + reordersPage.total;
+    }
 
     return zLifecycleDueListResult.parse({
-      items: combined.slice(offset, offset + limit),
-      birthdayCount: birthdays.length,
-      reorderCount: reorders.length,
-      total: combined.length,
+      items: pageItems,
+      birthdayCount: birthdaysPage.total,
+      reorderCount: reordersPage.total,
+      total,
       availableCheckoutSlugs: checkoutSlugs,
     });
   },
@@ -1133,7 +1310,11 @@ export const lifecycleIssueVoucher = defineCommand({
       SELECT
         lr.id AS reminder_id,
         lr.action_kind,
-        lr.promo_code_id,
+        CASE
+          WHEN pc.restricted_party_id IS NOT NULL AND COALESCE(rp.duplicate_of, rp.id) = ${party.canonicalId}::uuid
+          THEN lr.promo_code_id
+          ELSE NULL
+        END AS promo_code_id,
         pc.code,
         pc.status,
         pc.discount_kind,
@@ -1149,6 +1330,9 @@ export const lifecycleIssueVoucher = defineCommand({
       LEFT JOIN ludy_crm.promo_code pc
         ON pc.org_id = lr.org_id
        AND pc.id = lr.promo_code_id
+      LEFT JOIN ludy_kernel.party rp
+        ON rp.org_id = pc.org_id
+       AND rp.id = pc.restricted_party_id
       WHERE lr.org_id = ${ctx.orgId}::uuid
         AND COALESCE(lrp.duplicate_of, lrp.id) = ${party.canonicalId}::uuid
         AND lr.kind = ${input.kind}
@@ -1156,7 +1340,7 @@ export const lifecycleIssueVoucher = defineCommand({
       ORDER BY
         (lr.action_kind = 'message_sent') DESC,
         (lr.action_kind = 'sequence_enrolled') DESC,
-        (lr.promo_code_id IS NOT NULL) DESC,
+        (pc.restricted_party_id IS NOT NULL AND COALESCE(rp.duplicate_of, rp.id) = ${party.canonicalId}::uuid) DESC,
         lr.updated_at DESC
       FOR UPDATE OF lr
     `.execute(ctx.trx);
@@ -1601,8 +1785,23 @@ export const lifecycleSendReminder = defineCommand({
     const party = await resolveCanonicalPartyForWrite(ctx, input.partyId);
 
     // Require an active subscribed marketing email contact point & topic (opt-in consent + RFC 8058 unsubscribe).
-    const subscribedTarget = await resolveSubscribedMarketingTarget(ctx, party.canonicalId, party.email);
+    // When contactPointId is pinned (always required on R2 proposals and passed by the CRM Today UI), enforce exact
+    // pinning so the mailed address always matches what the approver/staff reviewed.
+    const pinnedContactPointId = input.contactPointId ?? null;
+    const subscribedTarget = await resolveSubscribedMarketingTarget(
+      ctx,
+      party.canonicalId,
+      party.email,
+      pinnedContactPointId,
+    );
     if (!subscribedTarget) {
+      if (pinnedContactPointId) {
+        throw new DomainError(
+          'LIFECYCLE_RECIPIENT_CHANGED',
+          409,
+          'Địa chỉ email đã chọn không còn hoạt động hoặc đã hủy đăng ký nhận tin; hãy tải lại danh sách trước khi gửi',
+        );
+      }
       const hasAnyEmail = Boolean(party.email?.trim() && party.email.includes('@'));
       if (!hasAnyEmail) {
         throw new DomainError('LIFECYCLE_NO_EMAIL', 422, 'Khách hàng chưa có địa chỉ email để gửi lời nhắc');
@@ -1754,6 +1953,9 @@ export const lifecycleSendReminder = defineCommand({
     const subject = (input.subject?.trim() || defaults.subject).slice(0, 160);
     const body = (input.body?.trim() || defaults.body).slice(0, 2000);
 
+    // Only store party-restricted personal vouchers on lifecycle_reminder.promo_code_id and never overwrite
+    // an already-issued personal voucher with a generic org promo code.
+    const reminderPromoCodeId = promoIsPartyRestricted ? (input.promoCodeId ?? null) : null;
     const upserted = await sql<{ id: string }>`
       INSERT INTO ludy_crm.lifecycle_reminder (
         org_id, party_id, kind, cycle_key, quote_preset_id, source_order_id, due_on,
@@ -1768,7 +1970,7 @@ export const lifecycleSendReminder = defineCommand({
         ${verified.sourceOrderId}::uuid,
         ${verified.dueOn}::date,
         'message_sent',
-        ${input.promoCodeId ?? null}::uuid,
+        ${reminderPromoCodeId}::uuid,
         NULL,
         ${userId}::uuid,
         ${ctx.now},
@@ -1776,7 +1978,7 @@ export const lifecycleSendReminder = defineCommand({
       )
       ON CONFLICT (org_id, party_id, kind, cycle_key) DO UPDATE SET
         action_kind = 'message_sent',
-        promo_code_id = COALESCE(EXCLUDED.promo_code_id, ludy_crm.lifecycle_reminder.promo_code_id),
+        promo_code_id = COALESCE(ludy_crm.lifecycle_reminder.promo_code_id, EXCLUDED.promo_code_id),
         snoozed_until = NULL,
         acted_by = EXCLUDED.acted_by,
         updated_at = EXCLUDED.updated_at
@@ -1830,19 +2032,29 @@ export const lifecycleSendReminder = defineCommand({
 // because `ludy_kernel.mail_suppression` carries `mcp_sealed_closed`.
 export const crmWakeLifecycleDue = defineQuery({
   name: 'crm.wake.lifecycle_due',
-  input: z.strictObject({}),
+  input: z.strictObject({
+    offset: z.number().int().min(0).max(ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX).optional(),
+  }),
   access: MANAGERS,
   mcp: { scope: 'ludy.read' },
-  handler: async (ctx): Promise<EngageWakeLifecycleDue> => {
+  handler: async (ctx, input): Promise<EngageWakeLifecycleDue> => {
     requireCompanyMcp(ctx.actor);
     const now = new Date();
+    const offset = input.offset ?? 0;
+    const fetchLimit = offset + ENGAGE_WAKE_ROWS_MAX;
     const [birthdays, reorders] = await Promise.all([
-      queryDueBirthdays(ctx, { now, window: 'upcoming_7d', includeMailSuppression: false, includeActed: false, limit: 50 }),
-      queryDueReorders(ctx, { now, includeMailSuppression: false, includeActed: false, limit: 50 }),
+      queryDueBirthdays(ctx, { now, window: 'upcoming_7d', includeMailSuppression: false, includeActed: false, limit: fetchLimit }),
+      queryDueReorders(ctx, { now, includeMailSuppression: false, includeActed: false, limit: fetchLimit }),
     ]);
     const items = [...birthdays, ...reorders]
-      .sort((a, b) => a.dueOn.localeCompare(b.dueOn) || a.kind.localeCompare(b.kind) || a.partyId.localeCompare(b.partyId))
-      .slice(0, ENGAGE_WAKE_ROWS_MAX)
+      .sort(
+        (a, b) =>
+          a.dueOn.localeCompare(b.dueOn) ||
+          a.kind.localeCompare(b.kind) ||
+          a.partyId.localeCompare(b.partyId) ||
+          a.cycleKey.localeCompare(b.cycleKey),
+      )
+      .slice(offset, offset + ENGAGE_WAKE_ROWS_MAX)
       .map((item) => ({
         partyId: item.partyId,
         kind: item.kind,
@@ -1858,7 +2070,7 @@ export const crmWakeLifecycleDue = defineQuery({
 // Zero-PII owner/admin company MCP read (`crm.mcp.lifecycle_due`) for Dy/Uy.
 export const crmMcpLifecycleDue = defineQuery({
   name: 'crm.mcp.lifecycle_due',
-  input: zMcpLifecycleDueInput,
+  input: zMcpLifecycleDueQueryInput,
   access: MANAGERS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpLifecycleDueResult> => {
@@ -1866,19 +2078,29 @@ export const crmMcpLifecycleDue = defineQuery({
     const now = new Date();
     const kind = input.kind ?? 'all';
     const limit = input.limit ?? 30;
+    const offset = input.offset ?? 0;
+    const fetchLimit = offset + limit;
     const [birthdays, reorders] = await Promise.all([
       kind === 'reorder'
         ? Promise.resolve<LifecycleDueItem[]>([])
-        : queryDueBirthdays(ctx, { now, window: 'upcoming_7d', includeMailSuppression: false, includeActed: false, limit }),
+        : queryDueBirthdays(ctx, { now, window: 'upcoming_7d', includeMailSuppression: false, includeActed: false, limit: fetchLimit }),
       kind === 'birthday'
         ? Promise.resolve<LifecycleDueItem[]>([])
-        : queryDueReorders(ctx, { now, includeMailSuppression: false, includeActed: false, limit }),
+        : queryDueReorders(ctx, { now, includeMailSuppression: false, includeActed: false, limit: fetchLimit }),
     ]);
     const merged = [...birthdays, ...reorders]
-      .sort((a, b) => a.dueOn.localeCompare(b.dueOn) || a.kind.localeCompare(b.kind) || a.partyId.localeCompare(b.partyId))
-      .slice(0, limit)
+      .filter((item): item is LifecycleDueItem & { contactPointId: string } => item.contactPointId !== null)
+      .sort(
+        (a, b) =>
+          a.dueOn.localeCompare(b.dueOn) ||
+          a.kind.localeCompare(b.kind) ||
+          a.partyId.localeCompare(b.partyId) ||
+          a.cycleKey.localeCompare(b.cycleKey),
+      )
+      .slice(offset, offset + limit)
       .map((item) => ({
         partyId: item.partyId,
+        contactPointId: item.contactPointId,
         kind: item.kind,
         dueOn: item.dueOn,
         daysDelta: item.daysDelta,

@@ -56,8 +56,10 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
 
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [birthdayWindow, setBirthdayWindow] = useState<LifecycleBirthdayWindow>('upcoming_7d');
+  const [offset, setOffset] = useState(0);
   const [notice, setNotice] = useState('');
   const noticeRef = useRef<HTMLParagraphElement>(null);
+  const pageSize = 50;
 
   // 1-to-1 message draft / send modal state
   const [messageItem, setMessageItem] = useState<LifecycleDueItem | null>(null);
@@ -83,7 +85,8 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
       input: {
         kind: kindFilter,
         birthdayWindow,
-        limit: 50,
+        limit: pageSize,
+        offset,
       },
     }),
   );
@@ -194,6 +197,7 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
       if (!messageItem) throw new Error('No recipient selected');
       return client.crm.lifecycle.sendReminder({
         partyId: messageItem.partyId,
+        contactPointId: messageItem.contactPointId,
         kind: messageItem.kind,
         cycleKey: messageItem.cycleKey,
         dueOn: messageItem.dueOn,
@@ -261,6 +265,9 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
   const rows = dueQuery.data?.items ?? [];
   const birthdayCount = dueQuery.data?.birthdayCount ?? 0;
   const reorderCount = dueQuery.data?.reorderCount ?? 0;
+  const totalCount = dueQuery.data?.total ?? 0;
+  const currentPage = Math.floor(offset / pageSize) + 1;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const checkoutSlugs = dueQuery.data?.availableCheckoutSlugs ?? [];
   const mutationError = issueVoucher.error ?? enrollSequence.error ?? snooze.error;
 
@@ -299,7 +306,10 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
             variant={kindFilter === 'all' ? 'default' : 'outline'}
             className={PHONE_TARGET}
             aria-pressed={kindFilter === 'all'}
-            onClick={() => setKindFilter('all')}
+            onClick={() => {
+              setKindFilter('all');
+              setOffset(0);
+            }}
             data-testid="lifecycle-filter-all"
           >
             {t('filterAll', { count: String(birthdayCount + reorderCount) })}
@@ -310,7 +320,10 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
             variant={kindFilter === 'birthday' ? 'default' : 'outline'}
             className={PHONE_TARGET}
             aria-pressed={kindFilter === 'birthday'}
-            onClick={() => setKindFilter('birthday')}
+            onClick={() => {
+              setKindFilter('birthday');
+              setOffset(0);
+            }}
             data-testid="lifecycle-filter-birthday"
           >
             {t('filterBirthday', { count: String(birthdayCount) })}
@@ -321,7 +334,10 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
             variant={kindFilter === 'reorder' ? 'default' : 'outline'}
             className={PHONE_TARGET}
             aria-pressed={kindFilter === 'reorder'}
-            onClick={() => setKindFilter('reorder')}
+            onClick={() => {
+              setKindFilter('reorder');
+              setOffset(0);
+            }}
             data-testid="lifecycle-filter-reorder"
           >
             {t('filterReorder', { count: String(reorderCount) })}
@@ -336,7 +352,10 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
               variant={birthdayWindow === 'upcoming_7d' ? 'default' : 'outline'}
               className={PHONE_TARGET}
               aria-pressed={birthdayWindow === 'upcoming_7d'}
-              onClick={() => setBirthdayWindow('upcoming_7d')}
+              onClick={() => {
+                setBirthdayWindow('upcoming_7d');
+                setOffset(0);
+              }}
               data-testid="lifecycle-window-7d"
             >
               {t('window7d')}
@@ -347,7 +366,10 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
               variant={birthdayWindow === 'this_month' ? 'default' : 'outline'}
               className={PHONE_TARGET}
               aria-pressed={birthdayWindow === 'this_month'}
-              onClick={() => setBirthdayWindow('this_month')}
+              onClick={() => {
+                setBirthdayWindow('this_month');
+                setOffset(0);
+              }}
               data-testid="lifecycle-window-month"
             >
               {t('windowThisMonth')}
@@ -514,6 +536,41 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
         </ul>
       )}
 
+      {totalCount > pageSize && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground"
+          data-testid="lifecycle-pagination"
+        >
+          <span>
+            {t('pageStatus', { page: String(currentPage), totalPages: String(totalPages), total: String(totalCount) })}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              disabled={offset === 0 || dueQuery.isFetching}
+              onClick={() => setOffset((prev) => Math.max(0, prev - pageSize))}
+              data-testid="lifecycle-prev-page"
+            >
+              {t('prevPage')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              disabled={offset + pageSize >= totalCount || dueQuery.isFetching}
+              onClick={() => setOffset((prev) => prev + pageSize)}
+              data-testid="lifecycle-next-page"
+            >
+              {t('nextPage')}
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* 1-to-1 care/reorder message draft & human send dialog */}
       <Dialog
         open={messageItem !== null}
@@ -537,6 +594,11 @@ export function LifecycleRemindersSection({ slug, canEdit }: { slug: string; can
           </DialogHeader>
 
           <div className="space-y-3">
+            {messageItem?.email && (
+              <p className="text-xs text-muted-foreground" data-testid="lifecycle-message-recipient">
+                {t('recipientEmailLabel', { email: messageItem.email })}
+              </p>
+            )}
             {messageDraftMeta && (
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant={messageDraftMeta.tainted ? 'proposal' : 'outline'}>

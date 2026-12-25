@@ -27873,6 +27873,10 @@ export const vi = {
       campaignDraftOnlyHint: 'Bản nháp chưa được gửi. Bạn tự duyệt trước khi phát hành.',
       copyCampaignBtn: 'Sao chép bản nháp',
       openEmailCampaigns: 'Mở Email chiến dịch',
+      recipientEmailLabel: 'Gửi đến: {email}',
+      pageStatus: 'Trang {page}/{totalPages} ({total} mục)',
+      prevPage: 'Trang trước',
+      nextPage: 'Trang sau',
       close: 'Đóng',
     },
     setting: {

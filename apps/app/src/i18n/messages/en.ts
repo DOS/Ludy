@@ -27844,6 +27844,10 @@ export const en = {
       campaignDraftOnlyHint: 'Saved as draft text only; nothing is sent automatically.',
       copyCampaignBtn: 'Copy draft',
       openEmailCampaigns: 'Open Email campaigns',
+      recipientEmailLabel: 'Send to: {email}',
+      pageStatus: 'Page {page}/{totalPages} ({total} items)',
+      prevPage: 'Previous',
+      nextPage: 'Next',
       close: 'Close',
     },
     setting: {

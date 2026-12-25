@@ -10,6 +10,7 @@ import {
   zApprovedCall,
   zBookingTypeCreateProposal,
   zCrmCustomFieldFillProposal,
+  zId,
   zQuoteAcceptProposal,
   zSalesOrderCreateDirectProposal,
   zSalesOrderSendPaymentLinkProposal,
@@ -915,11 +916,15 @@ export const giftCardSendExpiryReminderApproved = defineCommand({
 });
 
 // Proposal-only twin for Dy sending a grounded 1-to-1 birthday perk or consumable reorder reminder (#12846, Wave I2):
-// Runs only from an approved proposal as the approving human (enforcing active party, valid email,
+// Runs only from an approved proposal as the approving human (enforcing active party, pinned subscribed contactPointId,
 // optional party-locked voucher, internal /p/<slug> checkout path, and fail-closed suppression checks).
+const zLifecycleSendReminderProposalPayload = lifecycleSendReminder.input.extend({
+  contactPointId: zId,
+});
+
 export const lifecycleSendReminderApproved = defineCommand({
   name: 'crm.lifecycle.send_reminder_approved',
-  input: zApprovedCall(lifecycleSendReminder.input),
+  input: zApprovedCall(zLifecycleSendReminderProposalPayload),
   risk: 'R2',
   sideEffect: 'external',
   access: 'proposal',

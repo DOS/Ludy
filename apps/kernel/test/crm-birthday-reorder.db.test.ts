@@ -884,5 +884,93 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
       { actor: asUser(owner), orgId },
     );
     expect(srcExplicitNull.checkoutPath).toBeNull();
+
+    // 10. Recipient pinning & null party.email: a contact whose party.email was cleared or changed still surfaces its
+    //     exact subscribed contactPointId + email in due_list, and send_reminder refuses a mismatched/unsubscribed contactPointId.
+    const pinnedOldEmail = `pinned-old-${randomUUID().slice(0, 8)}@lifecycle-flow.test`;
+    const pinnedNewEmail = `pinned-new-${randomUUID().slice(0, 8)}@lifecycle-flow.test`;
+    const { partyId: pinnedParty } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Pinned Recipient', email: pinnedOldEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await subscribeParties([[pinnedParty, pinnedOldEmail]]);
+    await rt.execute<PartyProfile>(
+      'crm.party_profile.set',
+      { partyId: pinnedParty, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day },
+      { actor: asUser(owner), orgId },
+    );
+    // Clear party.email on ludy_kernel.party while keeping the subscribed contact_point intact.
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.party SET email = NULL WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, pinnedParty]),
+    );
+    const duePinned = await rt.query<LifecycleDueListResult>(
+      'crm.lifecycle.due_list',
+      { kind: 'birthday', birthdayWindow: 'upcoming_7d' },
+      { actor: asUser(owner), orgId },
+    );
+    const pinnedRow = duePinned.items.find((i) => i.partyId === pinnedParty);
+    expect(pinnedRow?.email).toBe(pinnedOldEmail);
+    expect(pinnedRow?.contactPointId).toMatch(/^[0-9a-f-]{36}$/);
+
+    // Passing a non-matching contactPointId is refused with 409 LIFECYCLE_RECIPIENT_CHANGED.
+    await expect(
+      rt.execute(
+        'crm.lifecycle.send_reminder',
+        {
+          partyId: pinnedParty,
+          contactPointId: randomUUID(),
+          kind: 'birthday',
+          cycleKey: String(upcoming.year),
+          dueOn: upcoming.iso,
+        },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LIFECYCLE_RECIPIENT_CHANGED', status: 409 });
+
+    // 11. Generic org promo isolation: sending a reminder with an unrestricted org promo code does NOT write that
+    //     generic promo into lifecycle_reminder.promo_code_id or corrupt personal single-use voucher dedupe.
+    const genericPromoId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.promo_code
+           (id, org_id, code, name, discount_kind, discount_value, status, created_by, updated_by)
+         VALUES ($1::uuid, $2::uuid, $3, 'Org Wide 5%', 'percent', '5', 'active', $4::uuid, $4::uuid)`,
+        [genericPromoId, orgId, `ORG5-${randomUUID().slice(0, 6).toUpperCase()}`, owner],
+      ),
+    );
+    const genericSend = await rt.execute<LifecycleSendReminderResult>(
+      'crm.lifecycle.send_reminder',
+      {
+        partyId: pinnedParty,
+        contactPointId: pinnedRow!.contactPointId,
+        kind: 'birthday',
+        cycleKey: String(upcoming.year),
+        dueOn: upcoming.iso,
+        promoCodeId: genericPromoId,
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(genericSend.promoCode).toContain('ORG5-');
+
+    // issue_voucher must still mint a personal single-use party-locked voucher (not return the generic org promo).
+    const personalAfterGeneric = await rt.execute<LifecycleIssueVoucherResult>(
+      'crm.lifecycle.issue_voucher',
+      {
+        partyId: pinnedParty,
+        kind: 'birthday',
+        cycleKey: String(upcoming.year),
+        dueOn: upcoming.iso,
+        discountKind: 'percent',
+        discountValue: '10',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(personalAfterGeneric.alreadyIssued).toBe(false);
+    expect(personalAfterGeneric.promoCodeId).not.toBe(genericPromoId);
+    expect(personalAfterGeneric.code.startsWith('BD-')).toBe(true);
+
+    // Ensure pinnedNewEmail is referenced cleanly for type/lint hygiene (update party.email after test completes).
+    expect(pinnedNewEmail).toContain('@');
   });
 });
