@@ -103,16 +103,19 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       to,
       params,
       search,
+      hash,
       ...rest
     }: {
       children?: ReactNode;
       to: string;
       params?: Record<string, string>;
       search?: Record<string, string>;
+      hash?: string;
     } & Record<string, unknown>) => {
       const base = to.replace('$slug', params?.slug ?? '').replace('$id', params?.id ?? '');
       const qs = search ? new URLSearchParams(search).toString() : '';
-      return createElement('a', { href: qs ? `${base}?${qs}` : base, ...rest }, children);
+      const suffix = `${qs ? `?${qs}` : ''}${hash ? `#${hash}` : ''}`;
+      return createElement('a', { href: `${base}${suffix}`, ...rest }, children);
     },
   };
 });
@@ -249,7 +252,7 @@ describe('MeetingsDailyRitualBar component (#12634)', () => {
     await domHarness.teardownScopedDom();
   });
 
-  it('renders quiet 1-line setup prompt linking to /$slug/settings/connections when calendar disabled and 0 open follow-ups', () => {
+  it('renders quiet 1-line setup prompt linking to /$slug/settings/sales#booking-settings when calendar disabled, provider configured, and 0 open follow-ups', () => {
     const html = renderToStaticMarkup(
       <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
         <MeetingsDailyRitualBar
@@ -262,13 +265,15 @@ describe('MeetingsDailyRitualBar component (#12634)', () => {
           onToggleOpenActionsFilter={() => undefined}
           onOpenTodayTab={() => undefined}
           onOpenActionsTab={() => undefined}
+          canRecord
+          hasCalendarProviders
           nowMs={NOW_MS}
         />
       </IntlProvider>,
     );
 
     expect(html).toContain('data-testid="meetings-ritual-setup-prompt"');
-    expect(html).toContain('href="/acme/settings/connections"');
+    expect(html).toContain('href="/acme/settings/sales#booking-settings"');
     expect(html).not.toContain('bg-primary');
     expect(html).not.toContain('\u2014');
   });

@@ -309,6 +309,17 @@ describe('meetings-daily-ritual pure model (#12634)', () => {
     expect(withFollowUps.showCalendarSetupPrompt).toBe(false);
     expect(withFollowUps.displayOpenActionsCount).toBe(2);
 
+    const unconfigured = buildMeetingsDailyRitual({
+      todayFacts: undefined,
+      upcomingAgenda: { enabled: false, events: [] },
+      meetings: [],
+      serverTotalOpenActions: 0,
+      canConnectCalendar: false,
+      nowMs: NOW_MS,
+    });
+    expect(unconfigured.visible).toBe(false);
+    expect(unconfigured.showCalendarSetupPrompt).toBe(false);
+
     const pendingOpenActions = buildMeetingsDailyRitual({
       todayFacts: undefined,
       upcomingAgenda: { enabled: false, events: [] },

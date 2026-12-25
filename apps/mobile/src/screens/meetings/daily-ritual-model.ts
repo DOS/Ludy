@@ -169,7 +169,7 @@ function parseIsoMs(raw: unknown): number {
   return Number.isFinite(parsed) ? parsed : Number.NaN;
 }
 
-function vietnamDayOfMs(ms: number): string {
+export function vietnamDayOfMs(ms: number): string {
   return new Date(ms + VN_OFFSET_MS).toISOString().slice(0, 10);
 }
 
@@ -206,6 +206,10 @@ function collectTodayCandidates(
       if (!entry || typeof entry !== 'object' || !entry.event || typeof entry.event !== 'object') {
         continue;
       }
+      const startMs = parseIsoMs(entry.event.startsAt);
+      if (!Number.isFinite(startMs) || vietnamDayOfMs(startMs) !== todayDay) {
+        continue;
+      }
       const brief = entry.brief;
       const briefDecisionsCount =
         brief && !brief.empty && Array.isArray(brief.decisions) ? brief.decisions.length : 0;
@@ -220,7 +224,7 @@ function collectTodayCandidates(
         briefDealsCount,
       });
     }
-    return out;
+    if (out.length > 0) return out;
   }
 
   if (Array.isArray(upcomingEvents) && upcomingEvents.length > 0) {

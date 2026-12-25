@@ -1147,6 +1147,12 @@ export function MeetingsPage() {
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
+  const calendarProvidersQuery = useQuery({
+    ...orpc.calendar.providers.queryOptions(),
+    enabled: meetingsOn && upcomingAgendaQuery.data?.enabled === false && orgRole !== 'viewer',
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+  });
 
   // The labels the recorders put on the meetings the person reads (#4955): each row of the list carries them (#4966), so the list shows them, filters by them, offers the choices of the meetings it holds, and
   // the search asks the server for the lines of the labelled meetings (#4965).
@@ -1601,6 +1607,7 @@ export function MeetingsPage() {
               }
             }}
             canRecord={orgRole !== 'viewer'}
+            hasCalendarProviders={(calendarProvidersQuery.data?.length ?? 0) > 0}
           />
 
           <MeetingsHubAttentionBar

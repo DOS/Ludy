@@ -70,6 +70,7 @@ export interface BuildMeetingsDailyRitualInput {
   readonly upcomingAgenda: MeetingsDailyRitualUpcomingInput | null | undefined;
   readonly meetings: readonly (Pick<MeetingListItem, 'id' | 'openActionCount'> | null | undefined)[] | null | undefined;
   readonly serverTotalOpenActions?: number | null | undefined;
+  readonly canConnectCalendar?: boolean | undefined;
   readonly nowMs?: number | undefined;
   readonly maxTodayItems?: number | undefined;
 }
@@ -521,8 +522,10 @@ export function buildMeetingsDailyRitual(
   const hasMoreServerOpenActions =
     serverTotalOpenActions !== null && serverTotalOpenActions > loadedOpenActionsCount;
 
+  const canConnectCalendar = input.canConnectCalendar !== false;
   const showCalendarSetupPrompt =
     calendarEnabled === false &&
+    canConnectCalendar &&
     serverTotalOpenActions !== null &&
     displayOpenActionsCount === 0 &&
     todayItems.length === 0;

@@ -105,6 +105,7 @@ import { canViewMeetingHighlights } from './highlights.ts';
 import {
   buildMobileDailyRitual,
   getMobileDailyRitualCopy,
+  vietnamDayOfMs,
 } from './daily-ritual-model.ts';
 import {
   buildMobileMeetingListRows,
@@ -576,6 +577,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
   const handleRecordingUploaded = useCallback(() => {
     if (!userId) return;
+    setOpenActionsTotal(null);
     void Promise.all([
       qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug, userId ?? ''] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'today', serverUrl, orgSlug, userId ?? ''] }),
@@ -993,13 +995,29 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     ((todayQuery.data?.enabled === true && todayQuery.data.items.length > 0) ||
       upcomingEventsForExpiry.length > 0);
 
+  const dailyRitualVnDayRef = useRef<string>(vietnamDayOfMs(Date.now()));
+  const todayRefetchRef = useRef(todayQuery.refetch);
+  todayRefetchRef.current = todayQuery.refetch;
+  const upcomingRefetchRef = useRef(upcomingAgendaQuery.refetch);
+  upcomingRefetchRef.current = upcomingAgendaQuery.refetch;
+
   useEffect(() => {
     if (!hasLiveDailyRitualAgenda) return;
+    dailyRitualVnDayRef.current = vietnamDayOfMs(Date.now());
     const timer = setInterval(() => {
-      setAgendaClockMs(Date.now());
+      const nextMs = Date.now();
+      setAgendaClockMs(nextMs);
+      const nextDay = vietnamDayOfMs(nextMs);
+      if (nextDay !== dailyRitualVnDayRef.current) {
+        dailyRitualVnDayRef.current = nextDay;
+        void upcomingRefetchRef.current();
+        if (canUsePersonalSettings) {
+          void todayRefetchRef.current();
+        }
+      }
     }, 30_000);
     return () => clearInterval(timer);
-  }, [hasLiveDailyRitualAgenda]);
+  }, [hasLiveDailyRitualAgenda, canUsePersonalSettings]);
 
   const prepQueryKey = useMemo(
     () => ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] as const,
@@ -1319,6 +1337,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setAgendaClockMs(Date.now());
     if (isReadOnly || !isSessionBoundToScope()) return;
     setChildRevocationReason(null);
+    setOpenActionsTotal(null);
     void meetingsQuery.refetch();
     if (!isReadOnly && !isBlocked) {
       void upcomingAgendaQuery.refetch();

@@ -38,6 +38,7 @@ export interface MeetingsDailyRitualBarProps {
   readonly onOpenActionsTab: () => void;
   readonly onVietnamDayChange?: (() => void) | undefined;
   readonly canRecord?: boolean | undefined;
+  readonly hasCalendarProviders?: boolean | undefined;
   readonly nowMs?: number | undefined;
 }
 
@@ -59,6 +60,7 @@ export function MeetingsDailyRitualBar({
   onOpenActionsTab,
   onVietnamDayChange,
   canRecord = true,
+  hasCalendarProviders = true,
   nowMs,
 }: MeetingsDailyRitualBarProps) {
   const locale = resolveDailyRitualLocale(useLocale());
@@ -85,9 +87,10 @@ export function MeetingsDailyRitualBar({
         upcomingAgenda,
         meetings,
         serverTotalOpenActions,
+        canConnectCalendar: canRecord && hasCalendarProviders,
         nowMs: effectiveNowMs,
       }),
-    [todayFacts, upcomingAgenda, meetings, serverTotalOpenActions, effectiveNowMs],
+    [todayFacts, upcomingAgenda, meetings, serverTotalOpenActions, canRecord, hasCalendarProviders, effectiveNowMs],
   );
 
   const hasTodayItems = ritual.todayItems.length > 0;
@@ -129,8 +132,9 @@ export function MeetingsDailyRitualBar({
         </p>
         {hasValidSlug && canRecord && (
           <Link
-            to="/$slug/settings/connections"
+            to="/$slug/settings/sales"
             params={{ slug: cleanSlug }}
+            hash="booking-settings"
             data-testid="meetings-ritual-connect-calendar"
             className="inline-flex shrink-0 items-center font-medium text-link underline-offset-4 hover:underline max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >

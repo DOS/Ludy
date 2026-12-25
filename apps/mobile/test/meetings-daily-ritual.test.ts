@@ -236,6 +236,33 @@ describe('buildMobileDailyRitual (#12634)', () => {
     expect(pending.nextMeeting?.canRecordNow).toBe(false);
   });
 
+  it('filters stale yesterday today items after midnight rollover and falls back to upcomingEvents', () => {
+    // Next day in Vietnam (2026-12-26 08:00 VN = 2026-12-26T01:00:00Z)
+    const nextDayNowMs = Date.parse('2026-12-26T01:00:00.000Z');
+    const nextDayEvent = makeEvent({
+      id: '00000000-0000-4000-8000-00000000a010',
+      title: 'Next day kickoff',
+      startsAt: '2026-12-26T02:00:00.000Z',
+      endsAt: '2026-12-26T02:30:00.000Z',
+    });
+    const rolled = buildMobileDailyRitual({
+      today: makeTodayFacts(),
+      upcomingEvents: [nextDayEvent],
+      openActionsTotal: null,
+      displayedItems: [],
+      role: 'member',
+      isOffline: false,
+      isBlocked: false,
+      isRecordingActive: false,
+      nowMs: nextDayNowMs,
+    });
+
+    expect(rolled.visible).toBe(true);
+    expect(rolled.todayTotalCount).toBe(1);
+    expect(rolled.nextMeeting?.agendaId).toBe(nextDayEvent.id);
+    expect(rolled.nextMeeting?.title).toBe('Next day kickoff');
+  });
+
   it('uses loaded follow-up count with non-cached source when online before Actions tab loads', () => {
     const onlineInitial = buildMobileDailyRitual({
       today: makeTodayFacts(),
