@@ -286,20 +286,20 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('motion-reduce:transition-none');
     expect(viHtml).toContain('@container/tingee-settings');
-    expect(viHtml).toContain(`/api/payment-collection/tingee/webhook/${ORG_ID}`);
-    expect(viHtml).toContain(viMessages.tingeeCollection.copy);
+    expect(viHtml).toContain('data-testid="tingee-webhook-section"');
+    expect(viHtml).not.toContain(`/api/payment-collection/tingee/webhook/${ORG_ID}`);
     expect(viHtml).not.toContain('Hỏi Ly');
 
     // Even when live Tingee is not offered (defaulting mode to sandbox), the live Tingee webhook
-    // section must still point to /tingee/webhook/ and never /sandbox/webhook/.
+    // section never leaks orgId or points to /sandbox/webhook/.
     const sandboxDefaultHtml = renderStatic(<TingeeCollectionCard role="owner" tingeeOffered={false} />, 'vi');
-    expect(sandboxDefaultHtml).toContain(`/api/payment-collection/tingee/webhook/${ORG_ID}`);
+    expect(sandboxDefaultHtml).toContain('data-testid="tingee-webhook-section"');
     expect(sandboxDefaultHtml).not.toContain(`/api/payment-collection/sandbox/webhook/${ORG_ID}`);
 
     const enHtml = renderStatic(<TingeeCollectionCard role="owner" tingeeOffered />, 'en');
     expect(enHtml).toContain(en.tingeeCollection.settings.title.replaceAll('&', '&amp;'));
     expect(enHtml).toContain(en.tingeeCollection.settings.probeButton);
-    expect(enHtml).toContain(en.tingeeCollection.copy);
+    expect(enHtml).toContain('data-testid="tingee-webhook-section"');
     expect(enHtml).not.toContain('Ask Ly');
 
     const viewerHtml = renderStatic(<TingeeCollectionCard role="viewer" tingeeOffered />, 'vi');

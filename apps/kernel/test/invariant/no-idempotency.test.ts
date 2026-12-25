@@ -95,7 +95,12 @@ interface PendingNoIdempotency {
 // #12508 (Wave G4, graduated from Step 0 #12532): crm.feedback.link_create graduated to active list below.
 // #12629 (Wave H3, graduated from Step 0 #12638): crm.gift_card.link_create graduated to active list below.
 // #12908 (Wave 25-1, graduated from Step 0b #12942): finance.payment_collection.hook_set graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
+  'finance.disbursement.hook_set': {
+    reason: 'returns one-time plaintext disbursement webhook hookKey shown once to owner on set/rotate (#12945, Wave 26-1)',
+    expires: '2027-03-31',
+  },
+};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(

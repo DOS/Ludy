@@ -276,10 +276,15 @@ import { createLiveGuard, runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
 import { BANK_FEED_NOTICE_CLAIM, claimBankFeedNotices } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOK_CLAIM, claimBankFeedHookBatch, rejectBankFeedHook, sweepBankFeedHookNotices, verifyBankFeedHookNotices } from './bank-feed-hook.ts';
-import { sweepPaymentCollectionHookNotices } from './payment-collection-webhook.ts';
 import {
-  relayPaymentCollectionHookBatches,
+  PAYMENT_COLLECTION_HOOK_CLAIM,
+  claimPaymentCollectionHookBatch,
+  rejectPaymentCollectionHook,
+  sweepPaymentCollectionHookNotices,
+} from './payment-collection-webhook.ts';
+import {
   runPaymentCollectionDispatch,
+  verifyAndRecordPaymentCollectionHookNotices,
   type PaymentCollectionDispatchJob,
 } from './payment-collection-worker.ts';
 import type { PaymentCollectionProvider } from '@ludy/payment-collection';
@@ -1024,6 +1029,66 @@ export async function relayBankFeedHookBatches(
     const batch = await relayBankFeedHookBatch(deps);
     onBatch?.(batch);
     if (batch.claimed < BANK_FEED_HOOK_CLAIM) return;
+  }
+}
+
+export interface PaymentCollectionHookRelayDeps {
+  workerDb: Db;
+  runtime: Runtime;
+  broker: CredentialBroker;
+  providers: Readonly<Record<string, PaymentCollectionProvider>>;
+}
+
+export const PAYMENT_COLLECTION_HOOK_MAX_BATCHES_PER_TICK = 20;
+
+export async function relayPaymentCollectionHookBatch(
+  deps: PaymentCollectionHookRelayDeps,
+): Promise<{ claimed: number; ok: number; refused: number; dropped: number }> {
+  const tally = { ok: 0, refused: 0, dropped: 0 };
+  const refusedHooks: Array<{ hookId: string; generation: number }> = [];
+  // Keep claim DELETE open until record_webhook_payment commits so a transient DB error or
+  // process crash rolls back the claim and preserves the parked notice for retry (idempotent by external_tx_id).
+  const claimed = await deps.workerDb.transaction().execute(async (trx) => {
+    const batch = await claimPaymentCollectionHookBatch(trx);
+    tally.dropped += batch.claimed - batch.rows.length;
+    if (batch.rows.length > 0) {
+      const verdicts = await verifyAndRecordPaymentCollectionHookNotices(
+        {
+          runtime: deps.runtime,
+          broker: deps.broker,
+          providers: deps.providers,
+          reject: async (hookId, generation) => {
+            refusedHooks.push({ hookId, generation });
+          },
+        },
+        batch.rows,
+      );
+      for (const verdict of verdicts) {
+        tally[verdict]++;
+      }
+    }
+    return batch.claimed;
+  });
+  for (const refused of refusedHooks) {
+    await rejectPaymentCollectionHook(deps.workerDb, refused.hookId, refused.generation);
+  }
+  return { claimed, ...tally };
+}
+
+export async function relayPaymentCollectionHookBatches(
+  deps: PaymentCollectionHookRelayDeps,
+  onBatch?: (batch: { claimed: number; ok: number; refused: number; dropped: number }) => void,
+  options?: { maxBatches?: number },
+): Promise<void> {
+  const requested = options?.maxBatches;
+  const maxRounds =
+    typeof requested === 'number' && Number.isFinite(requested)
+      ? Math.max(1, Math.trunc(requested))
+      : PAYMENT_COLLECTION_HOOK_MAX_BATCHES_PER_TICK;
+  for (let round = 0; round < maxRounds; round++) {
+    const batch = await relayPaymentCollectionHookBatch(deps);
+    onBatch?.(batch);
+    if (batch.claimed < PAYMENT_COLLECTION_HOOK_CLAIM) return;
   }
 }
 

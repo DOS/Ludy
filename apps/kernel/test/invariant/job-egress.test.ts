@@ -247,6 +247,13 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('startWorker', 'kernel-conversation-comment-mine')]: {
     reason: 'weekly cron tick of Dy uncaptured high-intent comment mining sweep (#12845): mines recent uncaptured FB/IG comments deterministically (100% AI-off parity), optionally enriches clusters via AI budget meter with phone PII redacted, and writes only tainted pending suggestions requiring explicit owner/admin approval; nothing is auto-enabled or sent to anyone',
   },
+  // Tingee supplier batch payout reconciliation, webhook-claim, and read-only status-poll sweep (Wave 26-1, Step 0 #12945, docs/plan/tingee-disbursement.md): claims/verifies parked disbursement_webhook_notice rows, moves stale submitting items to ambiguous, and polls submitted/ambiguous items via read-only getDisbursementStatus for batches approved by R3 finance.disbursement_batch.approve_dispatch; never re-submits transfers and never auto-posts ledger entries.
+  [otherSendKey('startWorker', 'finance-disbursement-reconcile')]: {
+    reason: 'scheduled reconciliation, webhook-claim, and read-only status-poll tick for Tingee supplier batch payout (#12945, Wave 26-1): verifies parked disbursement_webhook_notice rows, transitions stale submitting items to ambiguous, and polls submitted/ambiguous items via getDisbursementStatus; never re-submits transfers and never auto-posts ledger entries',
+  },
+  [otherSendKey('finance-disbursement-reconcile handler', 'finance-disbursement-reconcile')]: {
+    reason: 'bounded backoff status-poll re-enqueue for in-flight Tingee supplier batch payout reconciliation (#12945, Wave 26-1): read-only getDisbursementStatus poll for submitted/ambiguous items from R3-approved batches; never re-submits transfers and never auto-posts ledger entries',
+  },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
@@ -255,6 +262,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, and startWorker -> kernel-conversation-faq-mine in #12306 Step 1.
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
   [otherSendKey('startWorker', 'kernel-conversation-comment-mine')]: '#12845',
+  [otherSendKey('startWorker', 'finance-disbursement-reconcile')]: '#12945',
+  [otherSendKey('finance-disbursement-reconcile handler', 'finance-disbursement-reconcile')]: '#12945',
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.

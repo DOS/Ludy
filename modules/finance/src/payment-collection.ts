@@ -7,7 +7,6 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
-  PAYMENT_COLLECTION_DISPATCH_EVENT,
   VOUCHER_COMMAND,
   zAssignVirtualAccountInput,
   zCancelPaymentCollectionIntentInput,
@@ -435,7 +434,7 @@ const closeVa = defineCommand({
     }
 
     if (updated.provider === 'tingee' && updated.dispatch_status === 'ready' && updated.provider_va_id) {
-      await ctx.emit(PAYMENT_COLLECTION_DISPATCH_EVENT, {
+      await ctx.emit('finance.payment_collection.dispatch_requested', {
         kind: 'close_va',
         vaAssignmentId: updated.id,
       });
@@ -534,7 +533,7 @@ const requestLiveLink = defineCommand({
       .returningAll()
       .executeTakeFirstOrThrow();
 
-    await ctx.emit(PAYMENT_COLLECTION_DISPATCH_EVENT, {
+    await ctx.emit('finance.payment_collection.dispatch_requested', {
       kind: 'create_link',
       intentId: row.id,
     });
@@ -635,7 +634,7 @@ const requestLiveVa = defineCommand({
       .returningAll()
       .executeTakeFirstOrThrow();
 
-    await ctx.emit(PAYMENT_COLLECTION_DISPATCH_EVENT, {
+    await ctx.emit('finance.payment_collection.dispatch_requested', {
       kind: 'create_va',
       vaAssignmentId: row.id,
     });
@@ -714,8 +713,8 @@ const recordDispatchLinkResult = defineCommand({
 const recordDispatchVaResult = defineCommand({
   name: 'finance.payment_collection.record_dispatch_va_result',
   input: zRecordDispatchVaResultInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: 'system',
   handler: async (ctx, input): Promise<VirtualAccountAssignmentView | null> => {
     if (ctx.actor.type !== 'system') {
@@ -767,7 +766,7 @@ const recordDispatchVaResult = defineCommand({
     // If the user closed this VA while createVirtualAccount was still in flight, emit a
     // compensating close_va dispatch now that provider_va_id is recorded.
     if (input.outcome === 'ready' && updated.status === 'closed' && updated.provider_va_id) {
-      await ctx.emit(PAYMENT_COLLECTION_DISPATCH_EVENT, {
+      await ctx.emit('finance.payment_collection.dispatch_requested', {
         kind: 'close_va',
         vaAssignmentId: updated.id,
       });
@@ -1213,7 +1212,7 @@ const dispatchTarget = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('provider', '=', 'bank_tingee')
       .where('status', '=', 'active')
-      .orderBy('created_at', 'desc')
+      .orderBy('updated_at', 'desc')
       .executeTakeFirst();
     const connectionId = connection?.id ?? null;
 
