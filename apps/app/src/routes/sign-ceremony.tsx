@@ -5349,6 +5349,10 @@ export function SignCustomerStatusPortalCard({
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [computedSealedSha256, setComputedSealedSha256] = useState<string | null>(null);
 
+  useEffect(() => {
+    setComputedSealedSha256(null);
+  }, [token, view.sealedSha256]);
+
   const hasSealedPdf = view.hasSealedPdf === true;
   const hasCertificate = view.hasCertificate === true;
   const canDownloadAny = Boolean(token && (hasSealedPdf || hasCertificate));
@@ -5408,7 +5412,7 @@ export function SignCustomerStatusPortalCard({
         setDownloading(null);
       }
     },
-    [downloading, onDownloadArtifact, t, token, view.title],
+    [downloading, onDownloadArtifact, t, token, view.sealedSha256, view.title],
   );
 
   const signerStatusMeta = (signer: { status: string; signerRole: 'signer' | 'approver' }) => {
@@ -5561,7 +5565,6 @@ export function SignCustomerStatusPortalCard({
         }}
         onDownloadSealed={token && hasSealedPdf ? () => handleDownload('sealed') : undefined}
         downloadingSealed={downloading === 'sealed'}
-        downloadError={downloadError}
       />
     </div>
   );

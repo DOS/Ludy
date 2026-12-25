@@ -124,7 +124,7 @@ describe('PostSignReceiptCard bilingual SSR, 375px layout & copy-ratchet (#12733
 
     expect(html).toContain('data-testid="post-sign-receipt-card"');
     expect(html).toContain('data-testid="post-sign-receipt-stage-badge"');
-    expect(html).toContain('Đã hoàn tất &amp; niêm phong');
+    expect(html).toContain('Đã hoàn tất niêm phong');
     expect(html).toContain('data-testid="post-sign-receipt-hash-section"');
     expect(html).toContain(SAMPLE_SHA256);
     expect(html).toContain('data-testid="post-sign-receipt-copy-hash-btn"');
