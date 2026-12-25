@@ -478,8 +478,14 @@ export function FinanceReportsPage() {
           <InternationalStatementsPanel
             international={intlStatementsQuery.data.international}
             period={intlStatementsQuery.data.period}
+            slug={slug}
             orgName={chosenEntityName}
+            legalEntityId={entity.legalEntityId}
+            orgMatchesSlug={orgMatchesSlug}
             mixedCharts={intlStatementsQuery.data.mixedCharts === true}
+            comparison={intlStatementsQuery.data.comparison}
+            cashFlowLastYear={intlStatementsQuery.data.b03?.lastYear ?? null}
+            variance={intlStatementsQuery.data.variance}
             onExportExcel={() => exportIntlXlsx.mutate()}
             isExportingExcel={exportIntlXlsx.isPending}
             exportExcelError={exportIntlXlsx.error ? errorMessage(exportIntlXlsx.error) : null}

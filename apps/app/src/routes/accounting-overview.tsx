@@ -38,6 +38,7 @@ import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
 import { BadDebtProvisionCard } from '../components/bad-debt-provision-card.tsx';
 import { GlobalFinanceSetupCard } from '../components/finance/global-finance-setup-card.tsx';
+import { ExecutiveKpiStrip } from '../components/finance/executive-kpi-strip.tsx';
 import { PartnerRequestsPanel } from '../components/finance/partner-requests-panel.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
@@ -50,7 +51,7 @@ import { StaffAdvancesCard } from './staff-advances-card.tsx';
 import { CashCountCard } from '../components/cash-count-card.tsx';
 import { CardSkeleton, Empty, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { GlobalFinanceInfoNote } from '../components/vn-only-guard.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { OVERVIEW_CARDS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard } from '../lib/finance-overview.ts';
@@ -454,8 +455,13 @@ export function AccountingOverviewPage() {
   const [activeTab, setActiveTab] = useUrlTab(OVERVIEW_TABS, 'overview');
   const input = { range, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
   const live = useStreamLive();
+  const orgCurrency = useOrgCurrency();
   const org = useQuery(orpc.org.get.queryOptions());
-  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const bookCurrency = orgMatchesSlug
+    ? normalizeOrgCurrency(org.data?.baseCurrency ?? orgCurrency)
+    : 'VND';
   const booksEffective = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
       input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
@@ -577,6 +583,14 @@ export function AccountingOverviewPage() {
                 </TabsList>
               </div>
               <TabsContent value="overview" className="pt-2 accounting-entry-reveal">
+                <ExecutiveKpiStrip
+                  data={data}
+                  slug={slug}
+                  legalEntityId={entity.legalEntityId}
+                  orgMatchesSlug={orgMatchesSlug}
+                  bookCurrency={bookCurrency}
+                  activeRegime={activeIntlRegime}
+                />
                 <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />
                 <AskBooksPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <CashForecastCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
