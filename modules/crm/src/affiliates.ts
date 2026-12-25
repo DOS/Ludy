@@ -783,6 +783,14 @@ export async function reverseAffiliateClawbackForReturnInTrx(
     userId: string | null;
   },
 ): Promise<AffiliateLedgerEntryView | null> {
+  const order = await ctx.trx
+    .selectFrom('ludy_crm.sales_order')
+    .select(['status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', params.salesOrderId)
+    .executeTakeFirst();
+  if (!order || order.status === 'cancelled') return null;
+
   const accrual = await ctx.trx
     .selectFrom('ludy_crm.affiliate_commission_ledger')
     .select(['id', 'affiliate_partner_id', 'order_net_base', 'rate_kind', 'rate_value'])
@@ -920,6 +928,43 @@ export async function clawbackAffiliateCommissionForOrderCancelInTrx(
   return inserted ? loadLedgerEntryById(ctx, inserted.id) : null;
 }
 
+async function ensureAndBindCampaignQr(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  userId: string,
+  campaignQrCode: string,
+  partnerCodeNorm: string,
+): Promise<void> {
+  const qr = await ctx.trx
+    .selectFrom('ludy_social.campaign_qr')
+    .select(['id', 'affiliate_code'])
+    .where('org_id', '=', ctx.orgId)
+    .where('code', '=', campaignQrCode)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!qr) {
+    throw new DomainError('CAMPAIGN_QR_NOT_FOUND', 404, 'Không tìm thấy mã QR chiến dịch đã chọn');
+  }
+  if (qr.affiliate_code !== null && qr.affiliate_code !== partnerCodeNorm) {
+    throw new DomainError(
+      'CAMPAIGN_QR_AFFILIATE_MISMATCH',
+      409,
+      `Mã QR chiến dịch này đang gắn mã CTV ${qr.affiliate_code}, không khớp với mã ${partnerCodeNorm}`,
+    );
+  }
+  if (qr.affiliate_code === null) {
+    await ctx.trx
+      .updateTable('ludy_social.campaign_qr')
+      .set({
+        affiliate_code: partnerCodeNorm,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', qr.id)
+      .execute();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Commands (Runtime.execute() - Owner/Admin RBAC on partner, rate & settlement)
 // ---------------------------------------------------------------------------
@@ -952,15 +997,7 @@ export const affiliatePartnerRegister = defineCommand({
     }
 
     if (input.campaignQrCode) {
-      const qr = await ctx.trx
-        .selectFrom('ludy_social.campaign_qr')
-        .select(['id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('code', '=', input.campaignQrCode)
-        .executeTakeFirst();
-      if (!qr) {
-        throw new DomainError('CAMPAIGN_QR_NOT_FOUND', 404, 'Không tìm thấy mã QR chiến dịch đã chọn');
-      }
+      await ensureAndBindCampaignQr(ctx, userId, input.campaignQrCode, codeNorm);
     }
 
     let insertedId: string;
@@ -1044,15 +1081,7 @@ export const affiliatePartnerUpdate = defineCommand({
     }
 
     if (input.campaignQrCode) {
-      const qr = await ctx.trx
-        .selectFrom('ludy_social.campaign_qr')
-        .select(['id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('code', '=', input.campaignQrCode)
-        .executeTakeFirst();
-      if (!qr) {
-        throw new DomainError('CAMPAIGN_QR_NOT_FOUND', 404, 'Không tìm thấy mã QR chiến dịch đã chọn');
-      }
+      await ensureAndBindCampaignQr(ctx, userId, input.campaignQrCode, existing.code_norm);
     }
 
     await ctx.trx
@@ -1272,6 +1301,14 @@ export const affiliateSettleMonth = defineCommand({
         'AFFILIATE_NOTHING_TO_SETTLE',
         422,
         `Không có số dư hoa hồng dương để chốt thanh toán cho kỳ ${input.statementMonth}`,
+      );
+    }
+    const expectedNet = money(input.expectedNetPayableVnd).toDecimalPlaces(0);
+    if (!netPayable.equals(expectedNet)) {
+      throw new DomainError(
+        'AFFILIATE_STATEMENT_STALE',
+        409,
+        `Số tiền hoa hồng ròng kỳ ${input.statementMonth} đã thay đổi (${netPayable.toFixed(0)} VND thay vì ${expectedNet.toFixed(0)} VND); vui lòng tải lại bảng đối soát trước khi chốt chi trả`,
       );
     }
 

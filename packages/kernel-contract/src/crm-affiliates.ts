@@ -338,6 +338,7 @@ export type AffiliateMonthlyStatementResult = z.infer<typeof zAffiliateMonthlySt
 export const zAffiliateSettleMonthInput = z.strictObject({
   affiliatePartnerId: zId,
   statementMonth: zAffiliateStatementMonth,
+  expectedNetPayableVnd: zPositiveDecimal,
   payoutRef: z.string().trim().min(1).max(AFFILIATE_PAYOUT_REF_MAX).refine(noNul, 'no NUL character'),
   financeHandoffNote: z.string().trim().max(AFFILIATE_NOTE_MAX).refine(noNul, 'no NUL character').nullable().optional(),
   note: z.string().trim().max(AFFILIATE_NOTE_MAX).refine(noNul, 'no NUL character').nullable().optional(),

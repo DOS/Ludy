@@ -2392,8 +2392,12 @@ BEGIN
           'month', m.statement_month,
           'orderCount', m.order_count,
           'accrued', pg_catalog.trim_scale(m.accrued)::text,
-          'clawback', pg_catalog.trim_scale(m.clawback)::text,
-          'netPayable', pg_catalog.trim_scale(m.accrued + m.clawback)::text,
+          'clawback', pg_catalog.trim_scale(
+            m.clawback + CASE WHEN NOT m.settled AND m.statement_month = v_aff_month THEN v_aff_carry_deficit ELSE 0 END
+          )::text,
+          'netPayable', pg_catalog.trim_scale(
+            m.accrued + m.clawback + CASE WHEN NOT m.settled AND m.statement_month = v_aff_month THEN v_aff_carry_deficit ELSE 0 END
+          )::text,
           'settled', m.settled,
           'settledAt', CASE WHEN m.settled_at IS NOT NULL THEN pg_catalog.to_char(m.settled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE NULL END
         ) ORDER BY m.statement_month DESC

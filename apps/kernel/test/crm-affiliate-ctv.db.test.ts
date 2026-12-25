@@ -372,12 +372,26 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     expect(csvRes.csv).toContain(`'=SUM(A1:A2)`);
     expect(csvRes.csv).toContain(',-45000,');
 
-    // 5. Settle current month (45,000 VND) -> strictly CRM-side, ZERO Finance journal entries!
+    // 5. Settle current month (45,000 VND): stale amount rejected (409), exact amount settles strictly CRM-side (ZERO Finance journals).
+    await expect(
+      rt.execute(
+        'crm.affiliate.settle_month',
+        {
+          affiliatePartnerId: ctv1.id,
+          statementMonth: month,
+          expectedNetPayableVnd: '90000',
+          payoutRef: 'VCB-STALE-001',
+        },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'AFFILIATE_STATEMENT_STALE', status: 409 });
+
     const settled = await rt.execute<AffiliateSettleMonthResult>(
       'crm.affiliate.settle_month',
       {
         affiliatePartnerId: ctv1.id,
         statementMonth: month,
+        expectedNetPayableVnd: '45000',
         payoutRef: 'VCB-202612-001',
         financeHandoffNote: 'Chuyen khoan CTV Lan dot 1',
       },
@@ -418,7 +432,12 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     );
     await rt.execute(
       'crm.affiliate.settle_month',
-      { affiliatePartnerId: ctv2.id, statementMonth: month, payoutRef: 'VCB-CTV2-001' },
+      {
+        affiliatePartnerId: ctv2.id,
+        statementMonth: month,
+        expectedNetPayableVnd: '50000',
+        payoutRef: 'VCB-CTV2-001',
+      },
       { actor, orgId },
     );
     const claim2 = await rt.execute<OrderReturnClaimItem>(
@@ -456,7 +475,12 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     await expect(
       rt.execute(
         'crm.affiliate.settle_month',
-        { affiliatePartnerId: ctv2.id, statementMonth: nextMonth, payoutRef: 'VCB-NEG-FAIL' },
+        {
+          affiliatePartnerId: ctv2.id,
+          statementMonth: nextMonth,
+          expectedNetPayableVnd: '50000',
+          payoutRef: 'VCB-NEG-FAIL',
+        },
         { actor, orgId },
       ),
     ).rejects.toMatchObject({ code: 'AFFILIATE_NOTHING_TO_SETTLE', status: 422 });
@@ -481,7 +505,12 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
 
     const settledFuture = await rt.execute<AffiliateSettleMonthResult>(
       'crm.affiliate.settle_month',
-      { affiliatePartnerId: ctv2.id, statementMonth: monthAfterNext, payoutRef: 'VCB-CTV2-002' },
+      {
+        affiliatePartnerId: ctv2.id,
+        statementMonth: monthAfterNext,
+        expectedNetPayableVnd: '70000',
+        payoutRef: 'VCB-CTV2-002',
+      },
       { actor, orgId },
     );
     expect(settledFuture.settledAmountVnd).toBe('70000');
@@ -606,7 +635,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       return lp.rows[0]!.id;
     });
 
-    const qr = await rt.execute<{ id: string; code: string }>(
+    const qr = await rt.execute<{ item: { id: string; code: string; affiliateCode: string | null } }>(
       'social.campaign_qr.create',
       {
         name: 'QR CTV Lan',
@@ -618,6 +647,35 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       },
       { actor, orgId },
     );
+    expect(qr.item.affiliateCode).toBe('CTV_QR_01');
+
+    // A QR bound to a different CTV code cannot be linked to CTV_QR_01.
+    const otherQr = await rt.execute<{ item: { id: string; code: string; affiliateCode: string | null } }>(
+      'social.campaign_qr.create',
+      {
+        name: 'QR Other CTV',
+        placement: 'packaging_card',
+        targetKind: 'landing_page',
+        targetSlug: slug,
+        utmCampaign: 'ctv_other',
+        affiliateCode: 'CTV_OTHER',
+      },
+      { actor, orgId },
+    );
+    await expect(
+      rt.execute(
+        'crm.affiliate.partner_register',
+        {
+          partyId: ctvPartyId,
+          code: 'CTV_QR_01',
+          rateKind: 'percent',
+          rateValue: '10',
+          defaultLandingSlug: slug,
+          campaignQrCode: otherQr.item.code,
+        },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CAMPAIGN_QR_AFFILIATE_MISMATCH', status: 409 });
 
     const partner = await rt.execute<AffiliatePartnerView>(
       'crm.affiliate.partner_register',
@@ -627,14 +685,50 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
         rateKind: 'percent',
         rateValue: '10',
         defaultLandingSlug: slug,
-        campaignQrCode: qr.code,
+        campaignQrCode: qr.item.code,
       },
       { actor, orgId },
     );
-    expect(partner.qrPath).toBe(`/q/${qr.code}`);
+    expect(partner.qrPath).toBe(`/q/${qr.item.code}`);
+
+    // Linked QR refuses changing or clearing affiliateCode while active partner references it.
+    await expect(
+      rt.execute(
+        'social.campaign_qr.update',
+        { id: qr.item.id, affiliateCode: null },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CAMPAIGN_QR_AFFILIATE_MISMATCH', status: 409 });
+
+    // Linking an unbound QR via partner_update auto-binds its affiliate_code to partner.code.
+    const unboundQr = await rt.execute<{ item: { id: string; code: string; affiliateCode: string | null } }>(
+      'social.campaign_qr.create',
+      {
+        name: 'QR Unbound',
+        placement: 'packaging_card',
+        targetKind: 'landing_page',
+        targetSlug: slug,
+        utmCampaign: 'ctv_unbound',
+      },
+      { actor, orgId },
+    );
+    expect(unboundQr.item.affiliateCode).toBeNull();
+    await rt.execute(
+      'crm.affiliate.partner_update',
+      { affiliatePartnerId: partner.id, campaignQrCode: unboundQr.item.code },
+      { actor, orgId },
+    );
+    const unboundTarget = await campaignQrTarget(rt, unboundQr.item.code, 'Mozilla/5.0');
+    expect(unboundTarget).toContain('ctv=CTV_QR_01');
+    // Re-bind back to qr.item.code for remaining assertions.
+    await rt.execute(
+      'crm.affiliate.partner_update',
+      { affiliatePartnerId: partner.id, campaignQrCode: qr.item.code },
+      { actor, orgId },
+    );
 
     // Campaign QR resolves to /p/<slug>?...&ctv=CTV_QR_01
-    const redirectTarget = await campaignQrTarget(rt, qr.code, 'Mozilla/5.0');
+    const redirectTarget = await campaignQrTarget(rt, qr.item.code, 'Mozilla/5.0');
     expect(redirectTarget).toContain(`/p/${slug}`);
     expect(redirectTarget).toContain('ctv=CTV_QR_01');
 

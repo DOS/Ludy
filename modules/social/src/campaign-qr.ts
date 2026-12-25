@@ -665,6 +665,7 @@ export const campaignQrCreate = defineCommand({
           'target_kind',
           'target_slug',
           'utm_campaign',
+          'affiliate_code',
           'headline',
           'cta_text',
           'status',
@@ -724,10 +725,29 @@ export const campaignQrUpdate = defineCommand({
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forUpdate()
       .executeTakeFirst();
 
     if (!existing) {
       throw new DomainError('CAMPAIGN_QR_NOT_FOUND', 404, 'Không tìm thấy mã QR chiến dịch này');
+    }
+
+    const nextAffiliateCode = input.affiliateCode !== undefined ? input.affiliateCode : existing.affiliate_code;
+    if (nextAffiliateCode !== existing.affiliate_code) {
+      const linkedPartner = await ctx.trx
+        .selectFrom('ludy_crm.affiliate_partner')
+        .select(['code_norm'])
+        .where('org_id', '=', ctx.orgId)
+        .where('campaign_qr_code', '=', existing.code)
+        .where('erased_at', 'is', null)
+        .executeTakeFirst();
+      if (linkedPartner && linkedPartner.code_norm !== nextAffiliateCode) {
+        throw new DomainError(
+          'CAMPAIGN_QR_AFFILIATE_MISMATCH',
+          409,
+          `Mã QR này đang gắn với cộng tác viên ${linkedPartner.code_norm}; hãy gỡ liên kết QR trên hồ sơ CTV trước khi đổi mã`,
+        );
+      }
     }
 
     const nextTargetKind = input.targetKind ?? existing.target_kind;

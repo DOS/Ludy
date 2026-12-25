@@ -257,7 +257,12 @@ suite('External Collaborator (CTV / KOC) Affiliate Commissions Security Invarian
     await expect(
       rt.execute(
         'crm.affiliate.settle_month',
-        { affiliatePartnerId: partnerA.id, statementMonth: currentVietnamMonth(), payoutRef: 'REF-FORBIDDEN' },
+        {
+          affiliatePartnerId: partnerA.id,
+          statementMonth: currentVietnamMonth(),
+          expectedNetPayableVnd: '100000',
+          payoutRef: 'REF-FORBIDDEN',
+        },
         { actor: asUser(orgA.member), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ status: 403 });
@@ -337,7 +342,12 @@ suite('External Collaborator (CTV / KOC) Affiliate Commissions Security Invarian
     const attempts = Array.from({ length: 4 }, (_, i) =>
       rt.execute<AffiliateSettleMonthResult>(
         'crm.affiliate.settle_month',
-        { affiliatePartnerId: partner.id, statementMonth: month, payoutRef: `VCB-RACE-${i}` },
+        {
+          affiliatePartnerId: partner.id,
+          statementMonth: month,
+          expectedNetPayableVnd: '200000',
+          payoutRef: `VCB-RACE-${i}`,
+        },
         { actor: asUser(org.owner), orgId: org.orgId },
       ),
     );

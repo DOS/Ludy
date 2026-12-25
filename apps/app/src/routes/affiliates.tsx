@@ -301,6 +301,7 @@ export function AffiliatesPage() {
       return client.crm.affiliates.settleMonth({
         affiliatePartnerId: settleRow.affiliatePartnerId,
         statementMonth: settleRow.statementMonth,
+        expectedNetPayableVnd: settleRow.netPayableVnd,
         payoutRef: settlePayoutRef.trim(),
         ...(settleFinanceNote.trim() !== '' ? { financeHandoffNote: settleFinanceNote.trim() } : {}),
         ...(settleNote.trim() !== '' ? { note: settleNote.trim() } : {}),
