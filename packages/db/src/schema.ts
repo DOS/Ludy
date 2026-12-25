@@ -1500,6 +1500,13 @@ export type SocialLandingPageSubmissionStatus = (typeof SOCIAL_LANDING_PAGE_SUBM
 export type SocialLandingPageSubmissionKind = (typeof SOCIAL_LANDING_PAGE_SUBMISSION_KINDS)[number];
 export type SocialLandingPageCatalogSourceKind = (typeof SOCIAL_LANDING_PAGE_CATALOG_SOURCE_KINDS)[number];
 export type SocialLandingPageCatalogVatRate = (typeof SOCIAL_LANDING_PAGE_CATALOG_VAT_RATES)[number];
+// Offline-to-online campaign QR studio (#12630).
+export const SOCIAL_CAMPAIGN_QR_PLACEMENTS = ['counter_standee', 'packaging_card', 'flyer', 'menu', 'event_booth', 'other'] as const;
+export const SOCIAL_CAMPAIGN_QR_TARGET_KINDS = ['landing_page', 'bio_page', 'booking_page', 'feedback'] as const;
+export const SOCIAL_CAMPAIGN_QR_STATUSES = ['active', 'archived'] as const;
+export type SocialCampaignQrPlacement = (typeof SOCIAL_CAMPAIGN_QR_PLACEMENTS)[number];
+export type SocialCampaignQrTargetKind = (typeof SOCIAL_CAMPAIGN_QR_TARGET_KINDS)[number];
+export type SocialCampaignQrStatus = (typeof SOCIAL_CAMPAIGN_QR_STATUSES)[number];
 // BYO social listening & review connector enums (#9894).
 export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
 export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
@@ -1584,6 +1591,14 @@ export type SocialReportRunKind = (typeof SOCIAL_REPORT_RUN_KINDS)[number];
 export type SocialReportSection = (typeof SOCIAL_REPORT_SECTIONS)[number];
 export type SocialBannedWordLevel = (typeof SOCIAL_BANNED_WORD_LEVELS)[number];
 
+export type SocialCampaignQrTable = Refine<
+  G.SocialCampaignQrTable,
+  {
+    placement: SocialCampaignQrPlacement;
+    target_kind: SocialCampaignQrTargetKind;
+    status: Generated<SocialCampaignQrStatus>;
+  }
+>;
 export type SocialLandingPageTable = Refine<
   G.SocialLandingPageTable,
   {
@@ -5867,6 +5882,7 @@ type Refined = Tables<{
   'ludy_social.review_link': SocialReviewLinkTable;
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.external_import': SocialExternalImportTable;
+  'ludy_social.campaign_qr': SocialCampaignQrTable;
   'ludy_social.landing_page': SocialLandingPageTable;
   'ludy_social.landing_page_catalog_item': SocialLandingPageCatalogItemTable;
   'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;
