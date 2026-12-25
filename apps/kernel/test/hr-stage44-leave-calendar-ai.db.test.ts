@@ -19,6 +19,7 @@ import {
   AiBudgetExhaustedError,
   askLeaveCalendarBrief,
   metered,
+  type AiCall,
   type AiMeter,
 } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
@@ -443,12 +444,11 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
     // 6. Metered AI-on brief -> identical checks, metered call admitted & recorded, zero-PII audit event.
     const meterCalls: string[] = [];
     const fakeMeter: AiMeter = {
-      admit: async (_orgId, feature) => {
-        meterCalls.push(`admit:${feature}`);
-        return true;
+      admit: async (call: AiCall) => {
+        meterCalls.push(`admit:${call.feature}`);
       },
-      record: async (_orgId, feature) => {
-        meterCalls.push(`record:${feature}`);
+      record: async (call: AiCall) => {
+        meterCalls.push(`record:${call.feature}`);
       },
     };
     const fakeReader: HrLeaveCalendarAi['reader'] = {
@@ -498,7 +498,7 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
     // 7. Budget exhausted degrades gracefully to deterministic brief (`over_budget`, `llmCost: 0`).
     const exhaustedMeter: AiMeter = {
       admit: async () => {
-        throw new AiBudgetExhaustedError('hr');
+        throw new AiBudgetExhaustedError('module', null);
       },
       record: async () => {},
     };
@@ -788,14 +788,57 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
     expect(otherBrief.checks.every((c) => c.count === 0)).toBe(true);
     expect(await otherOrg.watches(otherOrg.owner)).toEqual([]);
 
-    // 5. Mid-call delegation revocation fails closed with 403 before returning LLM text.
+    // 5a. Partial mid-call delegation revocation (delegateA covers Dept A + Dept B without filter;
+    // revoking ONLY mgrB's delegation mid-call while mgrA stays active must still fail closed 403).
+    await o.exec(o.owner, 'hr.approval_delegation.create', {
+      legalEntityId: le2Id,
+      delegatorUserId: o.mgrB,
+      delegateUserId: o.delegateA,
+      scope: 'hr_operational',
+      startsOn: addDaysIso(todayVn, -1),
+      endsOn: addDaysIso(todayVn, 14),
+      reason: 'Nghi phep quan ly B',
+    });
     const fakeMeter: AiMeter = {
-      admit: async () => true,
+      admit: async () => {},
       record: async () => {},
     };
+    const partialRevokingReader: HrLeaveCalendarAi['reader'] = {
+      hrLeaveCalendarBrief: async (briefInput, options) => {
+        // Revoke ONLY mgrB's delegation mid-call; mgrA's delegation remains active.
+        await adminPool.query(
+          `UPDATE ludy_hr.approval_delegation SET status = 'revoked'
+            WHERE org_id = $1 AND delegator_user_id = $2 AND delegate_user_id = $3`,
+          [o.orgId, o.mgrB, o.delegateA],
+        );
+        return askLeaveCalendarBrief(briefInput, {
+          ...options,
+          generate: async () =>
+            metered('hr.leave_calendar_brief', async () => ({
+              output: {
+                summary: `Giai đoạn ${windowStart} đến ${windowEnd} tại D1 và D2.`,
+                highlights: ['D1 và D2 cần rà soát.'],
+                nextActions: ['Kiểm tra đơn nghỉ tại D1 và D2.'],
+              },
+              usage: { inputTokens: 80, outputTokens: 40 },
+            })),
+        });
+      },
+    };
+    await expect(
+      o.runBrief(
+        o.delegateA,
+        { startOn: windowStart, endOn: windowEnd, lang: 'vi' },
+        partialRevokingReader,
+        {},
+        fakeMeter,
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // 5b. Full mid-call delegation revocation fails closed with 403 before returning LLM text.
     const revokingReader: HrLeaveCalendarAi['reader'] = {
       hrLeaveCalendarBrief: async (briefInput, options) => {
-        // Revoke delegateA's delegation mid-call while the LLM call is in flight!
+        // Revoke delegateA's remaining delegation mid-call while the LLM call is in flight!
         await adminPool.query(
           `UPDATE ludy_hr.approval_delegation SET status = 'revoked'
             WHERE org_id = $1 AND delegate_user_id = $2`,
@@ -820,6 +863,49 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
         o.delegateA,
         { startOn: windowStart, endOn: windowEnd, lang: 'vi' },
         revokingReader,
+        {},
+        fakeMeter,
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // 5c. Admin-to-L1 demotion mid-call fails closed with 403 even when the demoted user still manages a department.
+    const deptAdminManaged = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      legalEntityId: o.legalEntityId,
+      name: 'Phong Admin Demote',
+      code: 'DEPTAD',
+      payFunction: 'admin',
+    });
+    await o.exec(o.owner, 'hr.department.set_manager', {
+      departmentId: deptAdminManaged.departmentId,
+      managerUserId: o.admin,
+    });
+    const demotingReader: HrLeaveCalendarAi['reader'] = {
+      hrLeaveCalendarBrief: async (briefInput, options) => {
+        // Demote o.admin from 'admin' to 'member' mid-call while LLM call is in flight!
+        await adminPool.query(
+          `UPDATE ludy_kernel.tenant_member SET role = 'member'
+            WHERE org_id = $1 AND user_id = $2`,
+          [o.orgId, o.admin],
+        );
+        return askLeaveCalendarBrief(briefInput, {
+          ...options,
+          generate: async () =>
+            metered('hr.leave_calendar_brief', async () => ({
+              output: {
+                summary: `Giai đoạn ${windowStart} đến ${windowEnd} tại D1.`,
+                highlights: ['D1 cần rà soát.'],
+                nextActions: ['Kiểm tra đơn nghỉ tại D1.'],
+              },
+              usage: { inputTokens: 80, outputTokens: 40 },
+            })),
+        });
+      },
+    };
+    await expect(
+      o.runBrief(
+        o.admin,
+        { startOn: windowStart, endOn: windowEnd, lang: 'vi' },
+        demotingReader,
         {},
         fakeMeter,
       ),

@@ -371,7 +371,7 @@ describe('Ly leave calendar checks and brief (hr.leave_calendar_brief, #12704)',
       { language: 'en', source },
       {
         generate: async () => {
-          throw new AiBudgetExhaustedError('hr');
+          throw new AiBudgetExhaustedError('module', null);
         },
       },
     );
@@ -489,7 +489,7 @@ describe('Ly leave calendar checks and brief (hr.leave_calendar_brief, #12704)',
 
     // InboxReader wrapper delegates cleanly with fake generator.
     const reader = new InboxReader(
-      { baseUrl: 'http://localhost', apiKey: 'test', model: 'stub' },
+      { baseURL: 'http://localhost', apiKey: 'test', model: 'stub' },
       {
         hrLeaveCalendarBrief: says(
           'From 2026-10-01 to 2026-10-14, D1 drops to 50% coverage on 2026-10-05.',

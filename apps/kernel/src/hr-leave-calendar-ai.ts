@@ -123,6 +123,10 @@ export async function generateHrLeaveCalendarBrief(
   const statusInput: HrTeamLeaveCalendarAiStatusInput = {
     ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
     ...(input.departmentId !== undefined ? { departmentId: input.departmentId } : {}),
+    ...(data.scopeWorkLocationId !== null ? { workLocationId: data.scopeWorkLocationId } : {}),
+    expectedCapability: data.viewerCapability,
+    requiredDepartmentIds: data.scopeDepartmentIds,
+    requiredLegalEntityIds: data.scopeLegalEntityIds,
   };
   const withoutModel = (skip: HrLeaveCalendarBriefSkip) =>
     askLeaveCalendarBrief(briefInput, { skip, forbidden });
@@ -224,6 +228,12 @@ export async function generateHrLeaveCalendarBrief(
       checkCount: result.checks.length,
       flaggedCheckCount: result.checks.filter((c) => c.severity !== 'info').length,
       blockingCheckCount: result.checks.filter((c) => c.severity === 'block').length,
+      ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+      ...(input.departmentId !== undefined ? { departmentId: input.departmentId } : {}),
+      ...(data.scopeWorkLocationId !== null ? { workLocationId: data.scopeWorkLocationId } : {}),
+      expectedCapability: data.viewerCapability,
+      requiredDepartmentIds: data.scopeDepartmentIds,
+      requiredLegalEntityIds: data.scopeLegalEntityIds,
     });
   } catch (error: unknown) {
     if (isAuthOrNotFoundError(error)) throw error;

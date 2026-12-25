@@ -1842,6 +1842,9 @@ export type HrLeaveCalendarNeutralKind =
 
 export interface HrTeamLeaveCalendarBriefSourceData {
   viewerCapability: 'l1_manager' | 'hr_admin';
+  scopeDepartmentIds: string[];
+  scopeLegalEntityIds: string[];
+  scopeWorkLocationId: string | null;
   lang: 'vi' | 'en';
   aiStopped: boolean;
   aiBudgetSpent: boolean;
@@ -2204,6 +2207,81 @@ function enumerateMonthsInRange(startOn: string, endOn: string): string[] {
   return months;
 }
 
+async function assertLeaveCalendarScopeRetained(
+  ctx: QueryContext,
+  scope: ManagerCalendarScope,
+  req: {
+    expectedCapability?: 'l1_manager' | 'hr_admin' | undefined;
+    requiredDepartmentIds?: readonly string[] | undefined;
+    requiredLegalEntityIds?: readonly string[] | undefined;
+    workLocationId?: string | undefined;
+    legalEntityId?: string | undefined;
+  },
+): Promise<void> {
+  if (req.expectedCapability !== undefined && scope.viewerCapability !== req.expectedCapability) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Quyền truy cập lịch nghỉ phép đã thay đổi trong quá trình xử lý',
+    );
+  }
+  if (req.requiredLegalEntityIds !== undefined) {
+    for (const leId of req.requiredLegalEntityIds) {
+      if (!isLeInScope(scope.leScope, leId)) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Phạm vi pháp nhân của bạn đã thay đổi trong quá trình xử lý',
+        );
+      }
+    }
+  }
+  if (req.requiredDepartmentIds !== undefined && req.requiredDepartmentIds.length > 0) {
+    for (const deptId of req.requiredDepartmentIds) {
+      if (scope.isAdmin) {
+        if (!scope.allDeptMap.has(deptId)) {
+          throw new DomainError(
+            'FORBIDDEN',
+            403,
+            'Phạm vi phòng ban của bạn đã thay đổi trong quá trình xử lý',
+          );
+        }
+      } else if (!scope.managedDeptIds.has(deptId)) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Quyền quản lý hoặc ủy quyền phòng ban của bạn đã bị thu hồi trong quá trình xử lý',
+        );
+      }
+    }
+  }
+  if (req.workLocationId !== undefined) {
+    if (!scope.isAdmin) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ quản trị viên mới lọc kiểm tra lịch nghỉ theo chi nhánh được',
+      );
+    }
+    let locQ = ctx.trx
+      .selectFrom('ludy_hr.work_location')
+      .select(['id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', req.workLocationId);
+    if (req.legalEntityId !== undefined) {
+      locQ = locQ.where('legal_entity_id', '=', req.legalEntityId);
+    }
+    const locRow = await locQ.executeTakeFirst();
+    if (!locRow || !isLeInScope(scope.leScope, locRow.legal_entity_id)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Phạm vi chi nhánh của bạn đã thay đổi trong quá trình xử lý',
+      );
+    }
+  }
+}
+
 export const teamLeaveCalendarAiStatus = defineQuery({
   name: 'hr.team.leave_calendar.ai_status',
   input: zHrTeamLeaveCalendarAiStatusInput,
@@ -2214,10 +2292,18 @@ export const teamLeaveCalendarAiStatus = defineQuery({
   ): Promise<HrTeamLeaveCalendarAiStatusResult> => {
     const parsed = zHrTeamLeaveCalendarAiStatusInput.parse(input);
     const todayVn = vietnamToday(new Date());
-    await resolveLeaveCalendarManagerScope(ctx, todayVn, {
+    const scope = await resolveLeaveCalendarManagerScope(ctx, todayVn, {
       legalEntityId: parsed.legalEntityId,
       departmentId: parsed.departmentId,
+      workLocationId: parsed.workLocationId,
       requireManagerOrAdmin: true,
+    });
+    await assertLeaveCalendarScopeRetained(ctx, scope, {
+      expectedCapability: parsed.expectedCapability,
+      requiredDepartmentIds: parsed.requiredDepartmentIds,
+      requiredLegalEntityIds: parsed.requiredLegalEntityIds,
+      workLocationId: parsed.workLocationId,
+      legalEntityId: parsed.legalEntityId,
     });
     const meta = await readHrSelfAiMeta(ctx, false);
     return {
@@ -2267,6 +2353,10 @@ export const teamLeaveCalendarBriefRead = defineQuery({
 
     const forbidden = new Set<string>();
     forbidden.add(ctx.orgId);
+    const scopeLegalEntityIdSet = new Set<string>();
+    if (parsed.legalEntityId !== undefined) {
+      scopeLegalEntityIdSet.add(parsed.legalEntityId);
+    }
 
     // Admin optional branch scope & forbidden location names.
     let branchEmployeeIds: Set<string> | null = null;
@@ -2284,6 +2374,7 @@ export const teamLeaveCalendarBriefRead = defineQuery({
       if (!locRow || !isLeInScope(scope.leScope, locRow.legal_entity_id)) {
         throw new DomainError('HR_WORK_LOCATION_NOT_FOUND', 404, 'Không tìm thấy chi nhánh này');
       }
+      scopeLegalEntityIdSet.add(locRow.legal_entity_id);
       forbidden.add(locRow.id);
       forbidden.add(locRow.legal_entity_id);
       addForbiddenTerm(forbidden, locRow.name);
@@ -2326,6 +2417,7 @@ export const teamLeaveCalendarBriefRead = defineQuery({
 
     const scopedDeptIds = new Set(scopedDepts.map((d) => d.id));
     for (const d of scopedDepts) {
+      scopeLegalEntityIdSet.add(d.legal_entity_id);
       forbidden.add(d.id);
       forbidden.add(d.legal_entity_id);
       addForbiddenTerm(forbidden, d.name);
@@ -2414,6 +2506,7 @@ export const teamLeaveCalendarBriefRead = defineQuery({
     });
 
     for (const r of scopedLeaveRows) {
+      scopeLegalEntityIdSet.add(r.legal_entity_id);
       forbidden.add(r.id);
       forbidden.add(r.employee_id);
       forbidden.add(r.legal_entity_id);
@@ -2440,6 +2533,7 @@ export const teamLeaveCalendarBriefRead = defineQuery({
             return false;
           }
           if (branchEmployeeIds !== null && !branchEmployeeIds.has(a.employeeId)) return false;
+          scopeLegalEntityIdSet.add(a.legalEntityId);
           forbidden.add(a.requestId);
           forbidden.add(a.employeeId);
           addForbiddenTerm(forbidden, a.employeeName);
@@ -2816,6 +2910,7 @@ export const teamLeaveCalendarBriefRead = defineQuery({
       if (carryoverRows.length > 0) {
         const takenMap = await loadTakenDaysBeforeExpiryByEntry(ctx.trx, ctx.orgId, carryoverRows);
         for (const row of carryoverRows) {
+          scopeLegalEntityIdSet.add(row.legal_entity_id);
           forbidden.add(row.id);
           forbidden.add(row.employee_id);
           const taken = takenMap.get(row.id) ?? '0';
@@ -2835,6 +2930,7 @@ export const teamLeaveCalendarBriefRead = defineQuery({
       }
 
       for (const row of unpaidEntryRows) {
+        scopeLegalEntityIdSet.add(row.legal_entity_id);
         forbidden.add(row.id);
         forbidden.add(row.employee_id);
         extraUnpaidEntries.push({
@@ -3146,6 +3242,9 @@ export const teamLeaveCalendarBriefRead = defineQuery({
 
     return {
       viewerCapability: scope.viewerCapability,
+      scopeDepartmentIds: scopedDepts.map((d) => d.id),
+      scopeLegalEntityIds: [...scopeLegalEntityIdSet].sort(),
+      scopeWorkLocationId: parsed.workLocationId ?? null,
       lang: parsed.lang,
       aiStopped: aiMeta.aiStopped,
       aiBudgetSpent: aiMeta.aiBudgetSpent,
@@ -3189,8 +3288,18 @@ export const teamLeaveCalendarBriefAudit = defineCommand({
   handler: async (ctx, input: HrTeamLeaveCalendarBriefAuditInput): Promise<{ ok: true }> => {
     const parsed = zHrTeamLeaveCalendarBriefAuditInput.parse(input);
     const todayVn = vietnamToday(new Date());
-    await resolveLeaveCalendarManagerScope(ctx, todayVn, {
+    const scope = await resolveLeaveCalendarManagerScope(ctx, todayVn, {
+      legalEntityId: parsed.legalEntityId,
+      departmentId: parsed.departmentId,
+      workLocationId: parsed.workLocationId,
       requireManagerOrAdmin: true,
+    });
+    await assertLeaveCalendarScopeRetained(ctx, scope, {
+      expectedCapability: parsed.expectedCapability,
+      requiredDepartmentIds: parsed.requiredDepartmentIds,
+      requiredLegalEntityIds: parsed.requiredLegalEntityIds,
+      workLocationId: parsed.workLocationId,
+      legalEntityId: parsed.legalEntityId,
     });
     // Zero-PII audit event: dates, language, AI mode, and check counts only.
     ctx.audit({

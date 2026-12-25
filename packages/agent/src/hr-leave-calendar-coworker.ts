@@ -1059,10 +1059,19 @@ export function createHrLeaveCalendarBriefGenerator(config: AiConfig): HrLeaveCa
   };
 }
 
+function isRateLimitStatusError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const rec = error as Record<string, unknown>;
+  return rec.status === 429 || rec.statusCode === 429 || rec.code === 'RATE_LIMITED';
+}
+
 function skipReasonFor(error: unknown): HrLeaveCalendarBriefSkip {
   if (error instanceof AiBudgetExhaustedError) return 'budget';
   if (NoObjectGeneratedError.isInstance(error)) return 'unavailable';
-  return classifyAiError(error).kind === 'rate_limit' ? 'rate_limited' : 'unavailable';
+  if (classifyAiError(error).kind === 'rate_limit' || isRateLimitStatusError(error)) {
+    return 'rate_limited';
+  }
+  return 'unavailable';
 }
 
 /**

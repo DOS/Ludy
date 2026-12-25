@@ -296,6 +296,10 @@ export type HrLeaveCalendarBriefAiReason = (typeof HR_LEAVE_CALENDAR_BRIEF_AI_RE
 export const zHrTeamLeaveCalendarAiStatusInput = z.strictObject({
   legalEntityId: zId.optional(),
   departmentId: zId.optional(),
+  workLocationId: zId.optional(),
+  expectedCapability: z.enum(['l1_manager', 'hr_admin']).optional(),
+  requiredDepartmentIds: z.array(zId).max(1000).optional(),
+  requiredLegalEntityIds: z.array(zId).max(200).optional(),
 });
 export type HrTeamLeaveCalendarAiStatusInput = z.input<typeof zHrTeamLeaveCalendarAiStatusInput>;
 
@@ -368,6 +372,12 @@ export const zHrTeamLeaveCalendarBriefAuditInput = z.strictObject({
   checkCount: z.number().int().nonnegative(),
   flaggedCheckCount: z.number().int().nonnegative(),
   blockingCheckCount: z.number().int().nonnegative(),
+  legalEntityId: zId.optional(),
+  departmentId: zId.optional(),
+  workLocationId: zId.optional(),
+  expectedCapability: z.enum(['l1_manager', 'hr_admin']).optional(),
+  requiredDepartmentIds: z.array(zId).max(1000).optional(),
+  requiredLegalEntityIds: z.array(zId).max(200).optional(),
 });
 export type HrTeamLeaveCalendarBriefAuditInput = z.infer<
   typeof zHrTeamLeaveCalendarBriefAuditInput
