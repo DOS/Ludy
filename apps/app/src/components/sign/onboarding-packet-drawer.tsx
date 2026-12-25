@@ -12,7 +12,6 @@ import {
   COWORKER_ROSTER,
   vietnamToday,
   type SignContractDraftVariables,
-  type SignFieldType,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -56,6 +55,7 @@ import {
   base64ToPdfBytes,
   neutralizeClientContractText,
 } from '../../lib/sign-starter-pdf.ts';
+import type { SignFieldType } from '../../lib/sign-fields.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
@@ -721,7 +721,16 @@ export function verifyOnboardingStarterPdfBytes(
   const latin1Text = new TextDecoder('latin1').decode(pdfBytes);
   const utf8Text = new TextDecoder('utf-8', { fatal: false }).decode(pdfBytes);
   for (const placeholder of ONBOARDING_STARTER_PLACEHOLDER_PARTY_B_NAMES) {
-    if (latin1Text.includes(placeholder) || utf8Text.includes(placeholder)) {
+    const escapedPlaceholder = placeholder
+      .replace(/\\/g, '\\\\')
+      .replace(/\(/g, '\\(')
+      .replace(/\)/g, '\\)');
+    if (
+      latin1Text.includes(placeholder) ||
+      latin1Text.includes(escapedPlaceholder) ||
+      utf8Text.includes(placeholder) ||
+      utf8Text.includes(escapedPlaceholder)
+    ) {
       throw new Error('Generated onboarding PDF still contains placeholder Party B name.');
     }
   }
