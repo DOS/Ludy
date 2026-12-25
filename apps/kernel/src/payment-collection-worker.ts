@@ -350,8 +350,14 @@ export async function verifyAndRecordPaymentCollectionHookNotices(
         { orgId: row.orgId, actor: SYSTEM },
       );
       verdicts.push('ok');
-    } catch {
-      verdicts.push('dropped');
+    } catch (error) {
+      // Only drop permanent domain/module refusals; rethrow transient DB errors so the claim
+      // transaction rolls back and the notice remains parked for retry on the next tick.
+      if (moduleOffOf(error) !== null || (error instanceof DomainError && error.status >= 400 && error.status < 500)) {
+        verdicts.push('dropped');
+      } else {
+        throw error;
+      }
     }
   }
   return verdicts;
@@ -371,28 +377,33 @@ export async function relayPaymentCollectionHookBatch(
 ): Promise<{ claimed: number; ok: number; refused: number; dropped: number }> {
   const tally = { ok: 0, refused: 0, dropped: 0 };
   const refusedHooks: Array<{ hookId: string; generation: number }> = [];
-  const batch = await deps.workerDb.transaction().execute((trx) => claimPaymentCollectionHookBatch(trx));
-  tally.dropped += batch.claimed - batch.rows.length;
-  if (batch.rows.length > 0) {
-    const verdicts = await verifyAndRecordPaymentCollectionHookNotices(
-      {
-        runtime: deps.runtime,
-        broker: deps.broker,
-        providers: deps.providers,
-        reject: async (hookId, generation) => {
-          refusedHooks.push({ hookId, generation });
+  // Keep claim DELETE open until record_webhook_payment commits so a transient DB error or
+  // process crash rolls back the claim and preserves the parked notice for retry (idempotent by external_tx_id).
+  const claimed = await deps.workerDb.transaction().execute(async (trx) => {
+    const batch = await claimPaymentCollectionHookBatch(trx);
+    tally.dropped += batch.claimed - batch.rows.length;
+    if (batch.rows.length > 0) {
+      const verdicts = await verifyAndRecordPaymentCollectionHookNotices(
+        {
+          runtime: deps.runtime,
+          broker: deps.broker,
+          providers: deps.providers,
+          reject: async (hookId, generation) => {
+            refusedHooks.push({ hookId, generation });
+          },
         },
-      },
-      batch.rows,
-    );
-    for (const verdict of verdicts) {
-      tally[verdict]++;
+        batch.rows,
+      );
+      for (const verdict of verdicts) {
+        tally[verdict]++;
+      }
     }
-  }
+    return batch.claimed;
+  });
   for (const refused of refusedHooks) {
     await rejectPaymentCollectionHook(deps.workerDb, refused.hookId, refused.generation);
   }
-  return { claimed: batch.claimed, ...tally };
+  return { claimed, ...tally };
 }
 
 export async function relayPaymentCollectionHookBatches(

@@ -763,6 +763,16 @@ const recordDispatchVaResult = defineCommand({
       dispatch_status: updated.dispatch_status,
       ...(updated.dispatch_error ? { dispatch_error: updated.dispatch_error } : {}),
     });
+
+    // If the user closed this VA while createVirtualAccount was still in flight, emit a
+    // compensating close_va dispatch now that provider_va_id is recorded.
+    if (input.outcome === 'ready' && updated.status === 'closed' && updated.provider_va_id) {
+      await ctx.emit(PAYMENT_COLLECTION_DISPATCH_EVENT, {
+        kind: 'close_va',
+        vaAssignmentId: updated.id,
+      });
+    }
+
     return toVaView(updated);
   },
 });

@@ -47,5 +47,17 @@ describe('tingee-collection live helpers (#12908)', () => {
       va: { provider: 'sandbox', bankCode: 'MB', accountNumber: '88881234', accountName: 'SANDBOX' },
     });
     expect(sandboxSnippet).toBe('');
+
+    const queuedVaSnippet = buildReminderCollectionSnippet({
+      locale: 'vi',
+      va: {
+        provider: 'tingee',
+        bankCode: 'MB',
+        accountNumber: 'PENDING-01900000-0000-7000-8000-000000000001',
+        accountName: 'CONG TY ABC',
+        dispatchStatus: 'queued',
+      },
+    });
+    expect(queuedVaSnippet).toBe('');
   });
 });

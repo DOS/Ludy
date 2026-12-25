@@ -115,14 +115,15 @@ export function InvoiceCollectionPanel({
   const displayRef = referenceLabel?.trim() || referenceId;
   const queryEnabled = inline || opened;
   const hasPreloadedIntents = preloadedIntents !== undefined;
+  const preloadedHasQueued = (preloadedIntents ?? []).some((i) => isIntentDispatchQueued(i));
 
   const intents = useQuery({
     ...orpc.paymentCollection.listIntents.queryOptions({
       input: { referenceId, limit: 20 },
     }),
-    enabled: queryEnabled && !hasPreloadedIntents,
+    enabled: queryEnabled && (!hasPreloadedIntents || preloadedHasQueued),
     refetchInterval: (query) =>
-      (query.state.data ?? []).some((i) => isIntentDispatchQueued(i)) ? 2000 : false,
+      (query.state.data ?? preloadedIntents ?? []).some((i) => isIntentDispatchQueued(i)) ? 2000 : false,
   });
   const vas = useQuery({
     ...orpc.paymentCollection.listVas.queryOptions({
@@ -133,7 +134,8 @@ export function InvoiceCollectionPanel({
       (query.state.data ?? []).some((v) => isVaDispatchQueued(v)) ? 2000 : false,
   });
 
-  const effectiveIntents = hasPreloadedIntents ? preloadedIntents : (intents.data ?? []);
+  const effectiveIntents =
+    hasPreloadedIntents && !preloadedHasQueued ? preloadedIntents : (intents.data ?? preloadedIntents ?? []);
   const summary = useMemo(
     () => deriveCollectionTrackingSummary(effectiveIntents, amount),
     [effectiveIntents, amount],
@@ -799,7 +801,7 @@ export function PartnerVirtualAccountCard({
             })}
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            {onAppendReminderSnippet && activeVa.provider === 'tingee' && (
+            {onAppendReminderSnippet && activeVa.provider === 'tingee' && !isVaDispatchQueued(activeVa) && (
               <Button
                 type="button"
                 variant="outline"
