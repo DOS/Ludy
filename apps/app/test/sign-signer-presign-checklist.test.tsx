@@ -245,8 +245,9 @@ describe('Wave 48D: signer-presign-checklist pure state helper (#12782)', () => 
     expect(toggleReadabilityScale(125)).toBe(100);
 
     expect(getReadabilityScaleClassName(100)).toBe('');
-    expect(getReadabilityScaleClassName(125)).toContain('text-base');
-    expect(getReadabilityScaleClassName(125)).toContain('sm:[&_.sm\\:text-sm]:text-base');
+    expect(getReadabilityScaleClassName(125)).toContain('[&_.text-xs]:text-[0.9375rem]');
+    expect(getReadabilityScaleClassName(125)).toContain("sm:[&_[class~='sm:text-sm']]:text-[1.09375rem]");
+    expect(getReadabilityScaleClassName(125)).toContain("sm:[&_[class~='sm:text-base']]:text-[1.25rem]");
   });
 });
 
@@ -382,7 +383,7 @@ describe('Wave 48D: SignerPreSignChecklistBar bilingual SSR & DOM interactions (
       zoom125Btn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     expect(readyRoot?.getAttribute('data-readability-scale')).toBe('125');
-    expect(readyRoot?.getAttribute('class') ?? '').toContain('text-base');
+    expect(readyRoot?.getAttribute('class') ?? '').toContain('text-[1.09375rem]');
     expect(zoom125Btn?.getAttribute('aria-pressed')).toBe('true');
     expect(zoom100Btn?.getAttribute('aria-pressed')).toBe('false');
 

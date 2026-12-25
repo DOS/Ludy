@@ -57,7 +57,7 @@ export function toggleReadabilityScale(current: SignerReadabilityScale): SignerR
 
 export function getReadabilityScaleClassName(scale: SignerReadabilityScale): string {
   if (scale === 125) {
-    return '[&_.text-xs]:text-sm [&_.text-sm]:text-base [&_.text-base]:text-lg sm:[&_.sm\\:text-sm]:text-base sm:[&_.sm\\:text-base]:text-lg';
+    return "[&_.text-xs]:text-[0.9375rem] [&_.text-sm]:text-[1.09375rem] [&_.text-base]:text-[1.25rem] sm:[&_[class~='sm:text-sm']]:text-[1.09375rem] sm:[&_[class~='sm:text-base']]:text-[1.25rem]";
   }
   return '';
 }
