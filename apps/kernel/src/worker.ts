@@ -906,6 +906,7 @@ const MARKETPLACE_COLUMNS_RETRY_DELAY_S = 30;
 // A push run that fails is tried again with backoff; rows begun and never answered are asked about, never sent twice (the ledger and the table's states say so).
 const MISA_AMIS_PUSH_RETRY_LIMIT = 2;
 const BANK_FEED_SYNC_RETRY_LIMIT = 3;
+const PAYMENT_COLLECTION_DISPATCH_RETRY_LIMIT = 5;
 // The hourly sweep of every ad account (ADR-0040, #2217), at ten past; a sync retries a few times, then dead-letters. The
 // sweep also prunes the old sync runs (an indexed delete of what is past 90 days, nothing most hours).
 const ADS_SYNC_CRON = '10 * * * *';
@@ -3782,7 +3783,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       { batchSize: 1, includeMetadata: true },
       async ([job]) => {
         if (!job) return;
-        const isFinalAttempt = (job.retryCount ?? 0) >= (job.retryLimit ?? 0);
+        const isFinalAttempt = (job.retryCount ?? 0) >= PAYMENT_COLLECTION_DISPATCH_RETRY_LIMIT;
         await runPaymentCollectionDispatch(
           { runtime: deps.runtime, broker: bankFeedBroker, providers: paymentCollectionHosted },
           job.data,
@@ -6143,7 +6144,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 if (kind === 'create_link' || kind === 'create_va' || kind === 'close_va') {
                   const intentId = typeof row.payload.intentId === 'string' ? row.payload.intentId : undefined;
                   const vaAssignmentId = typeof row.payload.vaAssignmentId === 'string' ? row.payload.vaAssignmentId : undefined;
-                  const targetKey = `${kind}:${intentId ?? vaAssignmentId ?? row.id}`;
+                  const targetKey = `${kind}:${intentId ?? vaAssignmentId ?? row.event_id}`;
                   await boss.send(
                     QUEUES.paymentCollectionDispatch,
                     {
@@ -6154,7 +6155,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     } satisfies PaymentCollectionDispatchJob,
                     {
                       singletonKey: jobKey(row.org_id, QUEUES.paymentCollectionDispatch, targetKey),
-                      retryLimit: 5,
+                      retryLimit: PAYMENT_COLLECTION_DISPATCH_RETRY_LIMIT,
                       retryDelay: 30,
                       retryBackoff: true,
                     },

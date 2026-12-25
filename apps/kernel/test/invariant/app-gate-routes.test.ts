@@ -262,7 +262,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/gift-card/view': { app: 'crm', gate: 'sql', why: '#12629 (Wave H3: ludy_crm.public_page_org(gift_card_link) + runtime.appEntitled + gift_card_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
   // #12908 (Wave 25-1, graduated from Step 0 #12907): Tingee live payment collection webhook (:hookKey) and sandbox-only (:orgId) routes.
   '/api/payment-collection/:provider/webhook/:hookKey': { app: 'finance', gate: 'sql', why: '#12908 (Wave 25-1: ludy_finance.payment_collection_hook_lookup + payment_collection_hook_put_notice gate org_app_on(finance) -> opaque 404)' },
-  '/api/payment-collection/:provider/webhook/:orgId': { app: 'finance', gate: 'runtime', why: '#12908 (Wave 25-1: sandbox-only payment collection webhook route, dev/tests only, Runtime.execute enforces finance module gate)' },
+  '/api/payment-collection/:provider/webhook/:orgId': { app: 'finance', gate: 'dropped', why: '#12908 (Wave 25-1: sandbox-only payment collection webhook route, dev/tests only; drops with 404 when sandbox hooks are off or finance module is off)' },
   // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook (:hookKey); Wave 26-1 Slice 3 moves it from 'pending' to 'sql'.
   '/api/payment-disbursement/:provider/webhook/:hookKey': { app: 'finance', gate: 'pending', why: '#12945 (Wave 26-0 Step 0: ludy_finance.disbursement_hook_lookup + disbursement_hook_put_notice gate org_app_on(finance) -> opaque 404)' },
 };
