@@ -797,7 +797,7 @@ describe('DocumentRequestListPanel & Books Health badges (Wave 6A-2 / Wave 19-4,
     expect(selected[0]!.itemId).toBe(ITEM_ID);
     expect(selected[0]!.documentId).toBe(DOC_ID);
 
-    // Duplicate documentId across two items -> BOTH excluded as ambiguous
+    // Duplicate documentId across two items (both single-high, OR one single-high + one multi-high) -> excluded everywhere
     const dupDoc: DocumentRequestMatchCandidatesResult = {
       ...base,
       items: [
@@ -810,6 +810,22 @@ describe('DocumentRequestListPanel & Books Health badges (Wave 6A-2 / Wave 19-4,
       ],
     };
     expect(selectUnambiguousHighConfidenceMatches(dupDoc)).toHaveLength(0);
+
+    const mixedDupDoc: DocumentRequestMatchCandidatesResult = {
+      ...base,
+      items: [
+        base.items[0]!,
+        {
+          ...base.items[0]!,
+          itemId: ITEM_ID_2,
+          candidates: [
+            { ...candTemplate, documentId: DOC_ID, score: 88, confidence: 'high' },
+            { ...candTemplate, documentId: DOC_ID_2, score: 82, confidence: 'high' },
+          ],
+        },
+      ],
+    };
+    expect(selectUnambiguousHighConfidenceMatches(mixedDupDoc)).toHaveLength(0);
   });
 
   it('builds formula-safe UTF-8 BOM RFC 4180 CRLF CSV chase export with neutralized spreadsheet injection payloads', () => {

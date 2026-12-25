@@ -134,16 +134,30 @@ export function selectUnambiguousHighConfidenceMatches(
 ): HighConfidenceMatchTarget[] {
   if (!isRequestActive(data.status)) return [];
 
-  const preliminary: HighConfidenceMatchTarget[] = [];
-  for (const item of data.items) {
-    if (item.itemStatus !== 'pending' && item.itemStatus !== 'received') continue;
+  // Count how many open items claim each documentId as a high-confidence candidate BEFORE single-high filtering,
+  // so a document appearing on both a single-high item and a multi-high item is excluded as ambiguous everywhere.
+  const highDocClaimCount = new Map<string, number>();
+  const openItems = data.items.filter((item) => item.itemStatus === 'pending' || item.itemStatus === 'received');
+  for (const item of openItems) {
+    const seenInItem = new Set<string>();
+    for (const cand of item.candidates) {
+      if (cand.confidence === 'high' && !seenInItem.has(cand.documentId)) {
+        seenInItem.add(cand.documentId);
+        highDocClaimCount.set(cand.documentId, (highDocClaimCount.get(cand.documentId) ?? 0) + 1);
+      }
+    }
+  }
+
+  const selected: HighConfidenceMatchTarget[] = [];
+  for (const item of openItems) {
     const highCandidates = item.candidates.filter((c) => c.confidence === 'high');
     if (highCandidates.length !== 1) continue;
     const soleHigh = highCandidates[0]!;
     if (item.candidates[0]?.documentId !== soleHigh.documentId) continue;
     if (soleHigh.amountMatch === 'none') continue;
+    if ((highDocClaimCount.get(soleHigh.documentId) ?? 0) !== 1) continue;
     const rawInvoiceRef = [soleHigh.invoiceSeries, soleHigh.invoiceNumber].filter(Boolean).join('-');
-    preliminary.push({
+    selected.push({
       requestId: data.requestId,
       itemId: item.itemId,
       bankDate: item.bankDate,
@@ -156,11 +170,7 @@ export function selectUnambiguousHighConfidenceMatches(
     });
   }
 
-  const docCounts = new Map<string, number>();
-  for (const target of preliminary) {
-    docCounts.set(target.documentId, (docCounts.get(target.documentId) ?? 0) + 1);
-  }
-  return preliminary.filter((target) => docCounts.get(target.documentId) === 1);
+  return selected;
 }
 
 /**
@@ -962,6 +972,8 @@ export function DocumentRequestListPanel({
   const rotatedLinkRef = useRef<HTMLDivElement | null>(null);
 
   const batchInFlightRef = useRef(false);
+  const batchRunIdRef = useRef(0);
+  const unmountedRef = useRef(false);
   const scopeKey = `${slug}:${legalEntityId}`;
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
@@ -1000,9 +1012,11 @@ export function DocumentRequestListPanel({
     setApproveFeedback(null);
     setBatchSummary(null);
     setConfirmBatch(null);
+    batchRunIdRef.current += 1;
     batchInFlightRef.current = false;
     setBatchApproving(false);
     setBatchProgress(null);
+    setApprovingKey(null);
     setPanelError(null);
     setConfirmCancelRow(null);
     setConfirmRotateRow(null);
@@ -1020,7 +1034,11 @@ export function DocumentRequestListPanel({
   }, [open]);
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
+      batchRunIdRef.current += 1;
+      batchInFlightRef.current = false;
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
@@ -1089,7 +1107,11 @@ export function DocumentRequestListPanel({
   const runBatchApprove = async (pending: PendingBatchConfirm) => {
     if (!effectiveCanManage || batchInFlightRef.current || pending.targets.length === 0) return;
     batchInFlightRef.current = true;
+    const runId = ++batchRunIdRef.current;
     const startedScope = scopeKeyRef.current;
+    const isStillCurrent = () =>
+      !unmountedRef.current && scopeKeyRef.current === startedScope && batchRunIdRef.current === runId;
+
     setConfirmBatch(null);
     setPanelError(null);
     setBatchSummary(null);
@@ -1099,7 +1121,7 @@ export function DocumentRequestListPanel({
     const results: BatchApproveItemResult[] = [];
     try {
       for (let idx = 0; idx < pending.targets.length; idx += 1) {
-        if (scopeKeyRef.current !== startedScope) break;
+        if (!isStillCurrent()) break;
         const target = pending.targets[idx]!;
         try {
           const res = await client.financeDocumentRequests.approveMatch({
@@ -1128,19 +1150,24 @@ export function DocumentRequestListPanel({
             error: errorMessage(err),
           });
         }
-        if (scopeKeyRef.current === startedScope) {
+        if (isStillCurrent()) {
           setBatchProgress({ done: idx + 1, total: pending.targets.length });
         }
       }
     } finally {
-      batchInFlightRef.current = false;
-      if (scopeKeyRef.current === startedScope) {
+      if (batchRunIdRef.current === runId) {
+        batchInFlightRef.current = false;
+      }
+      if (isStillCurrent()) {
         setBatchApproving(false);
         setBatchProgress(null);
       }
     }
 
-    if (scopeKeyRef.current !== startedScope) return;
+    if (results.some((r) => r.status === 'ok')) {
+      void invalidateDocumentRequestQueries();
+    }
+    if (!isStillCurrent()) return;
     setBatchSummary({
       requestId: pending.requestId,
       recipientName: pending.recipientName,
@@ -1152,7 +1179,6 @@ export function DocumentRequestListPanel({
       t('batchResultSummary', { succeeded: String(succeeded), failed: String(failed) }),
       failed > 0 ? 'error' : 'success',
     );
-    await invalidateDocumentRequestQueries();
   };
 
   const remindMutation = useMutation({

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { useTranslations } from 'use-intl';
-import { isGlobalPack, vietnamToday, type BankLine, type DocumentRequestCreateResult } from '@ludy/kernel-contract';
+import {
+  isGlobalPack,
+  vietnamToday,
+  type BankLine,
+  type DocumentRequestCreateResult,
+  type LocalizationPack,
+} from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
@@ -31,16 +37,16 @@ export function defaultDocumentRequestDrawerChannel(isGlobalOrg: boolean): Docum
 interface OrgDetailShape {
   slug?: string | undefined;
   baseCurrency?: string | undefined;
-  localizationPack?: string | undefined;
+  localizationPack?: LocalizationPack | null | undefined;
   countryCode?: string | undefined;
 }
 
-function safeOrgQueryOptions() {
+function safeOrgQueryOptions(): UseQueryOptions<OrgDetailShape | undefined> {
   try {
     const raw =
       typeof orpc?.org?.get?.queryOptions === 'function' ? orpc.org.get.queryOptions() : null;
     if (raw && typeof raw === 'object' && Array.isArray((raw as { queryKey?: unknown }).queryKey)) {
-      return raw as { queryKey: readonly unknown[]; queryFn?: (() => Promise<OrgDetailShape | undefined>) | undefined };
+      return raw as UseQueryOptions<OrgDetailShape | undefined>;
     }
   } catch {
     // Fallback when rendered under minimal test mocks without orpc.org.get.queryOptions.
@@ -98,10 +104,12 @@ export function DocumentRequestDrawer({
       ? isGlobalPackProp && !orgBlocked
       : orgMatchesSlug && isGlobalPack(orgData);
 
-  const effectiveBookCurrency = normalizeOrgCurrency(
-    bookCurrencyProp ??
-      (orgMatchesSlug && orgData?.baseCurrency ? orgData.baseCurrency : orgBlocked ? 'VND' : contextCurrency),
-  );
+  const effectiveBookCurrency = orgBlocked
+    ? 'VND'
+    : normalizeOrgCurrency(
+        bookCurrencyProp ??
+          (orgMatchesSlug && orgData?.baseCurrency ? orgData.baseCurrency : contextCurrency),
+      );
 
   const defaultChannel = defaultDocumentRequestDrawerChannel(isGlobalOrg);
 
@@ -115,6 +123,11 @@ export function DocumentRequestDrawer({
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const prevOpenRef = useRef(open);
+  const prevScopeRef = useRef(`${slug ?? ''}:${legalEntityId}`);
+  const defaultChannelRef = useRef(defaultChannel);
+  defaultChannelRef.current = defaultChannel;
+  const initialValuesRef = useRef({ initialRecipientName, initialNote, initialCreatedLink });
+  initialValuesRef.current = { initialRecipientName, initialNote, initialCreatedLink };
   const userPickedChannelRef = useRef(false);
   const copyMessageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyLinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -136,35 +149,38 @@ export function DocumentRequestDrawer({
     };
   }, []);
 
-  // Reset form state on tenant or legal-entity switch so no draft/link leaks across scopes.
+  // Reset form state strictly on tenant or legal-entity switch so org query resolution never wipes typed drafts or created links.
   useEffect(() => {
+    const nextScope = `${slug ?? ''}:${legalEntityId}`;
+    if (prevScopeRef.current === nextScope) return;
+    prevScopeRef.current = nextScope;
     clearCopyTimers();
     userPickedChannelRef.current = false;
-    setRecipientName(initialRecipientName ?? '');
-    setChannel(defaultChannel);
+    setRecipientName(initialValuesRef.current.initialRecipientName ?? '');
+    setChannel(defaultChannelRef.current);
     setIncludeUploadLink(true);
-    setNote(initialNote ?? '');
+    setNote(initialValuesRef.current.initialNote ?? '');
     setDueDate(undefined);
-    setCreatedLink(initialCreatedLink ?? null);
+    setCreatedLink(initialValuesRef.current.initialCreatedLink ?? null);
     setCopiedLink(false);
     setCopiedMessage(false);
-  }, [slug, legalEntityId, defaultChannel, initialRecipientName, initialNote, initialCreatedLink]);
+  }, [slug, legalEntityId]);
 
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       clearCopyTimers();
       userPickedChannelRef.current = false;
-      setRecipientName(initialRecipientName ?? '');
-      setChannel(defaultChannel);
+      setRecipientName(initialValuesRef.current.initialRecipientName ?? '');
+      setChannel(defaultChannelRef.current);
       setIncludeUploadLink(true);
-      setNote(initialNote ?? '');
+      setNote(initialValuesRef.current.initialNote ?? '');
       setDueDate(undefined);
-      setCreatedLink(initialCreatedLink ?? null);
+      setCreatedLink(initialValuesRef.current.initialCreatedLink ?? null);
       setCopiedLink(false);
       setCopiedMessage(false);
     }
     prevOpenRef.current = open;
-  }, [open, defaultChannel, initialRecipientName, initialNote, initialCreatedLink]);
+  }, [open]);
 
   // If org pack resolves while the drawer is open and the user hasn't picked a channel manually, sync to the org default.
   useEffect(() => {
