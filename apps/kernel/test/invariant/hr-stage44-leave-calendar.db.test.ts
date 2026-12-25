@@ -5,7 +5,7 @@
 // 1. Peer privacy: a colleague never gets a teammate's leave kind, reason, certificate, decision note, pending request
 //    or wage, from the calendar or from the preview; the database refuses the rows as well.
 // 2. RBAC: a manager and an active hr_operational delegate get the detail of their own departments only; nobody
-//    decides their own request; viewers and unlinked members are refused.
+//    decides their own request but the only owner of an org with no other owner or admin; viewers and unlinked members are refused.
 // 3. Tenancy: another org and a narrow le_scope reach no row through the calendar, the brief or the watches.
 // 4. Money: the unpaid leave estimate is exact decimal math over the caller's own approved payslip; no statement
 //    names payroll_employment and the vault stays closed.
@@ -644,6 +644,28 @@ suite('Stage 44 S44-5 Leave Preview & Team Leave Calendar Security Invariants (#
     });
     expect(await t.watches(t.delegate)).toEqual([]);
   }, 180_000);
+
+  it('lets an owner decide their own leave only while the organization has no other owner or admin', async () => {
+    const o = await setupOrg('sole-owner');
+    const today = vietnamToday(new Date());
+    await o.addEmployee(NAME.a1, o.owner);
+    const requestId = await o.submit(o.owner, today, 'annual_leave', REASON.a1);
+    const ownRow = async () =>
+      (await o.calendar(o.owner, { startOn: today, endOn: today })).entries.find((e) => e.id === requestId);
+
+    expect(await ownRow()).toMatchObject({ isSelf: true, isSelfBlocked: true, canApprove: false, canReject: false });
+    for (const name of ['hr.leave_request.approve_final', 'hr.leave_request.reject']) {
+      await expect(o.exec(o.owner, name, { requestId }), name).rejects.toMatchObject({
+        code: 'HR_LEAVE_REQUEST_SELF_APPROVAL',
+        status: 403,
+      });
+    }
+    await adminPool.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [
+      o.orgId, o.admin,
+    ]);
+    expect(await ownRow()).toMatchObject({ isSelf: true, isSelfBlocked: false, canApprove: true, canReject: true });
+    await expect(o.exec(o.owner, 'hr.leave_request.approve_final', { requestId })).resolves.toMatchObject({ status: 'approved' });
+  }, 120_000);
 
   it('isolates organizations and a narrow legal entity scope in the calendar, the brief and the watches', async () => {
     const t = await setupTeam('tenancy');
