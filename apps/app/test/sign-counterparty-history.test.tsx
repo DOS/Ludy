@@ -660,7 +660,7 @@ describe('counterparty-history pure matcher (#12917)', () => {
                 obligationStatus: 'active',
                 sourceFileId: 'file-2',
                 signerEmails: ['different-customer@example.com'],
-                signerRoleLabels: ['Bên nhận chuyển nhượng (MST 0108888888)'],
+                signerRoleLabels: ['Bên nhận chuyển nhượng (MST 0108888889)'],
               },
             ],
             latestTerms: {
