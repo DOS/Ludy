@@ -116,9 +116,9 @@ export function SupplierDisbursementPanel({
       data-testid="supplier-disbursement-panel"
     >
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
+        <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-semibold text-foreground">{t('title')}</h3>
+            <h3 className="break-words text-base font-semibold text-foreground">{t('title')}</h3>
             {policy && (
               <Badge variant={provider ? 'secondary' : 'outline'}>
                 {policy.liveEnabled
@@ -151,21 +151,21 @@ export function SupplierDisbursementPanel({
 
       {policy && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
+          <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
             <div className="text-xs text-muted-foreground">{t('batchCapLabel')}</div>
-            <div className="mt-1 text-sm font-semibold text-foreground">
+            <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
               {fmt.money(policy.maxBatchAmountVnd, 'VND')}
             </div>
           </div>
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
+          <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
             <div className="text-xs text-muted-foreground">{t('dailyCapLabel')}</div>
-            <div className="mt-1 text-sm font-semibold text-foreground">
+            <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
               {fmt.money(policy.maxDailyAmountVnd, 'VND')}
             </div>
           </div>
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
+          <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
             <div className="text-xs text-muted-foreground">{t('dailySpentLabel')}</div>
-            <div className="mt-1 text-sm font-semibold text-foreground">
+            <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
               {fmt.money(policy.dailySpentVnd, 'VND')}
             </div>
           </div>
@@ -190,6 +190,7 @@ export function SupplierDisbursementPanel({
               {(control) => (
                 <Input
                   {...control}
+                  className="min-h-11 tabular-nums"
                   inputMode="numeric"
                   required
                   value={batchCapInput}
@@ -201,6 +202,7 @@ export function SupplierDisbursementPanel({
               {(control) => (
                 <Input
                   {...control}
+                  className="min-h-11 tabular-nums"
                   inputMode="numeric"
                   required
                   value={dailyCapInput}
@@ -304,9 +306,9 @@ export function SupplierDisbursementPanel({
                 data-testid="disbursement-batch-row"
               >
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="space-y-0.5">
+                  <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-foreground">
+                      <span className="text-sm font-semibold tabular-nums text-foreground">
                         {fmt.money(batch.totalAmount, 'VND')}
                       </span>
                       <Badge variant={STATUS_TONE[batch.status] ?? 'outline'}>
