@@ -80,6 +80,7 @@ import { DeclinedRecoveryCard } from '../components/sign/declined-recovery-card.
 import { SignEnvelopeRecoveryBanner } from '../components/sign/SignEnvelopeRecoveryBanner.tsx';
 import { isEnvelopeRecoverable } from '../features/sign/envelope-recovery.ts';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
+import { SignerDeliveryHealthCard } from '../components/sign/signer-delivery-health-card.tsx';
 import { AuditTimelineExport } from '../components/sign/audit-timeline-export.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
@@ -4347,6 +4348,39 @@ export function SignEnvelopeDetailPage() {
             });
           }}
           onCustomizeRecipients={() => setCloneDialogOpen(true)}
+        />
+      ) : null}
+
+      {!isDraft ? (
+        <SignerDeliveryHealthCard
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          status={envelope.status}
+          routingMode={envelope.routingMode}
+          sourceKind={envelope.sourceKind}
+          expiresAt={envelope.expiresAt}
+          signers={signers}
+          canManageLinks={canManageLinks}
+          currentUserId={currentUserId}
+          activeInPersonSignerId={inPersonSession?.signerId ?? inPersonSignerId}
+          onCopySignerLink={async (signerId) => {
+            try {
+              const minted = await signApi.createSignerLink(id, signerId);
+              const url = buildSigningUrl(minted.token);
+              setMintedLinks((prev) => [...prev.filter((item) => item.signerId !== signerId), { signerId, url }]);
+              const copied = await copyTextToClipboard(url);
+              if (copied) {
+                toast(t('actions.linkCopiedToast'));
+              } else {
+                toast(t('deliveryHealth.copyFailed'), 'error');
+              }
+              return copied;
+            } catch (err) {
+              toast(errorMessage(err), 'error');
+              return false;
+            }
+          }}
         />
       ) : null}
 
