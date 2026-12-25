@@ -296,6 +296,84 @@ export function BulkArchiveReviewTable({
                               </PopoverContent>
                             </Popover>
                           ) : null}
+                          {row.obligations.length > 0 || row.depositProposal ? (
+                            <Popover>
+                              <PopoverTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-auto min-h-11 px-1.5 py-0.5 text-xs md:min-h-7"
+                                    data-testid={`sign-bulk-review-obligations-btn-${row.envelopeId}`}
+                                  />
+                                }
+                              >
+                                {t('obligationsButtonLabel', { count: String(row.obligations.length) })}
+                              </PopoverTrigger>
+                              <PopoverContent
+                                align="start"
+                                data-testid={`sign-bulk-review-obligations-popover-${row.envelopeId}`}
+                                className="w-80 space-y-2"
+                              >
+                                <PopoverTitle>{t('obligationsTitle')}</PopoverTitle>
+                                {row.obligations.length > 0 ? (
+                                  <ul className="space-y-2 text-xs">
+                                    {row.obligations.map((obl, idx) => (
+                                      <li
+                                        key={`${obl.id ?? obl.title}-${idx}`}
+                                        className="space-y-1 rounded-md border border-border bg-muted/30 p-2"
+                                      >
+                                        <div className="flex items-start justify-between gap-2">
+                                          <span className="min-w-0 flex-1 font-medium text-foreground [overflow-wrap:anywhere]">
+                                            {obl.title}
+                                          </span>
+                                          {!rowDisabled ? (
+                                            <Button
+                                              type="button"
+                                              variant="ghost"
+                                              size="sm"
+                                              className="h-auto min-h-11 shrink-0 px-1.5 py-0.5 text-xs md:min-h-7"
+                                              onClick={() =>
+                                                onChangeRow(row.envelopeId, {
+                                                  obligations: row.obligations.filter((_, i) => i !== idx),
+                                                })
+                                              }
+                                              data-testid={`sign-bulk-review-remove-obligation-${row.envelopeId}-${idx}`}
+                                            >
+                                              {t('obligationsRemoveButton')}
+                                            </Button>
+                                          ) : null}
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                                          {obl.dueDate ? <span className="tabular-nums">{obl.dueDate}</span> : null}
+                                          {obl.pageNumber !== null ? (
+                                            <Badge variant="outline">
+                                              {t('citationPage', { page: String(obl.pageNumber) })}
+                                            </Badge>
+                                          ) : null}
+                                        </div>
+                                        {obl.quoteExcerpt ? (
+                                          <p className="text-muted-foreground [overflow-wrap:anywhere]">
+                                            "{obl.quoteExcerpt}"
+                                          </p>
+                                        ) : null}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : null}
+                                {row.depositProposal ? (
+                                  <p className="rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                                    {t('depositClauseNote', {
+                                      amount: [row.depositProposal.amount, row.depositProposal.currency]
+                                        .filter(Boolean)
+                                        .join(' ') || '-',
+                                    })}
+                                  </p>
+                                ) : null}
+                              </PopoverContent>
+                            </Popover>
+                          ) : null}
                         </div>
                       ) : row.deterministicPrefill ? (
                         <Badge variant="outline" data-testid={`sign-bulk-review-deterministic-badge-${row.envelopeId}`}>

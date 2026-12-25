@@ -642,7 +642,8 @@ export async function runBulkObligationExtraction(params: {
       }
 
       if (res.status === 'proposed' || res.status === 'confirmed') {
-        const source = res.obligation?.proposal ?? res.obligation;
+        const isAlreadyConfirmed = res.status === 'confirmed';
+        const source = isAlreadyConfirmed ? res.obligation : (res.obligation?.proposal ?? res.obligation);
         const count = source?.obligations.length ?? 0;
         const expiryDate = source?.expiryDate ?? null;
         const hasAny =
@@ -660,6 +661,7 @@ export async function runBulkObligationExtraction(params: {
           ...(scanThumbnails ? { scanThumbnails } : {}),
           ...(pages ? { extractedPages: pages } : {}),
           ...(source ? { extractedProposal: source } : {}),
+          ...(isAlreadyConfirmed ? { confirmedOnServer: true } : {}),
           visionFallbackUsed: Boolean(visionPages && visionPages.length > 0),
           extractStatus: hasAny ? 'extracted' : isImageOnlyScan ? 'scan_manual' : 'no_obligations',
           extractCount: count,
@@ -766,7 +768,21 @@ export async function saveManualScanObligation(params: {
       proposedByAi?: boolean;
     }>;
   }) => Promise<unknown>;
-}): Promise<{ outcome: 'saved' | 'has_pending_proposal' }> {
+}): Promise<
+  | {
+      outcome: 'saved';
+      saved: {
+        counterpartyName: string | null;
+        effectiveDate: string | null;
+        expiryDate: string | null;
+        renewalNoticeDays: number | null;
+        autoRenew: boolean;
+        contractValue: string | null;
+        currency: string;
+      };
+    }
+  | { outcome: 'has_pending_proposal' }
+> {
   const { envelopeId, counterpartyName, expiryDate, getObligation, upsertObligation } = params;
   // Never swallow read errors: failing closed avoids wiping confirmed terms on transient failures.
   const fetched = await getObligation(envelopeId);
@@ -778,8 +794,7 @@ export async function saveManualScanObligation(params: {
   }
 
   const confirmedBase = existing?.status === 'confirmed' ? existing : null;
-  await upsertObligation({
-    envelopeId,
+  const saved = {
     counterpartyName: counterpartyName ?? confirmedBase?.counterpartyName ?? null,
     effectiveDate: confirmedBase?.effectiveDate ?? null,
     expiryDate: expiryDate ?? confirmedBase?.expiryDate ?? null,
@@ -787,6 +802,10 @@ export async function saveManualScanObligation(params: {
     autoRenew: confirmedBase?.autoRenew ?? false,
     contractValue: confirmedBase?.contractValue ?? null,
     currency: confirmedBase?.currency ?? 'VND',
+  };
+  await upsertObligation({
+    envelopeId,
+    ...saved,
     obligations: (confirmedBase?.obligations ?? []).map((o) => ({
       id: o.id,
       title: o.title,
@@ -797,5 +816,5 @@ export async function saveManualScanObligation(params: {
       proposedByAi: o.proposedByAi,
     })),
   });
-  return { outcome: 'saved' };
+  return { outcome: 'saved', saved };
 }

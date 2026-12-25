@@ -12,6 +12,7 @@ import {
   buildBulkReviewRowFromArchiveItem,
   buildBulkReviewRowFromProposal,
   isValidMstDigits,
+  mergeReviewRowWithIncoming,
   parseDecimalMoneyInput,
   prescanPdfPagesDeterministic,
   validateBulkReviewRow,
@@ -130,14 +131,16 @@ describe('Wave 52B deterministic pre-scan and validation helpers', () => {
     expect(isValidMstDigits('031234567A')).toBe(false);
   });
 
-  it('parses decimal money strings via Decimal without float drift and rejects invalid or VND dot-grouped values', () => {
-    expect(parseDecimalMoneyInput('120000000', 'VND')).toBe('120000000');
-    expect(parseDecimalMoneyInput('120.000', 'VND')).toBeNull();
-    expect(parseDecimalMoneyInput('1250.50', 'USD')).toBe('1250.5');
-    expect(parseDecimalMoneyInput('999999999999999.9999', 'USD')).toBe('999999999999999.9999');
-    expect(parseDecimalMoneyInput('-500', 'VND')).toBeNull();
-    expect(parseDecimalMoneyInput('12.34567', 'USD')).toBeNull();
-    expect(parseDecimalMoneyInput('abc', 'VND')).toBeNull();
+  it('parses decimal money strings via Decimal without float drift and rejects invalid or dot-grouped values', () => {
+    expect(parseDecimalMoneyInput('120000000')).toBe('120000000');
+    expect(parseDecimalMoneyInput('120.000')).toBeNull();
+    expect(parseDecimalMoneyInput('50.000')).toBeNull();
+    expect(parseDecimalMoneyInput('1.250', { allowDotThousands: true })).toBe('1.25');
+    expect(parseDecimalMoneyInput('1250.50')).toBe('1250.5');
+    expect(parseDecimalMoneyInput('999999999999999.9999')).toBe('999999999999999.9999');
+    expect(parseDecimalMoneyInput('-500')).toBeNull();
+    expect(parseDecimalMoneyInput('12.34567')).toBeNull();
+    expect(parseDecimalMoneyInput('abc')).toBeNull();
   });
 
   it('deterministically pre-scans single-line PDF text (matching extractPdfPagesText) for MST, dates, VND, notice days, and auto-renew', () => {
@@ -184,6 +187,61 @@ describe('Wave 52B deterministic pre-scan and validation helpers', () => {
     expect(unlabeledVnd.counterpartyTaxCode).toBeNull();
     expect(unlabeledVnd.contractValue).toBe('250000000');
     expect(unlabeledVnd.currency).toBe('VND');
+
+    const attachedDong = prescanPdfPagesDeterministic([
+      { page: 1, text: 'Giá trị hợp đồng: 50.000.000đ, thanh toán chuyển khoản.' },
+    ]);
+    expect(attachedDong.contractValue).toBe('50000000');
+    expect(attachedDong.currency).toBe('VND');
+
+    const trailingComma = prescanPdfPagesDeterministic([
+      { page: 1, text: 'Tổng giá trị: 250.000.000, chưa gồm VAT.' },
+    ]);
+    expect(trailingComma.contractValue).toBe('250000000');
+
+    const tinInCompanyName = prescanPdfPagesDeterministic([
+      {
+        page: 1,
+        text: 'Bên B: Công ty TNHH Tin học Sao Mai có hiệu lực từ ngày ký đến hết ngày 31/12/2026',
+      },
+    ]);
+    expect(tinInCompanyName.counterpartyName).toBe('Công ty TNHH Tin học Sao Mai');
+    expect(tinInCompanyName.effectiveDate).toBeNull();
+    expect(tinInCompanyName.expiryDate).toBe('2026-12-31');
+  });
+
+  it('merges fresh AI proposal obligations and untouched fields into a partially edited row without wiping AI obligations', () => {
+    const prefilled = makeSampleRow({
+      counterpartyName: 'Edited by user',
+      proposedByAi: false,
+      deterministicPrefill: true,
+      obligations: [],
+      citations: [],
+      editedFields: ['counterpartyName'],
+      selected: true,
+    });
+    const incomingAi = makeSampleRow({
+      counterpartyName: 'AI Name',
+      counterpartyTaxCode: '0309998887',
+      proposedByAi: true,
+      deterministicPrefill: false,
+      obligations: [
+        {
+          title: 'Deliver quarterly report',
+          dueDate: '2026-06-30',
+          status: 'pending',
+          pageNumber: 2,
+          quoteExcerpt: 'Deliver quarterly report by June 30',
+          proposedByAi: true,
+        },
+      ],
+    });
+    const merged = mergeReviewRowWithIncoming(prefilled, incomingAi);
+    expect(merged.counterpartyName).toBe('Edited by user');
+    expect(merged.counterpartyTaxCode).toBe('0309998887');
+    expect(merged.proposedByAi).toBe(true);
+    expect(merged.obligations).toHaveLength(1);
+    expect(merged.obligations[0]?.title).toBe('Deliver quarterly report');
   });
 
   it('preserves confirmedOnServer even if manualSaved was cleared and clamps AI-tainted obligations bounds', () => {

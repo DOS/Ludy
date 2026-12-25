@@ -51,8 +51,10 @@ import { buildClientDeterministicFolderSuggestion } from './move-to-folder-dialo
 import { BulkArchiveReviewTable } from './bulk-archive-review-table.tsx';
 import {
   buildBulkReviewRowFromArchiveItem,
+  mergeReviewRowWithIncoming,
   prescanPdfPagesDeterministic,
   type BatchConfirmPayloadItem,
+  type BulkReviewEditableField,
   type BulkReviewRow,
 } from '../../features/sign/bulk-archive-review.ts';
 
@@ -566,7 +568,7 @@ export function BulkArchiveExternalDialog({
         const prevById = new Map(prev.map((r) => [r.envelopeId, r]));
         return nextRows.map((row) => {
           const existing = prevById.get(row.envelopeId);
-          return existing && (existing.confirmed || existing.dirty) ? existing : row;
+          return existing ? mergeReviewRowWithIncoming(existing, row) : row;
         });
       });
     } finally {
@@ -574,10 +576,32 @@ export function BulkArchiveExternalDialog({
     }
   };
 
+  const EDITABLE_REVIEW_KEYS: ReadonlySet<string> = new Set<BulkReviewEditableField>([
+    'counterpartyName',
+    'counterpartyTaxCode',
+    'contractValue',
+    'currency',
+    'effectiveDate',
+    'expiryDate',
+    'renewalNoticeDays',
+    'autoRenew',
+    'obligations',
+  ]);
+
   const handleChangeReviewRow = (envelopeId: string, patch: Partial<BulkReviewRow>) => {
     setBatchConfirmError(null);
+    const touchedKeys = (Object.keys(patch) as string[]).filter((k) =>
+      EDITABLE_REVIEW_KEYS.has(k),
+    ) as BulkReviewEditableField[];
     setReviewRows((prev) =>
-      prev.map((r) => (r.envelopeId === envelopeId ? { ...r, ...patch, dirty: true } : r)),
+      prev.map((r) => {
+        if (r.envelopeId !== envelopeId) return r;
+        const nextEdited =
+          touchedKeys.length > 0
+            ? Array.from(new Set([...(r.editedFields ?? []), ...touchedKeys]))
+            : r.editedFields;
+        return { ...r, ...patch, ...(nextEdited ? { editedFields: nextEdited } : {}) };
+      }),
     );
   };
 
@@ -605,7 +629,7 @@ export function BulkArchiveExternalDialog({
       const confirmedIds = new Set(payload.map((p) => p.envelopeId));
       setReviewRows((prev) =>
         prev.map((r) =>
-          confirmedIds.has(r.envelopeId) ? { ...r, confirmed: true, selected: false, dirty: false } : r,
+          confirmedIds.has(r.envelopeId) ? { ...r, confirmed: true, selected: false, editedFields: [] } : r,
         ),
       );
       setItems((prev) => {
@@ -849,18 +873,25 @@ export function BulkArchiveExternalDialog({
       patchItem(item.id, {
         manualSaved: true,
         confirmedOnServer: true,
-        extractedExpiryDate: expiryDate ?? item.extractedExpiryDate,
+        extractedExpiryDate: saveResult.saved.expiryDate ?? item.extractedExpiryDate,
       });
       setReviewRows((prev) =>
         prev.map((r) =>
           r.envelopeId === item.envelopeId
             ? {
                 ...r,
-                counterpartyName: counterparty ?? r.counterpartyName,
-                expiryDate: expiryDate ?? r.expiryDate,
+                counterpartyName: saveResult.saved.counterpartyName ?? '',
+                counterpartyTaxCode: '',
+                effectiveDate: saveResult.saved.effectiveDate ?? '',
+                expiryDate: saveResult.saved.expiryDate ?? '',
+                renewalNoticeDays:
+                  saveResult.saved.renewalNoticeDays !== null ? String(saveResult.saved.renewalNoticeDays) : '',
+                autoRenew: saveResult.saved.autoRenew,
+                contractValue: saveResult.saved.contractValue ?? '',
+                currency: saveResult.saved.currency,
                 confirmed: true,
                 selected: false,
-                dirty: false,
+                editedFields: [],
               }
             : r,
         ),
@@ -884,7 +915,7 @@ export function BulkArchiveExternalDialog({
       submitTestId="sign-bulk-archive-submit-btn"
       wide={reviewRows.length > 0}
       busy={isArchiving}
-      dirty={pendingCount > 0 || reviewRows.some((r) => r.dirty && !r.confirmed)}
+      dirty={pendingCount > 0 || reviewRows.some((r) => (r.editedFields?.length ?? 0) > 0 && !r.confirmed)}
       submitDisabled={isBusy || pendingCount === 0}
       submitLabel={pendingCount > 0 ? copy.submitLabel(pendingCount) : archivedCount > 0 ? copy.submitDoneLabel : copy.submitLabel(0)}
       onClose={onClose}

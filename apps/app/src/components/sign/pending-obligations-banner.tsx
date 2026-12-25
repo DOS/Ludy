@@ -16,7 +16,9 @@ import { signApi } from '../../lib/sign-api.ts';
 import { toast } from '../../lib/toast.ts';
 import {
   buildBulkReviewRowFromProposal,
+  mergeReviewRowWithIncoming,
   type BatchConfirmPayloadItem,
+  type BulkReviewEditableField,
   type BulkReviewRow,
 } from '../../features/sign/bulk-archive-review.ts';
 import { BulkArchiveReviewTable } from './bulk-archive-review-table.tsx';
@@ -47,8 +49,9 @@ export function PendingObligationsBanner({
     setRows((prev) => {
       const prevById = new Map(prev.map((r) => [r.envelopeId, r]));
       return items.map((item, idx) => {
+        const incoming = buildBulkReviewRowFromProposal(item, idx);
         const existing = prevById.get(item.envelope.id);
-        return existing && !existing.confirmed ? existing : buildBulkReviewRowFromProposal(item, idx);
+        return existing ? mergeReviewRowWithIncoming(existing, incoming) : incoming;
       });
     });
   }, [drawerOpen, items]);
@@ -92,9 +95,33 @@ export function PendingObligationsBanner({
     setDrawerOpen(true);
   };
 
+  const EDITABLE_REVIEW_KEYS: ReadonlySet<string> = new Set<BulkReviewEditableField>([
+    'counterpartyName',
+    'counterpartyTaxCode',
+    'contractValue',
+    'currency',
+    'effectiveDate',
+    'expiryDate',
+    'renewalNoticeDays',
+    'autoRenew',
+    'obligations',
+  ]);
+
   const handleChangeRow = (envelopeId: string, patch: Partial<BulkReviewRow>) => {
     setSubmitError(null);
-    setRows((prev) => prev.map((r) => (r.envelopeId === envelopeId ? { ...r, ...patch } : r)));
+    const touchedKeys = (Object.keys(patch) as string[]).filter((k) =>
+      EDITABLE_REVIEW_KEYS.has(k),
+    ) as BulkReviewEditableField[];
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.envelopeId !== envelopeId) return r;
+        const nextEdited =
+          touchedKeys.length > 0
+            ? Array.from(new Set([...(r.editedFields ?? []), ...touchedKeys]))
+            : r.editedFields;
+        return { ...r, ...patch, ...(nextEdited ? { editedFields: nextEdited } : {}) };
+      }),
+    );
   };
 
   const handleToggleAll = (selected: boolean) => {

@@ -26,6 +26,24 @@ export interface BulkReviewObligationItem {
   proposedByAi: boolean;
 }
 
+export type BulkReviewEditableField =
+  | 'counterpartyName'
+  | 'counterpartyTaxCode'
+  | 'contractValue'
+  | 'currency'
+  | 'effectiveDate'
+  | 'expiryDate'
+  | 'renewalNoticeDays'
+  | 'autoRenew'
+  | 'obligations';
+
+export interface BulkReviewDepositProposalSummary {
+  amount: string | null;
+  currency: string | null;
+  dueDate: string | null;
+  quoteExcerpt: string | null;
+}
+
 export interface BulkReviewRow {
   envelopeId: string;
   queueItemId?: string | undefined;
@@ -44,8 +62,9 @@ export interface BulkReviewRow {
   deterministicPrefill: boolean;
   citations: readonly SignObligationCitationContract[];
   obligations: readonly BulkReviewObligationItem[];
+  depositProposal?: BulkReviewDepositProposalSummary | null | undefined;
   confirmed: boolean;
-  dirty?: boolean | undefined;
+  editedFields?: readonly BulkReviewEditableField[] | undefined;
   isImageOnlyScan?: boolean | undefined;
   visionFallbackUsed?: boolean | undefined;
 }
@@ -111,11 +130,14 @@ export function isValidIsoCalendarDate(raw: string): boolean {
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
 
-export function parseDecimalMoneyInput(raw: string, currency = 'VND'): string | null {
+export function parseDecimalMoneyInput(
+  raw: string,
+  options?: { allowDotThousands?: boolean | undefined },
+): string | null {
   const trimmed = raw.trim().replace(/\s+/g, '');
   if (trimmed === '') return null;
-  // Guard against Vietnamese dot-grouped thousands (e.g. "120.000") silently parsing as 120 VND.
-  if (currency.trim().toUpperCase() === 'VND' && /^\d{1,3}(\.\d{3})+$/.test(trimmed)) {
+  // Guard against dot-grouped thousands (e.g. "50.000" or "120.000") silently parsing as 50 or 120.
+  if (!options?.allowDotThousands && /^\d{1,3}(\.\d{3})+$/.test(trimmed)) {
     return null;
   }
   if (!/^\d+(\.\d{1,4})?$/.test(trimmed)) return null;
@@ -246,14 +268,19 @@ export function prescanPdfPagesDeterministic(
   }
 
   let counterpartyName: string | null = null;
-  const nextLabelStopRe =
-    /(?:\s+(?:mã\s*số\s*thuế|ma\s*so\s*thue|mst|địa\s*chỉ|dia\s*chi|đại\s*diện|dai\s*dien|điện\s*thoại|dien\s*thoai|thông\s*tin|thong\s*tin|thanh\s*toán|thanh\s*toan|giá\s*trị|gia\s*tri|tổng\s*giá\s*trị|ngày\s*hiệu\s*lực|ngày\s*hết\s*hạn|bên\s*[ab]|ben\s*[ab]|tax\s*(?:code|id)|TIN|address|contract\s*value|effective\s*date|expiry\s*date)(?![\p{L}\p{N}])|\s*[-|•]\s*(?:mst|mã\s*số\s*thuế|địa\s*chỉ))/iu;
+  const nextLabelStopCiRe =
+    /(?:\s+(?:mã\s*số\s*thuế|ma\s*so\s*thue|mst|địa\s*chỉ|dia\s*chi|đại\s*diện|dai\s*dien|điện\s*thoại|dien\s*thoai|thông\s*tin|thong\s*tin|thanh\s*toán|thanh\s*toan|giá\s*trị|gia\s*tri|tổng\s*giá\s*trị|có\s*hiệu\s*lực|co\s*hieu\s*luc|ngày\s*hiệu\s*lực|ngày\s*hết\s*hạn|bên\s*[ab]|ben\s*[ab]|tax\s*(?:code|id)|address|contract\s*value|effective\s*date|expiry\s*date)(?![\p{L}\p{N}])|\s*[-|•]\s*(?:mst|mã\s*số\s*thuế|địa\s*chỉ))/iu;
+  const nextLabelStopTinRe = /\s+TIN(?![\p{L}\p{N}])/u;
+  const trimAtStopLabels = (segment: string): string => {
+    const afterCi = segment.split(nextLabelStopCiRe)[0] ?? '';
+    const afterTin = afterCi.split(nextLabelStopTinRe)[0] ?? '';
+    return afterTin.replace(/[\s,.;:-]+$/g, '').replace(/\s+/g, ' ').trim();
+  };
   const partyRe =
     /(?<![\p{L}\p{N}])(?:bên\s*b|ben\s*b|đối\s*tác|doi\s*tac|counterparty)(?![\p{L}\p{N}])\s*[:-]?\s*([^\n]{3,180})/iu;
   const partyMatch = partyRe.exec(fullText);
   if (partyMatch?.[1]) {
-    const rawSegment = partyMatch[1].split(nextLabelStopRe)[0] ?? '';
-    const candidate = rawSegment.replace(/[\s,.;:-]+$/g, '').replace(/\s+/g, ' ').trim();
+    const candidate = trimAtStopLabels(partyMatch[1]);
     if (candidate.length >= 3) {
       counterpartyName = candidate.slice(0, 300);
     }
@@ -262,8 +289,7 @@ export function prescanPdfPagesDeterministic(
       /(?<![\p{L}\p{N}])((?:CÔNG\s*TY|CONG\s*TY)\s+(?:TNHH|CP|CỔ\s*PHẦN)[^\n,.;]{2,140})/iu;
     const companyMatch = companyRe.exec(fullText);
     if (companyMatch?.[1]) {
-      const rawSegment = companyMatch[1].split(nextLabelStopRe)[0] ?? '';
-      const candidate = rawSegment.replace(/[\s,.;:-]+$/g, '').replace(/\s+/g, ' ').trim();
+      const candidate = trimAtStopLabels(companyMatch[1]);
       if (candidate.length >= 3) {
         counterpartyName = candidate.slice(0, 300);
       }
@@ -272,10 +298,11 @@ export function prescanPdfPagesDeterministic(
 
   let effectiveDate: string | null = null;
   const effectiveRe =
-    /(?:ngày\s*hiệu\s*lực|có\s*hiệu\s*lực\s*từ(?:\s*ngày)?|từ\s*ngày|effective\s*date|start\s*date)\s*[:-]?\s*([^\n]{6,40})/i;
+    /(?:ngày\s*hiệu\s*lực|có\s*hiệu\s*lực\s*từ(?:\s*ngày)?|từ\s*ngày|effective\s*date|start\s*date)\s*[:-]?\s*([^\n]{4,50})/iu;
   const effMatch = effectiveRe.exec(fullText);
   if (effMatch?.[1]) {
-    effectiveDate = parseFirstDateInText(effMatch[1]);
+    const beforeEndClause = effMatch[1].split(/(?<![\p{L}\p{N}])(?:đến|den|tới|toi|until|to)(?![\p{L}\p{N}])/iu)[0] ?? '';
+    effectiveDate = parseFirstDateInText(beforeEndClause);
   }
 
   let expiryDate: string | null = null;
@@ -289,7 +316,7 @@ export function prescanPdfPagesDeterministic(
   let contractValue: string | null = null;
   let currency = 'VND';
   const labeledValueRe =
-    /(?:giá\s*trị\s*hợp\s*đồng|tổng\s*giá\s*trị|tổng\s*cộng|số\s*tiền|contract\s*value|total\s*amount)\s*[:-]?\s*(USD|EUR|SGD|JPY|\$)?\s*([\d.,]+)\s*(triệu|trieu|tỷ|tỉ|ty)?\s*(VND|VNĐ|đồng|USD|EUR|SGD|JPY)?(?![\p{L}\p{N}])/iu;
+    /(?:giá\s*trị\s*hợp\s*đồng|tổng\s*giá\s*trị|tổng\s*cộng|số\s*tiền|contract\s*value|total\s*amount)\s*[:-]?\s*(USD|EUR|SGD|JPY|\$)?\s*([\d.,]*\d)(?![\d.,]*\d)\s*(triệu|trieu|tỷ|tỉ|ty)?\s*(VND|VNĐ|đồng|đ|₫|USD|EUR|SGD|JPY)?(?![\p{L}\p{N}])/iu;
   const valMatch = labeledValueRe.exec(fullText);
   if (valMatch?.[2]) {
     const parsed = normalizePrescannedAmount(valMatch[2], valMatch[3]);
@@ -306,7 +333,7 @@ export function prescanPdfPagesDeterministic(
     }
   } else {
     const inlineVndRe =
-      /(?<![\p{L}\p{N}])(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(triệu|trieu|tỷ|tỉ|ty)?\s*(VND|VNĐ|đồng)(?![\p{L}\p{N}])/iu;
+      /(?<![\p{L}\p{N}])(\d{1,3}(?:[.,]\d{3})+|\d+)(?![\d.,]*\d)\s*(triệu|trieu|tỷ|tỉ|ty)?\s*(VND|VNĐ|đồng|đ|₫)(?![\p{L}\p{N}])/iu;
     const inlineMatch = inlineVndRe.exec(fullText);
     if (inlineMatch?.[1]) {
       const parsed = normalizePrescannedAmount(inlineMatch[1], inlineMatch[2]);
@@ -387,6 +414,18 @@ function normalizeObligationItems(
   return out;
 }
 
+function normalizeDepositProposal(raw: unknown): BulkReviewDepositProposalSummary | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const amount = typeof rec.amount === 'string' && rec.amount.trim() ? rec.amount.trim() : null;
+  const currency = typeof rec.currency === 'string' && rec.currency.trim() ? rec.currency.trim().toUpperCase() : null;
+  const dueDate = typeof rec.dueDate === 'string' && rec.dueDate.trim() ? rec.dueDate.trim() : null;
+  const quoteExcerpt =
+    typeof rec.quoteExcerpt === 'string' && rec.quoteExcerpt.trim() ? rec.quoteExcerpt.trim().slice(0, 500) : null;
+  if (!amount && !dueDate && !quoteExcerpt) return null;
+  return { amount, currency, dueDate, quoteExcerpt };
+}
+
 export function buildBulkReviewRowFromProposal(
   item: SignObligationPendingProposalItem,
   index = 0,
@@ -412,7 +451,9 @@ export function buildBulkReviewRowFromProposal(
     deterministicPrefill: false,
     citations: proposal?.citations ?? [],
     obligations: normalizeObligationItems(source.obligations, Boolean(proposal)),
+    depositProposal: normalizeDepositProposal(proposal?.depositProposal),
     confirmed: false,
+    editedFields: [],
   };
 }
 
@@ -467,6 +508,7 @@ export function buildBulkReviewRowFromArchiveItem(params: {
         : '';
   const autoRenew = usedAiProposal ? Boolean(proposal?.autoRenew) : Boolean(prescan?.autoRenew);
 
+  const isConfirmed = Boolean(item.confirmedOnServer || item.manualSaved);
   return {
     envelopeId: item.envelopeId,
     queueItemId: item.id,
@@ -480,14 +522,41 @@ export function buildBulkReviewRowFromArchiveItem(params: {
     expiryDate,
     renewalNoticeDays: noticeValue,
     autoRenew,
-    selected: index < SIGN_OBLIGATION_BATCH_CONFIRM_MAX,
+    selected: !isConfirmed && index < SIGN_OBLIGATION_BATCH_CONFIRM_MAX,
     proposedByAi: usedAiProposal,
     deterministicPrefill: !usedAiProposal,
     citations: usedAiProposal ? (proposal?.citations ?? []) : [],
     obligations: usedAiProposal ? normalizeObligationItems(proposal?.obligations, true) : [],
-    confirmed: Boolean(item.confirmedOnServer || item.manualSaved),
+    depositProposal: usedAiProposal ? normalizeDepositProposal(proposal?.depositProposal) : null,
+    confirmed: isConfirmed,
+    editedFields: [],
     isImageOnlyScan: item.isImageOnlyScan,
     visionFallbackUsed: item.visionFallbackUsed,
+  };
+}
+
+/**
+ * Merges a newly extracted/rebuilt row into an existing row:
+ * - Preserves already-confirmed rows; adopts server-confirmed incoming rows.
+ * - Preserves user-edited fields and selection state while merging fresh AI obligations, citations, depositProposal, and untouched fields.
+ */
+export function mergeReviewRowWithIncoming(existing: BulkReviewRow, incoming: BulkReviewRow): BulkReviewRow {
+  if (existing.confirmed) return existing;
+  if (incoming.confirmed) return incoming;
+  const edited = new Set<BulkReviewEditableField>(existing.editedFields ?? []);
+  return {
+    ...incoming,
+    selected: existing.selected,
+    counterpartyName: edited.has('counterpartyName') ? existing.counterpartyName : incoming.counterpartyName,
+    counterpartyTaxCode: edited.has('counterpartyTaxCode') ? existing.counterpartyTaxCode : incoming.counterpartyTaxCode,
+    contractValue: edited.has('contractValue') ? existing.contractValue : incoming.contractValue,
+    currency: edited.has('currency') ? existing.currency : incoming.currency,
+    effectiveDate: edited.has('effectiveDate') ? existing.effectiveDate : incoming.effectiveDate,
+    expiryDate: edited.has('expiryDate') ? existing.expiryDate : incoming.expiryDate,
+    renewalNoticeDays: edited.has('renewalNoticeDays') ? existing.renewalNoticeDays : incoming.renewalNoticeDays,
+    autoRenew: edited.has('autoRenew') ? existing.autoRenew : incoming.autoRenew,
+    obligations: edited.has('obligations') ? existing.obligations : incoming.obligations,
+    editedFields: [...edited],
   };
 }
 
@@ -498,7 +567,9 @@ export function validateBulkReviewRow(row: BulkReviewRow): BulkReviewRowErrors {
     errors.counterpartyTaxCode = 'invalid_mst';
   }
 
-  if (row.contractValue.trim() !== '' && parseDecimalMoneyInput(row.contractValue, row.currency) === null) {
+  const valueWasEdited = Boolean(row.editedFields?.includes('contractValue'));
+  const allowDotThousands = !valueWasEdited && row.proposedByAi && row.currency.trim().toUpperCase() !== 'VND';
+  if (row.contractValue.trim() !== '' && parseDecimalMoneyInput(row.contractValue, { allowDotThousands }) === null) {
     errors.contractValue = 'invalid_value';
   }
 
@@ -579,8 +650,12 @@ export function buildBatchConfirmPayload(rows: readonly BulkReviewRow[]): BatchC
       : 'VND';
     const normalizedTaxCode =
       row.counterpartyTaxCode.trim() === '' ? null : normalizeTaxCodeDigits(row.counterpartyTaxCode);
+    const valueWasEdited = Boolean(row.editedFields?.includes('contractValue'));
+    const allowDotThousands = !valueWasEdited && row.proposedByAi && normalizedCurrency !== 'VND';
     const normalizedValue =
-      row.contractValue.trim() === '' ? null : parseDecimalMoneyInput(row.contractValue, normalizedCurrency);
+      row.contractValue.trim() === ''
+        ? null
+        : parseDecimalMoneyInput(row.contractValue, { allowDotThousands });
     const noticeTrim = row.renewalNoticeDays.trim();
     const parsedNotice = noticeTrim === '' ? null : Number.parseInt(noticeTrim, 10);
 
