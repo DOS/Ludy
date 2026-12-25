@@ -51,13 +51,13 @@ const zRecurringInvoiceLabel = z
 const zPositiveDecimalString = z
   .string()
   .trim()
-  .regex(/^(0|[1-9]\d{0,14})(\.\d{1,6})?$/, 'positive decimal')
+  .regex(/^(0|[1-9]\d{0,11})(\.\d{1,6})?$/, 'positive decimal')
   .refine((v) => !/^0+(\.0+)?$/.test(v), 'must be greater than 0');
 
 const zNonNegativeDecimalString = z
   .string()
   .trim()
-  .regex(/^(0|[1-9]\d{0,14})(\.\d{1,6})?$/, 'non-negative decimal');
+  .regex(/^(0|[1-9]\d{0,11})(\.\d{1,6})?$/, 'non-negative decimal');
 
 export const zRecurringInvoiceLineInput = z.object({
   description: z.string().trim().min(1).max(300).refine(noControlChars, 'no control characters'),

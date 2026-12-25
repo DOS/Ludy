@@ -41,7 +41,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
-import { orgBookCurrency } from './book-currency.ts';
+import { orgBookCurrency, orgLocale } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import {
   clampDayToMonth,
@@ -163,12 +163,8 @@ async function fetchParty(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: str
 }
 
 async function isInternationalOrg(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<boolean> {
-  const row = await ctx.trx
-    .selectFrom('ludy_kernel.tenant')
-    .select(['country', 'base_currency'])
-    .where('org_id', '=', ctx.orgId)
-    .executeTakeFirst();
-  return isGlobalPack(row?.country) || (row?.base_currency !== undefined && row.base_currency !== 'VND');
+  const locale = await orgLocale(ctx);
+  return isGlobalPack({ localizationPack: locale.localizationPack });
 }
 
 function assertValidLines(
@@ -582,25 +578,34 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
 
       await sql`SAVEPOINT sp_recurring_invoice_draft`.execute(ctx.trx);
       try {
-        // Cancel any still-pending payment intents left behind by earlier deleted drafts for this period.
+        // Check earlier deleted-draft generation rows for this period: block if already paid/partial, cancel if pending.
         const orphanedIntents = await ctx.trx
           .selectFrom('ludy_finance.recurring_invoice_generation as g')
           .innerJoin('ludy_finance.payment_collection_intent as pi', (join) =>
             join.onRef('pi.org_id', '=', 'g.org_id').onRef('pi.id', '=', 'g.payment_collection_intent_id'),
           )
-          .select(['pi.id'])
+          .select(['pi.id', 'pi.status'])
           .where('g.org_id', '=', ctx.orgId)
           .where('g.legal_entity_id', '=', entity)
           .where('g.template_id', '=', template.id)
           .where('g.period_ym', '=', input.month)
           .where('g.einvoice_draft_id', 'is', null)
-          .where('pi.status', '=', 'pending')
+          .where('pi.status', 'in', ['pending', 'partial', 'paid'])
           .execute();
+        if (orphanedIntents.some((intent) => intent.status === 'partial' || intent.status === 'paid')) {
+          throw new DomainError(
+            'PERIOD_ALREADY_COLLECTED',
+            409,
+            'Kỳ hóa đơn này đã ghi nhận thanh toán từ nháp trước đó, không thể tạo lại yêu cầu thu tiền mới',
+          );
+        }
         for (const orphan of orphanedIntents) {
-          await ctx.run('finance.payment_collection.cancel_intent', {
-            intentId: orphan.id,
-            legalEntityId: entity,
-          });
+          if (orphan.status === 'pending') {
+            await ctx.run('finance.payment_collection.cancel_intent', {
+              intentId: orphan.id,
+              legalEntityId: entity,
+            });
+          }
         }
 
         await ctx.trx
@@ -697,7 +702,7 @@ export const financeRecurringInvoiceGenerateDraftsCommand = defineCommand({
           failed.push({ templateId: template.id, code: error.code, message: error.message });
         } else {
           const pgCode = (error as { code?: string } | null)?.code;
-          if (pgCode === '23514' || pgCode === '23503' || pgCode === '23502' || pgCode === '22P02') {
+          if (pgCode === '23514' || pgCode === '23503' || pgCode === '23502' || pgCode === '22P02' || pgCode === '22003') {
             failed.push({
               templateId: template.id,
               code: `DRAFT_PG_${pgCode}`,
