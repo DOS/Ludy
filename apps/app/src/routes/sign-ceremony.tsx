@@ -22,7 +22,7 @@ import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-pr
 import { CeremonyDraftRestoreBanner } from '../components/sign/ceremony-draft-restore-banner.tsx';
 import { CeremonyPreSignSummaryCard } from '../components/sign/ceremony-pre-sign-summary-card.tsx';
 import { SignCeremonyStepper } from '../components/sign/SignCeremonyStepper.tsx';
-import { SignPostSignReceiptCard } from '../components/sign/SignPostSignReceiptCard.tsx';
+import { PostSignReceiptCard } from '../components/sign/post-sign-receipt-card.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
 import {
   CeremonyCommentsDrawer,
@@ -5347,6 +5347,7 @@ export function SignCustomerStatusPortalCard({
   const locale = useLocale();
   const [downloading, setDownloading] = useState<'sealed' | 'certificate' | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [computedSealedSha256, setComputedSealedSha256] = useState<string | null>(null);
 
   const hasSealedPdf = view.hasSealedPdf === true;
   const hasCertificate = view.hasCertificate === true;
@@ -5372,6 +5373,22 @@ export function SignCustomerStatusPortalCard({
         const bytes = await fetcher(token, artifact);
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
+        if (
+          artifact === 'sealed' &&
+          !view.sealedSha256 &&
+          typeof globalThis.crypto !== 'undefined' &&
+          typeof globalThis.crypto.subtle?.digest === 'function'
+        ) {
+          try {
+            const digest = await globalThis.crypto.subtle.digest('SHA-256', copy);
+            const hex = Array.from(new Uint8Array(digest), (byte) =>
+              byte.toString(16).padStart(2, '0'),
+            ).join('');
+            setComputedSealedSha256(hex);
+          } catch {
+            // Keep download resilient even when Web Crypto digest is unavailable.
+          }
+        }
         const blob = new Blob([copy], { type: 'application/pdf' });
         const url = URL.createObjectURL(blob);
         try {
@@ -5415,7 +5432,7 @@ export function SignCustomerStatusPortalCard({
   };
 
   return (
-    <div className="mx-auto max-w-lg space-y-4">
+    <div className="mx-auto w-full min-w-0 max-w-lg space-y-4">
       <Card className="print:hidden" data-testid="sign-ceremony-completed">
       <CardHeader className="py-6 text-center">
         <CeremonyStatusIcon kind="check" tone="success" />
@@ -5525,7 +5542,7 @@ export function SignCustomerStatusPortalCard({
         </CardContent>
       ) : null}
       </Card>
-      <SignPostSignReceiptCard
+      <PostSignReceiptCard
         receipt={{
           title: view.title,
           orgName: view.orgName,
@@ -5537,10 +5554,14 @@ export function SignCustomerStatusPortalCard({
           completedAt: view.completedAt,
           hasSealedPdf: view.hasSealedPdf,
           hasCertificate: view.hasCertificate,
+          sealedSha256: view.sealedSha256 ?? computedSealedSha256,
           hasCountersigner: view.hasCountersigner,
           countersignerRoleLabel: view.countersignerRoleLabel,
           signers: view.signers,
         }}
+        onDownloadSealed={token && hasSealedPdf ? () => handleDownload('sealed') : undefined}
+        downloadingSealed={downloading === 'sealed'}
+        downloadError={downloadError}
       />
     </div>
   );
