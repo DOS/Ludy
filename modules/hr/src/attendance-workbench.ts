@@ -35,7 +35,7 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
-import { assertLegalEntityAllowed, resolveEntity, userOf } from './employees.ts';
+import { assertLegalEntityAllowed, lockEmployeeErasure, resolveEntity, userOf } from './employees.ts';
 import { lockOvertimeEmployeeMonth, readOvertimeSettings } from './overtime.ts';
 import {
   evaluateLaborCodeArt107Caps,
@@ -150,6 +150,7 @@ interface WorkbenchCallerScope {
   isAdmin: boolean;
   viewerCapability: HrAttendanceWorkbenchViewerCapability;
   callerEmployeeId: string | null;
+  callerEmployeeLegalEntityId: string | null;
   legalEntityId: string;
   managedDeptIds: Set<string>;
   delegatedDeptIds: Set<string>;
@@ -158,7 +159,7 @@ interface WorkbenchCallerScope {
 }
 
 async function resolveWorkbenchScope(
-  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'role' | 'now'>,
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'role'> & { now: Date },
   options: {
     requestedEntityId?: string | undefined;
     requestedDepartmentId?: string | undefined;
@@ -241,6 +242,9 @@ async function resolveWorkbenchScope(
 
   let legalEntityId: string;
   if (options.requestedEntityId) {
+    if (!isEntityInScope(leScope, options.requestedEntityId)) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền truy cập pháp nhân này');
+    }
     legalEntityId = await resolveEntity(ctx, options.requestedEntityId);
     await assertLegalEntityAllowed(ctx, legalEntityId);
   } else if (!isAdmin) {
@@ -319,12 +323,45 @@ async function resolveWorkbenchScope(
     isAdmin,
     viewerCapability,
     callerEmployeeId: selfEmp?.id ?? null,
+    callerEmployeeLegalEntityId: selfEmp?.legal_entity_id ?? null,
     legalEntityId,
     managedDeptIds,
     delegatedDeptIds,
     actionableDeptIds,
     managedLocationIds,
   };
+}
+
+// Checks whether the target entity/month has a finalized payroll run using the SECURITY DEFINER helper
+// whenever the caller satisfies its entity HR-scope check (admins, linked entity employees, department
+// managers, and branch managers), avoiding RLS blind spots on payroll_run for unlinked managers.
+async function isEntityPayrollLocked(
+  trx: Trx,
+  orgId: string,
+  scope: WorkbenchCallerScope,
+  month: string,
+): Promise<boolean> {
+  const canUseHelper =
+    scope.isAdmin ||
+    scope.managedDeptIds.size > 0 ||
+    scope.managedLocationIds.size > 0 ||
+    scope.callerEmployeeLegalEntityId === scope.legalEntityId;
+  if (canUseHelper) {
+    const { rows } = await sql<{ locked: boolean | null }>`
+      SELECT ludy_hr.hr_stage6b_payroll_run_locked(${orgId}::uuid, ${scope.legalEntityId}::uuid, ${month}) AS locked
+    `.execute(trx);
+    return rows[0]?.locked === true;
+  }
+  const row = await trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id'])
+    .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', scope.legalEntityId)
+    .where('month', '=', month)
+    .where('status', 'in', [...FINALIZED_PAYROLL_STATUSES])
+    .limit(1)
+    .executeTakeFirst();
+  return row !== undefined;
 }
 
 interface ApprovedOtBaseline {
@@ -414,14 +451,15 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
     input: HrAttendanceExceptionWorkbenchReadInput,
   ): Promise<HrAttendanceExceptionWorkbenchReadResult> => {
     const parsed = zHrAttendanceExceptionWorkbenchReadInput.parse(input);
+    const now = new Date();
     const locale = await loadTenantLocaleInfo(ctx.trx, ctx.orgId);
-    const todayInOrgTz = localDateInTimeZone(ctx.now, locale.orgTimezone);
-    const month = parsed.month ?? localMonthInTimeZone(ctx.now, locale.orgTimezone);
+    const todayInOrgTz = localDateInTimeZone(now, locale.orgTimezone);
+    const month = parsed.month ?? localMonthInTimeZone(now, locale.orgTimezone);
     const start = monthStart(month);
     const end = monthEnd(month);
     const year = month.slice(0, 4);
 
-    const scope = await resolveWorkbenchScope(ctx, {
+    const scope = await resolveWorkbenchScope({ ...ctx, now }, {
       requestedEntityId: parsed.legalEntityId,
       requestedDepartmentId: parsed.departmentId,
       allowBranchManagerOnly: true,
@@ -443,6 +481,7 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       otSettings,
       periodRow,
       payrollRunRow,
+      payrollLockedHelper,
       adminAttendanceLogs,
       branchAttendanceLogs,
       kioskOfflineRows,
@@ -468,6 +507,7 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
         .orderBy('created_at', 'desc')
         .limit(1)
         .executeTakeFirst(),
+      isEntityPayrollLocked(ctx.trx, ctx.orgId, scope, month),
       scope.isAdmin
         ? (async () => {
             let q = ctx.trx
@@ -884,10 +924,24 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       if (r.work_location_id) allLocationIds.add(r.work_location_id);
     }
 
-    const [deptMap, locationMap] = await Promise.all([
+    const needsBranchHomeLocMeta =
+      !scope.isAdmin &&
+      scope.managedLocationIds.size > 0 &&
+      monthKioskPunches.some((p) => !p.pin_verified);
+
+    const [deptMap, locationMap, kioskHomeLocRows] = await Promise.all([
       loadDepartmentNameMap(ctx.trx, ctx.orgId, [...allDeptIds]),
       loadWorkLocationLabels(ctx.trx, ctx.orgId, [...allLocationIds]),
+      needsBranchHomeLocMeta
+        ? sql<{ employee_id: string; home_location_id: string | null }>`
+            SELECT employee_id, home_location_id
+              FROM ludy_hr.kiosk_pin_list_meta(${ctx.orgId}::uuid, ${scope.legalEntityId}::uuid)
+          `
+            .execute(ctx.trx)
+            .then((r) => r.rows)
+        : Promise.resolve([]),
     ]);
+    const kioskHomeLocByEmp = new Map(kioskHomeLocRows.map((r) => [r.employee_id, r.home_location_id]));
 
     const resolveEmpName = (employeeId: string, fallbackName?: string | null): string => {
       if (fallbackName) return fallbackName;
@@ -898,9 +952,12 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       explicitDeptId ?? empMeta.get(employeeId)?.departmentId ?? null;
 
     const timesheetStatus = normalizeTimesheetStatus(periodRow?.status);
-    const payrollRunStatus = normalizePayrollStatus(payrollRunRow?.status);
+    const rawPayrollRunStatus = normalizePayrollStatus(payrollRunRow?.status);
+    const payrollLocked =
+      payrollLockedHelper || (FINALIZED_PAYROLL_STATUSES as readonly string[]).includes(rawPayrollRunStatus);
+    const payrollRunStatus: HrAttendanceWorkbenchPayrollStatus =
+      rawPayrollRunStatus === 'none' && payrollLocked ? 'approved' : rawPayrollRunStatus;
     const timesheetLocked = timesheetStatus === 'locked';
-    const payrollLocked = (FINALIZED_PAYROLL_STATUSES as readonly string[]).includes(payrollRunStatus);
 
     const allItems: HrAttendanceExceptionWorkbenchItem[] = [];
 
@@ -1088,9 +1145,9 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
           !timesheetLocked &&
           !payrollLocked &&
           (scope.isAdmin ||
-            (punch.pin_verified &&
-              punch.work_location_id !== null &&
-              scope.managedLocationIds.has(punch.work_location_id))),
+            (punch.work_location_id !== null &&
+              scope.managedLocationIds.has(punch.work_location_id) &&
+              (punch.pin_verified || kioskHomeLocByEmp.get(punch.employee_id) === punch.work_location_id))),
         isSelf,
         batchEligible: false,
         capRisk: false,
@@ -1242,9 +1299,11 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
     for (const tc of confirmationRows) {
       const empInfo = empMeta.get(tc.employee_id);
       const isErased = tc.emp_erased_at !== null || empInfo?.erased === true;
-      if (isErased) continue;
+      // Match hr.timesheet_period.lock: count all disputed/pending confirmations regardless of erasure,
+      // while excluding erased employees from active missing-checkout blockers and rendered items.
       if (tc.status === 'disputed') entityDisputedCount += 1;
       if (tc.status === 'pending') entityUnconfirmedCount += 1;
+      if (isErased) continue;
       const isActiveEmp = tc.emp_status === 'active';
       if (isActiveEmp && tc.missing_checkout_count > 0) {
         entityActiveSnapshotMissingCheckoutCount += 1;
@@ -1431,7 +1490,7 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
       await lockOvertimeRun(ctx.trx, ctx.orgId, scope.legalEntityId, parsed.month);
     }
 
-    const [otSettings, periodRow, lockedPayrollRun, correctionRows, overtimeRows] = await Promise.all([
+    const [otSettings, periodRow, payrollLocked, correctionRows, overtimeRows] = await Promise.all([
       readOvertimeSettings(ctx.trx, ctx.orgId),
       ctx.trx
         .selectFrom('ludy_hr.timesheet_period')
@@ -1440,15 +1499,7 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
         .where('legal_entity_id', '=', scope.legalEntityId)
         .where('month', '=', parsed.month)
         .executeTakeFirst(),
-      ctx.trx
-        .selectFrom('ludy_hr.payroll_run')
-        .select(['id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', scope.legalEntityId)
-        .where('month', '=', parsed.month)
-        .where('status', 'in', [...FINALIZED_PAYROLL_STATUSES])
-        .limit(1)
-        .executeTakeFirst(),
+      isEntityPayrollLocked(ctx.trx, ctx.orgId, scope, parsed.month),
       uniqueCorrectionIds.length > 0
         ? ctx.trx
             .selectFrom('ludy_hr.attendance_correction_request as c')
@@ -1491,9 +1542,9 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
         : Promise.resolve([]),
     ]);
 
-    // Serialize employee-month and annual OT locks in deterministic sorted employee order BEFORE the
-    // corrections loop so batch approvals cannot deadlock with hr.self.overtime.submit (which acquires
-    // employee-month lock before employee erasure lock).
+    // Serialize employee-month, annual OT, and employee erasure locks in deterministic sorted employee
+    // order BEFORE the approval loops so concurrent batches (including correction-only batches in
+    // reverse caller order) and hr.self.overtime.submit cannot deadlock.
     const otEmpIds = [...new Set(overtimeRows.map((o) => o.employee_id))].sort();
     for (const empId of otEmpIds) {
       await lockOvertimeEmployeeMonth(ctx.trx, ctx.orgId, empId, parsed.month);
@@ -1501,8 +1552,14 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
         await lockOvertimeEmployeeYear(ctx.trx, ctx.orgId, empId, year);
       }
     }
+    const allTouchedEmpIds = [
+      ...new Set([...correctionRows.map((c) => c.employee_id), ...otEmpIds]),
+    ].sort();
+    for (const empId of allTouchedEmpIds) {
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, empId);
+    }
 
-    const periodOrPayrollLocked = periodRow?.status === 'locked' || lockedPayrollRun !== undefined;
+    const periodOrPayrollLocked = periodRow?.status === 'locked' || payrollLocked;
 
     // Batch-load existing attendance logs + employee current legal entities for final-approval validation (admin).
     const finalCorrectionEmpIds = scope.isAdmin
