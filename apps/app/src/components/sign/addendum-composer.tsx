@@ -87,6 +87,9 @@ export interface AddendumComposerProps {
   defaultContractValue?: string | null | undefined;
   defaultCurrency?: SignContractCurrency | undefined;
   defaultCoverMessage?: string | undefined;
+  parentReferenceLoading?: boolean | undefined;
+  parentReferenceError?: string | null | undefined;
+  onRetryParentReference?: (() => void) | undefined;
   onCreated: (envelopeId: string) => void;
 }
 
@@ -403,6 +406,9 @@ export function AddendumComposer({
   defaultContractValue = null,
   defaultCurrency = 'VND',
   defaultCoverMessage = '',
+  parentReferenceLoading = false,
+  parentReferenceError = null,
+  onRetryParentReference,
   onCreated,
 }: AddendumComposerProps) {
   const t = useTranslations('sign.addendumComposer');
@@ -827,6 +833,24 @@ export function AddendumComposer({
               ) : null}
             </div>
 
+            {parentReferenceError ? (
+              <div className="flex flex-wrap items-center justify-between gap-2" data-testid="addendum-parent-ref-error">
+                <ErrorText>{parentReferenceError}</ErrorText>
+                {onRetryParentReference ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 text-xs"
+                    onClick={onRetryParentReference}
+                    data-testid="addendum-parent-ref-retry-btn"
+                  >
+                    {t('retryReferenceButton')}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+
             <dl className="space-y-1.5">
               <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2">
                 <dt className="text-muted-foreground">{t('parentTitleLabel')}</dt>
@@ -1182,7 +1206,7 @@ export function AddendumComposer({
               type="submit"
               className="min-h-11"
               loading={createMutation.isPending}
-              disabled={createMutation.isPending}
+              disabled={createMutation.isPending || parentReferenceLoading}
               data-testid="addendum-submit-btn"
             >
               {createMutation.isPending ? t('creatingButton') : t('createButton')}

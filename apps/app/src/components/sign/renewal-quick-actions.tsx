@@ -8,15 +8,17 @@ import { useQuery } from '@tanstack/react-query';
 import { lazy, Suspense, useMemo, type MouseEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  SIGN_CONTRACT_CURRENCIES,
   vietnamToday,
   type SignContractCurrency,
+  type SignFollowupRelationshipKind,
   type SignObligationRenewalListItem,
 } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
+import { errorMessage } from '../../lib/api.ts';
 import { signApi } from '../../lib/sign-api.ts';
 import {
   computeSmartRenewalDates,
-  formatDecimalMoneyDisplay,
   isIsoDateString,
   type RenewalDurationMonths,
 } from '../../lib/sign-renewal-helpers.ts';
@@ -44,6 +46,25 @@ export interface RenewalQuickActionContext {
   daysUntilExpiry: number | null;
   autoRenew: boolean;
   superseded: boolean;
+}
+
+export interface RenewalFollowupTarget {
+  parentEnvelopeId: string;
+  parentTitle: string;
+  defaultRelationshipKind: SignFollowupRelationshipKind;
+  parentEffectiveDate: string | null;
+  defaultExpiryDate: string | null;
+  defaultContractValue: string | null;
+  defaultCurrency: SignContractCurrency;
+}
+
+function resolveSupportedContractCurrency(
+  rawCurrency: string | null | undefined,
+): SignContractCurrency | null {
+  const normalized = (rawCurrency ?? '').trim().toUpperCase();
+  return (SIGN_CONTRACT_CURRENCIES as readonly string[]).includes(normalized)
+    ? (normalized as SignContractCurrency)
+    : null;
 }
 
 export function extractRenewalParentSigners(
@@ -85,9 +106,10 @@ export function buildRenewalQuickActionContext(
     relationshipKind: 'renewal',
     durationMonths,
   });
-  const currency: SignContractCurrency =
-    entry.obligation.currency.trim().toUpperCase() === 'USD' ? 'USD' : 'VND';
-  const contractValue = entry.obligation.contractValue?.trim() || null;
+  const supportedCurrency = resolveSupportedContractCurrency(entry.obligation.currency);
+  // Never relabel an unsupported currency (e.g. EUR, SGD, JPY) as VND with the original numeric amount.
+  const currency: SignContractCurrency = supportedCurrency ?? 'VND';
+  const contractValue = supportedCurrency ? entry.obligation.contractValue?.trim() || null : null;
 
   return {
     parentEnvelopeId: entry.envelope.id,
@@ -108,51 +130,60 @@ export function buildRenewalQuickActionContext(
   };
 }
 
+export function buildRenewalFollowupTarget(
+  entry: SignObligationRenewalListItem,
+): RenewalFollowupTarget {
+  const supportedCurrency = resolveSupportedContractCurrency(entry.obligation.currency);
+  return {
+    parentEnvelopeId: entry.envelope.id,
+    parentTitle: entry.envelope.title,
+    defaultRelationshipKind: 'renewal',
+    parentEffectiveDate: entry.obligation.effectiveDate ?? null,
+    defaultExpiryDate: entry.obligation.expiryDate ?? null,
+    defaultContractValue: supportedCurrency ? entry.obligation.contractValue?.trim() || null : null,
+    defaultCurrency: supportedCurrency ?? 'VND',
+  };
+}
+
+/**
+ * Deterministic AI-off cover note containing only immutable parent contract reference facts
+ * (title, certificate code, original parties) so user edits to dates or amounts never make it stale.
+ */
 export function buildRenewalQuickSummaryNote(
   context: RenewalQuickActionContext,
   kind: RenewalQuickActionKind,
   locale: 'vi' | 'en',
 ): string {
   const parts: string[] = [];
+  const parties = context.parentSigners
+    .map((signer) => signer.name.trim())
+    .filter((name) => name.length > 0);
+
   if (locale === 'en') {
     parts.push(
       kind === 'renew'
-        ? `Renew contract "${context.parentTitle}" from ${context.suggestedEffectiveDate} to ${context.suggestedNewExpiryDate}.`
-        : `Renewal addendum for contract "${context.parentTitle}" (effective ${context.suggestedEffectiveDate} to ${context.suggestedNewExpiryDate}).`,
+        ? `Renewal of contract "${context.parentTitle}".`
+        : `Contract addendum for "${context.parentTitle}".`,
     );
     if (context.certificateCode) {
       parts.push(`Original certificate: ${context.certificateCode}.`);
     }
-    const parties = context.parentSigners
-      .map((signer) => signer.name.trim())
-      .filter((name) => name.length > 0);
     if (parties.length > 0) {
       parts.push(`Original parties: ${parties.join(', ')}.`);
-    }
-    const moneyDisplay = formatDecimalMoneyDisplay(context.contractValue, context.currency);
-    if (moneyDisplay) {
-      parts.push(`Reference value: ${moneyDisplay}.`);
     }
     return parts.join(' ').slice(0, 1000);
   }
 
   parts.push(
     kind === 'renew'
-      ? `Gia hạn hợp đồng "${context.parentTitle}" từ ${context.suggestedEffectiveDate} đến ${context.suggestedNewExpiryDate}.`
-      : `Phụ lục gia hạn cho hợp đồng "${context.parentTitle}" (hiệu lực ${context.suggestedEffectiveDate} đến ${context.suggestedNewExpiryDate}).`,
+      ? `Gia hạn hợp đồng "${context.parentTitle}".`
+      : `Phụ lục gia hạn cho hợp đồng "${context.parentTitle}".`,
   );
   if (context.certificateCode) {
     parts.push(`Mã chứng thư gốc: ${context.certificateCode}.`);
   }
-  const parties = context.parentSigners
-    .map((signer) => signer.name.trim())
-    .filter((name) => name.length > 0);
   if (parties.length > 0) {
     parts.push(`Các bên gốc: ${parties.join(', ')}.`);
-  }
-  const moneyDisplay = formatDecimalMoneyDisplay(context.contractValue, context.currency);
-  if (moneyDisplay) {
-    parts.push(`Giá trị tham chiếu: ${moneyDisplay}.`);
   }
   return parts.join(' ').slice(0, 1000);
 }
@@ -302,6 +333,11 @@ export function RenewalAddendumHost({
         defaultContractValue={context.contractValue}
         defaultCurrency={context.currency}
         defaultCoverMessage={defaultCoverMessage}
+        parentReferenceLoading={detailQuery.isPending}
+        parentReferenceError={detailQuery.isError ? errorMessage(detailQuery.error) : null}
+        onRetryParentReference={() => {
+          void detailQuery.refetch();
+        }}
         onCreated={onCreated}
       />
     </Suspense>

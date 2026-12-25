@@ -58,7 +58,11 @@ import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-st
 import { SignMonthlyValueStrip } from '../components/sign/SignMonthlyValueStrip.tsx';
 import { OnboardingPacketDrawer, OnboardingPacketProgressStrip } from '../components/sign/onboarding-packet-drawer.tsx';
 import { SignShortcutsDialog } from '../components/sign/SignShortcutsDialog.tsx';
-import { RenewalAddendumHost, RenewalQuickActions } from '../components/sign/renewal-quick-actions.tsx';
+import {
+  RenewalAddendumHost,
+  RenewalQuickActions,
+  buildRenewalFollowupTarget,
+} from '../components/sign/renewal-quick-actions.tsx';
 import {
   SignSignerProgressPanel,
   WaitingViewToggle,
@@ -4864,17 +4868,7 @@ export function SignEnvelopesPage() {
             onPeekRowClick={(id, event) => peek.onRowClick(id, event)}
             onOpenPeek={(id) => peek.openPeek(id)}
             canCreateFollowupFor={canCreateFollowupFor}
-            onOpenFollowup={(entry) =>
-              setFollowupTarget({
-                parentEnvelopeId: entry.envelope.id,
-                parentTitle: entry.envelope.title,
-                defaultRelationshipKind: 'renewal',
-                parentEffectiveDate: entry.obligation.effectiveDate,
-                defaultExpiryDate: entry.obligation.expiryDate,
-                defaultContractValue: entry.obligation.contractValue,
-                defaultCurrency: entry.obligation.currency,
-              })
-            }
+            onOpenFollowup={(entry) => setFollowupTarget(buildRenewalFollowupTarget(entry))}
             onOpenAddendum={(entry) => setRenewalAddendumEntry(entry)}
             onDownloadSealed={(item) => void handleDownloadSealed(item)}
             pendingRowAction={pendingRowAction}
@@ -4902,17 +4896,7 @@ export function SignEnvelopesPage() {
               slug={slug}
               canWriteSign={canWriteSign}
               canCreateFollowupFor={canCreateFollowupFor}
-              onOpenRenewalFollowup={(entry) =>
-                setFollowupTarget({
-                  parentEnvelopeId: entry.envelope.id,
-                  parentTitle: entry.envelope.title,
-                  defaultRelationshipKind: 'renewal',
-                  parentEffectiveDate: entry.obligation.effectiveDate,
-                  defaultExpiryDate: entry.obligation.expiryDate,
-                  defaultContractValue: entry.obligation.contractValue,
-                  defaultCurrency: entry.obligation.currency,
-                })
-              }
+              onOpenRenewalFollowup={(entry) => setFollowupTarget(buildRenewalFollowupTarget(entry))}
               onOpenRenewalAddendum={(entry) => setRenewalAddendumEntry(entry)}
             />
           </Suspense>

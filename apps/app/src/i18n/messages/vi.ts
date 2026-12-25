@@ -63273,6 +63273,7 @@ export const vi = {
       dialogTitle: 'Tạo phụ lục hợp đồng',
       dialogDescription: 'Từ hợp đồng gốc "{parentTitle}". Tự động trích dẫn mã băm SHA-256, ngày hoàn tất và danh sách các bên ký gốc.',
       parentReferenceHeading: 'Thông tin hợp đồng gốc',
+      retryReferenceButton: 'Thử tải lại',
       parentTitleLabel: 'Hợp đồng gốc',
       parentCompletedDateLabel: 'Ngày hoàn tất ký',
       parentSha256Label: 'Mã xác thực SHA-256',

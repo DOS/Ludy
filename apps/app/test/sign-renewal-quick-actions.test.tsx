@@ -15,6 +15,7 @@ import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   RenewalQuickActions,
+  buildRenewalFollowupTarget,
   buildRenewalQuickActionContext,
   buildRenewalQuickSummaryNote,
   extractRenewalParentSigners,
@@ -201,23 +202,43 @@ describe('Renewal quick action context & summary helpers (#12609)', () => {
     expect(ctx.contractValue).toBe('2400.50');
   });
 
-  it('builds deterministic AI-off summary notes in Vietnamese and English without em dashes', () => {
+  it('never relabels unsupported currencies (e.g. EUR) as VND when pre-filling addendum or renewal followup targets', () => {
+    const eurEntry: SignObligationRenewalListItem = {
+      ...SAMPLE_RENEWAL,
+      obligation: {
+        ...SAMPLE_RENEWAL.obligation,
+        currency: 'EUR',
+        contractValue: '10000',
+      },
+    };
+    const ctx = buildRenewalQuickActionContext(eurEntry, { todayIso: '2026-11-26' });
+    expect(ctx.contractValue).toBeNull();
+    expect(ctx.currency).toBe('VND');
+
+    const followup = buildRenewalFollowupTarget(eurEntry);
+    expect(followup.defaultContractValue).toBeNull();
+    expect(followup.defaultCurrency).toBe('VND');
+
+    const note = buildRenewalQuickSummaryNote(ctx, 'addendum', 'vi');
+    expect(note).not.toContain('10.000');
+    expect(note).not.toContain('VND');
+  });
+
+  it('builds deterministic AI-off summary notes with immutable parent reference only (never stale on date/value edits)', () => {
     const ctx = buildRenewalQuickActionContext(SAMPLE_RENEWAL, { todayIso: '2026-11-26' });
     const viNote = buildRenewalQuickSummaryNote(ctx, 'addendum', 'vi');
     const enNote = buildRenewalQuickSummaryNote(ctx, 'renew', 'en');
 
     expect(viNote).toContain('Hợp đồng thuê văn phòng Q1');
-    expect(viNote).toContain('2027-01-01');
-    expect(viNote).toContain('2028-01-01');
     expect(viNote).toContain('SIGN-2026-Q1-144');
     expect(viNote).toContain('Nguyễn Minh An');
-    expect(viNote).toContain('180.000.000 VND');
+    expect(viNote).not.toContain('2028-01-01');
+    expect(viNote).not.toContain('180.000.000');
     expect(viNote).not.toContain('\u2014');
 
-    expect(enNote).toContain('Renew contract "Hợp đồng thuê văn phòng Q1"');
-    expect(enNote).toContain('2027-01-01');
-    expect(enNote).toContain('2028-01-01');
+    expect(enNote).toContain('Renewal of contract "Hợp đồng thuê văn phòng Q1"');
     expect(enNote).toContain('Original certificate: SIGN-2026-Q1-144');
+    expect(enNote).toContain('Original parties: Nguyễn Minh An, Công ty TNHH Minh Khang');
     expect(enNote).not.toContain('\u2014');
   });
 });
@@ -313,6 +334,24 @@ describe('RenewalQuickActions UI & SignRenewalCalendar wiring (#12609)', () => {
     expect(html).toContain('2027-01-01');
     expect(html).toContain('2028-01-01');
     expect(html).toContain('180000000');
+
+    const loadingHtml = renderWithIntl(
+      <AddendumComposer
+        open
+        onOpenChange={() => undefined}
+        parentEnvelopeId={ctx.parentEnvelopeId}
+        parentTitle={ctx.parentTitle}
+        parentSigners={ctx.parentSigners}
+        parentReferenceLoading
+        parentReferenceError="Network error"
+        onRetryParentReference={() => undefined}
+        onCreated={() => undefined}
+      />,
+      'vi',
+    );
+    expect(loadingHtml).toContain('data-testid="addendum-parent-ref-error"');
+    expect(loadingHtml).toContain('data-testid="addendum-parent-ref-retry-btn"');
+    expect(loadingHtml).toContain('disabled=""');
   });
 
   it('maintains VI/EN i18n parity, <= 140 chars copy-ratchet, and zero em dashes for sign.renewalQuickActions', () => {

@@ -63240,6 +63240,7 @@ export const en = {
       dialogTitle: 'Create contract addendum',
       dialogDescription: 'From parent contract "{parentTitle}". Pre-fills the SHA-256 verification hash, completion date, and original signatories.',
       parentReferenceHeading: 'Original contract reference',
+      retryReferenceButton: 'Retry',
       parentTitleLabel: 'Original contract',
       parentCompletedDateLabel: 'Completed date',
       parentSha256Label: 'SHA-256 verification hash',
