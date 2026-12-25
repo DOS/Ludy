@@ -578,7 +578,7 @@ describe('Wave 49E QA (1): A4 Physical Filing Cover Sheet (48A, #12779) XSS esca
       },
       parties: [
         { id: 'p-direct', name: 'Bên A', roleLabel: 'Bên A', routingOrder: 1, taxId: '0100109107001' },
-        { id: 'p-role', name: 'Bên B', roleLabel: 'Bên B (MST 0312345678002)', routingOrder: 2 },
+        { id: 'p-role', name: 'Bên B', roleLabel: 'Bên B (MST 0312345678-002)', routingOrder: 2 },
         { id: 'p-field', name: 'Bên C', roleLabel: 'Bên C', routingOrder: 3 },
       ],
       fields: [{ signerId: 'p-field', label: 'Mã số thuế', valueText: '0100109107003' }],
@@ -865,7 +865,7 @@ describe('Wave 49E QA (4): External Signer Pre-Sign Checklist Bar (48D, #12782) 
       fields,
       answers: {
         'f-p1-name': { valueText: 'Nguyễn Minh An' },
-        'f-p2-sig': { valueText: 'signed' },
+        'f-p2-sig': { signaturePngDataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
       },
       readabilityScale: 125,
     });
@@ -879,7 +879,7 @@ describe('Wave 49E QA (4): External Signer Pre-Sign Checklist Bar (48D, #12782) 
       fields,
       answers: {
         'f-p1-name': { valueText: 'Nguyễn Minh An' },
-        'f-p2-sig': { valueText: 'signed' },
+        'f-p2-sig': { signaturePngDataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
       },
       incompleteFields: [fields[1]!],
     });
@@ -976,7 +976,7 @@ describe('Wave 49E QA (6): 375px Mobile >=44px touch-target, wrapping, paired la
       fields: makeCeremonyFields(),
       answers: {
         'f-p1-name': { valueText: 'Nguyễn Minh An' },
-        'f-p2-sig': { valueText: 'signed' },
+        'f-p2-sig': { signaturePngDataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
       },
       readabilityScale: 125,
     });
