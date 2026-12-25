@@ -52077,6 +52077,7 @@ export const vi = {
       MILESTONE_TOTAL_ZERO: 'Tổng giá trị phải lớn hơn 0 trước khi chia đợt thanh toán.',
       ORDER_HAS_MILESTONES: 'Đơn hàng đang chia thanh toán theo đợt; hãy xác nhận thanh toán trên từng đợt.',
       ORDER_MILESTONE_ALREADY_PAID: 'Không thể hủy đơn hàng đã có đợt thanh toán được xác nhận hoặc đang chờ đối soát.',
+      ORDER_MILESTONE_INVALID: 'Đợt thanh toán không hợp lệ hoặc chưa đến lượt thanh toán tiếp theo.',
       ORDER_PROMO_DISCOUNTED: 'Đơn hàng có mã giảm giá cấp toàn đơn chưa hỗ trợ tự tạo hóa đơn điện tử; hãy lập hóa đơn thủ công trong Kế toán.',
       PROMO_ARCHIVED: 'Mã ưu đãi đã lưu trữ không thể chỉnh sửa hoặc kích hoạt lại.',
       PROMO_CAP_BELOW_USED: 'Giới hạn tổng lượt dùng mới không được nhỏ hơn số lượt đã sử dụng.',

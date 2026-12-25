@@ -52044,6 +52044,7 @@ export const en = {
       MILESTONE_TOTAL_ZERO: 'Total must be greater than 0 before setting a payment schedule.',
       ORDER_HAS_MILESTONES: 'This order uses split payment milestones; confirm payment on individual tranches.',
       ORDER_MILESTONE_ALREADY_PAID: 'Cannot cancel an order with a paid or payment-proposed milestone.',
+      ORDER_MILESTONE_INVALID: 'This payment milestone is invalid or is not the next payable tranche.',
       ORDER_PROMO_DISCOUNTED: 'Orders with an order-level promo discount cannot auto-create an e-invoice draft yet; create the invoice manually in Finance.',
       PROMO_ARCHIVED: 'Archived promo codes cannot be edited or reactivated.',
       PROMO_CAP_BELOW_USED: 'New max total uses cannot be lower than current redemption count.',
