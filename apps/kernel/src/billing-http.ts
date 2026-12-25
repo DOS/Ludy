@@ -5,6 +5,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { MODULE_IDS } from '@ludy/kernel-contract';
+import { opsAlert } from './ops-alert.ts';
 
 export const ENTITLEMENT_TTL_MS = 60_000;
 export const ENTITLEMENT_TIMEOUT_MS = 3_000;
@@ -346,7 +347,6 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
   const doFetch = deps.fetch ?? fetch;
   const now = deps.now ?? (() => Date.now());
   const warn = deps.warn ?? ((message: string) => console.warn(message));
-  const logError = deps.error ?? ((message: string) => console.error(message));
   const timeoutMs = deps.timeoutMs ?? ENTITLEMENT_TIMEOUT_MS;
   const maxBodyBytes = deps.maxBodyBytes ?? ENTITLEMENT_MAX_BODY_BYTES;
 
@@ -465,7 +465,12 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
     }
 
     if (response.status === 401 || response.status === 403) {
-      logError(`[billing] ALERT billing_auth_error status=${response.status} orgId=${orgId}`);
+      const authErrorMsg = `billing_auth_error status=${response.status} orgId=${orgId}`;
+      if (deps.error) {
+        deps.error(authErrorMsg);
+      } else {
+        opsAlert(`[billing] ALERT ${authErrorMsg}`);
+      }
       throw new BillingHttpError('auth_error', `billing service rejected credentials with HTTP ${response.status}`);
     }
 
