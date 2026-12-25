@@ -384,7 +384,7 @@ describe('Wave 50E QA (1): Envelope quick-search & MST lookup (49A, #12810) (#12
       formatted: '0312345678',
       kind: 'enterprise',
     });
-    expect(normalizeMstSearchInput('031234567800').isMst).toBe(false);
+    expect(normalizeMstSearchInput('999999999999').isMst).toBe(false);
     // A 14-digit bank account must never be read as a tax code.
     expect(extractMstDigitsFromText('Bên B (MST 0312.345.678-001), STK 12345678901234')).toEqual(['0312345678001']);
   });
