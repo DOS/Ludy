@@ -258,6 +258,21 @@ function isCheckoutOverdue(
   return toDateString(expectedReturnDate) < todayVn;
 }
 
+function assertExpectedReturnNotBeforeCheckout(
+  checkedOutAt: Date | string,
+  expectedReturnDate: string | null,
+): void {
+  if (expectedReturnDate === null) return;
+  const checkoutDateVn = todayVietnamDate(new Date(toIso(checkedOutAt)));
+  if (expectedReturnDate < checkoutDateVn) {
+    throw new DomainError(
+      'INVALID',
+      422,
+      'Ngày dự kiến trả thiết bị không được sớm hơn ngày xuất mượn',
+    );
+  }
+}
+
 async function loadEquipmentProject(
   trx: Trx,
   orgId: string,
@@ -462,22 +477,32 @@ interface AssetBrief {
   status: ProjectEquipmentAssetStatusContract;
 }
 
-async function loadProjectNamesByIds(
+interface ProjectBriefMeta {
+  name: string;
+  ownerUserId: string | null;
+}
+
+interface ViewerCostScope {
+  role: string;
+  userId: string;
+}
+
+async function loadProjectMetaByIds(
   trx: Trx,
   orgId: string,
   projectIds: readonly string[],
-): Promise<Map<string, string>> {
-  const map = new Map<string, string>();
+): Promise<Map<string, ProjectBriefMeta>> {
+  const map = new Map<string, ProjectBriefMeta>();
   const unique = [...new Set(projectIds)];
   if (unique.length === 0) return map;
   const rows = await trx
     .selectFrom('ludy_projects.project')
-    .select(['id', 'name'])
+    .select(['id', 'name', 'owner_user_id'])
     .where('org_id', '=', orgId)
     .where('id', 'in', unique)
     .execute();
   for (const r of rows) {
-    map.set(r.id, r.name);
+    map.set(r.id, { name: r.name, ownerUserId: r.owner_user_id });
   }
   return map;
 }
@@ -556,7 +581,7 @@ async function loadActiveCheckoutsByAssetIds(
     .execute();
   if (rows.length === 0) return map;
   const todayVn = todayVietnamDate(now);
-  const projectNames = await loadProjectNamesByIds(
+  const projectMeta = await loadProjectMetaByIds(
     trx,
     orgId,
     rows.map((r) => r.project_id),
@@ -565,7 +590,7 @@ async function loadActiveCheckoutsByAssetIds(
     map.set(r.asset_id, {
       checkoutId: r.id,
       projectId: r.project_id,
-      projectName: projectNames.get(r.project_id) ?? null,
+      projectName: projectMeta.get(r.project_id)?.name ?? null,
       checkoutNumber: r.checkout_number,
       custodianMemberId: r.custodian_member_id,
       custodianName: r.custodian_name,
@@ -581,6 +606,7 @@ function hydrateAsset(
   row: RawAssetRow,
   activeCheckout: ProjectEquipmentActiveCheckoutBrief | null,
   profiles: ReadonlyMap<string, MemberProfile>,
+  includeRates: boolean,
 ): ProjectEquipmentAssetView {
   return {
     id: row.id,
@@ -590,7 +616,7 @@ function hydrateAsset(
     ownershipKind: row.ownership_kind,
     serialNumber: row.serial_number,
     vendorName: row.vendor_name,
-    dailyRentalRate: formatMoney2(money(row.daily_rental_rate)),
+    dailyRentalRate: includeRates ? formatMoney2(money(row.daily_rental_rate)) : null,
     currency: row.currency,
     status: row.status,
     notes: row.notes,
@@ -607,6 +633,7 @@ async function hydrateAssetsBatch(
   orgId: string,
   rows: readonly RawAssetRow[],
   now: Date,
+  includeRates: boolean,
 ): Promise<ProjectEquipmentAssetView[]> {
   if (rows.length === 0) return [];
   const assetIds = rows.map((r) => r.id);
@@ -615,7 +642,7 @@ async function hydrateAssetsBatch(
     loadActiveCheckoutsByAssetIds(trx, orgId, assetIds, now),
     memberProfilesMap(trx, userIds),
   ]);
-  return rows.map((r) => hydrateAsset(r, activeByAsset.get(r.id) ?? null, profiles));
+  return rows.map((r) => hydrateAsset(r, activeByAsset.get(r.id) ?? null, profiles, includeRates));
 }
 
 function hydratePhoto(
@@ -646,6 +673,7 @@ function hydrateCheckout(
   photoCount: number,
   profiles: ReadonlyMap<string, MemberProfile>,
   todayVn: string,
+  includeCosts: boolean,
 ): ProjectEquipmentCheckoutView {
   return {
     id: row.id,
@@ -668,11 +696,11 @@ function hydrateCheckout(
     overdue: isCheckoutOverdue(row.status, row.expected_return_date, todayVn),
     checkoutCondition: row.checkout_condition,
     returnCondition: row.return_condition,
-    dailyRentalRate: formatMoney2(money(row.daily_rental_rate)),
+    dailyRentalRate: includeCosts ? formatMoney2(money(row.daily_rental_rate)) : null,
     currency: row.currency,
     rentalDays: Number(row.rental_days),
-    rentalTotal: formatMoney2(money(row.rental_total)),
-    expenseId: row.expense_id,
+    rentalTotal: includeCosts ? formatMoney2(money(row.rental_total)) : null,
+    expenseId: includeCosts ? row.expense_id : null,
     checkoutNote: row.checkout_note,
     returnNote: row.return_note,
     tainted: Boolean(row.tainted),
@@ -689,6 +717,7 @@ async function hydrateCheckoutsBatch(
   orgId: string,
   rows: readonly RawCheckoutRow[],
   now: Date,
+  viewer: ViewerCostScope,
 ): Promise<ProjectEquipmentCheckoutView[]> {
   if (rows.length === 0) return [];
   const todayVn = todayVietnamDate(now);
@@ -700,22 +729,29 @@ async function hydrateCheckoutsBatch(
     userIds.push(r.created_by);
     if (r.custodian_member_id) userIds.push(r.custodian_member_id);
   }
-  const [assets, projectNames, photoCounts, profiles] = await Promise.all([
+  const [assets, projectMeta, photoCounts, profiles] = await Promise.all([
     loadAssetBriefsByIds(trx, orgId, assetIds),
-    loadProjectNamesByIds(trx, orgId, projectIds),
+    loadProjectMetaByIds(trx, orgId, projectIds),
     loadPhotoCountsByCheckoutIds(trx, orgId, checkoutIds),
     memberProfilesMap(trx, userIds),
   ]);
-  return rows.map((r) =>
-    hydrateCheckout(
+  return rows.map((r) => {
+    const meta = projectMeta.get(r.project_id);
+    const includeCosts = canManageProject(
+      viewer.role as 'owner' | 'admin' | 'member' | 'viewer',
+      viewer.userId,
+      meta?.ownerUserId ?? null,
+    );
+    return hydrateCheckout(
       r,
       assets.get(r.asset_id),
-      projectNames.get(r.project_id) ?? null,
+      meta?.name ?? null,
       photoCounts.get(r.id) ?? 0,
       profiles,
       todayVn,
-    ),
-  );
+      includeCosts,
+    );
+  });
 }
 
 export async function loadProjectEquipmentSummary(
@@ -723,6 +759,7 @@ export async function loadProjectEquipmentSummary(
   orgId: string,
   projectId: string | null,
   now: Date = new Date(),
+  includeFinancialTotals = true,
 ): Promise<ProjectEquipmentCheckoutSummary> {
   const todayVn = todayVietnamDate(now);
   const [assetStatsRes, checkoutStatsRes, currencyTotalsRes] = await Promise.all([
@@ -781,36 +818,38 @@ export async function loadProjectEquipmentSummary(
             pg_catalog.count(*) FILTER (WHERE status = 'cancelled')::text AS cancelled_count
           FROM ludy_projects.project_equipment_checkouts
           WHERE org_id = ${orgId}::uuid`.execute(trx),
-    projectId !== null
-      ? sql<{
-          currency: string;
-          total_rental: string;
-          checkout_count: string;
-        }>`
-          SELECT
-            currency,
-            COALESCE(pg_catalog.sum(rental_total), 0)::text AS total_rental,
-            pg_catalog.count(*)::text AS checkout_count
-          FROM ludy_projects.project_equipment_checkouts
-          WHERE org_id = ${orgId}::uuid
-            AND project_id = ${projectId}::uuid
-            AND status IN ('returned', 'lost_damaged')
-          GROUP BY currency
-          ORDER BY currency ASC`.execute(trx)
-      : sql<{
-          currency: string;
-          total_rental: string;
-          checkout_count: string;
-        }>`
-          SELECT
-            currency,
-            COALESCE(pg_catalog.sum(rental_total), 0)::text AS total_rental,
-            pg_catalog.count(*)::text AS checkout_count
-          FROM ludy_projects.project_equipment_checkouts
-          WHERE org_id = ${orgId}::uuid
-            AND status IN ('returned', 'lost_damaged')
-          GROUP BY currency
-          ORDER BY currency ASC`.execute(trx),
+    !includeFinancialTotals
+      ? Promise.resolve({ rows: [] as Array<{ currency: string; total_rental: string; checkout_count: string }> })
+      : projectId !== null
+        ? sql<{
+            currency: string;
+            total_rental: string;
+            checkout_count: string;
+          }>`
+            SELECT
+              currency,
+              COALESCE(pg_catalog.sum(rental_total), 0)::text AS total_rental,
+              pg_catalog.count(*)::text AS checkout_count
+            FROM ludy_projects.project_equipment_checkouts
+            WHERE org_id = ${orgId}::uuid
+              AND project_id = ${projectId}::uuid
+              AND status IN ('returned', 'lost_damaged')
+            GROUP BY currency
+            ORDER BY currency ASC`.execute(trx)
+        : sql<{
+            currency: string;
+            total_rental: string;
+            checkout_count: string;
+          }>`
+            SELECT
+              currency,
+              COALESCE(pg_catalog.sum(rental_total), 0)::text AS total_rental,
+              pg_catalog.count(*)::text AS checkout_count
+            FROM ludy_projects.project_equipment_checkouts
+            WHERE org_id = ${orgId}::uuid
+              AND status IN ('returned', 'lost_damaged')
+            GROUP BY currency
+            ORDER BY currency ASC`.execute(trx),
   ]);
 
   const a = assetStatsRes.rows[0];
@@ -875,10 +914,11 @@ export const projectEquipmentAssetList = defineQuery({
       .limit(input.limit)
       .execute()) as RawAssetRow[];
 
-    const items = await hydrateAssetsBatch(ctx.trx, ctx.orgId, rows, new Date());
+    const includeRates = canManageCatalogRole(ctx.role);
+    const items = await hydrateAssetsBatch(ctx.trx, ctx.orgId, rows, new Date(), includeRates);
     return {
       items,
-      canManageCatalog: canManageCatalogRole(ctx.role),
+      canManageCatalog: includeRates,
     };
   },
 });
@@ -888,7 +928,7 @@ export const projectEquipmentAssetGet = defineQuery({
   input: zProjectEquipmentAssetGetInput,
   access: READERS,
   handler: async (ctx, input): Promise<ProjectEquipmentAssetDetail> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const row = (await ctx.trx
       .selectFrom('ludy_projects.project_equipment_assets')
       .select(ASSET_SELECT_COLS)
@@ -908,15 +948,16 @@ export const projectEquipmentAssetGet = defineQuery({
       .limit(20)
       .execute()) as RawCheckoutRow[];
 
+    const includeRates = canManageCatalogRole(ctx.role);
     const [assets, recentCheckouts] = await Promise.all([
-      hydrateAssetsBatch(ctx.trx, ctx.orgId, [row], now),
-      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, recentRows, now),
+      hydrateAssetsBatch(ctx.trx, ctx.orgId, [row], now, includeRates),
+      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, recentRows, now, { role: ctx.role, userId }),
     ]);
 
     return {
       asset: assets[0]!,
       recentCheckouts,
-      canManageCatalog: canManageCatalogRole(ctx.role),
+      canManageCatalog: includeRates,
     };
   },
 });
@@ -990,7 +1031,7 @@ export const projectEquipmentAssetCreate = defineCommand({
       throw error;
     }
 
-    const [asset] = await hydrateAssetsBatch(ctx.trx, ctx.orgId, [inserted], ctx.now);
+    const [asset] = await hydrateAssetsBatch(ctx.trx, ctx.orgId, [inserted], ctx.now, true);
 
     ctx.audit({
       assetId: asset!.id,
@@ -1105,7 +1146,7 @@ export const projectEquipmentAssetUpdate = defineCommand({
       throw error;
     }
 
-    const [asset] = await hydrateAssetsBatch(ctx.trx, ctx.orgId, [updated], ctx.now);
+    const [asset] = await hydrateAssetsBatch(ctx.trx, ctx.orgId, [updated], ctx.now, true);
 
     ctx.audit({
       assetId: asset!.id,
@@ -1254,19 +1295,25 @@ export const projectEquipmentCheckoutList = defineQuery({
       );
     }
 
+    const canSeeSummaryCosts = project
+      ? canManageProject(ctx.role, userId, project.owner_user_id)
+      : canManageCatalogRole(ctx.role);
     const [rows, summary] = await Promise.all([
       q
         .orderBy('checked_out_at', 'desc')
         .orderBy('id', 'desc')
         .limit(input.limit)
         .execute() as Promise<RawCheckoutRow[]>,
-      loadProjectEquipmentSummary(ctx.trx, ctx.orgId, project?.id ?? null, now),
+      loadProjectEquipmentSummary(ctx.trx, ctx.orgId, project?.id ?? null, now, canSeeSummaryCosts),
     ]);
 
-    const items = await hydrateCheckoutsBatch(ctx.trx, ctx.orgId, rows, now);
+    const items = await hydrateCheckoutsBatch(ctx.trx, ctx.orgId, rows, now, {
+      role: ctx.role,
+      userId,
+    });
     const canManage = project
-      ? canManageProject(ctx.role, userId, project.owner_user_id) && project.status !== 'archived'
-      : canManageCatalogRole(ctx.role);
+      ? canSeeSummaryCosts && project.status !== 'archived'
+      : canSeeSummaryCosts;
 
     return {
       projectId: project?.id ?? null,
@@ -1307,7 +1354,7 @@ export const projectEquipmentCheckoutGet = defineQuery({
       .execute()) as RawPhotoRow[];
 
     const [checkouts, photoProfiles] = await Promise.all([
-      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, [row], now),
+      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, [row], now, { role: ctx.role, userId }),
       memberProfilesMap(
         ctx.trx,
         photoRows.map((p) => p.created_by),
@@ -1333,15 +1380,19 @@ export const projectEquipmentCheckoutSummary = defineQuery({
     if (input.projectId) {
       project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     }
+    const canSeeSummaryCosts = project
+      ? canManageProject(ctx.role, userId, project.owner_user_id)
+      : canManageCatalogRole(ctx.role);
     const summary = await loadProjectEquipmentSummary(
       ctx.trx,
       ctx.orgId,
       project?.id ?? null,
       new Date(),
+      canSeeSummaryCosts,
     );
     const canManage = project
-      ? canManageProject(ctx.role, userId, project.owner_user_id) && project.status !== 'archived'
-      : canManageCatalogRole(ctx.role);
+      ? canSeeSummaryCosts && project.status !== 'archived'
+      : canSeeSummaryCosts;
     return { summary, canManage };
   },
 });
@@ -1501,6 +1552,7 @@ export const projectEquipmentCheckoutCreate = defineCommand({
         'Thời điểm xuất mượn thiết bị không được nằm trong tương lai',
       );
     }
+    assertExpectedReturnNotBeforeCheckout(checkedOutAt, input.expectedReturnDate ?? null);
 
     let insertedCheckout: RawCheckoutRow;
     try {
@@ -1564,9 +1616,12 @@ export const projectEquipmentCheckoutCreate = defineCommand({
       .executeTakeFirstOrThrow()) as RawAssetRow;
 
     const [checkouts, assets, summary] = await Promise.all([
-      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, [insertedCheckout], ctx.now),
-      hydrateAssetsBatch(ctx.trx, ctx.orgId, [updatedAsset], ctx.now),
-      loadProjectEquipmentSummary(ctx.trx, ctx.orgId, project.id, ctx.now),
+      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, [insertedCheckout], ctx.now, {
+        role: ctx.role,
+        userId,
+      }),
+      hydrateAssetsBatch(ctx.trx, ctx.orgId, [updatedAsset], ctx.now, canManageCatalogRole(ctx.role)),
+      loadProjectEquipmentSummary(ctx.trx, ctx.orgId, project.id, ctx.now, true),
     ]);
     const checkout = checkouts[0]!;
     const hydratedAsset = assets[0]!;
@@ -1693,17 +1748,20 @@ export const projectEquipmentCheckoutUpdate = defineCommand({
         ? parseDailyRate(input.dailyRentalRate ?? existing.daily_rental_rate, nextCurrency)
         : formatMoney2(money(existing.daily_rental_rate));
 
+    const nextExpectedReturnDate =
+      input.expectedReturnDate !== undefined
+        ? input.expectedReturnDate
+        : existing.expected_return_date
+          ? toDateString(existing.expected_return_date)
+          : null;
+    assertExpectedReturnNotBeforeCheckout(existing.checked_out_at, nextExpectedReturnDate);
+
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_equipment_checkouts')
       .set({
         custodian_member_id: nextCustodianMemberId,
         custodian_name: nextCustodianName,
-        expected_return_date:
-          input.expectedReturnDate !== undefined
-            ? input.expectedReturnDate
-            : existing.expected_return_date
-              ? toDateString(existing.expected_return_date)
-              : null,
+        expected_return_date: nextExpectedReturnDate,
         checkout_condition: input.checkoutCondition ?? existing.checkout_condition,
         daily_rental_rate: nextDailyRate,
         currency: nextCurrency,
@@ -1724,9 +1782,12 @@ export const projectEquipmentCheckoutUpdate = defineCommand({
       .executeTakeFirstOrThrow()) as RawAssetRow;
 
     const [checkouts, assets, summary] = await Promise.all([
-      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, [updated], ctx.now),
-      hydrateAssetsBatch(ctx.trx, ctx.orgId, [assetRow], ctx.now),
-      loadProjectEquipmentSummary(ctx.trx, ctx.orgId, project.id, ctx.now),
+      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, [updated], ctx.now, {
+        role: ctx.role,
+        userId,
+      }),
+      hydrateAssetsBatch(ctx.trx, ctx.orgId, [assetRow], ctx.now, canManageCatalogRole(ctx.role)),
+      loadProjectEquipmentSummary(ctx.trx, ctx.orgId, project.id, ctx.now, true),
     ]);
     const checkout = checkouts[0]!;
 
@@ -1988,9 +2049,12 @@ export const projectEquipmentCheckoutReturn = defineCommand({
     }
 
     const [checkouts, assets, summary] = await Promise.all([
-      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, [updatedCheckout], ctx.now),
-      hydrateAssetsBatch(ctx.trx, ctx.orgId, [updatedAsset], ctx.now),
-      loadProjectEquipmentSummary(ctx.trx, ctx.orgId, project.id, ctx.now),
+      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, [updatedCheckout], ctx.now, {
+        role: ctx.role,
+        userId,
+      }),
+      hydrateAssetsBatch(ctx.trx, ctx.orgId, [updatedAsset], ctx.now, canManageCatalogRole(ctx.role)),
+      loadProjectEquipmentSummary(ctx.trx, ctx.orgId, project.id, ctx.now, true),
     ]);
     const checkout = checkouts[0]!;
 
@@ -2127,9 +2191,12 @@ export const projectEquipmentCheckoutCancel = defineCommand({
       .executeTakeFirstOrThrow()) as RawAssetRow;
 
     const [checkouts, assets, summary] = await Promise.all([
-      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, [updatedCheckout], ctx.now),
-      hydrateAssetsBatch(ctx.trx, ctx.orgId, [updatedAsset], ctx.now),
-      loadProjectEquipmentSummary(ctx.trx, ctx.orgId, project.id, ctx.now),
+      hydrateCheckoutsBatch(ctx.trx, ctx.orgId, [updatedCheckout], ctx.now, {
+        role: ctx.role,
+        userId,
+      }),
+      hydrateAssetsBatch(ctx.trx, ctx.orgId, [updatedAsset], ctx.now, canManageCatalogRole(ctx.role)),
+      loadProjectEquipmentSummary(ctx.trx, ctx.orgId, project.id, ctx.now, true),
     ]);
     const checkout = checkouts[0]!;
 

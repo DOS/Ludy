@@ -195,7 +195,7 @@ export interface ProjectEquipmentAssetView {
   ownershipKind: ProjectEquipmentAssetOwnershipKindContract;
   serialNumber: string;
   vendorName: string;
-  dailyRentalRate: string;
+  dailyRentalRate: string | null;
   currency: string;
   status: ProjectEquipmentAssetStatusContract;
   notes: string;
@@ -217,7 +217,7 @@ export const zProjectEquipmentAssetView: z.ZodType<
   ownershipKind: zProjectEquipmentAssetOwnershipKind,
   serialNumber: z.string().max(PROJECT_EQUIPMENT_ASSET_SERIAL_MAX),
   vendorName: z.string().max(PROJECT_EQUIPMENT_ASSET_VENDOR_NAME_MAX),
-  dailyRentalRate: zMoneyOutput,
+  dailyRentalRate: zMoneyOutput.nullable(),
   currency: z.string().regex(CURRENCY_PATTERN),
   status: zProjectEquipmentAssetStatus,
   notes: z.string().max(PROJECT_EQUIPMENT_ASSET_NOTES_MAX),
@@ -284,10 +284,10 @@ export interface ProjectEquipmentCheckoutView {
   overdue: boolean;
   checkoutCondition: ProjectEquipmentConditionContract;
   returnCondition: ProjectEquipmentConditionContract | null;
-  dailyRentalRate: string;
+  dailyRentalRate: string | null;
   currency: string;
   rentalDays: number;
-  rentalTotal: string;
+  rentalTotal: string | null;
   expenseId: string | null;
   checkoutNote: string;
   returnNote: string;
@@ -323,10 +323,10 @@ export const zProjectEquipmentCheckoutView: z.ZodType<
   overdue: z.boolean(),
   checkoutCondition: zProjectEquipmentCondition,
   returnCondition: zProjectEquipmentCondition.nullable(),
-  dailyRentalRate: zMoneyOutput,
+  dailyRentalRate: zMoneyOutput.nullable(),
   currency: z.string().regex(CURRENCY_PATTERN),
   rentalDays: z.number().int().nonnegative(),
-  rentalTotal: zMoneyOutput,
+  rentalTotal: zMoneyOutput.nullable(),
   expenseId: zId.nullable(),
   checkoutNote: z.string().max(PROJECT_EQUIPMENT_CHECKOUT_NOTE_MAX),
   returnNote: z.string().max(PROJECT_EQUIPMENT_CHECKOUT_RETURN_NOTE_MAX),

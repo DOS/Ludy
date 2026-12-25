@@ -399,7 +399,7 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
       'PROJECT_EQUIPMENT_ASSET_CODE_EXISTS',
     );
 
-    // All org members (including viewer) can read catalog; canManageCatalog is false for non-admins.
+    // All org members (including viewer) can read catalog custody metadata, while dailyRentalRate is redacted for non-admins.
     const viewerCatalog = zProjectEquipmentAssetListResult.parse(
       await query<ProjectEquipmentAssetListResult>(
         orgId,
@@ -411,6 +411,7 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
     expect(viewerCatalog.canManageCatalog).toBe(false);
     expect(viewerCatalog.items).toHaveLength(1);
     expect(viewerCatalog.items[0]!.code).toBe('EQ-001');
+    expect(viewerCatalog.items[0]!.dailyRentalRate).toBeNull();
 
     // Optimistic concurrency mismatch on asset update.
     await expectErrorCode(
@@ -494,6 +495,17 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
         projectId: projectA.projectId,
         assetId: drillCreated.asset.id,
         checkedOutAt: '2099-01-01T00:00:00.000Z',
+      }),
+      'INVALID',
+    );
+
+    // expectedReturnDate earlier than checkedOutAt VN date is rejected.
+    await expectErrorCode(
+      exec(orgId, pmMember.userId, 'projects.equipment_checkout.create', {
+        projectId: projectA.projectId,
+        assetId: drillCreated.asset.id,
+        checkedOutAt: '2026-12-05T08:00:00.000Z',
+        expectedReturnDate: '2026-12-04',
       }),
       'INVALID',
     );
@@ -618,7 +630,7 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
         photoId: photo1Id,
         kind: 'checkout',
         storageKey: photo1Key,
-        filename: 'before-tech.lead@example.com.png',
+        filename: 'before (tech.lead@example.com).png',
         mimeType: 'image/png',
         byteSize: 2048,
         sha256: photo1Sha,
@@ -797,6 +809,45 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
       }),
       'PROJECT_EQUIPMENT_CHECKOUT_LOCKED',
     );
+
+    // Non-manager viewer and regularMember see custody data on returned checkout,
+    // while rental cost fields (dailyRentalRate, rentalTotal, expenseId, rentalTotalsByCurrency) are strictly redacted.
+    const viewerCheckoutDetail = zProjectEquipmentCheckoutDetail.parse(
+      await query<ProjectEquipmentCheckoutDetail>(
+        orgId,
+        viewer.userId,
+        'projects.equipment_checkout.get',
+        { projectId: projectA.projectId, checkoutId: checkout1.checkout.id },
+      ),
+    );
+    expect(viewerCheckoutDetail.checkout.status).toBe('returned');
+    expect(viewerCheckoutDetail.checkout.dailyRentalRate).toBeNull();
+    expect(viewerCheckoutDetail.checkout.rentalTotal).toBeNull();
+    expect(viewerCheckoutDetail.checkout.expenseId).toBeNull();
+
+    const memberProjectSummary = zProjectEquipmentCheckoutSummaryResult.parse(
+      await query<ProjectEquipmentCheckoutSummaryResult>(
+        orgId,
+        regularMember.userId,
+        'projects.equipment_checkout.summary',
+        { projectId: projectA.projectId },
+      ),
+    );
+    expect(memberProjectSummary.summary.returnedCount).toBe(1);
+    expect(memberProjectSummary.summary.rentalTotalsByCurrency).toEqual([]);
+
+    const memberAssetCostsCheck = zProjectEquipmentAssetDetail.parse(
+      await query<ProjectEquipmentAssetDetail>(
+        orgId,
+        regularMember.userId,
+        'projects.equipment_asset.get',
+        { assetId: drillCreated.asset.id },
+      ),
+    );
+    expect(memberAssetCostsCheck.asset.dailyRentalRate).toBeNull();
+    expect(memberAssetCostsCheck.recentCheckouts[0]!.dailyRentalRate).toBeNull();
+    expect(memberAssetCostsCheck.recentCheckouts[0]!.rentalTotal).toBeNull();
+    expect(memberAssetCostsCheck.recentCheckouts[0]!.expenseId).toBeNull();
 
     // Asset with checkout history cannot be deleted (must retire instead).
     await expectErrorCode(
