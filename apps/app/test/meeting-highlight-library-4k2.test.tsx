@@ -130,7 +130,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (route === 'me.get') {
                   if (state.meError) throw state.meError;
-                  return { userId: USER_1, email: 'an@acme.vn', displayName: 'An', orgs: [] };
+                  return { userId: USER_1, email: 'an@example.com', displayName: 'An', orgs: [] };
                 }
                 if (route === 'meetings.highlight.listReel') {
                   state.reelCalls.push(opts?.input);
@@ -609,14 +609,14 @@ describe('Highlight Clips Library pure helpers (Initiative 4K-2, #12969)', () =>
   it('scrubs PII, emails, phone numbers, raw UUIDs, URLs, media tickets/tokens, and control/BiDi chars while preserving [Đã ẩn ...] marks', () => {
     const syntheticJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig1234567890'].join('.');
     const raw =
-      'Liên hệ lan.nguyen@minhphat.vn hoặc 0912 345 678 (+84 988-111-222), mã ' +
+      'Liên hệ lan.nguyen@example.com hoặc 0912 345 678 (+84 988-111-222), mã ' +
       `${DEAL_1}, xem https://app.ludy.vn/acme/meetings/${MEETING_1}?ticket=secret123 ` +
       'hoặc /api/meetings/123/video?token=tok_abc Bearer abcdef1234567890 ' +
       `${syntheticJwt} ` +
       'ticket=my_media_ticket_999 tick\u200Bet=smuggled_999 \u202E [Đã ẩn số điện thoại] và [Đã ẩn email] \u2014 chốt gói 15 triệu.';
 
     const scrubbed = scrubCitationText(raw);
-    expect(scrubbed).not.toContain('lan.nguyen@minhphat.vn');
+    expect(scrubbed).not.toContain('lan.nguyen@example.com');
     expect(scrubbed).not.toContain('0912');
     expect(scrubbed).not.toContain('988-111-222');
     expect(scrubbed).not.toContain(DEAL_1);
@@ -637,7 +637,7 @@ describe('Highlight Clips Library pure helpers (Initiative 4K-2, #12969)', () =>
     const citation = formatScrubbedClipCitation(
       {
         startSeconds: 125,
-        speakerLabel: 'Chị Lan (lan@acme.vn)',
+        speakerLabel: 'Chị Lan (lan@example.com)',
         quote: 'Gọi 0909123456 hoặc [Đã ẩn CCCD] để xác nhận đơn.',
         meetingTitle: `Họp với ${PARTY_1}`,
         meetingStartedAt: '2026-12-20T18:00:00.000Z', // 2026-12-21 01:00 in Asia/Ho_Chi_Minh!
@@ -647,7 +647,7 @@ describe('Highlight Clips Library pure helpers (Initiative 4K-2, #12969)', () =>
     expect(citation).toContain('[02:05]');
     expect(citation).toContain('21/12/2026');
     expect(citation).toContain('[Đã ẩn CCCD]');
-    expect(citation).not.toContain('lan@acme.vn');
+    expect(citation).not.toContain('lan@example.com');
     expect(citation).not.toContain('0909123456');
     expect(citation).not.toContain(PARTY_1);
   });
@@ -712,7 +712,7 @@ describe('Highlight Clips Library pure helpers (Initiative 4K-2, #12969)', () =>
       endSeconds: 80,
       clipEndSeconds: 85,
       speakerLabel: 'Chị Lan',
-      quote: 'Liên hệ sales@acme.vn, xem https://internal.ludy.vn/secret?ticket=abc',
+      quote: 'Liên hệ sales@example.com, xem https://internal.ludy.vn/secret?ticket=abc',
       captionPreview: null,
       mine: true,
       markedBy: null,
@@ -729,7 +729,7 @@ describe('Highlight Clips Library pure helpers (Initiative 4K-2, #12969)', () =>
       origin: 'https://app.ludy.vn',
     });
     expect(clientDraft.internalUrl).toBe('');
-    expect(clientDraft.body).not.toContain('sales@acme.vn');
+    expect(clientDraft.body).not.toContain('sales@example.com');
     expect(clientDraft.body).not.toContain('https://');
     expect(clientDraft.body).not.toContain('ticket=abc');
 
@@ -930,7 +930,7 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
           highlightId: HL_1,
           meetingId: MEETING_1,
           meetingTitle: 'Họp chốt gói Enterprise',
-          quote: 'Gửi báo giá qua an@minhphat.vn hoặc 0912345678, chốt 15 triệu.',
+          quote: 'Gửi báo giá qua an@example.com hoặc 0912345678, chốt 15 triệu.',
         }),
       ],
       truncated: false,
@@ -952,7 +952,7 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     });
     await flushMicrotasks();
     expect(state.copiedTexts).toHaveLength(1);
-    expect(state.copiedTexts[0]).not.toContain('an@minhphat.vn');
+    expect(state.copiedTexts[0]).not.toContain('an@example.com');
     expect(state.copiedTexts[0]).not.toContain('0912345678');
     expect(state.copiedTexts[0]).toContain('chốt 15 triệu');
     expect(findByTestId(mounted.container, 'highlight-library-copy-status')?.textContent).toContain(
@@ -1115,13 +1115,13 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
       isPrivate: true,
       highlightId: null,
       meetingId: MEETING_1,
-      meetingTitle: 'Họp triển khai\r\nBcc:evil@test.com',
+      meetingTitle: 'Họp triển khai\r\nBcc:evil@example.com',
       meetingStartedAt: '2026-12-20T03:00:00.000Z',
       startSeconds: 45,
       endSeconds: 45,
       clipEndSeconds: 60,
       speakerLabel: null,
-      quote: 'Chốt triển khai tuần sau, gửi qua private@acme.vn',
+      quote: 'Chốt triển khai tuần sau, gửi qua private@example.com',
       captionPreview: null,
       mine: true,
       markedBy: null,
@@ -1148,7 +1148,7 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
 
     const bodyNode = findByTestId(mounted.container, 'email-insert-body')!;
     const clientBody = bodyNode.value;
-    expect(clientBody).not.toContain('private@acme.vn');
+    expect(clientBody).not.toContain('private@example.com');
     expect(clientBody).not.toContain('https://app.ludy.vn');
 
     const mailtoLink = findByTestId(mounted.container, 'email-insert-mailto')!;
@@ -1428,19 +1428,21 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     expect(textarea.disabled).toBe(true);
     expect(saveBtn.disabled).toBe(true);
 
-    // Even if a synthetic change event fires on the quote select mid-save, the handler ignores it.
+    // Even if a synthetic change event fires on the quote select mid-save, the handler ignores it
+    // (never switches selection or fetches Quote B).
+    const getCallsBeforeAttempt = state.crmQuotesGetCalls.length;
     act(() => {
-      quoteSelect.value = quoteB.id;
       quoteSelect.dispatchEvent({
         type: 'change',
         bubbles: true,
         cancelable: true,
-        target: quoteSelect,
-        currentTarget: quoteSelect,
+        target: { value: quoteB.id },
+        currentTarget: { value: quoteB.id },
       });
     });
     await flushMicrotasks();
-    expect(quoteSelect.value).toBe(quoteA.id);
+    expect(state.crmQuotesGetCalls).toHaveLength(getCallsBeforeAttempt);
+    expect(state.crmQuotesGetCalls).not.toContain(quoteB.id);
 
     // Resolve Quote A's save cleanly.
     const savedQuoteA: Quote = {

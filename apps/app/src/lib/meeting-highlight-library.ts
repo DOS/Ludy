@@ -25,7 +25,6 @@ import {
   sanitizeClipText,
 } from './meeting-clips.ts';
 import {
-  PARSED_LIVE_MARKER_CATEGORIES,
   boundTextToMaxUtf16AstralSafe,
   extractLiveMomentMarkers,
   formatMarkerClock,
@@ -412,8 +411,8 @@ export const HIGHLIGHT_LIBRARY_COPY: Readonly<Record<HighlightLibraryLocale, Hig
       actionOpenMeetingClip: 'Open in meeting',
       actionCopyCitation: 'Copy citation',
       actionCopiedCitation: 'Copied',
-      actionInsertQuote: 'Insert into Quote',
-      actionInsertEmail: 'Insert into Email draft',
+      actionInsertQuote: 'Add to Quote',
+      actionInsertEmail: 'Add to Email draft',
       copiedCitationLive: 'Copied scrubbed citation to clipboard.',
       copyCitationFailedLive: 'Could not copy citation.',
       emptyFilteredTitle: 'No matching clips',
@@ -1198,5 +1197,3 @@ export async function fetchScopedPrivateNotes(
 export function formatLibraryClipRange(startSeconds: number, clipEndSeconds: number): string {
   return `${formatClipTimestamp(startSeconds)} - ${formatClipTimestamp(clipEndSeconds)}`;
 }
-
-export { PARSED_LIVE_MARKER_CATEGORIES };

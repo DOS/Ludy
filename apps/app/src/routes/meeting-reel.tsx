@@ -230,20 +230,29 @@ export function MeetingReelPage() {
     [search.meetingIds],
   );
 
+  const useServerScopedList = hasTargetScope && scopedMeetings.length > 0;
   const recorderMeetingIds = useMemo(
     () =>
       selectRecorderOwnedMeetingIdsForPrivateNotes(
-        hasTargetScope ? scopedMeetings : meetings,
+        useServerScopedList ? scopedMeetings : meetings,
         currentUserId,
         PRIVATE_NOTES_FETCH_MAX,
         {
           targetKind: search.targetKind,
           targetId: search.targetId,
           meetingIds: parsedMeetingIds.length > 0 ? parsedMeetingIds : undefined,
-          serverScoped: hasTargetScope,
+          serverScoped: useServerScopedList,
         },
       ),
-    [hasTargetScope, scopedMeetings, meetings, currentUserId, search.targetKind, search.targetId, parsedMeetingIds],
+    [
+      useServerScopedList,
+      scopedMeetings,
+      meetings,
+      currentUserId,
+      search.targetKind,
+      search.targetId,
+      parsedMeetingIds,
+    ],
   );
 
   // Opt-in recorder-only private notes fetch: capped at 15 meetings, concurrency 3, AbortSignal, zero cache persistence.
