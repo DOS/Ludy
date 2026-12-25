@@ -92,6 +92,8 @@ function asOpenStatus(status: OpenActionItemRow['taskStatus']): ActionInboxTaskO
 
 function invalidateTaskAndMeetingQueries(): void {
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.series.openItems.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.agenda.prep.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
@@ -137,6 +139,7 @@ export function MeetingActionInboxDispatch({
   const [pushTitle, setPushTitle] = useState(() => row.title);
   const [acceptedTaskId, setAcceptedTaskId] = useState('');
   const [attachedProject, setAttachedProject] = useState<{ id: string; name: string } | null>(null);
+  const [pendingProjectBadgeFocus, setPendingProjectBadgeFocus] = useState(false);
   const [projectError, setProjectError] = useState<unknown>(null);
 
   // 1-click Push to CRM Follow-Up dialog state.
@@ -155,11 +158,12 @@ export function MeetingActionInboxDispatch({
   const mountedRef = useRef(true);
   const activeSlugRef = useRef(slug);
   const activeItemIdRef = useRef(row.id);
-  const acceptedTaskIdRef = useRef('');
+  const acceptedTaskRef = useRef<{ slug: string; itemId: string; taskId: string } | null>(null);
   const editTriggerRef = useRef<HTMLButtonElement>(null);
   const editPopoverRef = useRef<HTMLDivElement>(null);
   const projectTriggerRef = useRef<HTMLButtonElement>(null);
   const projectPopoverRef = useRef<HTMLDivElement>(null);
+  const projectBadgeRef = useRef<HTMLSpanElement>(null);
 
   if (trackedScope.slug !== slug || trackedScope.itemId !== row.id) {
     setTrackedScope({ slug, itemId: row.id });
@@ -177,6 +181,7 @@ export function MeetingActionInboxDispatch({
     setPushTitle(row.title);
     setAcceptedTaskId('');
     setAttachedProject(null);
+    setPendingProjectBadgeFocus(false);
     setProjectError(null);
     setCrmOpen(false);
     setCrmSearch('');
@@ -199,8 +204,14 @@ export function MeetingActionInboxDispatch({
   useEffect(() => {
     activeSlugRef.current = slug;
     activeItemIdRef.current = row.id;
-    acceptedTaskIdRef.current = '';
+    acceptedTaskRef.current = null;
   }, [slug, row.id]);
+
+  useEffect(() => {
+    if (!pendingProjectBadgeFocus || attachedProject === null) return;
+    setPendingProjectBadgeFocus(false);
+    projectBadgeRef.current?.focus();
+  }, [pendingProjectBadgeFocus, attachedProject]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -273,21 +284,8 @@ export function MeetingActionInboxDispatch({
         out.push({ id, name: typeof proj.name === 'string' && proj.name.trim() !== '' ? proj.name.trim() : id.slice(0, 8) });
       }
     }
-    // Only merge linked project fallbacks while loading or when the active/on_hold list is truncated,
-    // so archived or completed linked projects cannot be selected after the full list arrives.
-    const includeLinkedFallback =
-      projectsListQuery.isLoading || projectsListQuery.data?.truncated === true || !Array.isArray(raw);
-    if (includeLinkedFallback) {
-      for (const link of row.links) {
-        if (link.kind !== 'project') continue;
-        const id = normalizeUuid(link.id);
-        if (id === '' || seen.has(id)) continue;
-        seen.add(id);
-        out.push({ id, name: link.name.trim() !== '' ? link.name.trim() : id.slice(0, 8) });
-      }
-    }
     return out;
-  }, [projectsListQuery.data?.projects, projectsListQuery.data?.truncated, projectsListQuery.isLoading, row.links]);
+  }, [projectsListQuery.data?.projects]);
 
   const resolvedProjectId = useMemo(() => {
     if (selectedProjectId !== '' && projectOptions.some((p) => p.id === selectedProjectId)) {
@@ -516,11 +514,17 @@ export function MeetingActionInboxDispatch({
       reqSlug: string;
       reqItemId: string;
     }) => {
-      let taskId = normalizeUuid(vars.existingTaskId) || normalizeUuid(acceptedTaskIdRef.current);
+      const scopedAcceptedTaskId =
+        acceptedTaskRef.current !== null &&
+        acceptedTaskRef.current.slug === vars.reqSlug &&
+        acceptedTaskRef.current.itemId === vars.reqItemId
+          ? acceptedTaskRef.current.taskId
+          : '';
+      let taskId = normalizeUuid(vars.existingTaskId) || normalizeUuid(scopedAcceptedTaskId);
       if (taskId === '') {
         const cleanTitle = vars.title.trim();
         const accepted = await orpc.meetings.actionItems.accept.call({
-          itemId: row.id,
+          itemId: vars.reqItemId,
           confirmed: true,
           title: cleanTitle,
           due: normalizeIsoCalendarDay(row.whenDate),
@@ -532,7 +536,7 @@ export function MeetingActionInboxDispatch({
           throw new Error('TASK_ID_MISSING');
         }
         if (activeSlugRef.current === vars.reqSlug && activeItemIdRef.current === vars.reqItemId) {
-          acceptedTaskIdRef.current = taskId;
+          acceptedTaskRef.current = { slug: vars.reqSlug, itemId: vars.reqItemId, taskId };
           if (mountedRef.current) setAcceptedTaskId(taskId);
         }
       }
@@ -558,8 +562,8 @@ export function MeetingActionInboxDispatch({
       void queryClient.invalidateQueries({ queryKey: orpc.projects.get.key({ input: { id: res.projectId } }) });
       if (mountedRef.current && activeItemIdRef.current === vars.reqItemId) {
         setAttachedProject({ id: res.projectId, name: res.projectName });
+        setPendingProjectBadgeFocus(true);
         setProjectOpen(false);
-        projectTriggerRef.current?.focus();
       }
       toast(copy.pushProjectSuccessToast, 'success');
     },
@@ -574,7 +578,11 @@ export function MeetingActionInboxDispatch({
       // Invalidate openList/tasks only after addTask settles (never mid-flight), so unassigned filters
       // cannot unmount the card before addTask completes and partial-failure accepts still refresh cleanly.
       if (activeSlugRef.current !== vars.reqSlug) return;
-      if (data !== undefined || acceptedTaskIdRef.current !== '') {
+      const acceptedForItem =
+        acceptedTaskRef.current !== null &&
+        acceptedTaskRef.current.slug === vars.reqSlug &&
+        acceptedTaskRef.current.itemId === vars.reqItemId;
+      if (data !== undefined || acceptedForItem) {
         invalidateTaskAndMeetingQueries();
       }
     },
@@ -791,6 +799,7 @@ export function MeetingActionInboxDispatch({
   };
 
   const canConfirmPushProject =
+    !projectsListQuery.isPending &&
     normalizeUuid(resolvedProjectId) !== '' &&
     (hasReadableTask || (normalizeUuid(resolvedProjectSeatId) !== '' && effectivePushTitle !== ''));
 
@@ -848,15 +857,21 @@ export function MeetingActionInboxDispatch({
 
         {projectsInstalled && (
           effectiveLinkedProject !== null ? (
-            <Badge
-              variant="outline"
-              className="h-auto max-w-full whitespace-normal break-words py-0.5"
-              data-testid="inbox-project-linked-badge"
+            <span
+              ref={projectBadgeRef}
+              tabIndex={-1}
+              className="inline-flex max-w-full focus:outline-none"
             >
-              {effectiveLinkedProject.name !== ''
-                ? `${copy.projectLinkedPrefix}: ${effectiveLinkedProject.name}`
-                : copy.projectLinkedFallback}
-            </Badge>
+              <Badge
+                variant="outline"
+                className="h-auto max-w-full whitespace-normal break-words py-0.5"
+                data-testid="inbox-project-linked-badge"
+              >
+                {effectiveLinkedProject.name !== ''
+                  ? `${copy.projectLinkedPrefix}: ${effectiveLinkedProject.name}`
+                  : copy.projectLinkedFallback}
+              </Badge>
+            </span>
           ) : (
             <Button
               ref={projectTriggerRef}
@@ -923,7 +938,7 @@ export function MeetingActionInboxDispatch({
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="h-7 px-2 text-xs"
+                    className={`h-7 px-2 text-xs ${PHONE_TARGET}`}
                     onClick={() => setEditDue('')}
                     data-testid="inbox-quick-edit-clear-due"
                   >

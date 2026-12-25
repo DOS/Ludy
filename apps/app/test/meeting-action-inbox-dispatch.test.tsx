@@ -333,8 +333,12 @@ function setSelectValue(node: FakeDomNode, nextValue: string): void {
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 function typeInput(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') {
+    node.type = 'text';
+  }
   valueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -611,7 +615,7 @@ describe('MeetingActionInboxDispatch fail-closed, complete/undo, quick-edit, Pro
       assigned: false,
       taskId: null,
       taskStatus: null,
-      title: 'Gọi 0909123456 xác nhận báo giá',
+      title: 'Liên hệ Mã khách #88 xác nhận báo giá',
       flags: ['contact_in_title'],
       positions: [{ id: SEAT_NAM, title: 'Trưởng nhóm Kinh doanh' }],
       links: [{ kind: 'project', id: PROJECT_1, name: 'Triển khai Q4' }],
@@ -771,7 +775,7 @@ describe('MeetingActionInboxDispatch fail-closed, complete/undo, quick-edit, Pro
 
     const sensitiveRow = makeRow({
       assigned: true,
-      title: 'Gọi 0909888777 gửi báo giá nội bộ',
+      title: 'Gửi báo giá nội bộ Mã nội bộ #99',
       whenDate: '2026-12-20',
       links: [
         { kind: 'party', id: PARTY_1, name: 'Công ty Hoa Sen' },
@@ -837,7 +841,7 @@ describe('MeetingActionInboxDispatch fail-closed, complete/undo, quick-edit, Pro
     });
     expect(mockState.crmCreateCalls[0]?.dealId).toBeUndefined();
     expect(String(mockState.crmCreateCalls[0]?.summary ?? '')).toContain('Gửi báo giá khách hàng Hoa Sen');
-    expect(String(mockState.crmCreateCalls[0]?.summary ?? '')).not.toContain('0909888777');
+    expect(String(mockState.crmCreateCalls[0]?.summary ?? '')).not.toContain('Mã nội bộ #99');
   });
 });
 

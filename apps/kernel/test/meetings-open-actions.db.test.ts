@@ -1610,5 +1610,10 @@ suite('meetings entity filters and open action items (#8773)', () => {
     const byUnreadableMeeting = await openActions('nam', { meetingId: meetingSecret });
     expect(byUnreadableMeeting.rows).toEqual([]);
     expect(byUnreadableMeeting).toMatchObject({ totalOpen: 0, overdueCount: 0, todayCount: 0, thisWeekCount: 0 });
+
+    // Arbitrary outside-org assigneeUserId matches zero rows and leaks nothing.
+    const byOutsideAssignee = await openActions('nam', { assigneeUserId: randomUUID() });
+    expect(byOutsideAssignee.rows).toEqual([]);
+    expect(byOutsideAssignee).toMatchObject({ totalOpen: 0, overdueCount: 0, todayCount: 0, thisWeekCount: 0 });
   });
 });

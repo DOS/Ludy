@@ -55,10 +55,12 @@ import {
   ACTION_URGENCY_BUCKETS,
   buildAssigneeFilterOptions,
   buildMeetingFilterOptions,
+  classifyActionUrgency,
   countActionUrgencyBuckets,
   extractVisibleAcceptedTaskIds,
   filterInboxActionRows,
   getActionInboxCopy,
+  matchesActionUrgencyBucket,
   normalizeUuid,
   type ActionUrgencyBucket,
 } from '../lib/meeting-action-inbox.ts';
@@ -496,6 +498,18 @@ function doesRowMatchOpenActionsScope(
   ) {
     return false;
   }
+  if (
+    input.meetingId !== undefined &&
+    row.meetingId.toLowerCase() !== input.meetingId.toLowerCase()
+  ) {
+    return false;
+  }
+  if (
+    input.assigneeUserId !== undefined &&
+    (row.whoUserId === null || row.whoUserId.toLowerCase() !== input.assigneeUserId.toLowerCase())
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -533,12 +547,24 @@ export function applyOptimisticOpenActionsToCache(
 
   const queryInput = input.queryInput;
   const scope = queryInput?.ownerScope ?? 'all';
-  const overdueOnly = queryInput?.overdueOnly === true;
+  const effectiveUrgency: ActionUrgencyBucket =
+    queryInput?.overdueOnly === true ? 'overdue' : (queryInput?.urgency ?? 'all');
+  const todayVn = vietnamToday();
+
+  const urgencyFlags = (due: string | null, overdue: boolean) => {
+    const cls = classifyActionUrgency({ whenDate: due, overdue }, todayVn);
+    return {
+      isToday: cls === 'today',
+      isThisWeek: cls === 'today' || cls === 'this_week',
+    };
+  };
 
   const handledInRows = new Set<string>();
   let changedRows = false;
   let totalDelta = 0;
   let overdueDelta = 0;
+  let todayDelta = 0;
+  let thisWeekDelta = 0;
   const nextRows: OpenActionItemRow[] = [];
 
   for (const row of cache.rows) {
@@ -547,21 +573,36 @@ export function applyOptimisticOpenActionsToCache(
       changedRows = true;
       totalDelta -= 1;
       if (row.overdue) overdueDelta -= 1;
+      const oldFlags = urgencyFlags(row.whenDate, row.overdue);
+      if (oldFlags.isToday) todayDelta -= 1;
+      if (oldFlags.isThisWeek) thisWeekDelta -= 1;
       continue;
     }
     const spec = hasAccepts ? acceptById.get(row.id) : undefined;
     if (spec) {
       handledInRows.add(row.id);
+      const oldFlags = urgencyFlags(row.whenDate, row.overdue);
+      const leavesAssigneeScope =
+        queryInput?.assigneeUserId !== undefined &&
+        (spec.whoUserId === null || spec.whoUserId.toLowerCase() !== queryInput.assigneeUserId.toLowerCase());
       const leavesOwnerScope =
-        scope === 'unassigned' || (scope === 'mine' && spec.reassignedToOtherUser);
+        scope === 'unassigned' || (scope === 'mine' && spec.reassignedToOtherUser) || leavesAssigneeScope;
       if (leavesOwnerScope) {
         changedRows = true;
         totalDelta -= 1;
         if (row.overdue) overdueDelta -= 1;
+        if (oldFlags.isToday) todayDelta -= 1;
+        if (oldFlags.isThisWeek) thisWeekDelta -= 1;
         continue;
       }
+      const newFlags = urgencyFlags(spec.due, spec.overdue);
       overdueDelta += (spec.overdue ? 1 : 0) - (row.overdue ? 1 : 0);
-      if (overdueOnly && !spec.overdue) {
+      todayDelta += (newFlags.isToday ? 1 : 0) - (oldFlags.isToday ? 1 : 0);
+      thisWeekDelta += (newFlags.isThisWeek ? 1 : 0) - (oldFlags.isThisWeek ? 1 : 0);
+      if (
+        effectiveUrgency !== 'all' &&
+        !matchesActionUrgencyBucket({ whenDate: spec.due, overdue: spec.overdue }, effectiveUrgency, todayVn)
+      ) {
         changedRows = true;
         continue;
       }
@@ -580,6 +621,9 @@ export function applyOptimisticOpenActionsToCache(
         if (doesRowMatchOpenActionsScope(row, queryInput)) {
           totalDelta -= 1;
           if (row.overdue) overdueDelta -= 1;
+          const oldFlags = urgencyFlags(row.whenDate, row.overdue);
+          if (oldFlags.isToday) todayDelta -= 1;
+          if (oldFlags.isThisWeek) thisWeekDelta -= 1;
         }
       }
     }
@@ -588,22 +632,37 @@ export function applyOptimisticOpenActionsToCache(
         if (handledInRows.has(id)) continue;
         handledInRows.add(id);
         if (!doesRowMatchOpenActionsScope(spec.row, queryInput)) continue;
-        if (scope === 'unassigned') {
+        const oldFlags = urgencyFlags(spec.row.whenDate, spec.row.overdue);
+        const leavesAssigneeScope =
+          queryInput?.assigneeUserId !== undefined &&
+          (spec.whoUserId === null || spec.whoUserId.toLowerCase() !== queryInput.assigneeUserId.toLowerCase());
+        if (scope === 'unassigned' || leavesAssigneeScope) {
           totalDelta -= 1;
           if (spec.row.overdue) overdueDelta -= 1;
+          if (oldFlags.isToday) todayDelta -= 1;
+          if (oldFlags.isThisWeek) thisWeekDelta -= 1;
         } else {
+          const newFlags = urgencyFlags(spec.due, spec.overdue);
           overdueDelta += (spec.overdue ? 1 : 0) - (spec.row.overdue ? 1 : 0);
+          todayDelta += (newFlags.isToday ? 1 : 0) - (oldFlags.isToday ? 1 : 0);
+          thisWeekDelta += (newFlags.isThisWeek ? 1 : 0) - (oldFlags.isThisWeek ? 1 : 0);
         }
       }
     }
   }
 
-  if (!changedRows && totalDelta === 0 && overdueDelta === 0) return cache;
+  if (!changedRows && totalDelta === 0 && overdueDelta === 0 && todayDelta === 0 && thisWeekDelta === 0) return cache;
   return {
     ...cache,
     rows: changedRows ? nextRows : cache.rows,
     totalOpen: Math.max(0, cache.totalOpen + totalDelta),
     overdueCount: Math.max(0, cache.overdueCount + overdueDelta),
+    ...(typeof cache.todayCount === 'number'
+      ? { todayCount: Math.max(0, cache.todayCount + todayDelta) }
+      : {}),
+    ...(typeof cache.thisWeekCount === 'number'
+      ? { thisWeekCount: Math.max(0, cache.thisWeekCount + thisWeekDelta) }
+      : {}),
   };
 }
 
@@ -2388,7 +2447,10 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         const leavesCurrentView =
           filters.ownerScope === 'unassigned' ||
           (filters.ownerScope === 'mine' && spec.reassignedToOtherUser) ||
-          (filters.overdueOnly && !spec.overdue);
+          ((filters.assigneeUserId ?? '') !== '' &&
+            (spec.whoUserId === null || spec.whoUserId.toLowerCase() !== filters.assigneeUserId?.toLowerCase())) ||
+          (activeUrgency !== 'all' &&
+            !matchesActionUrgencyBucket({ whenDate: spec.due, overdue: spec.overdue }, activeUrgency, todayVn));
         if (leavesCurrentView) removingIds.add(id);
         else acceptingInPlaceIds.add(id);
       }
