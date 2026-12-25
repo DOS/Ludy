@@ -126,8 +126,13 @@ export interface HrLeaveCalendarVnBhxhDocGapFact {
 export interface HrLeaveCalendarBriefTotalCounts {
   coverageDropDays: number;
   slaOverdue: number;
-  balanceRisk: number;
-  packGuard: number;
+  slaWaiting48h: number;
+  slaStartingSoon: number;
+  balanceExceeded: number;
+  carryoverExpiring: number;
+  docGaps: number;
+  unpaidMonthlyRisks: number;
+  extendedSick: number;
 }
 
 export interface HrLeaveCalendarBriefSource {
@@ -228,13 +233,14 @@ export function evaluateLeaveCalendarChecks(
   const checks: HrLeaveCalendarDeterministicCheck[] = [];
 
   // 1. leave_department_coverage_drop
+  const tc = source.totalCounts;
   const dropDays = source.departmentCoverage.filter(
     (d) =>
       d.activeHeadcount > 0 &&
       (d.coveragePct <= LEAVE_CALENDAR_COVERAGE_DROP_PCT ||
         d.absentCount >= LEAVE_CALENDAR_SIMULTANEOUS_OFF_THRESHOLD),
   );
-  const totalDropDays = Math.max(dropDays.length, source.totalCounts?.coverageDropDays ?? 0);
+  const totalDropDays = Math.max(dropDays.length, tc?.coverageDropDays ?? 0);
   const dropAliases = uniqueSorted(dropDays.map((d) => d.departmentAlias));
   const dropFindings: Finding[] = [];
   if (dropDays.length > 0) {
@@ -251,6 +257,12 @@ export function evaluateLeaveCalendarChecks(
       severity,
       vi: `Phát hiện ${totalDropDays} lượt ngày giảm độ phủ tại ${aliasText} (thấp nhất ${worst.coveragePct}%, ${worst.absentCount}/${worst.activeHeadcount} người vắng ngày ${worst.date}).`,
       en: `Detected ${totalDropDays} coverage drop day(s) in ${aliasText} (lowest ${worst.coveragePct}%, ${worst.absentCount}/${worst.activeHeadcount} out on ${worst.date}).`,
+    });
+  } else if (totalDropDays > 0) {
+    dropFindings.push({
+      severity: 'warn',
+      vi: `Phát hiện ${totalDropDays} lượt ngày giảm độ phủ phòng ban cần xem lại.`,
+      en: `Detected ${totalDropDays} department coverage drop day(s) requiring review.`,
     });
   }
   checks.push(
@@ -272,22 +284,24 @@ export function evaluateLeaveCalendarChecks(
       r.waitingHours >= LEAVE_CALENDAR_PENDING_SLA_HOURS ||
       r.daysUntilStart <= LEAVE_CALENDAR_PENDING_START_SOON_DAYS,
   );
-  const totalSlaCount = Math.max(slaFlagged.length, source.totalCounts?.slaOverdue ?? 0);
+  const totalSlaCount = Math.max(slaFlagged.length, tc?.slaOverdue ?? 0);
+  const overdueCount = Math.max(
+    slaFlagged.filter((r) => r.waitingHours >= LEAVE_CALENDAR_PENDING_SLA_HOURS).length,
+    tc?.slaWaiting48h ?? 0,
+  );
+  const startingSoonCount = Math.max(
+    slaFlagged.filter((r) => r.daysUntilStart <= LEAVE_CALENDAR_PENDING_START_SOON_DAYS).length,
+    tc?.slaStartingSoon ?? 0,
+  );
   const slaAliases = uniqueSorted(slaFlagged.map((r) => r.employeeAlias));
   const slaFindings: Finding[] = [];
-  if (slaFlagged.length > 0) {
-    const overdueCount = slaFlagged.filter(
-      (r) => r.waitingHours >= LEAVE_CALENDAR_PENDING_SLA_HOURS,
-    ).length;
-    const startingSoonCount = slaFlagged.filter(
-      (r) => r.daysUntilStart <= LEAVE_CALENDAR_PENDING_START_SOON_DAYS,
-    ).length;
+  if (totalSlaCount > 0) {
     const hasImmediate = slaFlagged.some((r) => r.daysUntilStart <= 0);
-    const aliasText = slaAliases.join(', ');
+    const aliasSuffix = slaAliases.length > 0 ? ` (${slaAliases.join(', ')})` : '';
     slaFindings.push({
       severity: hasImmediate ? 'block' : 'warn',
-      vi: `Có ${totalSlaCount} đơn nghỉ chờ duyệt cần ưu tiên (${aliasText}): ${overdueCount} đơn chờ từ 48 giờ trở lên, ${startingSoonCount} đơn bắt đầu trong vòng 3 ngày.`,
-      en: `${totalSlaCount} pending leave request(s) need priority review (${aliasText}): ${overdueCount} waiting 48h or more, ${startingSoonCount} starting within 3 days.`,
+      vi: `Có ${totalSlaCount} đơn nghỉ chờ duyệt cần ưu tiên${aliasSuffix}: ${overdueCount} đơn chờ từ 48 giờ trở lên, ${startingSoonCount} đơn bắt đầu trong vòng 3 ngày.`,
+      en: `${totalSlaCount} pending leave request(s) need priority review${aliasSuffix}: ${overdueCount} waiting 48h or more, ${startingSoonCount} starting within 3 days.`,
     });
   }
   checks.push(
@@ -325,32 +339,41 @@ export function evaluateLeaveCalendarChecks(
         c.daysUntilExpiry <= LEAVE_CALENDAR_CARRYOVER_EXPIRY_DAYS &&
         new Decimal(c.remainingDays).greaterThan(0),
     );
-    const totalBalanceCount = Math.max(
-      balanceExceeded.length + carryoverDue.length,
-      source.totalCounts?.balanceRisk ?? 0,
-    );
+    const totalExceeded = Math.max(balanceExceeded.length, tc?.balanceExceeded ?? 0);
+    const totalCarryover = Math.max(carryoverDue.length, tc?.carryoverExpiring ?? 0);
+    const totalBalanceCount = totalExceeded + totalCarryover;
     const balanceAliases = uniqueSorted([
       ...balanceExceeded.map((r) => r.employeeAlias),
       ...carryoverDue.map((c) => c.employeeAlias),
     ]);
     const balanceFindings: Finding[] = [];
-    if (balanceExceeded.length > 0) {
-      const exceededAliases = uniqueSorted(balanceExceeded.map((r) => r.employeeAlias)).join(', ');
+    if (totalExceeded > 0) {
+      const exceededAliases = uniqueSorted(balanceExceeded.map((r) => r.employeeAlias));
+      const aliasSuffix = exceededAliases.length > 0 ? ` (${exceededAliases.join(', ')})` : '';
       balanceFindings.push({
         severity: 'block',
-        vi: `Có ${balanceExceeded.length} đơn chờ duyệt vượt quá số phép năm hoặc nghỉ bù còn lại (${exceededAliases}).`,
-        en: `${balanceExceeded.length} pending request(s) exceed remaining annual leave or comp-off balance (${exceededAliases}).`,
+        vi: `Có ${totalExceeded} đơn chờ duyệt vượt quá số phép năm hoặc nghỉ bù còn lại${aliasSuffix}.`,
+        en: `${totalExceeded} pending request(s) exceed remaining annual leave or comp-off balance${aliasSuffix}.`,
       });
     }
-    if (carryoverDue.length > 0) {
-      const earliest = carryoverDue.reduce((acc, cur) =>
-        cur.expiresOn < acc.expiresOn ? cur : acc,
-      );
-      const carryAliases = uniqueSorted(carryoverDue.map((c) => c.employeeAlias)).join(', ');
+    if (totalCarryover > 0) {
+      const earliest =
+        carryoverDue.length > 0
+          ? carryoverDue.reduce((acc, cur) => (cur.expiresOn < acc.expiresOn ? cur : acc))
+          : null;
+      const carryAliases = uniqueSorted(carryoverDue.map((c) => c.employeeAlias));
+      const detailsVi =
+        carryAliases.length > 0 && earliest !== null
+          ? ` (${carryAliases.join(', ')}, sớm nhất ${earliest.expiresOn})`
+          : '';
+      const detailsEn =
+        carryAliases.length > 0 && earliest !== null
+          ? ` (${carryAliases.join(', ')}, earliest ${earliest.expiresOn})`
+          : '';
       balanceFindings.push({
         severity: 'warn',
-        vi: `Có ${carryoverDue.length} khoản phép chuyển năm Q1 sắp hết hạn trong 30 ngày (${carryAliases}, sớm nhất ${earliest.expiresOn}).`,
-        en: `${carryoverDue.length} Q1 leave carryover balance(s) expire within 30 days (${carryAliases}, earliest ${earliest.expiresOn}).`,
+        vi: `Có ${totalCarryover} khoản phép chuyển năm Q1 sắp hết hạn trong 30 ngày${detailsVi}.`,
+        en: `${totalCarryover} Q1 leave carryover balance(s) expire within 30 days${detailsEn}.`,
       });
     }
     checks.push(
@@ -371,6 +394,7 @@ export function evaluateLeaveCalendarChecks(
   const unpaidOverThreshold = source.unpaidMonthlyRisks.filter((u) =>
     new Decimal(u.unpaidDays).greaterThanOrEqualTo(UNPAID_THRESHOLD),
   );
+  const totalUnpaid = Math.max(unpaidOverThreshold.length, tc?.unpaidMonthlyRisks ?? 0);
   const packFindings: Finding[] = [];
   let packCount = 0;
   let packAliases: string[] = [];
@@ -379,28 +403,28 @@ export function evaluateLeaveCalendarChecks(
     const docGaps = source.vnBhxhDocGaps.filter(
       (g) => g.missingCertificate || g.missingDischargeDate,
     );
-    packCount = Math.max(
-      docGaps.length + unpaidOverThreshold.length,
-      source.totalCounts?.packGuard ?? 0,
-    );
+    const totalDocGaps = Math.max(docGaps.length, tc?.docGaps ?? 0);
+    packCount = totalDocGaps + totalUnpaid;
     packAliases = uniqueSorted([
       ...docGaps.map((g) => g.employeeAlias),
       ...unpaidOverThreshold.map((u) => u.employeeAlias),
     ]);
-    if (docGaps.length > 0) {
-      const gapAliases = uniqueSorted(docGaps.map((g) => g.employeeAlias)).join(', ');
+    if (totalDocGaps > 0) {
+      const gapAliases = uniqueSorted(docGaps.map((g) => g.employeeAlias));
+      const aliasSuffix = gapAliases.length > 0 ? ` (${gapAliases.join(', ')})` : '';
       packFindings.push({
         severity: 'block',
-        vi: `Có ${docGaps.length} đơn nghỉ ốm đau hoặc thai sản thiếu số giấy chứng nhận BHXH hoặc ngày ra viện (${gapAliases}).`,
-        en: `${docGaps.length} sickness or maternity request(s) are missing BHXH certificate number or hospital discharge date (${gapAliases}).`,
+        vi: `Có ${totalDocGaps} đơn nghỉ ốm đau hoặc thai sản thiếu số giấy chứng nhận BHXH hoặc ngày ra viện${aliasSuffix}.`,
+        en: `${totalDocGaps} sickness or maternity request(s) are missing BHXH certificate number or hospital discharge date${aliasSuffix}.`,
       });
     }
-    if (unpaidOverThreshold.length > 0) {
-      const unpaidAliases = uniqueSorted(unpaidOverThreshold.map((u) => u.employeeAlias)).join(', ');
+    if (totalUnpaid > 0) {
+      const unpaidAliases = uniqueSorted(unpaidOverThreshold.map((u) => u.employeeAlias));
+      const aliasSuffix = unpaidAliases.length > 0 ? ` (${unpaidAliases.join(', ')})` : '';
       packFindings.push({
         severity: 'warn',
-        vi: `Có ${unpaidOverThreshold.length} trường hợp nghỉ không lương từ 14 ngày trở lên trong tháng, chạm ngưỡng tạm dừng đóng BHXH (${unpaidAliases}).`,
-        en: `${unpaidOverThreshold.length} case(s) reach 14 or more unpaid leave days in a month, triggering the VN BHXH contribution suspension threshold (${unpaidAliases}).`,
+        vi: `Có ${totalUnpaid} trường hợp nghỉ không lương từ 14 ngày trở lên trong tháng, chạm ngưỡng tạm dừng đóng BHXH${aliasSuffix}.`,
+        en: `${totalUnpaid} case(s) reach 14 or more unpaid leave days in a month, triggering the VN BHXH contribution suspension threshold${aliasSuffix}.`,
       });
     }
     checks.push(
@@ -422,28 +446,28 @@ export function evaluateLeaveCalendarChecks(
         (r.kind === 'sick_leave' || r.kind === 'parental_leave') &&
         new Decimal(r.days).greaterThanOrEqualTo(GLOBAL_SICK_THRESHOLD),
     );
-    packCount = Math.max(
-      unpaidOverThreshold.length + extendedSick.length,
-      source.totalCounts?.packGuard ?? 0,
-    );
+    const totalExtendedSick = Math.max(extendedSick.length, tc?.extendedSick ?? 0);
+    packCount = totalUnpaid + totalExtendedSick;
     packAliases = uniqueSorted([
       ...unpaidOverThreshold.map((u) => u.employeeAlias),
       ...extendedSick.map((r) => r.employeeAlias),
     ]);
-    if (unpaidOverThreshold.length > 0) {
-      const unpaidAliases = uniqueSorted(unpaidOverThreshold.map((u) => u.employeeAlias)).join(', ');
+    if (totalUnpaid > 0) {
+      const unpaidAliases = uniqueSorted(unpaidOverThreshold.map((u) => u.employeeAlias));
+      const aliasSuffix = unpaidAliases.length > 0 ? ` (${unpaidAliases.join(', ')})` : '';
       packFindings.push({
         severity: 'warn',
-        vi: `Có ${unpaidOverThreshold.length} trường hợp nghỉ không lương từ 14 ngày trở lên trong tháng cần rà soát khấu trừ lương theo ngày và chính sách phúc lợi (${unpaidAliases}).`,
-        en: `${unpaidOverThreshold.length} case(s) reach 14 or more unpaid leave days in a month; review payroll proration and benefit continuation policy (${unpaidAliases}).`,
+        vi: `Có ${totalUnpaid} trường hợp nghỉ không lương từ 14 ngày trở lên trong tháng cần rà soát khấu trừ lương theo ngày và chính sách phúc lợi${aliasSuffix}.`,
+        en: `${totalUnpaid} case(s) reach 14 or more unpaid leave days in a month; review payroll proration and benefit continuation policy${aliasSuffix}.`,
       });
     }
-    if (extendedSick.length > 0) {
-      const sickAliases = uniqueSorted(extendedSick.map((r) => r.employeeAlias)).join(', ');
+    if (totalExtendedSick > 0) {
+      const sickAliases = uniqueSorted(extendedSick.map((r) => r.employeeAlias));
+      const aliasSuffix = sickAliases.length > 0 ? ` (${sickAliases.join(', ')})` : '';
       packFindings.push({
         severity: 'warn',
-        vi: `Có ${extendedSick.length} đơn nghỉ ốm hoặc nghỉ chế độ gia đình từ 3 ngày trở lên cần đối chiếu chứng từ theo chính sách nội bộ (${sickAliases}).`,
-        en: `${extendedSick.length} sick or parental leave request(s) of 3 or more days require policy documentation check (${sickAliases}).`,
+        vi: `Có ${totalExtendedSick} đơn nghỉ ốm hoặc nghỉ chế độ gia đình từ 3 ngày trở lên cần đối chiếu chứng từ theo chính sách nội bộ${aliasSuffix}.`,
+        en: `${totalExtendedSick} sick or parental leave request(s) of 3 or more days require policy documentation check${aliasSuffix}.`,
       });
     }
     checks.push(
@@ -537,8 +561,13 @@ const SOURCE_KEYS = [
 const TOTAL_COUNTS_KEYS = [
   'coverageDropDays',
   'slaOverdue',
-  'balanceRisk',
-  'packGuard',
+  'slaWaiting48h',
+  'slaStartingSoon',
+  'balanceExceeded',
+  'carryoverExpiring',
+  'docGaps',
+  'unpaidMonthlyRisks',
+  'extendedSick',
 ] as const;
 
 const DEPT_COVERAGE_KEYS = [
@@ -666,8 +695,13 @@ export function buildLeaveCalendarBriefPrompt(
     totalCounts = {
       coverageDropDays: intInRange(s.totalCounts.coverageDropDays, 0, 100_000),
       slaOverdue: intInRange(s.totalCounts.slaOverdue, 0, 100_000),
-      balanceRisk: intInRange(s.totalCounts.balanceRisk, 0, 100_000),
-      packGuard: intInRange(s.totalCounts.packGuard, 0, 100_000),
+      slaWaiting48h: intInRange(s.totalCounts.slaWaiting48h, 0, 100_000),
+      slaStartingSoon: intInRange(s.totalCounts.slaStartingSoon, 0, 100_000),
+      balanceExceeded: intInRange(s.totalCounts.balanceExceeded, 0, 100_000),
+      carryoverExpiring: intInRange(s.totalCounts.carryoverExpiring, 0, 100_000),
+      docGaps: intInRange(s.totalCounts.docGaps, 0, 100_000),
+      unpaidMonthlyRisks: intInRange(s.totalCounts.unpaidMonthlyRisks, 0, 100_000),
+      extendedSick: intInRange(s.totalCounts.extendedSick, 0, 100_000),
     };
   }
 

@@ -524,9 +524,14 @@ describe('Ly leave calendar checks and brief (hr.leave_calendar_brief, #12704)',
       ],
       totalCounts: {
         coverageDropDays: 95,
-        slaOverdue: 0,
-        balanceRisk: 0,
-        packGuard: 0,
+        slaOverdue: 80,
+        slaWaiting48h: 80,
+        slaStartingSoon: 12,
+        balanceExceeded: 0,
+        carryoverExpiring: 0,
+        docGaps: 0,
+        unpaidMonthlyRisks: 0,
+        extendedSick: 0,
       },
     });
     const checks = evaluateLeaveCalendarChecks(l1Source);
@@ -537,6 +542,12 @@ describe('Ly leave calendar checks and brief (hr.leave_calendar_brief, #12704)',
       aliases: ['D1', 'D2'],
     });
     expect(byCode.leave_department_coverage_drop?.summaryEn).toContain('95');
+    expect(byCode.leave_pending_sla_overdue).toMatchObject({
+      severity: 'warn',
+      count: 80,
+    });
+    expect(byCode.leave_pending_sla_overdue?.summaryEn).toContain('80 waiting 48h or more');
+    expect(byCode.leave_pending_sla_overdue?.summaryEn).toContain('12 starting within 3 days');
     expect(byCode.leave_balance_or_carryover_risk).toMatchObject({
       severity: 'info',
       count: 0,

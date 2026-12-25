@@ -1847,6 +1847,7 @@ export interface HrTeamLeaveCalendarBriefSourceData {
   aiBudgetSpent: boolean;
   source: {
     localizationPack: LocalizationPack;
+    balanceDataAvailable: boolean;
     startOn: string;
     endOn: string;
     asOfDate: string;
@@ -1889,6 +1890,17 @@ export interface HrTeamLeaveCalendarBriefSourceData {
       missingCertificate: boolean;
       missingDischargeDate: boolean;
     }>;
+    totalCounts: {
+      coverageDropDays: number;
+      slaOverdue: number;
+      slaWaiting48h: number;
+      slaStartingSoon: number;
+      balanceExceeded: number;
+      carryoverExpiring: number;
+      docGaps: number;
+      unpaidMonthlyRisks: number;
+      extendedSick: number;
+    };
   };
   forbiddenTerms: string[];
 }
@@ -2990,26 +3002,33 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         };
       });
 
-    // Compute exact pre-slice check totals so check counts stay accurate even above 60 rows.
-    const totalSlaOverdueCount = allPendingRequests.filter(
-      (r) =>
-        r.waitingHours >= LEAVE_CALENDAR_PENDING_SLA_HOURS ||
-        r.daysUntilStart <= LEAVE_CALENDAR_PENDING_START_SOON_DAYS,
-    ).length;
-    const totalBalanceRiskCount = scope.isAdmin
-      ? allPendingRequests.filter((r) => r.exceedsBalance).length + carryoverExpiringRaw.length
-      : 0;
-    const totalGlobalExtendedSickCount =
-      localizationPack === 'global'
-        ? allPendingRequests.filter(
-            (r) =>
-              (r.kind === 'sick_leave' || r.kind === 'parental_leave') &&
-              money(r.days).gte(money('3')),
-          ).length
-        : 0;
+    // Compute exact pre-slice per-category totals so check counts and summary prose stay consistent above 60 rows.
+    const isSlaWaiting48h = (
+      r: HrTeamLeaveCalendarBriefSourceData['source']['pendingRequests'][number],
+    ) => r.waitingHours >= LEAVE_CALENDAR_PENDING_SLA_HOURS;
+    const isSlaStartingSoon = (
+      r: HrTeamLeaveCalendarBriefSourceData['source']['pendingRequests'][number],
+    ) => r.daysUntilStart <= LEAVE_CALENDAR_PENDING_START_SOON_DAYS;
+    const isGlobalExtendedSick = (
+      r: HrTeamLeaveCalendarBriefSourceData['source']['pendingRequests'][number],
+    ) =>
+      localizationPack === 'global' &&
+      (r.kind === 'sick_leave' || r.kind === 'parental_leave') &&
+      money(r.days).gte(money('3'));
 
-    // Prioritize flagged pending requests (SLA overdue, starting soon, balance exceeded, Global extended sick)
-    // before bounding to LEAVE_CALENDAR_BRIEF_MAX_ROWS so late-starting risk rows are never truncated.
+    const totalSlaWaiting48h = allPendingRequests.filter(isSlaWaiting48h).length;
+    const totalSlaStartingSoon = allPendingRequests.filter(isSlaStartingSoon).length;
+    const totalSlaOverdueCount = allPendingRequests.filter(
+      (r) => isSlaWaiting48h(r) || isSlaStartingSoon(r),
+    ).length;
+    const totalBalanceExceededCount = scope.isAdmin
+      ? allPendingRequests.filter((r) => r.exceedsBalance).length
+      : 0;
+    const totalGlobalExtendedSickCount = allPendingRequests.filter(isGlobalExtendedSick).length;
+
+    // Sort all pending requests deterministically (urgent/flagged first), then reserve slots per
+    // distinct risk category (balanceExceeded, globalExtendedSick, SLA immediate/overdue, startingSoon)
+    // before filling the remaining slots up to LEAVE_CALENDAR_BRIEF_MAX_ROWS so no risk category is starved.
     allPendingRequests.sort((a, b) => {
       const fa = isFlaggedPending(a) ? 0 : 1;
       const fb = isFlaggedPending(b) ? 0 : 1;
@@ -3021,7 +3040,38 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         a.employeeAlias.localeCompare(b.employeeAlias, undefined, { numeric: true })
       );
     });
-    const pendingRequests = allPendingRequests.slice(0, LEAVE_CALENDAR_BRIEF_MAX_ROWS);
+    const pickedIndices = new Set<number>();
+    const pickUpTo = (
+      predicate: (
+        r: HrTeamLeaveCalendarBriefSourceData['source']['pendingRequests'][number],
+      ) => boolean,
+      quota: number,
+    ) => {
+      let taken = 0;
+      for (let i = 0; i < allPendingRequests.length && taken < quota; i += 1) {
+        if (pickedIndices.has(i)) continue;
+        if (predicate(allPendingRequests[i]!)) {
+          pickedIndices.add(i);
+          taken += 1;
+        }
+      }
+    };
+    const PER_RISK_QUOTA = 15;
+    pickUpTo((r) => r.exceedsBalance, PER_RISK_QUOTA);
+    pickUpTo(isGlobalExtendedSick, PER_RISK_QUOTA);
+    pickUpTo((r) => r.daysUntilStart <= 0 || isSlaWaiting48h(r), PER_RISK_QUOTA);
+    pickUpTo(isSlaStartingSoon, PER_RISK_QUOTA);
+    for (
+      let i = 0;
+      i < allPendingRequests.length && pickedIndices.size < LEAVE_CALENDAR_BRIEF_MAX_ROWS;
+      i += 1
+    ) {
+      pickedIndices.add(i);
+    }
+    const pendingRequests = [...pickedIndices]
+      .sort((a, b) => a - b)
+      .slice(0, LEAVE_CALENDAR_BRIEF_MAX_ROWS)
+      .map((i) => allPendingRequests[i]!);
 
     // 3. Carryover expiring within 30 days.
     const carryoverExpiring: HrTeamLeaveCalendarBriefSourceData['source']['carryoverExpiring'] =
@@ -3094,11 +3144,6 @@ export const teamLeaveCalendarBriefRead = defineQuery({
       }
     }
 
-    const totalPackGuardCount =
-      localizationPack === 'vn'
-        ? vnBhxhDocGaps.length + unpaidMonthlyRisks.length
-        : unpaidMonthlyRisks.length + totalGlobalExtendedSickCount;
-
     return {
       viewerCapability: scope.viewerCapability,
       lang: parsed.lang,
@@ -3120,8 +3165,13 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         totalCounts: {
           coverageDropDays: departmentCoverage.length,
           slaOverdue: totalSlaOverdueCount,
-          balanceRisk: totalBalanceRiskCount,
-          packGuard: totalPackGuardCount,
+          slaWaiting48h: totalSlaWaiting48h,
+          slaStartingSoon: totalSlaStartingSoon,
+          balanceExceeded: totalBalanceExceededCount,
+          carryoverExpiring: scope.isAdmin ? carryoverExpiringRaw.length : 0,
+          docGaps: localizationPack === 'vn' ? vnBhxhDocGaps.length : 0,
+          unpaidMonthlyRisks: unpaidMonthlyRisks.length,
+          extendedSick: totalGlobalExtendedSickCount,
         },
       },
       forbiddenTerms: [...forbidden],
