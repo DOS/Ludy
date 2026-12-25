@@ -2489,7 +2489,7 @@ CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path = pg_catalog, pg_temp
-AS $
+AS $$
 DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_refusal text;
@@ -3127,12 +3127,12 @@ BEGIN
     'keptProposals', pg_catalog.cardinality(v_keep_proposal));
   blob_keys := v_keys;
   RETURN NEXT;
-END $;
+END $$;
 
 -- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: revoke from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
 -- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: revoke from non-owner roles
-DO $
+DO $$
 DECLARE
   v_role name;
 BEGIN
@@ -3143,6 +3143,6 @@ BEGIN
     -- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
-END $;
+END $$;
 -- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
