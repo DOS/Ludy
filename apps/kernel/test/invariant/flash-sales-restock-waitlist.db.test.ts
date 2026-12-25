@@ -639,18 +639,32 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     expect(list.items).toHaveLength(1);
     const entry = list.items[0]!;
 
-    // Seed an active company MCP grant owned by org.owner in ludy_kernel.agent_grant.
+    // Seed an active company MCP grant owned by org.owner and an active member MCP grant in ludy_kernel.agent_grant.
     const grantId = randomUUID();
+    const memberGrantId = randomUUID();
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.agent_grant
            (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
-         VALUES ($1, $2, $3, $4, 'Dy Flash Invariant', 'client.example.com', $5::text[], $6, now(), now() + interval '30 days', $3, 'company', NULL)`,
-        [org.orgId, grantId, org.owner, `client-${grantId}`, ['ludy.read', 'ludy.engage.write'], `oauth-${grantId}`],
+         VALUES ($1, $2, $3, $4, 'Dy Flash Invariant', 'client.example.com', $5::text[], $6, now(), now() + interval '30 days', $3, 'company', NULL),
+                ($1, $7, $8, $9, 'Member Flash Invariant', 'client.example.com', $10::text[], $11, now(), now() + interval '30 days', $8, 'member', $8)`,
+        [
+          org.orgId,
+          grantId,
+          org.owner,
+          `client-${grantId}`,
+          ['ludy.read', 'ludy.engage.write'],
+          `oauth-${grantId}`,
+          memberGrantId,
+          org.member,
+          `client-${memberGrantId}`,
+          ['ludy.read', 'ludy.member.read'],
+          `oauth-${memberGrantId}`,
+        ],
       ),
     );
     const companyMcp = asMcpCompany(org.owner, grantId, ['ludy.read', 'ludy.engage.write']);
-    const memberMcp = asMcpMember(org.member, randomUUID(), ['ludy.read']);
+    const memberMcp = asMcpMember(org.member, memberGrantId, ['ludy.read', 'ludy.member.read']);
 
     // Zero-PII MCP & wake reads succeed for owner company grant, leak zero PII, and refuse member grants.
     const mcpRead = await rt.query<RestockWaitlistMcpResult>(

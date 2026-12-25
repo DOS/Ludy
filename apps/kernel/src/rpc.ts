@@ -240,7 +240,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, buildOrderShipmentRecommendation, readLogoImage, renderQuotePdf, selectFreshShippingQuoteCandidates, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectEquipmentAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -592,6 +592,10 @@ import {
   prepareProjectPunchHandoverAdvisor,
   projectPunchHandoverAdvisorAi,
 } from './project-punch-handover-advisor-ai.ts';
+import {
+  prepareProjectEquipmentAdvisor,
+  projectEquipmentAdvisorAi,
+} from './project-equipment-advisor-ai.ts';
 import {
   prepareProjectImportAssist,
   projectImportAssistAi,
@@ -2723,6 +2727,15 @@ export function createRpcHandler(
       ? {
           projectPunchHandoverAdvisor:
             conversationReader.projectPunchHandoverAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectEquipmentAdvisorCoworker = projectEquipmentAdvisorAi(
+    conversationReader?.projectEquipmentAdvisor
+      ? {
+          projectEquipmentAdvisor:
+            conversationReader.projectEquipmentAdvisor.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -18781,6 +18794,32 @@ export function createRpcHandler(
           projectsCommand('projects.equipment_photo.delete'),
         ),
       },
+      equipmentAdvisor: {
+        analyze: os.projects.equipmentAdvisor.analyze.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectEquipmentAdvisorSource>(
+              'projects.equipment_advisor.source',
+              {
+                projectId: input.projectId,
+                ...(input.checkoutId ? { checkoutId: input.checkoutId } : {}),
+                ...(input.assetId ? { assetId: input.assetId } : {}),
+                ...(input.locale ? { locale: input.locale } : {}),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectEquipmentAdvisor(
+              projectEquipmentAdvisorCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+        applyProposal: os.projects.equipmentAdvisor.applyProposal.handler(
+          projectsCommand('projects.equipment_advisor.apply_proposal'),
+        ),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
@@ -20062,6 +20101,9 @@ export function createRpcHandler(
       obligation: {
         get: os.sign.obligation.get.handler(signQuery('sign.obligation.get')),
         renewals_list: os.sign.obligation.renewals_list.handler(signQuery('sign.obligation.renewals_list')),
+        pending_proposals: {
+          list: os.sign.obligation.pending_proposals.list.handler(signQuery('sign.obligation.pending_proposals.list')),
+        },
         renewal_brief: os.sign.obligation.renewal_brief.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             getSignRenewalBrief({
@@ -20091,6 +20133,7 @@ export function createRpcHandler(
           ),
         ),
         upsert: os.sign.obligation.upsert.handler(signCommand('sign.obligation.upsert')),
+        batch_confirm: os.sign.obligation.batch_confirm.handler(signCommand('sign.obligation.batch_confirm')),
         dismiss_proposal: os.sign.obligation.dismiss_proposal.handler(signCommand('sign.obligation.dismiss_proposal')),
         complete_item: os.sign.obligation.complete_item.handler(signCommand('sign.obligation.complete_item')),
       },

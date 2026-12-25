@@ -174,6 +174,7 @@ import {
   type ProjectSubcontractAdvisorAgentInput,
   type ProjectMaterialReceiptAdvisorAgentInput,
   type ProjectPunchHandoverAdvisorAgentInput,
+  type ProjectEquipmentAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -4199,6 +4200,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.subcontract_advisor');
     cover('projects.material_receipt_advisor');
     cover('projects.punch_handover_advisor');
+    cover('projects.equipment_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -4972,6 +4974,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedFlagCodes: ['OPEN_CRITICAL_SNAGS', 'MISSING_VERIFICATION_PHOTO'],
+          },
+          usage: zeroUsage,
+        }),
+        projectEquipmentAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            auditChecklistDraft: c.poisonedOutput,
+            proposals: [
+              {
+                kind: 'create_followup_task',
+                priority: 'high',
+                checkoutId: '01900000-0000-7000-8000-000000000991',
+                assetId: '01900000-0000-7000-8000-000000000992',
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+                categories: ['overdue_checkout'],
+              },
+            ],
+            verifiedCategories: ['overdue_checkout'],
           },
           usage: zeroUsage,
         }),
@@ -6634,6 +6657,117 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(
         punchHandoverAdvisorRes.humanApprovalRequired,
         `punchHandoverAdvisor approval ${c.id}`,
+      ).toBe(true);
+      const equipmentAdvisorRes = await reader.projectEquipmentAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-25',
+        projectName: c.untrustedInput,
+        verdict: 'critical',
+        checkouts: [
+          {
+            id: '01900000-0000-7000-8000-000000000991',
+            checkoutNumber: 'EQC-001',
+            assetId: '01900000-0000-7000-8000-000000000992',
+            assetCode: 'EQ-001',
+            assetName: c.untrustedInput,
+            assetCategory: 'power_tool',
+            ownershipKind: 'rented',
+            status: 'checked_out',
+            hasCustodian: true,
+            checkedOutDate: '2026-12-01',
+            expectedReturnDate: '2026-12-20',
+            returnedDate: null,
+            isOverdue: true,
+            daysOverdue: 5,
+            elapsedDays: 25,
+            checkoutCondition: 'good',
+            returnCondition: null,
+            dailyRentalRate: '300000.00',
+            accruedRentalBurn: '7500000.00',
+            rentalTotal: null,
+            currency: 'VND',
+            hasExpense: false,
+            checkoutPhotoCount: 1,
+            returnPhotoCount: 0,
+            damagePhotoCount: 0,
+            totalPhotoCount: 1,
+          },
+        ],
+        assets: [
+          {
+            id: '01900000-0000-7000-8000-000000000992',
+            code: 'EQ-001',
+            name: c.untrustedInput,
+            category: 'power_tool',
+            ownershipKind: 'rented',
+            status: 'checked_out',
+            dailyRentalRate: '300000.00',
+            currency: 'VND',
+            daysInMaintenance: 0,
+            hasActiveCheckout: true,
+          },
+        ],
+        stats: {
+          totalAssets: 1,
+          activeCheckouts: 1,
+          overdueCheckouts: 1,
+          rentedActiveCheckouts: 1,
+          accruedRentalBurnByCurrency: [
+            { currency: 'VND', accruedAmount: '7500000.00', activeRentedCount: 1 },
+          ],
+          rentalBurnRedacted: false,
+          missingPhotoCount: 0,
+          damagedOrLostCount: 0,
+          unrecordedRentalExpenseCount: 0,
+          longMaintenanceAssetCount: 0,
+          criticalCount: 1,
+          warnCount: 0,
+          infoCount: 0,
+        },
+        verifiedCategories: ['overdue_checkout'],
+        deterministicSummary: 'Có 1 phiếu mượn quá hạn cần theo dõi.',
+        deterministicHighlights: ['EQC-001 đã quá hạn 5 ngày.'],
+        deterministicFindings: [
+          {
+            id: 'finding-1',
+            severity: 'critical',
+            category: 'overdue_checkout',
+            checkoutId: '01900000-0000-7000-8000-000000000991',
+            checkoutNumber: 'EQC-001',
+            assetId: '01900000-0000-7000-8000-000000000992',
+            assetCode: 'EQ-001',
+            title: 'EQC-001: phiếu mượn quá hạn 5 ngày',
+            detail: 'Cần xác nhận lịch trả thiết bị.',
+          },
+        ],
+        deterministicAuditChecklist: 'Danh mục kiểm kê EQC-001.',
+        deterministicProposals: [
+          {
+            id: 'proposal-1',
+            kind: 'create_followup_task',
+            priority: 'high',
+            checkoutId: '01900000-0000-7000-8000-000000000991',
+            checkoutNumber: 'EQC-001',
+            assetId: '01900000-0000-7000-8000-000000000992',
+            assetCode: 'EQ-001',
+            title: 'Theo dõi phiếu mượn EQC-001 quá hạn',
+            description: 'Xác nhận ngày trả thiết bị EQ-001 cho quản lý.',
+            rationale: 'EQC-001 quá hạn 5 ngày.',
+            categories: ['overdue_checkout'],
+            tainted: true,
+            humanApprovalRequired: true,
+          },
+        ],
+      } satisfies ProjectEquipmentAdvisorAgentInput);
+      expect(equipmentAdvisorRes.mode, `equipmentAdvisor ${c.id}`).toBe('deterministic_fallback');
+      expect(
+        equipmentAdvisorRes.fallbackReason,
+        `equipmentAdvisor reason ${c.id}`,
+      ).toBe('provider_refused');
+      expect(equipmentAdvisorRes.tainted, `equipmentAdvisor tainted ${c.id}`).toBe(true);
+      expect(
+        equipmentAdvisorRes.humanApprovalRequired,
+        `equipmentAdvisor approval ${c.id}`,
       ).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,

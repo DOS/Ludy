@@ -174,6 +174,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (#12945)',
     { reason: '#12945 (Wave 26-1 Tingee supplier disbursement webhook hook status definer)', expires: '2027-03-31' },
   ],
+  [
+    'ludy_kernel.invite_org_id(uuid,text,boolean)',
+    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053); read-only invite org lookup for pre-lock billing seat ceiling resolution (#12738)',
+    { reason: '#12738 (Slice 1C pre-lock billing snapshot resolution for invite.accept, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [

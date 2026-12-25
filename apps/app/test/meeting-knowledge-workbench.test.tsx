@@ -12,6 +12,7 @@ import {
   HIGHLIGHT_REEL_MEETING_IDS_MAX,
   type DecisionRegister,
   type HighlightReel,
+  type MeetingListItem,
   type MeetingSearchResult,
   type OpenActionItemsResponse,
 } from '@ludy/kernel-contract';
@@ -53,11 +54,13 @@ const state = vi.hoisted(() => ({
   } as OpenActionItemsResponse,
   highlightsData: { items: [], truncated: false } as HighlightReel,
   quotesData: { hits: [], hasMore: false, capped: false } as MeetingSearchResult,
+  meetingsData: [] as MeetingListItem[],
   errors: {
     decisions: null as Error | null,
     actions: null as Error | null,
     highlights: null as Error | null,
     quotes: null as Error | null,
+    meetings: null as Error | null,
   },
   vyPrompts: [] as Array<{ prompt?: string }>,
 }));
@@ -105,6 +108,10 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'meetings.search') {
                   if (state.errors.quotes) throw state.errors.quotes;
                   return state.quotesData;
+                }
+                if (route === 'meetings.list') {
+                  if (state.errors.meetings) throw state.errors.meetings;
+                  return state.meetingsData;
                 }
                 return {};
               },
@@ -314,7 +321,7 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
     state.params = { slug: 'acme' };
     state.search = {};
     state.orgRole = 'member';
-    state.errors = { decisions: null, actions: null, highlights: null, quotes: null };
+    state.errors = { decisions: null, actions: null, highlights: null, quotes: null, meetings: null };
     state.decisionsData = {
       rows: [],
       hasMore: false,
@@ -335,6 +342,7 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
     };
     state.highlightsData = { items: [], truncated: false };
     state.quotesData = { hits: [], hasMore: false, capped: false };
+    state.meetingsData = [];
   });
 
   const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -408,16 +416,17 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
     });
     expect(state.rpcCalls).toHaveLength(0);
 
-    // Explicit submit fires exactly 4 bounded parallel RPCs.
+    // Explicit submit fires exactly 5 bounded parallel RPCs (4 knowledge sources + meetings.list metadata).
     await act(async () => {
       submitForm(form);
       await flushMicrotasks();
     });
-    expect(state.rpcCalls).toHaveLength(4);
+    expect(state.rpcCalls).toHaveLength(5);
     expect(state.rpcCalls.map((c) => c.route).sort()).toEqual([
       'meetings.actionItems.openList',
       'meetings.decisions.list',
       'meetings.highlight.listReel',
+      'meetings.list',
       'meetings.search',
     ]);
 
@@ -432,14 +441,14 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
     );
     expect(jumpHrefs).toContain(`/acme/meetings/${M1}?tab=summary`);
     expect(jumpHrefs).toContain(`/acme/meetings/${M2}?tab=summary`);
-    expect(jumpHrefs).toContain(`/acme/meetings/${M1}?tab=transcript&hl=${HL1}&clip=90-110`);
-    expect(jumpHrefs).toContain(`/acme/meetings/${M3}?seg=${SEG1}`);
+    expect(jumpHrefs).toContain(`/acme/meetings/${M1}?tab=transcript&hl=${HL1}&clip=90-110&t=90`);
+    expect(jumpHrefs).toContain(`/acme/meetings/${M3}?seg=${SEG1}&t=45`);
 
     // Client-side artifact filter chips filter without firing any extra RPCs.
     await act(async () => {
       clickNode(view.container.querySelector('[data-testid="knowledge-filter-payment_promise"]'));
     });
-    expect(state.rpcCalls).toHaveLength(4);
+    expect(state.rpcCalls).toHaveLength(5);
     expect(view.container.querySelector('[data-testid="knowledge-filter-payment_promise"]')?.getAttribute('aria-pressed')).toBe('true');
     const filteredItems = view.container.querySelectorAll('[data-testid="knowledge-hit-item"]');
     expect(filteredItems.length).toBeGreaterThanOrEqual(2);
@@ -476,12 +485,13 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
     expect(view.container.querySelectorAll('[data-testid="knowledge-hit-item"]')).toHaveLength(5);
     expect(view.container.textContent).toContain('Khách hẹn thanh toán');
 
-    // Simulate access revocation on refetch: all 4 queries fail -> stale hits vanish and cache data becomes undefined.
+    // Simulate access revocation on refetch: all 5 queries fail -> stale hits vanish and cache data becomes undefined.
     state.errors = {
       decisions: new Error('Forbidden'),
       actions: new Error('Forbidden'),
       highlights: new Error('Forbidden'),
       quotes: new Error('Forbidden'),
+      meetings: new Error('Forbidden'),
     };
     await act(async () => {
       await state.queryClient.invalidateQueries();
@@ -497,7 +507,7 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
     }
 
     // Switching org slug resets state cleanly with 0 leaks from org-a.
-    state.errors = { decisions: null, actions: null, highlights: null, quotes: null };
+    state.errors = { decisions: null, actions: null, highlights: null, quotes: null, meetings: null };
     await view.render(<MeetingKnowledgeWorkbench slug="org-b" role="member" />);
     await flushMicrotasks();
     expect(view.container.querySelector('[data-testid="knowledge-idle-state"]')).not.toBeNull();
@@ -513,7 +523,7 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
     await flushMicrotasks();
 
     expect(view.container.querySelector('[data-testid="knowledge-filter-decision"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(state.rpcCalls).toHaveLength(4);
+    expect(state.rpcCalls).toHaveLength(5);
 
     // Navigate within the same org to a different query & filter tab.
     await view.render(
@@ -523,7 +533,7 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
 
     expect(view.container.querySelector('[data-testid="knowledge-search-input"]')?.value).toBe('chiet khau');
     expect(view.container.querySelector('[data-testid="knowledge-filter-payment_promise"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(state.rpcCalls).toHaveLength(8);
+    expect(state.rpcCalls).toHaveLength(10);
   });
 
   it('copies plain-text brief with AI off, caps Compile Reel at 50 meetings, and excludes draft hits from Vy synthesis', async () => {

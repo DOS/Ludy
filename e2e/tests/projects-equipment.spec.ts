@@ -134,6 +134,9 @@ test('Wave 43B Slice 2 E2E: equipment catalog, check-out, condition photo, retur
   await expect(page.getByTestId('project-equipment-panel')).toBeVisible();
   await expect(page.getByTestId('equipment-kpi-strip')).toBeVisible();
   await expect(page.getByTestId('equipment-advisor-slot')).toBeAttached();
+  await expect(page.getByTestId('project-equipment-vy-card')).toBeVisible();
+  await expect(page.getByTestId('equipment-vy-idle-hint')).toBeVisible();
+  await expect(page.getByTestId('equipment-vy-surface')).toHaveCount(0);
 
   // 3) Create an equipment asset in the org catalog
   await page.getByTestId('equipment-asset-create-btn').click();
@@ -229,7 +232,20 @@ test('Wave 43B Slice 2 E2E: equipment catalog, check-out, condition photo, retur
   await expect(cancelDialog).toBeHidden();
   await expect(page.getByTestId('equipment-kpi-active')).toContainText('0');
 
-  // 9) Non-manager colleague RBAC & rate redaction check
+  // 8b) Wave 43B S3: Click-only @Vy Equipment Advisor smoke (manager analyze + proposal apply)
+  // Checkout 1 returned without a return photo -> triggers missing_return_photo finding + proposal
+  await expect(page.getByTestId('equipment-vy-surface')).toHaveCount(0);
+  await page.getByTestId('equipment-vy-advise-btn').click();
+  await expect(page.getByTestId('equipment-vy-surface')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('equipment-vy-human-approval-notice')).toBeVisible();
+  await expect(page.getByTestId('equipment-vy-findings')).toBeVisible();
+  const firstApplyBtn = page.locator('[data-testid^="equipment-vy-apply-btn-"]').first();
+  if ((await firstApplyBtn.count()) > 0) {
+    await firstApplyBtn.click();
+    await expect(page.getByTestId('equipment-vy-action-notice')).toBeVisible({ timeout: 15_000 });
+  }
+
+  // 9) Non-manager colleague RBAC & rate redaction check (including click-only advisor)
   const memberPage = await signInColleague(browser, slug, newEmail('proj-w43b-member'), 'member');
   const memberConsoleErrors: string[] = [];
   memberPage.on('console', (msg) => {
@@ -244,6 +260,13 @@ test('Wave 43B Slice 2 E2E: equipment catalog, check-out, condition photo, retur
     await expect(memberPage.getByTestId('equipment-asset-create-btn')).toHaveCount(0);
     await expect(memberPage.getByTestId('equipment-checkout-return-btn')).toHaveCount(0);
     await expect(memberPage.getByTestId('equipment-kpi-rental-spend')).not.toContainText('500.000');
+
+    await expect(memberPage.getByTestId('project-equipment-vy-card')).toBeVisible();
+    await expect(memberPage.getByTestId('equipment-vy-surface')).toHaveCount(0);
+    await memberPage.getByTestId('equipment-vy-advise-btn').click();
+    await expect(memberPage.getByTestId('equipment-vy-surface')).toBeVisible({ timeout: 15_000 });
+    await expect(memberPage.getByTestId('equipment-vy-rental-redacted-notice')).toBeVisible();
+    await expect(memberPage.locator('[data-testid^="equipment-vy-apply-btn-"]')).toHaveCount(0);
     expect(memberConsoleErrors).toEqual([]);
   } finally {
     await memberPage.close();
