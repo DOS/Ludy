@@ -47759,6 +47759,14 @@ export const vi = {
       proposalAppliedPunchBadge: 'Đã thêm lỗi nháp',
       proposalAppliedTaskToast: 'Đã tạo công việc khắc phục trong dự án từ đề xuất đã chọn.',
       proposalAppliedPunchToast: 'Đã thêm hạng mục lỗi nháp mới trong danh sách nghiệm thu dự án.',
+      proposalSeverityLabel: 'Mức độ lỗi',
+      proposalLocationLabel: 'Vị trí',
+      proposalDescriptionLabel: 'Nội dung sẽ lưu',
+      punchSeverities: {
+        critical: 'Nghiêm trọng',
+        major: 'Quan trọng',
+        minor: 'Nhẹ',
+      },
       severities: {
         critical: 'Nghiêm trọng',
         warn: 'Cảnh báo',

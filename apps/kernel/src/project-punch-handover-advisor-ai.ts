@@ -102,39 +102,61 @@ export async function prepareProjectPunchHandoverAdvisor(
   locale: 'vi' | 'en' = source.locale,
   options?: PrepareProjectPunchHandoverAdvisorOptions,
 ): Promise<ProjectPunchHandoverAdvisorResult> {
-  // Prioritize critical-finding targets first, then other finding/proposal targets within prompt caps
-  const criticalPunchIds = new Set<string>();
-  const criticalHandoverIds = new Set<string>();
-  const referencedPunchIds = new Set<string>();
-  const referencedHandoverIds = new Set<string>();
-  for (const f of source.deterministicFindings) {
+  // Prioritize critical-finding targets in exact deterministicFindings order so required verifier targets
+  // are never dropped by prompt truncation caps, then other finding/proposal targets, then remaining rows.
+  const criticalPunchOrder = new Map<string, number>();
+  const criticalHandoverOrder = new Map<string, number>();
+  const referencedPunchOrder = new Map<string, number>();
+  const referencedHandoverOrder = new Map<string, number>();
+  source.deterministicFindings.forEach((f, idx) => {
     if (f.punchItemId) {
-      referencedPunchIds.add(f.punchItemId);
-      if (f.severity === 'critical') criticalPunchIds.add(f.punchItemId);
+      if (!referencedPunchOrder.has(f.punchItemId)) referencedPunchOrder.set(f.punchItemId, idx);
+      if (f.severity === 'critical' && !criticalPunchOrder.has(f.punchItemId)) {
+        criticalPunchOrder.set(f.punchItemId, idx);
+      }
     }
     if (f.handoverId) {
-      referencedHandoverIds.add(f.handoverId);
-      if (f.severity === 'critical') criticalHandoverIds.add(f.handoverId);
+      if (!referencedHandoverOrder.has(f.handoverId)) referencedHandoverOrder.set(f.handoverId, idx);
+      if (f.severity === 'critical' && !criticalHandoverOrder.has(f.handoverId)) {
+        criticalHandoverOrder.set(f.handoverId, idx);
+      }
     }
-  }
-  for (const p of source.deterministicProposals) {
-    if (p.punchItemId) referencedPunchIds.add(p.punchItemId);
-    if (p.handoverId) referencedHandoverIds.add(p.handoverId);
-  }
+  });
+  const proposalBaseOffset = source.deterministicFindings.length;
+  source.deterministicProposals.forEach((p, idx) => {
+    if (p.punchItemId && !referencedPunchOrder.has(p.punchItemId)) {
+      referencedPunchOrder.set(p.punchItemId, proposalBaseOffset + idx);
+    }
+    if (p.handoverId && !referencedHandoverOrder.has(p.handoverId)) {
+      referencedHandoverOrder.set(p.handoverId, proposalBaseOffset + idx);
+    }
+  });
+
+  const priorityRank = (
+    id: string,
+    criticalOrder: Map<string, number>,
+    referencedOrder: Map<string, number>,
+  ): [number, number] => {
+    const critIdx = criticalOrder.get(id);
+    if (critIdx !== undefined) return [0, critIdx];
+    const refIdx = referencedOrder.get(id);
+    if (refIdx !== undefined) return [1, refIdx];
+    return [2, Number.MAX_SAFE_INTEGER];
+  };
 
   const promptPunchItems = [...source.punchItems]
     .sort((a, b) => {
-      const ar = criticalPunchIds.has(a.id) ? 0 : referencedPunchIds.has(a.id) ? 1 : 2;
-      const br = criticalPunchIds.has(b.id) ? 0 : referencedPunchIds.has(b.id) ? 1 : 2;
-      return ar - br;
+      const [aTier, aOrd] = priorityRank(a.id, criticalPunchOrder, referencedPunchOrder);
+      const [bTier, bOrd] = priorityRank(b.id, criticalPunchOrder, referencedPunchOrder);
+      return aTier - bTier || aOrd - bOrd;
     })
     .slice(0, PROJECT_PUNCH_HANDOVER_ADVISOR_PROMPT_PUNCH_ITEMS_CAP);
 
   const promptHandovers = [...source.handovers]
     .sort((a, b) => {
-      const ar = criticalHandoverIds.has(a.id) ? 0 : referencedHandoverIds.has(a.id) ? 1 : 2;
-      const br = criticalHandoverIds.has(b.id) ? 0 : referencedHandoverIds.has(b.id) ? 1 : 2;
-      return ar - br;
+      const [aTier, aOrd] = priorityRank(a.id, criticalHandoverOrder, referencedHandoverOrder);
+      const [bTier, bOrd] = priorityRank(b.id, criticalHandoverOrder, referencedHandoverOrder);
+      return aTier - bTier || aOrd - bOrd;
     })
     .slice(0, PROJECT_PUNCH_HANDOVER_ADVISOR_PROMPT_HANDOVERS_CAP);
 

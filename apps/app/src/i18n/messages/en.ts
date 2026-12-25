@@ -47727,6 +47727,14 @@ export const en = {
       proposalAppliedPunchBadge: 'Draft snag added',
       proposalAppliedTaskToast: 'Created remediation task in the project from the approved proposal.',
       proposalAppliedPunchToast: 'Added draft punch-list item to the project from the approved proposal.',
+      proposalSeverityLabel: 'Snag severity',
+      proposalLocationLabel: 'Location',
+      proposalDescriptionLabel: 'Content to save',
+      punchSeverities: {
+        critical: 'Critical',
+        major: 'Major',
+        minor: 'Minor',
+      },
       severities: {
         critical: 'Critical',
         warn: 'Warning',

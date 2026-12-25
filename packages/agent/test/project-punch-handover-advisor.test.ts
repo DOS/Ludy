@@ -365,6 +365,11 @@ describe('project-punch-handover-advisor (@Vy Wave 42B S3)', () => {
     });
     expect(verifyProjectPunchHandoverAdvisorOutput(autonomousClaim, input)).toBeNull();
 
+    const autonomousUnaccentedVi = makeValidModelOutput({
+      summary: 'Toi da tu ky bien ban HO-001 va tu dong xoa loi.',
+    });
+    expect(verifyProjectPunchHandoverAdvisorOutput(autonomousUnaccentedVi, input)).toBeNull();
+
     const autonomousEn = makeValidModelOutput({
       summary: 'I have signed the handover HO-001 and marked it verified.',
     });
@@ -389,6 +394,30 @@ describe('project-punch-handover-advisor (@Vy Wave 42B S3)', () => {
       summary: 'Còn 99 lỗi nghiêm trọng chưa được xử lý trong dự án.',
     });
     expect(verifyProjectPunchHandoverAdvisorOutput(ungroundedNumber, input)).toBeNull();
+  });
+
+  it('omits raw clientName and fail-closed redacts street addresses before prompt construction', () => {
+    const base = makeInput();
+    const prompt = buildProjectPunchHandoverAdvisorUserPrompt({
+      ...base,
+      punchItems: [
+        {
+          ...base.punchItems[0]!,
+          location: '123 Main Street, District 1',
+        },
+      ],
+      handovers: [
+        {
+          ...base.handovers[0]!,
+          clientName: 'John Smith',
+          scopeSummary: 'Deliver interior package at 123 Main Street',
+        },
+      ],
+    });
+    expect(prompt).not.toContain('John Smith');
+    expect(prompt).toContain('hasClientName=yes');
+    expect(prompt).not.toContain('123 Main Street');
+    expect(prompt).toContain('[REDACTED]');
   });
 
   it('rejects target-flag mismatch (handover-only flag paired with punchItemId only)', () => {

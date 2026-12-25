@@ -358,6 +358,12 @@ describe('ProjectPunchHandoverAdvisor (#12815 Wave 42B S3)', () => {
     );
     expect(memberHtml).toContain('data-testid="project-punch-handover-vy-card"');
     expect(memberHtml).toContain('data-testid="punch-handover-vy-member-readonly-hint"');
+    expect(memberHtml).toContain('data-testid="punch-handover-vy-proposal-payload-proposal-1"');
+    expect(memberHtml).toContain('data-testid="punch-handover-vy-proposal-severity-proposal-1"');
+    expect(memberHtml).toContain('data-testid="punch-handover-vy-proposal-location-proposal-1"');
+    expect(memberHtml).toContain('data-testid="punch-handover-vy-proposal-description-proposal-1"');
+    expect(memberHtml).toContain('Tầng 2 - WC');
+    expect(memberHtml).toContain('Xử lý thấm trần và chụp ảnh nghiệm thu sau sửa.');
     expect(memberHtml).not.toContain('punch-handover-vy-apply-btn-');
     expect(memberHtml).toContain('min-h-11');
   });

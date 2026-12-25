@@ -66,6 +66,14 @@ function severityBadgeVariant(
   return 'secondary';
 }
 
+function punchSeverityBadgeVariant(
+  severity: ProjectPunchHandoverAdvisorProposal['severity'],
+): 'destructive' | 'warning' | 'secondary' {
+  if (severity === 'critical') return 'destructive';
+  if (severity === 'major') return 'warning';
+  return 'secondary';
+}
+
 function priorityBadgeVariant(
   priority: ProjectPunchHandoverAdvisorPriority,
 ): 'destructive' | 'warning' | 'outline' {
@@ -489,6 +497,19 @@ export function ProjectPunchHandoverAdvisor({
         return t('severities.warn');
       case 'info':
         return t('severities.info');
+    }
+  };
+
+  const punchSeverityLabel = (
+    severity: ProjectPunchHandoverAdvisorProposal['severity'],
+  ): string => {
+    switch (severity) {
+      case 'critical':
+        return t('punchSeverities.critical');
+      case 'major':
+        return t('punchSeverities.major');
+      case 'minor':
+        return t('punchSeverities.minor');
     }
   };
 
@@ -916,6 +937,44 @@ export function ProjectPunchHandoverAdvisor({
                               )}
                             </div>
                             <p className="text-xs text-muted-foreground">{proposal.rationale}</p>
+                            <div
+                              className="space-y-1 rounded border border-border bg-muted/30 px-2.5 py-2 text-xs"
+                              data-testid={`punch-handover-vy-proposal-payload-${proposal.id}`}
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium text-foreground">
+                                  {t('proposalSeverityLabel')}:
+                                </span>
+                                <Badge
+                                  variant={punchSeverityBadgeVariant(proposal.severity)}
+                                  data-testid={`punch-handover-vy-proposal-severity-${proposal.id}`}
+                                >
+                                  {punchSeverityLabel(proposal.severity)}
+                                </Badge>
+                                {proposal.location.trim().length > 0 && (
+                                  <span
+                                    className="text-muted-foreground"
+                                    data-testid={`punch-handover-vy-proposal-location-${proposal.id}`}
+                                  >
+                                    <span className="font-medium text-foreground">
+                                      {t('proposalLocationLabel')}:
+                                    </span>{' '}
+                                    {proposal.location}
+                                  </span>
+                                )}
+                              </div>
+                              {proposal.description.trim().length > 0 && (
+                                <p
+                                  className="text-foreground"
+                                  data-testid={`punch-handover-vy-proposal-description-${proposal.id}`}
+                                >
+                                  <span className="font-medium">
+                                    {t('proposalDescriptionLabel')}:
+                                  </span>{' '}
+                                  {proposal.description}
+                                </p>
+                              )}
+                            </div>
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                               {proposal.flagCodes.map((code) => (
                                 <Badge key={code} variant={flagBadgeVariant(code)}>

@@ -294,10 +294,12 @@ const VN_PHONE_LEAK_RE =
   /(?<![\p{L}\p{N}.+-])(?:\(\+84\)|\+84|84|0)[ .-]?(?:(?:3|5|7|8|9)\d(?:[ .-]?\d){7}|2\d(?:[ .-]?\d){7,9})(?![\p{L}\p{N}-]|\.\d)/u;
 const INTL_PHONE_LEAK_RE =
   /(?<![\p{L}\p{N}])(?:\+\d{1,3}[\s.-]?(?:\(\d{1,4}\)[\s.-]?)?\d(?:[\s.-]?\d){6,13}|\(\d{2,4}\)[\s.-]?\d{3,4}[\s.-]?\d{3,4}|\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b)(?![\p{L}\p{N}])/u;
+const STREET_ADDRESS_LEAK_RE =
+  /(?:(?<![\p{L}\p{N}])\d{1,5}(?:[/-]\d{1,4})?[A-Za-z]?\s+(?:[\p{L}\p{N}.-]+\s+){1,4}(?:street|st\.?|avenue|ave\.?|road|rd\.?|boulevard|blvd\.?|lane|ln\.?|drive|dr\.?|way|court|ct\.?|alley|h[eẻ]m|ng[oõ])(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:s[ốo]\s+nh[àa]|s[ốo]\s+\d{1,5}(?:[/-]\d{1,4})?[A-Za-z]?\s+(?:[đd][ưu][ờo]ng|ph[ốo])|[đd][ưu][ờo]ng\s+[\p{L}\p{N}.-]+(?:\s+[\p{L}\p{N}.-]+){0,3},?\s+(?:ph[ưu][ờo]ng|qu[ậa]n|huy[ệe]n|tp\.?|th[àa]nh\s+ph[ốo]))(?![\p{L}\p{N}]))/iu;
 const COWORKER_FORBIDDEN_ROLE_RE =
   /(?<![\p{L}\p{N}])(?:trợ\s+lý|tro\s+ly|assistant|chatbot|hỏi\s+vy|hoi\s+vy|hỏi\s+ly|hoi\s+ly|hỏi\s+uy|hoi\s+uy|hỏi\s+dy|hoi\s+dy|hỏi\s+my|hoi\s+my|hỏi\s+ty|hoi\s+ty)(?![\p{L}\p{N}])/iu;
 const HANDOVER_AUTONOMOUS_CLAIM_RE =
-  /(?:(?:^|[.!?;]\s*|(?:vy|t[ôo]i|m[ìi]nh|em|ch[úu]ng\s+t[ôo]i|h[ệe]\s+th[ốo]ng|ai|agent)\s+)[đd][ãa]\s+(?:t[ựu]\s+[đd][ộo]ng\s+)?(?:k[ýy]\s+(?:bi[êe]n\s+b[ảa]n|b[àa]n\s+giao|nghi[ệe]m\s+thu)|x[áa]c\s+nh[ậa]n\s+k[ýy]|chuy[ểe]n\s+(?:s[ẵa]n\s+s[àa]ng|sang\s+s[ẵa]n\s+s[àa]ng|[đd][ãa]\s+nghi[ệe]m\s+thu)|nghi[ệe]m\s+thu\s+xong|mi[ễe]n\s+tr[ựu]|h[ủu]y\s+(?:bi[êe]n\s+b[ảa]n|b[àa]n\s+giao)|x[óo]a\s+(?:h[ạa]ng\s+m[uụ]c|l[ỗo]i|bi[êe]n\s+b[ảa]n)|t[ạa]o\s+(?:c[ôo]ng\s+vi[ệe]c|task|h[ạa]ng\s+m[uụ]c\s+l[ỗo]i|chi\s+ph[íi]|phi[ếe]u\s+chi)|duy[ệe]t|ph[êe]\s+duy[ệe]t|thanh\s+to[áa]n|chuy[ểe]n\s+kho[ảa]n|g[ửu]i\s+(?:email|tin\s+nh[ắa]n|bi[êe]n\s+b[ảa]n))|[đd][ãa]\s+t[ựu]\s+[đd][ộo]ng\s+(?:k[ýy]|x[áa]c\s+nh[ậa]n|nghi[ệe]m\s+thu|mi[ễe]n\s+tr[ựu]|h[ủu]y|x[óo]a|t[ạa]o|duy[ệe]t|ph[êe]\s+duy[ệe]t|thanh\s+to[áa]n|chuy[ểe]n\s+kho[ảa]n|g[ửu]i)|(?:(?:^|[.!?;]\s*|(?:i|we|vy|the\s+system|ai|agent)\s+)(?:have|has)\s+(?:automatically\s+)?(?:signed\s+(?:the\s+)?handover|voided\s+(?:the\s+)?handover|marked\s+(?:the\s+)?handover\s+ready|verified\s+(?:the\s+)?(?:punch|snag)|waived\s+(?:the\s+)?(?:punch|snag)|deleted\s+(?:the\s+)?(?:punch|snag|handover)|created\s+(?:the\s+)?(?:tasks?|punch\s+items?|expenses?)|approved|paid|disbursed|transferred|sent\s+(?:the\s+)?(?:email|message|handover)))|(?:have|has)\s+automatically\s+(?:signed|voided|marked|verified|waived|deleted|created|approved|paid|disbursed|transferred|sent))/iu;
+  /(?:(?:^|[.!?;]\s*|(?:vy|t[ôo]i|m[ìi]nh|em|ch[úu]ng\s+t[ôo]i|h[ệe]\s+th[ốo]ng|ai|agent)\s+)[đd][ãa]\s+(?:t[ựu]\s+(?:[đd][ộo]ng\s+)?)?(?:k[ýy]\s+(?:bi[êe]n\s+b[ảa]n|b[àa]n\s+giao|nghi[ệe]m\s+thu)|x[áa]c\s+nh[ậa]n\s+k[ýy]|chuy[ểe]n\s+(?:s[ẵa]n\s+s[àa]ng|sang\s+s[ẵa]n\s+s[àa]ng|[đd][ãa]\s+nghi[ệe]m\s+thu)|nghi[ệe]m\s+thu\s+xong|mi[ễe]n\s+tr[ựu]|h[ủu]y\s+(?:bi[êe]n\s+b[ảa]n|b[àa]n\s+giao)|x[óo]a\s+(?:h[ạa]ng\s+m[uụ]c|l[ỗo]i|bi[êe]n\s+b[ảa]n)|t[ạa]o\s+(?:c[ôo]ng\s+vi[ệe]c|task|h[ạa]ng\s+m[uụ]c\s+l[ỗo]i|chi\s+ph[íi]|phi[ếe]u\s+chi)|duy[ệe]t|ph[êe]\s+duy[ệe]t|thanh\s+to[áa]n|chuy[ểe]n\s+kho[ảa]n|g[ửu]i\s+(?:email|tin\s+nh[ắa]n|bi[êe]n\s+b[ảa]n))|[đd][ãa]\s+t[ựu]\s+(?:[đd][ộo]ng\s+)?(?:k[ýy]|x[áa]c\s+nh[ậa]n|nghi[ệe]m\s+thu|mi[ễe]n\s+tr[ựu]|h[ủu]y|x[óo]a|t[ạa]o|duy[ệe]t|ph[êe]\s+duy[ệe]t|thanh\s+to[áa]n|chuy[ểe]n\s+kho[ảa]n|g[ửu]i)|(?:(?:^|[.!?;]\s*|(?:i|we|vy|the\s+system|ai|agent)\s+)(?:have|has)\s+(?:automatically\s+)?(?:signed\s+(?:the\s+)?handover|voided\s+(?:the\s+)?handover|marked\s+(?:the\s+)?handover\s+ready|verified\s+(?:the\s+)?(?:punch|snag)|waived\s+(?:the\s+)?(?:punch|snag)|deleted\s+(?:the\s+)?(?:punch|snag|handover)|created\s+(?:the\s+)?(?:tasks?|punch\s+items?|expenses?)|approved|paid|disbursed|transferred|sent\s+(?:the\s+)?(?:email|message|handover)))|(?:have|has)\s+automatically\s+(?:signed|voided|marked|verified|waived|deleted|created|approved|paid|disbursed|transferred|sent))/iu;
 
 function hasPiiLeak(text: string, safeIdentifierCodes: readonly string[] = []): boolean {
   const obfuscatedCheckText =
@@ -309,15 +311,25 @@ function hasPiiLeak(text: string, safeIdentifierCodes: readonly string[] = []): 
     BANK_LEAK_RE.test(text) ||
     VN_PHONE_LEAK_RE.test(text) ||
     INTL_PHONE_LEAK_RE.test(text) ||
+    STREET_ADDRESS_LEAK_RE.test(text) ||
     hasAddress(text) ||
     hasObfuscatedContactOrLink(obfuscatedCheckText)
   );
 }
 
-function scrubUntrustedForPrompt(raw: string | null | undefined, maxLen: number): string {
+function scrubUntrustedForPrompt(
+  raw: string | null | undefined,
+  maxLen: number,
+  safeIdentifierCodes: readonly string[] = [],
+): string {
   if (!raw) return '';
   const stripped = stripInvisibleFormat(stripStealthControls(raw));
-  return escapePromptFences(plainLine(stripped, maxLen));
+  const cleaned = plainLine(stripped, maxLen);
+  if (!cleaned) return '';
+  if (UUID_LEAK_RE.test(cleaned) || hasPiiLeak(cleaned, safeIdentifierCodes)) {
+    return '[REDACTED]';
+  }
+  return escapePromptFences(cleaned);
 }
 
 function safeDeterministicText(
@@ -579,12 +591,22 @@ export function projectPunchHandoverAdvisorPrompt(
   input: ProjectPunchHandoverAdvisorAgentInput,
 ): string {
   const { stats } = input;
+  const safeCodes: string[] = [];
+  for (const p of input.punchItems.slice(0, PROJECT_PUNCH_HANDOVER_ADVISOR_PROMPT_PUNCH_ITEMS_CAP)) {
+    const code = safeDeterministicText(p.code, '', 64);
+    if (code && !hasPiiLeak(code)) safeCodes.push(code);
+  }
+  for (const h of input.handovers.slice(0, PROJECT_PUNCH_HANDOVER_ADVISOR_PROMPT_HANDOVERS_CAP)) {
+    const num = safeDeterministicText(h.handoverNumber, '', 64);
+    if (num && !hasPiiLeak(num)) safeCodes.push(num);
+  }
+
   const punchLines = input.punchItems
     .slice(0, PROJECT_PUNCH_HANDOVER_ADVISOR_PROMPT_PUNCH_ITEMS_CAP)
     .map((p) =>
       [
         `punchItemId=${p.id}`,
-        `code=${scrubUntrustedForPrompt(p.code, 64)}`,
+        `code=${scrubUntrustedForPrompt(p.code, 64, safeCodes)}`,
         `severity=${p.severity}`,
         `status=${p.status}`,
         `assignee=${p.hasAssignee ? 'yes' : 'no'}`,
@@ -592,11 +614,11 @@ export function projectPunchHandoverAdvisorPrompt(
         `dueDate=${p.dueDate ?? 'none'}`,
         `overdue=${p.isOverdue ? `yes(${p.daysOverdue}d)` : 'no'}`,
         `photos=before:${p.beforePhotoCount},after:${p.afterPhotoCount},verify:${p.verificationPhotoCount},total:${p.totalPhotoCount}`,
-        `location=${scrubUntrustedForPrompt(p.location, 120) || '(none)'}`,
-        `title=${scrubUntrustedForPrompt(p.title, 140)}`,
-        `description=${scrubUntrustedForPrompt(p.description, 160) || '(none)'}`,
-        `resolutionNote=${scrubUntrustedForPrompt(p.resolutionNote, 140) || '(none)'}`,
-        `captions=${p.photoCaptions.length > 0 ? p.photoCaptions.map((c) => scrubUntrustedForPrompt(c, 80)).join('; ') : '(none)'}`,
+        `location=${scrubUntrustedForPrompt(p.location, 120, safeCodes) || '(none)'}`,
+        `title=${scrubUntrustedForPrompt(p.title, 140, safeCodes)}`,
+        `description=${scrubUntrustedForPrompt(p.description, 160, safeCodes) || '(none)'}`,
+        `resolutionNote=${scrubUntrustedForPrompt(p.resolutionNote, 140, safeCodes) || '(none)'}`,
+        `captions=${p.photoCaptions.length > 0 ? p.photoCaptions.map((c) => scrubUntrustedForPrompt(c, 80, safeCodes)).join('; ') : '(none)'}`,
       ].join(' | '),
     );
 
@@ -605,16 +627,16 @@ export function projectPunchHandoverAdvisorPrompt(
     .map((h) =>
       [
         `handoverId=${h.id}`,
-        `number=${scrubUntrustedForPrompt(h.handoverNumber, 64)}`,
+        `number=${scrubUntrustedForPrompt(h.handoverNumber, 64, safeCodes)}`,
         `status=${h.status}`,
         `handoverDate=${h.handoverDate}`,
         `portalVisible=${h.portalVisible ? 'yes' : 'no'}`,
         `openCriticalAck=${h.openCriticalAcknowledged ? 'yes' : 'no'}`,
         `eSignLinked=${h.hasSignEnvelope ? 'yes' : 'no'}`,
         `daysWaiting=${h.daysWaiting}`,
-        `clientName=${scrubUntrustedForPrompt(h.clientName, 120) || '(none)'}`,
-        `title=${scrubUntrustedForPrompt(h.title, 140)}`,
-        `scope=${scrubUntrustedForPrompt(h.scopeSummary, 160) || '(none)'}`,
+        `hasClientName=${h.clientName.trim().length > 0 ? 'yes' : 'no'}`,
+        `title=${scrubUntrustedForPrompt(h.title, 140, safeCodes)}`,
+        `scope=${scrubUntrustedForPrompt(h.scopeSummary, 160, safeCodes) || '(none)'}`,
       ].join(' | '),
     );
 
@@ -625,17 +647,17 @@ export function projectPunchHandoverAdvisorPrompt(
         `severity=${f.severity}`,
         `flagCode=${f.flagCode}`,
         `punchItemId=${f.punchItemId ?? 'null'}`,
-        `punchCode=${f.punchItemCode ? scrubUntrustedForPrompt(f.punchItemCode, 64) : 'none'}`,
+        `punchCode=${f.punchItemCode ? scrubUntrustedForPrompt(f.punchItemCode, 64, safeCodes) : 'none'}`,
         `handoverId=${f.handoverId ?? 'null'}`,
-        `handoverNumber=${f.handoverNumber ? scrubUntrustedForPrompt(f.handoverNumber, 64) : 'none'}`,
-        `title=${scrubUntrustedForPrompt(f.title, 140)}`,
+        `handoverNumber=${f.handoverNumber ? scrubUntrustedForPrompt(f.handoverNumber, 64, safeCodes) : 'none'}`,
+        `title=${scrubUntrustedForPrompt(f.title, 140, safeCodes)}`,
       ].join(' | '),
     );
 
   return [
     `Locale: ${input.locale}`,
     `As-of date: ${input.asOfDate} | Deterministic verdict: ${input.verdict}`,
-    `Project name (untrusted inside fence):\n<<<\n${scrubUntrustedForPrompt(input.projectName, 140) || 'Project'}\n>>>`,
+    `Project name (untrusted inside fence):\n<<<\n${scrubUntrustedForPrompt(input.projectName, 140, safeCodes) || 'Project'}\n>>>`,
     `Verified stats: totalPunchItems=${stats.totalPunchItems}, openPunch=${stats.openPunchCount}, openCritical=${stats.openCriticalCount}, openMajor=${stats.openMajorCount}, openMinor=${stats.openMinorCount}, readyForVerify=${stats.readyForVerifyCount}, verified=${stats.verifiedCount}, waived=${stats.waivedCount}, missingVerificationPhotos=${stats.missingVerificationPhotoCount}, overdueSnags=${stats.overdueSnagCount}, unassignedOpen=${stats.unassignedOpenCount}, totalHandovers=${stats.totalHandoverCount}, draftHandovers=${stats.draftHandoverCount}, unsignedReadyHandovers=${stats.unsignedReadyHandoverCount}, signedHandovers=${stats.signedHandoverCount}, criticalFindings=${stats.criticalCount}, warnFindings=${stats.warnCount}, infoFindings=${stats.infoCount}`,
     `Deterministic flags (verifiedFlagCodes MUST match this exact set): ${JSON.stringify(input.verifiedFlagCodes)}`,
     `Deterministic findings (use these exact punchItemId and handoverId values):\n<<<\n${findingLines.length > 0 ? findingLines.join('\n') : '(none)'}\n>>>`,
