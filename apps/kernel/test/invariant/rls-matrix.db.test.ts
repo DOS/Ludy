@@ -5595,11 +5595,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           },
           {
             table: 'ludy_finance.supplier_payment',
-            values: { org_id: o.id, id: payment, party_id: o.party, purchase_document_id: o.document, amount: '100000.0000', currency: 'VND', bank_account_id: account, number_hash: hash, hash_key_id: 'k1', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z' },
+            values: { org_id: o.id, id: payment, party_id: o.party, purchase_document_id: o.document, amount: '110.0000', currency: 'VND', bank_account_id: account, number_hash: hash, hash_key_id: 'k1', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z' },
           },
           {
             table: 'ludy_finance.disbursement_batch',
-            values: { org_id: o.id, id: batch, provider: 'disbursement_sandbox', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z', total_amount: '100000.0000', currency: 'VND', status: 'queued' },
+            values: { org_id: o.id, id: batch, provider: 'disbursement_sandbox', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z', total_amount: '110.0000', currency: 'VND', status: 'queued' },
           },
         ],
         row: {
@@ -5609,7 +5609,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           supplier_payment_id: payment,
           purchase_document_id: o.document,
           idempotency_key: `LUDY-${hex64().slice(0, 24)}`,
-          amount: '100000.0000',
+          amount: '110.0000',
           status: 'queued',
         },
       };
