@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure cross-meeting Knowledge Search Workbench model (#12524): unifies Decisions, Open Actions,
-// Payment Promises (via @ludy/kernel-contract), Highlights, and Transcript Quotes with Vietnamese
-// diacritic-folded matching, direct meeting jump links, capped Highlight Reel scope (50),
-// deterministic plain-text brief export (AI off), and ADR-0047 draft-excluded Vy synthesis prompts.
+// Pure cross-meeting Knowledge Search Workbench model (#12524, upgraded for Initiative 4K-1 #12968):
+// unifies Decisions, Open Actions, Payment Promises (via @ludy/kernel-contract), Highlights,
+// Transcript Quotes, and opt-in personal Marked Moments with Vietnamese diacritic-folded matching,
+// Customer/Deal/Project entity pills & filter, direct audio-second jump links (?t=), capped Highlight
+// Reel scope (50), deterministic plain-text brief export (AI off), and ADR-0047 draft-excluded Vy synthesis prompts.
 import {
   DECISIONS_PAGE_MAX,
   HIGHLIGHT_REEL_LIMIT_MAX,
@@ -12,10 +13,19 @@ import {
   isPayPromiseLine,
   type DecisionRegisterRow,
   type HighlightReelItem,
+  type MeetingListItem,
+  type MeetingListLink,
+  type MeetingListLinkKind,
   type MeetingSearchHit,
   type OpenActionItemRow,
 } from '@ludy/kernel-contract';
 import { formatClipParam, formatClipTimestamp, sanitizeClipText } from './meeting-clips.ts';
+import { parseDeepLinkSeconds } from './meeting-instant-search-highlight.ts';
+import {
+  extractLiveMomentMarkers,
+  getParsedMarkerCategoryLabel,
+  type ParsedLiveMarkerCategory,
+} from './meeting-live-markers.ts';
 import { scrubIds } from './meeting-series-workbench.ts';
 import { foldWord } from './search-fold.ts';
 
@@ -25,10 +35,11 @@ export const KNOWLEDGE_ARTIFACT_TYPES = [
   'payment_promise',
   'highlight',
   'quote',
+  'moment',
 ] as const;
 export type KnowledgeArtifactType = (typeof KNOWLEDGE_ARTIFACT_TYPES)[number];
 
-export const KNOWLEDGE_SOURCE_TYPES = ['decision', 'action', 'highlight', 'quote'] as const;
+export const KNOWLEDGE_SOURCE_TYPES = ['decision', 'action', 'highlight', 'quote', 'moment'] as const;
 export type KnowledgeSourceType = (typeof KNOWLEDGE_SOURCE_TYPES)[number];
 
 export const KNOWLEDGE_FILTER_TABS = ['all', ...KNOWLEDGE_ARTIFACT_TYPES] as const;
@@ -42,6 +53,9 @@ export const KNOWLEDGE_DECISIONS_LIMIT = DECISIONS_PAGE_MAX;
 export const KNOWLEDGE_ACTIONS_LIMIT = 50;
 export const KNOWLEDGE_HIGHLIGHTS_LIMIT = HIGHLIGHT_REEL_LIMIT_MAX;
 export const KNOWLEDGE_QUOTES_LIMIT = 40;
+export const KNOWLEDGE_MEETINGS_LIST_LIMIT = 200;
+export const KNOWLEDGE_MOMENTS_MEETINGS_MAX = 15;
+export const KNOWLEDGE_MOMENTS_CONCURRENCY = 3;
 export const KNOWLEDGE_BRIEF_MAX_ITEMS = 30;
 export const KNOWLEDGE_VY_MAX_ITEMS = 25;
 export const KNOWLEDGE_VY_PROMPT_MAX_CHARS = 3200;
@@ -66,6 +80,29 @@ export interface KnowledgeJumpSearch {
   readonly hl?: string;
   readonly clip?: string;
   readonly tab?: 'summary' | 'transcript';
+  readonly t?: number;
+}
+
+export interface KnowledgeEntityLink {
+  readonly kind: MeetingListLinkKind;
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface KnowledgeEntityOption {
+  readonly key: string;
+  readonly kind: MeetingListLinkKind;
+  readonly id: string;
+  readonly name: string;
+  readonly count: number;
+}
+
+export interface KnowledgeMomentNoteInput {
+  readonly meetingId: string;
+  readonly meetingTitle: string;
+  readonly heldAt: string;
+  readonly body: string;
+  readonly speakerLabel?: string | undefined;
 }
 
 export interface KnowledgeHit {
@@ -83,6 +120,8 @@ export interface KnowledgeHit {
   readonly promiseDates: readonly string[];
   readonly dueDate: string | null;
   readonly overdue: boolean;
+  readonly entities: readonly KnowledgeEntityLink[];
+  readonly markerCategory: ParsedLiveMarkerCategory | null;
   readonly jumpSearch: KnowledgeJumpSearch;
   readonly score: number;
 }
@@ -92,6 +131,8 @@ export interface KnowledgeSearchSources {
   readonly actions?: readonly OpenActionItemRow[] | null | undefined;
   readonly highlights?: readonly HighlightReelItem[] | null | undefined;
   readonly quotes?: readonly MeetingSearchHit[] | null | undefined;
+  readonly meetings?: readonly MeetingListItem[] | null | undefined;
+  readonly momentNotes?: readonly KnowledgeMomentNoteInput[] | null | undefined;
 }
 
 export interface KnowledgeCounts {
@@ -101,6 +142,7 @@ export interface KnowledgeCounts {
   readonly payment_promise: number;
   readonly highlight: number;
   readonly quote: number;
+  readonly moment: number;
   readonly meetingCount: number;
   readonly draftCount: number;
   readonly publishedCount: number;
@@ -166,6 +208,15 @@ export interface KnowledgeCopy {
   readonly jumpSummary: string;
   readonly jumpClip: string;
   readonly jumpQuote: string;
+  readonly jumpMoment: string;
+  readonly jumpAtTime: (time: string) => string;
+  readonly entityKindLabels: Record<MeetingListLinkKind, string>;
+  readonly entityFilterLabel: string;
+  readonly entityFilterAll: string;
+  readonly momentsToggleLabel: string;
+  readonly momentsToggleHint: string;
+  readonly momentsLoading: string;
+  readonly momentsCappedNote: (cap: number) => string;
   readonly viewerDeniedTitle: string;
   readonly viewerDeniedDesc: string;
   readonly partialErrorBanner: (sources: string) => string;
@@ -173,6 +224,7 @@ export interface KnowledgeCopy {
   readonly truncatedHighlightsOnlyBanner: (limit: number) => string;
   readonly truncatedHighlightsNote: (limit: number) => string;
   readonly retryFailed: string;
+  readonly entityLinksSourceName: string;
   readonly sourceNames: Record<KnowledgeSourceType, string>;
   readonly briefHeading: (query: string) => string;
   readonly briefTruncated: (shown: number, total: number) => string;
@@ -202,6 +254,7 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
       payment_promise: 'Hẹn thanh toán',
       highlight: 'Đoạn nổi bật',
       quote: 'Trích dẫn',
+      moment: 'Mốc ghi chú',
     },
     summary: (hits, meetings) => `Tìm thấy ${hits} mục trong ${meetings} cuộc họp`,
     summaryFiltered: (shown, total, meetings) => `Đang hiện ${shown}/${total} mục trong ${meetings} cuộc họp`,
@@ -236,6 +289,19 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
     jumpSummary: 'Mở biên bản',
     jumpClip: 'Xem đoạn nổi bật',
     jumpQuote: 'Mở dòng thoại',
+    jumpMoment: 'Mở mốc ghi chú',
+    jumpAtTime: (time) => `Mở tại ${time}`,
+    entityKindLabels: {
+      party: 'Khách hàng',
+      deal: 'Cơ hội',
+      project: 'Dự án',
+    },
+    entityFilterLabel: 'Lọc theo khách hàng, cơ hội hoặc dự án',
+    entityFilterAll: 'Tất cả thực thể',
+    momentsToggleLabel: 'Mốc ghi chú của tôi',
+    momentsToggleHint: 'Tùy chọn quét mốc đã gắn trong tối đa 15 cuộc họp gần nhất bạn ghi âm (chỉ hiển thị cục bộ, không gửi cho Vy).',
+    momentsLoading: 'Đang quét mốc ghi chú của bạn...',
+    momentsCappedNote: (cap) => `Chỉ quét tối đa ${cap} cuộc họp gần nhất bạn ghi âm.`,
     viewerDeniedTitle: 'Không có quyền truy cập Trung tâm tri thức',
     viewerDeniedDesc: 'Tài khoản chỉ xem không thể tra cứu nội dung xuyên cuộc họp.',
     partialErrorBanner: (sources) => `Không thể tải dữ liệu từ: ${sources}. Dữ liệu cũ của nguồn lỗi đã được xóa.`,
@@ -245,11 +311,13 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
       `Nguồn Đoạn nổi bật chỉ quét ${limit} đoạn gần nhất nên các đoạn cũ hơn có thể chưa xuất hiện.`,
     truncatedHighlightsNote: (limit) => `Đoạn nổi bật (chỉ quét ${limit} đoạn gần nhất)`,
     retryFailed: 'Thử tải lại',
+    entityLinksSourceName: 'Liên kết khách hàng / cơ hội / dự án',
     sourceNames: {
       decision: 'Sổ quyết định',
       action: 'Việc cần làm',
       highlight: 'Đoạn nổi bật',
       quote: 'Trích dẫn cuộc họp',
+      moment: 'Mốc ghi chú của tôi',
     },
     briefHeading: (query) => `Bản tóm tắt tri thức cuộc họp cho từ khóa: "${query}"`,
     briefTruncated: (shown, total) => `Hiển thị ${shown}/${total} mục đầu tiên.`,
@@ -277,6 +345,7 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
       payment_promise: 'Payment promises',
       highlight: 'Highlights',
       quote: 'Quotes',
+      moment: 'Marked moments',
     },
     summary: (hits, meetings) => `Found ${hits} items across ${meetings} meetings`,
     summaryFiltered: (shown, total, meetings) => `Showing ${shown}/${total} items across ${meetings} meetings`,
@@ -311,6 +380,19 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
     jumpSummary: 'Open summary',
     jumpClip: 'Open highlight',
     jumpQuote: 'Open transcript line',
+    jumpMoment: 'Open moment',
+    jumpAtTime: (time) => `Open at ${time}`,
+    entityKindLabels: {
+      party: 'Customer',
+      deal: 'Deal',
+      project: 'Project',
+    },
+    entityFilterLabel: 'Filter by customer, deal, or project',
+    entityFilterAll: 'All entities',
+    momentsToggleLabel: 'My marked moments',
+    momentsToggleHint: 'Opt-in scan of personal markers across up to 15 recent meetings you recorded (local only, never sent to Vy).',
+    momentsLoading: 'Scanning your marked moments...',
+    momentsCappedNote: (cap) => `Scanned up to ${cap} recent meetings you recorded.`,
     viewerDeniedTitle: 'Access restricted',
     viewerDeniedDesc: 'Viewer accounts cannot run cross-meeting knowledge searches.',
     partialErrorBanner: (sources) => `Could not load: ${sources}. Stale data for failed sources was cleared.`,
@@ -320,11 +402,13 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
       `Highlights only scans the latest ${limit} highlights, so older matching clips may not appear here.`,
     truncatedHighlightsNote: (limit) => `Highlights (searched latest ${limit} highlights only)`,
     retryFailed: 'Retry',
+    entityLinksSourceName: 'Customer / deal / project links',
     sourceNames: {
       decision: 'Decision register',
       action: 'Open actions',
       highlight: 'Highlights',
       quote: 'Transcript quotes',
+      moment: 'My marked moments',
     },
     briefHeading: (query) => `Cross-meeting knowledge brief for: "${query}"`,
     briefTruncated: (shown, total) => `Showing first ${shown} of ${total} items.`,
@@ -514,6 +598,217 @@ function safeHeldAtMs(heldAt: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+const ENTITY_KIND_ORDER: Readonly<Record<MeetingListLinkKind, number>> = {
+  party: 0,
+  deal: 1,
+  project: 2,
+};
+
+function sanitizeEntityLinks(
+  rawLinks: readonly MeetingListLink[] | null | undefined,
+): KnowledgeEntityLink[] {
+  if (!Array.isArray(rawLinks) || rawLinks.length === 0) return [];
+  const out: KnowledgeEntityLink[] = [];
+  const seen = new Set<string>();
+  for (const link of rawLinks) {
+    if (!link || typeof link !== 'object') continue;
+    if (link.kind !== 'party' && link.kind !== 'deal' && link.kind !== 'project') continue;
+    const id = normalizeUuid(link.id);
+    const name = sanitizeKnowledgeText(link.name);
+    if (!id || name === '') continue;
+    const key = `${link.kind}:${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ kind: link.kind, id, name });
+  }
+  out.sort((a, b) => {
+    const kindDiff = ENTITY_KIND_ORDER[a.kind] - ENTITY_KIND_ORDER[b.kind];
+    if (kindDiff !== 0) return kindDiff;
+    return a.name.localeCompare(b.name);
+  });
+  return out;
+}
+
+function mergeEntityLinks(
+  primary: readonly KnowledgeEntityLink[] | undefined,
+  secondary: readonly MeetingListLink[] | null | undefined,
+): readonly KnowledgeEntityLink[] {
+  const extra = sanitizeEntityLinks(secondary);
+  if (!primary || primary.length === 0) return extra;
+  if (extra.length === 0) return primary;
+  const merged: KnowledgeEntityLink[] = [...primary];
+  const seen = new Set(primary.map((link) => `${link.kind}:${link.id}`));
+  for (const link of extra) {
+    const key = `${link.kind}:${link.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(link);
+  }
+  merged.sort((a, b) => {
+    const kindDiff = ENTITY_KIND_ORDER[a.kind] - ENTITY_KIND_ORDER[b.kind];
+    if (kindDiff !== 0) return kindDiff;
+    return a.name.localeCompare(b.name);
+  });
+  return merged;
+}
+
+/** Indexes RLS-resolved Customer/Deal/Project entity links by meeting UUID from `meetings.list({ limit: 200 })`. */
+export function buildMeetingEntityMap(
+  meetings: readonly MeetingListItem[] | null | undefined,
+): Map<string, readonly KnowledgeEntityLink[]> {
+  const map = new Map<string, readonly KnowledgeEntityLink[]>();
+  if (!Array.isArray(meetings)) return map;
+  for (const meeting of meetings) {
+    if (!meeting || typeof meeting !== 'object') continue;
+    const id = normalizeUuid(meeting.id);
+    if (!id) continue;
+    const links = sanitizeEntityLinks(meeting.links);
+    if (links.length > 0) {
+      map.set(id, links);
+    }
+  }
+  return map;
+}
+
+/** Collects deduplicated Customer/Deal/Project filter options present across `hits` with hit counts. */
+export function collectEntityFilterOptions(hits: readonly KnowledgeHit[]): KnowledgeEntityOption[] {
+  if (!Array.isArray(hits) || hits.length === 0) return [];
+  const byKey = new Map<string, { kind: MeetingListLinkKind; id: string; name: string; count: number }>();
+  for (const hit of hits) {
+    if (!hit || !Array.isArray(hit.entities)) continue;
+    const seenInHit = new Set<string>();
+    for (const entity of hit.entities) {
+      const key = `${entity.kind}:${entity.id}`;
+      if (seenInHit.has(key)) continue;
+      seenInHit.add(key);
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        byKey.set(key, { kind: entity.kind, id: entity.id, name: entity.name, count: 1 });
+      }
+    }
+  }
+  return [...byKey.entries()]
+    .map(([key, value]) => ({ key, ...value }))
+    .sort((a, b) => {
+      const kindDiff = ENTITY_KIND_ORDER[a.kind] - ENTITY_KIND_ORDER[b.kind];
+      if (kindDiff !== 0) return kindDiff;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.name.localeCompare(b.name);
+    });
+}
+
+/** Filters `hits` by a selected entity key (`party:<uuid>` | `deal:<uuid>` | `project:<uuid>`), or returns all when blank. */
+export function filterKnowledgeHitsByEntity(
+  hits: readonly KnowledgeHit[],
+  entityKey: string,
+): KnowledgeHit[] {
+  if (!Array.isArray(hits)) return [];
+  const trimmed = typeof entityKey === 'string' ? entityKey.trim() : '';
+  if (trimmed === '' || trimmed === 'all') return [...hits];
+  return hits.filter(
+    (hit) =>
+      Array.isArray(hit.entities) &&
+      hit.entities.some((entity: KnowledgeEntityLink) => `${entity.kind}:${entity.id}` === trimmed),
+  );
+}
+
+/**
+ * Selects up to `cap` (default 15) most recent recorder-owned meetings for opt-in personal moment scanning.
+ * Fails closed to `[]` whenever `currentUserId` is missing so non-recorder meetings are never probed.
+ */
+export function selectRecorderMeetingsForMoments(
+  meetings: readonly MeetingListItem[] | null | undefined,
+  currentUserId: string | null | undefined,
+  cap: number = KNOWLEDGE_MOMENTS_MEETINGS_MAX,
+): MeetingListItem[] {
+  const userId = normalizeUuid(currentUserId);
+  if (!userId || !Array.isArray(meetings) || meetings.length === 0) return [];
+  const limit = Number.isInteger(cap) && cap > 0 ? Math.min(cap, KNOWLEDGE_MOMENTS_MEETINGS_MAX) : KNOWLEDGE_MOMENTS_MEETINGS_MAX;
+  const owned = meetings.filter(
+    (meeting) =>
+      Boolean(meeting && typeof meeting === 'object') &&
+      normalizeUuid(meeting.id) !== null &&
+      normalizeUuid(meeting.recorderUserId) === userId,
+  );
+  owned.sort((a, b) => {
+    const aMs = safeHeldAtMs(a.startedAt ?? a.createdAt ?? '');
+    const bMs = safeHeldAtMs(b.startedAt ?? b.createdAt ?? '');
+    if (bMs !== aMs) return bMs - aMs;
+    return a.id.localeCompare(b.id);
+  });
+  return owned.slice(0, limit);
+}
+
+/**
+ * Fetches private recorder notes across up to `KNOWLEDGE_MOMENTS_MEETINGS_MAX` (15) meetings with
+ * bounded concurrency (default 3) and `AbortSignal` cancellation.
+ */
+export async function fetchRecorderMomentNotes(options: {
+  readonly meetings: readonly MeetingListItem[];
+  readonly fetchNotes: (
+    meetingId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ readonly body?: string | null | undefined } | null | undefined>;
+  readonly signal?: AbortSignal | undefined;
+  readonly concurrency?: number | undefined;
+}): Promise<{ readonly notes: KnowledgeMomentNoteInput[]; readonly failedCount: number }> {
+  const { meetings, fetchNotes, signal } = options;
+  const targets = Array.isArray(meetings) ? meetings.slice(0, KNOWLEDGE_MOMENTS_MEETINGS_MAX) : [];
+  if (targets.length === 0 || signal?.aborted) {
+    return { notes: [], failedCount: 0 };
+  }
+  const workerCount = Math.max(
+    1,
+    Math.min(
+      targets.length,
+      Number.isInteger(options.concurrency) && (options.concurrency ?? 0) > 0
+        ? options.concurrency!
+        : KNOWLEDGE_MOMENTS_CONCURRENCY,
+    ),
+  );
+  const results: Array<KnowledgeMomentNoteInput | null> = Array.from(
+    { length: targets.length },
+    () => null,
+  );
+  let nextIndex = 0;
+  let failedCount = 0;
+
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      if (signal?.aborted) return;
+      const idx = nextIndex;
+      nextIndex += 1;
+      if (idx >= targets.length) return;
+      const meeting = targets[idx]!;
+      try {
+        const res = await fetchNotes(meeting.id, signal);
+        if (signal?.aborted) return;
+        const body = typeof res?.body === 'string' ? res.body : '';
+        if (body.trim() !== '') {
+          results[idx] = {
+            meetingId: meeting.id,
+            meetingTitle: meeting.title,
+            heldAt: meeting.startedAt ?? meeting.createdAt ?? '',
+            body,
+          };
+        }
+      } catch {
+        if (signal?.aborted) return;
+        failedCount += 1;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  if (signal?.aborted) {
+    return { notes: [], failedCount: 0 };
+  }
+  const notes = results.filter((entry): entry is KnowledgeMomentNoteInput => entry !== null);
+  return { notes, failedCount };
+}
+
 function scoreHit(
   text: string,
   meetingTitle: string,
@@ -527,6 +822,7 @@ function scoreHit(
   if (type === 'decision') score += 12;
   else if (type === 'action') score += 10;
   else if (type === 'highlight') score += 8;
+  else if (type === 'moment') score += 7;
   else score += 6;
 
   if (isPaymentPromise) score += 6;
@@ -566,6 +862,7 @@ export function buildKnowledgeHits(
   const cleanedQuery = cleanKnowledgeQuery(query);
   const tokens = tokenizeKnowledgeQuery(cleanedQuery);
   const foldedQuery = foldWord(cleanedQuery);
+  const entityMap = buildMeetingEntityMap(sources.meetings);
   const seen = new Set<string>();
   const hits: KnowledgeHit[] = [];
 
@@ -601,6 +898,8 @@ export function buildKnowledgeHits(
         promiseDates: payment.promiseDates,
         dueDate: null,
         overdue: false,
+        entities: entityMap.get(meetingId) ?? [],
+        markerCategory: null,
         jumpSearch: { tab: 'summary' },
         score: scoreHit(text, meetingTitle, 'decision', false, payment.isPaymentPromise, tokens, foldedQuery),
       });
@@ -643,6 +942,8 @@ export function buildKnowledgeHits(
         promiseDates: payment.promiseDates,
         dueDate: rawDue !== '' ? rawDue : null,
         overdue: row.overdue === true,
+        entities: mergeEntityLinks(entityMap.get(meetingId), row.links),
+        markerCategory: null,
         jumpSearch: { tab: 'summary' },
         score: scoreHit(text, meetingTitle, 'action', false, payment.isPaymentPromise, tokens, foldedQuery),
       });
@@ -679,6 +980,7 @@ export function buildKnowledgeHits(
         startSeconds !== null && endSeconds !== null
           ? formatClipParam(startSeconds, endSeconds)
           : null;
+      const deepLinkSec = startSeconds !== null ? parseDeepLinkSeconds(Math.floor(startSeconds)) : null;
       pushUnique({
         key: `highlight:${highlightId}`,
         type: 'highlight',
@@ -694,10 +996,13 @@ export function buildKnowledgeHits(
         promiseDates: payment.promiseDates,
         dueDate: null,
         overdue: false,
+        entities: entityMap.get(meetingId) ?? [],
+        markerCategory: null,
         jumpSearch: {
           tab: 'transcript',
           hl: highlightId,
           ...(clipParam !== null ? { clip: clipParam } : {}),
+          ...(deepLinkSec !== null ? { t: deepLinkSec } : {}),
         },
         score: scoreHit(text, meetingTitle, 'highlight', false, payment.isPaymentPromise, tokens, foldedQuery),
       });
@@ -717,6 +1022,7 @@ export function buildKnowledgeHits(
       const payment = detectPaymentPromise(quote.text, meetingDay);
       const isDraft = quote.stage !== 'published';
       const startSeconds = safeTimestamp(quote.startSeconds);
+      const deepLinkSec = startSeconds !== null ? parseDeepLinkSeconds(Math.floor(startSeconds)) : null;
       pushUnique({
         key: `quote:${segmentId}`,
         type: 'quote',
@@ -732,9 +1038,66 @@ export function buildKnowledgeHits(
         promiseDates: payment.promiseDates,
         dueDate: null,
         overdue: false,
-        jumpSearch: { seg: segmentId },
+        entities: entityMap.get(meetingId) ?? [],
+        markerCategory: null,
+        jumpSearch: {
+          seg: segmentId,
+          ...(deepLinkSec !== null ? { t: deepLinkSec } : {}),
+        },
         score: scoreHit(text, meetingTitle, 'quote', isDraft, payment.isPaymentPromise, tokens, foldedQuery),
       });
+    }
+  }
+
+  // Opt-in personal recorder moments (#12968): ALWAYS marked `isDraft: true` so they are strictly excluded from Vy synthesis (ADR-0047).
+  if (Array.isArray(sources.momentNotes)) {
+    for (const entry of sources.momentNotes) {
+      if (!entry || typeof entry !== 'object') continue;
+      const meetingId = normalizeUuid(entry.meetingId);
+      if (!meetingId || typeof entry.body !== 'string' || entry.body.trim() === '') continue;
+      const meetingTitle = sanitizeKnowledgeText(entry.meetingTitle);
+      const heldAt = typeof entry.heldAt === 'string' ? entry.heldAt : '';
+      const meetingDay = resolveMeetingDay(heldAt);
+      const markers = extractLiveMomentMarkers(entry.body);
+      for (const marker of markers) {
+        const cleanNote = sanitizeKnowledgeText(marker.note);
+        const viTag = getParsedMarkerCategoryLabel(marker.category, 'vi');
+        const enTag = getParsedMarkerCategoryLabel(marker.category, 'en');
+        const displayText = cleanNote !== '' ? cleanNote : `[${sanitizeKnowledgeText(marker.rawTag) || viTag}]`;
+        if (
+          !matchesKnowledgeQuery(
+            [cleanNote, marker.rawTag, viTag, enTag, meetingTitle],
+            cleanedQuery,
+          )
+        ) {
+          continue;
+        }
+        const payment = cleanNote !== '' ? detectPaymentPromise(marker.note, meetingDay) : { isPaymentPromise: false, promiseDates: [] };
+        const deepLinkSec = parseDeepLinkSeconds(Math.floor(marker.seconds));
+        pushUnique({
+          key: `moment:${meetingId}:${marker.lineIndex}:${marker.seconds}`,
+          type: 'moment',
+          meetingId,
+          meetingTitle,
+          heldAt,
+          text: displayText,
+          speakerOrOwner: sanitizeKnowledgeText(entry.speakerLabel),
+          timestampSeconds: marker.seconds,
+          endSeconds: null,
+          isDraft: true,
+          isPaymentPromise: payment.isPaymentPromise,
+          promiseDates: payment.promiseDates,
+          dueDate: null,
+          overdue: false,
+          entities: entityMap.get(meetingId) ?? [],
+          markerCategory: marker.category,
+          jumpSearch: {
+            tab: 'transcript',
+            ...(deepLinkSec !== null ? { t: deepLinkSec } : {}),
+          },
+          score: scoreHit(displayText, meetingTitle, 'moment', true, payment.isPaymentPromise, tokens, foldedQuery),
+        });
+      }
     }
   }
 
@@ -769,6 +1132,7 @@ export function summarizeKnowledgeHits(hits: readonly KnowledgeHit[]): Knowledge
   let paymentPromise = 0;
   let highlight = 0;
   let quote = 0;
+  let moment = 0;
   let draftCount = 0;
   let publishedCount = 0;
   const meetings = new Set<string>();
@@ -779,6 +1143,7 @@ export function summarizeKnowledgeHits(hits: readonly KnowledgeHit[]): Knowledge
       if (hit.type === 'decision') decision += 1;
       else if (hit.type === 'action') action += 1;
       else if (hit.type === 'highlight') highlight += 1;
+      else if (hit.type === 'moment') moment += 1;
       else if (hit.type === 'quote') quote += 1;
       if (hit.isPaymentPromise) paymentPromise += 1;
       if (hit.isDraft) draftCount += 1;
@@ -788,12 +1153,13 @@ export function summarizeKnowledgeHits(hits: readonly KnowledgeHit[]): Knowledge
   }
 
   return {
-    all: decision + action + highlight + quote,
+    all: decision + action + highlight + quote + moment,
     decision,
     action,
     payment_promise: paymentPromise,
     highlight,
     quote,
+    moment,
     meetingCount: meetings.size,
     draftCount,
     publishedCount,
@@ -826,7 +1192,7 @@ export function collectReelMeetingIds(hits: readonly KnowledgeHit[]): KnowledgeR
   };
 }
 
-/** Builds a relative internal jump href matching `meetingDetailRoute` search params (`?seg=`, `?hl=&clip=`, `?tab=summary`). */
+/** Builds a relative internal jump href matching `meetingDetailRoute` search params (`?seg=&t=`, `?tab=transcript&hl=&clip=&t=`, `?tab=transcript&t=`, `?tab=summary`). */
 export function buildKnowledgeJumpHref(slug: string, hit: Pick<KnowledgeHit, 'meetingId' | 'jumpSearch'>): string {
   const cleanSlug = typeof slug === 'string' ? slug.trim() : '';
   const meetingId = normalizeUuid(hit?.meetingId);
@@ -836,6 +1202,9 @@ export function buildKnowledgeJumpHref(slug: string, hit: Pick<KnowledgeHit, 'me
   if (hit.jumpSearch.seg) params.set('seg', hit.jumpSearch.seg);
   if (hit.jumpSearch.hl) params.set('hl', hit.jumpSearch.hl);
   if (hit.jumpSearch.clip) params.set('clip', hit.jumpSearch.clip);
+  if (hit.jumpSearch.t !== undefined && parseDeepLinkSeconds(hit.jumpSearch.t) !== null) {
+    params.set('t', String(hit.jumpSearch.t));
+  }
   const qs = params.toString();
   const base = `/${encodeURIComponent(cleanSlug)}/meetings/${encodeURIComponent(meetingId)}`;
   return qs ? `${base}?${qs}` : base;
@@ -912,7 +1281,8 @@ export function buildVySynthesisPrompt(options: {
   const { query, hits, locale, formatDate } = options;
   const safeHits: readonly KnowledgeHit[] = Array.isArray(hits) ? hits : [];
   const published: KnowledgeHit[] = safeHits.filter(
-    (hit): hit is KnowledgeHit => Boolean(hit && typeof hit === 'object' && hit.isDraft === false),
+    (hit): hit is KnowledgeHit =>
+      Boolean(hit && typeof hit === 'object' && hit.isDraft === false && hit.type !== 'moment'),
   );
   const excludedDraftCount = safeHits.length - published.length;
   if (published.length === 0) {
