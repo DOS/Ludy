@@ -9170,12 +9170,12 @@ function inferDeterministicPostSealDirection(request: SignPostSealDraftRequest):
     /\bmua vao\b/,
     /\bnha cung cap\b/,
     /\bcung ung\b/,
-    /\bthue van phong\b/,
-    /\bthue mat bang\b/,
-    /\bthue kho\b/,
-    /\bthue nha\b/,
-    /\bthue xe\b/,
-    /\bthue thiet bi\b/,
+    /(?<!\bcho )\bthue van phong\b/,
+    /(?<!\bcho )\bthue mat bang\b/,
+    /(?<!\bcho )\bthue kho\b/,
+    /(?<!\bcho )\bthue nha\b/,
+    /(?<!\bcho )\bthue xe\b/,
+    /(?<!\bcho )\bthue thiet bi\b/,
     /\bthau phu\b/,
     /\bchi phi\b/,
     /\bpurchase\b/,
@@ -9631,7 +9631,11 @@ export function checkSignPostSealDraft(
       if (normQuote.length >= 6) {
         const matchedPage = (request.pages ?? []).find((p) => {
           if (raw.directionPageNumber && p.page !== raw.directionPageNumber) return false;
-          return p.text.replace(/\s+/g, ' ').toLowerCase().includes(normQuote);
+          return p.text
+            .replace(/[\u2013\u2014]/g, '-')
+            .replace(/\s+/g, ' ')
+            .toLowerCase()
+            .includes(normQuote);
         });
         if (matchedPage) {
           directionQuoteExcerpt = candidateQuote;

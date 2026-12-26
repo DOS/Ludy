@@ -170,10 +170,10 @@ export function PostSealProjectKickoffDialog({
         });
         const created = await client.projects.create(projectPayload);
         projectId = created.projectId;
+        setPartialProjectId(projectId);
         if (onProjectRecorded) {
           await onProjectRecorded(projectId);
         }
-        setPartialProjectId(projectId);
       }
 
       const taskPayloads = buildProjectTaskCreatePayloads({

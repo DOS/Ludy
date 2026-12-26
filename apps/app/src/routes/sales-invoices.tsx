@@ -480,25 +480,21 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   const save = useMutation({
     mutationFn: async () => {
       const envelopeId = handoffPrefill?.envelopeId ?? null;
-      let savedDraftId = savedEnvelopeDraftIdRef.current;
-      if (!savedDraftId) {
-        if (envelopeId && !form.draftId) {
-          const current = await client.sign.post_seal.get({ envelopeId });
-          if (current.state.salesInvoiceDraftId) {
-            throw new ApiError('SIGN_POST_SEAL_INVOICE_ALREADY_RECORDED', 409, null);
-          }
-        }
-        const saved = await client.einvoice.drafts.save({
-          ...toInput(form, locale),
-          draftId: form.draftId,
-          legalEntityId: legalEntityId ?? null,
-        });
-        savedDraftId = saved?.id ?? null;
-        if (envelopeId && !form.draftId && savedDraftId) {
-          savedEnvelopeDraftIdRef.current = savedDraftId;
+      const targetDraftId = form.draftId ?? savedEnvelopeDraftIdRef.current;
+      if (envelopeId && !targetDraftId) {
+        const current = await client.sign.post_seal.get({ envelopeId });
+        if (current.state.salesInvoiceDraftId) {
+          throw new ApiError('SIGN_POST_SEAL_INVOICE_ALREADY_RECORDED', 409, null);
         }
       }
+      const saved = await client.einvoice.drafts.save({
+        ...toInput(form, locale),
+        draftId: targetDraftId,
+        legalEntityId: legalEntityId ?? null,
+      });
+      const savedDraftId = saved?.id ?? targetDraftId;
       if (envelopeId && !form.draftId && savedDraftId) {
+        savedEnvelopeDraftIdRef.current = savedDraftId;
         await client.sign.post_seal.record_action({
           envelopeId,
           salesInvoiceDraftId: savedDraftId,

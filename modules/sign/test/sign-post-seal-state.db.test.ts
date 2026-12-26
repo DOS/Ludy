@@ -72,6 +72,12 @@ describe('eSign Wave 54A deterministic contract direction inference (#13039)', (
     expect(
       inferDeterministicContractDirection({
         sourceKind: 'standalone',
+        title: 'Hợp đồng cho thuê văn phòng tầng 5',
+      }),
+    ).toBe('revenue');
+    expect(
+      inferDeterministicContractDirection({
+        sourceKind: 'standalone',
         title: 'Hợp đồng cung cấp dịch vụ thiết kế website',
       }),
     ).toBe('revenue');

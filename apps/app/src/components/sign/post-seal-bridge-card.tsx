@@ -695,6 +695,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const [pricingDialogOpen, setPricingDialogOpen] = useState(false);
   const [pricingDialogResetKey, setPricingDialogResetKey] = useState(0);
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [projectDialogResetKey, setProjectDialogResetKey] = useState(0);
   const [hasPartialProjectKickoff, setHasPartialProjectKickoff] = useState(false);
   const [protocolDialogOpen, setProtocolDialogOpen] = useState(false);
   const [createdProject, setCreatedProject] = useState<PostSealProjectKickoffCreated | null>(null);
@@ -1529,6 +1530,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                       onClick={() => {
                         setCreatedProject(null);
                         setHasPartialProjectKickoff(false);
+                        setProjectDialogResetKey((k) => k + 1);
                         recordPostSealMutation.mutate({ projectId: null });
                       }}
                       data-testid="post-seal-reset-project-btn"
@@ -1541,6 +1543,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
             ) : null}
 
             <PostSealProjectKickoffDialog
+              key={projectDialogResetKey}
               open={projectDialogOpen}
               onOpenChange={setProjectDialogOpen}
               slug={slug}
