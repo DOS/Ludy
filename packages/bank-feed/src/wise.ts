@@ -91,7 +91,7 @@ function toLine(item: unknown, index: number, currency: string): { at: number; l
   const details = isRecord(item.details) ? item.details : {};
   const note = cleanText(details.paymentReference);
   const description = [cleanText(details.description), note].filter((part) => part !== '').join(' - ');
-  return { at, line: { date: new Date(at).toISOString().slice(0, 10), description: description.slice(0, 1000), amount: amount.toFixed(), balance, reference } };
+  return { at, line: { date: new Date(at).toISOString().slice(0, 10), description: description.slice(0, 1000), amount: amount.toFixed(), balance, reference, currency } };
 }
 
 export function wiseBankFeed(options: WiseOptions): BankFeedProvider {
@@ -121,9 +121,31 @@ export function wiseBankFeed(options: WiseOptions): BankFeedProvider {
     id: 'bank_wise',
     hosts: [host],
 
-    // One call: the token is accepted and the answer has the shape the adapter reads.
+    // Verifies the token is accepted and probes one short statement window on the first active balance, so tokens whose
+    // statements are closed by strong customer authentication (EU/UK personal tokens) fail fast at connect time (#12927).
     async check(secret: string): Promise<void> {
-      await list(parseWiseSecret(secret).apiToken, '/profiles');
+      const { apiToken } = parseWiseSecret(secret);
+      const profiles = (await list(apiToken, '/profiles')).filter(
+        (p): p is Record<string, unknown> => isRecord(p) && typeof p.id === 'string' && /^\d{1,20}$/.test(p.id) && p.currentState !== 'DEACTIVATED',
+      );
+      for (const profile of profiles.slice(0, MAX_PROFILES)) {
+        for (const balance of await list(apiToken, `/profiles/${profile.id as string}/balances`, { types: 'STANDARD' })) {
+          if (!isRecord(balance) || typeof balance.id !== 'string' || typeof balance.currency !== 'string') continue;
+          const externalAccountId = `${profile.id as string}:${balance.id}:${balance.currency}`;
+          if (!ACCOUNT_ID.test(externalAccountId)) continue;
+          const present = now().getTime();
+          const answer = await call(apiToken, `/profiles/${profile.id as string}/balance-statements/${balance.id}/statement.json`, {
+            currency: balance.currency,
+            intervalStart: new Date(present - DAY_MS).toISOString(),
+            intervalEnd: new Date(present).toISOString(),
+            type: 'COMPACT',
+          });
+          if (answer !== null && (!isRecord(answer.value) || !Array.isArray(answer.value.transactions))) {
+            throw fail('upstream', 'wise: the answer has an unexpected shape');
+          }
+          return;
+        }
+      }
     },
 
     async accounts(secret: string): Promise<BankFeedAccount[]> {
@@ -139,7 +161,12 @@ export function wiseBankFeed(options: WiseOptions): BankFeedProvider {
           const externalAccountId = `${profile.id as string}:${balance.id}:${balance.currency}`;
           if (!ACCOUNT_ID.test(externalAccountId) || found.has(externalAccountId)) continue;
           // The ids are Wise's own, never an account number: '' says so, and the books never read digits out of them.
-          found.set(externalAccountId, { externalAccountId, displayName: [`Wise ${balance.currency}`, holder].filter((part) => part !== '').join(' - ').slice(0, 200), accountNumber: '' });
+          found.set(externalAccountId, {
+            externalAccountId,
+            displayName: [`Wise ${balance.currency}`, holder].filter((part) => part !== '').join(' - ').slice(0, 200),
+            accountNumber: '',
+            currency: balance.currency,
+          });
         }
       }
       return [...found.values()];

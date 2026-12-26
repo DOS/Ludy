@@ -81,6 +81,7 @@ describe('gocardlessBankFeed', () => {
         externalAccountId: 'acct-uuid-987654',
         displayName: 'Revolut Business (••••6819) GBP',
         accountNumber: '',
+        currency: 'GBP',
       },
     ]);
   });
@@ -135,6 +136,7 @@ describe('gocardlessBankFeed', () => {
         amount: '2000',
         balance: null,
         reference: 'gc-tx-1',
+        currency: 'EUR',
       },
       {
         date: '2026-12-24',
@@ -142,6 +144,7 @@ describe('gocardlessBankFeed', () => {
         amount: '-49.95',
         balance: '1950.05',
         reference: 'gc-tx-2',
+        currency: 'EUR',
       },
     ]);
   });

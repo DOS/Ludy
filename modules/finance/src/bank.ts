@@ -39,7 +39,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { resolveLegalEntity } from './legal-entity.ts';
 import { Decimal } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
-import { orgLocale } from './book-currency.ts';
+import { orgBookCurrency, orgLocale } from './book-currency.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { databaseToday } from './period-lock.ts';
@@ -371,6 +371,16 @@ export const bankIngest = defineCommand({
 export async function ingestFeedLines(ctx: CommandContext, input: BankFeedIngest): Promise<BankImportResult> {
   const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
   await bankAccount(ctx, input.bankAccount, true, { legalEntityId });
+  const bookCurrency = await orgBookCurrency(ctx);
+  const mismatchedLine = input.lines.find((line) => line.currency !== undefined && line.currency !== bookCurrency);
+  if (mismatchedLine) {
+    throw new DomainError(
+      'BANK_FEED_INVALID',
+      422,
+      `Nguồn giao dịch ngân hàng gửi dòng có đồng tiền ${mismatchedLine.currency}, khác với đồng tiền ghi sổ ${bookCurrency}`,
+      { feedCurrency: mismatchedLine.currency, bookCurrency, bankAccount: input.bankAccount },
+    );
+  }
   const read = readFeedLines(input.lines);
   if (!read.ok) throw new DomainError('BANK_FEED_INVALID', 422, 'Nguồn giao dịch ngân hàng gửi dòng không hợp lệ', { rows: read.rows });
   await lockAccount(ctx, legalEntityId, input.bankAccount);

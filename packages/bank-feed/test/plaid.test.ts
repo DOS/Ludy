@@ -81,6 +81,7 @@ describe('plaidBankFeed', () => {
         externalAccountId: 'acc_1234567890',
         displayName: 'Mercury Checking (••••4321) USD',
         accountNumber: '',
+        currency: 'USD',
       },
     ]);
   });

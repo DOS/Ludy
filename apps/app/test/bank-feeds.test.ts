@@ -137,6 +137,13 @@ describe('which providers have a webhook on this screen, and what the screen cal
     expect(hasFeedHook('bank_other')).toBe(false);
     expect(feedProviderName('bank_sepay')).toBe('SePay');
     expect(feedProviderName('bank_tingee')).toBe('Tingee');
+    expect(feedProviderName('bank_wise')).toBe('Wise Business');
+    expect(feedProviderName('bank_stripe')).toBe('Stripe');
+    expect(feedProviderName('bank_plaid')).toBe('Plaid');
+    expect(feedProviderName('bank_gocardless')).toBe('GoCardless');
+    expect(feedProviderName('bank_sandbox')).toBe('Sandbox');
+    expect(feedProviderName('bank_unknown')).not.toBe('Tingee');
+    expect(feedProviderName('bank_unknown')).toBe('Nguồn giao dịch ngân hàng');
   });
 
   it('builds the SePay webhook address from the provider id like any other', () => {
