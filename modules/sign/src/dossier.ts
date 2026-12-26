@@ -47,12 +47,19 @@ function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
   return Boolean(norm && ACCEPTANCE_TITLE_RE.test(norm) && !ACCEPTANCE_TITLE_EXCLUDE_RE.test(norm));
 }
 const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat)\b/i;
-const INVOICE_REQUEST_EXCLUDE_RE = /\b(?:(?:thong tin|de nghi|yeu cau)\s+(?:xuat\s+)?(?:hoa don|hoadon|gtgt|e ?invoice)|(?:invoice|vat)\s+(?:request|info|information))\b/i;
+const INVOICE_REQUEST_EXCLUDE_RE = /\b(?:(?:thong tin|de nghi|yeu cau)\s+(?:xuat\s+|thanh toan\s+)?(?:hoa don|hoadon|gtgt|e ?invoice)|(?:invoice|vat)\s+(?:request|info|information))\b/i;
+const NON_INVOICE_BILL_RECEIPT_EXCLUDE_RE = /\b(?:bill of (?:lading|materials|quantities)|(?:delivery|goods|warehouse) receipt)\b/i;
 const INVOICE_DIACRITIC_VAT_RE = /(?:^|[\s._/-])vat(?:$|[\s._/-])/i;
 const INVOICE_NON_TAX_VAT_RE = /\bvat[\s./_-]+(?:tu|lieu|dung|pham|chat|the)\b/i;
 const INVOICE_WEAK_RECEIPT_RE = /\b(?:receipt|bill)\b/i;
-const BANK_PROOF_ATTACHMENT_RE = /\b(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|giay bao no|giay bao co)\b/i;
-const COMBINED_CONJUNCTION_RE = /(?:&|\+|\b(?:va|and|kem)\b)/i;
+const BANK_PROOF_TOKEN_ALT = '(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|giay bao no|giay bao co)';
+const INVOICE_TERM_ALT = '(?:hoa don|hoadon|gtgt|e ?invoice|invoice|vat)(?:\\s+(?:vat|gtgt))?';
+const BANK_PROOF_ATTACHMENT_RE = new RegExp(`\\b${BANK_PROOF_TOKEN_ALT}\\b`, 'i');
+const BANK_REQUEST_EXCLUDE_RE = /\b(?:thong tin|de nghi|yeu cau|huong dan)\s+(?:thanh toan\s+)?chuyen khoan\b/i;
+const COMBINED_INVOICE_AND_BANK_RE = new RegExp(
+  `\\b(?:${INVOICE_TERM_ALT}(?:\\s+(?:va|and|kem)\\s+|\\s*[&+]\\s*)${BANK_PROOF_TOKEN_ALT}|${BANK_PROOF_TOKEN_ALT}(?:\\s+(?:va|and|kem)\\s+|\\s*[&+]\\s*)${INVOICE_TERM_ALT})\\b`,
+  'i',
+);
 
 export function classifyTaxAttachmentEvidence(
   label: string | null | undefined,
@@ -64,7 +71,8 @@ export function classifyTaxAttachmentEvidence(
   const desc = normalizeLabelText(rawCombined.replace(/\./g, ' '));
   if (!desc) return { isInvoice: false, isBankProof: false };
   const nfcLower = rawCombined.normalize('NFC').toLowerCase();
-  const isBankProof = BANK_PROOF_ATTACHMENT_RE.test(desc);
+  const isBankProof =
+    BANK_PROOF_ATTACHMENT_RE.test(desc) && !BANK_REQUEST_EXCLUDE_RE.test(desc);
   if (INVOICE_REQUEST_EXCLUDE_RE.test(desc)) {
     return { isInvoice: false, isBankProof };
   }
@@ -73,25 +81,29 @@ export function classifyTaxAttachmentEvidence(
     INVOICE_DIACRITIC_VAT_RE.test(nfcLower) &&
     !INVOICE_NON_TAX_VAT_RE.test(nfcLower) &&
     !INVOICE_NON_TAX_VAT_RE.test(desc);
-  const strongInvoiceMatch = INVOICE_STRONG_ATTACHMENT_RE.exec(desc);
   if (!isBankProof) {
+    const isWeakInvoice =
+      !NON_INVOICE_BILL_RECEIPT_EXCLUDE_RE.test(desc) && INVOICE_WEAK_RECEIPT_RE.test(desc);
     const isInvoice =
-      Boolean(strongInvoiceMatch) ||
-      hasExplicitVat ||
-      INVOICE_WEAK_RECEIPT_RE.test(desc);
+      INVOICE_STRONG_ATTACHMENT_RE.test(desc) || hasExplicitVat || isWeakInvoice;
     return { isInvoice, isBankProof: false };
   }
-  // When bank proof is matched, treat any invoice token as a payment reference by default.
-  // Credit both only when the invoice token precedes the bank term or is joined by an explicit conjunction (va/and/kem/+/&).
-  const bankMatch = BANK_PROOF_ATTACHMENT_RE.exec(desc);
-  const bankIdx = bankMatch?.index ?? -1;
-  const invoiceIdx = strongInvoiceMatch?.index ?? -1;
-  const hasExplicitInvoice = Boolean(strongInvoiceMatch) || hasExplicitVat;
+  // When bank proof is matched, treat any invoice mention as a payment reference by default.
+  // Credit both only when an explicit conjunction sits directly between the invoice and bank terms.
+  const descKeepAmpPlus = desc.replace(/\s+/g, ' ');
+  const rawAsciiConj = rawCombined
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .replace(/[._-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  const hasExplicitInvoice = INVOICE_STRONG_ATTACHMENT_RE.test(desc) || hasExplicitVat;
   const isInvoice =
     hasExplicitInvoice &&
-    ((invoiceIdx >= 0 && bankIdx >= 0 && invoiceIdx < bankIdx) ||
-      COMBINED_CONJUNCTION_RE.test(desc) ||
-      /[&+]/.test(rawCombined));
+    (COMBINED_INVOICE_AND_BANK_RE.test(descKeepAmpPlus) ||
+      COMBINED_INVOICE_AND_BANK_RE.test(rawAsciiConj));
   return { isInvoice, isBankProof: true };
 }
 

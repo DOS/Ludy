@@ -438,6 +438,49 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       isInvoice: false,
       isBankProof: false,
     });
+    expect(classifyTaxAttachmentEvidence(null, 'Giấy đề nghị thanh toán hóa đơn 001.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'Thông tin chuyển khoản.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'Đề nghị chuyển khoản.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'UNC thanh toán hóa đơn 001 và 002.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(
+      classifyTaxAttachmentEvidence(
+        null,
+        'UNC hóa đơn 001 Công ty Xây dựng và Thương mại ABC.pdf',
+      ),
+    ).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(
+      classifyTaxAttachmentEvidence(null, 'Thanh toán hóa đơn 001 qua chuyển khoản.pdf'),
+    ).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'Bill of Lading.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'bill-of-materials.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'delivery-receipt.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
     expect(classifyTaxAttachmentEvidence(null, 'hoa.don.001.pdf')).toEqual({
       isInvoice: true,
       isBankProof: false,
