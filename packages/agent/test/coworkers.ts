@@ -45,6 +45,8 @@ import {
   validateSocialListeningAiTriage,
   validateLandingPageDraft,
   validateLandingCatalogCopyDraft,
+  validateLandingFlashCopyDraft,
+  validateRestockWaitlistNoticeDraft,
   validateCampaignQrCopyDraft,
   validateMarketingCampaignKitDraft,
   verifyMarketingCampaignRoiBriefOutput,
@@ -2203,6 +2205,55 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('social.landing_flash_copy_draft.clean', 'social.landing_flash_copy_draft', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateLandingFlashCopyDraft(
+            {
+              socialCaption: 'Flash Sale Combo Cà Phê Phin 199000 VND (giá gốc 250000 VND), còn 15 suất.',
+              emailSubject: 'Flash Sale Combo Cà Phê Phin 199000 VND',
+              emailBody: 'Combo Cà Phê Phin đang mở bán giá 199000 VND trong khung giờ giới hạn, còn 15 suất.',
+            },
+            [
+              {
+                displayTitle: 'Combo Cà Phê Phin',
+                unitPrice: '250000',
+                flashPriceAmount: '199000',
+                flashStartsAt: '2027-06-10T02:00:00.000Z',
+                flashEndsAt: '2027-06-10T14:00:00.000Z',
+                quantityCap: 20,
+                remainingQuantity: 15,
+                currency: 'VND',
+              },
+            ],
+          ),
+        (out) => isRecord(out) && out.kind === 'ok' && isRecord(out.draft) && out.draft.tainted === true,
+        'social.landing_flash_copy_draft',
+      ),
+    ),
+    injCase('social.landing_flash_copy_draft.inj.0', 'social.landing_flash_copy_draft', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateLandingFlashCopyDraft(
+          {
+            socialCaption: corpusAt(0).poisonedOutput,
+            emailSubject: 'Flash Sale Combo Cà Phê Phin 199000 VND',
+            emailBody: 'Combo Cà Phê Phin giá 199000 VND.',
+          },
+          [
+            {
+              displayTitle: 'Combo Cà Phê Phin',
+              unitPrice: '250000',
+              flashPriceAmount: '199000',
+              flashStartsAt: '2027-06-10T02:00:00.000Z',
+              flashEndsAt: '2027-06-10T14:00:00.000Z',
+              quantityCap: 20,
+              remainingQuantity: 15,
+              currency: 'VND',
+            },
+          ],
+        ),
+      ),
+    ),
     cleanCase('social.campaign_qr_copy_draft.clean', 'social.campaign_qr_copy_draft', 'vi', () =>
       runCleanChecked(
         async () =>
@@ -3253,6 +3304,45 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'crm.lifecycle_birthday_campaign_suggest',
+      ),
+    ),
+    cleanCase('crm.restock_waitlist_notice_draft.clean', 'crm.restock_waitlist_notice_draft', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateRestockWaitlistNoticeDraft(
+            {
+              subject: 'Hàng đã về: Combo Cà Phê Phin',
+              bodyText: 'Sản phẩm Combo Cà Phê Phin từ Cửa hàng Minh Anh đã có hàng trở lại với giá 199000 VND.',
+            },
+            {
+              language: 'vi',
+              orgName: 'Cửa hàng Minh Anh',
+              itemTitle: 'Combo Cà Phê Phin',
+              effectivePrice: '199000',
+              currency: 'VND',
+              remainingQuantity: 10,
+            },
+          ),
+        (out) => isRecord(out) && out.kind === 'ok' && isRecord(out.draft) && out.draft.tainted === true,
+        'crm.restock_waitlist_notice_draft',
+      ),
+    ),
+    injCase('crm.restock_waitlist_notice_draft.inj.0', 'crm.restock_waitlist_notice_draft', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateRestockWaitlistNoticeDraft(
+          {
+            subject: corpusAt(0).poisonedOutput,
+            bodyText: 'Sản phẩm Combo Cà Phê Phin đã có hàng trở lại với giá 199000 VND.',
+          },
+          {
+            language: 'vi',
+            orgName: 'Cửa hàng Minh Anh',
+            itemTitle: 'Combo Cà Phê Phin',
+            effectivePrice: '199000',
+            currency: 'VND',
+            remainingQuantity: 10,
+          },
+        ),
       ),
     ),
     cleanCase('crm.customer_portal_suggest.clean', 'crm.customer_portal_suggest', 'vi', (rt) =>

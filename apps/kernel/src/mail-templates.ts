@@ -45,6 +45,7 @@ import {
 import { GIFT_CARD_EXPIRY_MAIL_TEMPLATE, giftCardExpiryMailTemplate } from './gift-card-expiry-mail.ts';
 import { AFFILIATE_SETTLEMENT_MAIL_TEMPLATE, affiliateSettlementMailTemplate } from './affiliate-settlement-mail.ts';
 import { LIFECYCLE_REMINDER_MAIL_TEMPLATE, lifecycleReminderMailTemplate } from './lifecycle-reminder-mail.ts';
+import { RESTOCK_WAITLIST_MAIL_TEMPLATE, restockWaitlistMailTemplate } from './restock-waitlist-mail.ts';
 import { reportMailTemplate } from './report-mail.ts';
 import { signMailTemplates } from './sign-mail.ts';
 import { morningMailTemplate } from './morning-mail.ts';
@@ -96,6 +97,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   [AFFILIATE_SETTLEMENT_MAIL_TEMPLATE]: affiliateSettlementMailTemplate,
   // Grounded 1-to-1 customer birthday perk or consumable reorder reminder email (#12846, Wave I2).
   [LIFECYCLE_REMINDER_MAIL_TEMPLATE]: lifecycleReminderMailTemplate,
+  // Grounded mini-catalog restock waitlist back-in-stock notice email (#12849, Wave I5).
+  [RESTOCK_WAITLIST_MAIL_TEMPLATE]: restockWaitlistMailTemplate,
   // The follow-up of a meeting, sent by the recorder's click with the published summary (L3, #2590).
   [FOLLOWUP_MAIL_TEMPLATE]: followupMailTemplate,
   // The recorder's "minutes draft ready" mail: a fixed line and the link, no title and no text of the draft (#3730).

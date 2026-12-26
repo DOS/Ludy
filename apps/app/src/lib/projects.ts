@@ -174,6 +174,7 @@ export type ProjectViewMode =
   | 'snags_warranty'
   | 'punch_handover'
   | 'equipment'
+  | 'drawings'
   | 'subcontracts'
   | 'material-receipts'
   | 'notes'
@@ -196,6 +197,7 @@ const PROJECT_VIEW_MODES = new Set<ProjectViewMode>([
   'snags_warranty',
   'punch_handover',
   'equipment',
+  'drawings',
   'subcontracts',
   'material-receipts',
   'notes',

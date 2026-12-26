@@ -25,6 +25,16 @@ import {
   zAffiliateStatementCsvResult,
 } from './crm-affiliates.ts';
 import {
+  zRestockWaitlistCancelInput,
+  zRestockWaitlistCancelResult,
+  zRestockWaitlistDraftNoticeInput,
+  zRestockWaitlistDraftNoticeResult,
+  zRestockWaitlistListInput,
+  zRestockWaitlistListResult,
+  zRestockWaitlistSendNoticeInput,
+  zRestockWaitlistSendNoticeResult,
+} from './crm-restock-waitlist.ts';
+import {
   zAttributionBriefQuery,
   zAttributionBriefResult,
   zAttributionReport,
@@ -2179,6 +2189,13 @@ export const crmContract = {
     draftPromoKit: oc.input(zAffiliatePromoKitDraftInput).output(zAffiliatePromoKitDraftResult),
     draftSettlementNotice: oc.input(zAffiliateSettlementDraftInput).output(zAffiliateSettlementDraftResult),
     sendSettlementNotice: oc.input(zAffiliateSendSettlementNoticeInput).output(zAffiliateSendSettlementNoticeResult),
+  },
+  // Restock waitlist for sold-out mini-catalog items (#12849, Wave I5).
+  restockWaitlist: {
+    list: oc.input(zRestockWaitlistListInput).output(zRestockWaitlistListResult),
+    sendNotice: oc.input(zRestockWaitlistSendNoticeInput).output(zRestockWaitlistSendNoticeResult),
+    cancel: oc.input(zRestockWaitlistCancelInput).output(zRestockWaitlistCancelResult),
+    draftNotice: oc.input(zRestockWaitlistDraftNoticeInput).output(zRestockWaitlistDraftNoticeResult),
   },
   // Unified Customer Self-Service Hub links (/-/customer#<token>) and Dy inbox suggestion (#12389, Wave F3).
   customerPortal: {

@@ -133,6 +133,8 @@ export async function engageAboutOf(
       return crmAffiliateSettlementNoticeAbout(trx, orgId, p);
     case 'crm.lifecycle.send_reminder_approved':
       return crmLifecycleReminderAbout(trx, orgId, p);
+    case 'crm.restock_waitlist.send_notice_approved':
+      return crmRestockWaitlistNoticeAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -1711,6 +1713,48 @@ async function crmGiftCardExpiryReminderAbout(trx: Transaction<Database>, orgId:
   push(out, 'giftCard', `${row.code_norm} (${row.kind === 'store_credit' ? 'store_credit' : 'gift_card'})${row.status !== 'active' ? ` [${row.status}]` : ''}`, 160);
   push(out, 'giftCardBalance', `${row.balance_amount} ${row.currency}`, 60);
   if (row.expires_at) push(out, 'giftCardExpiresAt', row.expires_at.slice(0, 10), 40);
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  push(out, 'partyEmail', row.party_email);
+  if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  return out;
+}
+
+// Restock waitlist back-in-stock notice (#12849, Wave I5): reads authoritative catalog item, page slug,
+// waitlist status, and canonical contact from the database for human approval.
+async function crmRestockWaitlistNoticeAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const waitlistId = idOf(p.waitlistId);
+  if (!waitlistId) return [];
+  const { rows } = await sql<{
+    status: string;
+    item_title: string | null;
+    page_slug: string | null;
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: string | null;
+  }>`
+    SELECT rw.status,
+           ci.display_title AS item_title,
+           lp.slug AS page_slug,
+           pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.restock_waitlist rw
+      LEFT JOIN ludy_social.landing_page_catalog_item ci ON ci.org_id = rw.org_id AND ci.id = rw.catalog_item_id
+      LEFT JOIN ludy_social.landing_page lp ON lp.org_id = rw.org_id AND lp.id = rw.page_id
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = rw.org_id AND pt0.id = rw.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE rw.org_id = ${orgId}::uuid
+       AND rw.id = ${waitlistId}::uuid
+       AND rw.status <> 'erased'
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  if (row.item_title) push(out, 'restockItem', row.item_title, 160);
+  if (row.page_slug) push(out, 'restockPage', `/p/${row.page_slug}`, 80);
+  push(out, 'restockWaitlistStatus', row.status, 32);
   if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
   push(out, 'partyEmail', row.party_email);
   if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');

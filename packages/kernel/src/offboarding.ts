@@ -296,6 +296,8 @@ export const EXPORT_TABLES = {
   'crm.affiliate_partner': { from: 'ludy_crm.affiliate_partner', omit: [] },
   'crm.affiliate_commission_ledger': { from: 'ludy_crm.affiliate_commission_ledger', omit: [] },
   'crm.lifecycle_reminder': { from: 'ludy_crm.lifecycle_reminder', omit: [] },
+  // Opted-in restock waitlist entries for sold-out mini-catalog items (#12849, Wave I5): non-PII party links and consent timestamps.
+  'crm.restock_waitlist': { from: 'ludy_crm.restock_waitlist', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.price_list': { from: 'ludy_crm.price_list', omit: [] },
   'crm.price_list_item': { from: 'ludy_crm.price_list_item', omit: [] },
@@ -655,6 +657,10 @@ export const EXPORT_TABLES = {
   'sign.envelope_page_text': {
     from: '(SELECT pt.* FROM ludy_sign.envelope_page_text pt WHERE ludy_sign.is_exportable_envelope_id(pt.org_id, pt.envelope_id))',
     omit: ['search'],
+  },
+  'sign.envelope_post_seal_state': {
+    from: '(SELECT eps.* FROM ludy_sign.envelope_post_seal_state eps WHERE ludy_sign.is_exportable_envelope_id(eps.org_id, eps.envelope_id))',
+    omit: [],
   },
   'sign.signer': {
     from: '(SELECT s.* FROM ludy_sign.signer s WHERE ludy_sign.is_exportable_envelope_id(s.org_id, s.envelope_id))',

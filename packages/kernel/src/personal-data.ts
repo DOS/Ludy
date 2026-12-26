@@ -7794,6 +7794,70 @@ export const personalDataErase = defineCommand({
         add('ludy_kernel.mail_message.subject', clearedGiftCardMails.filter((m) => m.had_subject).length);
         add('ludy_kernel.mail_message.to_address', clearedGiftCardMails.filter((m) => m.had_to_address).length);
       }
+      // Restock waitlist rows (#12849, Wave I5): close active waiting entries and scrub queued/sent back-in-stock notice
+      // emails across the erased person party's canonical merge cluster.
+      await sql`
+        UPDATE ludy_crm.restock_waitlist rw
+           SET status = 'erased',
+               updated_at = ${ctx.now}
+         WHERE rw.org_id = ${ctx.orgId}::uuid
+           AND rw.status <> 'erased'
+           AND rw.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = rw.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = rw.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )`.execute(ctx.trx);
+      const { rows: restockWaitlistIds } = await sql<{ id: string }>`
+        SELECT rw.id
+          FROM ludy_crm.restock_waitlist rw
+         WHERE rw.org_id = ${ctx.orgId}::uuid
+           AND rw.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = rw.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = rw.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )`.execute(ctx.trx);
+      if (restockWaitlistIds.length > 0) {
+        const { rows: clearedRestockMails } = await sql<{
+          had_payload: boolean;
+          had_subject: boolean;
+          had_to_address: boolean;
+        }>`
+          UPDATE ludy_kernel.mail_message m
+             SET payload = NULL,
+                 subject = NULL,
+                 to_address = NULL,
+                 status = CASE WHEN m.status = 'queued' THEN 'suppressed' ELSE m.status END,
+                 updated_at = ${ctx.now}
+            FROM ludy_kernel.mail_message o
+           WHERE o.org_id = m.org_id
+             AND o.id = m.id
+             AND m.org_id = ${ctx.orgId}::uuid
+             AND m.source = 'crm.restock_waitlist.send_notice'
+             AND m.source_id = ANY(${restockWaitlistIds.map((r) => r.id)}::uuid[])
+             AND (m.payload IS NOT NULL OR m.subject IS NOT NULL OR m.to_address IS NOT NULL OR m.status = 'queued')
+          RETURNING o.payload IS NOT NULL AS had_payload,
+                    o.subject IS NOT NULL AS had_subject,
+                    o.to_address IS NOT NULL AS had_to_address`.execute(ctx.trx);
+        add('ludy_kernel.mail_message.payload', clearedRestockMails.filter((m) => m.had_payload).length);
+        add('ludy_kernel.mail_message.subject', clearedRestockMails.filter((m) => m.had_subject).length);
+        add('ludy_kernel.mail_message.to_address', clearedRestockMails.filter((m) => m.had_to_address).length);
+      }
       // External collaborator (CTV / KOC) affiliate partners (#12847, Wave I3): clear note and finance_handoff_note, pause partner, and mark erased_at across the erased person party's canonical merge cluster.
       const { rows: clearedAffiliatePartners } = await sql<{ had_note: boolean; had_handoff: boolean }>`
         UPDATE ludy_crm.affiliate_partner ap
@@ -8931,7 +8995,7 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = m.org_id
            AND o.id = m.id
            AND m.org_id = ${ctx.orgId}::uuid
-           AND m.source IN ('crm.gift_card.send_expiry_reminder', 'crm.service_pack.send_renewal', 'crm.affiliate.send_settlement_notice', 'crm.lifecycle.send_reminder')
+           AND m.source IN ('crm.gift_card.send_expiry_reminder', 'crm.service_pack.send_renewal', 'crm.affiliate.send_settlement_notice', 'crm.lifecycle.send_reminder', 'crm.restock_waitlist.send_notice')
            AND ${match('email', 'm.to_address') ?? never}
         RETURNING o.payload IS NOT NULL AS had_payload,
                   o.subject IS NOT NULL AS had_subject,
