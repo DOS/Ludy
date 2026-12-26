@@ -329,21 +329,61 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
     expect(afterInboxA.documentRequests[0]?.items[0]?.status).toBe('received');
     expect(afterInboxA.documentRequests[0]?.items[0]?.receivedFileCount).toBe(1);
 
-    // Member can also fulfill the partner document request with an existing expense_receipt file (#13193).
-    const receiptFileA = await seedUploadedFile(orgA, null, 'hotel-receipt.pdf', 'expense_receipt');
+    // Unpromoted expense_receipt is refused by partner fulfill; once promoted via document upload it succeeds (#13193).
+    const receiptSha = sha256Hex(Buffer.from(`${orgA.orgId}:hotel-receipt.pdf:${randomUUID()}`));
+    const unpromotedReceipt = await rt.execute<{ fileId: string; duplicate: boolean }>(
+      'kernel.file.ingest',
+      {
+        filename: 'hotel-receipt.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 1024,
+        sha256: receiptSha,
+        storageKey: `org/${orgA.orgId}/${receiptSha}`,
+        generation: `content:${receiptSha}`,
+        source: 'expense_receipt',
+      },
+      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      rt.execute(
+        'finance.partner.document_request.fulfill',
+        {
+          requestId: partnerDocReq.request.id,
+          itemId,
+          fileId: unpromotedReceipt.fileId,
+        },
+        { actor: asUser(orgA.member), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FILE_NOT_FOUND', status: 404 });
+
+    const promotedReceipt = await rt.execute<{ fileId: string; duplicate: boolean }>(
+      'kernel.file.ingest',
+      {
+        filename: 'hotel-receipt.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 1024,
+        sha256: receiptSha,
+        storageKey: `org/${orgA.orgId}/${receiptSha}`,
+        generation: `content:${receiptSha}`,
+        source: 'upload',
+        legalEntityId: orgA.entity,
+      },
+      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(promotedReceipt.fileId).toBe(unpromotedReceipt.fileId);
     const fulfilledReceipt = await rt.execute<PartnerDocumentRequestFulfillResult>(
       'finance.partner.document_request.fulfill',
       {
         requestId: partnerDocReq.request.id,
         itemId,
-        fileId: receiptFileA,
+        fileId: promotedReceipt.fileId,
       },
       { actor: asUser(orgA.member), orgId: orgA.orgId },
     );
     expect(zPartnerDocumentRequestFulfillResult.parse(fulfilledReceipt)).toEqual({
       requestId: partnerDocReq.request.id,
       itemId,
-      fileId: receiptFileA,
+      fileId: promotedReceipt.fileId,
       requestStatus: 'partially_received',
       itemStatus: 'received',
       alreadyAttached: false,

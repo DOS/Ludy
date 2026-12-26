@@ -1472,6 +1472,17 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     const otherOrg = await makeOrg();
     const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+    const WORKER = { type: 'system' as const, component: 'worker' };
+
+    try {
     const ingest = (
       orgId: string,
       userId: string,
@@ -1481,7 +1492,8 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
       legalEntityId?: string,
     ) => {
       const sha = sha256Hex(bytes);
-      return rt.execute<{ fileId: string; duplicate: boolean }>(
+      const targetRt = source === 'email' ? workerRt : rt;
+      return targetRt.execute<{ fileId: string; duplicate: boolean }>(
         'kernel.file.ingest',
         {
           filename: 'receipt.pdf',
@@ -1695,17 +1707,7 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
         [o.orgId, o.owner],
       )).rows[0]!.id,
     );
-    const workerUrl = new URL(adminUrl);
-    workerUrl.username = 'ludy_worker';
-    workerUrl.password = 'test-worker-pw';
-    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
-    const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...financeCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
-    });
-    const WORKER = { type: 'system' as const, component: 'worker' };
 
-    try {
       // Unpromoted expense_receipt cannot be mutated directly without the promotion setting, and is refused by Universal Intake.
       const unpromotedBytes = new TextEncoder().encode(`%PDF-1.4 unpromoted-receipt-${randomUUID()}`);
       const unpromotedReceipt = await ingest(o.orgId, o.member, unpromotedBytes, 'expense_receipt');

@@ -1329,23 +1329,29 @@ export const expenseClaimCreate = defineCommand({
     if (linkedFileIds.length > 0) {
       const files = await ctx.trx
         .selectFrom('ludy_kernel.file')
-        .select(['id', 'source'])
+        .select(['id', 'source', 'upload_entity_id', 'original_deleted_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', 'in', linkedFileIds)
         .execute();
-      const fileSourceById = new Map(files.map((f) => [f.id.toLowerCase(), f.source]));
+      const fileById = new Map(files.map((f) => [f.id.toLowerCase(), f]));
       const allowedStandaloneReceiptSources = new Set(['expense_receipt', 'upload', 'email']);
+      const targetEntity = legalEntityId.toLowerCase();
       for (const l of input.lines) {
         if (!l.receiptFileId) continue;
         const fid = l.receiptFileId.toLowerCase();
-        const source = fileSourceById.get(fid);
-        if (!source) {
+        const file = fileById.get(fid);
+        if (!file) {
           throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
         }
         const linkedDocSourceFileId = l.purchaseDocumentId
           ? docMap.get(l.purchaseDocumentId.toLowerCase())?.sourceFileId ?? null
           : null;
-        if (!allowedStandaloneReceiptSources.has(source) && fid !== linkedDocSourceFileId) {
+        if (fid === linkedDocSourceFileId) continue;
+        if (
+          !allowedStandaloneReceiptSources.has(file.source) ||
+          file.original_deleted_at !== null ||
+          (file.upload_entity_id !== null && file.upload_entity_id.toLowerCase() !== targetEntity)
+        ) {
           throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
         }
       }
