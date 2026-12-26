@@ -254,13 +254,17 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('finance-disbursement-reconcile handler', 'finance-disbursement-reconcile')]: {
     reason: 'bounded backoff status-poll re-enqueue for in-flight Tingee supplier batch payout reconciliation (#12945, Wave 26-1): read-only getDisbursementStatus poll for submitted/ambiguous items from R3-approved batches; never re-submits transfers and never auto-posts ledger entries',
   },
+  // Wave J1 outbound Ad Conversions API retry sweep (#13108, Step 0): the minute sweep (egress: 'none') hands due retryable queued conversion deliveries to ads-conversion-deliver; each exists only for a destination configured by an owner or admin via ads.conversion.destination_save (R2 external) and a consent-verified conversion event.
+  [otherSendKey('ads-conversion-sweep handler', 'ads-conversion-deliver')]: { command: 'ads.conversion.destination_save' },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, startWorker -> kernel-conversation-faq-mine in #12306 Step 1, and startWorker -> kernel-conversation-comment-mine in #12845 Step 1 (Step 0 #12857).
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
+  [otherSendKey('ads-conversion-sweep handler', 'ads-conversion-deliver')]: '#13108',
+};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {
