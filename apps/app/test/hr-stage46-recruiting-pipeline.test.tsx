@@ -37,6 +37,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
   toastSpy: vi.fn(),
+  boardFetchSpy: vi.fn(),
   moveStageSpy: vi.fn(),
   eraseSpy: vi.fn(),
   pipelineBriefSpy: vi.fn(),
@@ -165,7 +166,10 @@ vi.mock('../src/lib/api.ts', async () => {
             if (joined === 'hr.recruiting.pipeline.board') {
               return {
                 queryKey,
-                queryFn: async () => testState.boardResult,
+                queryFn: async () => {
+                  testState.boardFetchSpy(opts?.input);
+                  return testState.boardResult;
+                },
               };
             }
             if (joined === 'hr.recruiting.pipeline.aiStatus') {
@@ -666,6 +670,13 @@ function renderSsr(ui: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   );
 }
 
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function typeInput(el: FakeDomNode, nextValue: string): void {
+  valueSetter.call(el, nextValue);
+  el.dispatchEvent({ type: 'input', bubbles: true, cancelable: true, target: el, currentTarget: el });
+}
+
 function clickNode(el: FakeDomNode): void {
   el.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, defaultPrevented: false, target: el, currentTarget: el });
 }
@@ -698,6 +709,7 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
     setCurrentOrg('demo-org');
     testState.queryClient.clear();
     testState.toastSpy.mockReset();
+    testState.boardFetchSpy.mockReset();
     testState.moveStageSpy.mockReset();
     testState.eraseSpy.mockReset();
     testState.pipelineBriefSpy.mockReset();
@@ -882,6 +894,77 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
         clickNode(bottleneckBtn);
       });
       expect(onFocusChange).toHaveBeenCalledWith('bottleneck');
+    } finally {
+      await dom.teardownScopedDom();
+    }
+  });
+
+  it('debounces rapid board search typing into a single server request while keeping previous data visible', async () => {
+    const dom = createScopedDomHarness();
+    try {
+      const body = dom.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(container as unknown as Element);
+      dom.setMountedRoot(root);
+
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrRecruitingPipelineBoard
+                isManager={true}
+                focus="all"
+                stageHighlight=""
+                selectedCandidateId={null}
+                onFocusChange={() => undefined}
+                onClearStageHighlight={() => undefined}
+                onSelectCandidate={() => undefined}
+              />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitUntil(
+        () => container.querySelector(`[data-testid="hr-kanban-card-${CAND_1_ID}"]`) !== null,
+        'Initial Kanban board loaded',
+      );
+      expect(testState.boardFetchSpy).toHaveBeenCalledTimes(1);
+      testState.boardFetchSpy.mockClear();
+
+      vi.useFakeTimers();
+      try {
+        const searchInput = container.querySelector('[data-testid="hr-pipeline-search"]')!;
+        await act(async () => {
+          typeInput(searchInput, 'A');
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(100);
+          typeInput(searchInput, 'Al');
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(100);
+          typeInput(searchInput, 'Alex');
+        });
+
+        // Rapid keystrokes MUST NOT trigger per-keystroke requests or drop the board
+        expect(testState.boardFetchSpy).not.toHaveBeenCalled();
+        expect(container.querySelector(`[data-testid="hr-kanban-card-${CAND_1_ID}"]`)).not.toBeNull();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(350);
+        });
+        expect(testState.boardFetchSpy).toHaveBeenCalledTimes(1);
+        expect(testState.boardFetchSpy).toHaveBeenCalledWith({
+          focus: 'all',
+          search: 'Alex',
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       await dom.teardownScopedDom();
     }

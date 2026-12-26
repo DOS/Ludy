@@ -420,23 +420,24 @@ export function HrCandidatePeekSheet({
   });
 
   const createSelfOnboarding = useMutation({
+    gcTime: 0,
     mutationFn: (vars: { candidateId: string; employeeId: string; startedOrg: string | null }) =>
       client.hr.preboarding.create({
         employeeId: vars.employeeId,
         inviteKind: 'employee_self_onboarding',
       }),
     onSuccess: async (created, vars) => {
-      if (!mountedRef.current) return;
       if (vars.startedOrg !== getCurrentOrg()) return;
-      if (!openRef.current || activeCandidateIdRef.current !== vars.candidateId) return;
-      setSelfOnboardingLink({
-        candidateId: vars.candidateId,
-        employeeId: vars.employeeId,
-        startedOrg: vars.startedOrg,
-        invite: created,
-      });
-      setCopiedSelfOnboarding(false);
-      toast(t('toast.selfOnboardingLinkCreated'), 'success');
+      if (mountedRef.current && openRef.current && activeCandidateIdRef.current === vars.candidateId) {
+        setSelfOnboardingLink({
+          candidateId: vars.candidateId,
+          employeeId: vars.employeeId,
+          startedOrg: vars.startedOrg,
+          invite: created,
+        });
+        setCopiedSelfOnboarding(false);
+        toast(t('toast.selfOnboardingLinkCreated'), 'success');
+      }
       await refreshHrQueries();
     },
     onError: (err, vars) => {

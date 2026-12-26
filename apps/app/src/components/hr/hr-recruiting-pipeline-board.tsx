@@ -3,8 +3,8 @@
 // Visual Recruiting Pipeline Board (6-column Kanban + Table switcher), compact Ly 4 deterministic
 // checks strip + click-only metered pipeline brief (#1210 Vy-only compliant), URL deep-link sync,
 // and 1-click stage transitions via hr.recruiting.candidate.move_stage.
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { startTransition, useDeferredValue, useEffect, useRef, useState } from 'react';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { startTransition, useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_CANDIDATE_STAGES,
@@ -33,6 +33,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText } from '../ui.tsx';
+import { useDebounced } from '../../lib/use-debounced.ts';
 import { useFormat } from '../../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCurrentOrg } from '../../lib/http-fetch.ts';
@@ -183,11 +184,6 @@ export function HrRecruitingLyStrip({
     setBrief(null);
   }
 
-  useEffect(() => {
-    scopeKeyRef.current = scopeKey;
-    requestSeqRef.current += 1;
-  }, [scopeKey]);
-
   const aiStatusQuery = useQuery({
     ...orpc.hr.recruiting.pipeline.aiStatus.queryOptions({
       input: openingId ? { openingId } : {},
@@ -203,10 +199,16 @@ export function HrRecruitingLyStrip({
   }, [aiStatusQuery.data?.orgContext, onOrgContext]);
 
   const briefMutation = useMutation({
-    mutationFn: (_vars: { seq: number; scope: string; startedOrg: string | null }) =>
+    mutationFn: (vars: {
+      seq: number;
+      scope: string;
+      startedOrg: string | null;
+      openingId?: string | undefined;
+      lang: 'vi' | 'en';
+    }) =>
       client.hr.recruiting.pipeline.brief({
-        ...(openingId ? { openingId } : {}),
-        lang: locale,
+        ...(vars.openingId ? { openingId: vars.openingId } : {}),
+        lang: vars.lang,
         withAi: true,
       }),
     onSuccess: (res, vars) => {
@@ -223,16 +225,35 @@ export function HrRecruitingLyStrip({
     },
   });
 
+  const resetBriefMutationRef = useRef(briefMutation.reset);
+  resetBriefMutationRef.current = briefMutation.reset;
+  useEffect(() => {
+    if (scopeKeyRef.current === scopeKey) return;
+    scopeKeyRef.current = scopeKey;
+    requestSeqRef.current += 1;
+    resetBriefMutationRef.current();
+  }, [scopeKey]);
+
   if (!isManager) return null;
   if (aiStatusQuery.error && isForbiddenQueryError(aiStatusQuery.error)) return null;
 
   const statusData = aiStatusQuery.data ?? null;
-  const checks = brief?.checks ?? statusData?.checks ?? [];
+  const checks = statusData?.checks ?? brief?.checks ?? [];
+  const briefPendingForScope =
+    briefMutation.isPending && briefMutation.variables?.scope === scopeKey;
+  const briefErrorForScope =
+    briefMutation.variables?.scope === scopeKey ? briefMutation.error : null;
 
   const handleRunBrief = () => {
     const seq = requestSeqRef.current + 1;
     requestSeqRef.current = seq;
-    briefMutation.mutate({ seq, scope: scopeKeyRef.current, startedOrg: getCurrentOrg() });
+    briefMutation.mutate({
+      seq,
+      scope: scopeKey,
+      startedOrg: getCurrentOrg(),
+      ...(openingId ? { openingId } : {}),
+      lang: locale,
+    });
   };
 
   return (
@@ -254,12 +275,12 @@ export function HrRecruitingLyStrip({
           size="sm"
           variant="outline"
           className="min-h-11 shrink-0"
-          loading={briefMutation.isPending}
-          disabled={briefMutation.isPending}
+          loading={briefPendingForScope}
+          disabled={briefPendingForScope}
           onClick={handleRunBrief}
           data-testid="hr-pipeline-ly-brief-btn"
         >
-          {briefMutation.isPending ? t('runningBrief') : t('runBriefBtn')}
+          {briefPendingForScope ? t('runningBrief') : t('runBriefBtn')}
         </Button>
       </div>
 
@@ -336,7 +357,7 @@ export function HrRecruitingLyStrip({
         </div>
       ) : null}
 
-      {briefMutation.error && <ErrorText>{errorMessage(briefMutation.error)}</ErrorText>}
+      {briefErrorForScope && <ErrorText>{errorMessage(briefErrorForScope)}</ErrorText>}
 
       {brief && (
         <div
@@ -418,19 +439,20 @@ export function HrRecruitingPipelineBoard({
   const f = useFormat();
   const mountedRef = useMountedRef();
   const [searchInput, setSearchInput] = useState('');
-  const deferredSearch = useDeferredValue(searchInput.trim());
-  const [movingCandidateId, setMovingCandidateId] = useState<string | null>(null);
+  const debouncedSearch = useDebounced(searchInput.trim(), 300);
+  const [movingCandidateIds, setMovingCandidateIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const boardQuery = useQuery({
     ...orpc.hr.recruiting.pipeline.board.queryOptions({
       input: {
         ...(openingId ? { openingId } : {}),
         ...(source ? { source } : {}),
-        ...(deferredSearch ? { search: deferredSearch } : {}),
+        ...(debouncedSearch ? { search: debouncedSearch } : {}),
         focus,
       },
     }),
     enabled: isManager,
+    placeholderData: keepPreviousData,
     ...SENSITIVE_QUERY_OPTS,
   });
 
@@ -463,7 +485,11 @@ export function HrRecruitingPipelineBoard({
         ...(vars.fromStage === 'rejected' ? { allowReopen: true } : {}),
       }),
     onMutate: (vars) => {
-      setMovingCandidateId(vars.candidateId);
+      setMovingCandidateIds((prev) => {
+        const next = new Set(prev);
+        next.add(vars.candidateId);
+        return next;
+      });
       return { startedOrg: vars.startedOrg };
     },
     onSuccess: async (_res, _vars, ctx) => {
@@ -483,7 +509,12 @@ export function HrRecruitingPipelineBoard({
     onSettled: (_res, _err, vars, ctx) => {
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       if (mountedRef.current) {
-        setMovingCandidateId((cur) => (cur === vars.candidateId ? null : cur));
+        setMovingCandidateIds((prev) => {
+          if (!prev.has(vars.candidateId)) return prev;
+          const next = new Set(prev);
+          next.delete(vars.candidateId);
+          return next;
+        });
       }
     },
   });
@@ -640,7 +671,7 @@ export function HrRecruitingPipelineBoard({
                 <div className="flex flex-col gap-2">
                   {col.cards.map((card) => {
                     const isSelected = selectedCandidateId === card.candidateId;
-                    const isMoving = movingCandidateId === card.candidateId;
+                    const isMoving = movingCandidateIds.has(card.candidateId);
                     const canMove = card.stage !== 'hired' && card.erasedAt === null;
                     const allowedTargets = canMove
                       ? HR_CANDIDATE_TRANSITION_STAGES.filter((targetStage) => {
