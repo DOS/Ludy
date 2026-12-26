@@ -3,7 +3,7 @@
 // job openings, candidate pipeline, calendar interview scheduling without candidate PII in calendar titles,
 // 1-click hire to payroll employee + initial employment, R3 candidate erasure, and Ly pseudonymized screening brief.
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -2181,9 +2181,9 @@ function syncRecruitingUrlParams(patch: Partial<{
   focus: RecruitingPipelineFocusMode;
   stage: HrCandidateStage | '';
   candidateId: string | null;
-}>) {
+}>): string | null {
   if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') {
-    return;
+    return null;
   }
   const nextSearch = buildRecruitingPipelineSearchParams(window.location.search ?? '', patch);
   const pathname = window.location.pathname ?? '';
@@ -2192,9 +2192,15 @@ function syncRecruitingUrlParams(patch: Partial<{
   if (nextUrl !== `${pathname}${window.location.search ?? ''}${hash}`) {
     window.history.replaceState(window.history.state, '', nextUrl);
   }
+  return nextSearch;
 }
 
-export function HrRecruitingContent() {
+export interface HrRecruitingContentProps {
+  urlSearch?: string | undefined;
+  navKey?: string | undefined;
+}
+
+export function HrRecruitingContent({ urlSearch, navKey }: HrRecruitingContentProps = {}) {
   const t = useTranslations('hrRecruiting');
   const f = useFormat();
   const orgCurrency = useHrCurrency();
@@ -2203,16 +2209,13 @@ export function HrRecruitingContent() {
   const owner = org.data?.role === 'owner';
   const isManager = org.data?.role === 'owner' || org.data?.role === 'admin';
   const canQueryHeadcountQuota = isManager || org.data?.role === 'member';
-  const initialUrlState = resolveRecruitingPipelineUrlState(
-    typeof window === 'undefined' ? '' : (window.location?.search ?? ''),
-  );
-  const deepLinkedHeadcountSlots =
-    typeof window !== 'undefined' && window.location
-      ? (() => {
-          const qs = new URLSearchParams(window.location.search);
-          return qs.get('tab') === 'headcount_slots' || qs.get('section') === 'headcount_slots';
-        })()
-      : false;
+  const effectiveSearch =
+    urlSearch !== undefined ? urlSearch : (typeof window === 'undefined' ? '' : (window.location?.search ?? ''));
+  const initialUrlState = resolveRecruitingPipelineUrlState(effectiveSearch);
+  const deepLinkedHeadcountSlots = (() => {
+    const qs = new URLSearchParams(effectiveSearch);
+    return qs.get('tab') === 'headcount_slots' || qs.get('section') === 'headcount_slots';
+  })();
 
   const [boardOrgContext, setBoardOrgContext] = useState<HrRecruitingOrgContext | null>(null);
   const isGlobalOrg =
@@ -2356,12 +2359,89 @@ export function HrRecruitingContent() {
     setActiveCandidateId(null);
   }, [peekResetKey]);
 
+  const lastWrittenSearchRef = useRef<string>(effectiveSearch);
+  const writeRecruitingUrlParams = useCallback(
+    (
+      patch: Partial<{
+        view: RecruitingPipelineView;
+        focus: RecruitingPipelineFocusMode;
+        stage: HrCandidateStage | '';
+        candidateId: string | null;
+      }>,
+    ) => {
+      const nextSearch = syncRecruitingUrlParams(patch);
+      if (nextSearch !== null) {
+        lastWrittenSearchRef.current = nextSearch;
+      }
+    },
+    [],
+  );
+
   const lastSyncedCandidateRef = useRef<string | null>(initialUrlState.candidateId);
   useEffect(() => {
     if (lastSyncedCandidateRef.current === activeCandidateId) return;
     lastSyncedCandidateRef.current = activeCandidateId;
-    syncRecruitingUrlParams({ candidateId: activeCandidateId });
-  }, [activeCandidateId]);
+    writeRecruitingUrlParams({ candidateId: activeCandidateId });
+  }, [activeCandidateId, writeRecruitingUrlParams]);
+
+  const peekCloseRef = useRef<() => void>(() => undefined);
+  peekCloseRef.current = () => {
+    if (peek.open || peek.selectedId !== null) {
+      peek.closePeek();
+    }
+  };
+  const selectedOpeningIdRef = useRef<string>(selectedOpeningId);
+  selectedOpeningIdRef.current = selectedOpeningId;
+
+  const applyExternalUrlSearch = useCallback((rawSearch: string) => {
+    const nextUrlState = resolveRecruitingPipelineUrlState(rawSearch);
+    const shouldClearOpening =
+      nextUrlState.focus !== 'all' || nextUrlState.stage !== '' || nextUrlState.candidateId !== null;
+    const nextOpeningId = shouldClearOpening ? '' : selectedOpeningIdRef.current;
+    prevPeekResetKeyRef.current = `${nextUrlState.view}:${nextOpeningId}:${nextUrlState.stage}:${nextUrlState.focus}`;
+    lastSyncedCandidateRef.current = nextUrlState.candidateId;
+    lastWrittenSearchRef.current = rawSearch;
+    startTransition(() => {
+      setView(nextUrlState.view);
+      setFocus(nextUrlState.focus);
+      setSelectedStage(nextUrlState.stage);
+      setActiveCandidateId(nextUrlState.candidateId);
+      if (shouldClearOpening) {
+        setSelectedOpeningId('');
+        setSelectedSource('');
+        setSelectedSourceChannel('');
+      }
+    });
+    if (nextUrlState.candidateId === null) {
+      peekCloseRef.current();
+    }
+  }, []);
+
+  const lastExternalNavRef = useRef<{ search: string | undefined; navKey: string | undefined }>({
+    search: urlSearch,
+    navKey,
+  });
+  useEffect(() => {
+    if (urlSearch === undefined) return;
+    const prev = lastExternalNavRef.current;
+    if (prev.search === urlSearch && prev.navKey === navKey) return;
+    const navKeyChanged = navKey !== undefined && navKey !== prev.navKey;
+    lastExternalNavRef.current = { search: urlSearch, navKey };
+    if (!navKeyChanged && urlSearch === lastWrittenSearchRef.current) return;
+    applyExternalUrlSearch(urlSearch);
+  }, [urlSearch, navKey, applyExternalUrlSearch]);
+
+  useEffect(() => {
+    if (urlSearch !== undefined) return;
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onPopState = () => {
+      const nextSearch = window.location?.search ?? '';
+      if (nextSearch === lastWrittenSearchRef.current) return;
+      applyExternalUrlSearch(nextSearch);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [urlSearch, applyExternalUrlSearch]);
 
   const openCandidateId = activeCandidateId;
   const peekOpen = activeCandidateId !== null;
@@ -2392,7 +2472,7 @@ export function HrRecruitingContent() {
         setSelectedSourceChannel('');
       }
     });
-    syncRecruitingUrlParams({ view: nextView });
+    writeRecruitingUrlParams({ view: nextView });
   };
 
   const handleFocusChange = (nextFocus: RecruitingPipelineFocusMode) => {
@@ -2405,7 +2485,7 @@ export function HrRecruitingContent() {
         setSelectedSourceChannel('');
       }
     });
-    syncRecruitingUrlParams({
+    writeRecruitingUrlParams({
       ...(nextFocus !== 'all' ? { view: 'board', stage: '' } : {}),
       focus: nextFocus,
     });
@@ -2413,7 +2493,7 @@ export function HrRecruitingContent() {
 
   const handleStageChange = (nextStage: HrCandidateStage | '') => {
     startTransition(() => setSelectedStage(nextStage));
-    syncRecruitingUrlParams({ stage: nextStage });
+    writeRecruitingUrlParams({ stage: nextStage });
   };
 
   const candidateFromList = openCandidateId ? candidates.find((c) => c.id === openCandidateId) ?? null : null;
@@ -2602,7 +2682,20 @@ export function HrRecruitingContent() {
         {view === 'board' && isManager ? (
           <HrRecruitingPipelineBoard
             isManager={isManager}
+            openings={openings}
             openingId={selectedOpeningId || undefined}
+            onSelectOpeningId={(id) => startTransition(() => setSelectedOpeningId(id))}
+            hasActiveTableFilters={selectedSource !== '' || selectedSourceChannel !== ''}
+            onClearFilters={() => {
+              startTransition(() => {
+                setSelectedOpeningId('');
+                setFocus('all');
+                setSelectedStage('');
+                setSelectedSource('');
+                setSelectedSourceChannel('');
+              });
+              writeRecruitingUrlParams({ focus: 'all', stage: '' });
+            }}
             source={selectedSource || undefined}
             focus={focus}
             stageHighlight={selectedStage}
@@ -2675,7 +2768,7 @@ export function HrRecruitingContent() {
                     setSelectedSource('');
                     setSelectedSourceChannel('');
                   });
-                  syncRecruitingUrlParams({ stage: '' });
+                  writeRecruitingUrlParams({ stage: '' });
                 }}
                 clearLabel={t('clearFilters')}
               />
@@ -2932,5 +3025,10 @@ export function HrRecruitingContent() {
 
 export function HrRecruitingPage() {
   const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
-  return <HrRecruitingContent key={slug} />;
+  const location = useLocation() as
+    | { searchStr?: string; href?: string; state?: { __TSR_key?: string } }
+    | undefined;
+  const urlSearch = typeof location?.searchStr === 'string' ? location.searchStr : undefined;
+  const navKey = location?.state?.__TSR_key ?? location?.href;
+  return <HrRecruitingContent key={slug} urlSearch={urlSearch} navKey={navKey} />;
 }

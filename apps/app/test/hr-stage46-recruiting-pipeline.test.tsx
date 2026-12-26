@@ -85,6 +85,7 @@ vi.mock('@tanstack/react-router', () => ({
     </a>
   ),
   useParams: () => ({ slug: 'demo-org' }),
+  useLocation: () => ({ searchStr: '', href: '', state: {} }),
   useNavigate: () => vi.fn(),
   useSearch: () => ({}),
   useRouter: () => ({ history: { push: vi.fn() } }),
@@ -1126,13 +1127,19 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
       });
       expect(stepSpy).toHaveBeenCalledWith(1);
 
-      // Switch to Hire & Self-Onboarding tab
+      // Switch to Hire & Self-Onboarding tab -> inactive sections stay mounted (hidden) so unsaved drafts survive tab switches
       const hireTab = container.querySelector('[data-testid="hr-candidate-peek-tab-hire"]')!;
       await act(async () => {
         clickNode(hireTab);
       });
-      expect(container.querySelector('[data-testid="hr-candidate-peek-section-overview"]')).toBeNull();
-      expect(container.querySelector('[data-testid="hr-candidate-peek-section-hire"]')).not.toBeNull();
+      const overviewSection = container.querySelector('[data-testid="hr-candidate-peek-section-overview"]');
+      const hireSection = container.querySelector('[data-testid="hr-candidate-peek-section-hire"]');
+      expect(overviewSection).not.toBeNull();
+      expect(overviewSection?.className).toContain('hidden');
+      expect(overviewSection?.getAttribute('aria-hidden')).toBe('true');
+      expect(hireSection).not.toBeNull();
+      expect(hireSection?.className).not.toContain('hidden');
+      expect(hireSection?.getAttribute('aria-hidden')).toBeNull();
 
       // Create Stage 41 Self-Onboarding Magic Link
       const createBtn = container.querySelector('[data-testid="hr-candidate-self-onboarding-create"]')!;
@@ -1343,6 +1350,7 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
                 openings={[makeOpening()]}
                 departments={DEPARTMENTS}
                 owner={true}
+                isGlobalOrg={false}
                 onClose={() => undefined}
               />
             </I18nProvider>
@@ -1367,6 +1375,7 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
                 openings={[makeOpening()]}
                 departments={DEPARTMENTS}
                 owner={true}
+                isGlobalOrg={false}
                 onClose={() => undefined}
               />
             </I18nProvider>
@@ -1597,6 +1606,7 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
               openings={[makeOpening()]}
               departments={DEPARTMENTS}
               owner={true}
+              isGlobalOrg={false}
               onClose={() => undefined}
             />
           </I18nProvider>
@@ -1700,7 +1710,7 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
         ...makeDetail360(hiredUnsynced),
         preboarding: {
           inviteId: '00000000-0000-7000-8000-000000004677',
-          inviteKind: 'candidate_preboarding',
+          inviteKind: 'candidate',
           status: 'submitted',
           linkedEmployeeId: null,
           expectedStartDate: null,
@@ -1730,6 +1740,7 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
                 openings={[makeOpening()]}
                 departments={DEPARTMENTS}
                 owner={true}
+                isGlobalOrg={false}
                 onClose={() => undefined}
               />
             </I18nProvider>
@@ -1741,6 +1752,149 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
         'Create self-onboarding link remains available when preboarding dossier was not synced to employee',
       );
       expect(container.querySelector('[data-testid="hr-candidate-self-onboarding-synced"]')).toBeNull();
+    } finally {
+      await dom.teardownScopedDom();
+    }
+  });
+
+  it('syncs same-route Vy Watch URL deep-link updates (focus -> stage -> candidateId) in place without remounting HrRecruitingContent', async () => {
+    const dom = createScopedDomHarness();
+    try {
+      const body = dom.installScopedDom();
+      const loc = {
+        origin: 'http://localhost:5173',
+        pathname: '/demo-org/hr/recruiting',
+        search: '?view=board&focus=bottleneck',
+        hash: '',
+      };
+      vi.stubGlobal('location', loc);
+      vi.stubGlobal('history', {
+        state: null,
+        replaceState: (_state: unknown, _title: string, url: string) => {
+          const qIdx = url.indexOf('?');
+          loc.search = qIdx >= 0 ? url.slice(qIdx) : '';
+        },
+      });
+
+      const cand1 = makeCandidate({ id: CAND_1_ID, displayName: 'Watch Target Candidate', stage: 'offer' });
+      testState.candidatesList = [cand1];
+      testState.detail360ById.set(CAND_1_ID, makeDetail360(cand1));
+
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(container as unknown as Element);
+      dom.setMountedRoot(root);
+
+      setActiveLocale('en');
+      // 1. Initial Vy watch URL: ?view=board&focus=bottleneck
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrRecruitingContent urlSearch="?view=board&focus=bottleneck" navKey="nav-1" />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await waitUntil(
+        () =>
+          container.querySelector('[data-testid="hr-pipeline-focus-bottleneck"]')?.getAttribute('aria-pressed') ===
+          'true',
+        'Initial bottleneck focus active from urlSearch',
+      );
+      expect(container.querySelector('[data-testid="hr-pipeline-stage-highlight"]')).toBeNull();
+
+      // 2. Same-route Vy watch click: ?view=board&stage=offer (must update in place!)
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrRecruitingContent urlSearch="?view=board&stage=offer" navKey="nav-2" />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-pipeline-stage-highlight"]') !== null,
+        'Stage highlight banner appeared on same-route Vy watch navigation',
+      );
+      expect(
+        container.querySelector('[data-testid="hr-pipeline-focus-all"]')?.getAttribute('aria-pressed'),
+      ).toBe('true');
+
+      // 3. Same-route deep link with ?candidateId= -> opens Candidate 360 PeekSheet without peekResetKey wiping it
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrRecruitingContent
+                urlSearch={`?view=board&focus=bottleneck&candidateId=${CAND_1_ID}`}
+                navKey="nav-3"
+              />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-candidate-detail"]') !== null,
+        'Candidate 360 PeekSheet opened on same-route candidateId navigation',
+      );
+      expect(
+        container.querySelector('[data-testid="hr-pipeline-focus-bottleneck"]')?.getAttribute('aria-pressed'),
+      ).toBe('true');
+    } finally {
+      await dom.teardownScopedDom();
+    }
+  });
+
+  it('exposes Opening selector and Clear filters control directly in Board view toolbar', async () => {
+    const dom = createScopedDomHarness();
+    try {
+      const body = dom.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(container as unknown as Element);
+      dom.setMountedRoot(root);
+
+      const onSelectOpeningId = vi.fn();
+      const onClearFilters = vi.fn();
+      const openings = [makeOpening()];
+
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrRecruitingPipelineBoard
+                isManager={true}
+                openings={openings}
+                openingId={OPENING_ID}
+                onSelectOpeningId={onSelectOpeningId}
+                onClearFilters={onClearFilters}
+                focus="all"
+                stageHighlight=""
+                selectedCandidateId={null}
+                onFocusChange={() => undefined}
+                onClearStageHighlight={() => undefined}
+                onSelectCandidate={() => undefined}
+              />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-pipeline-opening-filter"]') !== null,
+        'Board view opening selector rendered',
+      );
+      const clearBtn = container.querySelector('[data-testid="hr-pipeline-clear-filters"]');
+      expect(clearBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(clearBtn!);
+      });
+      expect(onClearFilters).toHaveBeenCalledTimes(1);
     } finally {
       await dom.teardownScopedDom();
     }

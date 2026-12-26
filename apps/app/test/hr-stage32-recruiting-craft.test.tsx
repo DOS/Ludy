@@ -96,6 +96,11 @@ vi.mock('@tanstack/react-router', () => ({
     </a>
   ),
   useParams: () => ({ slug: 'demo-org' }),
+  useLocation: () => ({
+    searchStr: typeof window !== 'undefined' ? (window.location?.search ?? '') : '',
+    href: typeof window !== 'undefined' ? (window.location?.search ?? '') : '',
+    state: {},
+  }),
   useNavigate: () => vi.fn(),
   useSearch: () => ({}),
   useRouter: () => ({ history: { push: vi.fn() } }),

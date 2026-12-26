@@ -15,6 +15,7 @@ import {
   RECRUITING_STAGE_SLA_DAYS,
   type HrCandidateSource,
   type HrCandidateStage,
+  type HrOpeningView,
   type HrRecruitingOrgContext,
   type HrRecruitingPipelineBoardResult,
   type HrRecruitingPipelineBriefResult,
@@ -409,7 +410,11 @@ export function HrRecruitingLyStrip({
 
 export interface HrRecruitingPipelineBoardProps {
   isManager: boolean;
+  openings?: readonly HrOpeningView[] | undefined;
   openingId?: string | undefined;
+  onSelectOpeningId?: ((openingId: string) => void) | undefined;
+  hasActiveTableFilters?: boolean | undefined;
+  onClearFilters?: (() => void) | undefined;
   source?: HrCandidateSource | '' | undefined;
   focus: RecruitingPipelineFocusMode;
   stageHighlight: HrCandidateStage | '';
@@ -423,7 +428,11 @@ export interface HrRecruitingPipelineBoardProps {
 
 export function HrRecruitingPipelineBoard({
   isManager,
+  openings,
   openingId,
+  onSelectOpeningId,
+  hasActiveTableFilters = false,
+  onClearFilters,
   source,
   focus,
   stageHighlight,
@@ -575,6 +584,25 @@ export function HrRecruitingPipelineBoard({
               {tb('timezoneBadge', { timeZone: board.orgContext.orgTimezone })}
             </Badge>
           )}
+          {openings && onSelectOpeningId && (
+            <NativeSelect
+              className="min-w-0 max-w-full [&_select]:min-h-11"
+              value={openingId ?? ''}
+              onChange={(e) => {
+                const next = e.target.value;
+                startTransition(() => onSelectOpeningId(next));
+              }}
+              aria-label={t('fields.opening')}
+              data-testid="hr-pipeline-opening-filter"
+            >
+              <NativeSelectOption value="">{t('allOpenings')}</NativeSelectOption>
+              {openings.map((o) => (
+                <NativeSelectOption key={o.id} value={o.id}>
+                  {o.title}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
           <Input
             type="search"
             value={searchInput}
@@ -585,6 +613,31 @@ export function HrRecruitingPipelineBoard({
             className="min-h-11 w-full sm:w-56"
             data-testid="hr-pipeline-search"
           />
+          {(Boolean(openingId) ||
+            focus !== 'all' ||
+            stageHighlight !== '' ||
+            searchInput.trim() !== '' ||
+            hasActiveTableFilters) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-11"
+              onClick={() => {
+                setSearchInput('');
+                if (onClearFilters) {
+                  onClearFilters();
+                } else {
+                  onSelectOpeningId?.('');
+                  if (focus !== 'all') onFocusChange('all');
+                  if (stageHighlight !== '') onClearStageHighlight();
+                }
+              }}
+              data-testid="hr-pipeline-clear-filters"
+            >
+              {t('clearFilters')}
+            </Button>
+          )}
         </div>
       </div>
 

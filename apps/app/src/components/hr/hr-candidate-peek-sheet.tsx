@@ -195,7 +195,7 @@ export interface HrCandidatePeekSheetProps {
   openings: readonly HrOpeningView[];
   departments: readonly HrDepartmentView[];
   owner: boolean;
-  isGlobalOrg: boolean;
+  isGlobalOrg?: boolean | undefined;
   localToday?: string | undefined;
   peek?: Pick<
     ListPeekNav<unknown>,
@@ -251,7 +251,7 @@ export function HrCandidatePeekSheet({
   openings,
   departments,
   owner,
-  isGlobalOrg,
+  isGlobalOrg = false,
   localToday,
   peek,
   onClose,
@@ -691,8 +691,12 @@ export function HrCandidatePeekSheet({
             <div>{renderEditForm({ candidate: activeCandidate, onClose: () => setEditing(false) })}</div>
           )}
 
-          {showOverview && (
-            <div className="space-y-4" data-testid="hr-candidate-peek-section-overview">
+          <div
+            className={cn('space-y-4', !showOverview && 'hidden')}
+            hidden={!showOverview}
+            aria-hidden={!showOverview || undefined}
+            data-testid="hr-candidate-peek-section-overview"
+          >
               <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('fields.email')}</dt>
@@ -899,11 +903,15 @@ export function HrCandidatePeekSheet({
                   )}
                 </section>
               )}
-            </div>
-          )}
+          </div>
 
-          {showInterviews && showNotErased && (
-            <div className="space-y-4" data-testid="hr-candidate-peek-section-interviews">
+          {showNotErased && (
+            <div
+              className={cn('space-y-4', !showInterviews && 'hidden')}
+              hidden={!showInterviews}
+              aria-hidden={!showInterviews || undefined}
+              data-testid="hr-candidate-peek-section-interviews"
+            >
               {renderInterviewSchedule?.({ candidate: activeCandidate })}
               <InterviewBookingLinksPanel
                 candidate={activeCandidate}
@@ -930,8 +938,13 @@ export function HrCandidatePeekSheet({
             </div>
           )}
 
-          {showOffer && showNotErased && (
-            <div className="space-y-4" data-testid="hr-candidate-peek-section-offer">
+          {showNotErased && (
+            <div
+              className={cn('space-y-4', !showOffer && 'hidden')}
+              hidden={!showOffer}
+              aria-hidden={!showOffer || undefined}
+              data-testid="hr-candidate-peek-section-offer"
+            >
               <JobOffersPanel
                 candidate={activeCandidate}
                 opening={opening}
@@ -950,8 +963,13 @@ export function HrCandidatePeekSheet({
             </div>
           )}
 
-          {showHire && showNotErased && (
-            <div className="space-y-4" data-testid="hr-candidate-peek-section-hire">
+          {showNotErased && (
+            <div
+              className={cn('space-y-4', !showHire && 'hidden')}
+              hidden={!showHire}
+              aria-hidden={!showHire || undefined}
+              data-testid="hr-candidate-peek-section-hire"
+            >
               {renderHirePanel?.({
                 candidate: activeCandidate,
                 opening,
