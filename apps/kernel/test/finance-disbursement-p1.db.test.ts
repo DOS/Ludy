@@ -1418,7 +1418,7 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     // (even when bypassing command-level access via a raw SQL UPDATE under real ludy_app user context).
     await rt.execute(
       'finance.disbursement_limit.update',
-      { maxBatchAmountVnd: '40000000', maxDailyAmountVnd: '80000000' },
+      { maxBatchAmountVnd: '40000000', maxDailyAmountVnd: '90000000' },
       { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
     );
 
