@@ -378,9 +378,16 @@ export function HrAttendanceExceptionWorkbenchPanel({
   const [lyBriefResult, setLyBriefResult] =
     useState<HrAttendanceExceptionWorkbenchBriefResult | null>(null);
 
-  // Inline Fill Missing Check-out state (captures updatedAt & checkInMethod snapshot when opened)
+  // Inline Fill Missing Check-out state (captures updatedAt & checkInMethod snapshot keyed by targetId)
   const [fillTargetId, setFillTargetId] = useState<string | null>(null);
-  const [fillTargetMeta, setFillTargetMeta] = useState<FillCheckoutLogMeta | null>(null);
+  const [fillTargetMetaState, setFillTargetMetaState] = useState<{
+    targetId: string;
+    meta: FillCheckoutLogMeta;
+  } | null>(null);
+  const fillTargetMeta =
+    fillTargetId !== null && fillTargetMetaState?.targetId === fillTargetId
+      ? fillTargetMetaState.meta
+      : null;
   const [fillTime, setFillTime] = useState('17:30');
   const [fillNote, setFillNote] = useState('');
 
@@ -413,7 +420,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
     setBatchResult(null);
     setLyBriefResult(null);
     setFillTargetId(null);
-    setFillTargetMeta(null);
+    setFillTargetMetaState(null);
     setFillTime('17:30');
     setFillNote('');
     setDisputeTargetId(null);
@@ -619,7 +626,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
 
   useEffect(() => {
     if (!fillTargetId || fillTargetMeta !== null || !matchedFillMeta) return;
-    setFillTargetMeta(matchedFillMeta);
+    setFillTargetMetaState({ targetId: fillTargetId, meta: matchedFillMeta });
   }, [fillTargetId, fillTargetMeta, matchedFillMeta]);
 
   const effectiveFillMeta = fillTargetMeta ?? matchedFillMeta;
@@ -1445,12 +1452,15 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                           row.workDate === item.workDate),
                                     );
                                     setFillTargetId(item.id);
-                                    setFillTargetMeta(
+                                    setFillTargetMetaState(
                                       matched
                                         ? {
-                                            checkedInAt: matched.checkedInAt,
-                                            checkInMethod: matched.checkInMethod,
-                                            updatedAt: matched.updatedAt,
+                                            targetId: item.id,
+                                            meta: {
+                                              checkedInAt: matched.checkedInAt,
+                                              checkInMethod: matched.checkInMethod,
+                                              updatedAt: matched.updatedAt,
+                                            },
                                           }
                                         : null,
                                     );

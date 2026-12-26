@@ -1093,9 +1093,8 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
     ]);
   }, 60_000);
 
-  it('enforces #12939 follow-ups: dispute payroll-lock & terminated-employee canAct hints, correction-only pending_final lock order, exact orgTimezone kiosk month bounds + uncapped count, and unlinked hr_operational delegate payroll-lock helper', async () => {
+  it('enforces #12939 follow-ups: dispute payroll-lock & terminated-employee canAct hints, correction-only pending_final lock order, exact orgTimezone kiosk month bounds + uncapped count, and unlinked hr_operational delegate payroll-lock flow', async () => {
     const o = await setupOrg('s45-followups');
-    const org2 = await setupOrg('s45-followups-other');
 
     const deptA = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
       name: 'Phong Ke Hoach',
@@ -1121,7 +1120,7 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
     });
 
     const todayVn = vietnamToday(new Date());
-    const delegation = await o.exec<{ id: string }>(o.owner, 'hr.approvals.delegation.create', {
+    await o.exec<{ id: string }>(o.owner, 'hr.approvals.delegation.create', {
       legalEntityId: o.legalEntityId,
       delegatorUserId: o.mgrA,
       delegateUserId: o.delegateA,
@@ -1156,10 +1155,10 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       asUser(o.staffA2),
     );
 
-    // Terminate empA2 after dispute (not erased).
+    // End empA2 employment after dispute (not erased).
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee
-          SET status = 'terminated'
+          SET status = 'ended'
         WHERE org_id = $1 AND id = $2`,
       [o.orgId, empA2],
     );
@@ -1207,70 +1206,74 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
 
     const adminDb = createDb(adminPool);
     const lockOrder: string[] = [];
-    await adminDb.transaction().execute(async (trx) => {
-      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
-        'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.admin}::uuid,
-        'role', 'admin', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
-      ))`.execute(trx);
-      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+    const ROLLBACK_LOCK_PROBE = new Error('rollback_lock_probe');
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.admin}::uuid,
+          'role', 'admin', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
 
-      const realExecutor = trx.getExecutor();
-      const wrappedExecutor = new Proxy(realExecutor, {
-        get(target, prop) {
-          if (prop === 'executeQuery') {
-            return (
-              compiledQuery: Parameters<typeof realExecutor.executeQuery>[0],
-              options?: Parameters<typeof realExecutor.executeQuery>[1],
-            ) => {
-              if (compiledQuery.sql.includes('pg_advisory_xact_lock')) {
-                const keyParam = compiledQuery.parameters.find((p) => typeof p === 'string');
-                if (typeof keyParam === 'string') lockOrder.push(keyParam);
-              }
-              return target.executeQuery(compiledQuery, options);
-            };
-          }
-          const value = Reflect.get(target, prop, target);
-          return typeof value === 'function' ? value.bind(target) : value;
-        },
-      });
-      const wrappedTrx = new Proxy(trx, {
-        get(target, prop) {
-          if (prop === 'getExecutor') return () => wrappedExecutor;
-          const value = Reflect.get(target, prop, target);
-          return typeof value === 'function' ? value.bind(target) : value;
-        },
-      });
+        const realExecutor = trx.getExecutor();
+        const wrappedExecutor = new Proxy(realExecutor, {
+          get(target, prop) {
+            if (prop === 'executeQuery') {
+              return (
+                compiledQuery: Parameters<typeof realExecutor.executeQuery>[0],
+                options?: Parameters<typeof realExecutor.executeQuery>[1],
+              ) => {
+                if (compiledQuery.sql.includes('pg_advisory_xact_lock')) {
+                  const keyParam = compiledQuery.parameters.find((p) => typeof p === 'string');
+                  if (typeof keyParam === 'string') lockOrder.push(keyParam);
+                }
+                return target.executeQuery(compiledQuery, options);
+              };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const wrappedTrx = new Proxy(trx, {
+          get(target, prop) {
+            if (prop === 'getExecutor') return () => wrappedExecutor;
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
 
-      const directCtx = {
-        trx: wrappedTrx,
-        orgId: o.orgId,
-        actor: asMfa(o.admin),
-        role: 'admin' as const,
-        query: async () => ({ status: 'not_installed' as const, module: 'finance' }),
-        run: async () => ({}),
-        reviserOf: () => null,
-        agent: null,
-        memberVy: null,
-        installed: () => false,
-        command: () => null,
-        audit: () => undefined,
-        emit: async () => randomUUID(),
-        activity: async () => undefined,
-        permissionEntity: () => undefined,
-        now: new Date(),
-      };
+        const directCtx = {
+          trx: wrappedTrx,
+          orgId: o.orgId,
+          actor: asMfa(o.admin),
+          role: 'admin' as const,
+          query: async () => ({ status: 'not_installed' as const, module: 'finance' }),
+          run: async () => ({}),
+          reviserOf: () => null,
+          agent: null,
+          memberVy: null,
+          installed: () => false,
+          command: () => null,
+          audit: () => undefined,
+          emit: async () => randomUUID(),
+          activity: async () => undefined,
+          permissionEntity: () => undefined,
+          now: new Date(),
+        };
 
-      const dryBatch = await attendanceExceptionWorkbenchBatchApproveClean.handler(
-        directCtx as unknown as Parameters<typeof attendanceExceptionWorkbenchBatchApproveClean.handler>[0],
-        {
-          month: '2026-04',
-          legalEntityId: o.legalEntityId,
-          correctionIds: [pendingFinalCorr.requestId],
-          overtimeIds: [],
-        },
-      );
-      expect(dryBatch.approvedCorrectionIds).toEqual([pendingFinalCorr.requestId]);
-    });
+        const dryBatch = await attendanceExceptionWorkbenchBatchApproveClean.handler(
+          directCtx as unknown as Parameters<typeof attendanceExceptionWorkbenchBatchApproveClean.handler>[0],
+          {
+            month: '2026-04',
+            legalEntityId: o.legalEntityId,
+            correctionIds: [pendingFinalCorr.requestId],
+            overtimeIds: [],
+          },
+        );
+        expect(dryBatch.approvedCorrectionIds).toEqual([pendingFinalCorr.requestId]);
+        throw ROLLBACK_LOCK_PROBE;
+      }),
+    ).rejects.toBe(ROLLBACK_LOCK_PROBE);
 
     const firstRunLockIdx = lockOrder.findIndex((k) => k.startsWith('hr_ot_run:'));
     const firstEraseLockIdx = lockOrder.findIndex((k) => k.startsWith('hr_emp_erase:'));
@@ -1293,8 +1296,8 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
     expect(realCorrBatch.approvedOvertimeIds).toEqual([]);
     expect(realCorrBatch.skipped).toEqual([]);
 
-    // 5. Unlinked hr_operational delegate payroll-lock helper (unlocked -> locked -> cross-org/out-of-scope/revoked negative)
-    //    AND 1. timesheet_dispute canAct gated on !payrollLocked.
+    // 5. Unlinked hr_operational delegate payroll-lock flow (direct SQL authorization invariants live in
+    //    test/invariant/hr-stage45-attendance-workbench.db.test.ts) AND 1. timesheet_dispute canAct gated on !payrollLocked.
     const l1CorrForLock = await o.exec<HrAttendanceCorrectionActionResult>(
       o.staffA1,
       'hr.self.attendance.corrections.submit',
@@ -1313,51 +1316,22 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       asUser(o.staffA1),
     );
 
-    const branchLe = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {
-      name: 'Branch Without Delegation',
-      kind: 'branch',
-      taxCode: null,
-      parentId: o.legalEntityId,
+    // Before finalized payroll run, pure unlinked delegate sees unlocked payroll and actionable L1 items.
+    const delegateUnlockedRead = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.delegateA,
+      'hr.attendance.exception_workbench.read',
+      { month: '2026-04', legalEntityId: o.legalEntityId },
+    );
+    expect(delegateUnlockedRead.viewerCapability).toBe('operational_delegate');
+    expect(delegateUnlockedRead.prePayrollReadiness.payrollRunStatus).toBeNull();
+    expect(delegateUnlockedRead.items.find((i) => i.sourceId === l1CorrForLock.requestId)).toMatchObject({
+      canAct: true,
+      batchEligible: true,
     });
-
-    const queryLockHelperAs = async (
-      callerUserId: string,
-      callerOrgId: string,
-      targetOrgId: string,
-      targetLeId: string,
-      targetMonth: string,
-      leScope: string[] = ['*'],
-    ): Promise<boolean> => {
-      let locked = false;
-      await adminDb.transaction().execute(async (trx) => {
-        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
-          'v', 1, 'org', ${callerOrgId}::uuid, 'actor', 'user', 'user', ${callerUserId}::uuid,
-          'role', 'member', 'le_scope', ${JSON.stringify(leScope)}::jsonb, 'flags', '[]'::jsonb
-        ))`.execute(trx);
-        await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
-        const { rows } = await sql<{ locked: boolean }>`
-          SELECT ludy_hr.hr_stage6b_payroll_run_locked(${targetOrgId}::uuid, ${targetLeId}::uuid, ${targetMonth}) AS locked
-        `.execute(trx);
-        locked = rows[0]!.locked;
-      });
-      return locked;
-    };
-
-    // Unlinked delegate sees unlocked = false before finalized payroll run.
-    expect(
-      await queryLockHelperAs(o.delegateA, o.orgId, o.orgId, o.legalEntityId, '2026-04'),
-    ).toBe(false);
-
-    // Cross-org and sibling legal entity (without delegation) fail closed with 42501.
-    await expect(
-      queryLockHelperAs(o.delegateA, o.orgId, org2.orgId, org2.legalEntityId, '2026-04'),
-    ).rejects.toMatchObject({ code: '42501' });
-    await expect(
-      queryLockHelperAs(o.delegateA, o.orgId, o.orgId, branchLe.id, '2026-04'),
-    ).rejects.toMatchObject({ code: '42501' });
-    await expect(
-      queryLockHelperAs(o.delegateA, o.orgId, o.orgId, o.legalEntityId, '2026-04', [branchLe.id]),
-    ).rejects.toMatchObject({ code: '42501' });
+    expect(delegateUnlockedRead.items.find((i) => i.sourceId === l1OtForLock.requestId)).toMatchObject({
+      canAct: true,
+      batchEligible: true,
+    });
 
     // Finalize 2026-04 payroll run (`status = 'approved'`).
     const finalizedRunId = randomUUID();
@@ -1372,11 +1346,6 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
         WHERE org_id = $1 AND id = $2`,
       [o.orgId, finalizedRunId, o.owner],
     );
-
-    // Unlinked delegate now receives locked = true from the SQL helper!
-    expect(
-      await queryLockHelperAs(o.delegateA, o.orgId, o.orgId, o.legalEntityId, '2026-04'),
-    ).toBe(true);
 
     // Item 1: timesheet_dispute canAct is now FALSE for both admin and L1 manager when payroll is locked.
     const adminLocked = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
@@ -1429,12 +1398,6 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       { kind: 'attendance_correction', id: l1CorrForLock.requestId, reason: 'period_or_payroll_locked' },
       { kind: 'pending_overtime', id: l1OtForLock.requestId, reason: 'period_or_payroll_locked' },
     ]);
-
-    // Revoking the delegation immediately makes hr_stage6b_payroll_run_locked fail closed with 42501.
-    await o.exec(o.owner, 'hr.approvals.delegation.revoke', { delegationId: delegation.id });
-    await expect(
-      queryLockHelperAs(o.delegateA, o.orgId, o.orgId, o.legalEntityId, '2026-04'),
-    ).rejects.toMatchObject({ code: '42501' });
 
     // 4. Exact orgTimezone month bounds BEFORE LIMIT 200 + uncapped entityMonthKioskPendingCount.
     //    Use VN org (Asia/Ho_Chi_Minh = UTC+7) for month 2026-06:
