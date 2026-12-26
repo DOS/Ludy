@@ -578,12 +578,33 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
       if (!cadenceOrStartChanged && before.next_run_on !== null && before.next_run_on >= floor) {
         const nextMonthStart = `${before.next_run_on.slice(0, 7)}-01`;
         anchorFloor = nextMonthStart >= floor ? nextMonthStart : floor;
-      } else if (cadenceOrStartChanged && before.last_run_on !== null) {
+      } else if (
+        cadenceOrStartChanged &&
+        before.last_run_on !== null &&
+        (before.next_run_on === null || before.last_run_on < before.next_run_on)
+      ) {
         const last = parseLocalDate(before.last_run_on);
         const afterLastMonth = addMonthsClamped(last.year, last.month, 1, 1);
         if (afterLastMonth > anchorFloor) anchorFloor = afterLastMonth;
       }
       nextRunOn = nextRunOnOrAfter(input.startDate, input.dayOfMonth, input.cadence, anchorFloor, endDate);
+      if (before.cadence !== input.cadence && nextRunOn !== null) {
+        const generatedRuns = await ctx.trx
+          .selectFrom('ludy_finance.recurring_sales_invoice_run')
+          .select(['run_date'])
+          .where('org_id', '=', ctx.orgId)
+          .where('schedule_id', '=', before.id)
+          .where('status', '=', 'generated')
+          .where('einvoice_draft_id', 'is not', null)
+          .where('run_date', '>=', anchorFloor)
+          .execute();
+        const coveredPeriods = new Set(
+          generatedRuns.map((r) => billingPeriodForDate(r.run_date, input.cadence)),
+        );
+        while (nextRunOn !== null && coveredPeriods.has(billingPeriodForDate(nextRunOn, input.cadence))) {
+          nextRunOn = advanceRunDate(nextRunOn, input.dayOfMonth, input.cadence, endDate);
+        }
+      }
       if (nextRunOn === null && before.status === 'active') {
         nextStatus = 'ended';
       }

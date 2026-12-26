@@ -857,5 +857,29 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
       { actor: asUser(o.owner), orgId: o.orgId },
     );
     expect(switchedToMonthly.nextRunOn).toBe('2029-01-01');
+
+    // Pre-generating a future month (2029-03) and then editing startDate must NOT skip unbilled 2029-01/2029-02.
+    const preGen = await rt.execute<RecurringSalesInvoiceGenerateForMonthResult>(
+      'finance.recurring_sales_invoice.generate_for_month',
+      { legalEntityId: o.entity, month: '2029-03', scheduleIds: [quarterlyFuture.id] },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(preGen.created).toHaveLength(1);
+
+    const editedAfterPreGen = await rt.execute<RecurringSalesInvoice>(
+      'finance.recurring_sales_invoice.update',
+      {
+        id: quarterlyFuture.id,
+        legalEntityId: o.entity,
+        name: 'Lịch sau khi tạo trước tháng 3',
+        cadence: 'monthly',
+        dayOfMonth: 1,
+        startDate: '2029-01-01',
+        buyer: { kind: 'business', partyId: customerId, name: 'Global & Quarterly Co' },
+        lines: [{ description: 'Phí tháng', quantity: '1', unitPrice: '1000000', vatRate: '10%' }],
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(editedAfterPreGen.nextRunOn).toBe('2029-01-01');
   });
 });
