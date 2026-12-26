@@ -21,6 +21,7 @@ import {
   buildPostSealExpensePrefill,
   computeFreelancerPitPreview,
   detectPostSealExpenseKind,
+  expenseReminderMarker,
   findExistingExpenseReminderTask,
   formatExpensePrefillClipboardText,
   isPostSealExpenseEligible,
@@ -627,6 +628,20 @@ describe('PIT preview per payout, Decree 253/2026/ND-CP Art. 50.2 (#13153)', () 
     }
   });
 
+  it('gives each payout under review, and a commitment, its own reminder', () => {
+    const marker = (facts: Partial<FreelancerPitFacts>) => expenseReminderMarker('env-1', 'SIGN-1', pit(facts));
+    const markers = [
+      marker({ classification: 'unknown' }),
+      marker({ payoutDate: '2026-05-15' }),
+      marker({ payoutDate: '2026-06-15' }),
+      marker({ payoutAmount: '4000000' }),
+      marker({ payoutAmount: '4000000', election: 'valid_commitment' }),
+    ];
+    for (const one of markers) {
+      expect(markers.filter((other) => other.includes(one))).toEqual([one]);
+    }
+  });
+
   it('keeps the entered day for the reminder while the payout is under review', () => {
     expect(pit({ payoutDate: '2026-06-30' }).payoutDate).toBe('2026-06-30');
     expect(pit({ payoutAmount: null }).payoutDate).toBe('2026-12-26');
@@ -849,7 +864,7 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
       )?.id,
     ).toBe('task-review');
     // The task is due on the entered payout day, not on the first contract date (2027-01-05).
-    expect(prefill.paymentDueDate).toBe('2027-01-05');
+    expect(prefill.paymentDueDate).toBe('2026-12-26');
     expect(taskVi.description).toContain('Hạn thanh toán: 2026-12-26');
     expect(taskVi.description).not.toContain('2027-01-05');
 

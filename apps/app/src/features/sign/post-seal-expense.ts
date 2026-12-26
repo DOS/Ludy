@@ -91,6 +91,7 @@ export interface PostSealExpensePrefill {
   readonly vendorTaxCodeKind: TaxCodeKind | null;
   readonly amount: string | null;
   readonly currency: string;
+  // The payout day the accountant entered, else the first contract date.
   readonly paymentDueDate: string | null;
   readonly contractKind: PostSealExpenseContractKind;
   readonly isIndividualContractor: boolean;
@@ -590,7 +591,7 @@ function freelancerPitLines(preview: FreelancerPitPreview, locale: 'vi' | 'en'):
 
 /**
  * Resolves the payment due date (YYYY-MM-DD) for an expense contract from payment-related
- * obligation milestones first, then deposit dueDays, then effective date.
+ * obligation milestones first, then deposit prefill.paymentDueDates, then effective date.
  */
 export function resolveExpensePaymentDueDate(input: {
   obligation: SignEnvelopeObligationRecordContract | null;
@@ -759,7 +760,7 @@ export function buildPostSealExpensePrefill(input: {
     vendorTaxCodeKind: resolvedTax.kind,
     amount: input.contractAmount,
     currency: normalizedCurrency,
-    paymentDueDate,
+    paymentDueDate: pitPreview.payoutDate ?? paymentDueDate,
     contractKind: detection.kind,
     isIndividualContractor: detection.isIndividualContractor,
     detectedCccd: detection.detectedCccd,
@@ -784,9 +785,12 @@ export function expenseReminderMarker(
   if (!pitPreview || pitPreview.status === 'not_applicable') return tag;
   // A payout with figures has its own task, so another installment or corrected figures never resolve to an old one. A
   // review has its own marker too, so it never resolves to a task that already tells someone what to withhold.
-  return pitPreview.grossVnd === null
-    ? `${tag} [TNCN/PIT]`
-    : `${tag} [${pitPreview.payoutDate}: ${pitPreview.grossVnd} - ${pitPreview.pitWithholdingVnd} VND]`;
+  if (pitPreview.grossVnd === null) {
+    return `${tag} [TNCN/PIT${pitPreview.payoutDate ? ` ${pitPreview.payoutDate}` : ''}]`;
+  }
+  // The commitment needs its own follow-up (keep it, list the payout at year end), so it is a different task.
+  const commitment = pitPreview.reason === 'valid_commitment' ? ', cam kết/commitment' : '';
+  return `${tag} [${pitPreview.payoutDate}: ${pitPreview.grossVnd} - ${pitPreview.pitWithholdingVnd} VND${commitment}]`;
 }
 
 /**
@@ -863,9 +867,7 @@ export function buildExpenseReminderTaskInput(params: {
 
   const maxTitleBase = Math.max(1, TASK_TITLE_MAX - marker.length - 1);
   const title = `${truncateText(`${titlePrefix}${cleanTitle}`, maxTitleBase)} ${marker}`;
-  // The payout the accountant entered has its own day; the contract date is only the fallback.
-  const dueDay = prefill.pitPreview.payoutDate ?? prefill.paymentDueDate;
-  const due = dueDay ? taskDueFromDay(dueDay, timeZone) : null;
+  const due = prefill.paymentDueDate ? taskDueFromDay(prefill.paymentDueDate, timeZone) : null;
 
   const memo = voucherMemoOverride?.trim() || prefill.deterministicVoucherMemo;
   const lines: string[] = [];
@@ -890,8 +892,8 @@ export function buildExpenseReminderTaskInput(params: {
     );
   }
   lines.push(...freelancerPitLines(prefill.pitPreview, locale));
-  if (dueDay) {
-    lines.push(locale === 'en' ? `Payment due date: ${dueDay}` : `Hạn thanh toán: ${dueDay}`);
+  if (prefill.paymentDueDate) {
+    lines.push(locale === 'en' ? `Payment due date: ${prefill.paymentDueDate}` : `Hạn thanh toán: ${prefill.paymentDueDate}`);
   }
   lines.push(locale === 'en' ? `Voucher memo: ${memo}` : `Diễn giải chứng từ: ${memo}`);
   lines.push(
@@ -982,7 +984,6 @@ export function formatExpensePrefillClipboardText(
   voucherMemoOverride?: string | null | undefined,
 ): string {
   const memo = voucherMemoOverride?.trim() || prefill.deterministicVoucherMemo;
-  const dueDay = prefill.pitPreview.payoutDate ?? prefill.paymentDueDate;
   const lines: string[] = [];
   if (locale === 'en') {
     lines.push(`Vendor: ${prefill.vendorName ?? 'Pending'}`);
@@ -995,8 +996,8 @@ export function formatExpensePrefillClipboardText(
       lines.push(`Contract amount: ${prefill.amount} ${prefill.currency}`);
     }
     lines.push(...freelancerPitLines(prefill.pitPreview, 'en'));
-    if (dueDay) {
-      lines.push(`Payment due date: ${dueDay}`);
+    if (prefill.paymentDueDate) {
+      lines.push(`Payment due date: ${prefill.paymentDueDate}`);
     }
     lines.push(`Voucher memo: ${memo}`);
     lines.push(`Entry hint: ${prefill.accountingEntryHint}`);
@@ -1009,8 +1010,8 @@ export function formatExpensePrefillClipboardText(
       lines.push(`Số tiền hợp đồng: ${prefill.amount} ${prefill.currency}`);
     }
     lines.push(...freelancerPitLines(prefill.pitPreview, 'vi'));
-    if (dueDay) {
-      lines.push(`Hạn thanh toán: ${dueDay}`);
+    if (prefill.paymentDueDate) {
+      lines.push(`Hạn thanh toán: ${prefill.paymentDueDate}`);
     }
     lines.push(`Diễn giải chứng từ: ${memo}`);
     lines.push(`Định khoản gợi ý: ${prefill.accountingEntryHint}`);
