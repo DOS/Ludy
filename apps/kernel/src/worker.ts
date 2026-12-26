@@ -1536,7 +1536,7 @@ export async function enqueueDueQueuedDisbursementBatches(
     try {
       await enqueue(
         { orgId: row.org_id, batchId: row.batch_id },
-        { singletonKey: jobKey(row.org_id, QUEUES.financeDisbursementDispatch, row.batch_id) },
+        { singletonKey: jobKey(row.org_id, QUEUES.financeDisbursementReconcile, row.batch_id) },
       );
       enqueued++;
     } catch (error) {
@@ -4347,6 +4347,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       { batchSize: 1 },
       async ([job]) => {
         if (!job) return;
+        if (job.data.orgId && job.data.batchId) {
+          await runDisbursementDispatch(disbursementDeps, { orgId: job.data.orgId, batchId: job.data.batchId });
+          return;
+        }
         // 1. Transactionally claim and verify parked webhook notices (1 notice per trx; rollback preserves notice on transient error).
         const { hadError: hookError } = await relayDisbursementHookNotices(disbursementDeps);
 
@@ -4365,10 +4369,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         // 3. Fairly poll in-flight submitted/ambiguous items and retry voucher proposal creation for succeeded items missing voucher_proposal_id.
         const { stillInFlight } = await pollDisbursementInFlightItems(disbursementDeps, 50);
 
-        // 4. Re-enqueue ready queued batches (deferred past daily cap, hold_until, or payable_after).
+        // 4. Re-enqueue ready queued batches onto financeDisbursementReconcile (already in OTHER_SENDS) so deferred batches dispatch cleanly.
         const { hadError: queuedSweepError } = await enqueueDueQueuedDisbursementBatches(
           deps.workerDb,
-          (data, opts) => boss.send(QUEUES.financeDisbursementDispatch, data, opts),
+          (data, opts) => boss.send(QUEUES.financeDisbursementReconcile, data, opts),
           50,
           disbursementProviders,
         );
