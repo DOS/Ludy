@@ -1156,12 +1156,10 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
   },
 });
 
-const QUARTER_START_MONTHS = new Set([1, 4, 7, 10]);
-
 function scheduleDueInMonth(schedule: Pick<ScheduleRow, 'cadence' | 'start_date'>, monthNum: number): boolean {
   if (schedule.cadence === 'monthly') return true;
-  if (schedule.cadence === 'quarterly') return QUARTER_START_MONTHS.has(monthNum);
   const startMonth = Number(schedule.start_date.slice(5, 7));
+  if (schedule.cadence === 'quarterly') return ((monthNum - startMonth) % 3 + 3) % 3 === 0;
   return monthNum === startMonth;
 }
 

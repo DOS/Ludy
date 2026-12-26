@@ -108,7 +108,7 @@ export const zRecurringSalesInvoiceUpdateInput = z.strictObject({
   buyer: zRecurringSalesBuyerInput,
   lines: z.array(zRecurringSalesLineInput).min(1).max(RECURRING_SALES_LINES_MAX),
   note: z.string().trim().max(500).nullable().optional().default(null),
-  attachPaymentLink: z.boolean().optional().default(false),
+  attachPaymentLink: z.boolean().optional(),
 });
 export type RecurringSalesInvoiceUpdateInput = z.infer<typeof zRecurringSalesInvoiceUpdateInput>;
 

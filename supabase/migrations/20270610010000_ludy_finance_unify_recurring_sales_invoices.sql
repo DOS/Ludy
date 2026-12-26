@@ -78,7 +78,21 @@ BEGIN
     CASE WHEN t.active THEN 'active' ELSE 'paused' END,
     t.frequency,
     t.day_of_month::integer,
-    (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+    LEAST(
+      (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+      COALESCE(
+        (
+          SELECT MIN(COALESCE(d.invoice_date, (g.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date))
+            FROM ludy_finance.recurring_invoice_generation g
+            LEFT JOIN ludy_finance.einvoice_draft d
+              ON d.org_id = g.org_id AND d.id = g.einvoice_draft_id
+           WHERE g.org_id = t.org_id
+             AND g.template_id = t.id
+             AND g.einvoice_draft_id IS NOT NULL
+        ),
+        (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+      )
+    ),
     NULL,
     CASE
       WHEN NOT t.active THEN NULL

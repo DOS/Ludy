@@ -130,9 +130,17 @@ export function projectRecurringInvoiceInflows(
     if (!amount.isFinite() || amount.lessThanOrEqualTo(0)) continue;
 
     for (const period of months) {
+      const periodMonth = Number(period.slice(5, 7));
       if (tpl.frequency === 'yearly') {
         const expectedMonth = tpl.startDate ? Number(tpl.startDate.slice(5, 7)) : 1;
-        if (Number(period.slice(5, 7)) !== expectedMonth) continue;
+        if (periodMonth !== expectedMonth) continue;
+      } else if (tpl.frequency === 'quarterly') {
+        if (tpl.startDate) {
+          const startMonth = Number(tpl.startDate.slice(5, 7));
+          if (((periodMonth - startMonth) % 3 + 3) % 3 !== 0) continue;
+        } else if (!isDueInPeriod(period, tpl.frequency)) {
+          continue;
+        }
       } else if (!isDueInPeriod(period, tpl.frequency)) {
         continue;
       }
