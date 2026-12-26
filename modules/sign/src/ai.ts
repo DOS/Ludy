@@ -2000,6 +2000,17 @@ const aiTemplateSource = defineQuery({
 });
 
 
+/**
+ * Strictly excludes confidential HR contracts and meeting minutes from Vy audit readiness summaries.
+ */
+export function filterAuditReadinessCandidatesForAi<T extends { readonly sourceKind: string }>(
+  items: readonly T[],
+): T[] {
+  return items.filter(
+    (item) => item.sourceKind !== 'hr_contract' && item.sourceKind !== 'meeting_minutes',
+  );
+}
+
 export const signAiCommands: SignCommandList = [envelopeProposeFields, aiAnalysisRecord];
 export const signAiQueries: SignQueryList = [
   aiAnalysisSource,

@@ -579,6 +579,8 @@ export const EXPORT_TABLES = {
   'projects.project_milestone': { from: 'ludy_projects.project_milestone', omit: [] },
   'projects.project_punch_item_photos': { from: 'ludy_projects.project_punch_item_photos', omit: [] },
   'projects.project_punch_items': { from: 'ludy_projects.project_punch_items', omit: [] },
+  'projects.project_rfi_submittal': { from: 'ludy_projects.project_rfi_submittal', omit: [] },
+  'projects.project_rfi_submittal_entry': { from: 'ludy_projects.project_rfi_submittal_entry', omit: ['external_actor_email_hash'] },
   'projects.project_saved_view': { from: '(SELECT v.* FROM ludy_projects.project_saved_view v WHERE v.shared)', omit: [] },
   'projects.project_site_log': { from: 'ludy_projects.project_site_log', omit: [] },
   'projects.project_site_log_photo': { from: 'ludy_projects.project_site_log_photo', omit: [] },
