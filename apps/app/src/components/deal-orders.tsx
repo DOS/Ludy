@@ -181,6 +181,7 @@ const DELIVERY_QTY_PATTERN = /^\d+(?:\.\d{1,6})?$/;
 
 function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesOrder['lines'][number]; canEdit: boolean }) {
   const t = useTranslations('quotes.orders.delivery');
+  const tList = useTranslations('glossary');
   const { locale } = useLocaleSetting();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const withStock = financeInstalled();
@@ -188,9 +189,24 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const activeDeliveries = lineDeliveries.filter((d) => !d.reversed);
   const zero = money('0');
   const orderedQty = line.quantity !== null ? money(line.quantity) : zero;
-  const deliveredQty = activeDeliveries.reduce((acc, d) => acc.plus(money(d.quantity)), zero);
-  const rawRemaining = orderedQty.minus(deliveredQty);
-  const remainingQty = rawRemaining.lessThan(0) ? zero : rawRemaining;
+  // Quantities come from the server's totals: `deliveries` lists only the latest batches of a line (#12061).
+  // Fall back to summing `lineDeliveries` only during a brief rolling-deploy window where an older kernel omits `deliveryTotals`.
+  const hasServerTotals = Array.isArray(order.deliveryTotals);
+  const totals = hasServerTotals ? order.deliveryTotals.find((d) => d.lineNo === line.lineNo) : undefined;
+  const fallbackDelivered = hasServerTotals ? zero : activeDeliveries.reduce((acc, d) => acc.plus(money(d.quantity)), zero);
+  const fallbackRemainingRaw = orderedQty.minus(fallbackDelivered);
+  const deliveredQty = hasServerTotals ? money(totals?.deliveredQuantity ?? '0') : fallbackDelivered;
+  const remainingQty = hasServerTotals
+    ? totals
+      ? money(totals.remainingQuantity)
+      : orderedQty
+    : fallbackRemainingRaw.lessThan(0)
+      ? zero
+      : fallbackRemainingRaw;
+  const reversedQty = hasServerTotals
+    ? money(totals?.reversedQuantity ?? '0')
+    : lineDeliveries.filter((d) => d.reversed).reduce((acc, d) => acc.plus(money(d.quantity)), zero);
+  const deliveryCount = hasServerTotals ? (totals?.deliveryCount ?? 0) : lineDeliveries.length;
   const remainingText = remainingQty.toFixed();
   const deliveredText = deliveredQty.toFixed();
   const orderedText = orderedQty.toFixed();
@@ -198,7 +214,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const partiallyDelivered = deliveredQty.greaterThan(0) && remainingQty.greaterThan(0);
   const latestDelivery = lineDeliveries.at(-1);
   const latestActiveDelivery = activeDeliveries.at(-1);
-  const allReversed = lineDeliveries.length > 0 && activeDeliveries.length === 0;
+  const allReversed = deliveryCount > 0 && deliveredQty.lessThanOrEqualTo(0);
   const canDeliverMore = canEdit && remainingQty.greaterThan(0);
 
   const [confirming, setConfirming] = useState(false);
@@ -214,11 +230,6 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const returnFocus = useRef(false);
   const pendingFocusDeliveryId = useRef<string | null>(null);
   const pendingFocusUndeliverId = useRef<string | null>(null);
-  const wasFullyDeliveredOnUndo = useRef(false);
-  const hadFullDeliveryInSession = useRef(fullyDelivered);
-  useEffect(() => {
-    if (fullyDelivered) hadFullDeliveryInSession.current = true;
-  }, [fullyDelivered]);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.timeline.key() });
@@ -247,10 +258,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
         setQtyError(null);
         refresh();
         const doneRemaining = done.remainingQuantity !== undefined ? money(done.remainingQuantity) : zero;
-        if (doneRemaining.lessThanOrEqualTo(0)) {
-          hadFullDeliveryInSession.current = true;
-          if (withStock) stock.mutate({ action: 'deliver', date: done.delivery.deliveredOn });
-        }
+        if (withStock && doneRemaining.lessThanOrEqualTo(0)) stock.mutate({ action: 'deliver', date: done.delivery.deliveredOn });
       },
       onError: refresh,
     }),
@@ -261,24 +269,20 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
         pendingFocusUndeliverId.current = done.delivery.id;
         // Finance move_from_order_line is whole-line only (ADR-0050 A5): auto-return stock only when no active delivered quantity remains,
         // so reversing one batch of a multi-batch line never returns stock for units still with the customer, while reversing the final batch
-        // of a previously fully delivered line returns whole-line stock automatically.
-        const activeAfter = done.deliveredQuantity !== undefined ? money(done.deliveredQuantity) : zero;
-        const shouldReturnStock = (wasFullyDeliveredOnUndo.current || hadFullDeliveryInSession.current) && activeAfter.lessThanOrEqualTo(0);
-        wasFullyDeliveredOnUndo.current = false;
-        if (shouldReturnStock) hadFullDeliveryInSession.current = false;
+        // of a previously fully delivered line returns whole-line stock automatically. Whether it was fully delivered is the server's answer, so a reload or
+        // another browser between two reversals changes nothing (#12061).
+        const shouldReturnStock = done.everFullyDelivered === true && money(done.deliveredQuantity).lessThanOrEqualTo(0);
         refresh();
         if (withStock && shouldReturnStock) stock.mutate({ action: 'return', date: vietnamToday() });
       },
-      onError: () => {
-        wasFullyDeliveredOnUndo.current = false;
-        refresh();
-      },
+      onError: refresh,
     }),
   );
   const deliveredNowVisible =
     pendingFocusDeliveryId.current !== null && lineDeliveries.some((d) => d.id === pendingFocusDeliveryId.current);
+  // Taken back once the refetched order no longer lists the batch as active: it is marked reversed, or left out of a long list.
   const undeliveredNowVisible =
-    pendingFocusUndeliverId.current !== null && lineDeliveries.some((d) => d.id === pendingFocusUndeliverId.current && d.reversed);
+    pendingFocusUndeliverId.current !== null && !lineDeliveries.some((d) => d.id === pendingFocusUndeliverId.current && !d.reversed);
   useEffect(() => {
     const focusIfWithinRow = (target: HTMLElement | null) => {
       const active = document.activeElement;
@@ -344,11 +348,11 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   };
   // What the stock command last said, or what to ask when nothing was asked in this session (the order does not remember: asking again is safe, the answer is the same).
   // Partial deliveries wait until the full line quantity is delivered before recording a whole-line stock-out; whole-line stock return runs only when all deliveries are reversed.
-  const reversedQty = lineDeliveries.filter((d) => d.reversed).reduce((acc, d) => acc.plus(money(d.quantity)), zero);
-  const hasReversed = lineDeliveries.some((d) => d.reversed);
+  const hasReversed = reversedQty.greaterThan(0);
+  const wasEverFullyDelivered = hasServerTotals ? totals?.everFullyDelivered === true : orderedQty.greaterThan(0) && reversedQty.greaterThanOrEqualTo(orderedQty);
   const step: StockStep | null = fullyDelivered && latestActiveDelivery !== undefined
     ? { action: 'deliver', date: latestActiveDelivery.deliveredOn }
-    : allReversed && orderedQty.greaterThan(0) && reversedQty.greaterThanOrEqualTo(orderedQty)
+    : allReversed && wasEverFullyDelivered
       ? { action: 'return', date: vietnamToday() }
       : null;
   // A stock answer counts only for the step the row is at now (another person may have reversed the delivery since), else the row offers the current step.
@@ -471,10 +475,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
                                 date: batchDate,
                               })
                         }
-                        onClick={() => {
-                          wasFullyDeliveredOnUndo.current = fullyDelivered;
-                          undeliver.mutate({ orderId: order.id, lineNo: line.lineNo, deliveryId: batch.id });
-                        }}
+                        onClick={() => undeliver.mutate({ orderId: order.id, lineNo: line.lineNo, deliveryId: batch.id })}
                         data-testid="order-delivery-undo"
                       >
                         {t('takeBack')}
@@ -486,6 +487,11 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
             );
           })}
         </ul>
+      )}
+      {deliveryCount > lineDeliveries.length && (
+        <p className="text-xs text-muted-foreground" data-testid="order-delivery-batches-shown">
+          {t('batchesLabel', { no: String(line.lineNo) })}: {tList('filteredCount', { shown: String(lineDeliveries.length), total: String(deliveryCount) })}
+        </p>
       )}
       {confirmOpen && (
         <div

@@ -68,7 +68,7 @@ function render(options: { held?: Held | null; canEdit?: boolean; modules?: stri
   qc.clear();
   const orders = options.orders ?? [summary(ORDER_ID, 'confirmed')];
   qc.setQueryData(['crm', 'salesOrders', 'byDeal'], orders);
-  qc.setQueryData(['crm', 'salesOrders', 'get'], { id: ORDER_ID, number: 'DH-2026-0001', status: 'confirmed', lines: options.lines ?? LINES, deliveries: [] });
+  qc.setQueryData(['crm', 'salesOrders', 'get'], { id: ORDER_ID, number: 'DH-2026-0001', status: 'confirmed', lines: options.lines ?? LINES, deliveries: [], deliveryTotals: [] });
   qc.setQueryData(['crm', 'salesOrders', 'handoff'], { orderId: ORDER_ID, lines: options.lines ?? LINES });
   if (options.held !== null) qc.setQueryData(['einvoice', 'drafts', 'orderLines'], { orders: options.held && options.held.length > 0 ? [{ orderId: ORDER_ID, lines: options.held }] : [] });
   return renderToStaticMarkup(

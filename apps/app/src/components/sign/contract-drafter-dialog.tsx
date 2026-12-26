@@ -49,6 +49,7 @@ import {
 } from '../../lib/sign-contract-numbering.ts';
 import { useSignViewerRole } from '../../lib/sign-viewer-role.ts';
 import { CrmPartyAutofillBar } from './crm-party-autofill-bar.tsx';
+import { MstLookupChip } from './mst-lookup-chip.tsx';
 
 interface EditableClauseDraft {
   localId: string;
@@ -863,6 +864,17 @@ export function ContractDrafterDialog({
                   className="min-h-11"
                   onChange={(e) => setPartyATaxCode(e.target.value)}
                 />
+                <MstLookupChip
+                  taxCode={partyATaxCode}
+                  currentName={partyAName}
+                  currentAddress={partyAAddress}
+                  testIdPrefix="drafter-party-a-mst"
+                  onApply={(fields) => {
+                    setPartyATaxCode(fields.normalizedTaxCode);
+                    if (fields.legalName !== undefined) setPartyAName(fields.legalName);
+                    if (fields.address !== undefined) setPartyAAddress(fields.address);
+                  }}
+                />
               </div>
               <div className="space-y-1">
                 <Label htmlFor="drafter-party-a-address">{t('partyAddressLabel')}</Label>
@@ -909,6 +921,20 @@ export function ContractDrafterDialog({
                   value={partyBTaxCode}
                   className="min-h-11"
                   onChange={(e) => setPartyBTaxCode(e.target.value)}
+                />
+                <MstLookupChip
+                  taxCode={partyBTaxCode}
+                  currentName={partyBName}
+                  currentAddress={partyBAddress}
+                  testIdPrefix="drafter-party-b-mst"
+                  onApply={(fields) => {
+                    setPartyBTaxCode(fields.normalizedTaxCode);
+                    if (fields.legalName !== undefined) {
+                      setPartyBName(fields.legalName);
+                      clearSuggestedKey('partyB.name');
+                    }
+                    if (fields.address !== undefined) setPartyBAddress(fields.address);
+                  }}
                 />
               </div>
               <div className="space-y-1">
