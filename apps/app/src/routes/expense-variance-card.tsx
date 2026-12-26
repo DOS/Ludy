@@ -6,7 +6,7 @@
 // [slug, legalEntityId] state reset, and synchronous live-query formula-safe CSV export. Every figure and
 // classification is deterministic via decimal.js (100% functional with AI off); the finance coworker's
 // optional possible reason is shown only when returned by the model, labelled as a possibility.
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -16,6 +16,9 @@ import {
   type ExpenseVarianceContributor,
   type ExpenseVarianceLine,
   type FinanceExpenseVariance,
+  type FinanceRecurringExpenseGenerateDraftsResult,
+  type RecurringExpenseVarianceItem,
+  type RecurringExpenseVarianceSummary,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -28,17 +31,19 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
-import { orpc } from '../lib/api.ts';
+import { errorMessage, orpc } from '../lib/api.ts';
 import { changeKind, defaultMonth, monthText, pickerMonths, sizeOf, startsAfterBasis } from '../lib/expense-variance.ts';
 import {
   EXPENSE_VARIANCE_FILTERS,
   buildExpenseVarianceCsv,
+  buildRecurringExpenseVarianceCsv,
   classifyVarianceContributor,
   countExpenseVarianceLinesByFilter,
   downloadSpendAnomalyCsv,
   expenseVarianceCsvFilename,
   filterExpenseVarianceLines,
   monthDateRange,
+  recurringExpenseVarianceCsvFilename,
   sanitizeSpendDisplayText,
   summarizeExpenseVarianceLines,
   type ContributorDriftKind,
@@ -565,6 +570,312 @@ function useNotes(input: { month: string; legalEntityId?: string }, enabled: boo
   return explain.data?.ai === 'used' ? explain.data.notes : [];
 }
 
+export interface RecurringVarianceAdvisorStripProps {
+  summary: RecurringExpenseVarianceSummary;
+  bookCurrency: string;
+  slug?: string | undefined;
+  canRequestDrafts?: boolean | undefined;
+  isPreparing?: boolean | undefined;
+  preparingTemplateId?: string | null | undefined;
+  lastResult?: FinanceRecurringExpenseGenerateDraftsResult | null | undefined;
+  prepareError?: unknown;
+  onPrepareDrafts?: ((templateIds?: string[]) => void) | undefined;
+  onExportCsv?: (() => void) | undefined;
+  csvDisabled?: boolean | undefined;
+}
+
+function recurringStatusLabel(
+  item: RecurringExpenseVarianceItem,
+  t: ReturnType<typeof useTranslations<'financeOverview.variance.recurringAdvisor'>>,
+  f: ReturnType<typeof useFormat>,
+): string {
+  if (item.status === 'price_spike') {
+    return item.variancePercent !== null
+      ? t('status.price_spike', { percent: f.decimal(item.variancePercent, 1) })
+      : t('status.price_spikeNoPct');
+  }
+  return t(`status.${item.status}`);
+}
+
+/**
+ * Deterministic recurring operating expense variance & month-end accrual proposal strip (Wave 28-5, #13051).
+ * Works 100% with AI off; strictly proposal-only (human approves every draft in Approvals, zero auto-posting).
+ */
+export function RecurringVarianceAdvisorStrip({
+  summary,
+  bookCurrency,
+  slug,
+  canRequestDrafts = true,
+  isPreparing = false,
+  preparingTemplateId = null,
+  lastResult = null,
+  prepareError = null,
+  onPrepareDrafts,
+  onExportCsv,
+  csvDisabled = false,
+}: RecurringVarianceAdvisorStripProps) {
+  const t = useTranslations('financeOverview.variance.recurringAdvisor');
+  const f = useFormat();
+  const currency = normalizeOrgCurrency(bookCurrency);
+
+  if (summary.activeCount === 0) return null;
+
+  const flaggedItems = summary.items.filter(
+    (item) => item.status === 'missing_bill' || item.status === 'price_spike',
+  );
+  const actionableMissingIds = flaggedItems
+    .filter(
+      (item) =>
+        item.status === 'missing_bill' &&
+        item.accrualNeeded &&
+        (item.generationStatus === 'not_generated' || item.generationStatus === 'rejected'),
+    )
+    .map((item) => item.templateId);
+  const thresholdText = f.decimal(summary.spikeThresholdPercent, 0);
+
+  return (
+    <section
+      aria-label={t('kpiLabel')}
+      className="rounded-lg border border-border bg-muted/20 p-4"
+      data-testid="recurring-variance-advisor"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold text-foreground break-words">{t('title')}</h3>
+          <p className="mt-1 text-xs text-subtle-foreground break-words">
+            {t('subtitle', { threshold: thresholdText })}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canRequestDrafts && actionableMissingIds.length > 0 && onPrepareDrafts && (
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+              disabled={isPreparing}
+              aria-label={t('prepareAllDraftsAria', { count: String(actionableMissingIds.length) })}
+              onClick={() => onPrepareDrafts(actionableMissingIds)}
+              data-testid="recurring-prepare-all-accruals"
+            >
+              {isPreparing && preparingTemplateId === null
+                ? t('preparingDraft')
+                : t('prepareAllDrafts', { count: String(actionableMissingIds.length) })}
+            </Button>
+          )}
+          {onExportCsv && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+              disabled={csvDisabled || summary.items.length === 0}
+              aria-label={t('exportCsvAria', { count: String(summary.items.length) })}
+              onClick={onExportCsv}
+              data-testid="recurring-variance-export-csv"
+            >
+              {t('exportCsv')}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <dl className="mt-3 flex flex-wrap items-baseline gap-x-6 gap-y-2 border-t border-border/60 pt-3">
+        <div className="flex items-baseline gap-2">
+          <dt className="text-xs text-subtle-foreground">{t('kpiMissing')}</dt>
+          <dd
+            className={cn(
+              'text-sm font-semibold tabular-nums',
+              summary.missingBillCount > 0 ? 'text-warning' : 'text-foreground',
+            )}
+            data-testid="recurring-kpi-missing"
+          >
+            {f.number(summary.missingBillCount)}
+          </dd>
+        </div>
+        <div className="flex items-baseline gap-2">
+          <dt className="text-xs text-subtle-foreground">{t('kpiSpikes', { threshold: thresholdText })}</dt>
+          <dd
+            className={cn(
+              'text-sm font-semibold tabular-nums',
+              summary.priceSpikeCount > 0 ? 'text-destructive' : 'text-foreground',
+            )}
+            data-testid="recurring-kpi-spikes"
+          >
+            {f.number(summary.priceSpikeCount)}
+          </dd>
+        </div>
+        <div className="flex items-baseline gap-2">
+          <dt className="text-xs text-subtle-foreground">{t('kpiOnTrack')}</dt>
+          <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="recurring-kpi-ontrack">
+            {f.number(summary.onTrackCount)}
+          </dd>
+        </div>
+        {summary.missingBillCount > 0 && (
+          <div className="flex items-baseline gap-2">
+            <dt className="text-xs text-subtle-foreground">{t('kpiAccrualTotal')}</dt>
+            <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="recurring-kpi-accrual-total">
+              {f.money(summary.totalMissingAmount, currency)}
+            </dd>
+          </div>
+        )}
+        {summary.priceSpikeCount > 0 && (
+          <div className="flex items-baseline gap-2">
+            <dt className="text-xs text-subtle-foreground">{t('kpiSpikeExcess')}</dt>
+            <dd className="text-sm font-semibold text-destructive tabular-nums" data-testid="recurring-kpi-spike-excess">
+              {f.money(summary.totalSpikeExcessAmount, currency)}
+            </dd>
+          </div>
+        )}
+      </dl>
+
+      {!canRequestDrafts && actionableMissingIds.length > 0 && (
+        <p className="mt-2 text-xs text-subtle-foreground">{t('viewerNote')}</p>
+      )}
+
+      {lastResult && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
+          data-testid="recurring-accrual-result"
+        >
+          <div className="min-w-0 space-y-0.5 break-words">
+            {lastResult.created.length > 0 && (
+              <p className="font-medium text-foreground">
+                {t('draftsCreated', { count: lastResult.created.length })}
+              </p>
+            )}
+            {lastResult.skipped.length > 0 && (
+              <p className="text-muted-foreground">{t('draftsSkipped', { count: lastResult.skipped.length })}</p>
+            )}
+            {lastResult.failed.length > 0 && (
+              <p className="text-destructive">{t('draftsFailed', { count: lastResult.failed.length })}</p>
+            )}
+          </div>
+          {slug && lastResult.created.length > 0 && (
+            <Link
+              to="/$slug/inbox"
+              params={{ slug }}
+              className={
+                buttonVariants({ variant: 'outline', size: 'sm' }) +
+                ' min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring'
+              }
+              data-testid="recurring-open-approvals"
+            >
+              {t('openApprovalsLink')}
+            </Link>
+          )}
+        </div>
+      )}
+
+      {prepareError != null && (
+        <p role="alert" className="mt-2 text-xs text-destructive" data-testid="recurring-accrual-error">
+          {errorMessage(prepareError)}
+        </p>
+      )}
+
+      {flaggedItems.length === 0 ? (
+        <p className="mt-3 text-xs text-muted-foreground" data-testid="recurring-all-on-track">
+          {t('allOnTrack', { count: String(summary.activeCount), threshold: thresholdText })}
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-2" data-testid="recurring-variance-list">
+          {flaggedItems.map((item) => {
+            const cleanLabel = sanitizeSpendDisplayText(item.label, item.expenseAccount);
+            const cleanParty = sanitizeSpendDisplayText(item.partyName);
+            const canPrepareItem =
+              canRequestDrafts &&
+              item.status === 'missing_bill' &&
+              item.accrualNeeded &&
+              (item.generationStatus === 'not_generated' || item.generationStatus === 'rejected');
+            const isItemPreparing = isPreparing && preparingTemplateId === item.templateId;
+            return (
+              <li
+                key={item.templateId}
+                className="flex flex-col gap-2 rounded-md border border-border bg-background p-3 sm:flex-row sm:items-center sm:justify-between"
+                data-testid={`recurring-variance-item-${item.templateId}`}
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-medium text-foreground break-words">{cleanLabel}</span>
+                    <Badge
+                      variant={item.status === 'price_spike' ? 'destructive' : 'warning'}
+                      data-testid={`recurring-status-badge-${item.status}`}
+                    >
+                      {recurringStatusLabel(item, t, f)}
+                    </Badge>
+                    {item.generationStatus === 'pending_approval' && (
+                      <Badge variant="secondary" data-testid={`recurring-draft-pending-${item.templateId}`}>
+                        {t('draftStatus.pending_approval')}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="text-xs text-subtle-foreground break-words">
+                    {`${t(`categories.${item.category}`)} · ${item.expenseAccount}`}
+                    {cleanParty ? ` · ${cleanParty}` : ''}
+                    {` · ${t('dueDate', { date: f.date(item.voucherDate) })}`}
+                  </p>
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    {t('amountsLine', {
+                      expected: f.money(item.expectedAmount, currency),
+                      posted: f.money(item.postedAmount, currency),
+                    })}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+                  {canPrepareItem && onPrepareDrafts && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                      disabled={isPreparing}
+                      aria-label={t('prepareDraftAria', { label: cleanLabel })}
+                      onClick={() => onPrepareDrafts([item.templateId])}
+                      data-testid={`recurring-prepare-draft-${item.templateId}`}
+                    >
+                      {isItemPreparing ? t('preparingDraft') : t('prepareDraft')}
+                    </Button>
+                  )}
+                  {slug && item.generationStatus === 'pending_approval' && (
+                    <Link
+                      to="/$slug/inbox"
+                      params={{ slug }}
+                      aria-label={t('reviewInInboxAria', { label: cleanLabel })}
+                      className={
+                        buttonVariants({ variant: 'outline', size: 'sm' }) +
+                        ' min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring'
+                      }
+                      data-testid={`recurring-review-inbox-${item.templateId}`}
+                    >
+                      {t('reviewInInbox')}
+                    </Link>
+                  )}
+                  {slug && item.status === 'price_spike' && (
+                    <Link
+                      to="/$slug/ledger"
+                      params={{ slug }}
+                      search={{ period: summary.month, report: 'generalLedger', account: item.expenseAccount }}
+                      aria-label={t('openLedgerAria', { code: item.expenseAccount })}
+                      className={
+                        buttonVariants({ variant: 'outline', size: 'sm' }) +
+                        ' min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring'
+                      }
+                      data-testid={`recurring-open-ledger-${item.templateId}`}
+                    >
+                      {t('openLedger')}
+                    </Link>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function ExpenseVarianceCard({
   slug,
   legalEntityId,
@@ -575,8 +886,10 @@ export function ExpenseVarianceCard({
   ready: boolean;
 }) {
   const t = useTranslations('financeOverview.variance');
+  const tRec = useTranslations('financeOverview.variance.recurringAdvisor');
   const f = useFormat();
   const orgCurrency = useOrgCurrency();
+  const qc = useQueryClient();
   const params = useParams({ strict: false }) as { slug?: string } | undefined;
   const activeSlug = slug ?? params?.slug ?? '';
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -586,30 +899,59 @@ export function ExpenseVarianceCard({
   const [filter, setFilter] = useState<ExpenseVarianceFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [exportedCount, setExportedCount] = useState<number | null>(null);
+  const [recurringExportedCount, setRecurringExportedCount] = useState<number | null>(null);
+  const [preparingTemplateId, setPreparingTemplateId] = useState<string | null>(null);
   const [seenScope, setSeenScope] = useState(() => ({ slug: activeSlug, legalEntityId }));
+
+  const prepareAccrualsMutation = useMutation({
+    mutationFn: async (templateIds?: string[]) => {
+      setPreparingTemplateId(templateIds && templateIds.length === 1 ? (templateIds[0] ?? null) : null);
+      return orpc.financeExpenseBudgets.generateDrafts.call({
+        month,
+        ...(legalEntityId ? { legalEntityId } : {}),
+        ...(templateIds && templateIds.length > 0 ? { templateIds } : {}),
+      });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: orpc.financeExpenseBudgets.templatesList.key() });
+    },
+    onSettled: () => {
+      setPreparingTemplateId(null);
+    },
+  });
 
   if (seenScope.slug !== activeSlug || seenScope.legalEntityId !== legalEntityId) {
     setSeenScope({ slug: activeSlug, legalEntityId });
     setFilter('all');
     setSearchQuery('');
     setExportedCount(null);
+    setRecurringExportedCount(null);
+    setPreparingTemplateId(null);
   }
 
+  const resetPrepareAccruals = prepareAccrualsMutation.reset;
   useEffect(() => {
+    resetPrepareAccruals();
     if (searchInputRef.current) {
       searchInputRef.current.value = '';
     }
-  }, [activeSlug, legalEntityId]);
+  }, [activeSlug, legalEntityId, month, resetPrepareAccruals]);
 
   const org = useQuery(orpc.org.get.queryOptions());
   // Fail-closed org slug guard: never leak a previous tenant's book currency, variance lines, or CSV export across org switch.
   const orgMatchesSlug = Boolean(activeSlug) && org.data?.slug === activeSlug;
+  const canRequestDrafts = orgMatchesSlug && org.data?.role !== 'viewer';
   const input = { month, ...(legalEntityId ? { legalEntityId } : {}) };
   const read = useQuery({
     ...orpc.financeExpenseVariance.get.queryOptions({ input }),
     enabled: ready && orgMatchesSlug,
   });
+  const recurringRead = useQuery({
+    ...orpc.financeExpenseBudgets.templatesList.queryOptions({ input }),
+    enabled: ready && orgMatchesSlug,
+  });
   const scopedData = orgMatchesSlug ? read.data : undefined;
+  const scopedRecurringSummary = orgMatchesSlug ? recurringRead.data?.varianceSummary : undefined;
   const notes = useNotes(
     input,
     ready && orgMatchesSlug && scopedData !== undefined && scopedData.lines.length > 0,
@@ -622,6 +964,45 @@ export function ExpenseVarianceCard({
   const handleMonthChange = (nextMonth: string) => {
     setMonth(nextMonth);
     setExportedCount(null);
+    setRecurringExportedCount(null);
+  };
+
+  const handleExportRecurringCsv = () => {
+    if (!orgMatchesSlug || !scopedRecurringSummary || scopedRecurringSummary.items.length === 0) return;
+    const csv = buildRecurringExpenseVarianceCsv({
+      summary: scopedRecurringSummary,
+      bookCurrency,
+      labels: {
+        headers: {
+          month: tRec('csvHeaders.month'),
+          template: tRec('csvHeaders.template'),
+          category: tRec('csvHeaders.category'),
+          account: tRec('csvHeaders.account'),
+          supplier: tRec('csvHeaders.supplier'),
+          currency: tRec('csvHeaders.currency'),
+          expectedAmount: tRec('csvHeaders.expectedAmount'),
+          postedAmount: tRec('csvHeaders.postedAmount'),
+          varianceAmount: tRec('csvHeaders.varianceAmount'),
+          variancePercent: tRec('csvHeaders.variancePercent'),
+          status: tRec('csvHeaders.status'),
+          draftStatus: tRec('csvHeaders.draftStatus'),
+          dueDate: tRec('csvHeaders.dueDate'),
+        },
+        categoryLabel: (cat) => tRec(`categories.${cat}`),
+        statusLabel: (status) => {
+          if (status === 'price_spike') return tRec('status.price_spikeNoPct');
+          return tRec(`status.${status}`);
+        },
+        draftStatusLabel: (draftStatus) => tRec(`draftStatus.${draftStatus}`),
+      },
+    });
+    const filename = recurringExpenseVarianceCsvFilename({
+      orgSlug: activeSlug,
+      month: scopedRecurringSummary.month,
+    });
+    if (downloadSpendAnomalyCsv(filename, csv)) {
+      setRecurringExportedCount(scopedRecurringSummary.items.length);
+    }
   };
 
   const handleFilterChange = (next: ExpenseVarianceFilter) => {
@@ -750,6 +1131,11 @@ export function ExpenseVarianceCard({
         <p className="sr-only" role="status" aria-live="polite" data-testid="expense-variance-export-status">
           {exportedCount !== null ? t('intelligence.exportedCsvStatus', { count: String(exportedCount) }) : ''}
         </p>
+        <p className="sr-only" role="status" aria-live="polite" data-testid="recurring-variance-export-status">
+          {recurringExportedCount !== null
+            ? tRec('exportedCsvStatus', { count: String(recurringExportedCount) })
+            : ''}
+        </p>
         {org.isError && !org.data ? (
           <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
         ) : orgMatchesSlug && read.isError ? (
@@ -762,6 +1148,21 @@ export function ExpenseVarianceCard({
           </div>
         ) : (
           <div className="accounting-entry-reveal flex flex-col gap-(--card-spacing)">
+            {scopedRecurringSummary && scopedRecurringSummary.activeCount > 0 && (
+              <RecurringVarianceAdvisorStrip
+                summary={scopedRecurringSummary}
+                bookCurrency={bookCurrency}
+                slug={activeSlug}
+                canRequestDrafts={canRequestDrafts}
+                isPreparing={prepareAccrualsMutation.isPending}
+                preparingTemplateId={preparingTemplateId}
+                lastResult={orgMatchesSlug ? (prepareAccrualsMutation.data ?? null) : null}
+                prepareError={orgMatchesSlug ? prepareAccrualsMutation.error : null}
+                onPrepareDrafts={(ids) => prepareAccrualsMutation.mutate(ids)}
+                onExportCsv={handleExportRecurringCsv}
+                csvDisabled={!orgMatchesSlug}
+              />
+            )}
             <VarianceTable
               data={scopedData}
               notes={notes}

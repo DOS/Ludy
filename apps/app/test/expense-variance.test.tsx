@@ -4,13 +4,45 @@
 import { renderToString } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { ExpenseVarianceLine, FinanceExpenseVariance } from '@ludy/kernel-contract';
+import type {
+  ExpenseVarianceLine,
+  FinanceExpenseVariance,
+  RecurringExpenseVarianceSummary,
+} from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import { changeKind, defaultMonth, monthText, pickerMonths, sizeOf, startsAfterBasis } from '../src/lib/expense-variance.ts';
+import {
+  buildRecurringExpenseVarianceCsv,
+  recurringExpenseVarianceCsvFilename,
+} from '../src/lib/spend-anomaly-intelligence.ts';
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    to,
+    params,
+    children,
+    ...rest
+  }: {
+    to: string;
+    params?: Record<string, string>;
+    children?: unknown;
+  } & Record<string, unknown>) => {
+    let href = to;
+    if (params) {
+      for (const [k, v] of Object.entries(params)) href = href.replace(`$${k}`, v);
+    }
+    return (
+      <a href={href} {...rest}>
+        {children as never}
+      </a>
+    );
+  },
+  useParams: () => ({ slug: 'demo-co' }),
+}));
 
 vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, apiFetch: () => undefined, getCurrentOrg: () => null, errorMessage: String }));
 
-const { VarianceTable } = await import('../src/routes/expense-variance-card.tsx');
+const { RecurringVarianceAdvisorStrip, VarianceTable } = await import('../src/routes/expense-variance-card.tsx');
 
 const compare = (basis: string | null, change: string | null, percent: string | null, flagged: boolean) => ({ basis, change, percent, flagged });
 const staff: ExpenseVarianceLine = {
@@ -157,5 +189,149 @@ describe('the table of flagged lines', () => {
     expect(young).not.toContain('another chart of accounts');
     expect(render('vi', { ...DATA, booksStart: '2026-05-10', missing: { previous: false, average: true } })).toContain('chỉ có bút toán từ ngày');
     expect(render('en', { ...DATA, regime: 'tt99' })).toContain('Circular 99');
+  });
+});
+
+const RECURRING_SUMMARY: RecurringExpenseVarianceSummary = {
+  month: '2026-07',
+  spikeThresholdPercent: '20',
+  activeCount: 3,
+  missingBillCount: 1,
+  priceSpikeCount: 1,
+  onTrackCount: 1,
+  actionableAccrualCount: 1,
+  totalExpectedAmount: '18000000',
+  totalPostedAmount: '16300000',
+  totalMissingAmount: '2000000',
+  totalSpikeExcessAmount: '300000',
+  items: [
+    {
+      templateId: '0195d000-0000-7000-8000-000000000001',
+      label: 'Điện nước văn phòng',
+      category: 'utilities',
+      voucherType: 'cash_payment',
+      expenseAccount: '6428',
+      cashAccount: '1111',
+      partyId: null,
+      partyName: null,
+      dayOfMonth: 20,
+      voucherDate: '2026-07-20',
+      generationStatus: 'not_generated',
+      proposalId: null,
+      expectedAmount: '2000000',
+      postedAmount: '0',
+      varianceAmount: '-2000000',
+      variancePercent: '-100.0',
+      status: 'missing_bill',
+      accrualNeeded: true,
+    },
+    {
+      templateId: '0195d000-0000-7000-8000-000000000002',
+      label: 'Hạ tầng Cloud',
+      category: 'saas_software',
+      voucherType: 'bank_debit',
+      expenseAccount: '6427',
+      cashAccount: '1121',
+      partyId: '0195d000-0000-7000-8000-000000000202',
+      partyName: 'Cloud Inc',
+      dayOfMonth: 10,
+      voucherDate: '2026-07-10',
+      generationStatus: 'not_generated',
+      proposalId: null,
+      expectedAmount: '1000000',
+      postedAmount: '1300000',
+      varianceAmount: '300000',
+      variancePercent: '30.0',
+      status: 'price_spike',
+      accrualNeeded: false,
+    },
+  ],
+};
+
+describe('recurring operating expense variance advisor strip (Wave 28-5, #13051)', () => {
+  it('renders missing bills, >20% price spikes, 1-click accrual draft handoff, and CSV export in VI & EN with >=44px targets', () => {
+    const htmlVi = renderToString(
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+        <RecurringVarianceAdvisorStrip
+          summary={RECURRING_SUMMARY}
+          bookCurrency="VND"
+          slug="demo-co"
+          canRequestDrafts
+          onPrepareDrafts={() => undefined}
+          onExportCsv={() => undefined}
+        />
+      </IntlProvider>,
+    );
+    expect(htmlVi).toContain('data-testid="recurring-variance-advisor"');
+    expect(htmlVi).toContain('Thiếu hóa đơn');
+    expect(htmlVi).toContain('Tăng đột biến (+30%)');
+    expect(htmlVi).toContain('Tạo đề xuất chứng từ chi');
+    expect(htmlVi).toContain('Xuất CSV định kỳ');
+    expect(htmlVi).toContain('min-h-11');
+    expect(htmlVi).toContain('tabular-nums');
+    expect(htmlVi).toContain('break-words');
+    expect(htmlVi).not.toContain('{finance}');
+    expect(htmlVi).not.toContain('Hỏi Ly');
+
+    const htmlEn = renderToString(
+      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+        <RecurringVarianceAdvisorStrip
+          summary={RECURRING_SUMMARY}
+          bookCurrency="USD"
+          slug="demo-co"
+          canRequestDrafts={false}
+          onPrepareDrafts={() => undefined}
+          onExportCsv={() => undefined}
+        />
+      </IntlProvider>,
+    );
+    expect(htmlEn).toContain('Missing bill');
+    expect(htmlEn).toContain('Spike (+30%)');
+    expect(htmlEn).toContain('Export recurring CSV');
+    expect(htmlEn).toContain('Read-only access');
+    expect(htmlEn).not.toContain('data-testid="recurring-prepare-all-accruals"');
+    expect(htmlEn).not.toContain('{finance}');
+  });
+
+  it('builds a formula-safe recurring expense variance CSV with sanitized filename', () => {
+    const csv = buildRecurringExpenseVarianceCsv({
+      summary: {
+        ...RECURRING_SUMMARY,
+        items: [
+          {
+            ...RECURRING_SUMMARY.items[0]!,
+            label: '=cmd|calc',
+            partyName: '@BadSupplier',
+          },
+        ],
+      },
+      bookCurrency: 'VND',
+      labels: {
+        headers: {
+          month: 'Month',
+          template: 'Template',
+          category: 'Category',
+          account: 'Account',
+          supplier: 'Supplier',
+          currency: 'Currency',
+          expectedAmount: 'Expected',
+          postedAmount: 'Posted',
+          varianceAmount: 'Variance',
+          variancePercent: 'Percent',
+          status: 'Status',
+          draftStatus: 'Draft',
+          dueDate: 'Due date',
+        },
+        categoryLabel: (c) => c,
+        statusLabel: (s) => s,
+        draftStatusLabel: (d) => d,
+      },
+    });
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain("'=cmd|calc");
+    expect(csv).toContain("'@BadSupplier");
+    expect(recurringExpenseVarianceCsvFilename({ orgSlug: 'demo-co', month: '2026-07' })).toBe(
+      'demo-co-recurring-expense-variance-2026-07.csv',
+    );
   });
 });

@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Formula-safe RFC-4180 CRLF UTF-8 BOM CSV export helpers for the Fixed Assets & Prepaid Tools Register
 // (/$slug/fixed-assets). Uses decimal.js (@ludy/l10n-vn Decimal) for canonical monetary strings with zero JS floats.
-import type { FixedAsset, FixedAssetDisposalState } from '@ludy/kernel-contract';
+import type {
+  DepreciationPreflightAnomalyCode,
+  DepreciationPreflightItemStatus,
+  DepreciationPreflightReport,
+  FixedAsset,
+  FixedAssetDisposalState,
+} from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import {
   deriveFixedAssetStatus,
@@ -243,6 +249,130 @@ export function fixedAssetsCsvFilename(options: {
   const filterSuffix = suffixes.length > 0 ? `-${suffixes.join('-')}` : '';
   const prefix = slugSegment ? `${slugSegment}-` : '';
   return sanitizeFixedAssetsCsvFilename(`${prefix}fixed-assets${filterSuffix}-${dateSegment}.csv`);
+}
+
+export interface DepreciationWorkpaperCsvLabels {
+  headers: {
+    month: string;
+    name: string;
+    kind: string;
+    assetAccount: string;
+    accumulatedAccount: string;
+    expenseAccount: string;
+    startMonth: string;
+    lastMonth: string;
+    months: string;
+    status: string;
+    cost: string;
+    openingAccumulated: string;
+    openingNbv: string;
+    monthlyCharge: string;
+    postedThisMonth: string;
+    closingAccumulated: string;
+    closingNbv: string;
+    currency: string;
+    anomalies: string;
+  };
+  kinds: Readonly<Record<FixedAssetKind, string>>;
+  statuses: Readonly<Record<DepreciationPreflightItemStatus, string>>;
+  anomalies: Readonly<Record<DepreciationPreflightAnomalyCode, string>>;
+  totalRowLabel: string;
+}
+
+/**
+ * Builds a formula-safe UTF-8 BOM RFC-4180 CRLF workpaper CSV for monthly depreciation & prepaid amortization (#13048).
+ */
+export function buildDepreciationPreflightWorkpaperCsv(
+  report: DepreciationPreflightReport,
+  labels: DepreciationWorkpaperCsvLabels,
+): string {
+  const currency = (report.currency || 'VND').trim().toUpperCase() || 'VND';
+  const headerCells = [
+    labels.headers.month,
+    labels.headers.name,
+    labels.headers.kind,
+    labels.headers.assetAccount,
+    labels.headers.accumulatedAccount,
+    labels.headers.expenseAccount,
+    labels.headers.startMonth,
+    labels.headers.lastMonth,
+    labels.headers.months,
+    labels.headers.status,
+    labels.headers.cost,
+    labels.headers.openingAccumulated,
+    labels.headers.openingNbv,
+    labels.headers.monthlyCharge,
+    labels.headers.postedThisMonth,
+    labels.headers.closingAccumulated,
+    labels.headers.closingNbv,
+    labels.headers.currency,
+    labels.headers.anomalies,
+  ];
+
+  const lines: string[] = [headerCells.map(escapeFixedAssetsCsvCell).join(',')];
+
+  for (const item of report.items) {
+    const anomalyText = item.anomalyCodes.map((code) => labels.anomalies[code] ?? code).join('; ');
+    lines.push(
+      [
+        escapeFixedAssetsCsvCell(report.month),
+        escapeFixedAssetsCsvCell(item.name),
+        escapeFixedAssetsCsvCell(labels.kinds[item.kind] ?? item.kind),
+        escapeFixedAssetsCsvCell(item.assetAccount),
+        escapeFixedAssetsCsvCell(item.accumulatedAccount ?? ''),
+        escapeFixedAssetsCsvCell(item.expenseAccount),
+        escapeFixedAssetsCsvCell(item.startMonth),
+        escapeFixedAssetsCsvCell(item.lastMonth),
+        formatNonNegativeIntCell(item.months),
+        escapeFixedAssetsCsvCell(labels.statuses[item.status] ?? item.status),
+        formatFixedAssetsCsvDecimalCell(item.cost),
+        formatFixedAssetsCsvDecimalCell(item.openingAccumulated),
+        formatFixedAssetsCsvDecimalCell(item.openingNbv),
+        formatFixedAssetsCsvDecimalCell(item.monthlyCharge),
+        formatFixedAssetsCsvDecimalCell(item.postedThisMonthAmount),
+        formatFixedAssetsCsvDecimalCell(item.closingAccumulated),
+        formatFixedAssetsCsvDecimalCell(item.closingNbv),
+        escapeFixedAssetsCsvCell(currency),
+        escapeFixedAssetsCsvCell(anomalyText),
+      ].join(','),
+    );
+  }
+
+  lines.push(
+    [
+      escapeFixedAssetsCsvCell(report.month),
+      escapeFixedAssetsCsvCell(labels.totalRowLabel),
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      formatFixedAssetsCsvDecimalCell(report.totalCost),
+      formatFixedAssetsCsvDecimalCell(report.openingAccumulated),
+      formatFixedAssetsCsvDecimalCell(report.openingNbv),
+      formatFixedAssetsCsvDecimalCell(report.dueMonthlyCharge),
+      formatFixedAssetsCsvDecimalCell(report.postedThisMonthTotal),
+      formatFixedAssetsCsvDecimalCell(report.closingAccumulated),
+      formatFixedAssetsCsvDecimalCell(report.closingNbv),
+      escapeFixedAssetsCsvCell(currency),
+      '',
+    ].join(','),
+  );
+
+  return `${FIXED_ASSETS_CSV_UTF8_BOM}${lines.join('\r\n')}\r\n`;
+}
+
+export function depreciationPreflightCsvFilename(options: {
+  month: string;
+  orgSlug?: string | undefined;
+}): string {
+  const slugSegment = options.orgSlug ? sanitizeFixedAssetsCsvSegment(options.orgSlug, '') : '';
+  const monthSegment = /^\d{4}-\d{2}$/.test(options.month) ? options.month : 'schedule';
+  const prefix = slugSegment ? `${slugSegment}-` : '';
+  return sanitizeFixedAssetsCsvFilename(`${prefix}depreciation-workpaper-${monthSegment}.csv`);
 }
 
 function revokeObjectUrlSafely(url: string): void {
