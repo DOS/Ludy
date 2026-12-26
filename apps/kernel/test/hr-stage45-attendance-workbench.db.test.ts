@@ -1323,7 +1323,7 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       { month: '2026-04', legalEntityId: o.legalEntityId },
     );
     expect(delegateUnlockedRead.viewerCapability).toBe('operational_delegate');
-    expect(delegateUnlockedRead.prePayrollReadiness.payrollRunStatus).toBeNull();
+    expect(delegateUnlockedRead.prePayrollReadiness.payrollRunStatus).toBe('none');
     expect(delegateUnlockedRead.items.find((i) => i.sourceId === l1CorrForLock.requestId)).toMatchObject({
       canAct: true,
       batchEligible: true,
@@ -1436,7 +1436,7 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
          org_id, legal_entity_id, kiosk_device_id, employee_id, client_punch_id,
          punch_kind, device_recorded_at, server_received_at, clock_skew_seconds, pin_verified, review_status
        )
-       SELECT $1, $2, $3, $4, gen_random_uuid(),
+       SELECT $1, $2, $3, $4, gen_random_uuid()::text,
               'check_in',
               timestamptz '2026-07-01T01:00:00Z' + (gs * interval '1 minute'),
               timestamptz '2026-07-01T06:00:00Z',
@@ -1462,7 +1462,7 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
          org_id, legal_entity_id, kiosk_device_id, employee_id, client_punch_id,
          punch_kind, device_recorded_at, server_received_at, clock_skew_seconds, pin_verified, review_status
        )
-       SELECT $1, $2, $3, $4, gen_random_uuid(),
+       SELECT $1, $2, $3, $4, gen_random_uuid()::text,
               'check_in',
               timestamptz '2026-06-15T01:00:00Z' + (gs * interval '1 minute'),
               timestamptz '2026-06-15T06:00:00Z',
