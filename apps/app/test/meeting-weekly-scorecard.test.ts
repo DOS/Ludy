@@ -232,7 +232,7 @@ describe('meeting-weekly-scorecard pure engine (#13008)', () => {
           whenDate: '2026-12-25',
           overdue: false,
           assigned: true,
-          taskStatus: 'open',
+          taskStatus: 'in_progress',
           flags: [],
           clean: true,
           links: [{ kind: 'project', id: PROJECT_1, name: 'Dự án Sao Mai' }],
