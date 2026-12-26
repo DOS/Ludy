@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-# Đối sánh Ludy eSign với Top 4 Việt Nam & Top 7 Global (2026-12-26, v36)
+# Đối sánh Ludy eSign với Top 4 Việt Nam & Top 7 Global (2026-12-26, v37)
 
-Trạng thái: tài liệu đối sánh năng lực và **phân tích trung thực những điểm còn thiếu** cập nhật `2026-12-26` (Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Kế hoạch [#3319](https://github.com/DOS/Ludy/issues/3319), Issue [#12997](https://github.com/DOS/Ludy/issues/12997); bản tiếng Anh: [esign-competitors-and-ai-2026.md](esign-competitors-and-ai-2026.md); pháp lý VN: [esign-vietnam-legal-2026.md](esign-vietnam-legal-2026.md); lộ trình ưu tiên IAM Wave 52-55: [esign.vi.md](../plan/esign.vi.md#lộ-trình-ưu-tiên-wave-52-55-quản-trị-thỏa-thuận-thông-minh-sau-wave-51)). Thay thế bản `v35` (PR [#12971](https://github.com/DOS/Ludy/pull/12971), `3474c41c57`), `v34` (PR [#12925](https://github.com/DOS/Ludy/pull/12925), `78861565fc`) và `v33` (PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`), giữ nguyên định dạng 2 bảng đối sánh gọn rõ giữa **Top 4 Việt Nam** và **Top 7 Global** đồng thời ghi nhận Batch 99 (`v0.3.99`, `6d7eadac45`) LIVE trên Production, Wave 51 (6/6 đã merge) và Wave 52 Trụ cột 1 (6/6 đã merge `dev`, `ready-for-prod`).
+Trạng thái: tài liệu đối sánh năng lực và **phân tích trung thực những điểm còn thiếu** cập nhật `2026-12-26` (Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Kế hoạch [#3319](https://github.com/DOS/Ludy/issues/3319), Issue [#13043](https://github.com/DOS/Ludy/issues/13043); bản tiếng Anh: [esign-competitors-and-ai-2026.md](esign-competitors-and-ai-2026.md); pháp lý VN: [esign-vietnam-legal-2026.md](esign-vietnam-legal-2026.md); lộ trình ưu tiên IAM Wave 52-55: [esign.vi.md](../plan/esign.vi.md#lộ-trình-ưu-tiên-wave-52-55-quản-trị-thỏa-thuận-thông-minh-sau-wave-51)). Thay thế bản `v36` (PR [#13024](https://github.com/DOS/Ludy/pull/13024), `ddb37ba112`), `v35` (PR [#12971](https://github.com/DOS/Ludy/pull/12971), `3474c41c57`), `v34` (PR [#12925](https://github.com/DOS/Ludy/pull/12925), `78861565fc`) và `v33` (PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`), giữ nguyên định dạng 2 bảng đối sánh gọn rõ giữa **Top 4 Việt Nam** và **Top 7 Global** đồng thời ghi nhận Batch 99 (`v0.3.99`, `6d7eadac45`) LIVE trên Production, Wave 51 (6/6 đã merge), Wave 52 Trụ cột 1 (6/6 đã merge `dev`), Wave 53 Trụ cột 2 + 5A (6/6 đã merge `dev`) và Wave 54D (`#13042` đã merge `dev`, `ready-for-prod`).
 
 ---
 
@@ -24,6 +24,14 @@ Trạng thái: tài liệu đối sánh năng lực và **phân tích trung th�
   - [#12963](https://github.com/DOS/Ludy/issues/12963) (PR [#12972](https://github.com/DOS/Ludy/pull/12972), `148edef285`): Wave 52D Nhập nhiều tệp từ Google Drive vào Kho lưu hàng loạt
   - [#12964](https://github.com/DOS/Ludy/issues/12964) (PR [#12971](https://github.com/DOS/Ludy/pull/12971), `3474c41c57`): Wave 52E Đồng bộ tài liệu `v35`
   - [#12965](https://github.com/DOS/Ludy/issues/12965) (PR [#12974](https://github.com/DOS/Ludy/pull/12974), `fc5d6e679c`): Wave 52F Bộ kiểm thử hồi quy liên tính năng Wave 51 & Hoàn thiện di động `375px`
+- **Đã merge vào `dev` (`ready-for-prod`, chờ Batch 100) - Hoàn thành Wave 53 Trụ cột 2 + 5A (6/6 đã merge) & Wave 54D:**
+  - [#12993](https://github.com/DOS/Ludy/issues/12993) (PR [#13015](https://github.com/DOS/Ludy/pull/13015), `6922d454a6`): Wave 53A Chế độ điền biểu mẫu trước trên di động `375px` tự sinh cho `/-/sign#<token>`
+  - [#12994](https://github.com/DOS/Ludy/issues/12994) (PR [#13013](https://github.com/DOS/Ludy/pull/13013), `5666b77759`): Wave 53B Phân nhóm Web Form SME Việt Nam, mẫu sẵn CCCD/ngân hàng & bật/tắt điều kiện
+  - [#12995](https://github.com/DOS/Ludy/issues/12995) (PR [#13018](https://github.com/DOS/Ludy/pull/13018), `6760d95221`): Wave 53C Mẫu khởi đầu không cần Word tự giãn dòng PDF A4
+  - [#12996](https://github.com/DOS/Ludy/issues/12996) (PR [#13014](https://github.com/DOS/Ludy/pull/13014), `2fa01fda45`): Wave 53D Tự điền MST Việt Nam 1 chạm & lá chắn trạng thái thuế
+  - [#12997](https://github.com/DOS/Ludy/issues/12997) (PR [#13024](https://github.com/DOS/Ludy/pull/13024), `ddb37ba112`): Wave 53E Đồng bộ tài liệu `v36`
+  - [#12998](https://github.com/DOS/Ludy/issues/12998) (PR [#13030](https://github.com/DOS/Ludy/pull/13030), `9bfc44d7f3`): Wave 53F Bộ kiểm thử hồi quy liên tính năng Wave 52 Trụ cột 1 & Hoàn thiện di động `375px`
+  - [#13042](https://github.com/DOS/Ludy/issues/13042) (PR [#13059](https://github.com/DOS/Ludy/pull/13059), `382e9e36ad`): Wave 54D Thẻ đồng bộ ngày thử việc & hết hạn an toàn bảo mật cho `hr_contract` sau ký (`0` gọi AI)
 - **Mô hình ký 2 lớp cho nhân viên và doanh nghiệp SME:**
   1. **Lớp mặc định miễn phí (`0 đ`/ghế):** mỗi thành viên Ludy có sẵn chữ ký cá nhân Ludy eSign (chữ ký tay/ảnh, ký nháy 1 chạm, chức danh, phòng ban), niêm phong PDF bằng `SHA-256` + dấu thời gian + chứng thư kiểm toán đầy đủ (giá trị tương đương DocuSign/Documenso).
   2. **Lớp tùy chọn gắn chữ ký số công cộng VN (CA):** hỗ trợ cả CA tổ chức (`Slice 2c`) và CA cá nhân riêng từng thành viên (`Wave 43-CA`, `#12483`, `ludy_sign.member_ca_connection`), hiện đang chạy chế độ Sandbox LIVE và sẵn sàng bật thật khi hoàn tất hợp đồng đối tác CA và rà soát pháp lý ([#62](https://github.com/DOS/Ludy/issues/62)).
@@ -34,7 +42,7 @@ Trạng thái: tài liệu đối sánh năng lực và **phân tích trung th�
 
 Quy ước: **Có** = đã chạy thật (LIVE) hoặc đã merge vào `dev` (`ready-for-prod`) / đối thủ hỗ trợ sẵn; **Một phần** = chạy ở chế độ Sandbox, gói trả phí cao, hoặc chờ cổng đối tác `#62`; **Không** = chưa có hoặc chủ động giữ ở Icebox ([scope.md](../product/scope.md)).
 
-| Hạng mục so sánh | Ludy eSign (Batch 99 LIVE + Waves 51-52 `dev`) | MISA AMIS WeSign | FPT.eContract | VNPT eContract | Viettel vContract |
+| Hạng mục so sánh | Ludy eSign (Batch 99 LIVE + Waves 51-53 `dev`) | MISA AMIS WeSign | FPT.eContract | VNPT eContract | Viettel vContract |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1. Giá tham khảo (`2026`)** | **`0 đ`/ghế (`AGPL-3.0`)** | `~1-12,5M đ/năm` (gói `300-5.000` HĐ; kèm CA `~4,8-5M` năm đầu) | **Lite `0 đ`** (cơ bản) / Pro báo giá DN | Gói năm / báo giá DN (kèm VNPT-CA) | `~594k` (`100` HĐ) đến `21,6M đ` (`5.000` HĐ/năm) |
 | **2. Chữ ký điện tử cá nhân miễn phí chuẩn quốc tế (không cần mua CA)** | **Có** (niêm phong `SHA-256`, chức danh/phòng ban, ký nháy) | **Một phần** (thiên về gói ký số CA) | **Có** (bản Lite) | **Một phần** | **Một phần** |
