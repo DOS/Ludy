@@ -11,6 +11,8 @@ import { Pricing } from '../src/components/landing/pricing';
 import { PricingTiers, tierPriceForCycle } from '../src/components/landing/pricing-tiers';
 import { en } from '../src/content/en';
 import { globalEn } from '../src/content/global-en';
+import { marketingEn } from '../src/content/marketing-en';
+import { marketingVi } from '../src/content/marketing-vi';
 import { N } from '../src/content/roster';
 import { PRIVACY_CONTACT_EMAIL } from '../src/content/site';
 import { vi } from '../src/content/vi';
@@ -150,5 +152,55 @@ describe('Option A Ludy Cloud pricing (#12737)', () => {
       expect(src.startsWith('// SPDX-License-Identifier: AGPL-3.0-only'), rel).toBe(true);
       expect(src, `${rel} no em/en dashes`).not.toMatch(/[\u2013\u2014]/);
     }
+  });
+
+  it('shows an honest pilot notice, routes combo to contact, and aligns Uy and app count wording (#13151)', () => {
+    const viVnHtml = renderToStaticMarkup(createElement(Pricing, { dict: vi, edition: 'vn' }));
+    const enVnHtml = renderToStaticMarkup(createElement(Pricing, { dict: en, edition: 'vn' }));
+    const enGlobalHtml = renderToStaticMarkup(createElement(Pricing, { dict: globalEn, edition: 'global' }));
+    const viGlobalHtml = renderToStaticMarkup(createElement(Pricing, { dict: vi, edition: 'global' }));
+
+    for (const [label, html, expectedNotice] of [
+      ['vi/vn', viVnHtml, 'Giai đoạn thử nghiệm chưa bật thu phí tự động'],
+      ['en/vn', enVnHtml, 'Pilot notice: automatic billing is not live yet'],
+      ['en/global', enGlobalHtml, 'Pilot notice: automatic billing is not live yet'],
+      ['vi/global', viGlobalHtml, 'Giai đoạn thử nghiệm chưa bật thu phí tự động'],
+    ] as const) {
+      expect(html, `${label} pilot notice`).toContain(expectedNotice);
+      expect(html, `${label} combo contact link`).toContain(
+        `mailto:${PRIVACY_CONTACT_EMAIL}?subject=Full%20AI%20Team%20Combo`,
+      );
+      expect(html, `${label} no buy-now combo wording`).not.toContain('Thuê Combo Full AI Team');
+      expect(html, `${label} no buy-now EN combo wording`).not.toContain('Add Full AI Team Combo');
+    }
+
+    // Pilot notice tone aligns with /marketing in both languages.
+    expect(marketingVi.pricing.pilotNote).toContain('Giai đoạn thử nghiệm chưa bật thu phí tự động');
+    expect(marketingEn.pricing.pilotNote).toContain('automatic billing is not live yet');
+
+    // Top-up validity states online checkout is not open yet while keeping 12-month validity.
+    expect(vi.pricing.topUps.validity).toMatch(/khi bật thanh toán.*12 tháng/i);
+    expect(en.pricing.topUps.validity).toMatch(/once online checkout launches.*12 months/i);
+
+    // Uy pricing/description agrees between homepage and /marketing in VI and EN.
+    const viUy = vi.pricing.coworkers.items.find((w) => w.key === 'marketing');
+    const enUy = en.pricing.coworkers.items.find((w) => w.key === 'marketing');
+    expect(viUy?.summary).toContain('xem trước AI quảng cáo thử nghiệm');
+    expect(enUy?.summary).toContain('basic pilot Ads AI preview');
+    expect(marketingVi.pricing.cloud.items.join(' ')).toContain('290.000 VNĐ/tháng');
+    expect(marketingVi.pricing.cloud.items.join(' ')).toContain(N.marketing);
+    expect(marketingEn.pricing.cloud.items.join(' ')).toContain('290,000 VND/month');
+    expect(marketingEn.pricing.cloud.items.join(' ')).toContain('25 USD/month');
+    expect(marketingEn.pricing.cloud.items.join(' ')).toContain(N.marketing);
+
+    // App count wording agrees across hero, app cards, trust metrics, and pricing (6 domain apps + 3 = 9 core apps).
+    expect(vi.appCards.title).not.toContain('Sáu ứng dụng cốt lõi');
+    expect(en.appCards.title).not.toContain('Six core apps');
+    expect(vi.appCards.desc).toContain('9 ứng dụng cốt lõi');
+    expect(en.appCards.desc).toContain('9 core apps');
+    expect(vi.trust.metrics[0]?.hint).toContain('9 ứng dụng cốt lõi');
+    expect(en.trust.metrics[0]?.hint).toContain('9 core apps');
+    expect(vi.hero.secondary).not.toContain('6 ứng dụng');
+    expect(en.hero.secondary).not.toContain('6 apps');
   });
 });

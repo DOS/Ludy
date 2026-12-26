@@ -49,7 +49,7 @@ export const en: Dictionary = {
     titleWords: ['agentic', 'AI', 'all-in-one'],
     tagline: 'One operating system with an AI team for every department.',
     primary: 'Start free trial',
-    secondary: 'Explore 6 apps',
+    secondary: 'Explore the apps',
   },
   video: {
     heading: 'See Ludy in action',
@@ -258,8 +258,8 @@ export const en: Dictionary = {
     ],
   },
   appCards: {
-    title: 'Six core apps. One shared source of truth.',
-    desc: 'Start with the app you need today and connect the rest without re-entering invoices, deals, or payroll.',
+    title: 'Six domain apps. One shared source of truth.',
+    desc: `Paired with Inbox, Messenger, and ${N.gm} for all 9 core apps on one shared ledger, with no re-entry across invoices, deals, or payroll.`,
     details: 'Learn more',
     coworkerPrefix: 'AI coworker:',
     apps: [
@@ -684,7 +684,7 @@ export const en: Dictionary = {
     title: 'Open source at the core, and your data stays portable',
     lead: 'Start instantly on Ludy Cloud or deploy on your own server. Every ledger, document, and audit trail can be exported anytime.',
     metrics: [
-      { key: 'modules', label: 'modules on one core', hint: 'Accounting, CRM, HR, and eSign' },
+      { key: 'modules', label: 'open-source core modules', hint: 'Powering all 9 core apps on one ledger' },
       { key: 'testCases', label: 'automated test cases', hint: 'Run before every merge' },
       { key: 'invariantSuites', label: 'invariant safety suites', hint: 'Tenant isolation, ledger, and approvals' },
       { key: 'coworkers', label: 'AI coworkers', hint: `${N.gm}, ${N.finance}, ${N.sales}, ${N.marketing}` },

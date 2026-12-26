@@ -51,6 +51,7 @@ export interface PricingCopy {
     saveBadge: string;
     monthlyHint: string;
     annualHint: string;
+    pilotNotice: string;
   };
   tiers: readonly PricingTier[];
   coworkers: {
@@ -97,7 +98,7 @@ export interface PricingCopy {
 
 export const pricingVi: PricingCopy = {
   title: 'Bảng giá trọn gói theo doanh nghiệp, không tính phí từng ghế',
-  lead: `Một gói duy nhất gồm đủ 9 ứng dụng cốt lõi và Ludy AI (${N.gm} đi kèm theo hạn mức AI của gói). Thuê thêm đồng nghiệp AI vận hành khi đội ngũ cần, hoặc tự host mã nguồn mở miễn phí mãi mãi.`,
+  lead: `Một gói duy nhất gồm đủ 9 ứng dụng cốt lõi (6 sản phẩm nghiệp vụ cùng Inbox, Messenger và ${N.gm}) và Ludy AI (${N.gm} đi kèm theo hạn mức AI của gói). Thuê thêm đồng nghiệp AI vận hành khi đội ngũ cần, hoặc tự host mã nguồn mở miễn phí mãi mãi.`,
   platformStrip: {
     label: 'Mọi gói Cloud đều bao gồm đủ 9 ứng dụng cốt lõi + Ludy AI',
     apps: [
@@ -111,15 +112,16 @@ export const pricingVi: PricingCopy = {
       'Ludy HRM',
       'Ludy eSign',
     ],
-    note: `${N.gm} đi kèm sẵn trong mọi gói để điều phối và giải đáp trên dữ liệu của bạn, cùng nền tảng Ludy AI.`,
+    note: `Gồm 6 sản phẩm nghiệp vụ (Teamwork, Finance, CRM, Marketing, HRM, eSign) cùng Inbox, Messenger và ${N.gm} điều phối trên dữ liệu của bạn.`,
   },
   billing: {
     groupLabel: 'Chọn chu kỳ thanh toán',
     monthly: 'Trả theo tháng',
     annual: 'Trả theo năm',
     saveBadge: '-20%',
-    monthlyHint: 'Thanh toán linh hoạt từng tháng, nâng cấp hoặc hủy bất kỳ lúc nào.',
+    monthlyHint: 'Biểu phí dự kiến theo tháng; nâng cấp hoặc hủy linh hoạt khi bật thanh toán.',
     annualHint: 'Tiết kiệm 20% khi thanh toán theo năm (hiển thị giá quy đổi mỗi tháng).',
+    pilotNotice: `Giai đoạn thử nghiệm chưa bật thu phí tự động cho các gói trả phí, đồng nghiệp AI hay gói nạp bổ sung. Tài khoản mới mở hôm nay được dùng thử miễn phí đủ 9 ứng dụng cốt lõi cùng ${N.gm} trong hạn mức AI thử nghiệm.`,
   },
   tiers: [
     {
@@ -160,7 +162,7 @@ export const pricingVi: PricingCopy = {
         '10 GB lưu trữ chứng từ',
         `Hạn mức AI cho ${N.gm} ~80.000 VNĐ/tháng`,
       ],
-      cta: 'Dùng thử Starter SME',
+      cta: 'Dùng thử miễn phí',
     },
     {
       key: 'growth',
@@ -180,7 +182,7 @@ export const pricingVi: PricingCopy = {
         '50 GB lưu trữ chứng từ',
         `Hạn mức AI cho ${N.gm} ~200.000 VNĐ/tháng`,
       ],
-      cta: 'Dùng thử Growth SME',
+      cta: 'Dùng thử miễn phí',
     },
     {
       key: 'scale',
@@ -200,7 +202,7 @@ export const pricingVi: PricingCopy = {
         '150 GB lưu trữ chứng từ',
         `Hạn mức AI cho ${N.gm} ~450.000 VNĐ/tháng`,
       ],
-      cta: 'Dùng thử Scale SME',
+      cta: 'Dùng thử miễn phí',
     },
   ],
   coworkers: {
@@ -230,7 +232,7 @@ export const pricingVi: PricingCopy = {
         domains: 'Ludy Marketing & Ads',
         price: '290.000 VNĐ',
         period: '/tháng',
-        summary: 'Lên lịch bài đăng đa kênh, chuẩn bị chiến dịch Email và theo dõi ROAS quảng cáo. Phí quản lý ngân sách Ads vượt 5 triệu/tháng áp dụng riêng theo trang Ludy Marketing.',
+        summary: 'Đồng nghiệp AI vận hành toàn diện lịch đăng đa kênh, chiến dịch Email và theo dõi ROAS Ads (tách biệt với phần xem trước AI quảng cáo thử nghiệm và phí quản lý ngân sách Ads vượt 5 triệu/tháng trên trang Ludy Marketing).',
       },
     ],
     combo: {
@@ -240,12 +242,12 @@ export const pricingVi: PricingCopy = {
       price: '690.000 VNĐ',
       period: '/tháng',
       summary: 'Thuê trọn bộ cả 3 đồng nghiệp AI vận hành, kèm sẵn hạn mức ngân sách AI tiêu chuẩn cho từng vị trí.',
-      cta: 'Thuê Combo Full AI Team',
+      cta: 'Liên hệ đặt trước Combo AI',
     },
   },
   topUps: {
     title: 'Gói nạp bổ sung (Top-up) linh hoạt',
-    validity: 'Hiệu lực 12 tháng kể từ ngày nạp, chỉ mua khi dùng vượt hạn mức tháng.',
+    validity: 'Mở nạp bổ sung khi bật thanh toán tự động; hạn mức nạp có hiệu lực 12 tháng kể từ ngày nạp, chỉ mua khi dùng vượt hạn mức tháng.',
     items: [
       { label: 'AI Credit', price: '100.000 / 500.000 VNĐ', note: 'Nạp thêm hạn mức chạy AI khi cao điểm.' },
       { label: 'Hợp đồng eSign thêm', price: '2.000 VNĐ/HĐ', note: 'Tính theo hợp đồng phát sinh ngoài hạn mức gói.' },
@@ -286,7 +288,7 @@ export const pricingVi: PricingCopy = {
 
 export const pricingEn: PricingCopy = {
   title: 'Flat per-organization pricing, zero per-seat penalty',
-  lead: `Every Ludy Cloud plan includes all 9 core apps plus Ludy AI (${N.gm} included within your plan AI cap). Hire monthly operational AI coworkers when you need extra capacity, or self-host free forever under AGPL-3.0.`,
+  lead: `Every Ludy Cloud plan includes all 9 core apps (6 domain apps plus Inbox, Messenger, and ${N.gm}) and Ludy AI (${N.gm} included within your plan AI cap). Hire monthly operational AI coworkers when you need extra capacity, or self-host free forever under AGPL-3.0.`,
   platformStrip: {
     label: 'Every Cloud plan includes all 9 core apps + Ludy AI',
     apps: [
@@ -300,15 +302,16 @@ export const pricingEn: PricingCopy = {
       'Ludy HRM',
       'Ludy eSign',
     ],
-    note: `${N.gm} is included on every plan to coordinate work and answer questions across your live workspace, powered by Ludy AI.`,
+    note: `Includes 6 domain apps (Teamwork, Finance, CRM, Marketing, HRM, eSign) plus Inbox, Messenger, and ${N.gm} coordinating work across your live workspace.`,
   },
   billing: {
     groupLabel: 'Select billing cycle',
     monthly: 'Monthly',
     annual: 'Annual',
     saveBadge: '-20%',
-    monthlyHint: 'Flexible monthly billing. Upgrade or cancel anytime.',
+    monthlyHint: 'Planned monthly rate; upgrade or cancel anytime once online checkout opens.',
     annualHint: 'Save 20%+ with annual billing (shown as effective monthly rate).',
+    pilotNotice: `Pilot notice: automatic billing is not live yet for paid plans, AI coworker add-ons, or top-ups. New accounts created today start free with all 9 core apps and ${N.gm} within a pilot AI allowance.`,
   },
   tiers: [
     {
@@ -349,7 +352,7 @@ export const pricingEn: PricingCopy = {
         '10 GB document storage',
         `${N.gm} AI cap ~3 USD/month`,
       ],
-      cta: 'Start Starter SME',
+      cta: 'Start free pilot',
     },
     {
       key: 'growth',
@@ -369,7 +372,7 @@ export const pricingEn: PricingCopy = {
         '50 GB document storage',
         `${N.gm} AI cap ~8 USD/month`,
       ],
-      cta: 'Start Growth SME',
+      cta: 'Start free pilot',
     },
     {
       key: 'scale',
@@ -389,7 +392,7 @@ export const pricingEn: PricingCopy = {
         '150 GB document storage',
         `${N.gm} AI cap ~18 USD/month`,
       ],
-      cta: 'Start Scale SME',
+      cta: 'Start free pilot',
     },
   ],
   coworkers: {
@@ -419,7 +422,7 @@ export const pricingEn: PricingCopy = {
         domains: 'Ludy Marketing & Ads',
         price: '25 USD',
         period: '/month',
-        summary: 'Prepares social schedules, drafts Email campaigns, and monitors ad spend and ROAS. Managed ad spend above the free threshold follows the separate Ads fee on the Ludy Marketing page.',
+        summary: 'Full operational AI coworker for multi-channel social schedules, Email campaigns, and Ads ROAS tracking (separate from the basic pilot Ads AI preview and managed ad-spend fee above the free threshold on the Ludy Marketing page).',
       },
     ],
     combo: {
@@ -429,12 +432,12 @@ export const pricingEn: PricingCopy = {
       price: '59 USD',
       period: '/month',
       summary: 'Hire all 3 operational AI coworkers together with standard monthly AI budgets included for each role.',
-      cta: 'Add Full AI Team Combo',
+      cta: 'Request Combo early access',
     },
   },
   topUps: {
     title: 'Flexible usage top-ups',
-    validity: 'Valid for 12 months from purchase. Add capacity only when you exceed monthly caps.',
+    validity: 'Available once online checkout launches; top-up credits stay valid for 12 months from purchase and are only needed above monthly caps.',
     items: [
       { label: 'AI Credit', price: '10 / 50 USD', note: 'Extra AI compute budget for peak periods.' },
       { label: 'Extra eSign', price: '0.20 USD/contract', note: 'Pay-as-you-go contracts above your monthly cap.' },

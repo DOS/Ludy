@@ -49,7 +49,7 @@ export const vi = {
     titleWords: ['agentic', 'AI', 'trọn\u00a0gói'],
     tagline: 'Đội đồng nghiệp AI cho từng phòng ban, trên một nền tảng duy nhất.',
     primary: 'Dùng thử miễn phí',
-    secondary: 'Khám phá 6 ứng dụng',
+    secondary: 'Khám phá các ứng dụng',
   },
   video: {
     heading: 'Xem Ludy vận hành thực tế',
@@ -258,8 +258,8 @@ export const vi = {
     ],
   },
   appCards: {
-    title: 'Sáu ứng dụng cốt lõi. Một dữ liệu duy nhất.',
-    desc: 'Dùng riêng từng ứng dụng hoặc kết nối cả bộ mà không phải nhập lại chứng từ, khách hàng hay bảng lương.',
+    title: 'Sáu sản phẩm nghiệp vụ. Một dữ liệu duy nhất.',
+    desc: `Đi kèm Inbox, Messenger và ${N.gm} tạo thành đủ 9 ứng dụng cốt lõi trên một gốc dữ liệu, không phải nhập lại chứng từ, khách hàng hay bảng lương.`,
     details: 'Tìm hiểu thêm',
     coworkerPrefix: 'Đồng nghiệp AI:',
     apps: [
@@ -684,7 +684,7 @@ export const vi = {
     title: 'Minh bạch mã nguồn mở, dữ liệu hoàn toàn thuộc về bạn',
     lead: 'Dùng bản Cloud do Ludy vận hành hoặc tự cài đặt trên hạ tầng riêng. Mọi dữ liệu kế toán, chứng từ và lịch sử duyệt luôn xuất được bất cứ lúc nào.',
     metrics: [
-      { key: 'modules', label: 'Phân hệ dùng chung một lõi', hint: 'Kế toán, bán hàng, nhân sự, eSign' },
+      { key: 'modules', label: 'Phân hệ lõi mã nguồn mở', hint: 'Vận hành trọn bộ 9 ứng dụng cốt lõi' },
       { key: 'testCases', label: 'Ca kiểm thử tự động', hint: 'Chạy trước mỗi lần phát hành' },
       { key: 'invariantSuites', label: 'Bộ kiểm thử an toàn', hint: 'Khóa ranh giới dữ liệu và quyền duyệt' },
       { key: 'coworkers', label: 'Đồng nghiệp AI', hint: `${N.gm}, ${N.finance}, ${N.sales}, ${N.marketing}` },

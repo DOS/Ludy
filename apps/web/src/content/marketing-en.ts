@@ -102,7 +102,7 @@ export const marketingEn: MarketingCopy = {
       ],
       items: [
         'Only campaigns launched via Ludy count; external campaigns are excluded',
-        `Includes bundled Ads AI usage with ${N.marketing} under a fair-use monthly allowance`,
+        `Includes basic pilot Ads AI preview within fair-use limits; hiring ${N.marketing} as a full operational AI coworker is a separate monthly add-on (290,000 VND/month on ludy.vn, 25 USD/month on ludy.so)`,
         'Humans approve ad spend before launch; billed monthly in arrears on Ludy Cloud',
       ],
       cta: 'Start free trial',
@@ -138,7 +138,7 @@ export const marketingEn: MarketingCopy = {
       { q: 'Can I launch ad campaigns yet?', a: 'Today Ludy tracks ad spend and results across channels. Direct campaign launching with spend caps is coming soon.' },
       {
         q: 'How is the Ads management fee calculated?',
-        a: 'On Ludy Cloud: 0 VND on the first 5,000,000 VND/month launched via Ludy, 3% above that, capped at 5,000,000 VND/month. Self-host under AGPL-3.0 is always 0 VND.',
+        a: `Ludy Cloud: 0 VND on the first 5,000,000 VND/month via Ludy, 3% above that, capped at 5,000,000 VND/month; hiring ${N.marketing} is a separate monthly add-on (290,000 VND or 25 USD/month). Self-host is always 0 VND.`,
       },
     ],
   },

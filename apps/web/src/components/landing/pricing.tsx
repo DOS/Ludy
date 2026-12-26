@@ -17,6 +17,9 @@ export function Pricing({ dict, edition = 'vn' }: { dict: Dictionary; edition?: 
   const foundingHref = PRIVACY_CONTACT_EMAIL
     ? `mailto:${PRIVACY_CONTACT_EMAIL}?subject=Founding%20SME%20Offer`
     : LEGAL_PAGES.support.path;
+  const comboHref = PRIVACY_CONTACT_EMAIL
+    ? `mailto:${PRIVACY_CONTACT_EMAIL}?subject=Full%20AI%20Team%20Combo`
+    : LEGAL_PAGES.support.path;
 
   return (
     <Section id="bang-gia" labelledBy="pricing-title" tinted>
@@ -83,7 +86,7 @@ export function Pricing({ dict, edition = 'vn' }: { dict: Dictionary; edition?: 
             </div>
             <p className="mt-2.5 text-sm text-muted">{coworkers.combo.summary}</p>
             <div className="mt-auto pt-4">
-              <ButtonLink href={signUpUrl} className="min-h-11 w-full">
+              <ButtonLink href={comboHref} className="min-h-11 w-full">
                 {coworkers.combo.cta}
               </ButtonLink>
             </div>

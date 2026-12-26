@@ -105,7 +105,7 @@ export const marketingVi = {
       ],
       items: [
         'Chỉ tính chiến dịch khởi chạy qua Ludy; chiến dịch tạo ngoài không tính phí',
-        `Gồm AI quảng cáo cùng ${N.marketing} trong định mức dùng hợp lý hằng tháng`,
+        `Gồm phần xem trước AI quảng cáo cơ bản trong định mức thử nghiệm; thuê đồng nghiệp AI ${N.marketing} vận hành toàn diện là 290.000 VNĐ/tháng theo bảng giá Ludy Cloud`,
         'Bạn duyệt mọi khoản chi trước khi chạy; đối soát và thu phí cuối tháng',
       ],
       cta: 'Dùng thử miễn phí',
@@ -141,7 +141,7 @@ export const marketingVi = {
       { q: 'Hiện đã tạo chiến dịch Ads từ Ludy được chưa?', a: 'Hiện hỗ trợ theo dõi chi tiêu và hiệu quả quảng cáo. Tính năng khởi chạy chiến dịch có trần chi và nút dừng đang hoàn thiện.' },
       {
         q: 'Phí quản lý Ads tính thế nào?',
-        a: 'Ludy Cloud: 0 VND cho 5.000.000 VND đầu/tháng do Ludy chạy, 3% phần vượt, trần 5.000.000 VND/tháng. Tự host AGPL-3.0 luôn 0 VND.',
+        a: `Ludy Cloud: 0 VND cho 5.000.000 VND đầu/tháng do Ludy chạy, 3% phần vượt, trần 5.000.000 VND/tháng; thuê ${N.marketing} vận hành riêng 290.000 VNĐ/tháng. Tự host AGPL-3.0 luôn 0 VND.`,
       },
     ],
   },
