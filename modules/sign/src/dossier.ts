@@ -52,11 +52,11 @@ function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
   if (ACCEPTANCE_TITLE_PREFIX_RE.test(norm)) return true;
   return ACCEPTANCE_TITLE_RE.test(norm) && !ACCEPTANCE_TITLE_EXCLUDE_RE.test(norm);
 }
-const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat)\b/i;
+const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat|hoa don gtgt)\b/i;
 const INVOICE_NON_FINAL_NFC_RE = /(?<![\p{L}\p{N}])(?:pro ?forma|draft\s+invoice|invoice\s+draft|temp\s+invoice|h(?:óa|oá)\s+đơn\s+(?:nháp|tạm|chiếu\s+lệ)|nháp\s+h(?:óa|oá)\s+đơn)(?![\p{L}\p{N}])/iu;
 const INVOICE_NON_FINAL_ALWAYS_RE = /\b(?:hoa\s+don\s+chieu\s+le|nhap\s+hoa\s+don)\b/i;
 const INVOICE_NON_FINAL_ASCII_RE = /\bhoa\s+don\s+(?:nhap|tam)(?=$|\s*(?:[._/-]|\d|tinh\b))/i;
-const INVOICE_DOC_CONTEXT_EXCLUDE_RE = /\b(?:bao gia|bang gia|quotation|to khai|don dat hang|chua\s+(?:gom\s+|bao gom\s+)?vat|(?:huy|thu hoi|dieu chinh)\s+hoa don)\b/i;
+const INVOICE_DOC_CONTEXT_EXCLUDE_RE = /\b(?:bao gia|bang gia|bao cao|bang ke|quotation|to khai|don dat hang|chua\s+(?:gom\s+|bao gom\s+)?vat|(?:huy|thu hoi|dieu chinh)\s+hoa don)\b/i;
 const INVOICE_REQUEST_EXCLUDE_RE = /\b(?:(?:thong tin|de nghi|yeu cau)\s+(?:(?:xuat|thanh toan|chuyen khoan)\s+)?(?:(?:tien|theo|cho|cac)\s+)?(?:hoa don|hoadon|gtgt|e ?invoice|invoice)|payment\s+request|(?:invoice|vat)\s+(?:request|info|information)|huong dan\s+(?:thanh toan|xuat\s+hoa don))\b/i;
 const NON_INVOICE_BILL_RECEIPT_EXCLUDE_RE = /\b(?:bill of (?:lading|materials|quantities)|(?:delivery|goods|warehouse) receipt)\b/i;
 const INVOICE_CONTEXT_VAT_RE = /(?:^|[\s._/-])(?:thue|hoa don|hoadon)[\s._/-]+vat(?:$|[\s._/-])|(?:^|[\s._/-])vat[\s._/-]+(?:invoice|e ?invoice)(?:$|[\s._/-])/i;
@@ -533,12 +533,12 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
       (input.relationshipKind === 'addendum' && isAcceptanceEnvelopeTitle(input.title)));
 
   let contract: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
-  if (isProjectAcceptanceDoc || isSelfAcceptanceParent) {
-    // Linked acceptance/liquidation envelopes earn contract credit only when the parent itself is signed, sealed, and readable.
+  if (isProjectAcceptanceDoc || isSelfAcceptanceParent || isRevisionAcceptanceDoc) {
+    // Linked acceptance/liquidation/revision envelopes earn contract credit only when the root parent contract is signed, sealed, and readable.
     if (Boolean(input.parentEnvelopeId) && input.hasSignedSealedParent === true) {
       contract = { status: 'present', source: 'sealed_envelope' };
     }
-  } else if (isSignedContract && !isStandaloneAcceptanceDoc && !isRevisionAcceptanceDoc) {
+  } else if (isSignedContract && !isStandaloneAcceptanceDoc) {
     contract =
       input.sourceKind === 'external_archived'
         ? { status: 'present', source: 'external_archived' }
@@ -1012,14 +1012,23 @@ async function hydrateDossierEnvelopes(
       ])
       .where('org_id', '=', ctx.orgId)
       .where('parent_envelope_id', 'in', envIds)
-      .where('status', '=', 'completed')
-      .where('relationship_kind', 'in', ['termination', 'addendum'])
+      .where((eb) =>
+        eb.or([
+          eb.and([
+            eb('relationship_kind', '=', 'termination'),
+            eb('status', '=', 'completed'),
+          ]),
+          eb('relationship_kind', '=', 'addendum'),
+        ]),
+      )
       .execute(),
     parentIdsToCheck.length > 0
       ? ctx.trx
           .selectFrom('ludy_sign.envelope')
           .select([
             'id',
+            'parent_envelope_id',
+            'relationship_kind',
             'status',
             'seal_status',
             'source_kind',
@@ -1140,7 +1149,7 @@ async function hydrateDossierEnvelopes(
     const isSealedChild =
       child.source_kind === 'external_archived' || child.seal_status === 'sealed';
     if (child.relationship_kind === 'termination') {
-      // Preserve existing hasChildFollowup behavior for confidential HR/meeting envelopes.
+      // Termination query is already status = 'completed'; preserve existing hasChildFollowup behavior.
       followupParents.add(child.parent_envelope_id);
       if (!isConfidentialChild && isSealedChild) {
         childAcceptanceCandidates.push({
@@ -1153,15 +1162,12 @@ async function hydrateDossierEnvelopes(
           certificate_file_id: child.certificate_file_id,
         });
       }
-      if (!isConfidentialChild) {
-        revisionSeedParentById.set(child.id, child.parent_envelope_id);
-      }
     } else if (
       !isConfidentialChild &&
       child.relationship_kind === 'addendum' &&
       isAcceptanceEnvelopeTitle(child.title)
     ) {
-      if (isSealedChild) {
+      if (child.status === 'completed' && isSealedChild) {
         childAcceptanceCandidates.push({
           rootParentId: child.parent_envelope_id,
           id: child.id,
@@ -1172,6 +1178,8 @@ async function hydrateDossierEnvelopes(
           certificate_file_id: child.certificate_file_id,
         });
       }
+      // Seed revision frontier from ANY non-confidential acceptance addendum (including voided/declined,
+      // because completed envelopes cannot be revised).
       revisionSeedParentById.set(child.id, child.parent_envelope_id);
     }
   }
@@ -1305,13 +1313,70 @@ async function hydrateDossierEnvelopes(
     collectedIds.push(k.file_id);
   }
   const parentDocsByEnv = new Map<string, string[]>();
-  for (const pd of parentDocs) {
+  // Walk up bounded revision/addendum hops (max 3) so a revised acceptance's own row
+  // verifies the original root contract's seal and readability state.
+  const allParentRows = new Map(parentEnvelopes.map((p) => [p.id, p]));
+  let ancestorFrontier = new Set<string>();
+  for (const p of parentEnvelopes) {
+    if (
+      !isConfidentialSourceKind(p.source_kind) &&
+      (p.relationship_kind === 'revision' || p.relationship_kind === 'addendum') &&
+      p.parent_envelope_id &&
+      !allParentRows.has(p.parent_envelope_id)
+    ) {
+      ancestorFrontier.add(p.parent_envelope_id);
+    }
+  }
+  const extraParentDocs: Array<{ envelope_id: string; file_id: string }> = [];
+  for (let depth = 0; depth < 3 && ancestorFrontier.size > 0; depth += 1) {
+    const ancestorIds = [...ancestorFrontier];
+    const [ancRows, ancDocs] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .select([
+          'id',
+          'parent_envelope_id',
+          'relationship_kind',
+          'status',
+          'seal_status',
+          'source_kind',
+          'source_file_id',
+          'sealed_file_id',
+          'certificate_file_id',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', ancestorIds)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select(['envelope_id', 'file_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', 'in', ancestorIds)
+        .execute(),
+    ]);
+    extraParentDocs.push(...ancDocs);
+    const nextAncestorFrontier = new Set<string>();
+    for (const anc of ancRows) {
+      allParentRows.set(anc.id, anc);
+      if (
+        !isConfidentialSourceKind(anc.source_kind) &&
+        (anc.relationship_kind === 'revision' || anc.relationship_kind === 'addendum') &&
+        anc.parent_envelope_id &&
+        !allParentRows.has(anc.parent_envelope_id)
+      ) {
+        nextAncestorFrontier.add(anc.parent_envelope_id);
+      }
+    }
+    ancestorFrontier = nextAncestorFrontier;
+  }
+
+  for (const pd of [...parentDocs, ...extraParentDocs]) {
     const arr = parentDocsByEnv.get(pd.envelope_id) ?? [];
     arr.push(pd.file_id);
     parentDocsByEnv.set(pd.envelope_id, arr);
     collectedIds.push(pd.file_id);
   }
-  for (const parent of parentEnvelopes) {
+  for (const parent of allParentRows.values()) {
     if (parent.source_file_id) collectedIds.push(parent.source_file_id);
     if (parent.sealed_file_id) collectedIds.push(parent.sealed_file_id);
     if (parent.certificate_file_id) collectedIds.push(parent.certificate_file_id);
@@ -1352,7 +1417,7 @@ async function hydrateDossierEnvelopes(
   }
 
   const signedSealedParentIds = new Set<string>();
-  for (const parent of parentEnvelopes) {
+  for (const parent of allParentRows.values()) {
     if (isConfidentialSourceKind(parent.source_kind)) continue;
     const isCompletedSealed =
       parent.status === 'completed' &&
@@ -1369,6 +1434,24 @@ async function hydrateDossierEnvelopes(
       signedSealedParentIds.add(parent.id);
     }
   }
+  const resolveRootContractId = (startParentId: string): string => {
+    let currId = startParentId;
+    const visited = new Set<string>();
+    for (let hop = 0; hop < 4 && !visited.has(currId); hop += 1) {
+      visited.add(currId);
+      const row = allParentRows.get(currId);
+      if (!row || isConfidentialSourceKind(row.source_kind)) break;
+      if (
+        (row.relationship_kind === 'revision' || row.relationship_kind === 'addendum') &&
+        row.parent_envelope_id
+      ) {
+        currId = row.parent_envelope_id;
+        continue;
+      }
+      break;
+    }
+    return currId;
+  };
 
   const acceptanceParents = new Set<string>();
   for (const child of childAcceptanceCandidates) {
@@ -1464,7 +1547,7 @@ async function hydrateDossierEnvelopes(
       hasChildFollowup: followupParents.has(env.id),
       hasChildAcceptance: acceptanceParents.has(env.id),
       hasSignedSealedParent: env.parent_envelope_id
-        ? signedSealedParentIds.has(env.parent_envelope_id)
+        ? signedSealedParentIds.has(resolveRootContractId(env.parent_envelope_id))
         : false,
       postSealState: postSeal
         ? {

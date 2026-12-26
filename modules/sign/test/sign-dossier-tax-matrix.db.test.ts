@@ -641,6 +641,14 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       isInvoice: false,
       isBankProof: false,
     });
+    expect(classifyTaxAttachmentEvidence(null, 'Báo cáo thuế GTGT.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'Bảng kê thuế GTGT.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
     expect(classifyTaxAttachmentEvidence(null, 'Hóa đơn Tâm An 001.pdf')).toEqual({
       isInvoice: true,
       isBankProof: false,
@@ -804,7 +812,7 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
     opts?: {
       sourceKind?: 'standalone' | 'hr_contract';
       parentEnvelopeId?: string;
-      relationshipKind?: 'addendum' | 'termination';
+      relationshipKind?: 'addendum' | 'termination' | 'revision';
     },
   ): Promise<string> {
     const sourceKind = opts?.sourceKind ?? 'standalone';
@@ -1144,6 +1152,67 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
       completeCount: 1,
       contract: { status: 'missing', source: 'none' },
       acceptance: { status: 'present', source: 'parent_envelope' },
+    });
+
+    // Revised acceptance addendum traversal: completed contract -> voided acceptance addendum -> sealed revision
+    const rootContractSealed = await createSealedEnvelope(ownerA, orgA, 'HD goc co nghiem thu sua doi');
+    const voidedAddendum = await createSealedEnvelope(ownerA, orgA, 'Biên bản nghiệm thu ban dau', {
+      parentEnvelopeId: rootContractSealed,
+      relationshipKind: 'addendum',
+    });
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET status = 'voided' WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, voidedAddendum],
+    );
+    const sealedRevision = await createSealedEnvelope(ownerA, orgA, 'Biên bản nghiệm thu ban dau', {
+      parentEnvelopeId: voidedAddendum,
+      relationshipKind: 'revision',
+    });
+
+    // Unsealed revision must NOT credit the root contract
+    const rootContractUnsealedRev = await createSealedEnvelope(ownerA, orgA, 'HD goc co revision chua niem phong');
+    const voidedAddendum2 = await createSealedEnvelope(ownerA, orgA, 'Biên bản nghiệm thu lan 2', {
+      parentEnvelopeId: rootContractUnsealedRev,
+      relationshipKind: 'addendum',
+    });
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET status = 'voided' WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, voidedAddendum2],
+    );
+    const pendingRevision = await createSealedEnvelope(ownerA, orgA, 'Biên bản nghiệm thu lan 2', {
+      parentEnvelopeId: voidedAddendum2,
+      relationshipKind: 'revision',
+    });
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET seal_status = 'pending' WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, pendingRevision],
+    );
+
+    const resRevised = await runtime.query<SignDossierReadinessResult>(
+      'sign.dossier.readiness',
+      { dateFrom: '2026-04-01', dateTo: '2026-06-30' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(
+      resRevised.items.find((i) => i.envelopeId === rootContractSealed)?.taxAuditMatrix,
+    ).toMatchObject({
+      completeCount: 2,
+      contract: { status: 'present', source: 'sealed_envelope' },
+      acceptance: { status: 'present', source: 'child_acceptance' },
+    });
+    expect(
+      resRevised.items.find((i) => i.envelopeId === sealedRevision)?.taxAuditMatrix,
+    ).toMatchObject({
+      completeCount: 2,
+      contract: { status: 'present', source: 'sealed_envelope' },
+      acceptance: { status: 'present', source: 'standalone_acceptance' },
+    });
+    expect(
+      resRevised.items.find((i) => i.envelopeId === rootContractUnsealedRev)?.taxAuditMatrix,
+    ).toMatchObject({
+      completeCount: 1,
+      contract: { status: 'present', source: 'sealed_envelope' },
+      acceptance: { status: 'missing', source: 'none' },
     });
   });
 });
