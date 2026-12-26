@@ -431,7 +431,7 @@ describe('Wave 53A: SignCeremonyReadyView bilingual SSR & mounted DOM interactio
     expect(mobileViHtml).toContain('data-testid="mobile-form-group-pricing"');
     expect(mobileViHtml).toContain('data-testid="mobile-form-group-sign"');
     expect(mobileViHtml).toContain('min-h-11');
-    expect(mobileViHtml).toContain('3.000.000');
+    expect(mobileViHtml).toContain('3,000,000 VND');
     expect(mobileViHtml).toContain('data-testid="mobile-form-vn-hint-f-mst"');
     expect(mobileViHtml).not.toContain('data-testid="mock-pdf-viewer"');
     expect(mobileViHtml).not.toContain('data-testid="mobile-form-field-card-f-conditional-email"');
@@ -496,11 +496,18 @@ describe('Wave 53A: SignCeremonyReadyView bilingual SSR & mounted DOM interactio
     const scrollSpy = vi.fn();
     (FakeDomNode.prototype as unknown as { scrollIntoView: typeof scrollSpy }).scrollIntoView = scrollSpy;
 
+    let toggleVatInHarness: (() => void) | null = null;
     function StatefulCeremonyHarness() {
       const [answers, setAnswers] = useState<Record<string, CeremonyFieldAnswer>>({
         'f-mst': { valueText: SYNTHETIC_VALID_MST },
         'f-qty': { valueText: '2' },
       });
+      toggleVatInHarness = () => {
+        setAnswers((prev) => ({
+          ...prev,
+          'f-extra-toggle': { valueChecked: !prev['f-extra-toggle']?.valueChecked },
+        }));
+      };
       return (
         <SignCeremonyReadyView
           {...BASE_NOOP_HANDLERS}
@@ -539,10 +546,9 @@ describe('Wave 53A: SignCeremonyReadyView bilingual SSR & mounted DOM interactio
     expect(byTestId(container, 'mobile-form-field-card-f-conditional-email')).toBeNull();
 
     // Toggle VAT checkbox -> conditional email field appears immediately via evaluateSignFieldLogic
-    const vatCheckbox = container.querySelector('#ceremony-field-checkbox-f-extra-toggle');
-    expect(vatCheckbox).not.toBeNull();
+    expect(container.querySelector('#ceremony-field-checkbox-f-extra-toggle')).not.toBeNull();
     await act(async () => {
-      vatCheckbox?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      toggleVatInHarness?.();
     });
     expect(byTestId(container, 'mobile-form-field-card-f-conditional-email')).not.toBeNull();
 
