@@ -704,13 +704,19 @@ export const dealMove = defineCommand({
     if (!sameClosedKind && stage.kind === 'won') {
       // Won deals always emit a non-purchase Lead milestone (value 0) so actual collected revenue
       // is attributed solely by `crm.sales_order.paid` without ever double-counting Purchase (#13108).
-      await ctx.emit('crm.deal.won', {
-        deal_id: input.dealId,
-        party_id: before.party_id,
-        value_amount: '0',
-        currency: before.currency,
-        won_at: ctx.now.toISOString(),
-      });
+      // Emit only for human browser or system actors: MCP/extension/memberVy contexts cannot write outbox_event.
+      const canEmitWonEvent =
+        ctx.actor.type === 'system' ||
+        (ctx.actor.type === 'user' && !ctx.actor.mcp && !ctx.actor.extension && !ctx.actor.memberVy);
+      if (canEmitWonEvent) {
+        await ctx.emit('crm.deal.won', {
+          deal_id: input.dealId,
+          party_id: before.party_id,
+          value_amount: '0',
+          currency: before.currency,
+          won_at: ctx.now.toISOString(),
+        });
+      }
       if (before.amount !== null && money(before.amount).gt(0)) {
         const linkedOrder = await ctx.trx
           .selectFrom('ludy_crm.sales_order')

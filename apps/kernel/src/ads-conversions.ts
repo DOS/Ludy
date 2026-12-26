@@ -220,7 +220,7 @@ export async function runAdsConversionDeliver(
       const crmCtx = await deps.runtime.query<{
         clickId: string | null;
         clickIdKind: string | null;
-        touchedAt: string | null;
+        clickTouchedAtIso: string | null;
       }>(
         'crm.attribution.conversion_context',
         {
@@ -231,8 +231,8 @@ export async function runAdsConversionDeliver(
         },
         ctx,
       );
-      // Only pair touchedAt when CRM's current attribution clickId still matches the queued event's clickId.
-      clickTouchedAtIso = crmCtx.clickId === loaded.clickId ? crmCtx.touchedAt : null;
+      // Only pair clickTouchedAtIso when CRM's current attribution clickId still matches the queued event's clickId.
+      clickTouchedAtIso = crmCtx.clickId === loaded.clickId ? (crmCtx.clickTouchedAtIso ?? null) : null;
     } catch {
       clickTouchedAtIso = null;
     }

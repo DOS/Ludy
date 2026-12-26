@@ -901,7 +901,7 @@ export const adsConversionSendTest = defineCommand({
       .returning(['id'])
       .executeTakeFirstOrThrow();
 
-    ctx.emit('ads.conversion.delivery_requested', {
+    await ctx.emit('ads.conversion.delivery_requested', {
       event_log_id: inserted.id,
       destination_id: dest.id,
     });
@@ -987,7 +987,7 @@ export const adsConversionRetry = defineCommand({
       .where('id', '=', row.id)
       .execute();
 
-    ctx.emit('ads.conversion.delivery_requested', {
+    await ctx.emit('ads.conversion.delivery_requested', {
       event_log_id: row.id,
       destination_id: row.destination_id,
     });

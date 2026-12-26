@@ -803,7 +803,7 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     const proposed = await runtime.execute<{ proposalId: string; status: string }>(
       'ads.conversion.destination_action_approved',
       { payload: { destinationId: destId, action: 'pause', reason: 'High error rate on Meta Pixel' } },
-      { actor: ownerGrant, orgId: orgA, idempotencyKey: randomUUID() },
+      { actor: ownerGrant, orgId: orgA },
     );
     expect(proposed.status).toBe('pending');
 
@@ -987,8 +987,8 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     const fbCtx = await workerRuntime.query<{
       clickId: string | null;
       clickIdKind: string | null;
-      touchedAt: string | null;
-      clicksByKind: Record<string, { clickId: string; touchedAt: string }>;
+      clickTouchedAtIso: string | null;
+      clicksByKind: Record<string, { clickId: string; touchedAtIso: string | null }>;
     }>(
       'crm.attribution.conversion_context',
       { sourceType: 'sales_order', sourceId: randomUUID(), partyId: partyMultiClick, clickIdKind: 'fbclid' },
@@ -996,7 +996,7 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     );
     expect(fbCtx.clickId).toBe('fb_match_13108');
     expect(fbCtx.clickIdKind).toBe('fbclid');
-    expect(fbCtx.touchedAt).toBe(t1.rows[0]?.click_touched_at?.toISOString());
+    expect(fbCtx.clickTouchedAtIso).toBe(t1.rows[0]?.click_touched_at?.toISOString());
     expect(fbCtx.clicksByKind.gclid?.clickId).toBe('gclid_match_13108');
 
     const multiOrderId = randomUUID();

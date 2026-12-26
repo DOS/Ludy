@@ -2364,7 +2364,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               destinations: [],
             },
           ),
-        (out) => isRecord(out) && out.kind === 'ok' && out.advice.tainted === true,
+        (out) => isRecord(out) && out.kind === 'ok' && isRecord(out.advice) && out.advice.tainted === true,
         'ads.conversion_signal_health',
       ),
     ),
