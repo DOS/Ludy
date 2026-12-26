@@ -605,4 +605,57 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
     expect(vndConvertedDetail.confidenceScore).toBe(vndById.get(vndConvertedSmallUsdId)?.confidenceScore);
     expect(vndConvertedDetail.confidenceReasons).toEqual(vndById.get(vndConvertedSmallUsdId)?.confidenceReasons);
   });
+
+  it('names the currency of an invoice still waiting for its rate, and the book currency once converted (#12347)', async () => {
+    const payload = (invoiceNumber: string, total: string) =>
+      makePurchasePayload({ legalEntityId: entityA1, extractionMethod: 'einvoice_xml', signatureStatus: 'verified', total, invoiceNumber });
+    const waiting = payload('FX-1', '120.50');
+    const converted = payload('FX-2', '3000000');
+    const add = (title: string, body: unknown) => insertProposal({ orgId: orgA, legalEntityId: entityA1, status: 'pending', title, payload: body });
+    const waitingId = await add('USD without a rate', { ...waiting, invoice: { ...waiting.invoice, currency: 'usd' } });
+    const convertedId = await add('USD at a rate', {
+      ...converted,
+      invoice: {
+        ...converted.invoice,
+        currency: 'USD',
+        foreign: { currency: 'USD', rate: '25000', source: 'entered', subtotal: '120', vatTotal: '0', total: '120' },
+      },
+    });
+    const listed = await rt.query<Array<{ id: string; total: string | null; currency?: string | null }>>(
+      'kernel.inbox.list',
+      { status: 'pending' },
+      { actor: asOwner(), orgId: orgA },
+    );
+    expect(listed.find((r) => r.id === waitingId)).toMatchObject({ total: '120.50', currency: 'USD' });
+    expect(listed.find((r) => r.id === convertedId)).toMatchObject({ total: '3000000', currency: null });
+  });
+
+  it('names the party of a voucher, an advance and a supplier payment, never one of another org (#12347)', async () => {
+    const parties = { a: randomUUID(), b: randomUUID() };
+    const ids = await admin(async (c) => {
+      for (const [id, org, name] of [[parties.a, orgA, 'NCC Org A'], [parties.b, orgB, 'NCC Org B']]) {
+        await c.query(`INSERT INTO ludy_kernel.party (id, org_id, name) VALUES ($1, $2, $3)`, [id, org, name]);
+      }
+      const add = async (kind: string, payload: unknown): Promise<string> => {
+        const id = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_kernel.proposal (id, org_id, legal_entity_id, kind, command, status, title, payload, revision, eligible_approvers, authors)
+           VALUES ($1, $2, $3, $4::text, $4::text || '.record', 'pending', 'Party test', $5::jsonb, 1, ARRAY[$6]::uuid[], '[]'::jsonb)`,
+          [id, orgA, entityA1, kind, JSON.stringify(payload), ownerId],
+        );
+        return id;
+      };
+      return {
+        voucher: await add('finance.cash_voucher', { party: { name: 'KH Tien Mat' }, personName: 'Nguoi Nop' }),
+        person: await add('finance.cash_voucher', { party: null, personName: 'Nguoi Nop' }),
+        advance: await add('finance.advance_request', { partyName: 'Nhan Vien' }),
+        payment: await add('finance.supplier_payment', { partyId: parties.a }),
+        foreign: await add('finance.supplier_payment', { partyId: parties.b }),
+        broken: await add('finance.supplier_payment', { partyId: 'not an id' }),
+      };
+    });
+    const listed = await rt.query<Array<{ id: string; partyName?: string | null }>>('kernel.inbox.list', { status: 'pending' }, { actor: asOwner(), orgId: orgA });
+    const names = Object.fromEntries(Object.entries(ids).map(([key, id]) => [key, listed.find((r) => r.id === id)?.partyName]));
+    expect(names).toEqual({ voucher: 'KH Tien Mat', person: 'Nguoi Nop', advance: 'Nhan Vien', payment: 'NCC Org A', foreign: null, broken: null });
+  });
 });

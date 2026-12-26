@@ -767,11 +767,18 @@ export const zInboxItem = z.object({
   sellerName: z.string().nullable(),
   // The customer of a sale (the seller is the org itself); null otherwise.
   buyerName: z.string().nullable(),
+  // The other party of a proposal that is not an invoice (#12347): a voucher's party or person, the employee of an
+  // advance or an expense claim, the supplier of a payment. Null for an invoice (its seller and buyer are above) and for
+  // a kind with no single party. Only kernel.inbox.list sets it.
+  partyName: z.string().max(500).nullable().optional(),
   // The legal entity the proposal is recorded in: the one its revision names (#1543), else the proposal's own (#1538,
   // the entity of its reading or of its request), which an edit never changes (#1764). Null only for a list row whose
   // stored value is not an id.
   legalEntityId: zId.nullable(),
   total: zMoney.nullable(),
+  // The currency `total` is in, as an invoice not converted to the book currency states it (#12347): one still waiting for
+  // its rate (#918) has its amounts in its own currency. Null: the org's book currency. Only kernel.inbox.list sets it.
+  currency: z.string().max(10).nullable().optional(),
   issueDate: zLocalDate.nullable(),
   failedChecks: z.number().int(),
   warnChecks: z.number().int(),

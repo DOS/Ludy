@@ -595,6 +595,12 @@ function agentFields(
   };
 }
 
+// The currency of a listed total as the invoice gives it, in upper case; the text can be anything a reading found, so it
+// stays within the contract's length. Null (the book currency) for an invoice with no currency and for any other kind.
+function listedCurrency(raw: string | null): string | null {
+  return (raw ?? '').trim().toUpperCase().slice(0, 10) || null;
+}
+
 export const inboxList = defineQuery({
   name: 'kernel.inbox.list',
   input: z.object({ status: zProposalStatus.optional() }),
@@ -617,6 +623,15 @@ export const inboxList = defineQuery({
         // A voucher (#327), general journal voucher (#888), employee advance request, and expense claim (#10103) keep their total and date at the top of their payload; a supplier payment keeps its amount at the top too (#5121).
         sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'total' WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
         sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'date' ELSE payload #>> '{invoice,issueDate}' END, 10)`.as('issue_date'),
+        // The invoice's own currency while its amounts are still in it (#12347): once a rate is set (#918) they are in the book currency.
+        sql<string | null>`left(CASE WHEN kind = ${PURCHASE_KIND} AND payload #>> '{invoice,foreign,currency}' IS NULL THEN payload #>> '{invoice,currency}' END, 10)`.as('invoice_currency'),
+        // The other party of a proposal that is not an invoice (#12347). A supplier payment names its supplier by id only: the name is read in the same org under the party table's own row security, by its primary key.
+        sql<string | null>`left(CASE
+          WHEN kind = ${VOUCHER_KIND} THEN coalesce(payload #>> '{party,name}', payload ->> 'personName')
+          WHEN kind IN (${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'partyName'
+          WHEN kind = ${SUPPLIER_PAYMENT_KIND} AND payload ->> 'partyId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+            THEN (SELECT s.name FROM ludy_kernel.party s WHERE s.org_id = ludy_kernel.proposal.org_id AND s.id = (ludy_kernel.proposal.payload ->> 'partyId')::uuid)
+          END, 500)`.as('party_name'),
         // The requesting agent's name, read in the same org under the agent table's own row security (no cross-org read).
         sql<string | null>`(SELECT a.display_name FROM ludy_kernel.agent a WHERE a.org_id = ludy_kernel.proposal.org_id AND a.id = ludy_kernel.proposal.requested_by_agent)`.as('agent_name'),
         countChecksSql('fail').as('failed_checks'),
@@ -714,8 +729,10 @@ export const inboxList = defineQuery({
         revision: row.revision,
         sellerName: row.seller_name,
         buyerName: row.kind === PURCHASE_KIND && row.is_sale ? row.buyer_name : null,
+        partyName: row.party_name,
         legalEntityId: revisionLegalEntity(row.kind, row.named_entity, row.legal_entity_id),
         total,
+        currency: listedCurrency(row.invoice_currency),
         issueDate: row.issue_date && zLocalDate.safeParse(row.issue_date).success ? row.issue_date : null,
         failedChecks,
         warnChecks,
