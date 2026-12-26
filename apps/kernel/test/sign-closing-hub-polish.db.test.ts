@@ -158,9 +158,9 @@ suite('eSign Wave 55C closing hub polish (#13136)', () => {
         [orgA, signerPacketId, envPacketId],
       );
       await c.query(
-        `INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at)
-         VALUES ($1, $2, $3, $4, now() + interval '7 days')`,
-        [orgA, envPacketId, signerPacketId, sha256Hex(packetRawToken)],
+        `INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, now() + interval '7 days', $5)`,
+        [orgA, envPacketId, signerPacketId, sha256Hex(packetRawToken), userA],
       );
     });
   });

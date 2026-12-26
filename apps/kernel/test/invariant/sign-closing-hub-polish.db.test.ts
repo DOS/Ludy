@@ -157,13 +157,13 @@ suite('eSign Wave 55C closing hub security invariants (#13136)', () => {
         [orgA, signerPacketId, envPacketId, signerInPersonId],
       );
       await c.query(
-        `INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at)
-         VALUES ($1, $2, $3, $4, now() + interval '7 days')`,
-        [orgA, envPacketId, signerPacketId, sha256Hex(packetRawToken)],
+        `INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, now() + interval '7 days', $5)`,
+        [orgA, envPacketId, signerPacketId, sha256Hex(packetRawToken), userA],
       );
       await c.query(
-        `INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at, in_person_host_user_id)
-         VALUES ($1, $2, $3, $4, now() + interval '7 days', $5)`,
+        `INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at, in_person_host_user_id, created_by)
+         VALUES ($1, $2, $3, $4, now() + interval '7 days', $5, $5)`,
         [orgA, envPacketId, signerInPersonId, sha256Hex(inPersonRawToken), userA],
       );
 
@@ -191,9 +191,9 @@ suite('eSign Wave 55C closing hub security invariants (#13136)', () => {
         [orgA, signerHrId, envHrId],
       );
       await c.query(
-        `INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at)
-         VALUES ($1, $2, $3, $4, now() + interval '7 days')`,
-        [orgA, envHrId, signerHrId, sha256Hex(hrRawToken)],
+        `INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, now() + interval '7 days', $5)`,
+        [orgA, envHrId, signerHrId, sha256Hex(hrRawToken), userA],
       );
 
       const partyId = randomUUID();
