@@ -57510,6 +57510,7 @@ export const en = {
       INVALID_CUSTOMER_ID: 'Google Ads Customer ID must contain 7 to 15 digits.',
       INVALID_LABEL: 'Destination label cannot be empty.',
       INVALID_SECRET_ENVELOPE: 'The sealed token envelope is invalid.',
+      LIVE_EVENT_REQUIRES_LIVE_MODE: 'Switch the destination back to live mode before retrying a live event.',
       PLATFORM_IMMUTABLE: 'The platform of an existing conversion destination cannot be changed.',
       SECRET_REQUIRED_FOR_LIVE: 'An access token is required before switching to live mode.',
       TEST_EVENT_CODE_REQUIRED: 'A test event code is required when sending with a token in test mode.',
