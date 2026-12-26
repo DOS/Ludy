@@ -557,6 +557,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_lead_scoring.sql',
       // #13114 (Vy chat attachments Slice 1b): org_purge restates the full table list adding ludy_kernel.member_coworker_attachment ahead of member_coworker_thread and collecting coworker/<org_id>/<sha256> blob keys, preserving the meetings translation policy intact.
       'ludy_kernel_member_coworker_attachment.sql',
+      // #13110 (Wave J3 customer journey builder): org_purge restates the full table list adding ludy_email.journey_step_log, ludy_email.journey_enrollment, and ludy_email.journey, preserving the meetings translation policy intact.
+      'ludy_email_customer_journeys.sql',
     ]);
   });
 });

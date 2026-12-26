@@ -249,9 +249,7 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   // #13110 (Wave J3 Step 0): multi-branch customer journey builder definitions, enrollments, and NO_UPDATE step logs. Lands before its migration.
-  'ludy_email.journey',
-  'ludy_email.journey_enrollment',
-  'ludy_email.journey_step_log',
+  // #13110 Step 0: graduated in Step 1 feature PR (20270610110000_ludy_email_customer_journeys.sql).
   'ludy_email.opt_in_token',
   // #11940 (Wave C5b, graduated from Step 0 #11996): ludy_email.provider_account, ludy_email.provider_account_secret (MACHINERY), and ludy_email.provider_event_pending (MACHINERY) graduated to active RLS checks.
   'ludy_email.signup_form',
@@ -312,6 +310,8 @@ const PENDING_TABLES = new Set<string>([
   // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #12738 (Slice 1E, Step 0): short-TTL per-admit upload storage reservation table for concurrent storage quota serialization.
+  'ludy_kernel.org_storage_reservation',
   // #13114 (Vy chat attachments, graduated from Step 0 #13124 -> Slice 1b): ludy_kernel.member_coworker_attachment graduated to active RLS checks (own_member_coworker_attachment).
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
   // #12845 (Wave I1, Step 0 #12857 -> Step 1): ludy_kernel.conversation_comment_log, conversation_comment_opt_out, conversation_comment_rule, and conversation_comment_suggestion graduated to active RLS checks.
@@ -10402,6 +10402,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         external_slug: `ext-slug-${tag()}`,
         status: 'active',
         last_synced_at: '2026-12-11T00:00:00Z',
+      },
+    }),
+  },
+  // Short-TTL per-admit upload byte reservation for concurrent commercial storage quota enforcement (#12738 Slice 1E).
+  'ludy_kernel.org_storage_reservation': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        size_bytes: '1024',
+        expires_at: '2027-07-01T00:00:00Z',
       },
     }),
   },
