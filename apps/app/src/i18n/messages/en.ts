@@ -58060,6 +58060,8 @@ export const en = {
       DISBURSEMENT_PAYLOAD_MISMATCH: 'Disbursement batch details no longer match the approved proposal.',
       DISBURSEMENT_BATCH_NOT_FOUND: 'Disbursement batch not found.',
       DISBURSEMENT_ALREADY_SUBMITTED: 'This disbursement batch has already started submission and cannot be cancelled.',
+      DISBURSEMENT_SETTLEMENT_BLOCKED: 'This disbursement item requires reconciliation or has an amount mismatch and cannot be settled automatically.',
+      PRE_DISPATCH_GUARD: 'This invoice has already been paid or exceeds the remaining accounts payable balance.',
       DISBURSEMENT_CONNECTION_NOT_FOUND: 'Disbursement connection not found.',
       DISBURSEMENT_CONNECTION_INACTIVE: 'Disbursement connection is not active.',
       PROPOSAL_REQUIRED: 'An approved proposal is required before running this action.',
@@ -60597,6 +60599,7 @@ export const en = {
       disbursement: {
         sweep_stale_submitting: 'Sweep stale submitting disbursement items',
         reconcile_status: 'Reconcile disbursement item status',
+        touch_polled: 'Record disbursement polling timestamp',
         hook_set: 'Set or rotate disbursement webhook key',
         hook: 'View disbursement webhook status',
         active_connection: 'Read active disbursement connection',

@@ -58094,6 +58094,8 @@ export const vi = {
       DISBURSEMENT_PAYLOAD_MISMATCH: 'Thông tin lô chi hộ không khớp với đề xuất ban đầu.',
       DISBURSEMENT_BATCH_NOT_FOUND: 'Không tìm thấy lô chi hộ.',
       DISBURSEMENT_ALREADY_SUBMITTED: 'Lô chi hộ đã bắt đầu gửi lên ngân hàng nên không thể hủy.',
+      DISBURSEMENT_SETTLEMENT_BLOCKED: 'Khoản chi hộ này đang cần đối chiếu hoặc sai lệch số tiền nên không thể duyệt phiếu chi tự động.',
+      PRE_DISPATCH_GUARD: 'Hóa đơn đã được thanh toán hoặc vượt số dư công nợ phải trả còn lại.',
       DISBURSEMENT_CONNECTION_NOT_FOUND: 'Không tìm thấy kết nối chi hộ.',
       DISBURSEMENT_CONNECTION_INACTIVE: 'Kết nối chi hộ không còn hoạt động.',
       PROPOSAL_REQUIRED: 'Cần phê duyệt đề xuất trước khi thực hiện thao tác này.',
@@ -60630,6 +60632,7 @@ export const vi = {
       disbursement: {
         sweep_stale_submitting: 'Quét các khoản chi hộ quá thời gian gửi',
         reconcile_status: 'Đối soát trạng thái chi hộ',
+        touch_polled: 'Cập nhật thời điểm kiểm tra trạng thái chi hộ',
         hook_set: 'Tạo hoặc xoay khóa webhook chi hộ',
         hook: 'Xem trạng thái webhook chi hộ',
         active_connection: 'Kiểm tra kết nối chi hộ đang hoạt động',
