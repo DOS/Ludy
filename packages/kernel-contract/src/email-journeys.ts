@@ -1014,11 +1014,11 @@ export const zEmailJourneyDryRunInput = z.strictObject({
   graph: zJourneyGraph.optional(),
   contactPointId: zId.optional(),
   sample: zEmailJourneyDryRunSample.optional(),
-  quietHoursEnabled: z.boolean().default(true),
-  quietStartHour: z.number().int().min(0).max(23).default(21),
-  quietEndHour: z.number().int().min(0).max(23).default(8),
-  maxStepsPerEnrollment: z.number().int().min(1).max(EMAIL_JOURNEY_MAX_STEPS_LIMIT).default(EMAIL_JOURNEY_DEFAULT_MAX_STEPS),
-  maxSendsPer24h: z.number().int().min(1).max(EMAIL_JOURNEY_MAX_SENDS_24H).default(2),
+  quietHoursEnabled: z.boolean().optional(),
+  quietStartHour: z.number().int().min(0).max(23).optional(),
+  quietEndHour: z.number().int().min(0).max(23).optional(),
+  maxStepsPerEnrollment: z.number().int().min(1).max(EMAIL_JOURNEY_MAX_STEPS_LIMIT).optional(),
+  maxSendsPer24h: z.number().int().min(1).max(EMAIL_JOURNEY_MAX_SENDS_24H).optional(),
 });
 export type EmailJourneyDryRunInput = z.infer<typeof zEmailJourneyDryRunInput>;
 

@@ -203,6 +203,7 @@ export function simulateJourneyDryRun(input: {
     const simulatedHour = (profile.simulatedVietnamHour + cumulativeWaitHours) % 24;
     const inQuietHours =
       input.quietHoursEnabled && isHourInQuietWindow(simulatedHour, input.quietStartHour, input.quietEndHour);
+    const quietDeferHours = inQuietHours ? (input.quietEndHour - simulatedHour + 24) % 24 || 24 : 0;
 
     if (node.type === 'trigger') {
       const next = findNextEdge(input.graph.edges, node.id, 'next');
@@ -284,6 +285,8 @@ export function simulateJourneyDryRun(input: {
           cumulativeWaitHours,
         });
       } else if (inQuietHours) {
+        cumulativeWaitHours += quietDeferHours;
+        sendTimestampsHours.push(cumulativeWaitHours);
         trace.push({
           stepIndex,
           nodeId: node.id,
@@ -294,7 +297,6 @@ export function simulateJourneyDryRun(input: {
           summary: `Deferred to ${String(input.quietEndHour).padStart(2, '0')}:00 VN (quiet hours ${String(input.quietStartHour).padStart(2, '0')}:00-${String(input.quietEndHour).padStart(2, '0')}:00) then would send "${node.subject}"`,
           cumulativeWaitHours,
         });
-        sendTimestampsHours.push(cumulativeWaitHours);
       } else {
         sendTimestampsHours.push(cumulativeWaitHours);
         trace.push({
@@ -337,6 +339,8 @@ export function simulateJourneyDryRun(input: {
           cumulativeWaitHours,
         });
       } else if (inQuietHours) {
+        cumulativeWaitHours += quietDeferHours;
+        sendTimestampsHours.push(cumulativeWaitHours);
         trace.push({
           stepIndex,
           nodeId: node.id,
@@ -347,7 +351,6 @@ export function simulateJourneyDryRun(input: {
           summary: `Deferred Zalo ZNS (${node.templateCode}) to ${String(input.quietEndHour).padStart(2, '0')}:00 VN (quiet hours)`,
           cumulativeWaitHours,
         });
-        sendTimestampsHours.push(cumulativeWaitHours);
       } else {
         sendTimestampsHours.push(cumulativeWaitHours);
         trace.push({

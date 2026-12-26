@@ -188,10 +188,36 @@ suite('Customer Journey Builder security, RLS, R2 guard, PDPL erasure, and org_p
     );
     expect(listB.journeys).toHaveLength(0);
 
-    // 5. Verify auto-enrollment exists, PDPL erasure deletes it, and org_purge cleans all 3 tables.
+    // 5. Same-org viewer role cannot read PII-bearing journey list, detail, or dry-run queries.
+    const viewerA = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: 'viewer-a-13110@test.example',
+      name: 'Viewer A',
+    });
+
+    // 6. Verify viewer denial, auto-enrollment, PDPL erasure, and org_purge across all 3 tables.
     const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
+      await admin.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
+        [orgA, viewerA],
+      );
+      await expect(
+        api.query('email.journey.list', {}, { actor: asUser(viewerA), orgId: orgA }),
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        api.query('email.journey.get', { id: journeyA.id }, { actor: asUser(viewerA), orgId: orgA }),
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        api.query(
+          'email.journey.dry_run',
+          { journeyId: journeyA.id, contactPointId: contactA.id },
+          { actor: asUser(viewerA), orgId: orgA },
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+
       const beforeErase = await admin.query<{ cnt: string }>(
         `SELECT count(*)::text AS cnt FROM ludy_email.journey_enrollment WHERE org_id = $1 AND contact_point_id = $2`,
         [orgA, contactA.id],

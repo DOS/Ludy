@@ -7,7 +7,7 @@
 // - Uy operational recommendations and step-copy drafts (metered AI, tainted drafts, 100% deterministic fallback with AI off;
 //   zero chatbot / "Hỏi Uy" UI per DESIGN.md 1.1)
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_JOURNEY_CONDITION_FIELDS,
@@ -215,6 +215,32 @@ function makeFreshNode(type: Exclude<JourneyNode['type'], 'trigger'>, existingId
   }
 }
 
+function pruneUnreachable(graph: JourneyGraph): JourneyGraph {
+  const nodeIds = new Set(graph.nodes.map((n) => n.id));
+  const adj = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    if (!nodeIds.has(edge.from) || !nodeIds.has(edge.to)) continue;
+    const list = adj.get(edge.from) ?? [];
+    list.push(edge.to);
+    adj.set(edge.from, list);
+  }
+  const reachable = new Set<string>();
+  const queue: string[] = [graph.entryNodeId];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (reachable.has(cur) || !nodeIds.has(cur)) continue;
+    reachable.add(cur);
+    for (const nxt of adj.get(cur) ?? []) {
+      if (!reachable.has(nxt)) queue.push(nxt);
+    }
+  }
+  return {
+    ...graph,
+    nodes: graph.nodes.filter((n) => reachable.has(n.id)),
+    edges: graph.edges.filter((e) => reachable.has(e.from) && reachable.has(e.to)),
+  };
+}
+
 function insertNodeAfter(
   graph: JourneyGraph,
   parentId: string,
@@ -239,11 +265,11 @@ function insertNodeAfter(
   }
 
   return {
-    graph: {
+    graph: pruneUnreachable({
       ...graph,
       nodes: [...graph.nodes, node],
       edges: nextEdges,
-    },
+    }),
     insertedId: node.id,
   };
 }
@@ -270,30 +296,11 @@ function removeNodeFromGraph(graph: JourneyGraph, nodeId: string): JourneyGraph 
     }
     nextEdges.push(edge);
   }
-  const remainingNodes = graph.nodes.filter((n) => n.id !== nodeId);
-  const remainingIds = new Set(remainingNodes.map((n) => n.id));
-  const adj = new Map<string, string[]>();
-  for (const edge of nextEdges) {
-    if (!remainingIds.has(edge.from) || !remainingIds.has(edge.to)) continue;
-    const list = adj.get(edge.from) ?? [];
-    list.push(edge.to);
-    adj.set(edge.from, list);
-  }
-  const reachable = new Set<string>();
-  const queue: string[] = [graph.entryNodeId];
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    if (reachable.has(cur) || !remainingIds.has(cur)) continue;
-    reachable.add(cur);
-    for (const nxt of adj.get(cur) ?? []) {
-      if (!reachable.has(nxt)) queue.push(nxt);
-    }
-  }
-  return {
+  return pruneUnreachable({
     ...graph,
-    nodes: remainingNodes.filter((n) => reachable.has(n.id)),
-    edges: nextEdges.filter((e) => reachable.has(e.from) && reachable.has(e.to)),
-  };
+    nodes: graph.nodes.filter((n) => n.id !== nodeId),
+    edges: nextEdges,
+  });
 }
 
 function buildDraftFromTemplate(
@@ -561,6 +568,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
   const [addBranch, setAddBranch] = useState<EmailJourneyEdgeBranch>('next');
   const [addNodeType, setAddNodeType] = useState<Exclude<JourneyNode['type'], 'trigger'>>('action_email');
   const [aiCopyGoal, setAiCopyGoal] = useState('');
+  const aiCopyTargetRef = useRef<{ journeyId: string | null; nodeId: string } | null>(null);
   const [enrollContactId, setEnrollContactId] = useState('');
   const [rejectReason, setRejectReason] = useState('');
 
@@ -696,31 +704,47 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
   const aiCopyMutation = useMutation(
     orpc.email.draftJourneyStepCopyWithAi.mutationOptions({
       onSuccess: (res) => {
-        if (!activeDraft || !effectiveSelectedNodeId) return;
-        setDraft({
-          ...activeDraft,
-          aiDrafted: true,
-          graph: {
-            ...activeDraft.graph,
-            nodes: activeDraft.graph.nodes.map((node) => {
-              if (node.id !== effectiveSelectedNodeId) return node;
-              if (node.type === 'action_email' && res.channel === 'email') {
-                return {
-                  ...node,
-                  subject: res.subject ?? node.subject,
-                  preheader: res.preheader ?? node.preheader,
-                  blocks: res.blocks && res.blocks.length > 0 ? res.blocks : node.blocks,
-                };
-              }
-              if (node.type === 'action_zns' && res.channel === 'zns' && res.znsPreviewText) {
-                return {
-                  ...node,
-                  previewText: res.znsPreviewText,
-                };
-              }
-              return node;
-            }),
-          },
+        const target = aiCopyTargetRef.current;
+        aiCopyTargetRef.current = null;
+        if (!target) return;
+        const stillMatches =
+          activeDraft !== null &&
+          activeDraft.id === target.journeyId &&
+          activeDraft.graph.nodes.some((n) => n.id === target.nodeId);
+        if (!stillMatches) return;
+        setDraft((prev) => {
+          const base =
+            prev ??
+            (selectedJourneyId && detailQuery.data && detailQuery.data.id === selectedJourneyId
+              ? buildDraftFromDetail(detailQuery.data)
+              : null);
+          if (!base || base.id !== target.journeyId) return prev;
+          if (!base.graph.nodes.some((n) => n.id === target.nodeId)) return prev;
+          return {
+            ...base,
+            aiDrafted: true,
+            graph: {
+              ...base.graph,
+              nodes: base.graph.nodes.map((node) => {
+                if (node.id !== target.nodeId) return node;
+                if (node.type === 'action_email' && res.channel === 'email') {
+                  return {
+                    ...node,
+                    subject: res.subject ?? node.subject,
+                    preheader: res.preheader ?? node.preheader,
+                    blocks: res.blocks && res.blocks.length > 0 ? res.blocks : node.blocks,
+                  };
+                }
+                if (node.type === 'action_zns' && res.channel === 'zns' && res.znsPreviewText) {
+                  return {
+                    ...node,
+                    previewText: res.znsPreviewText,
+                  };
+                }
+                return node;
+              }),
+            },
+          };
         });
         toast(t('journeys.aiCopyAppliedToast'));
       },
@@ -848,7 +872,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
         <StatCard label={t('journeys.kpiExited')} value={String(exitedEnrollments)} />
       </StatStrip>
 
-      {/* Uy Operational Recommendations (no chat, no "Hỏi Uy" button — deterministic fallback with AI off) */}
+      {/* Uy Operational Recommendations (no chat, no "Hỏi Uy" button - deterministic fallback with AI off) */}
       {recommendQuery.data && recommendQuery.data.recommendations.length > 0 && (
         <Card padding="md" className="space-y-3" data-testid="journey-uy-recommendations">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1510,13 +1534,25 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                           <NativeSelect
                             {...control}
                             value={selectedNode.field}
-                            onChange={(e) =>
-                              updateSelectedNode((n) =>
-                                n.type === 'condition'
-                                  ? { ...n, field: e.target.value as EmailJourneyConditionField }
-                                  : n,
-                              )
-                            }
+                            onChange={(e) => {
+                              const nextField = e.target.value as EmailJourneyConditionField;
+                              updateSelectedNode((n) => {
+                                if (n.type !== 'condition') return n;
+                                const defaultThreshold =
+                                  nextField === 'days_inactive_gte'
+                                    ? 30
+                                    : nextField === 'order_count_gte'
+                                      ? 1
+                                      : undefined;
+                                return {
+                                  ...n,
+                                  field: nextField,
+                                  ...(defaultThreshold !== undefined && n.threshold === undefined
+                                    ? { threshold: defaultThreshold }
+                                    : {}),
+                                };
+                              });
+                            }}
                           >
                             {EMAIL_JOURNEY_CONDITION_FIELDS.map((field) => (
                               <NativeSelectOption key={field} value={field}>
@@ -1549,7 +1585,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                               type="number"
                               min={0}
                               max={10000}
-                              value={selectedNode.threshold ?? 1}
+                              value={selectedNode.threshold ?? (selectedNode.field === 'days_inactive_gte' ? 30 : 1)}
                               onChange={(e) =>
                                 updateSelectedNode((n) =>
                                   n.type === 'condition'
@@ -1678,6 +1714,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                         className={TOUCH_BUTTON}
                         disabled={aiCopyMutation.isPending}
                         onClick={() => {
+                          aiCopyTargetRef.current = { journeyId: activeDraft.id, nodeId: selectedNode.id };
                           aiCopyMutation.mutate({
                             channel: selectedNode.type === 'action_zns' ? 'zns' : 'email',
                             journeyName: activeDraft.name || 'Customer Journey',

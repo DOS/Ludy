@@ -219,6 +219,7 @@ describe('Zero-side-effect dry-run simulator (#13110)', () => {
       maxSendsPer24h: 2,
     });
     expect(withoutZnsDuringQuietHours.messagesSent).toBe(0);
+    expect(withoutZnsDuringQuietHours.totalWaitHours).toBe(57);
     expect(withoutZnsDuringQuietHours.trace.some((s) => s.nodeId === 'email_welcome_1' && s.outcome === 'deferred_quiet_hours')).toBe(true);
     expect(withoutZnsDuringQuietHours.trace.some((s) => s.nodeId === 'cond_zns_optin' && s.outcome === 'branch_no')).toBe(true);
     expect(withoutZnsDuringQuietHours.trace.some((s) => s.nodeId === 'email_followup_2')).toBe(true);

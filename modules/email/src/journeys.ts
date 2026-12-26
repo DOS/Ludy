@@ -13,6 +13,7 @@ import {
   resolvePartyZnsConsents,
 } from '@ludy/kernel';
 import {
+  EMAIL_JOURNEY_DEFAULT_MAX_STEPS,
   EMAIL_JOURNEY_TEMPLATES,
   EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
   lintEmailCampaignContent,
@@ -421,6 +422,7 @@ async function resolveContactLiveProfile(
   },
 ): Promise<{
   emailNorm: string | null;
+  emailHash: string | null;
   partyId: string | null;
   erased: boolean;
   profile: EmailJourneyDryRunSample;
@@ -435,6 +437,7 @@ async function resolveContactLiveProfile(
   if (!cp || cp.erased_at !== null || cp.kind !== 'email' || !cp.value_norm) {
     return {
       emailNorm: null,
+      emailHash: null,
       partyId: cp?.party_id ?? null,
       erased: true,
       profile: {
@@ -548,6 +551,7 @@ async function resolveContactLiveProfile(
 
   return {
     emailNorm: cp.value_norm,
+    emailHash: hash,
     partyId: cp.party_id ?? null,
     erased: false,
     profile: {
@@ -571,7 +575,7 @@ async function resolveContactLiveProfile(
 export const emailJourneyList = defineQuery({
   name: 'email.journey.list',
   input: zEmailJourneyListInput,
-  access: ALL_ROLES,
+  access: MEMBERS,
   handler: async (ctx, input): Promise<EmailJourneyList> => {
     let q = ctx.trx
       .selectFrom('ludy_email.journey as j')
@@ -635,7 +639,7 @@ export const emailJourneyList = defineQuery({
 export const emailJourneyGet = defineQuery({
   name: 'email.journey.get',
   input: zEmailJourneyGetInput,
-  access: ALL_ROLES,
+  access: MEMBERS,
   handler: async (ctx, input): Promise<EmailJourneyDetail> => {
     const detail = await loadJourneyDetail(ctx, input.id);
     if (!detail) throw new DomainError('JOURNEY_NOT_FOUND', 404, 'Customer journey not found');
@@ -667,15 +671,15 @@ export const emailJourneyTemplates = defineQuery({
 export const emailJourneyDryRun = defineQuery({
   name: 'email.journey.dry_run',
   input: zEmailJourneyDryRunInput,
-  access: ALL_ROLES,
+  access: MEMBERS,
   handler: async (ctx, input): Promise<EmailJourneyDryRunResult> => {
     let graph: JourneyGraph;
     let topicId: string | null = input.topicId ?? null;
-    let quietHoursEnabled = input.quietHoursEnabled;
-    let quietStartHour = input.quietStartHour;
-    let quietEndHour = input.quietEndHour;
-    let maxStepsPerEnrollment = input.maxStepsPerEnrollment;
-    let maxSendsPer24h = input.maxSendsPer24h;
+    let quietHoursEnabled = input.quietHoursEnabled ?? true;
+    let quietStartHour = input.quietStartHour ?? 21;
+    let quietEndHour = input.quietEndHour ?? 8;
+    let maxStepsPerEnrollment = input.maxStepsPerEnrollment ?? EMAIL_JOURNEY_DEFAULT_MAX_STEPS;
+    let maxSendsPer24h = input.maxSendsPer24h ?? 2;
 
     if (input.journeyId) {
       const row = await ctx.trx
@@ -695,11 +699,11 @@ export const emailJourneyDryRun = defineQuery({
       if (!row) throw new DomainError('JOURNEY_NOT_FOUND', 404, 'Customer journey not found');
       topicId = input.topicId ?? row.topic_id;
       graph = input.graph ?? parseStoredGraph(row.graph);
-      quietHoursEnabled = row.quiet_hours_enabled;
-      quietStartHour = row.quiet_start_hour;
-      quietEndHour = row.quiet_end_hour;
-      maxStepsPerEnrollment = row.max_steps_per_enrollment;
-      maxSendsPer24h = row.max_sends_per_24h;
+      quietHoursEnabled = input.quietHoursEnabled ?? row.quiet_hours_enabled;
+      quietStartHour = input.quietStartHour ?? row.quiet_start_hour;
+      quietEndHour = input.quietEndHour ?? row.quiet_end_hour;
+      maxStepsPerEnrollment = input.maxStepsPerEnrollment ?? row.max_steps_per_enrollment;
+      maxSendsPer24h = input.maxSendsPer24h ?? row.max_sends_per_24h;
     } else if (input.graph) {
       graph = input.graph;
     } else {
@@ -2118,6 +2122,43 @@ export const emailJourneyDispatchEnrollment = defineCommand({
             .where('id', '=', enrollment.id)
             .execute();
           return { action: 'deferred', stepsProcessed };
+        }
+
+        // Re-query 24h per-address marketing frequency cap AFTER enforceMarketingGuardInTx acquires the
+        // marketing_setting row lock so concurrent journey/sequence workers cannot race past the cap.
+        const lockedEmailHash = live.emailHash ?? (await mailAddressHash(ctx, live.emailNorm));
+        const lockedSince24h = new Date(ctx.now.getTime() - 86_400_000);
+        const { rows: lockedFreqRows } = await sql<{ cnt: string }>`
+          SELECT pg_catalog.count(*)::text AS cnt
+            FROM ludy_kernel.mail_message
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND stream = 'marketing'
+             AND to_hash = ${lockedEmailHash}
+             AND (
+               status IN ('queued', 'sending')
+               OR (
+                 status IN ('sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+                 AND COALESCE(sent_at, created_at) >= ${lockedSince24h}
+               )
+             )`.execute(ctx.trx);
+        sendsCount24h = Number(lockedFreqRows[0]?.cnt ?? '0');
+        if (sendsCount24h >= effectiveMaxSends) {
+          stepCount += 1;
+          stepsProcessed += 1;
+          await logStep({
+            nodeId: node.id,
+            nodeType: node.type,
+            stepIndex: stepCount,
+            outcome: 'skipped_freq_cap',
+            nextNodeId: next?.to ?? null,
+            detail: { sendsCount24h, cap: effectiveMaxSends },
+          });
+          if (!next) {
+            await finishEnrollment('completed', 'completed_exit_node', node.id, stepCount, snapshot);
+            return { action: 'completed', stepsProcessed };
+          }
+          currentNodeId = next.to;
+          continue;
         }
 
         const normalizedSubject = normalizeCampaignSubject(node.subject, guard.status.setting.qcLabelEnabled);
