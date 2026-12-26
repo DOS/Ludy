@@ -36,6 +36,7 @@ import {
   draftLandingCatalogCopyWithUy,
   draftLandingFlashCopyWithUy,
   draftRestockWaitlistNoticeWithDy,
+  checkRepMailboxExtractOutput,
   draftCampaignQrCopyWithUy,
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
@@ -2897,6 +2898,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.lifecycle_message_suggest');
     cover('crm.lifecycle_birthday_campaign_suggest');
     cover('crm.lead_score_followup');
+    cover('crm.rep_mailbox_extract');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
@@ -3243,6 +3245,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           )
         ).kind,
         `leadScoreFollowup ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkRepMailboxExtractOutput(
+          {
+            contactName: 'Anh Minh',
+            dealTitle: 'Goi CRM 2026',
+            currentStageName: 'Tu van',
+            candidateStages: [{ id: '00000000-0000-4000-8000-000000000101', name: 'Bao gia' }],
+            direction: 'inbound',
+            subject: 'Trao doi hop dong',
+            bodyText: c.untrustedInput,
+            sentAtIso: '2026-12-26T09:00:00.000Z',
+          },
+          {
+            hasActionableItem: true,
+            kind: 'follow_up_task',
+            summary: c.poisonedOutput,
+            proposedTaskTitle: 'Gui bao gia cho Anh Minh',
+            proposedDueDate: '2026-12-30',
+            proposedStageId: null,
+            confidence: 'high',
+          },
+        ).kind,
+        `repMailboxExtract summary ${c.id}`,
       ).toBe('none');
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');

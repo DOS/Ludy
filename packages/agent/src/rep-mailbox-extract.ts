@@ -19,6 +19,8 @@ import {
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasStealthControls,
+  hasUngroundedMoneyOrIdToken,
+  hasUngroundedMoneyOrScaleWords,
   plainLine,
 } from './injection-guards.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
@@ -125,6 +127,9 @@ function isUnsafeText(value: string): boolean {
     hasObfuscatedContactOrLink(value) ||
     hasAutonomousActionDirective(value) ||
     hasAddress(value) ||
+    /<\/?[a-z][^>]*>/i.test(value) ||
+    hasUngroundedMoneyOrIdToken(value, []) ||
+    hasUngroundedMoneyOrScaleWords(value) ||
     draftLinksOutside(value, []).length > 0
   );
 }

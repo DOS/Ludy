@@ -105,7 +105,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     appPool = createPool({ connectionString: roleUrl('ludy_app', 'test-app-pw'), max: 4 });
     workerPool = createPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 4 });
     appDb = createDb(appPool);
-    const manifests = [kernelManifest, crmManifest];
+    const manifests = [kernelManifest.tables, crmManifest.tables];
     const defs = {
       commands: [...kernelCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
@@ -346,7 +346,8 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
 
     expect(ingest.ingested).toBe(2);
     expect(ingest.dropped).toBe(7);
-    expect(ingest.queuedExtract).toBe(1);
+    // Private-to-rep inbound emails are never queued for LLM extraction.
+    expect(ingest.queuedExtract).toBe(0);
 
     // Rep A sees the 2 sanitized messages in Contact and Deal timelines; Rep B sees 0 (private_to_rep).
     const repATimeline = await api.query<RepMailboxTimelineResult>(
@@ -365,6 +366,14 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(plainTextMsg.subject).toContain('<quote@client.example>');
     expect(plainTextMsg.bodyText).toContain('<https://ludy.vn> and a < b');
 
+    // System extract_context refuses private_to_rep messages so they are never sent to an LLM.
+    const privateExtractCtx = await worker.query(
+      'crm.rep_mailbox.extract_context',
+      { messageId: msgId },
+      { actor: systemActor, orgId },
+    );
+    expect(privateExtractCtx).toBeNull();
+
     const repBPrivate = await api.query<RepMailboxTimelineResult>(
       'crm.rep_mailbox.deal_emails',
       { dealId: deal.id },
@@ -372,13 +381,20 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     expect(repBPrivate.messages).toHaveLength(0);
 
-    // Rep A shares message with CRM -> Rep B now sees it, and Rep B cannot toggle Rep A's visibility.
+    // Rep A shares message with CRM -> Rep B now sees it, extract_context unlocks, and Rep B cannot toggle Rep A's visibility.
     const sharedMsg = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.visibility_set',
       { messageId: msgId, visibility: 'shared_with_crm' },
       { actor: asUser(repA), orgId },
     );
     expect(sharedMsg.visibility).toBe('shared_with_crm');
+
+    const sharedExtractCtx = await worker.query<{ messageId: string } | null>(
+      'crm.rep_mailbox.extract_context',
+      { messageId: msgId },
+      { actor: systemActor, orgId },
+    );
+    expect(sharedExtractCtx?.messageId).toBe(msgId);
 
     const repBShared = await api.query<RepMailboxTimelineResult>(
       'crm.rep_mailbox.contact_emails',
@@ -1484,7 +1500,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(guardDealAfter.rows[0]?.stage_id).toBe(wonStage!.id);
 
     // 1c. Worker-only rep_mailbox_grant_shared detects shared non-sandbox Gmail addresses across reps/orgs
-    //     and rejects execution from ludy_app.
+    //     and rejects execution from ludy_app (worker-only privilege).
     const sharedGmailAddr = 'team-sales@shared-grant.example';
     const liveGmailA = await api.execute<RepMailboxConnectionView>(
       'crm.rep_mailbox.connect',

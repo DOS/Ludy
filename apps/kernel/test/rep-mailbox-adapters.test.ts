@@ -458,11 +458,22 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
 
     let sizeAttempt = 0;
     const outlookReq: RepMailboxRequestFn = async (url) => {
-      if (url.includes('$top=25') && sizeAttempt === 0) {
+      if (url.includes('/mailFolders/')) {
+        return {
+          url,
+          status: 404,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from('{}'),
+          truncated: false,
+        };
+      }
+      const sp = new URL(url).searchParams;
+      if (sp.get('$top') === '25' && sizeAttempt === 0) {
         sizeAttempt += 1;
         throw new Error('Response exceeded maxBytes limit');
       }
-      if (url.includes('$top=5') && !url.includes('page=2')) {
+      if (sp.get('$top') === '5' && sp.get('page') !== '2') {
         return {
           url,
           status: 200,
@@ -1548,7 +1559,7 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
           };
         }
         listAttempt += 1;
-        if (listAttempt === 1) throw new Error('Response exceeded maxBytes limit');
+        if (listAttempt <= 2) throw new Error('Response exceeded maxBytes limit');
         // Raw nextLink is <= 4096 chars without $select, so rewriteUrlSelect appends compact $select pushing it > 4096.
         const pad = 'x'.repeat(3990);
         const nearLimitNext = `https://graph.microsoft.com/v1.0/me/messages?$skiptoken=${pad}`;

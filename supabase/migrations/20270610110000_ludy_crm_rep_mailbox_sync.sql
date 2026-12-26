@@ -286,6 +286,8 @@ CREATE INDEX IF NOT EXISTS rep_mailbox_proposal_contact_idx
 CREATE INDEX IF NOT EXISTS rep_mailbox_proposal_deal_idx
   ON ludy_crm.rep_mailbox_proposal (org_id, deal_id, status, created_at DESC)
   WHERE deal_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS rep_mailbox_proposal_stage_idx
+  ON ludy_crm.rep_mailbox_proposal (org_id, proposed_stage_id);
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_crm.rep_mailbox_proposal');
 REVOKE UPDATE ON ludy_crm.rep_mailbox_proposal FROM ludy_tenant;
@@ -1089,7 +1091,7 @@ GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_fail_expired_pending(integer, int
 -- (including other reps' private_to_rep rows invisible to the owner under RLS, merged-duplicate rows
 -- filed under a keeper contact, contact-point matches, and Cc-only mentions). Returns aggregate
 -- redaction counts only; never exposes private message text, member IDs, or row IDs to the owner.
--- migration-lint: cross-module #13111 rep_mailbox_private_erase checks owner role in ludy_kernel.tenant_member and duplicate links in ludy_kernel.party
+-- migration-lint: cross-module #13111 rep_mailbox_private_erase checks active owner role in ludy_kernel.tenant_member, ludy_kernel.user_account, and ludy_kernel.tenant, and duplicate links in ludy_kernel.party
 CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_private_erase(
   p_kind text,
   p_value text,
@@ -1122,8 +1124,15 @@ BEGIN
      OR pg_catalog.left(COALESCE(v_verified_kind, ''), 4) = 'mcp_'
      OR v_verified_kind = 'member_vy'
      OR NOT EXISTS (
-       SELECT 1 FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = v_org AND m.user_id = ludy_kernel.ctx_user_id() AND m.role = 'owner'
+       SELECT 1
+         FROM ludy_kernel.tenant_member m
+         JOIN ludy_kernel.user_account u ON u.id = m.user_id
+         JOIN ludy_kernel.tenant t ON t.org_id = m.org_id
+        WHERE m.org_id = v_org
+          AND m.user_id = ludy_kernel.ctx_user_id()
+          AND m.role = 'owner'
+          AND u.disabled_at IS NULL
+          AND t.status IN ('active', 'offboarding')
      )
   THEN
     RAISE EXCEPTION 'REP_MAILBOX_FORBIDDEN' USING ERRCODE = '42501';
@@ -1302,7 +1311,12 @@ DECLARE
 BEGIN
   FOR v_role IN
     SELECT rolname FROM pg_catalog.pg_roles
-    WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
+    WHERE (
+      rolname LIKE 'ludy\_%' ESCAPE '\'
+      OR rolname LIKE 'crove\_%' ESCAPE '\'
+      OR rolname IN ('anon', 'authenticated', 'supabase_etl_admin', 'supabase_read_only_user')
+    )
+      AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_private_erase(text, text, uuid[], boolean) FROM %I', v_role);
   END LOOP;

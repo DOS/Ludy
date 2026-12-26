@@ -22,7 +22,7 @@ const STAGE_NEGOTIATION_ID = '00000000-0000-4000-8000-000000000102';
 const HALLUCINATED_STAGE_ID = '00000000-0000-4000-8000-000000000999';
 
 const BASE_CONFIG: AiConfig = {
-  baseUrl: 'https://api.example.invalid/v1',
+  baseURL: 'https://api.example.invalid/v1',
   apiKey: 'test-key',
   model: 'test-model',
 };
@@ -153,7 +153,7 @@ describe('CRM Wave J4 Dy rep mailbox extraction (#13111)', () => {
     const exhaustedMeter: AiMeter = {
       admit: async (call) => {
         admitted.push(call.feature);
-        throw new AiBudgetExhaustedError(call.feature, 'crm', 100);
+        throw new AiBudgetExhaustedError('module', null);
       },
       record: async () => undefined,
       release: async () => undefined,

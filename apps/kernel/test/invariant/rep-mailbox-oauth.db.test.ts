@@ -208,14 +208,18 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
              'ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea)',
              'ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid)',
              'ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid)',
+             'ludy_crm.rep_mailbox_fail_expired_pending(integer, integer)',
              'ludy_crm.rep_mailbox_fail_stale_sending(integer, integer)',
+             'ludy_crm.rep_mailbox_grant_shared(uuid, uuid, text, text)',
+             'ludy_crm.rep_mailbox_private_erase(text, text, uuid[], boolean)',
              'ludy_crm.rep_mailbox_sync_due(uuid, uuid, integer)',
              'ludy_crm.rep_mailbox_drop_orphans(integer)',
-             'ludy_crm.rep_mailbox_on_party_erased()'
+             'ludy_crm.rep_mailbox_on_party_erased()',
+             'ludy_crm.rep_mailbox_on_tenant_offboarding()'
            ]) f,
            unnest($1::text[]) r
           WHERE has_function_privilege(r, f, 'EXECUTE')
-          ORDER BY 1, 2`,
+          ORDER BY f COLLATE "C", r COLLATE "C"`,
         [roles],
       ),
     );
@@ -230,9 +234,15 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       { fn: 'ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_drop_orphans(integer)', role: 'ludy_worker' },
+      { fn: 'ludy_crm.rep_mailbox_fail_expired_pending(integer, integer)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_fail_stale_sending(integer, integer)', role: 'ludy_worker' },
+      { fn: 'ludy_crm.rep_mailbox_grant_shared(uuid, uuid, text, text)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_oauth_begin(text, text, text, integer)', role: 'ludy_app' },
       { fn: 'ludy_crm.rep_mailbox_oauth_consume(text, text)', role: 'ludy_app' },
+      { fn: 'ludy_crm.rep_mailbox_private_erase(text, text, uuid[], boolean)', role: 'ludy_app' },
+      { fn: 'ludy_crm.rep_mailbox_private_erase(text, text, uuid[], boolean)', role: 'ludy_definer_tenant' },
+      { fn: 'ludy_crm.rep_mailbox_private_erase(text, text, uuid[], boolean)', role: 'ludy_tenant' },
+      { fn: 'ludy_crm.rep_mailbox_private_erase(text, text, uuid[], boolean)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_sync_due(uuid, uuid, integer)', role: 'ludy_worker' },
     ]);
 
@@ -392,14 +402,14 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       asMemberSql(rep1, orgId, 'SELECT * FROM ludy_crm.rep_mailbox_credential_get($1::uuid)', [conn.id]),
     ).rejects.toThrow(/permission denied/i);
 
-    // ludy_worker inside agent context (not system context) is refused by rep_mailbox_credential_get.
+    // ludy_worker inside agent context (not system context) is refused before reaching sealed credentials.
     const fakeAgentId = randomUUID();
     const fakeRunId = randomUUID();
     await expect(
       asWorkerAgentSql(orgId, fakeAgentId, fakeRunId, 'SELECT * FROM ludy_crm.rep_mailbox_credential_get($1::uuid)', [
         conn.id,
       ]),
-    ).rejects.toThrow(/NO_CONTEXT/);
+    ).rejects.toThrow(/NO_CONTEXT|AGENT_RUN_NOT_LIVE/);
 
     // Worker in system context retrieves sealed credential cleanly.
     const workerCtx = await worker.query<{ credential: { keyId: string; envelope: string } | null }>(
@@ -600,7 +610,8 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       ['rep_mailbox_gmail', stateHash, verifier, 300],
     );
 
-    // Disable CRM org app via audited command and prove all 4 ludy_app definers fail closed in SQL.
+    // Disable CRM org app via audited command: oauth_begin/consume and credential_put fail closed in SQL,
+    // while credential_drop and private_erase remain available as keeping duties (consistent with runsWhenOff & PDPL).
     await api.execute(
       'kernel.org.set_app',
       { module: 'crm', enabled: false },
@@ -631,14 +642,81 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
         [conn.id, sealed.keyId, sealed.envelope],
       ),
     ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
+
+    // Keeping-duty rep_mailbox_credential_drop rejects non-owner/viewer even while CRM is off,
+    // and succeeds for the owning active editor so a user can always revoke tokens while CRM is off.
+    await expect(
+      asMemberSql(viewer, orgId, 'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)', [conn.id]),
+    ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
+    await expect(
+      asMemberSql(owner, orgId, 'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)', [conn.id]),
+    ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
+    await asMemberSql(rep1, orgId, 'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)', [conn.id]);
+    const remainingCred = await admin((cl) =>
+      cl.query('SELECT 1 FROM ludy_crm.rep_mailbox_credential WHERE org_id = $1 AND id = $2', [orgId, conn.id]),
+    );
+    expect(remainingCred.rows).toHaveLength(0);
+
+    // Owner-only PDPL keeping duty rep_mailbox_private_erase rejects non-owners (member/viewer),
+    // succeeds for an active owner even while CRM is off, and rejects disabled owners and closed orgs.
     await expect(
       asMemberSql(
         rep1,
         orgId,
-        'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)',
-        [conn.id],
+        'SELECT * FROM ludy_crm.rep_mailbox_private_erase($1::text, $2::text, $3::uuid[], $4::boolean)',
+        ['email', 'shared-client@external.example', [contactId], false],
       ),
     ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
+    await expect(
+      asMemberSql(
+        viewer,
+        orgId,
+        'SELECT * FROM ludy_crm.rep_mailbox_private_erase($1::text, $2::text, $3::uuid[], $4::boolean)',
+        ['email', 'shared-client@external.example', [contactId], false],
+      ),
+    ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
+
+    const erasedRes = await asMemberSql<{ body_count: string; proposal_summary_count: string }>(
+      owner,
+      orgId,
+      'SELECT body_count, proposal_summary_count FROM ludy_crm.rep_mailbox_private_erase($1::text, $2::text, $3::uuid[], $4::boolean)',
+      ['email', 'shared-client@external.example', [contactId], false],
+    );
+    expect(Number(erasedRes.rows[0]?.body_count)).toBe(1);
+    expect(Number(erasedRes.rows[0]?.proposal_summary_count)).toBe(1);
+
+    // Disabled owner is refused by rep_mailbox_private_erase.
+    await admin((cl) => cl.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [owner]));
+    try {
+      await expect(
+        asMemberSql(
+          owner,
+          orgId,
+          'SELECT * FROM ludy_crm.rep_mailbox_private_erase($1::text, $2::text, $3::uuid[], $4::boolean)',
+          ['email', 'shared-client@external.example', [contactId], false],
+        ),
+      ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
+    } finally {
+      await admin((cl) => cl.query('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [owner]));
+    }
+
+    // Closed/purging orgs are refused by both rep_mailbox_credential_drop and rep_mailbox_private_erase.
+    await admin((cl) => cl.query("UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1", [orgId]));
+    try {
+      await expect(
+        asMemberSql(rep1, orgId, 'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)', [conn.id]),
+      ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
+      await expect(
+        asMemberSql(
+          owner,
+          orgId,
+          'SELECT * FROM ludy_crm.rep_mailbox_private_erase($1::text, $2::text, $3::uuid[], $4::boolean)',
+          ['email', 'shared-client@external.example', [contactId], false],
+        ),
+      ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
+    } finally {
+      await admin((cl) => cl.query("UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1", [orgId]));
+    }
   });
 
   it('reseals rep_mailbox_credential under CREDENTIAL_KEY rotation and reports unopenable keys', async () => {

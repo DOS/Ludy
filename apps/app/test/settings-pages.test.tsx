@@ -50,6 +50,7 @@ vi.mock('../src/components/minutes-templates.tsx', () => ({ MinutesTemplatesCard
 vi.mock('../src/components/org-apps.tsx', () => ({ OrgAppsCard: stub('org-apps') }));
 vi.mock('../src/components/org-extension-devices.tsx', () => ({ OrgExtensionDevices: stub('org-extension-devices') }));
 vi.mock('../src/components/quote-settings-card.tsx', () => ({ QuoteSettingsCard: stub('quote-settings') }));
+vi.mock('../src/components/rep-mailbox-settings.tsx', () => ({ RepMailboxSettingsCard: stub('rep-mailbox') }));
 vi.mock('../src/components/sales-process-card.tsx', () => ({ SalesProcessCard: stub('sales-process') }));
 vi.mock('../src/components/sessions.tsx', () => ({ MySessions: stub('my-sessions'), MemberSessions: stub('member-sessions') }));
 vi.mock('../src/components/two-factor.tsx', () => ({ TwoFactorCard: stub('two-factor'), StepUpPrompt: stub('step-up') }));
@@ -167,10 +168,23 @@ describe('which cards each tab of Settings holds', () => {
     expect(html).toMatch(/<button[^>]*class="[^"]*\bmin-h-11\b/);
   });
 
-  it('Bán hàng: a member gets one section, the booking one, open (a page of one section starts open), and nothing of the owners\' sections', () => {
+  it('Bán hàng: a member gets their own sales mailbox and booking sections (both closed until opened) and nothing of the owners\' sections', () => {
     const member = render('SettingsSalesPage', 'member');
-    expect(cardsOf(member)).toEqual(['working-hours', 'event-types']);
-    expect(sections(member)).toEqual([{ id: 'bookings', open: true }]);
+    expect(cardsOf(member)).toEqual([]);
+    expect(member).toContain('data-testid="settings-section-rep-mailbox"');
+    expect(sections(member)).toEqual([{ id: 'bookings', open: false }]);
+    loc.hash = '#rep-mailbox';
+    try {
+      expect(cardsOf(render('SettingsSalesPage', 'member'))).toEqual(['rep-mailbox']);
+    } finally {
+      loc.hash = '';
+    }
+    loc.hash = '#booking-settings';
+    try {
+      expect(cardsOf(render('SettingsSalesPage', 'member'))).toEqual(['working-hours', 'event-types']);
+    } finally {
+      loc.hash = '';
+    }
   });
 
   it('Bán hàng: an address that names a card opens the section that holds it instead of the first, and builds only that', () => {
@@ -192,10 +206,12 @@ describe('which cards each tab of Settings holds', () => {
         loc.hash = '';
       }
     }
-    // A member naming a card of a section they do not have gets the booking section.
+    // A member naming a card of an owner-only section gets no owner card opened.
     loc.hash = '#quote-settings';
     try {
-      expect(sections(render('SettingsSalesPage', 'member'))).toEqual([{ id: 'bookings', open: true }]);
+      const html = render('SettingsSalesPage', 'member');
+      expect(cardsOf(html)).toEqual([]);
+      expect(sections(html)).toEqual([{ id: 'bookings', open: false }]);
     } finally {
       loc.hash = '';
     }

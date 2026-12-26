@@ -2,7 +2,7 @@
 // CRM Wave J4 (#13111): 2-Way Sales Rep Mailbox timeline + explicit human reply composer + Dy operational proposals.
 // Mounted on both Contact Detail (Email tab) and Deal Detail.
 // Security & product invariants:
-// - Zero `dangerouslySetInnerHTML`: renders sanitized plain text only inside `<p className="whitespace-pre-wrap">`.
+// - Zero raw HTML sinks: renders sanitized plain text only inside `<p className="whitespace-pre-wrap">`.
 // - Own-rep visibility toggle (`shared_with_crm` / `private_to_rep`) shown strictly when `message.isOwn`.
 // - Explicit human Reply composer: Dy NEVER sends emails autonomously.
 // - Dy proposals appear as structured Approve / Dismiss operational cards (ZERO "Hỏi Dy" or chatbot drawers).
@@ -185,7 +185,7 @@ function MessageRow({
         </time>
       </div>
 
-      {/* Sanitized plain text only: zero dangerouslySetInnerHTML */}
+      {/* Sanitized plain text only: never render raw HTML */}
       <p className="whitespace-pre-wrap break-words text-sm text-foreground">{message.bodyText}</p>
 
       {message.sendError && <ErrorText>{message.sendError}</ErrorText>}
@@ -258,6 +258,9 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
 
   const activeQuery = props.mode === 'contact' ? contactQuery : dealQuery;
   const data = activeQuery.data;
+  const messages = data?.messages ?? [];
+  const activeConnections = data?.activeConnections ?? [];
+  const proposals = data?.proposals ?? [];
 
   const [composerOpen, setComposerOpen] = useState(false);
   const [replyToMessageId, setReplyToMessageId] = useState<string | null>(null);
@@ -280,7 +283,7 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
       if (!props.contactId) {
         throw new Error('Missing contact');
       }
-      const connId = selectedConnectionId || data?.activeConnections[0]?.id;
+      const connId = selectedConnectionId || activeConnections[0]?.id;
       return client.crm.repMailbox.sendReply({
         ...(connId ? { connectionId: connId } : {}),
         contactId: props.contactId,
@@ -302,7 +305,7 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
   });
 
   const openNewComposer = () => {
-    const firstConn = data?.activeConnections[0];
+    const firstConn = activeConnections[0];
     setReplyToMessageId(null);
     setSelectedConnectionId(firstConn?.id ?? '');
     setToEmail(props.contactEmail ?? '');
@@ -315,7 +318,7 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
 
   const openReplyComposer = (message: RepMailboxMessageView) => {
     setReplyToMessageId(message.id);
-    setSelectedConnectionId(resolveReplyConnectionId(data?.activeConnections ?? [], message.connectionId));
+    setSelectedConnectionId(resolveReplyConnectionId(activeConnections, message.connectionId));
     const recipient =
       message.direction === 'inbound'
         ? message.fromEmail
@@ -338,17 +341,17 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
     sendReply.mutate();
   };
 
-  const hasActiveMailbox = (data?.activeConnections.length ?? 0) > 0;
+  const hasActiveMailbox = activeConnections.length > 0;
   const canCompose = props.canEdit && hasActiveMailbox && Boolean(props.contactId);
-  const pendingProposals = (data?.proposals ?? []).filter((p) => p.status === 'pending');
+  const pendingProposals = proposals.filter((p) => p.status === 'pending');
 
   return (
     <section className="space-y-4" data-testid={`rep-mailbox-timeline-${props.mode}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-sm font-semibold text-foreground">{t('timelineTitle')}</h3>
-          {data && data.messages.length > 0 && (
-            <Badge variant="outline">{t('messageCount', { count: data.messages.length })}</Badge>
+          {messages.length > 0 && (
+            <Badge variant="outline">{t('messageCount', { count: String(messages.length) })}</Badge>
           )}
         </div>
 
@@ -386,19 +389,19 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
         >
           <p className="text-xs font-semibold text-foreground">{t('composerTitle')}</p>
 
-          {data.activeConnections.length > 1 && (
+          {activeConnections.length > 1 && (
             <div className="space-y-1">
               <label htmlFor={fromId} className="block text-xs font-medium text-muted-foreground">
                 {t('composerFromLabel')}
               </label>
               <NativeSelect
                 id={fromId}
-                value={selectedConnectionId || data.activeConnections[0]?.id || ''}
+                value={selectedConnectionId || activeConnections[0]?.id || ''}
                 onChange={(e) => setSelectedConnectionId(e.target.value)}
                 className="w-full"
                 data-testid="rep-mailbox-reply-connection"
               >
-                {data.activeConnections.map((c) => (
+                {activeConnections.map((c) => (
                   <NativeSelectOption key={c.id} value={c.id}>
                     {c.mailboxEmail}
                   </NativeSelectOption>
@@ -521,7 +524,7 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
             </div>
           )}
 
-          {data.messages.length === 0 ? (
+          {messages.length === 0 ? (
             <Empty
               compact
               title={t('timelineEmpty')}
@@ -529,7 +532,7 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
             />
           ) : (
             <div className="space-y-2.5">
-              {data.messages.map((msg) => (
+              {messages.map((msg) => (
                 <MessageRow
                   key={msg.id}
                   message={msg}

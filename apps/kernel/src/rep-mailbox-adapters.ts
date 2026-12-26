@@ -225,7 +225,7 @@ async function providerJsonRequest<T>(
 }
 
 export function sanitizeHeaderValue(value: string): string {
-  return value.replaceAll('\0', ' ').replace(/[\r\n]+/g, ' ').trim();
+  return value.replace(/[\r\n\0]+/g, ' ').trim();
 }
 
 /**
@@ -1153,9 +1153,12 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     // (capped at MAX_SYNC_MESSAGES = 50). If Graph returns another @odata.nextLink when capped, persist
     // that validated URL as nextCursor so the next sync continues seamlessly even across >50 tied timestamps.
     let resumeLinkCursor: string | null = null;
-    if (args.cursor && args.cursor.length <= 4096 && args.cursor.startsWith('https://graph.microsoft.com/v1.0/me/messages')) {
+    if (args.cursor && args.cursor.length <= 4096) {
       try {
-        resumeLinkCursor = assertAllowedMailboxUrl('outlook', args.cursor).toString();
+        const parsedResume = assertAllowedMailboxUrl('outlook', args.cursor);
+        if (parsedResume.hostname.toLowerCase() === 'graph.microsoft.com' && parsedResume.pathname === '/v1.0/me/messages') {
+          resumeLinkCursor = parsedResume.toString();
+        }
       } catch {
         resumeLinkCursor = null;
       }
@@ -1359,10 +1362,13 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       let validatedNext: string | null = null;
       if (rawNext && rawNext.length <= 4096) {
         try {
-          const parsedNext = assertAllowedMailboxUrl('outlook', rawNext).toString();
-          const candidateNext = pageRes.droppedBody ? rewriteUrlSelect(parsedNext, true) : parsedNext;
-          if (candidateNext.length <= 4096) {
-            validatedNext = candidateNext;
+          const parsedNextUrl = assertAllowedMailboxUrl('outlook', rawNext);
+          if (parsedNextUrl.hostname.toLowerCase() === 'graph.microsoft.com' && parsedNextUrl.pathname === '/v1.0/me/messages') {
+            const parsedNext = parsedNextUrl.toString();
+            const candidateNext = pageRes.droppedBody ? rewriteUrlSelect(parsedNext, true) : parsedNext;
+            if (candidateNext.length <= 4096) {
+              validatedNext = candidateNext;
+            }
           }
         } catch {
           validatedNext = null;

@@ -551,7 +551,7 @@ function toProposalView(row: ProposalRow, viewerUserId: string | null): RepMailb
 }
 
 async function loadInternalFenceSets(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor'>,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor' | 'now'>,
 ): Promise<{ emails: Set<string>; customDomains: Set<string> }> {
   const emails = new Set<string>();
   const customDomains = new Set<string>();
@@ -865,8 +865,8 @@ export const repMailboxUpdateSettings = defineCommand({
 export const repMailboxSetPaused = defineCommand({
   name: 'crm.rep_mailbox.set_paused',
   input: zRepMailboxSetPausedInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: EDITORS,
   handler: async (ctx, input): Promise<RepMailboxConnectionView> => {
     const userId = requireHumanUser(ctx);
@@ -1030,7 +1030,7 @@ export const repMailboxFinishDisconnect = defineCommand({
       connectionId: input.connectionId,
       deleted: Boolean(deleted),
       revoked: input.revoked ?? true,
-      ...(input.reason ? { reason: input.reason } : {}),
+      revokeNotePresent: Boolean(input.reason),
     });
     return { connectionId: input.connectionId, deleted: Boolean(deleted) };
   },
@@ -1480,7 +1480,8 @@ export const repMailboxIngestBatch = defineCommand({
         existingProviderIds.add(msg.providerMessageId);
         if (effectiveVisibility === 'private_to_rep') privateThreadIds.add(msg.threadId);
         ingested += 1;
-        if (msg.direction === 'inbound') {
+        // Private-to-rep emails are never sent to any LLM; only shared_with_crm inbound emails queue Dy extraction.
+        if (msg.direction === 'inbound' && effectiveVisibility === 'shared_with_crm') {
           await ctx.emit(REP_MAILBOX_MESSAGE_INGESTED_EVENT, {
             messageId: insertedId,
             connectionId: conn.id,
@@ -1682,10 +1683,10 @@ export const repMailboxReplyClaim = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     requireSystem(ctx);
-    // Lock order: party -> rep_mailbox_message (matches PDPL erasure trigger to prevent deadlocks).
+    // Lock order: party -> rep_mailbox_connection -> rep_mailbox_message (matches PDPL erasure & disconnect to prevent deadlocks).
     const initial = await ctx.trx
       .selectFrom('ludy_crm.rep_mailbox_message')
-      .select(['id', 'contact_id'])
+      .select(['id', 'contact_id', 'connection_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
       .where('delivery_status', '=', 'pending_send')
@@ -1730,6 +1731,21 @@ export const repMailboxReplyClaim = defineCommand({
       return { claimed: false, message: null };
     }
 
+    if (!initial.connection_id) {
+      ctx.audit({ messageId: input.messageId, claimed: false, connectionInactive: true });
+      return { claimed: false, message: null };
+    }
+    const { rows: connRows } = await sql<{ status: RepMailboxStatus }>`
+      SELECT status
+        FROM ludy_crm.rep_mailbox_connection
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${initial.connection_id}::uuid
+       FOR SHARE`.execute(ctx.trx);
+    if (connRows[0]?.status !== 'active') {
+      ctx.audit({ messageId: input.messageId, claimed: false, connectionInactive: true });
+      return { claimed: false, message: null };
+    }
+
     const { rows } = await sql<{
       id: string;
       from_email: string;
@@ -1746,9 +1762,7 @@ export const repMailboxReplyClaim = defineCommand({
        WHERE org_id = ${ctx.orgId}::uuid
          AND id = ${input.messageId}::uuid
          AND delivery_status = 'pending_send'
-      RETURNING id, from_email, to_emails, subject, body_text, thread_id, reply_to_provider_message_id, created_at`.execute(
-      ctx.trx,
-    );
+      RETURNING id, from_email, to_emails, subject, body_text, thread_id, reply_to_provider_message_id, created_at`.execute(ctx.trx);
     const row = rows[0];
     if (!row) {
       ctx.audit({ messageId: input.messageId, claimed: false });
@@ -2169,7 +2183,7 @@ async function loadTimeline(
   filter: { contactId?: string; dealId?: string },
   limit: number,
 ): Promise<RepMailboxTimelineResult> {
-  const viewerUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  const viewerUserId = requireHumanUser(ctx);
   const boundedLimit = Math.max(1, Math.min(100, limit));
 
   let contactClusterIds: string[] = [];
@@ -2187,6 +2201,7 @@ async function loadTimeline(
           FROM ludy_crm.rep_mailbox_message
          WHERE org_id = ${ctx.orgId}::uuid
            AND deal_id = ${filter.dealId}::uuid
+           AND (visibility = 'shared_with_crm' OR member_id = ${viewerUserId}::uuid)
          ORDER BY sent_at DESC, id DESC
          LIMIT ${boundedLimit}`.execute(ctx.trx)
     : await sql<MessageRow>`
@@ -2197,6 +2212,7 @@ async function loadTimeline(
           FROM ludy_crm.rep_mailbox_message
          WHERE org_id = ${ctx.orgId}::uuid
            AND contact_id = ANY(${contactClusterIds}::uuid[])
+           AND (visibility = 'shared_with_crm' OR member_id = ${viewerUserId}::uuid)
          ORDER BY sent_at DESC, id DESC
          LIMIT ${boundedLimit}`.execute(ctx.trx);
 
@@ -2210,6 +2226,7 @@ async function loadTimeline(
           LEFT JOIN ludy_crm.pipeline_stage s ON s.org_id = p.org_id AND s.id = p.proposed_stage_id
          WHERE p.org_id = ${ctx.orgId}::uuid
            AND p.deal_id = ${filter.dealId}::uuid
+           AND (p.visibility = 'shared_with_crm' OR p.member_id = ${viewerUserId}::uuid)
          ORDER BY (p.status = 'pending') DESC, p.created_at DESC
          LIMIT 50`.execute(ctx.trx)
     : await sql<ProposalRow>`
@@ -2221,6 +2238,7 @@ async function loadTimeline(
           LEFT JOIN ludy_crm.pipeline_stage s ON s.org_id = p.org_id AND s.id = p.proposed_stage_id
          WHERE p.org_id = ${ctx.orgId}::uuid
            AND p.contact_id = ANY(${contactClusterIds}::uuid[])
+           AND (p.visibility = 'shared_with_crm' OR p.member_id = ${viewerUserId}::uuid)
          ORDER BY (p.status = 'pending') DESC, p.created_at DESC
          LIMIT 50`.execute(ctx.trx);
 
@@ -2308,35 +2326,41 @@ export const repMailboxWorkerContext = defineQuery({
       cred = credRows[0] ?? null;
     }
 
-    const { rows: pendingRows } = await sql<MessageRow>`
-      SELECT id, connection_id, member_id, provider_message_id, reply_to_provider_message_id, thread_id,
-             contact_id, deal_id, direction, from_email, to_emails,
-             subject, snippet, body_text, sent_at, visibility, delivery_status,
-             send_error, created_at
-        FROM ludy_crm.rep_mailbox_message
-       WHERE org_id = ${ctx.orgId}::uuid
-         AND connection_id = ${conn.id}::uuid
-         AND delivery_status = 'pending_send'
-       ORDER BY created_at ASC
-       LIMIT 20`.execute(ctx.trx);
+    const pendingRows =
+      conn.status === 'disconnecting'
+        ? []
+        : (
+            await sql<MessageRow>`
+              SELECT id, connection_id, member_id, provider_message_id, reply_to_provider_message_id, thread_id,
+                     contact_id, deal_id, direction, from_email, to_emails,
+                     subject, snippet, body_text, sent_at, visibility, delivery_status,
+                     send_error, created_at
+                FROM ludy_crm.rep_mailbox_message
+               WHERE org_id = ${ctx.orgId}::uuid
+                 AND connection_id = ${conn.id}::uuid
+                 AND delivery_status = 'pending_send'
+               ORDER BY created_at ASC
+               LIMIT 20`.execute(ctx.trx)
+          ).rows;
 
     // Provide a few existing contact emails so sandbox mode can synthesize realistic matching threads.
-    const sampleContactEmails = conn.sandbox_mode
-      ? (
-          await ctx.trx
-            .selectFrom('ludy_kernel.party')
-            .select(['name', 'email'])
-            .where('org_id', '=', ctx.orgId)
-            .where('erased_at', 'is', null)
-            .where('duplicate_of', 'is', null)
-            .where('email', 'is not', null)
-            .orderBy('updated_at', 'desc')
-            .limit(5)
-            .execute()
-        )
-          .map((r) => ({ name: r.name, email: normalizeEmailAddress(r.email) }))
-          .filter((r): r is { name: string; email: string } => r.email !== null)
-      : [];
+    const sampleContactEmails =
+      conn.status !== 'disconnecting' && conn.sandbox_mode
+        ? (
+            await ctx.trx
+              .selectFrom('ludy_kernel.party')
+              .select(['name', 'email'])
+              .where('org_id', '=', ctx.orgId)
+              .where('erased_at', 'is', null)
+              .where('duplicate_of', 'is', null)
+              .where('email', 'is not', null)
+              .orderBy('updated_at', 'desc')
+              .limit(5)
+              .execute()
+          )
+            .map((r) => ({ name: r.name, email: normalizeEmailAddress(r.email) }))
+            .filter((r): r is { name: string; email: string } => r.email !== null)
+        : [];
 
     return {
       connection: {
@@ -2401,6 +2425,7 @@ export const repMailboxExtractContext = defineQuery({
         LEFT JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
        WHERE m.org_id = ${ctx.orgId}::uuid
          AND m.id = ${input.messageId}::uuid
+         AND m.visibility = 'shared_with_crm'
          AND p.erased_at IS NULL`.execute(ctx.trx);
 
     const row = rows[0];

@@ -232,10 +232,11 @@ export function SettingsSalesPage() {
       {({ org, me, canManage, modules }) => {
         const crm = modules.includes('crm');
         const showSales = canManage && (crm || modules.includes('social'));
+        const showRepMailbox = crm && org.role !== 'viewer';
         const showQuotes = canManage && crm;
         const shown = [
           ...(showSales ? (['sales'] as const) : []),
-          ...(crm ? (['repMailbox'] as const) : []),
+          ...(showRepMailbox ? (['repMailbox'] as const) : []),
           ...(showQuotes ? (['customFields', 'loyalty', 'referrals', 'quotes'] as const) : []),
           'bookings' as const,
         ];
@@ -266,7 +267,7 @@ export function SettingsSalesPage() {
                 {crm && <WhatsAppTemplatesCard key={`whatsapp-templates:${org.slug}`} canManage={canManage} />}
               </SettingsSection>
             )}
-            {crm && (
+            {showRepMailbox && (
               <SettingsSection id="rep-mailbox" title={root('repMailbox.sectionTitle')} cards={SALES_SECTION_CARDS.repMailbox} defaultOpen={first === 'repMailbox'}>
                 {/* Per-rep 2-way Gmail and Microsoft 365 mailbox sync (#13111, Wave J4): every non-viewer member connects their own mailbox. */}
                 <RepMailboxSettingsCard key={`rep-mailbox:${org.slug}`} slug={org.slug} canEdit={org.role !== 'viewer'} />
