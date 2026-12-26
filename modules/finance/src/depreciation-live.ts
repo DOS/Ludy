@@ -63,21 +63,50 @@ export async function evaluateDepreciationPreflight(
   const liveByAsset = new Map<string, Array<{ month: string; amount: string }>>();
   const targetReversedSet = new Set<string>();
   const targetLiveSet = new Set<string>();
+  const executedDisposalSet = new Set<string>();
 
   if (assets.length > 0) {
     const assetIds = assets.map((a) => a.id);
-    const lines = await ctx.trx
-      .selectFrom('ludy_finance.depreciation_line')
-      .select([
-        'asset_id',
-        sql<string>`pg_catalog.to_char(month, 'YYYY-MM-DD')`.as('month'),
-        'amount',
-        liveDepreciationLine('depreciation_line').as('live'),
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('asset_id', 'in', assetIds)
-      .execute();
+    const endedFixedIds = assets
+      .filter((a) => a.kind === 'fixed_asset' && a.ended_month !== null)
+      .map((a) => a.id);
+
+    const [lines, endLinks] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_finance.depreciation_line')
+        .select([
+          'asset_id',
+          sql<string>`pg_catalog.to_char(month, 'YYYY-MM-DD')`.as('month'),
+          'amount',
+          liveDepreciationLine('depreciation_line').as('live'),
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('asset_id', 'in', assetIds)
+        .execute(),
+      endedFixedIds.length === 0
+        ? Promise.resolve([])
+        : ctx.trx
+            .selectFrom('ludy_finance.fixed_asset_end_proposal as e')
+            .leftJoin('ludy_kernel.proposal as p', (join) =>
+              join.onRef('p.org_id', '=', 'e.org_id').onRef('p.id', '=', 'e.proposal_id'),
+            )
+            .distinctOn('e.asset_id')
+            .select(['e.asset_id', 'p.status as proposal_status'])
+            .where('e.org_id', '=', ctx.orgId)
+            .where('e.legal_entity_id', '=', legalEntityId)
+            .where('e.asset_id', 'in', endedFixedIds)
+            .orderBy('e.asset_id')
+            .orderBy('e.created_at', 'desc')
+            .orderBy('e.id', 'desc')
+            .execute(),
+    ]);
+
+    for (const link of endLinks) {
+      if (link.proposal_status === 'executed') {
+        executedDisposalSet.add(link.asset_id);
+      }
+    }
 
     for (const line of lines) {
       if (line.live) {
@@ -106,6 +135,7 @@ export async function evaluateDepreciationPreflight(
     broughtForwardMonths: a.brought_forward_months,
     livePostedMonths: liveByAsset.get(a.id) ?? [],
     targetMonthReversed: targetReversedSet.has(a.id) && !targetLiveSet.has(a.id),
+    disposalExecuted: executedDisposalSet.has(a.id),
   }));
 
   const summary = buildDepreciationPreflight({

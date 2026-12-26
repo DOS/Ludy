@@ -209,4 +209,66 @@ suite('depreciation schedule advisor pre-flight DB & RLS integration (#13048)', 
     expect(reportOrgB.periodLocked).toBe(false);
     expect(reportOrgB.canPrepareProposal).toBe(true);
   });
+
+  it('derecognizes disposed assets in subsequent months when disposal proposal is executed', async () => {
+    const org = await makeOrg('disposal');
+    const created = await rt.execute<{ assetId: string }>(
+      'finance.fixed_asset.create',
+      {
+        kind: 'fixed_asset',
+        name: 'Disposed Delivery Van',
+        cost: '12000000',
+        assetAccount: '2111',
+        accumulatedAccount: '2141',
+        expenseAccount: '6422',
+        startMonth: '2026-01',
+        months: 12,
+        legalEntityId: org.entity,
+      },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Mark asset ended in 2026-02 with an executed disposal proposal link
+    const proposalId = randomUUID();
+    await adminQuery(
+      `UPDATE ludy_finance.fixed_asset
+       SET ended_month = '2026-02-01'::date, end_reason = 'Sold', ended_by = $3::uuid
+       WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [org.orgId, created.assetId, org.owner],
+    );
+    await adminQuery(
+      `INSERT INTO ludy_kernel.proposal
+         (org_id, id, legal_entity_id, kind, command, status, title, payload)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'journal_voucher', 'finance.journal_voucher.record',
+               'executed', 'Disposal voucher', '{}'::jsonb)`,
+      [org.orgId, proposalId, org.entity],
+    );
+    await adminQuery(
+      `INSERT INTO ludy_finance.fixed_asset_end_proposal
+         (org_id, asset_id, proposal_id, created_by)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid)`,
+      [org.orgId, created.assetId, proposalId, org.owner],
+    );
+
+    // In 2026-02 (the disposal month), the asset is still present and flags mid_month_disposal_proration
+    const febReport = await rt.query<DepreciationPreflightReport>(
+      'finance.fixed_assets.depreciation_preflight',
+      { month: '2026-02', legalEntityId: org.entity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(febReport.items).toHaveLength(1);
+    expect(febReport.anomalies.some((a) => a.code === 'mid_month_disposal_proration')).toBe(true);
+
+    // In 2026-03 (subsequent month), the executed disposal derecognizes the asset from active NBV totals
+    const marReport = await rt.query<DepreciationPreflightReport>(
+      'finance.fixed_assets.depreciation_preflight',
+      { month: '2026-03', legalEntityId: org.entity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(marReport.items).toHaveLength(0);
+    expect(marReport.totalCost).toBe('0');
+    expect(marReport.openingNbv).toBe('0');
+    expect(marReport.closingNbv).toBe('0');
+    expect(marReport.canPrepareProposal).toBe(false);
+  });
 });

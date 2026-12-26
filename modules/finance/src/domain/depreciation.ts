@@ -103,6 +103,7 @@ export interface DepreciationPreflightAssetInput {
   readonly broughtForwardMonths?: number | undefined;
   readonly livePostedMonths: readonly DepreciationPreflightPostedLine[];
   readonly targetMonthReversed?: boolean | undefined;
+  readonly disposalExecuted?: boolean | undefined;
 }
 
 export interface DepreciationPreflightAnomaly {
@@ -232,6 +233,12 @@ export function buildDepreciationPreflight(input: {
   for (const asset of input.assets) {
     const startFirst = firstOfMonth(asset.startMonth);
     const endedFirst = asset.endedMonth !== null ? firstOfMonth(asset.endedMonth) : null;
+    // Assets not yet in service in targetMonth (future start) and fixed assets already derecognized
+    // by an executed disposal voucher in a prior month carry zero GL balance for targetMonth and are
+    // excluded from active NBV roll-forward KPIs and the CSV TOTAL row.
+    if (startFirst > targetFirst) continue;
+    if (asset.disposalExecuted === true && endedFirst !== null && endedFirst < targetFirst) continue;
+
     const costDec = money(asset.cost);
     const broughtDec = money(asset.broughtForwardAmount ?? '0');
 
@@ -321,12 +328,11 @@ export function buildDepreciationPreflight(input: {
       });
     }
 
-    // 3. Already fully amortized / depreciated (info: active un-ended asset with 0 remaining value or past useful life).
-    const pastUsefulLife = monthsBetween(startFirst, targetFirst) >= asset.months;
-    const isFullyAmortized =
-      !alreadyPostedThisMonth &&
-      (openingNbvDec.lessThanOrEqualTo(0) || (!hasScheduledCharge && pastUsefulLife && endedFirst === null));
-    if (isFullyAmortized && (endedFirst === null || endedFirst >= targetFirst) && startFirst <= targetFirst) {
+    // 3. Already fully amortized / depreciated (info: net book value is actually <= 0).
+    // Past-life assets with unposted prior months still hold positive opening NBV and remain
+    // `not_due` with `unposted_prior_month_gap` rather than falsely claiming NBV = 0.
+    const isFullyAmortized = !alreadyPostedThisMonth && openingNbvDec.lessThanOrEqualTo(0);
+    if (isFullyAmortized && (endedFirst === null || endedFirst >= targetFirst)) {
       itemAnomalyCodes.push('already_fully_amortized');
       anomalies.push({
         code: 'already_fully_amortized',

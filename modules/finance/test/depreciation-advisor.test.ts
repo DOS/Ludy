@@ -289,4 +289,91 @@ describe('monthly depreciation and prepaid schedule advisor (#13048)', () => {
     expect(rows[1]).toContain(',12000000,1000000,11000000,1000000,0,2000000,10000000,VND,');
     expect(rows[2]).toContain('2026-02,TOTAL,,,,,,,,,12000000,1000000,11000000,1000000,0,2000000,10000000,VND,');
   });
+
+  it('excludes derecognized disposed assets (endedMonth < targetMonth) and future-start assets from active NBV totals and CSV', () => {
+    const summary = buildDepreciationPreflight({
+      month: '2026-03',
+      currency: 'VND',
+      assets: [
+        // Active asset in service
+        makeAsset({
+          id: '0190a000-0000-7000-8000-000000000061',
+          name: 'Active Printer',
+          cost: '12000000',
+          startMonth: '2026-01-01',
+          months: 12,
+          livePostedMonths: [
+            { month: '2026-01-01', amount: '1000000' },
+            { month: '2026-02-01', amount: '1000000' },
+          ],
+        }),
+        // Disposed in 2026-02 with executed disposal voucher -> derecognized on GL, excluded in 2026-03
+        makeAsset({
+          id: '0190a000-0000-7000-8000-000000000062',
+          name: 'Disposed Truck',
+          cost: '12000000',
+          startMonth: '2026-01-01',
+          months: 12,
+          endedMonth: '2026-02-01',
+          disposalExecuted: true,
+          livePostedMonths: [
+            { month: '2026-01-01', amount: '1000000' },
+            { month: '2026-02-01', amount: '1000000' },
+          ],
+        }),
+        // Future-start asset (starts 2026-05) -> not in service in 2026-03
+        makeAsset({
+          id: '0190a000-0000-7000-8000-000000000063',
+          name: 'Future Server',
+          cost: '50000000',
+          startMonth: '2026-05-01',
+          months: 36,
+          livePostedMonths: [],
+        }),
+      ],
+    });
+
+    expect(summary.items).toHaveLength(1);
+    expect(summary.items[0]?.name).toBe('Active Printer');
+    expect(summary.totalCost).toBe('12000000');
+    expect(summary.openingNbv).toBe('10000000');
+    expect(summary.dueMonthlyCharge).toBe('1000000');
+    expect(summary.closingNbv).toBe('9000000');
+
+    const csv = buildDepreciationWorkpaperCsv(summary);
+    expect(csv).not.toContain('Disposed Truck');
+    expect(csv).not.toContain('Future Server');
+    expect(csv).toContain('2026-03,TOTAL,,,,,,,,,12000000,2000000,10000000,1000000,0,3000000,9000000,VND,');
+  });
+
+  it('keeps past-useful-life assets with positive opening NBV as not_due with unposted_prior_month_gap instead of fully_amortized', () => {
+    const summary = buildDepreciationPreflight({
+      month: '2026-04',
+      currency: 'VND',
+      assets: [
+        makeAsset({
+          id: '0190a000-0000-7000-8000-000000000071',
+          kind: 'prepaid_cost',
+          name: 'Unposted Q1 Subscription',
+          assetAccount: '242',
+          accumulatedAccount: null,
+          cost: '3000000',
+          startMonth: '2026-01-01',
+          months: 3,
+          livePostedMonths: [],
+        }),
+      ],
+    });
+
+    expect(summary.fullyAmortizedCount).toBe(0);
+    expect(summary.items[0]?.status).toBe('not_due');
+    expect(summary.items[0]?.openingNbv).toBe('3000000');
+    expect(summary.items[0]?.anomalyCodes).toEqual(['unposted_prior_month_gap']);
+    expect(summary.anomalies).toEqual([
+      expect.objectContaining({
+        code: 'unposted_prior_month_gap',
+        missingMonths: ['2026-01', '2026-02', '2026-03'],
+      }),
+    ]);
+  });
 });
