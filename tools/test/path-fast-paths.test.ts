@@ -39,6 +39,7 @@ describe('marketing site path classifier (#11457)', () => {
       'tools/ci/docker-hub-mirror.sh',
       'tools/ci/path-fast-paths.mjs',
       'tools/ci/docs-only.mjs',
+      'tools/ci/ci-scope.mjs',
     ]) {
       expect(affectsWeb(path), path).toBe(true);
     }
