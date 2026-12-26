@@ -365,6 +365,22 @@ suite('org purge on PostgreSQL (#1024)', () => {
          VALUES ($1, $2, $3, $4, 'hop-dong.pdf', 'application/pdf', $5, $6, $7)`,
         [org.orgId, noteAttachmentId, privateNote, owner, noteAttachmentBytes.byteLength, 'c'.repeat(64), noteAttachmentKey],
       );
+      // Vy chat attachment (#13114): its row goes before member_coworker_thread and its blob, under coworker/<org>/<sha256>, in the same command.
+      const coworkerThreadId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.member_coworker_thread (org_id, id, member_user_id, coworker_key, external_agent_id, external_session_id, title)
+         VALUES ($1, $2, $3, 'gm', 'ext-agent-purge', $4, 'Purge thread')`,
+        [org.orgId, coworkerThreadId, owner, `ext-sess-purge-${tag}`],
+      );
+      const coworkerAttachmentSha = 'd'.repeat(64);
+      const coworkerAttachmentKey = `coworker/${org.orgId}/${coworkerAttachmentSha}`;
+      const coworkerAttachmentBytes = new TextEncoder().encode(`%PDF-1.4 vy-${tag}`);
+      store.blobs.set(coworkerAttachmentKey, coworkerAttachmentBytes);
+      await c.query(
+        `INSERT INTO ludy_kernel.member_coworker_attachment (org_id, thread_id, member_user_id, coworker_key, storage_key, generation, sha256, filename, content_type, size_bytes, extraction_kind, extraction_status, extracted_text, expires_at)
+         VALUES ($1, $2, $3, 'gm', $4, 'content:' || $5, $5, 'vy-chat.pdf', 'application/pdf', $6, 'pdf_pages_text', 'ready', 'Purge text', now() + interval '30 days')`,
+        [org.orgId, coworkerThreadId, owner, coworkerAttachmentKey, coworkerAttachmentSha, coworkerAttachmentBytes.byteLength],
+      );
       // The people payroll is run for (#2530): an employee, an append-only employment row and a dependent, all deleted with the org (the employment through its own guard).
       const employee = (await c.query<{ id: string }>(`INSERT INTO ludy_hr.payroll_employee (org_id, display_name) VALUES ($1, 'Nhân viên') RETURNING id`, [org.orgId])).rows[0]?.id;
       await c.query(`INSERT INTO ludy_hr.payroll_employment (org_id, employee_id, effective_from, contract_type, region, base_wage) VALUES ($1, $2, '2026-01-01', 'indefinite', 'I', 1000000)`, [org.orgId, employee]);
@@ -376,7 +392,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
         [org.orgId, run, employee],
       );
       await c.query(`UPDATE ludy_hr.payroll_run SET status = 'approved', approved_at = now(), approved_by = $2, approval = '{}'::jsonb WHERE id = $1`, [run, owner]);
-      return { stray, position, parent, pinned, free, ledgerParty, imageKey, pendingKey, einvoiceDraft, noteAttachmentKey, reversalProposal, expiredReversal, rejectedReversal };
+      return { stray, position, parent, pinned, free, ledgerParty, imageKey, pendingKey, einvoiceDraft, noteAttachmentKey, coworkerAttachmentKey, reversalProposal, expiredReversal, rejectedReversal };
     });
     // The first step, draft to submitting, is a person's approved issue (finance-einvoice-issue.db.test.ts); here it is set up as the database owner with the triggers off.
     await admin(async (c) => {
@@ -597,6 +613,11 @@ suite('org purge on PostgreSQL (#1024)', () => {
     expect(after['ludy_notes.attachment'] ?? 0).toBe(0);
     expect(store.blobs.has(s.noteAttachmentKey)).toBe(false);
     expect(store.blobs.has(other.noteAttachmentKey)).toBe(true);
+    // A Vy chat attachment (#13114): its row and its coworker/<org>/<sha256> blob go in the same command, and the other org's stay.
+    expect(before['ludy_kernel.member_coworker_attachment']).toBe(1);
+    expect(after['ludy_kernel.member_coworker_attachment'] ?? 0).toBe(0);
+    expect(store.blobs.has(s.coworkerAttachmentKey)).toBe(false);
+    expect(store.blobs.has(other.coworkerAttachmentKey)).toBe(true);
     // The booked party and the one only a ledger line names stay, anonymized; the stray one is deleted.
     expect(after['ludy_kernel.party']).toBe(2);
     expect(
@@ -668,7 +689,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
       detail: {
         reason: 'Owner left, export downloaded',
         minDays: 30,
-        blobs: { deleted: 3, held: 0 },
+        blobs: { deleted: 4, held: 0 },
         counts: {
           deleted: expect.objectContaining({
             'ludy_kernel.conversation_attachment': 2,
@@ -876,13 +897,13 @@ suite('org purge on PostgreSQL (#1024)', () => {
     try {
       const { code, out } = await run(s.org.slug);
       expect(code).toBe(0);
-      // The org's customer image (CV5c) and its note attachment (#3561) are deleted, the held file's blob is not.
-      expect(out).toContain('blobs deleted 2, held 1 (under a retention hold, left in place)');
+      // The org's customer image (CV5c), note attachment (#3561), and Vy chat attachment (#13114) are deleted, the held file's blob is not.
+      expect(out).toContain('blobs deleted 3, held 1 (under a retention hold, left in place)');
     } finally {
       held = null;
     }
     expect(store.blobs.has(s.loose.storageKey)).toBe(true);
-    expect((await purgeAudits(s.org.orgId))[0]?.detail).toMatchObject({ blobs: { deleted: 2, held: 1 } });
+    expect((await purgeAudits(s.org.orgId))[0]?.detail).toMatchObject({ blobs: { deleted: 3, held: 1 } });
   });
 
   it('keeps an attached original XML file and its blob when the org is purged (#2334)', async () => {

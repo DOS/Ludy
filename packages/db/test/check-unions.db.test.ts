@@ -15,6 +15,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '../src/migrate.ts';
 import {
   ACTOR_ORIGINS,
+  COWORKER_ATTACHMENT_EXTRACTION_STATUSES,
+  COWORKER_ATTACHMENT_KEYS,
   AD_STYLE_CTA_STYLES,
   AD_STYLE_HEADLINE_LENGTHS,
   AD_STYLE_TONES,
@@ -1462,6 +1464,8 @@ const UNIONS = unions({
   'ludy_kernel.agent.kind': AGENT_KINDS,
   'ludy_kernel.agent.status': AGENT_STATUSES,
   'ludy_kernel.member_permission_override.permission': MEMBER_PERMISSION_OVERRIDE_PERMISSIONS,
+  'ludy_kernel.member_coworker_attachment.coworker_key': COWORKER_ATTACHMENT_KEYS,
+  'ludy_kernel.member_coworker_attachment.extraction_status': COWORKER_ATTACHMENT_EXTRACTION_STATUSES,
   'ludy_kernel.member_coworker_thread.coworker_key': ORG_COWORKER_KEYS,
   'ludy_kernel.org_coworker_entitlement.coworker_key': ORG_COWORKER_KEYS,
   'ludy_kernel.org_coworker_entitlement.status': ORG_COWORKER_ENTITLEMENT_STATUSES,

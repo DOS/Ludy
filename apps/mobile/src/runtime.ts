@@ -90,6 +90,13 @@ import {
   type TeamworkEquipmentQueue,
 } from './screens/teamwork/equipment-model.ts';
 import {
+  bindDrawingsSessionWipe,
+  createTeamworkDrawingsCache,
+  createTeamworkDrawingsQueue,
+  type TeamworkDrawingsCache,
+  type TeamworkDrawingsQueue,
+} from './screens/teamwork/drawings-model.ts';
+import {
   bindFieldOpsCacheSessionWipe,
   createTeamworkFieldOpsCache,
   type TeamworkFieldOpsCache,
@@ -213,6 +220,10 @@ export const teamworkPunchHandoverQueue: TeamworkPunchHandoverQueue =
   createTeamworkPunchHandoverQueue(secureKeyValue);
 export const teamworkEquipmentQueue: TeamworkEquipmentQueue =
   createTeamworkEquipmentQueue(secureKeyValue);
+export const teamworkDrawingsCache: TeamworkDrawingsCache =
+  createTeamworkDrawingsCache(secureKeyValue);
+export const teamworkDrawingsQueue: TeamworkDrawingsQueue =
+  createTeamworkDrawingsQueue(secureKeyValue);
 export const teamworkPhotoQueue: TeamworkPhotoQueue = createTeamworkPhotoQueue(secureKeyValue);
 export const teamworkTimeQueue: TeamworkTimeQueue = createTeamworkTimeQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
@@ -417,6 +428,8 @@ bindPunchHandoverQueueSessionWipe(session, teamworkPunchHandoverQueue, () => {
 bindEquipmentQueueSessionWipe(session, teamworkEquipmentQueue, () => {
   sharedEquipmentIdempotencyStore.clearAll();
 });
+
+bindDrawingsSessionWipe(session, teamworkDrawingsCache, teamworkDrawingsQueue);
 
 // What the phone keeps of a recording once the queue is done with it: failed entries expire after 7 days, and a file no entry names goes after a grace period (#5867).
 export const meetingRecordingSweeper: RecordingSweeper = createRecordingSweeper({
