@@ -132,6 +132,48 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     expect(await violations(), path).toEqual([]);
   }
 
+  // Messenger UX & Dialog zero-shift regression checks (#13119) on desktop 1440px.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/${slug}/messenger`);
+  await page.waitForLoadState('networkidle');
+  await expect(desktopSidebar).toHaveCount(0);
+
+  // Opening Create Channel <Dialog> produces 0px horizontal shift on #root and the topbar notification button.
+  const rootWidthBefore = await page.evaluate(() => document.getElementById('root')?.getBoundingClientRect().width ?? 0);
+  const notifXBefore = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
+  await page.getByTestId('messenger-create-channel-btn').click();
+  await expect(page.getByTestId('messenger-create-channel-dialog')).toBeVisible();
+  const rootWidthOpen = await page.evaluate(() => document.getElementById('root')?.getBoundingClientRect().width ?? 0);
+  const notifXOpen = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
+  expect(Math.abs(rootWidthOpen - rootWidthBefore)).toBeLessThanOrEqual(0.5);
+  expect(notifXOpen).toBe(notifXBefore);
+
+  // Modern channel naming: natural names ("BD", "Kế toán"), case-insensitive duplicate rejection, accent-insensitive search.
+  await page.getByTestId('messenger-create-channel-name').fill('BD');
+  await page.getByTestId('messenger-create-channel-submit').click();
+  await expect(page.getByTestId('messenger-create-channel-dialog')).toBeHidden();
+  await page.getByTestId('messenger-create-channel-btn').click();
+  await page.getByTestId('messenger-create-channel-name').fill('bd');
+  await page.getByTestId('messenger-create-channel-submit').click();
+  await expect(page.getByTestId('messenger-create-channel-dialog')).toContainText('đã tồn tại');
+  await page.getByTestId('messenger-create-channel-name').fill('Kế toán');
+  await page.getByTestId('messenger-create-channel-submit').click();
+  await expect(page.getByTestId('messenger-create-channel-dialog')).toBeHidden();
+  await page.getByTestId('messenger-channel-search').fill('ke toan');
+  await expect(page.getByTestId('messenger-channel-sidebar')).toContainText('Kế toán');
+  await page.getByTestId('messenger-channel-search').fill('');
+
+  // Secondary/admin channel actions live inside the clean `...` overflow menu rather than cluttering the toolbar.
+  await expect(page.getByTestId('messenger-channel-webhooks-trigger')).toHaveCount(0);
+  await expect(page.getByTestId('messenger-channel-vy-packager-trigger')).toHaveCount(0);
+  const channelMenuBtn = page.getByTestId('messenger-channel-actions-menu-trigger');
+  await expect(channelMenuBtn).toBeVisible();
+  await channelMenuBtn.click();
+  await expect(page.getByTestId('messenger-channel-vy-packager-trigger')).toContainText('Tóm tắt thành công việc');
+  await expect(page.getByTestId('messenger-channel-save-note-trigger')).toBeVisible();
+  await expect(page.getByTestId('messenger-channel-webhooks-trigger')).toBeVisible();
+  await page.keyboard.press('Escape');
+
   // Back to the home screen: some linked screens have their own layout without this sidebar.
   await page.goto('/');
   await account.click();

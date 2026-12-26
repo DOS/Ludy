@@ -65,18 +65,34 @@ function compareChannels(a: MessengerChannelView, b: MessengerChannelView): numb
   return b.lastMessageAt.localeCompare(a.lastMessageAt);
 }
 
+/** Normalizes text for case- and Vietnamese-accent-insensitive search matching. */
+export function normalizeChannelSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+/** Normalizes a channel name for case-insensitive, trimmed-whitespace duplicate checks. */
+export function normalizeChannelNameKey(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+}
+
 /** Partitions channels into team channels, 1:1 DMs, and object-linked threads, filtered by optional query. */
 export function partitionChannels(channels: readonly MessengerChannelView[], query = ''): PartitionedChannels {
-  const needle = query.trim().toLowerCase();
+  const needle = normalizeChannelSearchText(query);
   const teamChannels: MessengerChannelView[] = [];
   const dms: MessengerChannelView[] = [];
   const objectThreads: MessengerChannelView[] = [];
 
   for (const channel of channels) {
     if (needle.length > 0) {
-      const matchesName = channel.name.toLowerCase().includes(needle);
-      const matchesSlug = channel.slug?.toLowerCase().includes(needle) ?? false;
-      const matchesDesc = channel.description.toLowerCase().includes(needle);
+      const matchesName = normalizeChannelSearchText(channel.name).includes(needle);
+      const matchesSlug = channel.slug ? normalizeChannelSearchText(channel.slug).includes(needle) : false;
+      const matchesDesc = normalizeChannelSearchText(channel.description).includes(needle);
       if (!matchesName && !matchesSlug && !matchesDesc) continue;
     }
     if (channel.kind === 'dm') {

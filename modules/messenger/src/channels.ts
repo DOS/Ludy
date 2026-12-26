@@ -327,6 +327,24 @@ export const messengerChannelCreate = defineCommand({
       }
     }
 
+    if (!input.objectType) {
+      const normalizedName = input.name.trim().replace(/\s+/g, ' ').toLowerCase();
+      const duplicate = await ctx.trx
+        .selectFrom('ludy_messenger.channel')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('archived_at', 'is', null)
+        .where('kind', 'in', ['public', 'private'])
+        .where('object_type', 'is', null)
+        .where(
+          sql<boolean>`pg_catalog.lower(pg_catalog.btrim(pg_catalog.regexp_replace(name, '[[:space:]]+', ' ', 'g'))) = ${normalizedName}`,
+        )
+        .executeTakeFirst();
+      if (duplicate) {
+        throw new DomainError('CONFLICT', 409, 'Channel name is already in use');
+      }
+    }
+
     // Insert without RETURNING first so private-channel SELECT RLS is evaluated only after creator membership exists.
     try {
       await ctx.trx
