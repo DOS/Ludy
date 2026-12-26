@@ -1638,7 +1638,7 @@ describe('persistent offline equipment queue, single-flight FIFO flush, and priv
           sizeBytes: JPEG_BYTES.byteLength,
           bytes: JPEG_BYTES,
         },
-        sha256: await computeBytesSha256Hex(JPEG_BYTES, crypto),
+        sha256: await computeBytesSha256Hex(crypto, JPEG_BYTES),
         ambiguousUpload: true,
       },
       { crypto, now: () => 1_700_000_000_000 },
@@ -1764,7 +1764,7 @@ describe('equipment RPC wrappers, list/fence/lock helpers, and label coverage', 
           category: asset.category,
           ownershipKind: asset.ownershipKind,
           currency: asset.currency,
-          status: asset.status,
+          status: 'available',
         })
       ).ok,
     ).toBe(true);
