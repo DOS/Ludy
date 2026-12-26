@@ -41,17 +41,21 @@ interface SentMessage {
   content: Array<{ type: string; text?: string; image_url?: { url: string; detail: string } }>;
 }
 
-function setup(options: { visionEnabled?: boolean; statuses?: number[]; onMessage?: () => void } = {}) {
+function setup(options: { visionEnabled?: boolean; tokenStatus?: number; statuses?: number[]; onMessage?: () => void } = {}) {
   const sent: SentMessage[] = [];
   const admitted: AiCall[] = [];
   const recorded: AiUsage[] = [];
   let released = 0;
+  let tokenCalls = 0;
   const statuses = [...(options.statuses ?? [])];
   const client = createExternalAgentHttpClient(
     { gatewayUrl: 'https://gateway.example.test', clientId: 'c1', keyId: 'k1', privateKeyPem: privateKey, visionEnabled: options.visionEnabled },
     {
       fetch: async (input, init) => {
-        if (String(input).endsWith('/v1/apps/oauth/token')) return new Response(JSON.stringify({ access_token: 'tok', expires_in: 300 }));
+        if (String(input).endsWith('/v1/apps/oauth/token')) {
+          tokenCalls += 1;
+          return new Response(JSON.stringify({ access_token: 'tok', expires_in: 300 }), { status: options.tokenStatus ?? 200 });
+        }
         sent.push({ key: new Headers(init?.headers).get('idempotency-key'), content: (JSON.parse(String(init?.body)) as SentMessage).content });
         options.onMessage?.();
         init?.signal?.throwIfAborted();
@@ -82,7 +86,7 @@ function setup(options: { visionEnabled?: boolean; statuses?: number[]; onMessag
     });
     return events;
   };
-  return { client, send, sent, admitted, recorded, released: () => released };
+  return { client, send, sent, admitted, recorded, released: () => released, tokenCalls: () => tokenCalls };
 }
 
 describe('AGENT_GATEWAY_VISION_ENABLED', () => {
@@ -141,6 +145,12 @@ describe('sendMessage with images', () => {
       await expect(t.send()).rejects.toBeInstanceOf(ExternalAgentHttpError);
       expect(t.sent).toHaveLength(1);
     }
+  });
+
+  it('does not take a refused token request for a refused image', async () => {
+    const t = setup({ visionEnabled: true, tokenStatus: 400 });
+    await expect(t.send()).rejects.toMatchObject({ name: 'ExternalAgentHttpError', status: 400 });
+    expect([t.tokenCalls(), t.sent.length, t.admitted.length]).toEqual([1, 0, 1]);
   });
 
   it('makes no call when the budget is spent, and settles the images of a turn that was stopped', async () => {

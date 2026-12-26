@@ -1014,6 +1014,7 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
         };
 
         const turnSignal = combineSignals(streamTimeoutMs, controller.signal);
+        let imagesSent = false;
         const attempt = async (withImages: boolean, idempotencyKey: string) => {
           const content: unknown[] = [{ type: 'text', text: withImages ? input.text : plainText }];
           if (withImages) {
@@ -1045,7 +1046,12 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
                 wake();
               },
               cleanSessionId,
-              withImages ? sent : undefined,
+              withImages
+                ? () => {
+                    imagesSent = true;
+                    sent();
+                  }
+                : undefined,
             ),
             undefined,
             expected,
@@ -1057,7 +1063,8 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
           try {
             await attempt(true, input.idempotencyKey);
           } catch (error: unknown) {
-            const refused = error instanceof ExternalAgentHttpError && IMAGE_PART_REFUSALS.has(error.status);
+            // Only a refusal of the message itself: a sign-in that failed before it went out says nothing about the images.
+            const refused = imagesSent && error instanceof ExternalAgentHttpError && IMAGE_PART_REFUSALS.has(error.status);
             if (!refused || turnSignal.aborted) throw error;
             console.warn(`[external-agent] the gateway refused a message with images (HTTP ${error.status}); sending it as text`);
             // Another body needs another key. It is derived from the caller's, so a retried turn is still sent once.
