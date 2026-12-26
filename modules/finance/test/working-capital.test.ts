@@ -4,13 +4,19 @@
 import { describe, expect, it } from 'vitest';
 import { zFinanceWorkingCapitalOut } from '@ludy/kernel-contract';
 import {
+  WORKING_CAPITAL_TOP_ACTION_MAX,
   WORKING_CAPITAL_WATCHLIST_MAX,
   buildConcentrationMetric,
+  buildTopSlowPayingCustomers,
+  buildTopUpcomingSupplierPayables,
+  buildWorkingCapitalExecutiveCsv,
   buildWorkingCapitalWorkbench,
+  computeCashConversionCycleDays,
   computeWorkingCapitalRatios,
   daysInclusive,
   effectiveFlowTo,
   isPeriodNotStarted,
+  sanitizeExecutiveCsvCell,
   type BuildWorkingCapitalWorkbenchInput,
 } from '../src/domain/working-capital.ts';
 
@@ -343,5 +349,141 @@ describe('working-capital domain engine (#10960)', () => {
     expect(fractional.watchlist[0]!.periodCogs).toBe('41.6667');
     expect(fractional.watchlist[0]!.grossProfit).toBe('99958.3333');
     expect(() => zFinanceWorkingCapitalOut.parse(fractional)).not.toThrow();
+  });
+
+  it('computes DIO and Cash Conversion Cycle (CCC) with decimal.js and zero-denominator safety (#13050)', () => {
+    // Trading SME: DIO = 40M / 80M * 30 = 15.0, DSO = 45.0, DPO = 22.5 -> CCC = 37.5
+    const trading = computeWorkingCapitalRatios({
+      closingAr: '150000000',
+      closingAp: '60000000',
+      closingInventory: '40000000',
+      periodRevenue: '100000000',
+      periodCogs: '80000000',
+      periodPurchases: '90000000',
+      periodDays: 30,
+    });
+    expect(trading.closingInventory).toBe('40000000');
+    expect(trading.dioDays).toBe('15.0');
+    expect(trading.dsoDays).toBe('45.0');
+    expect(trading.dpoDays).toBe('22.5');
+    expect(trading.cashConversionCycleDays).toBe('37.5');
+    expect(trading.cccIncludesInventory).toBe(true);
+
+    // Service SME (COGS == 0, purchases > 0): DIO is null, CCC = DSO - DPO = -35.0
+    const service = computeWorkingCapitalRatios({
+      closingAr: '30000000',
+      closingAp: '90000000',
+      closingInventory: '0',
+      periodRevenue: '90000000',
+      periodCogs: '0',
+      periodPurchases: '60000000',
+      periodDays: 30,
+    });
+    expect(service.dioDays).toBeNull();
+    expect(service.cashConversionCycleDays).toBe('-35.0');
+    expect(service.cccIncludesInventory).toBe(false);
+
+    // Zero denominators return null cleanly (zero NaN/Infinity)
+    const zeroDenom = computeWorkingCapitalRatios({
+      closingAr: '50000000',
+      closingAp: '25000000',
+      closingInventory: '10000000',
+      periodRevenue: '0',
+      periodCogs: '0',
+      periodPurchases: '0',
+      periodDays: 30,
+    });
+    expect(zeroDenom.dsoDays).toBeNull();
+    expect(zeroDenom.dpoDays).toBeNull();
+    expect(zeroDenom.dioDays).toBeNull();
+    expect(zeroDenom.cashConversionCycleDays).toBeNull();
+    expect(zeroDenom.cccIncludesInventory).toBe(false);
+
+    // Negative closing inventory never produces negative DIO
+    const negInv = computeWorkingCapitalRatios({
+      closingAr: '60000000',
+      closingAp: '30000000',
+      closingInventory: '-5000000',
+      periodRevenue: '60000000',
+      periodCogs: '60000000',
+      periodPurchases: '0',
+      periodDays: 30,
+    });
+    expect(negInv.dioDays).toBeNull();
+    expect(negInv.cashConversionCycleDays).toBe('15.0');
+    expect(negInv.cccIncludesInventory).toBe(false);
+
+    expect(computeCashConversionCycleDays(null, '20.0', '10.0')).toBeNull();
+    expect(computeCashConversionCycleDays('30.0', null, '10.0')).toBeNull();
+    expect(computeCashConversionCycleDays('30.0', '20.0', '10.5')).toBe('20.5');
+  });
+
+  it('ranks Top-5 slow-paying customers and Top-5 upcoming supplier payables deterministically (#13050)', () => {
+    const arInvoices = Array.from({ length: 7 }, (_, idx) => ({
+      partyId: `55555555-5555-4555-8555-${String(idx + 1).padStart(12, '0')}`,
+      partyName: `Customer ${idx + 1}`,
+      amountDue: String((idx + 1) * 10_000_000),
+      daysOverdue: idx === 0 ? 0 : idx * 10,
+    }));
+    const slowPayers = buildTopSlowPayingCustomers(arInvoices);
+    expect(slowPayers).toHaveLength(WORKING_CAPITAL_TOP_ACTION_MAX);
+    expect(slowPayers[0]!.partyName).toBe('Customer 7');
+    expect(slowPayers[0]!.overdueTotal).toBe('70000000');
+    expect(slowPayers[0]!.overdueSharePct).toBe('100.00');
+    expect(slowPayers[0]!.maxDaysOverdue).toBe(60);
+    expect(slowPayers[4]!.partyName).toBe('Customer 3');
+
+    const apInvoices = [
+      { partyId: SUPP_B, partyName: 'Later Vendor', amountDue: '80000000', daysOverdue: -20, dueDate: '2026-08-20' },
+      { partyId: SUPP_A, partyName: 'Urgent Vendor', amountDue: '25000000', daysOverdue: 5, dueDate: '2026-07-26' },
+      { partyId: '33333333-3333-4333-8333-333333333333', partyName: 'Due Today Vendor', amountDue: '15000000', daysOverdue: 0, dueDate: '2026-07-31' },
+    ];
+    const upcoming = buildTopUpcomingSupplierPayables(apInvoices, [
+      { partyId: '33333333-3333-4333-8333-333333333334', partyName: 'Undated Vendor', amount: '99000000' },
+    ]);
+    expect(upcoming.map((r) => r.partyName)).toEqual([
+      'Urgent Vendor',
+      'Due Today Vendor',
+      'Later Vendor',
+      'Undated Vendor',
+    ]);
+    expect(upcoming[0]!.daysUntilDue).toBe(-5);
+    expect(upcoming[0]!.overdueAmount).toBe('25000000');
+    expect(upcoming[1]!.daysUntilDue).toBe(0);
+    expect(upcoming[2]!.daysUntilDue).toBe(20);
+    expect(upcoming[3]!.daysUntilDue).toBeNull();
+  });
+
+  it('builds a formula-safe executive CSV neutralizing injection payloads and raw UUIDs (#13050)', () => {
+    expect(sanitizeExecutiveCsvCell('=CMD|"/C calc"!A0')).toBe('"\'=CMD|""/C calc""!A0"');
+    expect(sanitizeExecutiveCsvCell('  +1+1')).toBe("'  +1+1");
+    expect(sanitizeExecutiveCsvCell('-SUM(A1:A2)')).toBe("'-SUM(A1:A2)");
+    expect(sanitizeExecutiveCsvCell('@evil')).toBe("'@evil");
+
+    const wb = buildWorkingCapitalWorkbench(
+      baseInput({
+        closingInventory: '30000000',
+        periodRevenue: '100000000',
+        periodCogs: '60000000',
+        arInvoices: [
+          { partyId: CUST_A, partyName: '=HYPERLINK("https://evil.test","Click")', amountDue: '40000000', daysOverdue: 35 },
+          { partyId: CUST_B, partyName: CUST_B, amountDue: '10000000', daysOverdue: 15 },
+        ],
+        apInvoices: [
+          { partyId: SUPP_A, partyName: '+Vendor, Inc.', amountDue: '20000000', daysOverdue: -5, dueDate: '2026-08-05', dueDateEstimated: true },
+        ],
+        apEstimatedDueDates: true,
+      }),
+    );
+    expect(() => zFinanceWorkingCapitalOut.parse(wb)).not.toThrow();
+
+    const csv = buildWorkingCapitalExecutiveCsv(wb, 'VND');
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain(`"'=HYPERLINK(""https://evil.test"",""Click"")",40000000`);
+    expect(csv).toContain(`"'+Vendor, Inc.",20000000`);
+    expect(csv).not.toContain(CUST_B);
+    expect(csv).toContain('Unnamed customer');
+    expect(csv).toContain('Cash Conversion Cycle (CCC, days)');
+    expect(csv).toContain('estimated due dates');
   });
 });

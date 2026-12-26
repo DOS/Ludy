@@ -49,11 +49,14 @@ import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.
 import {
   buildCreditWatchlistCsv,
   buildWorkingCapitalAgingCsv,
+  buildWorkingCapitalExecutiveCsv,
   creditWatchlistCsvFilename,
   downloadWorkingCapitalCsv,
   workingCapitalAgingCsvFilename,
+  workingCapitalExecutiveCsvFilename,
   type CreditWatchlistCsvLabels,
   type WorkingCapitalAgingCsvLabels,
+  type WorkingCapitalExecutiveCsvLabels,
 } from '../../lib/working-capital-csv.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, LoadError, MoneyText } from '../ui.tsx';
@@ -155,7 +158,11 @@ export function workingCapitalFingerprint(data: FinanceWorkingCapitalOut): strin
     data.apAging.overdueSharePct,
     data.ratios.dsoDays ?? 'null',
     data.ratios.dpoDays ?? 'null',
+    data.ratios.dioDays ?? 'null',
     data.ratios.netWorkingCapitalGapDays ?? 'null',
+    data.ratios.cashConversionCycleDays ?? 'null',
+    String(data.topSlowPayingCustomers.length),
+    String(data.topUpcomingSupplierPayables.length),
     data.concentration.customerAr.top1SharePct,
     data.concentration.customerAr.top3SharePct,
     data.concentration.customerAr.highConcentration ? '1' : '0',
@@ -683,6 +690,49 @@ export function buildCreditWatchlistCsvLabels(
   };
 }
 
+export function buildWorkingCapitalExecutiveCsvLabels(
+  t: WorkingCapitalTranslator,
+  isGlobal: boolean = false,
+): WorkingCapitalExecutiveCsvLabels {
+  return {
+    headers: {
+      section: t('export.executiveCsv.colSection'),
+      item: t('export.executiveCsv.colItem'),
+      amount: t('export.executiveCsv.colAmount'),
+      daysOrShare: t('export.executiveCsv.colDaysOrShare'),
+      statusOrDue: t('export.executiveCsv.colStatusOrDue'),
+      currency: t('export.executiveCsv.colCurrency'),
+    },
+    sections: {
+      kpi: t('export.executiveCsv.sectionKpi'),
+      slowPayers: t('export.executiveCsv.sectionSlowPayers'),
+      upcomingPayables: t('export.executiveCsv.sectionUpcomingPayables'),
+      metadata: t('export.executiveCsv.sectionMetadata'),
+    },
+    kpis: {
+      period: t('export.executiveCsv.kpiPeriod'),
+      asOf: t('export.executiveCsv.kpiAsOf'),
+      openAr: t(isGlobal ? 'intl.kpi.openAr' : 'kpi.openAr'),
+      openAp: t(isGlobal ? 'intl.kpi.openAp' : 'kpi.openAp'),
+      netArMinusAp: t('export.executiveCsv.kpiNetArMinusAp'),
+      closingInventory: t('export.executiveCsv.kpiClosingInventory'),
+      dsoDays: t('kpi.dso'),
+      dpoDays: t('kpi.dpo'),
+      dioDays: t('export.executiveCsv.kpiDio'),
+      cccDays: t('kpi.ccc'),
+      arOverdue: t('export.executiveCsv.kpiArOverdue'),
+      apOverdue: t('export.executiveCsv.kpiApOverdue'),
+    },
+    unnamedCustomer: t('concentration.unnamedCustomer'),
+    unnamedSupplier: t('concentration.unnamedSupplier'),
+    notAvailable: t('kpi.noData'),
+    cccWithInventoryNote: t('export.executiveCsv.cccWithInventoryNote'),
+    cccServiceNote: t('export.executiveCsv.cccServiceNote'),
+    truncatedNote: t('export.agingCsv.truncatedBody'),
+    estimatedDueDatesNote: t('export.agingCsv.estimatedDueDatesBody'),
+  };
+}
+
 export interface WorkingCapitalWorkbenchProps {
   slug: string;
   legalEntityId?: string | undefined;
@@ -820,6 +870,17 @@ export function WorkingCapitalWorkbench({
     downloadWorkingCapitalCsv(filename, csv);
   };
 
+  const handleExportExecutiveCsv = () => {
+    if (!data || isEmpty) return;
+    const csv = buildWorkingCapitalExecutiveCsv(
+      data,
+      bookCurrency,
+      buildWorkingCapitalExecutiveCsvLabels(t, isGlobal),
+    );
+    const filename = workingCapitalExecutiveCsvFilename(data.period, data.asOf, slug);
+    downloadWorkingCapitalCsv(filename, csv);
+  };
+
   return (
     <section className="space-y-6" data-testid="working-capital-workbench">
       {/* Header & Period Picker */}
@@ -845,6 +906,18 @@ export function WorkingCapitalWorkbench({
           ) : null}
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 gap-1.5 px-3 text-xs"
+            disabled={!canExportAging}
+            onClick={handleExportExecutiveCsv}
+            data-testid="working-capital-export-executive-csv"
+          >
+            <ProjectIcon name="download" className="size-3.5 shrink-0" />
+            <span>{t('export.executiveButton')}</span>
+          </Button>
           <Link
             to="/$slug/stock"
             params={{ slug }}
@@ -1039,52 +1112,57 @@ export function WorkingCapitalWorkbench({
               </p>
             </Card>
 
-            {/* Net Cash-Gap (DSO - DPO) */}
+            {/* Cash Conversion Cycle (CCC = DIO + DSO - DPO, or DSO - DPO for service SMEs) */}
             <Card className="flex flex-col justify-between gap-2 p-4" data-testid="working-capital-kpi-gap">
               <div className="flex items-start justify-between gap-1">
-                <span className="text-xs font-medium text-muted-foreground">{t('kpi.cashGap')}</span>
-                <InfoPopover label={t('kpi.cashGap')} title={t('kpi.cashGap')}>
-                  <p>{t('kpi.cashGapInfo')}</p>
+                <span className="text-xs font-medium text-muted-foreground">{t('kpi.ccc')}</span>
+                <InfoPopover label={t('kpi.ccc')} title={t('kpi.ccc')}>
+                  <p>{t('kpi.cccInfo')}</p>
                 </InfoPopover>
               </div>
               <p
                 className={cn(
                   'text-xl font-semibold tabular-nums',
-                  data.ratios.netWorkingCapitalGapDays === null
+                  data.ratios.cashConversionCycleDays === null
                     ? 'text-muted-foreground'
-                    : isPositiveDecimal(data.ratios.netWorkingCapitalGapDays)
+                    : isPositiveDecimal(data.ratios.cashConversionCycleDays)
                       ? 'text-warning'
-                      : isNegativeDecimal(data.ratios.netWorkingCapitalGapDays)
+                      : isNegativeDecimal(data.ratios.cashConversionCycleDays)
                         ? 'text-success'
                         : 'text-foreground',
                 )}
+                data-testid="working-capital-kpi-ccc"
               >
-                {data.ratios.netWorkingCapitalGapDays === null
+                {data.ratios.cashConversionCycleDays === null
                   ? t('kpi.noData')
-                  : isPositiveDecimal(data.ratios.netWorkingCapitalGapDays)
+                  : isPositiveDecimal(data.ratios.cashConversionCycleDays)
                     ? t('kpi.signedDaysPositive', {
-                        days: formatDecimal(data.ratios.netWorkingCapitalGapDays, locale, 1),
+                        days: formatDecimal(data.ratios.cashConversionCycleDays, locale, 1),
                       })
-                    : isNegativeDecimal(data.ratios.netWorkingCapitalGapDays)
+                    : isNegativeDecimal(data.ratios.cashConversionCycleDays)
                       ? t('kpi.signedDaysNegative', {
                           days: formatDecimal(
-                            data.ratios.netWorkingCapitalGapDays.replace(/^-/, ''),
+                            data.ratios.cashConversionCycleDays.replace(/^-/, ''),
                             locale,
                             1,
                           ),
                         })
                       : t('kpi.daysValue', {
-                          days: formatDecimal(data.ratios.netWorkingCapitalGapDays, locale, 1),
+                          days: formatDecimal(data.ratios.cashConversionCycleDays, locale, 1),
                         })}
               </p>
               <p className="text-xs text-subtle-foreground">
-                {data.ratios.netWorkingCapitalGapDays === null
+                {data.ratios.cashConversionCycleDays === null
                   ? t('kpi.noDataHint')
-                  : isPositiveDecimal(data.ratios.netWorkingCapitalGapDays)
-                    ? t('kpi.cashGapFunding')
-                    : isNegativeDecimal(data.ratios.netWorkingCapitalGapDays)
-                      ? t('kpi.cashGapFloat')
-                      : t('kpi.cashGapBalanced')}
+                  : data.ratios.cccIncludesInventory && data.ratios.dioDays !== null
+                    ? t('kpi.cccBasisWithDio', {
+                        dio: formatDecimal(data.ratios.dioDays, locale, 1),
+                      })
+                    : isPositiveDecimal(data.ratios.cashConversionCycleDays)
+                      ? t('kpi.cashGapFunding')
+                      : isNegativeDecimal(data.ratios.cashConversionCycleDays)
+                        ? t('kpi.cashGapFloat')
+                        : t('kpi.cashGapBalanced')}
               </p>
             </Card>
           </div>
@@ -1113,6 +1191,241 @@ export function WorkingCapitalWorkbench({
               {commentaryText}
             </p>
           </ProposalSurface>
+
+          {/* 2.5 Prioritized Overdue Cash-Action Hub: Top-5 Slow-Paying Customers & Top-5 Upcoming Supplier Payables */}
+          <section className="space-y-3" data-testid="working-capital-cash-action-hub">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">{t('actionHub.sectionTitle')}</h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">{t('actionHub.sectionSubtitle')}</p>
+            </div>
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+              {/* Top-5 Slow-Paying Customers */}
+              <Card
+                className="flex h-full flex-col justify-between gap-3 p-4"
+                data-testid="working-capital-top-slow-payers"
+              >
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <h4 className="text-sm font-semibold text-foreground">
+                        {t('actionHub.slowPayersTitle')}
+                      </h4>
+                      <p className="text-xs text-muted-foreground">
+                        {t(isGlobal ? 'intl.actionHub.slowPayersSubtitle' : 'actionHub.slowPayersSubtitle')}
+                      </p>
+                    </div>
+                    <Badge
+                      variant={data.topSlowPayingCustomers.length > 0 ? 'warning' : 'success'}
+                      className={WRAP_BADGE_CLASS}
+                    >
+                      {t('actionHub.countBadge', { count: String(data.topSlowPayingCustomers.length) })}
+                    </Badge>
+                  </div>
+
+                  {data.topSlowPayingCustomers.length === 0 ? (
+                    <p className="text-xs text-muted-foreground" data-testid="working-capital-top-slow-payers-empty">
+                      {t('actionHub.slowPayersEmpty')}
+                    </p>
+                  ) : (
+                    <ol className="divide-y divide-border">
+                      {data.topSlowPayingCustomers.map((row, idx) => {
+                        const displayName = resolvePartyDisplayName(
+                          row.partyName,
+                          t('concentration.unnamedCustomer'),
+                        );
+                        return (
+                          <li
+                            key={`${row.partyId}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                            data-testid={`working-capital-slow-payer-row-${idx}`}
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="shrink-0 font-mono text-xs text-subtle-foreground">
+                                  {idx + 1}.
+                                </span>
+                                <span className="min-w-0 break-words text-sm font-medium text-foreground">
+                                  {displayName}
+                                </span>
+                              </div>
+                              <p className="text-xs tabular-nums text-muted-foreground">
+                                {t('actionHub.slowPayerMeta', {
+                                  days: String(row.maxDaysOverdue),
+                                  count: String(row.overdueInvoiceCount),
+                                  pct: formatDecimal(row.overdueSharePct, locale, 1),
+                                })}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-2">
+                              <div className="text-right">
+                                <div className="text-sm font-semibold tabular-nums text-destructive">
+                                  <MoneyText>{formatMoney(row.overdueTotal, locale, bookCurrency)}</MoneyText>
+                                </div>
+                                <div className="text-xs tabular-nums text-subtle-foreground">
+                                  {t('watchlist.openArSub', {
+                                    amount: formatMoney(row.totalOpenAr, locale, bookCurrency),
+                                  })}
+                                </div>
+                              </div>
+                              <Link
+                                to="/$slug/payment-reminders"
+                                params={{ slug }}
+                                className={ACTION_LINK_CLASS}
+                                data-testid={`working-capital-slow-payer-remind-${idx}`}
+                              >
+                                <NavIcon name="notifications" className="size-3.5 shrink-0" />
+                                <span>{t('actionHub.remindAction')}</span>
+                              </Link>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                </div>
+
+                <div className="pt-1">
+                  <Link
+                    to="/$slug/payment-reminders"
+                    params={{ slug }}
+                    className={ACTION_LINK_CLASS}
+                    data-testid="working-capital-slow-payers-reminders-link"
+                  >
+                    <NavIcon name="notifications" className="size-3.5 shrink-0" />
+                    <span>
+                      {t(isGlobal ? 'intl.actionHub.openRemindersAction' : 'actionHub.openRemindersAction')}
+                    </span>
+                  </Link>
+                </div>
+              </Card>
+
+              {/* Top-5 Upcoming Supplier Payables */}
+              <Card
+                className="flex h-full flex-col justify-between gap-3 p-4"
+                data-testid="working-capital-top-upcoming-payables"
+              >
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <h4 className="text-sm font-semibold text-foreground">
+                        {t('actionHub.upcomingPayablesTitle')}
+                      </h4>
+                      <p className="text-xs text-muted-foreground">
+                        {t('actionHub.upcomingPayablesSubtitle')}
+                      </p>
+                    </div>
+                    <Badge variant="secondary" className={WRAP_BADGE_CLASS}>
+                      {t('actionHub.countBadge', { count: String(data.topUpcomingSupplierPayables.length) })}
+                    </Badge>
+                  </div>
+
+                  {data.topUpcomingSupplierPayables.length === 0 ? (
+                    <p
+                      className="text-xs text-muted-foreground"
+                      data-testid="working-capital-top-upcoming-payables-empty"
+                    >
+                      {t('actionHub.upcomingPayablesEmpty')}
+                    </p>
+                  ) : (
+                    <ol className="divide-y divide-border">
+                      {data.topUpcomingSupplierPayables.map((row, idx) => {
+                        const displayName = resolvePartyDisplayName(
+                          row.partyName,
+                          t('concentration.unnamedSupplier'),
+                        );
+                        const hasSearchableName =
+                          Boolean(row.partyName?.trim()) && !UUID_PATTERN.test(row.partyName?.trim() ?? '');
+                        const dueBadgeVariant: 'destructive' | 'warning' | 'secondary' | 'outline' =
+                          row.daysUntilDue === null
+                            ? 'outline'
+                            : row.daysUntilDue < 0
+                              ? 'destructive'
+                              : row.daysUntilDue <= 7
+                                ? 'warning'
+                                : 'secondary';
+                        const dueBadgeLabel =
+                          row.daysUntilDue === null
+                            ? t('actionHub.dueUndated')
+                            : row.daysUntilDue < 0
+                              ? t('actionHub.dueOverdue', { days: String(Math.abs(row.daysUntilDue)) })
+                              : row.daysUntilDue === 0
+                                ? t('actionHub.dueToday')
+                                : t('actionHub.dueInDays', { days: String(row.daysUntilDue) });
+
+                        return (
+                          <li
+                            key={`${row.partyId}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                            data-testid={`working-capital-upcoming-payable-row-${idx}`}
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="shrink-0 font-mono text-xs text-subtle-foreground">
+                                  {idx + 1}.
+                                </span>
+                                <span className="min-w-0 break-words text-sm font-medium text-foreground">
+                                  {displayName}
+                                </span>
+                                <Badge variant={dueBadgeVariant} className={WRAP_BADGE_CLASS}>
+                                  {dueBadgeLabel}
+                                </Badge>
+                              </div>
+                              <p className="text-xs tabular-nums text-muted-foreground">
+                                {row.earliestDueDate !== null
+                                  ? t('actionHub.upcomingPayableMeta', {
+                                      date: formatDate(row.earliestDueDate, locale),
+                                      count: String(row.openInvoiceCount),
+                                    })
+                                  : t('actionHub.upcomingPayableUndatedMeta', {
+                                      count: String(row.openInvoiceCount),
+                                    })}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-2">
+                              <div className="text-right">
+                                <div className="text-sm font-semibold tabular-nums text-foreground">
+                                  <MoneyText>{formatMoney(row.totalOpenAp, locale, bookCurrency)}</MoneyText>
+                                </div>
+                                {!isZeroMoney(row.dueSoonAmount) && (
+                                  <div className="text-xs tabular-nums text-subtle-foreground">
+                                    {t('actionHub.dueSoonSub', {
+                                      amount: formatMoney(row.dueSoonAmount, locale, bookCurrency),
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                              <Link
+                                to="/$slug/vendors"
+                                params={{ slug }}
+                                search={hasSearchableName ? { q: displayName } : {}}
+                                className={ACTION_LINK_CLASS}
+                                data-testid={`working-capital-upcoming-payable-pay-${idx}`}
+                              >
+                                <NavIcon name="vendors" className="size-3.5 shrink-0" />
+                                <span>{t('actionHub.payAction')}</span>
+                              </Link>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                </div>
+
+                <div className="pt-1">
+                  <Link
+                    to="/$slug/vendors"
+                    params={{ slug }}
+                    className={ACTION_LINK_CLASS}
+                    data-testid="working-capital-upcoming-payables-advisor-link"
+                  >
+                    <NavIcon name="vendors" className="size-3.5 shrink-0" />
+                    <span>{t('actionHub.openAdvisorAction')}</span>
+                  </Link>
+                </div>
+              </Card>
+            </div>
+          </section>
 
           {/* 3. Visual AR vs AP Aging Breakdown */}
           <section className="space-y-3" data-testid="working-capital-aging-section">

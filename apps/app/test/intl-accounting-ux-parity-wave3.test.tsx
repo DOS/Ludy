@@ -344,6 +344,7 @@ function makeWorkingCapitalFixture(regime: FinanceWorkingCapitalOut['regime']): 
       periodDays: 25,
       closingAr: '20500',
       closingAp: '10000',
+      closingInventory: '3800',
       netArMinusAp: '10500',
       periodRevenue: '15000',
       periodCogs: '9500',
@@ -352,7 +353,10 @@ function makeWorkingCapitalFixture(regime: FinanceWorkingCapitalOut['regime']): 
       dpoDenominatorSource: 'cogs',
       dsoDays: '34.2',
       dpoDays: '26.3',
+      dioDays: '10.0',
       netWorkingCapitalGapDays: '7.9',
+      cashConversionCycleDays: '17.9',
+      cccIncludesInventory: true,
     },
     concentration: {
       customerAr: {
@@ -433,6 +437,30 @@ function makeWorkingCapitalFixture(regime: FinanceWorkingCapitalOut['regime']): 
       marginPressureCount: 1,
       criticalCount: 1,
     },
+    topSlowPayingCustomers: [
+      {
+        partyId: '0190a000-0000-7000-8000-000000000101',
+        partyName: 'Northwind Trading LLC',
+        totalOpenAr: '11275',
+        overdueTotal: '6000',
+        overdueSharePct: '53.22',
+        maxDaysOverdue: 45,
+        overdueInvoiceCount: 1,
+      },
+    ],
+    topUpcomingSupplierPayables: [
+      {
+        partyId: '0190a000-0000-7000-8000-000000000201',
+        partyName: 'Contoso Logistics',
+        totalOpenAp: '3500',
+        dueSoonAmount: '3500',
+        overdueAmount: '0',
+        earliestDueDate: '2026-12-05',
+        daysUntilDue: 10,
+        openInvoiceCount: 1,
+        dueDateEstimated: false,
+      },
+    ],
     truncated: false,
   };
 }

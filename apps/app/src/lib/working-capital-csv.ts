@@ -69,6 +69,44 @@ export interface CreditWatchlistCsvLabels {
   arScanTruncatedNotice: string;
 }
 
+export interface WorkingCapitalExecutiveCsvLabels {
+  headers: {
+    section: string;
+    item: string;
+    amount: string;
+    daysOrShare: string;
+    statusOrDue: string;
+    currency: string;
+  };
+  sections: {
+    kpi: string;
+    slowPayers: string;
+    upcomingPayables: string;
+    metadata: string;
+  };
+  kpis: {
+    period: string;
+    asOf: string;
+    openAr: string;
+    openAp: string;
+    netArMinusAp: string;
+    closingInventory: string;
+    dsoDays: string;
+    dpoDays: string;
+    dioDays: string;
+    cccDays: string;
+    arOverdue: string;
+    apOverdue: string;
+  };
+  unnamedCustomer: string;
+  unnamedSupplier: string;
+  notAvailable: string;
+  cccWithInventoryNote: string;
+  cccServiceNote: string;
+  truncatedNote: string;
+  estimatedDueDatesNote: string;
+}
+
 /**
  * Escapes a single text CSV cell per RFC 4180 and neutralizes spreadsheet formula injection
  * (`=`, `+`, `-`, `@`, `\t`, `\r` both raw and after leading whitespace).
@@ -326,6 +364,150 @@ export function buildCreditWatchlistCsv(
   return `${CSV_UTF8_BOM}${lines.join('\r\n')}`;
 }
 
+/**
+ * Builds a formula-safe UTF-8 BOM RFC 4180 executive/banker Working Capital CSV
+ * covering DSO/DPO/DIO/CCC KPIs, Top-5 Slow-Paying Customers, Top-5 Upcoming Supplier Payables,
+ * and explicit truncation / estimated-due-date disclosures.
+ */
+export function buildWorkingCapitalExecutiveCsv(
+  data: Pick<
+    FinanceWorkingCapitalOut,
+    | 'period'
+    | 'from'
+    | 'flowTo'
+    | 'asOf'
+    | 'arAging'
+    | 'apAging'
+    | 'ratios'
+    | 'topSlowPayingCustomers'
+    | 'topUpcomingSupplierPayables'
+    | 'truncated'
+  >,
+  bookCurrency: string,
+  labels: WorkingCapitalExecutiveCsvLabels,
+): string {
+  const currency = bookCurrency.trim() || 'VND';
+  const lines: string[] = [
+    [
+      labels.headers.section,
+      labels.headers.item,
+      labels.headers.amount,
+      labels.headers.daysOrShare,
+      labels.headers.statusOrDue,
+      labels.headers.currency,
+    ]
+      .map(sanitizeWorkingCapitalCsvCell)
+      .join(','),
+  ];
+
+  const pushRow = (
+    section: string,
+    item: string,
+    amount: string,
+    daysOrShare: string,
+    statusOrDue: string,
+    rowCurrency: string = currency,
+  ): void => {
+    lines.push(
+      [
+        sanitizeWorkingCapitalCsvCell(section),
+        sanitizeWorkingCapitalCsvCell(item),
+        formatWorkingCapitalDecimalCell(amount),
+        formatWorkingCapitalDecimalCell(daysOrShare),
+        sanitizeWorkingCapitalCsvCell(statusOrDue),
+        sanitizeWorkingCapitalCsvCell(rowCurrency),
+      ].join(','),
+    );
+  };
+
+  pushRow(
+    labels.sections.kpi,
+    labels.kpis.period,
+    '',
+    String(data.ratios.periodDays),
+    `${data.period} (${data.from}..${data.flowTo})`,
+    '',
+  );
+  pushRow(labels.sections.kpi, labels.kpis.asOf, '', '', data.asOf, '');
+  pushRow(labels.sections.kpi, labels.kpis.openAr, data.ratios.closingAr, '', String(data.arAging.openPartyCount), currency);
+  pushRow(labels.sections.kpi, labels.kpis.openAp, data.ratios.closingAp, '', String(data.apAging.openPartyCount), currency);
+  pushRow(labels.sections.kpi, labels.kpis.netArMinusAp, data.ratios.netArMinusAp, '', '', currency);
+  pushRow(labels.sections.kpi, labels.kpis.closingInventory, data.ratios.closingInventory, '', '', currency);
+  pushRow(
+    labels.sections.kpi,
+    labels.kpis.dsoDays,
+    data.ratios.periodRevenue,
+    data.ratios.dsoDays ?? '',
+    data.ratios.dsoDays === null ? labels.notAvailable : '',
+    currency,
+  );
+  pushRow(
+    labels.sections.kpi,
+    labels.kpis.dpoDays,
+    data.ratios.dpoDenominator,
+    data.ratios.dpoDays ?? '',
+    data.ratios.dpoDays === null ? labels.notAvailable : data.ratios.dpoDenominatorSource,
+    currency,
+  );
+  pushRow(
+    labels.sections.kpi,
+    labels.kpis.dioDays,
+    data.ratios.periodCogs,
+    data.ratios.dioDays ?? '',
+    data.ratios.dioDays === null ? labels.notAvailable : '',
+    currency,
+  );
+  pushRow(
+    labels.sections.kpi,
+    labels.kpis.cccDays,
+    '',
+    data.ratios.cashConversionCycleDays ?? '',
+    data.ratios.cashConversionCycleDays === null
+      ? labels.notAvailable
+      : data.ratios.cccIncludesInventory
+        ? labels.cccWithInventoryNote
+        : labels.cccServiceNote,
+    '',
+  );
+  pushRow(labels.sections.kpi, labels.kpis.arOverdue, data.arAging.overdueTotal, data.arAging.overdueSharePct, '', currency);
+  pushRow(labels.sections.kpi, labels.kpis.apOverdue, data.apAging.overdueTotal, data.apAging.overdueSharePct, '', currency);
+
+  for (const row of data.topSlowPayingCustomers) {
+    pushRow(
+      labels.sections.slowPayers,
+      resolveCsvPartyName(row.partyName, labels.unnamedCustomer),
+      row.overdueTotal,
+      row.overdueSharePct,
+      `${row.maxDaysOverdue}d (${row.overdueInvoiceCount})`,
+      currency,
+    );
+  }
+
+  for (const row of data.topUpcomingSupplierPayables) {
+    const dueNote =
+      row.earliestDueDate !== null
+        ? `${row.earliestDueDate} (${row.daysUntilDue ?? 0}d)`
+        : labels.notAvailable;
+    pushRow(
+      labels.sections.upcomingPayables,
+      resolveCsvPartyName(row.partyName, labels.unnamedSupplier),
+      row.totalOpenAp,
+      row.daysUntilDue !== null ? String(row.daysUntilDue) : '',
+      dueNote,
+      currency,
+    );
+  }
+
+  if (data.truncated || data.arAging.truncated || data.apAging.truncated) {
+    pushRow(labels.sections.metadata, labels.sections.metadata, '', '', labels.truncatedNote, '');
+  }
+  if (data.arAging.estimatedDueDates || data.apAging.estimatedDueDates) {
+    pushRow(labels.sections.metadata, labels.sections.metadata, '', '', labels.estimatedDueDatesNote, '');
+  }
+
+  return `${CSV_UTF8_BOM}${lines.join('\r\n')}`;
+}
+
 export function sanitizeCsvFilenameSegment(
   raw: string | null | undefined,
   fallback: string,
@@ -372,6 +554,18 @@ export function creditWatchlistCsvFilename(
   const asOfSegment = sanitizeCsvFilenameSegment(asOf, 'as-of');
   const prefix = slugSegment ? `${slugSegment}-` : '';
   return `${prefix}working-capital-watchlist-${periodSegment}-${asOfSegment}.csv`;
+}
+
+export function workingCapitalExecutiveCsvFilename(
+  period: string,
+  asOf: string,
+  orgSlug?: string,
+): string {
+  const slugSegment = orgSlug ? sanitizeCsvFilenameSegment(orgSlug, '') : '';
+  const periodSegment = sanitizeCsvFilenameSegment(period, 'period');
+  const asOfSegment = sanitizeCsvFilenameSegment(asOf, 'as-of');
+  const prefix = slugSegment ? `${slugSegment}-` : '';
+  return `${prefix}working-capital-executive-${periodSegment}-${asOfSegment}.csv`;
 }
 
 export function downloadWorkingCapitalCsv(filename: string, csvContent: string): void {
