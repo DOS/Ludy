@@ -967,6 +967,22 @@ export const projectMilestoneDelete = defineCommand({
           'Không thể xóa cột mốc đang có đề xuất tạo hóa đơn nháp chờ duyệt hoặc đã duyệt',
         );
       }
+
+      const linkedRfi = await ctx.trx
+        .selectFrom('ludy_projects.project_rfi_submittal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('milestone_id', '=', existing.id)
+        .limit(1)
+        .executeTakeFirst();
+      if (linkedRfi) {
+        throw new DomainError(
+          'PROJECT_MILESTONE_LINKED_TO_RFI',
+          409,
+          'Không thể xóa cột mốc đang được liên kết với phiếu RFI hoặc hồ sơ trình duyệt',
+        );
+      }
     }
 
     await ctx.trx

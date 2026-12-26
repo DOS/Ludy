@@ -1185,12 +1185,12 @@ export const projectsManifest = defineModule({
           'portal_visible',
           'tainted',
           'actor_user_id',
-          'external_actor_email_hash',
           'created_at',
         ],
         {
           body: 'pii',
           external_actor_name: 'pii',
+          external_actor_email_hash: 'sensitive',
         },
       ),
       project_saved_view: columns(

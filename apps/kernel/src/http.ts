@@ -6956,7 +6956,7 @@ export function createHttpApp(deps: HttpDeps) {
           }
           if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
           if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
-          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          if (res.status === 'validation_error') return c.json({ code: res.code, message: res.message }, 422);
           return c.json(res.result, 200);
         } catch (error) {
           return problem(c, error);

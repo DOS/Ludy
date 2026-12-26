@@ -92,10 +92,6 @@ export const PROJECT_RFI_SUBMITTAL_EDITABLE_STATUSES_CONTRACT = [
   'open',
   'in_review',
   'answered',
-  'approved',
-  'approved_with_comments',
-  'revise_resubmit',
-  'rejected',
 ] as const;
 export type ProjectRfiSubmittalEditableStatusContract =
   (typeof PROJECT_RFI_SUBMITTAL_EDITABLE_STATUSES_CONTRACT)[number];
@@ -107,10 +103,6 @@ export const PROJECT_RFI_SUBMITTAL_HANDOFF_STATUSES_CONTRACT = [
   'open',
   'in_review',
   'answered',
-  'approved',
-  'approved_with_comments',
-  'revise_resubmit',
-  'rejected',
 ] as const;
 export type ProjectRfiSubmittalHandoffStatusContract =
   (typeof PROJECT_RFI_SUBMITTAL_HANDOFF_STATUSES_CONTRACT)[number];

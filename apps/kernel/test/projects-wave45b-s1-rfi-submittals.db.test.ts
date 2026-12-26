@@ -3,23 +3,23 @@
 // Project RFI & Submittal Register, Ball-in-Court Tracking, Append-Only Activity Log,
 // and Client Portal Decision HTTP API.
 // Covers:
-//  - Full CRUD & lifecycle: create (auto RFI-001/SUB-001, custom ASCII code, initial question entry,
-//    duplicate code 409, invalid non-ASCII code 422, linked drawing/milestone/task validation & hydration)
+//  - Full CRUD & lifecycle: create (auto RFI-001/SUB-002 with project-wide seq_no, custom ASCII code,
+//    initial question entry, duplicate code 409, linked drawing/milestone/task validation & hydration)
 //  - Update with optimistic concurrency (expectedUpdatedAt -> 409), decimal.js cost impact normalization,
-//    and portal_decision_allowed => portal_visible guard
-//  - Ball-in-court handoff transitions, append-only handoff audit entries, and client sign-off reopening
-//    after revise_resubmit
-//  - Append-only entries (question/clarification/response/internal_note/decision), off-portal decision
-//    recording, internal_note forced portalVisible = false, and draft decision guard
+//    stale cost_impact_currency clearing, decision-status rejection on update/handoff, and audit-safe
+//    status_change entry + decision attribution reset when reopening a decided item
+//  - Drawing & milestone delete 409 guards when linked to an RFI/submittal
+//  - Ball-in-court handoff transitions, append-only handoff entries, and client sign-off reopening
+//  - Append-only entries (question/clarification/response/internal_note), response decision recording
+//    (returning ball to internal), internal_note forced portalVisible = false, and draft decision guard
 //  - Close & void transitions (pre-transition status_change entry + immutable 409 on subsequent writes)
 //  - Bounded list queries (<= 200), server-side filters (kind, status, ballInCourt, discipline,
 //    overdueOnly, portalVisible, linkedDrawingId, search), and summary counters
 //  - RBAC (member allowed, viewer 403, private-project & cross-org isolation)
 //  - Client Portal v2 projection (`rfiSubmittals` hides draft/void/non-visible items and internal notes)
 //    and POST /api/projects/portal/rfi-submittal/decide (x-portal-token header only, query token 400,
-//    opaque 404 for hidden/draft/void, 403 when portalDecisionAllowed = false, optional OTP 401 + HMAC
-//    external_actor_email_hash, 200 tainted portal_decision entry returning ball to internal, replay 409,
-//    and per-IP / per-token-hash 429 rate limits)
+//    opaque 404 for hidden/draft/void, 403 when portalDecisionAllowed = false, optional OTP 401,
+//    200 tainted portal_decision entry returning ball to internal, replay 409, and 429 rate limits)
 //  - Offboarding export (omits external_actor_email_hash), PDPL erasure (redacts active RFI text while
 //    preserving closed/void RFIs and append-only entries), and ludy_kernel.org_purge
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -35,8 +35,9 @@ import {
   type ProjectDrawingCreateResult,
   type ProjectPortalLinkMutateResult,
   type ProjectPortalPublicView,
-  type ProjectRfiSubmittalEntryAddResult,
-  type ProjectRfiSubmittalGetResult,
+  type ProjectPortalRfiSubmittalDecideResult,
+  type ProjectRfiSubmittalDetail,
+  type ProjectRfiSubmittalEntryMutateResult,
   type ProjectRfiSubmittalListResult,
   type ProjectRfiSubmittalMutateResult,
 } from '@ludy/kernel-contract';
@@ -358,7 +359,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     }
   });
 
-  it('creates RFIs & submittals with auto/custom codes, linked references, optimistic updates, handoffs, entries, and close/void immutability', async () => {
+  it('creates RFIs & submittals with auto/custom codes, linked references, optimistic updates, handoffs, entries, delete guards, and close/void immutability', async () => {
     // 1. Auto-numbered RFI with linked drawing, milestone, task, decimal cost impact, and initial question entry
     const rfi1 = (
       await rt.execute<ProjectRfiSubmittalMutateResult>(
@@ -373,16 +374,16 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
           location: 'Tang 1 - Phong khach',
           priority: 'high',
           ballInCourt: 'client',
-          assignedUserId: member.id,
+          assigneeUserId: member.id,
           dueOn: '2026-01-15',
           costImpactAmount: '1500000.5',
           costImpactCurrency: 'VND',
           scheduleImpactDays: 3,
           portalVisible: true,
           portalDecisionAllowed: true,
-          linkedDrawingId: drawingId,
-          linkedMilestoneId: milestoneId,
-          linkedTaskId: taskId,
+          drawingId,
+          milestoneId,
+          taskId,
           initialQuestionBody: 'Xin chu dau tu xac nhan cao do tran 3.05m hay giu 3.2m va doi tuyen ong gio.',
         },
         { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
@@ -393,15 +394,36 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     expect(rfi1.code).toBe('RFI-001');
     expect(rfi1.status).toBe('open');
     expect(rfi1.ballInCourt).toBe('client');
-    expect(rfi1.costImpactAmount).toBe('1500000.50');
+    expect(rfi1.costImpact).toBe(true);
+    expect(rfi1.costImpactAmount).toBe('1500000.5000');
     expect(rfi1.costImpactCurrency).toBe('VND');
     expect(rfi1.scheduleImpactDays).toBe(3);
-    expect(rfi1.linkedDrawingNumber).toBe('A-101');
-    expect(rfi1.linkedMilestoneName).toBe('Moc chot vat lieu');
-    expect(rfi1.linkedTaskTitle).toBe('Chot mau gach lat san');
+    expect(rfi1.drawingNumber).toBe('A-101');
+    expect(rfi1.milestoneName).toBe('Moc chot vat lieu');
+    expect(rfi1.taskTitle).toBe('Chot mau gach lat san');
     expect(rfi1.entryCount).toBe(1);
 
-    // 2. Auto-numbered submittal starts its own seq_no = 1 (SUB-001)
+    // Linked drawing & milestone cannot be deleted while referenced by an RFI -> clean 409 domain errors
+    await expectErrorCode(
+      rt.execute(
+        'projects.drawing.delete',
+        { projectId, drawingId },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'PROJECT_DRAWING_LINKED_TO_RFI',
+      409,
+    );
+    await expectErrorCode(
+      rt.execute(
+        'projects.milestone.delete',
+        { projectId, milestoneId },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'PROJECT_MILESTONE_LINKED_TO_RFI',
+      409,
+    );
+
+    // 2. Auto-numbered submittal allocates project-wide seq_no = 2 (SUB-002)
     const sub1 = (
       await rt.execute<ProjectRfiSubmittalMutateResult>(
         'projects.rfi_submittal.create',
@@ -418,8 +440,8 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
     ).item;
-    expect(sub1.seqNo).toBe(1);
-    expect(sub1.code).toBe('SUB-001');
+    expect(sub1.seqNo).toBe(2);
+    expect(sub1.code).toBe('SUB-002');
     expect(sub1.status).toBe('draft');
 
     // 3. Duplicate code in same project -> 409 PROJECT_RFI_SUBMITTAL_CODE_TAKEN
@@ -438,7 +460,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       409,
     );
 
-    // 4. portalDecisionAllowed = true without portalVisible = true -> 422
+    // 4. portalDecisionAllowed = true without portalVisible = true -> 422 VALIDATION
     await expectErrorCode(
       rt.execute(
         'projects.rfi_submittal.create',
@@ -463,7 +485,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
           projectId: siblingProjectId,
           kind: 'rfi',
           title: 'Lien ket ban ve cheo du an',
-          linkedDrawingId: drawingId,
+          drawingId,
         },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       ),
@@ -482,13 +504,13 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       403,
     );
 
-    // 7. Optimistic concurrency on update
+    // 7. Optimistic concurrency on update + decision status forbidden on update
     const updatedRfi1 = (
       await rt.execute<ProjectRfiSubmittalMutateResult>(
         'projects.rfi_submittal.update',
         {
           projectId,
-          itemId: rfi1.id,
+          rfiSubmittalId: rfi1.id,
           expectedUpdatedAt: rfi1.updatedAt,
           priority: 'urgent',
           costImpactAmount: '2000000',
@@ -497,14 +519,14 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       )
     ).item;
     expect(updatedRfi1.priority).toBe('urgent');
-    expect(updatedRfi1.costImpactAmount).toBe('2000000.00');
+    expect(updatedRfi1.costImpactAmount).toBe('2000000.0000');
 
     await expectErrorCode(
       rt.execute(
         'projects.rfi_submittal.update',
         {
           projectId,
-          itemId: rfi1.id,
+          rfiSubmittalId: rfi1.id,
           expectedUpdatedAt: rfi1.updatedAt,
           priority: 'low',
         },
@@ -514,14 +536,46 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       409,
     );
 
+    // Clearing costImpact clears stale costImpactCurrency cleanly
+    const clearedCostRfi1 = (
+      await rt.execute<ProjectRfiSubmittalMutateResult>(
+        'projects.rfi_submittal.update',
+        {
+          projectId,
+          rfiSubmittalId: rfi1.id,
+          costImpact: false,
+          costImpactAmount: null,
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      )
+    ).item;
+    expect(clearedCostRfi1.costImpact).toBe(false);
+    expect(clearedCostRfi1.costImpactAmount).toBeNull();
+    expect(clearedCostRfi1.costImpactCurrency).toBeNull();
+
+    // Update cannot directly forge decision status ('approved')
+    await expectErrorCode(
+      rt.execute(
+        'projects.rfi_submittal.update',
+        {
+          projectId,
+          rfiSubmittalId: rfi1.id,
+          status: 'approved',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'VALIDATION',
+      422,
+    );
+
     // 8. Cannot record decision on draft submittal -> 409 PROJECT_RFI_SUBMITTAL_DRAFT_DECISION_FORBIDDEN
     await expectErrorCode(
       rt.execute(
         'projects.rfi_submittal.entry_add',
         {
           projectId,
-          itemId: sub1.id,
-          entryKind: 'decision',
+          rfiSubmittalId: sub1.id,
+          entryKind: 'response',
           decision: 'approved',
           body: 'Duyet nhap',
         },
@@ -533,12 +587,12 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
 
     // 9. Handoff sub1 from draft/internal -> in_review/consultant appends handoff entry
     const handedOffSub1 = (
-      await rt.execute<ProjectRfiSubmittalMutateResult>(
+      await rt.execute<ProjectRfiSubmittalEntryMutateResult>(
         'projects.rfi_submittal.handoff',
         {
           projectId,
-          itemId: sub1.id,
-          ballInCourt: 'consultant',
+          rfiSubmittalId: sub1.id,
+          toBallInCourt: 'consultant',
           status: 'in_review',
           note: 'Gui tu van giam sat kiem tra chung chi CO/CQ.',
         },
@@ -548,16 +602,31 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     expect(handedOffSub1.ballInCourt).toBe('consultant');
     expect(handedOffSub1.status).toBe('in_review');
 
-    // 10. Internal note is ALWAYS forced portalVisible = false even if caller passes true
-    const internalEntry = (
-      await rt.execute<ProjectRfiSubmittalEntryAddResult>(
+    // 10. Internal note rejects portalVisible = true via strict Zod validation
+    await expectErrorCode(
+      rt.execute(
         'projects.rfi_submittal.entry_add',
         {
           projectId,
-          itemId: rfi1.id,
+          rfiSubmittalId: rfi1.id,
+          entryKind: 'internal_note',
+          body: 'Khong duoc bat portalVisible tren internal note',
+          portalVisible: true,
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'VALIDATION',
+      422,
+    );
+
+    const internalEntry = (
+      await rt.execute<ProjectRfiSubmittalEntryMutateResult>(
+        'projects.rfi_submittal.entry_add',
+        {
+          projectId,
+          rfiSubmittalId: rfi1.id,
           entryKind: 'internal_note',
           body: 'Chi phi noi bo thuc te thap hon 300k.',
-          portalVisible: true,
         },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
@@ -565,23 +634,23 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     expect(internalEntry.portalVisible).toBe(false);
     expect(internalEntry.tainted).toBe(false);
 
-    // 11. Off-portal decision on sub1 sets decision + answered status + returns ball to internal
-    const decisionRes = await rt.execute<ProjectRfiSubmittalEntryAddResult>(
+    // 11. Off-portal decision via response entry sets status = approved_with_comments + returns ball to internal
+    const decisionRes = await rt.execute<ProjectRfiSubmittalEntryMutateResult>(
       'projects.rfi_submittal.entry_add',
       {
         projectId,
-        itemId: sub1.id,
-        entryKind: 'decision',
-        decision: 'approved_as_noted',
+        rfiSubmittalId: sub1.id,
+        entryKind: 'response',
+        decision: 'approved_with_comments',
         body: 'Duyet mau da nhung yeu cau chong tham 2 lop.',
-        externalActorName: 'Tu van giam sat Minh',
       },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    expect(decisionRes.item.status).toBe('answered');
-    expect(decisionRes.item.decision).toBe('approved_as_noted');
+    expect(decisionRes.item.status).toBe('approved_with_comments');
     expect(decisionRes.item.ballInCourt).toBe('internal');
-    expect(decisionRes.item.decidedByName).toBe('Tu van giam sat Minh');
+    expect(decisionRes.item.decidedByUserId).toBe(owner.id);
+    expect(decisionRes.item.decidedAt).not.toBeNull();
+    expect(decisionRes.entry.decision).toBe('approved_with_comments');
 
     // 12. Close sub1 -> appends status_change entry, locks header & entry log permanently
     const closedSub1 = (
@@ -589,20 +658,21 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
         'projects.rfi_submittal.close',
         {
           projectId,
-          itemId: sub1.id,
+          rfiSubmittalId: sub1.id,
           note: 'Da chot ho so trinh duyet vat lieu.',
         },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
     ).item;
     expect(closedSub1.status).toBe('closed');
+    expect(closedSub1.ballInCourt).toBe('closed');
     expect(closedSub1.closedAt).not.toBeNull();
     expect(closedSub1.closedBy).toBe(owner.id);
 
     await expectErrorCode(
       rt.execute(
         'projects.rfi_submittal.update',
-        { projectId, itemId: sub1.id, title: 'Sua sau khi dong' },
+        { projectId, rfiSubmittalId: sub1.id, title: 'Sua sau khi dong' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       ),
       'PROJECT_RFI_SUBMITTAL_IMMUTABLE',
@@ -611,14 +681,14 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     await expectErrorCode(
       rt.execute(
         'projects.rfi_submittal.entry_add',
-        { projectId, itemId: sub1.id, entryKind: 'clarification', body: 'Them ghi chu sau khi dong' },
+        { projectId, rfiSubmittalId: sub1.id, entryKind: 'clarification', body: 'Them ghi chu sau khi dong' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       ),
       'PROJECT_RFI_SUBMITTAL_IMMUTABLE',
       409,
     );
 
-    // 13. Void a separate RFI -> immutable 409 on subsequent close/handoff
+    // 13. Void a separate RFI -> immutable 409 on subsequent handoff
     const voidTarget = (
       await rt.execute<ProjectRfiSubmittalMutateResult>(
         'projects.rfi_submittal.create',
@@ -629,7 +699,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     const voided = (
       await rt.execute<ProjectRfiSubmittalMutateResult>(
         'projects.rfi_submittal.void',
-        { projectId, itemId: voidTarget.id, reason: 'Trung voi RFI-001' },
+        { projectId, rfiSubmittalId: voidTarget.id, reason: 'Trung voi RFI-001' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
     ).item;
@@ -639,7 +709,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     await expectErrorCode(
       rt.execute(
         'projects.rfi_submittal.handoff',
-        { projectId, itemId: voidTarget.id, ballInCourt: 'design' },
+        { projectId, rfiSubmittalId: voidTarget.id, toBallInCourt: 'design', note: 'Chuyen sau khi huy' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       ),
       'PROJECT_RFI_SUBMITTAL_IMMUTABLE',
@@ -653,12 +723,13 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       { actor: asUser(viewer), orgId },
     );
     expect(allList.items.length).toBe(3);
-    expect(allList.summary.totalCount).toBe(3);
-    expect(allList.summary.rfiCount).toBe(2);
-    expect(allList.summary.submittalCount).toBe(1);
+    expect(allList.canWrite).toBe(false);
+    expect(allList.summary.totalItems).toBe(3);
+    expect(allList.summary.openRfis).toBe(1);
+    expect(allList.summary.openSubmittals).toBe(0);
     expect(allList.summary.closedCount).toBe(1);
     expect(allList.summary.voidCount).toBe(1);
-    expect(allList.summary.ballClientCount).toBe(1);
+    expect(allList.summary.awaitingClient).toBe(1);
     expect(allList.summary.overdueCount).toBeGreaterThanOrEqual(1);
 
     const filteredByDrawing = await rt.query<ProjectRfiSubmittalListResult>(
@@ -666,15 +737,16 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       { projectId, linkedDrawingId: drawingId, ballInCourt: 'client', overdueOnly: true, search: 'cao do' },
       { actor: asUser(member), orgId },
     );
+    expect(filteredByDrawing.canWrite).toBe(true);
     expect(filteredByDrawing.items.map((i) => i.id)).toEqual([rfi1.id]);
 
-    const detail = await rt.query<ProjectRfiSubmittalGetResult>(
+    const detail = await rt.query<ProjectRfiSubmittalDetail>(
       'projects.rfi_submittal.get',
-      { projectId, itemId: sub1.id },
+      { projectId, rfiSubmittalId: sub1.id },
       { actor: asUser(member), orgId },
     );
     expect(detail.item.id).toBe(sub1.id);
-    expect(detail.entries.map((e) => e.entryKind)).toEqual(['handoff', 'decision', 'status_change']);
+    expect(detail.entries.map((e) => e.entryKind)).toEqual(['handoff', 'response', 'status_change']);
 
     // 15. Private project isolation: outsider (not a project member) sees 404
     const privRfi = (
@@ -687,7 +759,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     await expectErrorCode(
       rt.query(
         'projects.rfi_submittal.get',
-        { projectId: privateProjectId, itemId: privRfi.id },
+        { projectId: privateProjectId, rfiSubmittalId: privRfi.id },
         { actor: asUser(outsider), orgId },
       ),
       'PROJECT_NOT_FOUND',
@@ -698,7 +770,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     await expectErrorCode(
       rt.query(
         'projects.rfi_submittal.get',
-        { projectId, itemId: rfi1.id },
+        { projectId, rfiSubmittalId: rfi1.id },
         { actor: asUser(otherOrgOwner), orgId: otherOrgId },
       ),
       'PROJECT_NOT_FOUND',
@@ -740,7 +812,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       'projects.rfi_submittal.entry_add',
       {
         projectId: portalProjId,
-        itemId: signableRfi.id,
+        rfiSubmittalId: signableRfi.id,
         entryKind: 'internal_note',
         body: 'BI MAT NOI BO KHONG HIEN THI PORTAL',
       },
@@ -777,7 +849,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       )
     ).item;
 
-    // Draft RFI (portalVisible = true, status = draft) -> MUST NOT appear on portal
+    // Draft RFI (portalVisible = true, portalDecisionAllowed = false, status = draft) -> MUST NOT appear on portal
     const draftRfi = (
       await rt.execute<ProjectRfiSubmittalMutateResult>(
         'projects.rfi_submittal.create',
@@ -787,7 +859,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
           title: 'RFI nhap',
           status: 'draft',
           portalVisible: true,
-          portalDecisionAllowed: true,
+          portalDecisionAllowed: false,
         },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
@@ -812,33 +884,33 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     // Query-string token -> 400 PORTAL_QUERY_TOKEN_FORBIDDEN; missing header -> opaque 404
     const queryTokenRes = await postRfiDecide(app, {
       query: `?token=${token}`,
-      body: { itemId: signableRfi.id, decision: 'approved', actorName: 'Khach Hang A' },
+      body: { rfiSubmittalId: signableRfi.id, decision: 'approved', externalActorName: 'Khach Hang A' },
     });
     expect(queryTokenRes.status).toBe(400);
     expect(((await queryTokenRes.json()) as { code: string }).code).toBe('PORTAL_QUERY_TOKEN_FORBIDDEN');
 
     const missingHeaderRes = await postRfiDecide(app, {
-      body: { itemId: signableRfi.id, decision: 'approved', actorName: 'Khach Hang A' },
+      body: { rfiSubmittalId: signableRfi.id, decision: 'approved', externalActorName: 'Khach Hang A' },
     });
     expect(missingHeaderRes.status).toBe(404);
 
     // Hidden & draft items -> opaque 404
     const hiddenRes = await postRfiDecide(app, {
       token,
-      body: { itemId: hiddenRfi.id, decision: 'approved', actorName: 'Khach Hang A' },
+      body: { rfiSubmittalId: hiddenRfi.id, decision: 'approved', externalActorName: 'Khach Hang A' },
     });
     expect(hiddenRes.status).toBe(404);
 
     const draftRes = await postRfiDecide(app, {
       token,
-      body: { itemId: draftRfi.id, decision: 'approved', actorName: 'Khach Hang A' },
+      body: { rfiSubmittalId: draftRfi.id, decision: 'approved', externalActorName: 'Khach Hang A' },
     });
     expect(draftRes.status).toBe(404);
 
     // Read-only item (portalDecisionAllowed = false) -> 403 PROJECT_RFI_SUBMITTAL_PORTAL_DECISION_FORBIDDEN
     const readOnlyRes = await postRfiDecide(app, {
       token,
-      body: { itemId: readOnlySub.id, decision: 'approved', actorName: 'Khach Hang A' },
+      body: { rfiSubmittalId: readOnlySub.id, decision: 'approved', externalActorName: 'Khach Hang A' },
     });
     expect(readOnlyRes.status).toBe(403);
     expect(((await readOnlyRes.json()) as { code: string }).code).toBe('PROJECT_RFI_SUBMITTAL_PORTAL_DECISION_FORBIDDEN');
@@ -847,24 +919,21 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     const decideRes1 = await postRfiDecide(app, {
       token,
       body: {
-        itemId: signableRfi.id,
+        rfiSubmittalId: signableRfi.id,
         decision: 'revise_resubmit',
-        actorName: 'Nguyen Chu Dau Tu',
+        externalActorName: 'Nguyen Chu Dau Tu',
         note: 'Can mau son toi hon 1 tong.',
       },
     });
     expect(decideRes1.status).toBe(200);
     expect(decideRes1.headers.get('cache-control')).toContain('no-store');
     expect(decideRes1.headers.get('referrer-policy')).toBe('no-referrer');
-    const decideJson1 = (await decideRes1.json()) as {
-      item: { status: string; decision: string; ballInCourt: string; decidedByName: string };
-      entry: { entryKind: string; decision: string; tainted: boolean; externalActorName: string };
-    };
-    expect(decideJson1.item.status).toBe('answered');
-    expect(decideJson1.item.decision).toBe('revise_resubmit');
-    expect(decideJson1.item.ballInCourt).toBe('internal');
-    expect(decideJson1.item.decidedByName).toBe('Nguyen Chu Dau Tu');
+    const decideJson1 = (await decideRes1.json()) as ProjectPortalRfiSubmittalDecideResult;
+    expect(decideJson1.rfiSubmittal.status).toBe('revise_resubmit');
+    expect(decideJson1.rfiSubmittal.ballInCourt).toBe('internal');
+    expect(decideJson1.rfiSubmittal.decidedByName).toBe('Nguyen Chu Dau Tu');
     expect(decideJson1.entry.entryKind).toBe('portal_decision');
+    expect(decideJson1.entry.decision).toBe('revise_resubmit');
     expect(decideJson1.entry.tainted).toBe(true);
     expect(decideJson1.entry.externalActorName).toBe('Nguyen Chu Dau Tu');
 
@@ -872,45 +941,85 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     const replayRes = await postRfiDecide(app, {
       token,
       body: {
-        itemId: signableRfi.id,
+        rfiSubmittalId: signableRfi.id,
         decision: 'approved',
-        actorName: 'Nguyen Chu Dau Tu',
+        externalActorName: 'Nguyen Chu Dau Tu',
       },
     });
     expect(replayRes.status).toBe(409);
     expect(((await replayRes.json()) as { code: string }).code).toBe('PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED');
 
-    // Staff re-hands off back to client after revising -> clears decision and unlocks next client round!
-    const reopened = (
-      await rt.execute<ProjectRfiSubmittalMutateResult>(
+    // Staff cannot overwrite client's revise_resubmit directly to approved via update or handoff
+    await expectErrorCode(
+      rt.execute(
         'projects.rfi_submittal.handoff',
         {
           projectId: portalProjId,
-          itemId: signableRfi.id,
-          ballInCourt: 'client',
+          rfiSubmittalId: signableRfi.id,
+          toBallInCourt: 'internal',
+          status: 'approved',
+          note: 'Co tinh ghi de duyet',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'VALIDATION',
+      422,
+    );
+
+    // Staff re-hands off back to client after revising -> clears decision attribution and unlocks next client round
+    const reopened = (
+      await rt.execute<ProjectRfiSubmittalEntryMutateResult>(
+        'projects.rfi_submittal.handoff',
+        {
+          projectId: portalProjId,
+          rfiSubmittalId: signableRfi.id,
+          toBallInCourt: 'client',
           status: 'in_review',
           note: 'Da cap nhat bang mau son toi hon 1 tong, moi chu dau tu duyet lai.',
         },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
     ).item;
-    expect(reopened.decision).toBeNull();
+    expect(reopened.status).toBe('in_review');
     expect(reopened.decidedAt).toBeNull();
+    expect(reopened.decidedByName).toBeNull();
     expect(reopened.ballInCourt).toBe('client');
 
     const decideRes2 = await postRfiDecide(app, {
       token,
       body: {
-        itemId: signableRfi.id,
+        rfiSubmittalId: signableRfi.id,
         decision: 'approved',
-        actorName: 'Nguyen Chu Dau Tu',
+        externalActorName: 'Nguyen Chu Dau Tu',
         note: 'Dong y mau son moi.',
       },
     });
     expect(decideRes2.status).toBe(200);
-    const decideJson2 = (await decideRes2.json()) as { item: { decision: string; ballInCourt: string } };
-    expect(decideJson2.item.decision).toBe('approved');
-    expect(decideJson2.item.ballInCourt).toBe('internal');
+    const decideJson2 = (await decideRes2.json()) as ProjectPortalRfiSubmittalDecideResult;
+    expect(decideJson2.rfiSubmittal.status).toBe('approved');
+    expect(decideJson2.rfiSubmittal.ballInCourt).toBe('internal');
+
+    // Moving a decided item back to open via update clears decided_* fields and appends a status_change entry
+    const reopenedViaUpdate = (
+      await rt.execute<ProjectRfiSubmittalMutateResult>(
+        'projects.rfi_submittal.update',
+        {
+          projectId: portalProjId,
+          rfiSubmittalId: signableRfi.id,
+          status: 'open',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      )
+    ).item;
+    expect(reopenedViaUpdate.status).toBe('open');
+    expect(reopenedViaUpdate.decidedAt).toBeNull();
+    expect(reopenedViaUpdate.decidedByName).toBeNull();
+    const afterUpdateDetail = await rt.query<ProjectRfiSubmittalDetail>(
+      'projects.rfi_submittal.get',
+      { projectId: portalProjId, rfiSubmittalId: signableRfi.id },
+      { actor: asUser(owner), orgId },
+    );
+    expect(afterUpdateDetail.entries.at(-1)?.entryKind).toBe('status_change');
 
     // OTP-protected portal link: unverified client gets 401 PORTAL_OTP_REQUIRED
     const { token: otpToken } = await createPortalLink({
@@ -933,23 +1042,23 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     ).item;
     const otpMissingRes = await postRfiDecide(app, {
       token: otpToken,
-      body: { itemId: otpRfi.id, decision: 'approved', actorName: 'Khach OTP' },
+      body: { rfiSubmittalId: otpRfi.id, decision: 'approved', externalActorName: 'Khach OTP' },
     });
     expect(otpMissingRes.status).toBe(401);
     expect(((await otpMissingRes.json()) as { code: string }).code).toBe('PORTAL_OTP_REQUIRED');
 
-    // Per-IP and per-token-hash 429 rate limits fire BEFORE body parsing
+    // Per-token-hash 429 rate limit fires BEFORE body parsing
     const strictApp = buildHttpApp({ rfiSubmittalDecidesPerMin: 2, rfiSubmittalTokenDecidesPerMin: 1 });
     const rl1 = await postRfiDecide(strictApp, {
       token,
       ip: '198.51.100.77',
-      body: { itemId: readOnlySub.id, decision: 'approved', actorName: 'Rate Test' },
+      body: { rfiSubmittalId: readOnlySub.id, decision: 'approved', externalActorName: 'Rate Test' },
     });
     expect(rl1.status).toBe(403);
     const rl2 = await postRfiDecide(strictApp, {
       token,
       ip: '198.51.100.78',
-      body: { itemId: readOnlySub.id, decision: 'approved', actorName: 'Rate Test' },
+      body: { rfiSubmittalId: readOnlySub.id, decision: 'approved', externalActorName: 'Rate Test' },
     });
     expect(rl2.status).toBe(429);
     expect(((await rl2.json()) as { code: string }).code).toBe('RATE_LIMITED');
@@ -986,7 +1095,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     ).item;
     await rt.execute(
       'projects.rfi_submittal.close',
-      { projectId: privateProjectId, itemId: closedRfi.id },
+      { projectId: privateProjectId, rfiSubmittalId: closedRfi.id },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
 
@@ -1029,9 +1138,9 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     const afterErase = await admin(async (c) => {
       const a = await c.query<{
         title: string;
-        description: string | null;
-        spec_section: string | null;
-        location: string | null;
+        description: string;
+        spec_section: string;
+        location: string;
       }>(
         `SELECT title, description, spec_section, location
            FROM ludy_projects.project_rfi_submittal
@@ -1045,9 +1154,9 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       return { active: a.rows[0]!, closed: cl.rows[0]! };
     });
     expect(afterErase.active.title).not.toContain(pdplEmail);
-    expect(afterErase.active.description ?? '').not.toContain(pdplEmail);
-    expect(afterErase.active.spec_section ?? '').not.toContain(pdplEmail);
-    expect(afterErase.active.location ?? '').not.toContain(pdplEmail);
+    expect(afterErase.active.description).not.toContain(pdplEmail);
+    expect(afterErase.active.spec_section).not.toContain(pdplEmail);
+    expect(afterErase.active.location).not.toContain(pdplEmail);
     expect(afterErase.closed.title).toContain(pdplEmail);
 
     // Org purge cleans both tables (including closed items and append-only entries) cleanly
@@ -1074,7 +1183,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     ).item;
     await rt.execute(
       'projects.rfi_submittal.close',
-      { projectId: purgeProjId, itemId: purgeRfi.id },
+      { projectId: purgeProjId, rfiSubmittalId: purgeRfi.id },
       { actor: asUser(purgeOwner), orgId: purgeOrgRes.orgId, idempotencyKey: randomUUID() },
     );
 
@@ -1097,7 +1206,8 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       }
     });
 
-    await purgeOrg(workerRt, purgeOrgRes.orgId);
+    const outcome = await purgeOrg(workerRt, 30, { ref: purgeOrgRes.orgId, reason: 'wave45b test purge' });
+    expect(outcome.kind).toBe('purged');
 
     const remaining = await admin(async (c) => {
       const r1 = await c.query<{ n: string }>(

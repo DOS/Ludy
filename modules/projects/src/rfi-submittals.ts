@@ -7,6 +7,7 @@
 // allocation, closed/voided immutability, and append-only entry trails.
 import { sql } from 'kysely';
 import {
+  PROJECT_RFI_SUBMITTAL_DECIDED_BY_NAME_MAX,
   PROJECT_RFI_SUBMITTAL_ENTRIES_MAX,
   auditValue,
   tableWrite,
@@ -63,6 +64,33 @@ const RESOLVED_STATUSES = new Set<ProjectRfiSubmittalStatusContract>([
 ]);
 
 const TERMINAL_STATUSES = new Set<ProjectRfiSubmittalStatusContract>(['closed', 'void']);
+const DECISION_STATUSES = new Set<ProjectRfiSubmittalStatusContract>([
+  'approved',
+  'approved_with_comments',
+  'revise_resubmit',
+  'rejected',
+]);
+
+async function assertEntryCapNotReached(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  rfiSubmittalId: string,
+): Promise<void> {
+  const { rows } = await sql<{ cnt: number }>`
+    SELECT pg_catalog.count(*)::integer AS cnt
+      FROM ludy_projects.project_rfi_submittal_entry e
+     WHERE e.org_id = ${orgId}::uuid
+       AND e.project_id = ${projectId}::uuid
+       AND e.rfi_submittal_id = ${rfiSubmittalId}::uuid`.execute(trx);
+  if (Number(rows[0]?.cnt ?? 0) >= PROJECT_RFI_SUBMITTAL_ENTRIES_MAX) {
+    throw new DomainError(
+      'PROJECT_RFI_SUBMITTAL_ENTRIES_MAX',
+      422,
+      'Mục RFI/hồ sơ trình duyệt này đã đạt giới hạn tối đa 200 lượt trao đổi và ghi nhận',
+    );
+  }
+}
 
 const projectTarget = (input: { projectId: string }) => ({
   type: 'projects.project',
@@ -645,7 +673,7 @@ export const projectRfiSubmittalGet = defineQuery({
       .where('rfi_submittal_id', '=', row.id)
       .orderBy('created_at', 'asc')
       .orderBy('id', 'asc')
-      .limit(PROJECT_RFI_SUBMITTAL_ENTRIES_MAX)
+      .limit(PROJECT_RFI_SUBMITTAL_ENTRIES_MAX + 5)
       .execute()) as RawEntryRow[];
 
     const entryUserIds = new Set<string>();
@@ -758,6 +786,9 @@ export const projectRfiSubmittalCreate = defineCommand({
         .select('code')
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
+        .where(sql<boolean>`pg_catalog.upper(code) LIKE ${`${prefix}-%`}`)
+        .orderBy('seq_no', 'desc')
+        .limit(500)
         .execute();
       const taken = new Set(existingCodes.map((r) => r.code.trim().toUpperCase()));
       let candidateNum = seqNo;
@@ -893,11 +924,26 @@ export const projectRfiSubmittalUpdate = defineCommand({
       'task_id',
       'portal_visible',
       'portal_decision_allowed',
+      'decided_by_name',
+      'decided_by_user_id',
+      'decided_at',
       'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_rfi_submittal_entry', [
+      'org_id',
+      'project_id',
+      'rfi_submittal_id',
+      'entry_kind',
+      'body',
+      'portal_visible',
+      'tainted',
+      'actor_user_id',
+      'created_at',
     ]),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectRfiSubmittalMutateResult> => {
+    const userId = userOf(ctx.actor);
     const project = await loadRfiProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
 
@@ -952,7 +998,7 @@ export const projectRfiSubmittalUpdate = defineCommand({
         : existing.cost_impact_currency;
     let nextCostImpact = input.costImpact ?? existing.cost_impact;
 
-    if (input.costImpact === false && input.costImpactAmount === undefined) {
+    if (input.costImpact === false && nextCostAmount === null) {
       nextCostAmount = null;
       nextCostCurrency = null;
     } else if (input.costImpact === false && nextCostAmount !== null) {
@@ -962,7 +1008,9 @@ export const projectRfiSubmittalUpdate = defineCommand({
         'Không thể vừa tắt ảnh hưởng chi phí vừa đặt số tiền ảnh hưởng',
       );
     }
-    if (nextCostAmount !== null) {
+    if (nextCostAmount === null) {
+      nextCostCurrency = null;
+    } else {
       if (nextCostCurrency === null) {
         throw new DomainError(
           'PROJECT_RFI_SUBMITTAL_INVALID_COST_IMPACT',
@@ -979,6 +1027,11 @@ export const projectRfiSubmittalUpdate = defineCommand({
       milestoneId: input.milestoneId,
       taskId: input.taskId,
     });
+
+    const clearingRecordedDecision =
+      input.status !== undefined &&
+      input.status !== existing.status &&
+      (DECISION_STATUSES.has(existing.status) || existing.decided_at !== null);
 
     const nextTs = nextMonotonicTimestamp(ctx.now, existing.updated_at);
     let updated: RawRfiRow;
@@ -1010,6 +1063,9 @@ export const projectRfiSubmittalUpdate = defineCommand({
           task_id: input.taskId !== undefined ? input.taskId : existing.task_id,
           portal_visible: nextPortalVisible,
           portal_decision_allowed: nextPortalDecisionAllowed,
+          decided_by_name: clearingRecordedDecision ? null : existing.decided_by_name,
+          decided_by_user_id: clearingRecordedDecision ? null : existing.decided_by_user_id,
+          decided_at: clearingRecordedDecision ? null : existing.decided_at,
           updated_at: nextTs,
         })
         .where('org_id', '=', ctx.orgId)
@@ -1026,6 +1082,23 @@ export const projectRfiSubmittalUpdate = defineCommand({
         );
       }
       throw error;
+    }
+
+    if (clearingRecordedDecision) {
+      await ctx.trx
+        .insertInto('ludy_projects.project_rfi_submittal_entry')
+        .values({
+          org_id: ctx.orgId,
+          project_id: project.id,
+          rfi_submittal_id: existing.id,
+          entry_kind: 'status_change',
+          body: `Chuyển trạng thái từ ${existing.status} sang ${nextStatus} và mở lại vòng phê duyệt`,
+          portal_visible: nextPortalVisible && nextStatus !== 'draft',
+          tainted: false,
+          actor_user_id: userId,
+          created_at: nextTs,
+        })
+        .execute();
     }
 
     const todayIso = utcDateIso(ctx.now);
@@ -1110,6 +1183,8 @@ export const projectRfiSubmittalHandoff = defineCommand({
       throw rfiImmutable();
     }
 
+    await assertEntryCapNotReached(ctx.trx, ctx.orgId, project.id, existing.id);
+
     await assertLinkedReferences(ctx.trx, ctx.orgId, project.id, {
       assigneeUserId: input.assigneeUserId,
     });
@@ -1137,12 +1212,13 @@ export const projectRfiSubmittalHandoff = defineCommand({
           ? 'in_review'
           : existing.status);
 
-    // When re-submitting to client review in open/in_review state, clear prior decision fields
-    // on the header so Client Portal can accept a new sign-off while preserving the full
+    // When re-opening a previously decided item into an active non-decision state
+    // (open/in_review/answered), clear prior decision fields on the header so attribution
+    // stays truthful and Client Portal can accept a fresh sign-off while preserving full
     // append-only decision history in project_rfi_submittal_entry.
     const reopeningForClientDecision =
-      input.toBallInCourt === 'client' &&
-      (nextStatus === 'open' || nextStatus === 'in_review');
+      (DECISION_STATUSES.has(existing.status) || existing.decided_at !== null) &&
+      !DECISION_STATUSES.has(nextStatus);
 
     const nextTs = nextMonotonicTimestamp(ctx.now, existing.updated_at);
     const entryRow = (await ctx.trx
@@ -1227,6 +1303,7 @@ export const projectRfiSubmittalEntryAdd = defineCommand({
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_rfi_submittal', [
+      'ball_in_court',
       'status',
       'decided_by_name',
       'decided_by_user_id',
@@ -1266,11 +1343,24 @@ export const projectRfiSubmittalEntryAdd = defineCommand({
     if (TERMINAL_STATUSES.has(existing.status)) {
       throw rfiImmutable();
     }
+    if (input.decision !== undefined && existing.status === 'draft') {
+      throw new DomainError(
+        'PROJECT_RFI_SUBMITTAL_DRAFT_DECISION_FORBIDDEN',
+        409,
+        'Cần chuyển phiếu RFI hoặc hồ sơ trình duyệt khỏi trạng thái nháp trước khi ghi nhận quyết định duyệt',
+      );
+    }
+
+    await assertEntryCapNotReached(ctx.trx, ctx.orgId, project.id, existing.id);
 
     const portalVisible = input.entryKind === 'internal_note' ? false : input.portalVisible;
     const nextTs = nextMonotonicTimestamp(ctx.now, existing.updated_at);
     const profiles = await memberProfilesMap(ctx.trx, [userId]);
-    const actorName = ownerDisplayName(profiles, userId);
+    const rawActorName = (ownerDisplayName(profiles, userId) ?? '').trim();
+    const safeActorName =
+      rawActorName.length > 0
+        ? rawActorName.slice(0, PROJECT_RFI_SUBMITTAL_DECIDED_BY_NAME_MAX)
+        : null;
 
     const entryRow = (await ctx.trx
       .insertInto('ludy_projects.project_rfi_submittal_entry')
@@ -1290,6 +1380,7 @@ export const projectRfiSubmittalEntryAdd = defineCommand({
       .executeTakeFirstOrThrow()) as RawEntryRow;
 
     const headerUpdate: {
+      ball_in_court?: ProjectRfiSubmittalBallInCourtContract;
       status?: ProjectRfiSubmittalStatusContract;
       decided_by_name?: string | null;
       decided_by_user_id?: string | null;
@@ -1298,9 +1389,10 @@ export const projectRfiSubmittalEntryAdd = defineCommand({
     } = { updated_at: nextTs };
 
     if (input.decision !== undefined) {
+      headerUpdate.ball_in_court = 'internal';
       headerUpdate.status = input.decision;
       headerUpdate.decided_by_user_id = userId;
-      headerUpdate.decided_by_name = actorName;
+      headerUpdate.decided_by_name = safeActorName;
       headerUpdate.decided_at = nextTs;
     }
 
