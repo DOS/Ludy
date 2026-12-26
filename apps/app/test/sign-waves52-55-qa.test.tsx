@@ -185,8 +185,22 @@ vi.mock('../src/components/ai-meter.tsx', () => ({
 }));
 
 vi.mock('../src/components/ai-action-button.tsx', () => ({
-  AiActionButton: ({ children, ...props }: { children?: ReactNode; [k: string]: unknown }) => (
-    <button type="button" data-ai-action="true" {...props}>
+  AiActionButton: ({
+    children,
+    disabled,
+    ...props
+  }: {
+    children?: ReactNode;
+    disabled?: boolean;
+    [k: string]: unknown;
+  }) => (
+    <button
+      type="button"
+      data-ai-action="true"
+      data-ai-status={testState.aiStatus}
+      disabled={Boolean(disabled) || testState.aiStatus === 'off'}
+      {...props}
+    >
       {children}
     </button>
   ),
@@ -441,8 +455,8 @@ describe('eSign Waves 52-55 375px Zalo mobile QA & AI-on/AI-off UI matrix (#1313
       },
     ];
     expect(countMobileFormDataFields(mobileFields)).toBe(3);
-    expect(shouldDefaultToMobileFormMode(375, mobileFields)).toBe(true);
-    expect(shouldDefaultToMobileFormMode(1440, mobileFields)).toBe(false);
+    expect(shouldDefaultToMobileFormMode({ viewportWidth: 375, fields: mobileFields })).toBe(true);
+    expect(shouldDefaultToMobileFormMode({ viewportWidth: 1440, fields: mobileFields })).toBe(false);
 
     const cccdCheck = validateVietnamMst('079095001234');
     expect(cccdCheck.valid).toBe(false);
@@ -577,6 +591,9 @@ describe('eSign Waves 52-55 375px Zalo mobile QA & AI-on/AI-off UI matrix (#1313
       'vi',
     );
     expect(expAiOffHtml).toContain('post-seal-expense-pit-withholding');
+    expect(expAiOffHtml).toContain(viMessages.sign.postSealBridge.pricingAiOffDeterministicNote);
+    expect(expAiOffHtml).not.toContain('post-seal-expense-vy-surface');
+    expect(expAiOffHtml).toContain('data-ai-status="off"');
     expect(expAiOffHtml).toContain('min-h-11');
     expect(expAiOffHtml).toContain('[overflow-wrap:anywhere]');
     assertNoCoworkerAskButtons(expAiOffHtml);
@@ -653,6 +670,8 @@ describe('eSign Waves 52-55 375px Zalo mobile QA & AI-on/AI-off UI matrix (#1313
       />,
       'vi',
     );
+    expect(hrHtml).toContain('data-testid="hr-contract-post-seal-card"');
+    expect(hrHtml).toContain('data-testid="hr-contract-post-seal-zero-ai-badge"');
     expect(hrHtml).not.toContain('data-ai-action="true"');
     assertNoCoworkerAskButtons(hrHtml);
   });
@@ -757,6 +776,16 @@ describe('eSign Waves 52-55 375px Zalo mobile QA & AI-on/AI-off UI matrix (#1313
     expect(computePricingTableDepositBreakdown('3333333', 30)).toEqual({
       depositAmount: '1000000',
       remainingBalance: '2333333',
+      depositPercent: 30,
+    });
+    expect(computePricingTableDepositBreakdown('1000005', 50)).toEqual({
+      depositAmount: '500003',
+      remainingBalance: '500002',
+      depositPercent: 50,
+    });
+    expect(computePricingTableDepositBreakdown('15400000', 30)).toEqual({
+      depositAmount: '4620000',
+      remainingBalance: '10780000',
       depositPercent: 30,
     });
 
@@ -884,6 +913,7 @@ describe('eSign Waves 52-55 375px Zalo mobile QA & AI-on/AI-off UI matrix (#1313
       location: { hash: `#${quoteToken}`, origin: 'https://app.ludy.vn' },
       localStorage: { getItem: () => null, setItem: () => undefined },
     });
+    const unsafeSignerToken = 's'.repeat(43);
     const quoteDoc: QuoteDocument = {
       number: 'BG-2026-55C',
       revision: 1,
@@ -929,7 +959,7 @@ describe('eSign Waves 52-55 375px Zalo mobile QA & AI-on/AI-off UI matrix (#1313
       signBridge: {
         envelopeTitle: 'Hợp đồng dịch vụ 2026',
         status: 'sent',
-        directSignPath: null,
+        directSignPath: `/-/sign#${unsafeSignerToken}`,
       },
     };
     testState.apiQc!.setQueryData(['quote-document', quoteToken], quoteDoc);
@@ -937,7 +967,7 @@ describe('eSign Waves 52-55 375px Zalo mobile QA & AI-on/AI-off UI matrix (#1313
     expect(quoteHtml).toContain('data-testid="quote-to-sign-bridge"');
     expect(quoteHtml).not.toContain('data-testid="quote-to-sign-bridge-btn"');
     expect(quoteHtml).toContain('liên kết ký riêng');
-    expect(quoteHtml).not.toContain('#' + 's'.repeat(10));
+    expect(quoteHtml).not.toContain(unsafeSignerToken);
     assertNoCoworkerAskButtons(quoteHtml);
   });
 });

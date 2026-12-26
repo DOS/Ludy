@@ -11,8 +11,8 @@
 //     confidentiality barriers.
 //   - Wave 55A: 4-piece Vietnam tax audit completeness matrix (4/4 verified vs honest 2/4 draft/
 //     unverified vs confidential 0/0), filterAuditReadinessCandidatesForAi, and formula-safe CSV.
-//   - Wave 55B: Decimal ROUND_HALF_UP dynamic deposit parity, deposit_percent CHECK 1..100, and
-//     grounded vs competing depositPercent persistence in sign.obligation.propose / get.
+//   - Wave 55B: deposit_percent CHECK 1..100 on envelope_deposit, grounded vs competing
+//     depositPercent persistence in sign.obligation.propose / get, and AI-off manual upsert.
 //   - Wave 55C: intro_deck read-only enforcement (sign.field.set 422), sellerContact allowlist
 //     sanitization and hr_contract/in_person suppression, and public_quote_sign_bridge_for_token
 //     least-privilege, tenant isolation, and zero bearer signer token guarantees.
@@ -48,7 +48,6 @@ import {
   fileKey,
   sha256Hex,
 } from '@ludy/kernel-runtime';
-import { Decimal } from '@ludy/l10n-vn';
 import {
   buildA4PageDimensions,
   buildDefaultStarterIntakeSchema,
@@ -75,19 +74,6 @@ type Pool = ReturnType<typeof createPool>;
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-
-function computeRoundedVndDeposit(grandTotal: string, depositPercent: number): {
-  depositAmount: string;
-  remainingBalance: string;
-} {
-  const grand = new Decimal(grandTotal);
-  const deposit = grand.times(depositPercent).div(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-  const remaining = Decimal.max(0, grand.minus(deposit)).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-  return {
-    depositAmount: deposit.toFixed(0),
-    remainingBalance: remaining.toFixed(0),
-  };
-}
 
 describe('eSign Waves 52-55 pure cross-wave invariants (AI-on & AI-off, #13137)', () => {
   it('enforces Wave 53D PDPL 12-digit CCCD guard, MST normalization, and tax-status shield offline', () => {
@@ -301,21 +287,6 @@ describe('eSign Waves 52-55 pure cross-wave invariants (AI-on & AI-off, #13137)'
     expect(csv).toContain("'+CMD|test");
     expect(csv).toContain('4 of 4');
     expect(csv).not.toContain('\u2014');
-  });
-
-  it('matches Wave 55B Decimal ROUND_HALF_UP dynamic deposit math on odd VND amounts', () => {
-    expect(computeRoundedVndDeposit('3333333', 30)).toEqual({
-      depositAmount: '1000000',
-      remainingBalance: '2333333',
-    });
-    expect(computeRoundedVndDeposit('1000005', 50)).toEqual({
-      depositAmount: '500003',
-      remainingBalance: '500002',
-    });
-    expect(computeRoundedVndDeposit('15400000', 30)).toEqual({
-      depositAmount: '4620000',
-      remainingBalance: '10780000',
-    });
   });
 });
 
@@ -833,11 +804,19 @@ suite('eSign Waves 52-55 end-to-end PostgreSQL 17 integration suite (#13137)', (
     // Partial idempotent updates across team members clear revEnv from pending_list
     const projectId = randomUUID();
     const invoiceDraftId = randomUUID();
-    await runtime.execute<SignPostSealRecordActionResult>(
+    const firstProj = await runtime.execute<SignPostSealRecordActionResult>(
       'sign.post_seal.record_action',
       { envelopeId: revEnv, projectId },
       { actor: asUser(memberA), orgId: orgA, idempotencyKey: 'w52-55-proj' },
     );
+    const replayedProj = await runtime.execute<SignPostSealRecordActionResult>(
+      'sign.post_seal.record_action',
+      { envelopeId: revEnv, projectId },
+      { actor: asUser(memberA), orgId: orgA, idempotencyKey: 'w52-55-proj' },
+    );
+    expect(replayedProj.state.projectId).toBe(firstProj.state.projectId);
+    expect(replayedProj.state.salesInvoiceDraftId).toBeNull();
+    expect(replayedProj.state.opsStatus).toBe('pending');
     const completedState = await runtime.execute<SignPostSealRecordActionResult>(
       'sign.post_seal.record_action',
       { envelopeId: revEnv, contractDirection: 'revenue', salesInvoiceDraftId: invoiceDraftId, opsStatus: 'completed' },
