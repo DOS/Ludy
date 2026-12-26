@@ -13743,106 +13743,39 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
     }
 
-    // 2-Way Sales Rep Mailbox Sync (#13111, Wave J4): linked-contact erasure triggers ludy_crm.rep_mailbox_on_party_erased
-    // synchronously in SQL (redacting ALL matching rows including other reps' private_to_rep emails and proposals without
-    // exposing private content to the caller). This pass additionally redacts visible rows matched by email/free-text probes.
+    // 2-Way Sales Rep Mailbox Sync (#13111, Wave J4): invoke the owner-only SECURITY DEFINER helper
+    // `ludy_crm.rep_mailbox_private_erase` so BOTH shared_with_crm and other reps' private_to_rep messages
+    // and Dy proposals (including merged-duplicate rows filed under a keeper, contact-point matches, and
+    // Cc-only / free-text mentions) are redacted atomically without leaking private text to the owner.
     {
       const mailboxPartyIds = parties.map((p) => p.id);
-      const probeEmail = probe.kind === 'email' ? probe.email : null;
-      const msgPartyPred =
-        mailboxPartyIds.length > 0 ? sql<boolean>`m.contact_id = ANY(${mailboxPartyIds}::uuid[])` : sql<boolean>`false`;
-      const msgFromPred = columnMatch('email', probe, sql.ref('m.from_email')) ?? sql<boolean>`false`;
-      const msgToPred = columnMatch('email_list', probe, sql.ref('m.to_emails')) ?? sql<boolean>`false`;
-      const msgSubjPred = !shortNumber ? freeTextMatch(probe, sql.ref('m.subject')) : sql<boolean>`false`;
-      const msgSnipPred = !shortNumber ? freeTextMatch(probe, sql.ref('m.snippet')) : sql<boolean>`false`;
-      const msgBodyPred = !shortNumber ? freeTextMatch(probe, sql.ref('m.body_text')) : sql<boolean>`false`;
-      const { rows: redactedMailboxMsgs } = await sql<{
-        from_matched: boolean;
-        to_matched: boolean;
-        subj_matched: boolean;
-        snip_matched: boolean;
-        body_matched: boolean;
+      const { rows: mailboxEraseRows } = await sql<{
+        from_count: string | number;
+        to_count: string | number;
+        subject_count: string | number;
+        snippet_count: string | number;
+        body_count: string | number;
+        proposal_summary_count: string | number;
+        proposal_title_count: string | number;
       }>`
-        WITH matched AS (
-          SELECT m.org_id,
-                 m.id,
-                 (${msgPartyPred} OR ${msgFromPred}) AS from_matched,
-                 (${msgPartyPred} OR ${msgToPred}) AS to_matched,
-                 (${msgPartyPred} OR ${msgSubjPred}) AS subj_matched,
-                 (${msgPartyPred} OR ${msgSnipPred}) AS snip_matched,
-                 (${msgPartyPred} OR ${msgBodyPred}) AS body_matched
-            FROM ludy_crm.rep_mailbox_message m
-           WHERE m.org_id = ${ctx.orgId}::uuid
-             AND (${msgPartyPred} OR ${msgFromPred} OR ${msgToPred} OR ${msgSubjPred} OR ${msgSnipPred} OR ${msgBodyPred})
-        )
-        UPDATE ludy_crm.rep_mailbox_message m
-           SET from_email = CASE WHEN x.from_matched THEN ${REDACTED_MARK} ELSE m.from_email END,
-               to_emails = CASE
-                 WHEN x.to_matched AND ${msgPartyPred} THEN ARRAY[]::text[]
-                 WHEN x.to_matched AND ${probeEmail !== null} THEN ARRAY(
-                   SELECT e FROM pg_catalog.unnest(m.to_emails) AS e
-                    WHERE pg_catalog.lower(e) <> ${probeEmail ?? ''}
-                 )
-                 ELSE m.to_emails
-               END,
-               subject = CASE
-                 WHEN ${msgPartyPred} THEN ${REDACTED_MARK}
-                 WHEN x.subj_matched THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.subject'), REDACTED_MARK)}, 500)
-                 ELSE m.subject
-               END,
-               snippet = CASE
-                 WHEN ${msgPartyPred} THEN ${REDACTED_MARK}
-                 WHEN x.snip_matched THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.snippet'), REDACTED_MARK)}, 600)
-                 ELSE m.snippet
-               END,
-               body_text = CASE
-                 WHEN ${msgPartyPred} THEN ${REDACTED_MARK}
-                 WHEN x.body_matched THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.body_text'), REDACTED_MARK)}, 20000)
-                 ELSE m.body_text
-               END,
-               updated_at = ${ctx.now}
-          FROM matched x
-         WHERE m.org_id = x.org_id
-           AND m.id = x.id
-         RETURNING x.from_matched, x.to_matched, x.subj_matched, x.snip_matched, x.body_matched`.execute(ctx.trx);
-      add('ludy_crm.rep_mailbox_message.from_email', redactedMailboxMsgs.filter((r) => r.from_matched).length);
-      add('ludy_crm.rep_mailbox_message.to_emails', redactedMailboxMsgs.filter((r) => r.to_matched).length);
-      add('ludy_crm.rep_mailbox_message.subject', redactedMailboxMsgs.filter((r) => r.subj_matched).length);
-      add('ludy_crm.rep_mailbox_message.snippet', redactedMailboxMsgs.filter((r) => r.snip_matched).length);
-      add('ludy_crm.rep_mailbox_message.body_text', redactedMailboxMsgs.filter((r) => r.body_matched).length);
-
-      const propPartyPred =
-        mailboxPartyIds.length > 0 ? sql<boolean>`p.contact_id = ANY(${mailboxPartyIds}::uuid[])` : sql<boolean>`false`;
-      const propSumPred = !shortNumber ? freeTextMatch(probe, sql.ref('p.summary')) : sql<boolean>`false`;
-      const propTitlePred = !shortNumber ? freeTextMatch(probe, sql.ref('p.proposed_task_title')) : sql<boolean>`false`;
-      const { rows: redactedMailboxProps } = await sql<{ sum_matched: boolean; title_matched: boolean }>`
-        WITH matched AS (
-          SELECT p.org_id,
-                 p.id,
-                 (${propPartyPred} OR ${propSumPred}) AS sum_matched,
-                 (${propPartyPred} OR (p.proposed_task_title IS NOT NULL AND ${propTitlePred})) AS title_matched
-            FROM ludy_crm.rep_mailbox_proposal p
-           WHERE p.org_id = ${ctx.orgId}::uuid
-             AND (${propPartyPred} OR ${propSumPred} OR (p.proposed_task_title IS NOT NULL AND ${propTitlePred}))
-        )
-        UPDATE ludy_crm.rep_mailbox_proposal p
-           SET summary = CASE
-                 WHEN ${propPartyPred} THEN ${REDACTED_MARK}
-                 WHEN x.sum_matched THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('p.summary'), REDACTED_MARK)}, 600)), ''), ${REDACTED_MARK})
-                 ELSE p.summary
-               END,
-               proposed_task_title = CASE
-                 WHEN ${propPartyPred} THEN NULL
-                 WHEN x.title_matched THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('p.proposed_task_title'), REDACTED_MARK)}, 240)), '')
-                 ELSE p.proposed_task_title
-               END,
-               updated_at = ${ctx.now}
-          FROM matched x
-         WHERE p.org_id = x.org_id
-           AND p.id = x.id
-         RETURNING x.sum_matched, x.title_matched`.execute(ctx.trx);
-      add('ludy_crm.rep_mailbox_proposal.summary', redactedMailboxProps.filter((r) => r.sum_matched).length);
-      add('ludy_crm.rep_mailbox_proposal.proposed_task_title', redactedMailboxProps.filter((r) => r.title_matched).length);
+        SELECT from_count, to_count, subject_count, snippet_count, body_count,
+               proposal_summary_count, proposal_title_count
+          FROM ludy_crm.rep_mailbox_private_erase(
+            ${probe.kind},
+            ${probeValue(probe)},
+            ${mailboxPartyIds}::uuid[],
+            ${shortNumber}
+          )`.execute(ctx.trx);
+      const counts = mailboxEraseRows[0];
+      if (counts) {
+        add('ludy_crm.rep_mailbox_message.from_email', Number(counts.from_count));
+        add('ludy_crm.rep_mailbox_message.to_emails', Number(counts.to_count));
+        add('ludy_crm.rep_mailbox_message.subject', Number(counts.subject_count));
+        add('ludy_crm.rep_mailbox_message.snippet', Number(counts.snippet_count));
+        add('ludy_crm.rep_mailbox_message.body_text', Number(counts.body_count));
+        add('ludy_crm.rep_mailbox_proposal.summary', Number(counts.proposal_summary_count));
+        add('ludy_crm.rep_mailbox_proposal.proposed_task_title', Number(counts.proposal_title_count));
+      }
     }
 
     // Recurring sales invoice schedules (#10100, Wave 5C-A1; Refs #10099): runs outside if (!shortNumber) so structured

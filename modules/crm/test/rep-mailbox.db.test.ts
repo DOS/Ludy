@@ -946,6 +946,137 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     expect(trangTimeline.messages.some((m) => m.providerMessageId === 'msg-custom-domain-still-ingests')).toBe(true);
 
+    // PDPL private_erase DB proofs:
+    // (a) Stage a private_to_rep proposal on Rep A's merged-duplicate email (`msg-post-merge`, filed under keeperContactId
+    //     with from_email = minh.dup and visibility = private_to_rep). Erasing minh.dup by owner MUST redact BOTH the
+    //     message and its proposal even though contact_id is keeperContactId and visibility is private_to_rep.
+    const dupPrivateProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: postMergeMsgId,
+        kind: 'follow_up_task',
+        summary: 'Private follow-up for merged duplicate minh.dup',
+        proposedTaskTitle: 'Call minh.dup back',
+        proposedDueDate: '2026-12-30',
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'system',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(dupPrivateProp.proposalId).toBeTruthy();
+
+    await api.execute(
+      'kernel.personal_data.erase',
+      { value: consumerEmail('minh.dup') },
+      { actor: asUser(owner), orgId },
+    );
+    const repAAfterDupErase = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(repA), orgId },
+    );
+    const erasedMergedMsg = repAAfterDupErase.messages.find((m) => m.id === postMergeMsgId);
+    expect(erasedMergedMsg?.fromEmail).toBe('[đã xoá]');
+    expect(erasedMergedMsg?.bodyText).toBe('[đã xoá]');
+    const erasedMergedProp = repAAfterDupErase.proposals.find((p) => p.id === dupPrivateProp.proposalId);
+    expect(erasedMergedProp?.summary).toBe('[đã xoá]');
+    expect(erasedMergedProp?.proposedTaskTitle).toBeNull();
+
+    // (b) Cc-only private_to_rep email on another contact (Chị Trang): erasing cc.erased@example.com by owner
+    //     MUST strip the Cc address and redact free-text mentions in message and proposal across reps.
+    const ccVictim = 'cc.erased@example.com';
+    await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c6',
+        messages: [
+          {
+            providerMessageId: 'msg-cc-private-victim',
+            threadId: 'th-cc-private',
+            direction: 'inbound',
+            fromEmail: 'trang@partner-client.example',
+            toEmails: [consumerEmail('repa.outlook'), ccVictim],
+            subject: `Contract review with ${ccVictim}`,
+            bodyHtml: null,
+            bodyText: `Please coordinate with ${ccVictim} on delivery.`,
+            sentAt: '2026-12-26T09:20:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const trangBeforeCcErase = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: customDomainContactId },
+      { actor: asUser(repA), orgId },
+    );
+    const ccMsgId = trangBeforeCcErase.messages.find((m) => m.providerMessageId === 'msg-cc-private-victim')!.id;
+    await api.execute(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: ccMsgId, visibility: 'private_to_rep' },
+      { actor: asUser(repA), orgId },
+    );
+    const ccProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: ccMsgId,
+        kind: 'follow_up_task',
+        summary: `Coordinate with ${ccVictim} next week`,
+        proposedTaskTitle: `Email ${ccVictim}`,
+        proposedDueDate: '2026-12-30',
+        proposedStageId: null,
+        confidence: 'medium',
+        actorOrigin: 'system',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(ccProp.proposalId).toBeTruthy();
+
+    await api.execute(
+      'kernel.personal_data.erase',
+      { value: ccVictim },
+      { actor: asUser(owner), orgId },
+    );
+    const trangAfterCcErase = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: customDomainContactId },
+      { actor: asUser(repA), orgId },
+    );
+    const erasedCcMsg = trangAfterCcErase.messages.find((m) => m.id === ccMsgId);
+    expect(erasedCcMsg?.toEmails).not.toContain(ccVictim);
+    expect(erasedCcMsg?.subject).not.toContain(ccVictim);
+    expect(erasedCcMsg?.bodyText).not.toContain(ccVictim);
+    const erasedCcProp = trangAfterCcErase.proposals.find((p) => p.id === ccProp.proposalId);
+    expect(erasedCcProp?.summary).not.toContain(ccVictim);
+    expect(erasedCcProp?.proposedTaskTitle ?? '').not.toContain(ccVictim);
+
+    // (c) Reconnecting a mailbox while an async disconnect/revocation is in flight ('disconnecting') is rejected with 409.
+    await adminPool.query(
+      "UPDATE ludy_crm.rep_mailbox_connection SET status = 'disconnecting' WHERE org_id = $1 AND id = $2",
+      [orgId, mergeConn.id],
+    );
+    await expect(
+      api.execute<RepMailboxConnectionView>(
+        'crm.rep_mailbox.connect',
+        {
+          provider: 'outlook',
+          mailboxEmail: consumerEmail('repa.outlook'),
+          displayName: 'Rep A Outlook Reconnect Race',
+          scopes: ['sandbox'],
+          expiresAt: null,
+          sandboxMode: true,
+          credential: null,
+        },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MAILBOX_DISCONNECTING', status: 409 });
+    await adminPool.query(
+      "UPDATE ludy_crm.rep_mailbox_connection SET status = 'active' WHERE org_id = $1 AND id = $2",
+      [orgId, mergeConn.id],
+    );
+
     // 1. Stale 'sending' reply (>15 min) is recovered to 'send_failed' without auto-resending via rep_mailbox_fail_stale_sending.
     const stuckReply = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.reply_send',

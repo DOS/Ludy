@@ -729,6 +729,25 @@ export const repMailboxConnect = defineCommand({
 
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`rep_mailbox:${ctx.orgId}:${userId}:${input.provider}`}, 0))`.execute(ctx.trx);
 
+    // Refuse reconnecting the same mailbox while an async provider token revocation is still in flight
+    // so Google's grant-wide revoke call cannot invalidate freshly issued OAuth tokens.
+    const existingConn = await ctx.trx
+      .selectFrom('ludy_crm.rep_mailbox_connection')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('member_id', '=', userId)
+      .where('provider', '=', input.provider)
+      .where('mailbox_email', '=', mailboxEmail)
+      .forUpdate()
+      .executeTakeFirst();
+    if (existingConn?.status === 'disconnecting') {
+      throw new DomainError(
+        'MAILBOX_DISCONNECTING',
+        409,
+        'Hộp thư đang hoàn tất ngắt kết nối; vui lòng thử kết nối lại sau vài giây',
+      );
+    }
+
     const displayName = plainLine(input.displayName, 200) || mailboxEmail;
     const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
 

@@ -938,6 +938,222 @@ CREATE TRIGGER z_rep_mailbox_party_erased
   WHEN (OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL)
   EXECUTE FUNCTION ludy_crm.rep_mailbox_on_party_erased();
 
+-- Owner-only PDPL erasure helper for sales rep mailbox messages and Dy proposals across ALL reps
+-- (including other reps' private_to_rep rows invisible to the owner under RLS, merged-duplicate rows
+-- filed under a keeper contact, contact-point matches, and Cc-only mentions). Returns aggregate
+-- redaction counts only; never exposes private message text, member IDs, or row IDs to the owner.
+-- migration-lint: cross-module #13111 rep_mailbox_private_erase checks owner role in ludy_kernel.tenant_member and duplicate links in ludy_kernel.party
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_private_erase(
+  p_kind text,
+  p_value text,
+  p_party_ids uuid[],
+  p_short_number boolean
+)
+RETURNS TABLE (
+  from_count bigint,
+  to_count bigint,
+  subject_count bigint,
+  snippet_count bigint,
+  body_count bigint,
+  proposal_summary_count bigint,
+  proposal_title_count bigint
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_verified_kind text := (SELECT ludy_kernel.ctx_verified()) ->> 'kind';
+  v_email text := CASE WHEN p_kind = 'email' THEN pg_catalog.lower(p_value) ELSE NULL END;
+  v_party_ids uuid[] := COALESCE(p_party_ids, ARRAY[]::uuid[]);
+  v_full_msg_ids uuid[] := ARRAY[]::uuid[];
+  v_mark constant text := '[đã xoá]';
+BEGIN
+  IF v_org IS NULL
+     OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
+     OR pg_catalog.left(COALESCE(v_verified_kind, ''), 4) = 'mcp_'
+     OR v_verified_kind = 'member_vy'
+     OR NOT EXISTS (
+       SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = v_org AND m.user_id = ludy_kernel.ctx_user_id() AND m.role = 'owner'
+     )
+  THEN
+    RAISE EXCEPTION 'REP_MAILBOX_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM ludy_kernel.text_mention_pattern(p_kind, p_value);
+
+  -- Expand erased party ids to include any duplicate records pointing to them.
+  IF pg_catalog.cardinality(v_party_ids) > 0 THEN
+    SELECT ARRAY(
+      SELECT DISTINCT x.id
+        FROM (
+          SELECT pg_catalog.unnest(v_party_ids) AS id
+          UNION ALL
+          SELECT p.id
+            FROM ludy_kernel.party p
+           WHERE p.org_id = v_org
+             AND p.duplicate_of = ANY(v_party_ids)
+        ) x
+    ) INTO v_party_ids;
+  END IF;
+
+  WITH matched AS (
+    SELECT m.org_id,
+           m.id,
+           (pg_catalog.cardinality(v_party_ids) > 0 AND m.contact_id = ANY(v_party_ids)) AS party_matched,
+           (v_email IS NOT NULL AND pg_catalog.lower(m.from_email) = v_email) AS from_email_matched,
+           (v_email IS NOT NULL AND EXISTS (
+             SELECT 1 FROM pg_catalog.unnest(m.to_emails) AS e WHERE pg_catalog.lower(e) = v_email
+           )) AS to_email_matched,
+           (NOT COALESCE(p_short_number, false) AND ludy_kernel.text_mentions(m.subject, p_kind, p_value)) AS subj_text_matched,
+           (NOT COALESCE(p_short_number, false) AND ludy_kernel.text_mentions(m.snippet, p_kind, p_value)) AS snip_text_matched,
+           (NOT COALESCE(p_short_number, false) AND ludy_kernel.text_mentions(m.body_text, p_kind, p_value)) AS body_text_matched,
+           m.direction,
+           pg_catalog.cardinality(m.to_emails) AS to_len
+      FROM ludy_crm.rep_mailbox_message m
+     WHERE m.org_id = v_org
+       AND (
+         (pg_catalog.cardinality(v_party_ids) > 0 AND m.contact_id = ANY(v_party_ids))
+         OR (v_email IS NOT NULL AND pg_catalog.lower(m.from_email) = v_email)
+         OR (v_email IS NOT NULL AND EXISTS (
+           SELECT 1 FROM pg_catalog.unnest(m.to_emails) AS e WHERE pg_catalog.lower(e) = v_email
+         ))
+         OR (NOT COALESCE(p_short_number, false) AND (
+           ludy_kernel.text_mentions(m.subject, p_kind, p_value)
+           OR ludy_kernel.text_mentions(m.snippet, p_kind, p_value)
+           OR ludy_kernel.text_mentions(m.body_text, p_kind, p_value)
+         ))
+       )
+     ORDER BY m.id
+     FOR UPDATE
+  ),
+  classified AS (
+    SELECT org_id,
+           id,
+           (
+             party_matched
+             OR (from_email_matched AND direction = 'inbound')
+             OR (to_email_matched AND direction = 'outbound' AND to_len = 1)
+           ) AS full_redact,
+           (party_matched OR from_email_matched) AS do_from,
+           (party_matched OR to_email_matched) AS do_to,
+           (party_matched OR (from_email_matched AND direction = 'inbound') OR (to_email_matched AND direction = 'outbound' AND to_len = 1) OR subj_text_matched) AS do_subj,
+           (party_matched OR (from_email_matched AND direction = 'inbound') OR (to_email_matched AND direction = 'outbound' AND to_len = 1) OR snip_text_matched) AS do_snip,
+           (party_matched OR (from_email_matched AND direction = 'inbound') OR (to_email_matched AND direction = 'outbound' AND to_len = 1) OR body_text_matched) AS do_body,
+           subj_text_matched,
+           snip_text_matched,
+           body_text_matched
+      FROM matched
+  ),
+  updated_msgs AS (
+    UPDATE ludy_crm.rep_mailbox_message m
+       SET from_email = CASE WHEN c.do_from THEN v_mark ELSE m.from_email END,
+           to_emails = CASE
+             WHEN c.full_redact THEN ARRAY[]::text[]
+             WHEN c.do_to AND v_email IS NOT NULL THEN ARRAY(
+               SELECT e FROM pg_catalog.unnest(m.to_emails) AS e WHERE pg_catalog.lower(e) <> v_email
+             )
+             ELSE m.to_emails
+           END,
+           subject = CASE
+             WHEN c.full_redact THEN v_mark
+             WHEN c.subj_text_matched THEN pg_catalog.left(ludy_kernel.text_redact(m.subject, p_kind, p_value, v_mark), 500)
+             ELSE m.subject
+           END,
+           snippet = CASE
+             WHEN c.full_redact THEN v_mark
+             WHEN c.snip_text_matched THEN pg_catalog.left(ludy_kernel.text_redact(m.snippet, p_kind, p_value, v_mark), 600)
+             ELSE m.snippet
+           END,
+           body_text = CASE
+             WHEN c.full_redact THEN v_mark
+             WHEN c.body_text_matched THEN pg_catalog.left(ludy_kernel.text_redact(m.body_text, p_kind, p_value, v_mark), 20000)
+             ELSE m.body_text
+           END,
+           updated_at = pg_catalog.now()
+      FROM classified c
+     WHERE m.org_id = c.org_id AND m.id = c.id
+    RETURNING m.id, c.full_redact, c.do_from, c.do_to, c.do_subj, c.do_snip, c.do_body
+  )
+  SELECT COALESCE(pg_catalog.count(*) FILTER (WHERE do_from), 0),
+         COALESCE(pg_catalog.count(*) FILTER (WHERE do_to), 0),
+         COALESCE(pg_catalog.count(*) FILTER (WHERE do_subj), 0),
+         COALESCE(pg_catalog.count(*) FILTER (WHERE do_snip), 0),
+         COALESCE(pg_catalog.count(*) FILTER (WHERE do_body), 0),
+         COALESCE(pg_catalog.array_agg(id) FILTER (WHERE full_redact), ARRAY[]::uuid[])
+    INTO from_count, to_count, subject_count, snippet_count, body_count, v_full_msg_ids
+    FROM updated_msgs;
+
+  WITH matched_props AS (
+    SELECT p.org_id,
+           p.id,
+           (
+             (pg_catalog.cardinality(v_party_ids) > 0 AND p.contact_id = ANY(v_party_ids))
+             OR (pg_catalog.cardinality(v_full_msg_ids) > 0 AND p.message_id = ANY(v_full_msg_ids))
+           ) AS full_redact,
+           (NOT COALESCE(p_short_number, false) AND ludy_kernel.text_mentions(p.summary, p_kind, p_value)) AS sum_text_matched,
+           (NOT COALESCE(p_short_number, false) AND p.proposed_task_title IS NOT NULL AND ludy_kernel.text_mentions(p.proposed_task_title, p_kind, p_value)) AS title_text_matched
+      FROM ludy_crm.rep_mailbox_proposal p
+     WHERE p.org_id = v_org
+       AND (
+         (pg_catalog.cardinality(v_party_ids) > 0 AND p.contact_id = ANY(v_party_ids))
+         OR (pg_catalog.cardinality(v_full_msg_ids) > 0 AND p.message_id = ANY(v_full_msg_ids))
+         OR (NOT COALESCE(p_short_number, false) AND (
+           ludy_kernel.text_mentions(p.summary, p_kind, p_value)
+           OR (p.proposed_task_title IS NOT NULL AND ludy_kernel.text_mentions(p.proposed_task_title, p_kind, p_value))
+         ))
+       )
+     ORDER BY p.id
+     FOR UPDATE
+  ),
+  updated_props AS (
+    UPDATE ludy_crm.rep_mailbox_proposal p
+       SET summary = CASE
+             WHEN mp.full_redact THEN v_mark
+             WHEN mp.sum_text_matched THEN COALESCE(
+               NULLIF(pg_catalog.btrim(pg_catalog.left(ludy_kernel.text_redact(p.summary, p_kind, p_value, v_mark), 600)), ''),
+               v_mark
+             )
+             ELSE p.summary
+           END,
+           proposed_task_title = CASE
+             WHEN mp.full_redact THEN NULL
+             WHEN mp.title_text_matched THEN NULLIF(
+               pg_catalog.btrim(pg_catalog.left(ludy_kernel.text_redact(p.proposed_task_title, p_kind, p_value, v_mark), 240)),
+               ''
+             )
+             ELSE p.proposed_task_title
+           END,
+           updated_at = pg_catalog.now()
+      FROM matched_props mp
+     WHERE p.org_id = mp.org_id AND p.id = mp.id
+    RETURNING (mp.full_redact OR mp.sum_text_matched) AS do_sum,
+              (mp.full_redact OR mp.title_text_matched) AS do_title
+  )
+  SELECT COALESCE(pg_catalog.count(*) FILTER (WHERE do_sum), 0),
+         COALESCE(pg_catalog.count(*) FILTER (WHERE do_title), 0)
+    INTO proposal_summary_count, proposal_title_count
+    FROM updated_props;
+
+  RETURN NEXT;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_private_erase(text, text, uuid[], boolean) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_private_erase(text, text, uuid[], boolean) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_private_erase(text, text, uuid[], boolean) TO ludy_tenant;
+
 REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_oauth_begin(text, text, text, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker;
 REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_oauth_consume(text, text) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker;
 REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_credential_put(uuid, text, bytea) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker;

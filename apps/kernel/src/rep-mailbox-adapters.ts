@@ -786,7 +786,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       this.requestFn,
       this.egressOverrides,
     );
-    if (res.status >= 500 || (res.status >= 200 && res.status < 300 && !res.data?.id)) {
+    if (res.status >= 500) {
       throw new DomainError(
         'MAILBOX_SEND_UNKNOWN',
         502,
@@ -796,9 +796,17 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
     if (res.status < 200 || res.status >= 300) {
       throw new DomainError('MAILBOX_SEND_FAILED', res.status === 401 ? 401 : 502, `Gmail send failed (HTTP ${res.status})`);
     }
+    const sentId = res.data?.id;
+    if (!sentId) {
+      throw new DomainError(
+        'MAILBOX_SEND_UNKNOWN',
+        502,
+        `Gmail send returned ambiguous status (HTTP ${res.status}); check Sent folder before resending`,
+      );
+    }
     return {
-      providerMessageId: res.data.id,
-      threadId: res.data.threadId ?? args.threadId,
+      providerMessageId: sentId,
+      threadId: res.data?.threadId ?? args.threadId,
     };
   }
 }
