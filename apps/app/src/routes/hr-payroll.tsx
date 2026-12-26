@@ -60,6 +60,7 @@ import { HrPayrollCloseHubPanel } from '../components/hr/HrPayrollCloseHubPanel.
 import {
   HrGuidedPayrollWizard,
   resolveDefaultPayrollMode,
+  resolvePayrollGuidedScopeSearch,
   resolvePayrollGuidedSearch,
   type HrGuidedPayrollMode,
   type HrGuidedPayrollStep,
@@ -2351,6 +2352,11 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
       ? resolvePayrollGuidedSearch(window.location?.search ?? '')
       : { mode: null, step: null, runId: null },
   );
+  const [initialGuidedScope] = useState(() =>
+    typeof window !== 'undefined'
+      ? resolvePayrollGuidedScopeSearch(window.location?.search ?? '')
+      : { month: null, legalEntityId: null },
+  );
   const [explicitMode, setExplicitMode] = useState<HrGuidedPayrollMode | null>(initialGuided.mode);
   const [pinnedDefaultMode, setPinnedDefaultMode] = useState<HrGuidedPayrollMode | null>(null);
   const [guidedStep, setGuidedStep] = useState<HrGuidedPayrollStep | null>(initialGuided.step);
@@ -2810,6 +2816,8 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               legalEntities={entities}
               initialStep={guidedStep}
               initialRunId={guidedRunId}
+              initialMonth={initialGuidedScope.month}
+              initialLegalEntityId={initialGuidedScope.legalEntityId}
               isGlobalOrg={isGlobalOrg}
               orgCurrency={orgCurrency}
               isOwnerOrAdmin={isOwnerOrAdmin}
