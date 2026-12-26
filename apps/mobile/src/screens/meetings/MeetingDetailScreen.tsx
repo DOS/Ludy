@@ -924,6 +924,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     text: string;
   } | null>(null);
   const [wordReplaceModalOpen, setWordReplaceModalOpen] = useState(false);
+  const [transcriptEditRevision, setTranscriptEditRevision] = useState(0);
   const [wordReplaceFeedback, setWordReplaceFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
@@ -1141,6 +1142,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setEditingSegment(null);
     setLineEditFeedback(null);
     setWordReplaceModalOpen(false);
+    setTranscriptEditRevision(0);
     setWordReplaceFeedback(null);
     setRedactionModalOpen(false);
     setChatRecapModalOpen(false);
@@ -3494,6 +3496,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }) {
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (result.text !== undefined) {
+      setTranscriptEditRevision((n) => n + 1);
+    }
     qc.setQueryData<MeetingTranscript>(transcriptQueryKey, (prev) => {
       if (!prev) return prev;
       return {
@@ -3543,6 +3548,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
     setCachedDetail(null);
     setEditingSegment(null);
+    setTranscriptEditRevision((n) => n + 1);
     setWordReplaceFeedback({
       tone: 'info',
       text: t('meetings.detail.wordReplace.bannerSuccess', {
@@ -6449,6 +6455,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               links={scorecardLinks}
               transcriptSignature={scorecardTranscriptSignature}
               transcriptLoading={shouldLoadTranscript && transcriptQuery.isPending}
+              preserveOnTranscriptEdit={wordReplaceModalOpen || editingSegment !== null}
+              transcriptEditRevision={transcriptEditRevision}
               isReadOnly={effectiveReadOnly}
               resultsRestricted={resultsRestricted}
               accessRevoked={accessRevoked}

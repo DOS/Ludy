@@ -10,7 +10,7 @@
 // and 1-tap scrubbed coaching summary copy/share via sharePort.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { AppState, Pressable, Text, TextInput, View } from 'react-native';
 import type { SharePort } from '../../platform/share.ts';
 import { meetingsCache, session } from '../../runtime.ts';
 import {
@@ -59,6 +59,8 @@ export interface MobileCallScorecardCardProps {
   links?: readonly ScorecardLinkInput[] | null;
   transcriptSignature: string;
   transcriptLoading?: boolean;
+  preserveOnTranscriptEdit?: boolean;
+  transcriptEditRevision?: number;
   isReadOnly: boolean;
   resultsRestricted?: boolean;
   accessRevoked: boolean;
@@ -106,6 +108,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     links = null,
     transcriptSignature,
     transcriptLoading = false,
+    preserveOnTranscriptEdit = false,
+    transcriptEditRevision = 0,
     isReadOnly,
     resultsRestricted = false,
     accessRevoked,
@@ -150,6 +154,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   const [hydrated, setHydrated] = useState<boolean>(
     () => eligible && !transcriptLoading && !activeCache,
   );
+  const [loadError, setLoadError] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
   const [includeNoteInShare, setIncludeNoteInShare] = useState(false);
   const [shareBusy, setShareBusy] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<{
@@ -164,6 +170,14 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   const tenantMeetingKeyRef = useRef(tenantMeetingKey);
   const prevSignatureRef = useRef<string>(transcriptSignature);
   const loadedSignatureRef = useRef<string | null>(null);
+  const prevTranscriptEditRevRef = useRef<number>(transcriptEditRevision);
+  const pendingEditRestampRef = useRef<boolean>(false);
+  const editPreserveSnapshotRef = useRef<{
+    rubricId: ScorecardRubricId | null;
+    overrides: Record<string, ScorecardManualOverride>;
+    coachingNote: string;
+    fromSig: string;
+  } | null>(null);
   const loadSeqRef = useRef(0);
   const saveSeqRef = useRef(0);
   const shareSeqRef = useRef(0);
@@ -261,19 +275,124 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     };
   }, []);
 
+  // Flush unsaved dirty coaching note when the app transitions to inactive/background,
+  // BEFORE any 60-second auto-lock (`session.lock()`) or OS termination can clear RAM state.
+  useEffect(() => {
+    if (typeof AppState?.addEventListener !== 'function') return;
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'background' && nextState !== 'inactive') return;
+      if (!dirtyNoteRef.current) return;
+      const snap = latestFlushRef.current;
+      const capturedMeetingsEpoch = dirtyMeetingsEpochRef.current;
+      const capturedCacheEpoch = dirtyCacheEpochRef.current;
+      if (
+        !snap.eligible ||
+        snap.transcriptLoading ||
+        !snap.activeCache ||
+        readMeetingsEpoch() !== capturedMeetingsEpoch ||
+        snap.activeCache.epoch() !== capturedCacheEpoch ||
+        !isSessionMatchingScope(snap.serverUrl, snap.orgSlug, snap.userId)
+      ) {
+        return;
+      }
+      const effectiveSignature =
+        snap.transcriptSignature && snap.transcriptSignature !== 'none'
+          ? snap.transcriptSignature
+          : (loadedSignatureRef.current ?? snap.transcriptSignature);
+      const snapshotRubric = snap.selectedRubricId;
+      const snapshotOverrides = snap.overrides;
+      const snapshotNote = snap.coachingNote;
+      const hasNonEmptyContent =
+        snapshotRubric !== null ||
+        Object.keys(snapshotOverrides).length > 0 ||
+        snapshotNote.trim().length > 0;
+      const seq = ++saveSeqRef.current;
+      void snap.activeCache
+        .saveMeetingScorecard({
+          serverUrl: snap.serverUrl,
+          orgSlug: snap.orgSlug,
+          userId: snap.normalizedUserId,
+          meetingId: snap.meetingId,
+          transcriptSignature: effectiveSignature,
+          rubricId: snapshotRubric,
+          overrides: snapshotOverrides,
+          coachingNote: snapshotNote,
+          savedAt: Date.now(),
+          expectedEpoch: capturedCacheEpoch,
+          isSessionStillActive: () =>
+            readMeetingsEpoch() === capturedMeetingsEpoch &&
+            isSessionMatchingScope(snap.serverUrl, snap.orgSlug, snap.userId),
+        })
+        .then((savedEntry) => {
+          if (
+            (savedEntry !== null || !hasNonEmptyContent) &&
+            saveSeqRef.current === seq &&
+            latestFlushRef.current.coachingNote === snapshotNote &&
+            latestFlushRef.current.overrides === snapshotOverrides &&
+            latestFlushRef.current.selectedRubricId === snapshotRubric
+          ) {
+            dirtyNoteRef.current = false;
+            if (savedEntry && savedEntry.transcriptSignature && savedEntry.transcriptSignature !== 'none') {
+              loadedSignatureRef.current = savedEntry.transcriptSignature;
+            }
+          }
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      subscription?.remove?.();
+    };
+  }, []);
+
+  // Snapshot hydrated overrides & private coaching note while an ordinary draft transcript
+  // correction or bulk word-replace modal is open so typo fixes restamp instead of wiping them.
+  useEffect(() => {
+    if (preserveOnTranscriptEdit && hydrated) {
+      const snap = latestFlushRef.current;
+      const hasContent =
+        snap.selectedRubricId !== null ||
+        Object.keys(snap.overrides).length > 0 ||
+        snap.coachingNote.trim().length > 0;
+      if (hasContent && editPreserveSnapshotRef.current === null) {
+        const fromSig =
+          loadedSignatureRef.current && loadedSignatureRef.current !== 'none'
+            ? loadedSignatureRef.current
+            : snap.transcriptSignature;
+        editPreserveSnapshotRef.current = {
+          rubricId: snap.selectedRubricId,
+          overrides: { ...snap.overrides },
+          coachingNote: snap.coachingNote,
+          fromSig,
+        };
+      }
+    } else if (!preserveOnTranscriptEdit && !pendingEditRestampRef.current) {
+      if (prevTranscriptEditRevRef.current === transcriptEditRevision) {
+        editPreserveSnapshotRef.current = null;
+      }
+    }
+  }, [preserveOnTranscriptEdit, hydrated, transcriptEditRevision]);
+
   // Reset state and rehydrate offline overrides/notes whenever scope or a settled transcript
   // signature changes (redaction alters transcriptSignature, invalidating stale overrides & note).
   // Never reset on an `isReadOnly` flip alone; on a same-meeting `'none' -> realSig` transition,
   // compare against `loadedSignatureRef.current ?? prevSig` so a pre-redaction S1 entry loaded
   // offline is always invalidated when S2 arrives, while genuine first-time offline notes (or
   // edits on unchanged S1) are preserved and saved under the settled signature.
+  // Ordinary draft typo edits (`transcriptEditRevision` bump) restamp instead of wiping.
   useEffect(() => {
     const meetingChanged = tenantMeetingKeyRef.current !== tenantMeetingKey;
     const prevSig = prevSignatureRef.current;
+    const editRevisionChanged =
+      !meetingChanged && transcriptEditRevision !== prevTranscriptEditRevRef.current;
     tenantMeetingKeyRef.current = tenantMeetingKey;
     prevSignatureRef.current = transcriptSignature;
+    prevTranscriptEditRevRef.current = transcriptEditRevision;
     if (meetingChanged) {
       loadedSignatureRef.current = null;
+      pendingEditRestampRef.current = false;
+      editPreserveSnapshotRef.current = null;
+    } else if (editRevisionChanged) {
+      pendingEditRestampRef.current = true;
     }
     scopeKeyRef.current = currentScopeKey;
     loadSeqRef.current += 1;
@@ -289,12 +408,70 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     const isBaselineReal = baselineSig !== '' && baselineSig !== 'none';
     const isNextReal = transcriptSignature !== '' && transcriptSignature !== 'none';
 
-    const isRealSignatureRedactionChange =
+    const isRealSignatureChange =
       !meetingChanged &&
       !transcriptLoading &&
       isBaselineReal &&
       isNextReal &&
       baselineSig !== transcriptSignature;
+
+    const preservedForWordReplace =
+      eligible &&
+      !meetingChanged &&
+      !transcriptLoading &&
+      isNextReal &&
+      isSessionMatchingScope(serverUrl, orgSlug, userId) &&
+      ((isRealSignatureChange && pendingEditRestampRef.current) ||
+        (editRevisionChanged &&
+          editPreserveSnapshotRef.current !== null &&
+          editPreserveSnapshotRef.current.fromSig !== transcriptSignature));
+
+    if (preservedForWordReplace) {
+      const snap = latestFlushRef.current;
+      const preserved = editPreserveSnapshotRef.current ?? {
+        rubricId: snap.selectedRubricId,
+        overrides: { ...snap.overrides },
+        coachingNote: snap.coachingNote,
+        fromSig: baselineSig,
+      };
+      pendingEditRestampRef.current = false;
+      editPreserveSnapshotRef.current = null;
+      loadedSignatureRef.current = transcriptSignature;
+      dirtyNoteRef.current = false;
+      setLoadError(false);
+      setSelectedRubricId(preserved.rubricId);
+      setOverrides({ ...preserved.overrides });
+      setCoachingNote(preserved.coachingNote);
+      setHydrated(true);
+      const hasPreservedContent =
+        preserved.rubricId !== null ||
+        Object.keys(preserved.overrides).length > 0 ||
+        preserved.coachingNote.trim().length > 0;
+      if (hasPreservedContent && activeCache) {
+        const restampMeetingsEpoch = observedEpochRef.current;
+        const restampCacheEpoch = activeCache.epoch();
+        void activeCache
+          .saveMeetingScorecard({
+            serverUrl,
+            orgSlug,
+            userId: normalizedUserId,
+            meetingId,
+            transcriptSignature,
+            rubricId: preserved.rubricId,
+            overrides: preserved.overrides,
+            coachingNote: preserved.coachingNote,
+            savedAt: Date.now(),
+            expectedEpoch: restampCacheEpoch,
+            isSessionStillActive: () =>
+              readMeetingsEpoch() === restampMeetingsEpoch &&
+              isSessionMatchingScope(serverUrl, orgSlug, userId),
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+
+    const isRealSignatureRedactionChange = isRealSignatureChange;
 
     const isUnchangedScopeWithDirtyEdit =
       eligible &&
@@ -305,6 +482,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       isSessionMatchingScope(serverUrl, orgSlug, userId);
 
     if (isUnchangedScopeWithDirtyEdit) {
+      setLoadError(false);
       setHydrated(true);
       if ((prevSig === '' || prevSig === 'none') && isNextReal) {
         loadedSignatureRef.current = transcriptSignature;
@@ -344,6 +522,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     if (meetingChanged || isRealSignatureRedactionChange) {
       loadedSignatureRef.current = null;
       dirtyNoteRef.current = false;
+      setLoadError(false);
       setSelectedRubricId(null);
       setOverrides({});
       setCoachingNote('');
@@ -363,10 +542,12 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     }
 
     if (!activeCache) {
+      setLoadError(false);
       setHydrated(true);
       return;
     }
 
+    setLoadError(false);
     setHydrated(false);
     const seq = loadSeqRef.current;
     const startScope = currentScopeKey;
@@ -405,6 +586,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           setCoachingNote('');
           setIncludeNoteInShare(false);
         }
+        setLoadError(false);
         setHydrated(true);
       })
       .catch(() => {
@@ -417,7 +599,10 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
         ) {
           return;
         }
-        setHydrated(true);
+        // Keep editing disabled on storage read failure so a subsequent save cannot
+        // silently overwrite a persisted offline note or override with empty state.
+        setHydrated(false);
+        setLoadError(true);
       });
   }, [
     currentScopeKey,
@@ -431,6 +616,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     meetingId,
     transcriptSignature,
     transcriptLoading,
+    transcriptEditRevision,
+    reloadToken,
   ]);
 
   // Immediately clear local state on sign-out, org switch, user switch, or epoch bump.
@@ -443,11 +630,15 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       if (epochChanged || !isSessionMatchingScope(serverUrl, orgSlug, userId)) {
         dirtyNoteRef.current = false;
         loadedSignatureRef.current = null;
+        pendingEditRestampRef.current = false;
+        editPreserveSnapshotRef.current = null;
         loadSeqRef.current += 1;
         saveSeqRef.current += 1;
         shareSeqRef.current += 1;
         shareInFlightRef.current = false;
         if (mountedRef.current) {
+          setLoadError(false);
+          setHydrated(false);
           setSelectedRubricId(null);
           setOverrides({});
           setCoachingNote('');
@@ -738,7 +929,9 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           {isEn ? 'Call Quality Scorecard' : 'Chấm điểm chất lượng cuộc gọi'}
         </SectionHeading>
         <View style={styles.actionsRow}>
-          {editingDisabled ? (
+          {loadError ? (
+            <Badge label={isEn ? 'Load error' : 'Lỗi tải'} tone="warn" />
+          ) : editingDisabled ? (
             <Badge label={isEn ? 'Loading...' : 'Đang tải...'} tone="info" />
           ) : canScoreOrShare ? (
             <Badge
@@ -756,6 +949,27 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           ) : null}
         </View>
       </View>
+
+      {loadError ? (
+        <View testID="scorecard-load-error-banner" style={{ gap: 8 }}>
+          <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
+            <Body tone="danger">
+              {isEn
+                ? 'Could not read your saved offline coaching note. Editing is paused to avoid overwriting saved data.'
+                : 'Không đọc được ghi chú ngoại tuyến đã lưu trên máy. Đã tạm khóa chỉnh sửa để tránh ghi đè dữ liệu cũ.'}
+            </Body>
+          </Banner>
+          <SecondaryButton
+            label={isEn ? 'Retry loading offline note' : 'Thử tải lại ghi chú ngoại tuyến'}
+            accessibilityLabel={
+              isEn
+                ? 'Retry loading saved offline scorecard note and overrides'
+                : 'Thử tải lại ghi chú và đánh dấu chấm điểm ngoại tuyến'
+            }
+            onPress={() => setReloadToken((n) => n + 1)}
+          />
+        </View>
+      ) : null}
 
       {transcriptLoading ? (
         <Banner tone="info" accessibilityRole="alert" accessibilityLiveRegion="polite">

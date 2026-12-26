@@ -92,7 +92,7 @@ function makeFakeSession(initial?: {
   const listeners = new Set<() => void>();
   let state: SessionState =
     initial?.status === 'signed-out'
-      ? { status: 'signed-out' }
+      ? { status: 'signed-out', notice: null }
       : {
           status: 'active',
           serverUrl: initial?.serverUrl ?? SERVER_A,
@@ -1035,7 +1035,7 @@ describe('Tenant-scoped scorecardOfflineCache (#13009)', () => {
       coachingNote: 'Before sign-out',
       savedAt: baseNow,
     });
-    fakeSession.set({ state: { status: 'signed-out' }, userId: null });
+    fakeSession.set({ state: { status: 'signed-out', notice: null }, userId: null });
     await Promise.resolve();
     expect(
       await cache.loadMeetingScorecard({
@@ -1169,7 +1169,34 @@ vi.mock('react', async (importOriginal) => {
   };
 });
 
+const appStateStub = vi.hoisted(() => {
+  const listeners = new Set<(state: string) => void>();
+  return {
+    currentState: 'active' as string,
+    listeners,
+    emit(next: string) {
+      this.currentState = next;
+      for (const listener of Array.from(listeners)) {
+        listener(next);
+      }
+    },
+  };
+});
+
 vi.mock('react-native', () => ({
+  AppState: {
+    get currentState() {
+      return appStateStub.currentState;
+    },
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      appStateStub.listeners.add(listener);
+      return {
+        remove: () => {
+          appStateStub.listeners.delete(listener);
+        },
+      };
+    },
+  },
   Pressable: uiStubs.Pressable,
   ScrollView: uiStubs.ScrollView,
   Text: uiStubs.Text,
@@ -2254,5 +2281,202 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       transcriptSignature: 'text:1:fifteen',
     });
     expect(persistedAfterRetry?.coachingNote).toBe('Ghi chú cần báo lỗi nếu lưu null');
+  });
+
+  it('flushes unsaved coaching note on AppState background before auto-lock, blocks overwrite on rejected cache load with retry, and restamps on draft word-replace', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+    const sharePort: SharePort = {
+      copyText: vi.fn(async () => true),
+      shareText: vi.fn(async () => 'shared' as const),
+    };
+
+    const baseProps = {
+      meetingId: MEETING_1,
+      meetingTitle: 'Khảo sát B2B',
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      role: 'member' as const,
+      locale: 'vi' as const,
+      transcriptSegments: [
+        {
+          id: '00000000-0000-4000-8000-000000000811',
+          speakerLabel: 'Sales',
+          text: 'Nhu cầu khách là đồng bộ hóa đơn.',
+          startSeconds: 12,
+          endSeconds: 18,
+          stage: 'draft' as const,
+          corrected: false,
+          source: 'ludy' as const,
+        },
+      ],
+      results: null,
+      transcriptSignature: 'text:1:before-lock',
+      transcriptLoading: false,
+      isReadOnly: false,
+      accessRevoked: false,
+      sharePort,
+      scorecardCache: cache,
+    };
+
+    // 1. Type -> background -> auto-lock -> unlock -> remount restores unsaved note
+    resetHookDriver();
+    appStateStub.currentState = 'active';
+    let tree = renderWithDriver(MobileCallScorecardCard, baseProps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, baseProps);
+
+    const [noteInput] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    (noteInput!.props.onChangeText as (v: string) => void)('Ghi chú trước khi chuyển app và khóa máy');
+    tree = renderWithDriver(MobileCallScorecardCard, baseProps);
+
+    // App moves to background while session is still active -> flushes dirty note
+    appStateStub.emit('background');
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+
+    // Auto-lock fires (>60s later): session transitions to 'locked' -> card clears RAM state
+    const prevSession = runtimeStub.sessionState;
+    runtimeStub.sessionState = { status: 'locked', serverUrl: SERVER_A };
+    runtimeStub.emitSessionChange();
+    tree = renderWithDriver(MobileCallScorecardCard, baseProps);
+    const [lockedNoteInput] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(lockedNoteInput?.props.value).toBe('');
+
+    // Unlock -> remount -> saved note is restored from encrypted cache
+    runtimeStub.sessionState = prevSession;
+    appStateStub.currentState = 'active';
+    resetHookDriver();
+    tree = renderWithDriver(MobileCallScorecardCard, baseProps);
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, baseProps);
+    const [restoredNoteInput] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(restoredNoteInput?.props.value).toBe('Ghi chú trước khi chuyển app và khóa máy');
+
+    // 2. Rejected cache load keeps editing disabled, renders error + retry, and never overwrites stored note
+    let failFirstLoad = true;
+    const flakyCache = {
+      ...cache,
+      loadMeetingScorecard: vi.fn(
+        async (params: Parameters<typeof cache.loadMeetingScorecard>[0]) => {
+          if (failFirstLoad) {
+            failFirstLoad = false;
+            throw new Error('secure-storage-transient-error');
+          }
+          return cache.loadMeetingScorecard(params);
+        },
+      ),
+    };
+    resetHookDriver();
+    const flakyProps = { ...baseProps, scorecardCache: flakyCache };
+    let flakyTree = renderWithDriver(MobileCallScorecardCard, flakyProps);
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    flakyTree = renderWithDriver(MobileCallScorecardCard, flakyProps);
+
+    const [loadErrBanner] = findElements(
+      flakyTree,
+      (el) => el.props.testID === 'scorecard-load-error-banner',
+    );
+    expect(loadErrBanner).toBeDefined();
+    const [disabledOverrideBtn] = findElements(
+      flakyTree,
+      (el) => el.props.testID === 'scorecard-override-pass-need_pain',
+    );
+    expect(disabledOverrideBtn?.props.disabled).toBe(true);
+    // Attempting to click while in load-error state must NOT overwrite the stored note
+    (disabledOverrideBtn!.props.onPress as () => void)();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    // Tap Retry -> loads original stored note cleanly
+    const [retryBtn] = findElements(
+      flakyTree,
+      (el) =>
+        el.type === uiStubs.SecondaryButton &&
+        el.props.label === 'Thử tải lại ghi chú ngoại tuyến',
+    );
+    expect(retryBtn).toBeDefined();
+    (retryBtn!.props.onPress as () => void)();
+    flakyTree = renderWithDriver(MobileCallScorecardCard, flakyProps);
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    flakyTree = renderWithDriver(MobileCallScorecardCard, flakyProps);
+    const [retriedNoteInput] = findElements(
+      flakyTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(retriedNoteInput?.props.value).toBe('Ghi chú trước khi chuyển app và khóa máy');
+
+    // 3. Draft word replace preserves & restamps overrides + private coaching note under new S2
+    // even though DraftWordReplaceModal calls meetingsCache.evictMeeting before S2 arrives.
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:before-typo',
+      rubricId: 'sales_bant_vn',
+      overrides: { budget_pricing: 'pass' },
+      coachingNote: 'Ghi chú cần giữ nguyên sau sửa lỗi chính tả',
+      savedAt: Date.now(),
+    });
+    resetHookDriver();
+    const typoProps = {
+      ...baseProps,
+      transcriptSignature: 'text:1:before-typo',
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 0,
+    };
+    let typoTree = renderWithDriver(MobileCallScorecardCard, typoProps);
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    typoTree = renderWithDriver(MobileCallScorecardCard, typoProps);
+
+    // User opens DraftWordReplaceModal -> preserveOnTranscriptEdit becomes true
+    typoTree = renderWithDriver(MobileCallScorecardCard, {
+      ...typoProps,
+      preserveOnTranscriptEdit: true,
+    });
+    // Modal calls evictMeeting (wipes disk) + transcript refetches with S2 + onReplaced bumps revision
+    await cache.evictMeeting({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+    });
+    typoTree = renderWithDriver(MobileCallScorecardCard, {
+      ...typoProps,
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:after-typo',
+    });
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    typoTree = renderWithDriver(MobileCallScorecardCard, {
+      ...typoProps,
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:after-typo',
+    });
+
+    const [noteAfterTypo] = findElements(
+      typoTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(noteAfterTypo?.props.value).toBe('Ghi chú cần giữ nguyên sau sửa lỗi chính tả');
+    const restamped = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:after-typo',
+    });
+    expect(restamped?.coachingNote).toBe('Ghi chú cần giữ nguyên sau sửa lỗi chính tả');
+    expect(restamped?.overrides.budget_pricing).toBe('pass');
   });
 });
