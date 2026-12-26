@@ -587,11 +587,12 @@ export function HrAttendanceExceptionWorkbenchPanel({
     refetchOnWindowFocus: false,
   });
 
-  // Capture log snapshot once per opened fill form so concurrent edits while typing still trigger HR_ATTENDANCE_CONFLICT.
-  useEffect(() => {
-    if (!fillTargetId || fillTargetMeta !== null || !data) return;
+  // Derive matching row synchronously to avoid a 1-frame missing-row error flicker while still
+  // capturing the snapshot once in fillTargetMeta so concurrent edits trigger HR_ATTENDANCE_CONFLICT.
+  const matchedFillMeta = useMemo<FillCheckoutLogMeta | null>(() => {
+    if (!fillTargetId || !data) return null;
     const targetItem = data.items.find((i) => i.id === fillTargetId);
-    if (!targetItem) return;
+    if (!targetItem) return null;
     const findMatch = (
       rows:
         | ReadonlyArray<
@@ -608,17 +609,22 @@ export function HrAttendanceExceptionWorkbenchPanel({
           (row.employeeId === targetItem.employeeId && row.workDate === targetItem.workDate),
       );
     const matched = findMatch(attendanceLogs) ?? findMatch(fillMetaListQ.data?.logs);
-    if (matched) {
-      setFillTargetMeta({
-        checkedInAt: matched.checkedInAt,
-        checkInMethod: matched.checkInMethod,
-        updatedAt: matched.updatedAt,
-      });
-    }
-  }, [attendanceLogs, data, fillMetaListQ.data?.logs, fillTargetId, fillTargetMeta]);
+    if (!matched) return null;
+    return {
+      checkedInAt: matched.checkedInAt,
+      checkInMethod: matched.checkInMethod,
+      updatedAt: matched.updatedAt,
+    };
+  }, [attendanceLogs, data, fillMetaListQ.data?.logs, fillTargetId]);
 
+  useEffect(() => {
+    if (!fillTargetId || fillTargetMeta !== null || !matchedFillMeta) return;
+    setFillTargetMeta(matchedFillMeta);
+  }, [fillTargetId, fillTargetMeta, matchedFillMeta]);
+
+  const effectiveFillMeta = fillTargetMeta ?? matchedFillMeta;
   const fillMetaMissing =
-    fillTargetMeta === null &&
+    effectiveFillMeta === null &&
     !fillMetaListQ.isLoading &&
     !fillMetaListQ.isFetching &&
     (fillMetaListQ.isError || fillMetaListQ.isFetched);
@@ -1151,13 +1157,13 @@ export function HrAttendanceExceptionWorkbenchPanel({
                               data-testid={`hr-workbench-fill-checkout-form-${item.id}`}
                               onSubmit={(ev) => {
                                 ev.preventDefault();
-                                if (fillTargetMeta === null) return;
+                                if (effectiveFillMeta === null) return;
                                 const payload = buildFillCheckoutAdjustInput({
                                   item,
                                   checkoutTime: fillTime,
                                   note: fillNote,
                                   timeZone: orgTimezone,
-                                  existingLog: fillTargetMeta,
+                                  existingLog: effectiveFillMeta,
                                 });
                                 if (!payload) {
                                   toast(t('toasts.invalidCheckoutTime'), 'error');
@@ -1204,6 +1210,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
                               </div>
                               {fillMetaMissing && (
                                 <div
+                                  role="alert"
                                   className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive"
                                   data-testid={`hr-workbench-fill-meta-error-${item.id}`}
                                 >
@@ -1227,13 +1234,13 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                   className={WORKBENCH_PHONE_BTN}
                                   loading={
                                     fillCheckoutMut.isPending ||
-                                    (fillTargetMeta === null &&
+                                    (effectiveFillMeta === null &&
                                       (fillMetaListQ.isLoading || fillMetaListQ.isFetching))
                                   }
                                   disabled={
                                     !fillTime ||
                                     fillCheckoutMut.isPending ||
-                                    fillTargetMeta === null
+                                    effectiveFillMeta === null
                                   }
                                   data-testid={`hr-workbench-fill-checkout-save-${item.id}`}
                                 >

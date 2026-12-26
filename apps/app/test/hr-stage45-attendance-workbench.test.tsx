@@ -2016,6 +2016,12 @@ describe('HR Stage 45 S45-3 Attendance Exception Workbench & Global Parity (#128
       legalEntityId: LE_ID,
       logs: [],
       anomalies: [],
+      qrConfig: {
+        configured: false,
+        activeConfigId: null,
+        legalEntityId: LE_ID,
+        rotatedAt: null,
+      },
     }));
 
     const root = createRoot(container as unknown as Element);

@@ -1214,19 +1214,30 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       ))`.execute(trx);
       await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
 
-      const originalExecuteQuery = trx.executeQuery.bind(trx);
-      const wrappedTrx = new Proxy(trx, {
-        get(target, prop, receiver) {
+      const realExecutor = trx.getExecutor();
+      const wrappedExecutor = new Proxy(realExecutor, {
+        get(target, prop) {
           if (prop === 'executeQuery') {
-            return (compiledQuery: Parameters<typeof originalExecuteQuery>[0]) => {
+            return (
+              compiledQuery: Parameters<typeof realExecutor.executeQuery>[0],
+              options?: Parameters<typeof realExecutor.executeQuery>[1],
+            ) => {
               if (compiledQuery.sql.includes('pg_advisory_xact_lock')) {
                 const keyParam = compiledQuery.parameters.find((p) => typeof p === 'string');
                 if (typeof keyParam === 'string') lockOrder.push(keyParam);
               }
-              return originalExecuteQuery(compiledQuery);
+              return target.executeQuery(compiledQuery, options);
             };
           }
-          return Reflect.get(target, prop, receiver);
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const wrappedTrx = new Proxy(trx, {
+        get(target, prop) {
+          if (prop === 'getExecutor') return () => wrappedExecutor;
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
         },
       });
 
