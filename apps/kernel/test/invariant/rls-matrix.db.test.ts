@@ -59,6 +59,8 @@ const MACHINERY = new Set([
   'ludy_finance.disbursement_webhook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'ludy_ads.ad_token_seal',
+  // #13108 (Wave J1, Step 0): definer-only CredentialBroker-sealed API token envelope per outbound Ad Conversions API destination (Meta CAPI, Google Offline, TikTok Events): reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_ads.conversion_destination_secret',
   // #9548: definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants.
   'ludy_crm.enrichment_connector_secret',
   // #10368 (External Email API v1 Slice 1, Step 0): atomic per-org per-UTC-day transactional API send counter (definer-only, RLS enabled, zero login role grants). Lands before its table (PENDING_TABLES).
@@ -198,6 +200,11 @@ const MACHINERY = new Set([
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
   // #2474 Step 0 (#9752) -> Step 1: ludy_ads.ad_style_profile graduated to active RLS checks.
+  // #13108 (Wave J1, Step 0): outbound Ad Conversions API destinations, MACHINERY sealed token store, hashed delivery logs, and per-party PDPL marketing/analytics conversion consent.
+  'ludy_ads.conversion_destination',
+  'ludy_ads.conversion_destination_secret',
+  'ludy_ads.conversion_event_log',
+  'ludy_ads.party_conversion_consent',
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
@@ -414,6 +421,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ],
   // The tables below are not in the catalog and are keyed to a user (ctx_user_id), which member mode does not have: it reads none of their rows.
   ['ludy_ads.ad_style_profile', () => 'false'], // Org ad-draft style preference profile for Uy (#2474): closed to member_vy via member_vy_sealed_closed; read in user, system, and non-member_vy agent contexts only.
+  ['ludy_ads.conversion_destination', () => 'false'], // Outbound Ad Conversions API destinations (#13108); closed to member_vy, mcp_member, and org-chart agents.
+  ['ludy_ads.conversion_event_log', () => 'false'], // Outbound Ad Conversions API hashed delivery log (#13108); closed to member_vy, mcp_member, and org-chart agents.
   ['ludy_crm.dy_action_bundle', () => 'false'], // Dy action bundles (#9313): closed to member_vy via member_vy_sealed_closed; read in user, system, and sealed mcp_engage_write contexts only.
   ['ludy_crm.enrichment_connector', () => 'false'], // CRM BYO external enrichment connectors (#9548); read in user and system contexts only, agent contexts read none.
   ['ludy_crm.enrichment_external_proposal', () => 'false'], // CRM external enrichment proposals (#9548); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
@@ -1522,6 +1531,19 @@ const crmEnrichmentConnectorRow = (o: { id: string; owner: string }) => ({
   auth_mode: 'bearer',
   masked_key_suffix: '1234',
   enabled: 'true',
+  created_by: o.owner,
+  updated_by: o.owner,
+});
+let adsConversionPixelSeq = 0;
+const adsConversionDestinationRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  platform: 'meta_capi',
+  label: `RLS Meta CAPI ${tag()}`,
+  pixel_or_dataset_id: `1234567890${String(++adsConversionPixelSeq).padStart(4, '0')}`,
+  test_mode: 'true',
+  enabled: 'false',
+  has_secret: 'false',
   created_by: o.owner,
   updated_by: o.owner,
 });
@@ -2683,6 +2705,61 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_ads.ad_token_revoke', values: { org_id: o.id, id: revoke, connection_id: connection.id, provider: 'sandboxwrite_ads', external_account_id: connection.external_account_id, kind: 'write', reason: 'switch_off' } },
         ],
         row: { org_id: o.id, revoke_id: revoke, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #13108 (Wave J1, Step 0): org-scoped outbound Ad Conversions API destinations (user, system, or whole-org mcp_company read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_ads.conversion_destination': {
+    make: (o) => ({ row: adsConversionDestinationRow(o) }),
+  },
+  // #13108 (Wave J1, Step 0): definer-only CredentialBroker-sealed API token envelope per outbound Ad Conversions API destination (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  'ludy_ads.conversion_destination_secret': {
+    make: (o) => {
+      const destination = adsConversionDestinationRow(o);
+      return {
+        setup: [{ table: 'ludy_ads.conversion_destination', values: destination }],
+        row: { org_id: o.id, id: randomUUID(), destination_id: destination.id, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #13108 (Wave J1, Step 0): hashed outbound Ad Conversions API delivery ledger (user, system, or whole-org mcp_company read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_ads.conversion_event_log': {
+    make: (o) => {
+      const destination = adsConversionDestinationRow(o);
+      return {
+        setup: [{ table: 'ludy_ads.conversion_destination', values: destination }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          destination_id: destination.id,
+          source_type: 'sales_order',
+          source_id: randomUUID(),
+          event_id: hex64(),
+          event_name: 'Purchase',
+          event_time: '2026-12-01T00:00:00Z',
+          value_amount: '500000.0000',
+          currency: 'VND',
+          status: 'queued',
+          transport_mode: 'stub',
+        },
+      };
+    },
+  },
+  // #13108 (Wave J1, Step 0): explicit per-party VN PDPL ad-conversion marketing/analytics consent state, keyed by (org_id, party_id). Lands in PENDING_TABLES before its migration.
+  'ludy_ads.party_conversion_consent': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS CAPI consent party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          consent_status: 'granted',
+          consent_source: 'crm_manual',
+          recorded_by: o.owner,
+          granted_at: '2026-12-01T00:00:00Z',
+        },
       };
     },
   },

@@ -164,6 +164,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[]) graduated to EXEMPT below.
   // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_{set,status} graduated to EXEMPT below.
   // #12738 (Slice 1C, graduated from Step 0 #12989): ludy_kernel.invite_org_id(uuid,text,boolean) graduated to EXEMPT below.
+  [
+    'ludy_ads.conversion_destination_secret_put(uuid,text,bytea)',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, active tenant, and destination belonging to ctx_org_id); stores CredentialBroker-sealed API token envelope for outbound Ad Conversions API destinations (#13108)',
+    { reason: '#13108 (Wave J1 outbound Ad Conversions API sealed secret write definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_ads.conversion_destination_secret_drop(uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, and active tenant); deletes CredentialBroker-sealed API token envelope for an outbound Ad Conversions API destination (#13108)',
+    { reason: '#13108 (Wave J1 outbound Ad Conversions API sealed secret drop definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
