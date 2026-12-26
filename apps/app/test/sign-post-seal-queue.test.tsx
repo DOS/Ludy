@@ -570,10 +570,17 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     expect(deps.api.saveInvoiceDraft).toHaveBeenCalledTimes(1);
     expect(deps.execState.createdInvoiceDraftId).toBe('01900000-0000-7000-8000-000000000602');
 
-    // Retry must NOT call saveInvoiceDraft a second time; only records the already-created draft ID.
+    // Retry with updated VAT rate updates the SAME draft in place (draftId set) with zero duplicates.
+    deps.vatRate = '8%';
     const second = await executePostSealBundle(deps);
     expect(second.completedAll).toBe(true);
-    expect(deps.api.saveInvoiceDraft).toHaveBeenCalledTimes(1);
+    expect(deps.api.saveInvoiceDraft).toHaveBeenCalledTimes(2);
+    expect(deps.api.saveInvoiceDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        draftId: '01900000-0000-7000-8000-000000000602',
+        lines: [expect.objectContaining({ vatRate: '8%' })],
+      }),
+    );
     expect(deps.execState.createdInvoiceDraftId).toBeNull();
   });
 

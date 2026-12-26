@@ -546,6 +546,7 @@ export function buildPostSealBundlePlan(input: {
  * using exact BigInt VAT breakdown.
  */
 export function buildStandalonePostSealEInvoicePayload(input: {
+  draftId?: string | null | undefined;
   title: string;
   certificateCode?: string | null | undefined;
   descriptionOverride?: string | null | undefined;
@@ -570,7 +571,7 @@ export function buildStandalonePostSealEInvoicePayload(input: {
   });
 
   return {
-    draftId: null,
+    draftId: input.draftId ?? null,
     legalEntityId: input.legalEntityId,
     date: input.date ?? vietnamToday(),
     saleDate: null,
@@ -815,8 +816,8 @@ export async function executePostSealBundle(
     } else {
       try {
         let draftId = execState.createdInvoiceDraftId;
-        if (!draftId) {
-          if (isCrmLinked) {
+        if (isCrmLinked) {
+          if (!draftId) {
             if (!currentConfirmedOrderId) {
               throw new ApiError('ORDER_NOTHING_TO_INVOICE', 409, deps.errors.missingAmountOrSeries);
             }
@@ -860,40 +861,43 @@ export async function executePostSealBundle(
               }
               throw orderErr;
             }
-          } else if (contractDirection === 'revenue' && deps.signedPricingTable) {
-            const payload = buildPricingTableEInvoiceDraftSaveInput({
-              computed: deps.signedPricingTable,
-              seriesId: deps.seriesId,
-              legalEntityId: deps.legalEntityId,
-              buyerName: effectiveBuyerName,
-              buyerTaxCode: effectiveBuyerTaxCode,
-              draftId: null,
-              labels: deps.pricingLabels,
-            });
-            const draft = await api.saveInvoiceDraft(payload);
-            draftId = draft.id;
-            execState.createdInvoiceDraftId = draftId;
-          } else if (
-            contractDirection === 'revenue' &&
-            effectiveStandaloneAmount &&
-            isPositiveMoneyAmount(effectiveStandaloneAmount)
-          ) {
-            const payload = buildStandalonePostSealEInvoicePayload({
-              title: item.title,
-              certificateCode: item.certificateCode,
-              descriptionOverride: deps.aiInvoiceDescription,
-              amount: effectiveStandaloneAmount,
-              vatRate: deps.vatRate,
-              amountIncludesVat: deps.amountIncludesVat,
-              seriesId: deps.seriesId,
-              legalEntityId: deps.legalEntityId,
-              buyerName: effectiveBuyerName,
-              buyerTaxCode: effectiveBuyerTaxCode,
-            });
-            const draft = await api.saveInvoiceDraft(payload);
-            draftId = draft.id;
-            execState.createdInvoiceDraftId = draftId;
           }
+        } else if (contractDirection === 'revenue' && deps.signedPricingTable) {
+          // Pass existing draftId on retry so edits update the same draft in place with zero duplicates.
+          const payload = buildPricingTableEInvoiceDraftSaveInput({
+            computed: deps.signedPricingTable,
+            seriesId: deps.seriesId,
+            legalEntityId: deps.legalEntityId,
+            buyerName: effectiveBuyerName,
+            buyerTaxCode: effectiveBuyerTaxCode,
+            draftId,
+            labels: deps.pricingLabels,
+          });
+          const draft = await api.saveInvoiceDraft(payload);
+          draftId = draft.id;
+          execState.createdInvoiceDraftId = draftId;
+        } else if (
+          contractDirection === 'revenue' &&
+          effectiveStandaloneAmount &&
+          isPositiveMoneyAmount(effectiveStandaloneAmount)
+        ) {
+          // Pass existing draftId on retry so changed VAT rate/inclusive toggles update in place.
+          const payload = buildStandalonePostSealEInvoicePayload({
+            draftId,
+            title: item.title,
+            certificateCode: item.certificateCode,
+            descriptionOverride: deps.aiInvoiceDescription,
+            amount: effectiveStandaloneAmount,
+            vatRate: deps.vatRate,
+            amountIncludesVat: deps.amountIncludesVat,
+            seriesId: deps.seriesId,
+            legalEntityId: deps.legalEntityId,
+            buyerName: effectiveBuyerName,
+            buyerTaxCode: effectiveBuyerTaxCode,
+          });
+          const draft = await api.saveInvoiceDraft(payload);
+          draftId = draft.id;
+          execState.createdInvoiceDraftId = draftId;
         }
         if (!draftId) {
           throw new Error(deps.errors.missingAmountOrSeries);
@@ -974,6 +978,9 @@ export async function executePostSealBundle(
         execState.createdTaskKeys.clear();
         reports.push({ key: 'createProjectKickoff', status: 'succeeded' });
       } catch (err) {
+        if (!execState.partialProjectId) {
+          execState.frozenProjectDraft = null;
+        }
         reports.push({ key: 'createProjectKickoff', status: 'failed', message: errorMessage(err) });
       }
     }
