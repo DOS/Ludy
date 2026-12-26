@@ -57543,6 +57543,7 @@ export const vi = {
       INVALID_CUSTOMER_ID: 'Mã Google Ads Customer ID phải gồm 7 đến 15 chữ số.',
       INVALID_LABEL: 'Tên hiển thị không được để trống.',
       INVALID_SECRET_ENVELOPE: 'Dữ liệu khóa mã hóa không hợp lệ.',
+      LIVE_EVENT_REQUIRES_LIVE_MODE: 'Hãy chuyển đích về chế độ chạy thật trước khi gửi lại sự kiện thật.',
       PLATFORM_IMMUTABLE: 'Không thể đổi nền tảng của đích chuyển đổi đã tạo.',
       SECRET_REQUIRED_FOR_LIVE: 'Cần nhập mã truy cập trước khi bật chế độ chạy thật.',
       TEST_EVENT_CODE_REQUIRED: 'Cần nhập mã sự kiện thử nghiệm khi gửi kèm mã truy cập ở chế độ thử nghiệm.',
