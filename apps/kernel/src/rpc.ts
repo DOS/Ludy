@@ -9575,12 +9575,14 @@ export function createRpcHandler(
           const { idempotencyKey, ...rest } = input;
           // Fail-closed: inspect via kernel.channel.list (never depends on finance app / MODULE_OFF)
           // and route disbursement_tingee disconnects through the atomic owner-only, fresh-MFA, in-flight-checked command.
-          const connections = await runtime.query<Array<{ id: string; provider: string }>>(
+          const connections = await runtime.query<Array<{ id: string; provider: string }> | null>(
             'kernel.channel.list',
             {},
             { actor, orgId },
           );
-          const target = connections.find((c) => c.id.toLowerCase() === rest.connectionId.toLowerCase());
+          const target = Array.isArray(connections)
+            ? connections.find((c) => c.id.toLowerCase() === rest.connectionId.toLowerCase())
+            : undefined;
           if (target?.provider === 'disbursement_tingee') {
             if (!runtime.installed('finance')) {
               throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Tài chính chưa được bật trên hệ thống');

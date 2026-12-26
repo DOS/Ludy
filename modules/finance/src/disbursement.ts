@@ -1355,6 +1355,15 @@ export const disbursementReconcileStatus = defineCommand({
       return { duplicate: false, found: true, status: item.status, voucherProposalId: item.voucher_proposal_id };
     }
 
+    // Preserve durable LATE_SUCCESS_DUPLICATE / LATE_MISMATCH_DUPLICATE evidence until a human resolves it.
+    if (
+      item.status === 'failed' &&
+      (item.provider_code === 'LATE_SUCCESS_DUPLICATE' || item.provider_code === 'LATE_MISMATCH_DUPLICATE') &&
+      input.status === 'failed'
+    ) {
+      return { duplicate: false, found: true, status: 'failed' as const, voucherProposalId: null };
+    }
+
     const effectiveStatus: DisbursementItemStatus = amountMismatch
       ? 'ambiguous'
       : item.status === 'succeeded'
@@ -1649,11 +1658,20 @@ export const disbursementItemResolveAmbiguous = defineCommand({
       }
     }
 
-    if (item.provider_code === 'AMOUNT_MISMATCH' && input.confirmedAmountVnd === undefined) {
+    const REQUIRES_CONFIRMED_AMOUNT = new Set([
+      'AMOUNT_MISMATCH',
+      'LATE_MISMATCH_DUPLICATE',
+      'LATE_SUCCESS_DUPLICATE',
+    ]);
+    if (
+      item.provider_code !== null &&
+      REQUIRES_CONFIRMED_AMOUNT.has(item.provider_code) &&
+      input.confirmedAmountVnd === undefined
+    ) {
       throw new DomainError(
         'DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED',
         422,
-        'Khoản chi có sai lệch số tiền cần nhập số tiền ngân hàng thực chi đã xác minh',
+        'Khoản chi có sai lệch số tiền hoặc nghi chi trùng cần nhập số tiền ngân hàng thực chi đã xác minh',
       );
     }
     if (input.confirmedAmountVnd !== undefined) {
@@ -1700,6 +1718,25 @@ export const disbursementItemResolveAmbiguous = defineCommand({
     }
 
     if (input.resolution === 'succeeded') {
+      if (item.status === 'failed') {
+        const { rows: liveConflict } = await sql<{ id: string }>`
+          SELECT i.id
+          FROM ludy_finance.disbursement_batch_item i
+          WHERE i.org_id = ${ctx.orgId}::uuid
+            AND i.id <> ${item.id}::uuid
+            AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+            AND (i.supplier_payment_id = ${item.supplier_payment_id}::uuid OR i.purchase_document_id = ${item.purchase_document_id}::uuid)
+          LIMIT 1
+          FOR UPDATE OF i
+        `.execute(ctx.trx);
+        if (liveConflict.length > 0) {
+          throw new DomainError(
+            'DISBURSEMENT_DUPLICATE_CONFLICT',
+            409,
+            'Hóa đơn hoặc khoản chi này đang có lệnh chi hộ khác còn hiệu lực; hãy xử lý lệnh trùng trước khi xác nhận thành công',
+          );
+        }
+      }
       effectiveProviderTxId = input.providerTxId ?? item.provider_tx_id ?? null;
       settledAt = input.settledAt ? new Date(input.settledAt) : (settledAt ?? ctx.now);
       if (voucherProposalId) {

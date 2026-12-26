@@ -1156,6 +1156,72 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       status: 'failed',
       provider_code: 'SUPERSEDED_BY_LATE_SUCCESS',
     });
+
+    // Late succeeded webhook against an ALREADY submitted sibling preserves LATE_SUCCESS_DUPLICATE,
+    // blocks resolve_ambiguous('succeeded') with DISBURSEMENT_DUPLICATE_CONFLICT while sibling is live,
+    // and blocks supplier_payment.cancel on the payment.
+    const { paymentId: dupPayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'ACB',
+      amountVnd: '360000',
+    });
+    const { batchId: dupBatch1, idempotencyKey: dupKey1 } = await approveDisbursementBatch(
+      org.orgId,
+      owner,
+      'disbursement_sandbox',
+      [dupPayId],
+    );
+    const dupItem1Id = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `UPDATE ludy_finance.disbursement_batch_item SET status = 'ambiguous', provider_code = 'NETWORK_AMBIGUOUS'
+         WHERE org_id = $1 AND batch_id = $2 RETURNING id`,
+        [org.orgId, dupBatch1],
+      );
+      return r.rows[0]!.id;
+    });
+    await rt.execute(
+      'finance.disbursement_item.resolve_ambiguous',
+      { itemId: dupItem1Id, resolution: 'failed', reason: 'Unlocking for re-batch' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+    const { batchId: dupBatch2 } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [dupPayId]);
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch_item SET status = 'submitted' WHERE org_id = $1 AND batch_id = $2`,
+        [org.orgId, dupBatch2],
+      ),
+    );
+    const dupLate = (await workerRt.execute(
+      'finance.disbursement.reconcile_status',
+      {
+        provider: 'disbursement_sandbox',
+        idempotencyKey: dupKey1,
+        status: 'succeeded',
+        providerTxId: 'LATE-DUP-SUBMITTED-1',
+        externalTxId: 'LATE-DUP-SUBMITTED-1',
+        signatureSha512: 'd'.repeat(128),
+      },
+      { orgId: org.orgId, actor: { type: 'system', component: 'finance.disbursement.worker' } },
+    )) as { status: string };
+    expect(dupLate.status).toBe('failed');
+    await expect(
+      rt.execute(
+        'finance.disbursement_item.resolve_ambiguous',
+        {
+          itemId: dupItem1Id,
+          resolution: 'succeeded',
+          reason: 'Trying to mark succeeded while sibling is still submitted',
+          confirmedAmountVnd: '360000',
+        },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_DUPLICATE_CONFLICT' });
+    await expect(
+      rt.execute(
+        'finance.supplier_payment.cancel',
+        { paymentId: dupPayId, reason: 'Should remain locked by LATE_SUCCESS_DUPLICATE' },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'SUPPLIER_PAYMENT_IN_DISBURSEMENT' });
   });
 
   it('Gates 2, 3, & 4 (#13037): due queued batch re-enqueue, 120-notice webhook backlog capacity, and owner-only disbursement_limit_policy UPDATE RLS', async () => {
@@ -1363,5 +1429,56 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
     )) as { updated: number };
     expect(ownerRes.updated).toBe(1);
+
+    // Atomic disconnect_tingee enforces owner-only, fresh MFA, and DISBURSEMENT_IN_FLIGHT checks.
+    await expect(
+      rt.execute(
+        'finance.disbursement.disconnect_tingee',
+        { connectionId },
+        { orgId: org.orgId, actor: asUser(adminUser), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    await expect(
+      rt.execute(
+        'finance.disbursement.disconnect_tingee',
+        { connectionId },
+        { orgId: org.orgId, actor: { type: 'user', userId: owner, mfaAt: 1 }, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
+
+    const { paymentId: tingeeInFlightPay } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '200000',
+    });
+    const { batchId: tingeeInFlightBatch } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_tingee', [
+      tingeeInFlightPay,
+    ]);
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch_item SET status = 'submitted' WHERE org_id = $1 AND batch_id = $2`,
+        [org.orgId, tingeeInFlightBatch],
+      ),
+    );
+    await expect(
+      rt.execute(
+        'finance.disbursement.disconnect_tingee',
+        { connectionId },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_IN_FLIGHT' });
+
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch_item SET status = 'failed' WHERE org_id = $1 AND batch_id = $2`,
+        [org.orgId, tingeeInFlightBatch],
+      ),
+    );
+    const disconnected = (await rt.execute(
+      'finance.disbursement.disconnect_tingee',
+      { connectionId },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string; status: string };
+    expect(disconnected).toEqual({ connectionId, status: 'revoked' });
   });
 });

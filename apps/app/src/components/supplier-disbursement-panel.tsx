@@ -16,6 +16,22 @@ import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts
 import { parseOrgPathname } from '../lib/org-path.ts';
 import { useFormat } from '../i18n/provider.tsx';
 
+const LATE_DUPLICATE_CODES = new Set([
+  'LATE_SUCCESS_DUPLICATE',
+  'LATE_MISMATCH_DUPLICATE',
+  'LATE_IN_FLIGHT_DUPLICATE',
+]);
+const CONFIRMED_AMOUNT_CODES = new Set([
+  'AMOUNT_MISMATCH',
+  'LATE_MISMATCH_DUPLICATE',
+  'LATE_SUCCESS_DUPLICATE',
+]);
+const isResolvableItem = (item: { status: string; providerCode: string | null }): boolean =>
+  item.status === 'ambiguous' ||
+  (item.status === 'failed' && item.providerCode !== null && LATE_DUPLICATE_CODES.has(item.providerCode));
+const requiresConfirmedAmount = (providerCode: string | null): boolean =>
+  providerCode !== null && CONFIRMED_AMOUNT_CODES.has(providerCode);
+
 const STATUS_TONE: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
   queued: 'secondary',
   submitting: 'secondary',
@@ -621,12 +637,15 @@ export function SupplierDisbursementPanel({
                     </Button>
                   )}
                 </div>
-                {batch.items.some((i) => i.status === 'ambiguous') && (
+                {batch.items.some(isResolvableItem) && (
                   <ul className="space-y-2 pt-2 border-t border-border" data-testid="disbursement-ambiguous-items">
                     {batch.items
-                      .filter((item) => item.status === 'ambiguous')
+                      .filter(isResolvableItem)
                       .map((item) => {
                         const isOpen = resolvingItemId === item.id;
+                        const needsConfirmedAmount = requiresConfirmedAmount(item.providerCode);
+                        const isLateDuplicate =
+                          item.providerCode !== null && LATE_DUPLICATE_CODES.has(item.providerCode);
                         return (
                           <li
                             key={item.id}
@@ -639,7 +658,9 @@ export function SupplierDisbursementPanel({
                                   <span className="text-sm font-semibold tabular-nums text-foreground">
                                     {fmt.money(item.amount, 'VND')}
                                   </span>
-                                  <Badge variant="destructive">{t('status.ambiguous')}</Badge>
+                                  <Badge variant="destructive">
+                                    {isLateDuplicate ? t('resolveAmbiguous.lateDuplicateBadge') : t('status.ambiguous')}
+                                  </Badge>
                                   {item.providerCode === 'AMOUNT_MISMATCH' && (
                                     <Badge variant="outline">{t('resolveAmbiguous.amountMismatchBadge')}</Badge>
                                   )}
@@ -662,7 +683,7 @@ export function SupplierDisbursementPanel({
                                     setResolvingItemId(item.id);
                                     setResolveOutcome('failed');
                                     setResolveReason('');
-                                    setResolveConfirmedAmount(item.providerCode === 'AMOUNT_MISMATCH' ? '0' : '');
+                                    setResolveConfirmedAmount(needsConfirmedAmount ? '0' : '');
                                     setResolveProviderTxId(item.providerTxId ?? '');
                                     setStepUpAction(null);
                                     resolveAmbiguous.reset();
@@ -679,7 +700,7 @@ export function SupplierDisbursementPanel({
                                 className="rounded-md border border-border bg-card p-3 space-y-3"
                                 onSubmit={(e) => {
                                   e.preventDefault();
-                                  submitResolveAmbiguous(item.providerCode === 'AMOUNT_MISMATCH');
+                                  submitResolveAmbiguous(needsConfirmedAmount);
                                 }}
                                 data-testid="disbursement-resolve-form"
                               >
@@ -727,7 +748,7 @@ export function SupplierDisbursementPanel({
                                     />
                                   )}
                                 </Field>
-                                {item.providerCode === 'AMOUNT_MISMATCH' && (
+                                {needsConfirmedAmount && (
                                   <Field label={t('resolveAmbiguous.confirmedAmountLabel')}>
                                     {(control) => (
                                       <Input
@@ -767,8 +788,7 @@ export function SupplierDisbursementPanel({
                                     loading={resolveAmbiguous.isPending}
                                     disabled={
                                       resolveReason.trim().length === 0 ||
-                                      (item.providerCode === 'AMOUNT_MISMATCH' &&
-                                        resolveConfirmedAmount.trim().length === 0)
+                                      (needsConfirmedAmount && resolveConfirmedAmount.trim().length === 0)
                                     }
                                     data-testid="disbursement-resolve-submit"
                                   >
@@ -791,7 +811,7 @@ export function SupplierDisbursementPanel({
                                 {stepUpAction === 'resolve' && (
                                   <StepUpPrompt
                                     action={t('resolveAmbiguous.stepUp')}
-                                    onVerified={() => submitResolveAmbiguous(item.providerCode === 'AMOUNT_MISMATCH')}
+                                    onVerified={() => submitResolveAmbiguous(needsConfirmedAmount)}
                                     onCancel={() => {
                                       setStepUpAction(null);
                                       resolveAmbiguous.reset();
