@@ -9,9 +9,11 @@ import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  vietnamDate,
   vietnamToday,
   type Deal,
   type EInvoiceDraftSave,
+  type PipelineStage,
   type Quote,
   type SalesOrder,
   type SalesOrderHandoff,
@@ -66,15 +68,172 @@ import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { useLegalEntity } from '../entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
-import { defaultSignedAcceptDate, isDraftSignEnvelopeStale } from '../quote-sign-handoff.tsx';
 import { ErrorText } from '../ui.tsx';
-import {
-  findWonPipelineStage,
-  isPositiveMoneyAmount,
-  resolvePostSealContractAmount,
-  resolvePostSealCounterparty,
-  resolvePostSealInvoiceCurrency,
-} from './post-seal-bridge-card.tsx';
+
+const RETRYABLE_SIGN_STATUSES = new Set<string>(['voided', 'declined', 'expired']);
+
+function findWonPipelineStage(stages: readonly PipelineStage[] | undefined): PipelineStage | null {
+  if (!stages || stages.length === 0) return null;
+  const wonStages = stages.filter((stage) => stage.kind === 'won').sort((a, b) => a.position - b.position);
+  return wonStages[0] ?? null;
+}
+
+function isPositiveMoneyAmount(value: string | null | undefined): boolean {
+  if (!value || !/^[+-]?\d+(?:\.\d+)?$/.test(value.trim())) return false;
+  try {
+    return toUnits(value.trim()) > 0n;
+  } catch {
+    return false;
+  }
+}
+
+function normalizePostSealCurrency(code: string | null | undefined): string {
+  const trimmed = code?.trim().toUpperCase();
+  return trimmed && trimmed.length > 0 ? trimmed : 'VND';
+}
+
+function resolvePostSealCounterparty(input: {
+  obligation: SignEnvelopeObligationRecordContract | null;
+  kycItems: readonly SignKycAttachmentSlotContract[];
+  quote: Quote | null;
+  order: SalesOrder | null;
+}): { buyerName: string | null; buyerTaxCode: string | null } {
+  const crmBuyerName =
+    input.order?.buyer?.name?.trim() ||
+    input.order?.buyerName?.trim() ||
+    input.quote?.buyer?.name?.trim() ||
+    input.quote?.partyName?.trim() ||
+    null;
+  const crmTaxCode = input.order?.buyer?.taxCode?.trim() || input.quote?.buyer?.taxCode?.trim() || null;
+
+  const matchedKyc = input.kycItems.find((item) => item.check?.status === 'matched') ?? null;
+  const obligationName = input.obligation?.counterpartyName?.trim() || null;
+  const kycName = matchedKyc?.check?.findings.expectedEntityName?.trim() || null;
+  const buyerName = crmBuyerName || obligationName || kycName || null;
+
+  let kycTaxCode: string | null = null;
+  if (matchedKyc?.check) {
+    const kycEntity = matchedKyc.check.findings.expectedEntityName?.trim() ?? null;
+    const namesCompatible = !buyerName || !kycEntity || kycEntity.toLowerCase() === buyerName.toLowerCase();
+    if (namesCompatible) {
+      kycTaxCode =
+        matchedKyc.check.findings.expectedTaxCode?.trim() ||
+        matchedKyc.check.findings.extractedTaxCodes[0]?.trim() ||
+        null;
+    }
+  }
+
+  const buyerTaxCode = crmTaxCode || kycTaxCode || null;
+  return {
+    buyerName: buyerName && buyerName.length > 0 ? buyerName : null,
+    buyerTaxCode: buyerTaxCode && buyerTaxCode.length > 0 ? buyerTaxCode : null,
+  };
+}
+
+function resolvePostSealContractAmount(input: {
+  obligation: SignEnvelopeObligationRecordContract | null;
+  quote: Quote | null;
+  order: Pick<SalesOrderSummary, 'total' | 'currency'> | null;
+  pricingTable?: { grandTotal: string; currency: string } | null | undefined;
+}): { amount: string; currency: string } | null {
+  if (input.order?.total) {
+    return {
+      amount: input.order.total,
+      currency: normalizePostSealCurrency(input.order.currency ?? input.quote?.currency),
+    };
+  }
+  if (input.quote?.total) {
+    return { amount: input.quote.total, currency: normalizePostSealCurrency(input.quote.currency) };
+  }
+  if (input.obligation?.contractValue) {
+    return {
+      amount: input.obligation.contractValue,
+      currency: normalizePostSealCurrency(input.obligation.currency),
+    };
+  }
+  if (input.pricingTable?.grandTotal) {
+    return {
+      amount: input.pricingTable.grandTotal,
+      currency: normalizePostSealCurrency(input.pricingTable.currency),
+    };
+  }
+  return null;
+}
+
+function resolvePostSealInvoiceCurrency(input: {
+  sourceKind: string;
+  order: Pick<SalesOrderSummary, 'currency'> | null;
+  quote: Pick<Quote, 'currency'> | null;
+  obligation: Pick<SignEnvelopeObligationRecordContract, 'currency'> | null;
+  pricingTable?: { currency: string } | null | undefined;
+}): string | null {
+  if (input.sourceKind === 'crm_order') {
+    return input.order ? normalizePostSealCurrency(input.order.currency) : null;
+  }
+  if (input.sourceKind === 'crm_quote') {
+    if (input.order?.currency) return normalizePostSealCurrency(input.order.currency);
+    return input.quote ? normalizePostSealCurrency(input.quote.currency) : null;
+  }
+  if (input.pricingTable?.currency) {
+    return normalizePostSealCurrency(input.pricingTable.currency);
+  }
+  if (input.obligation?.currency) {
+    return normalizePostSealCurrency(input.obligation.currency);
+  }
+  return 'VND';
+}
+
+function isDraftSignEnvelopeStale(
+  quote: Pick<Quote, 'status' | 'updatedAt' | 'sentAt' | 'sentPdfSha256' | 'hasSellerLogo'>,
+  envelope: { status: SignEnvelopeStatus; createdAt: string; sourceSha256?: string | null | undefined } | null | undefined,
+): boolean {
+  if (!envelope || RETRYABLE_SIGN_STATUSES.has(envelope.status)) return false;
+  if (
+    quote.status === 'sent' &&
+    envelope.sourceSha256 &&
+    quote.sentPdfSha256 &&
+    quote.hasSellerLogo === false &&
+    envelope.sourceSha256.toLowerCase() !== quote.sentPdfSha256.toLowerCase()
+  ) {
+    return true;
+  }
+  const envelopeCreatedMs = Date.parse(envelope.createdAt);
+  if (!Number.isFinite(envelopeCreatedMs)) return false;
+  if (quote.status === 'draft') {
+    if (!quote.updatedAt) return false;
+    const quoteUpdatedMs = Date.parse(quote.updatedAt);
+    return Number.isFinite(quoteUpdatedMs) && quoteUpdatedMs > envelopeCreatedMs;
+  }
+  if (quote.sentAt) {
+    const quoteSentMs = Date.parse(quote.sentAt);
+    return Number.isFinite(quoteSentMs) && quoteSentMs > envelopeCreatedMs;
+  }
+  return false;
+}
+
+function defaultSignedAcceptDate(
+  quote: Pick<Quote, 'sentAt'>,
+  envelope: { completedAt: string | null; updatedAt: string },
+  today: string = vietnamToday(),
+): string {
+  const rawInstant = envelope.completedAt ?? envelope.updatedAt;
+  let candidate = today;
+  if (rawInstant) {
+    const parsed = new Date(rawInstant);
+    if (!Number.isNaN(parsed.getTime())) {
+      candidate = vietnamDate(parsed);
+    }
+  }
+  if (candidate > today) candidate = today;
+  if (quote.sentAt) {
+    const sentParsed = new Date(quote.sentAt);
+    if (!Number.isNaN(sentParsed.getTime())) {
+      const sentDay = vietnamDate(sentParsed);
+      if (candidate < sentDay) candidate = sentDay;
+    }
+  }
+  return candidate;
+}
 
 export type PostSealBundleActionKey =
   | 'confirmObligations'
