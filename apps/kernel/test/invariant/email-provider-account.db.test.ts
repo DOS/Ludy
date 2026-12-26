@@ -1188,6 +1188,22 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(staleGenFail.recorded).toBe(false);
 
+    // SES keeps no webhook secret, so its webhook edit is the SNS topic: that keeps the pause, an unchanged save resumes (#12233).
+    const reconfigureSes = (input: { sesSnsTopicArn?: string }) =>
+      configureEmailProviderAccount({
+        runtime: api,
+        broker: vault1,
+        orgId: sesOrg.orgId,
+        actor: asFreshOwner(sesOrg.owner),
+        input: { provider: 'ses', sesRegion: 'ap-southeast-1', ...input, idempotencyKey: randomUUID() },
+        apiBaseUrl: 'https://api.ludy.test',
+      });
+    expect(await reconfigureSes({ sesSnsTopicArn: 'arn:aws:sns:ap-southeast-1:123456789012:ludy-events' })).toMatchObject({
+      status: 'auth_error',
+      lastErrorCode: 'SES_403',
+    });
+    expect(await reconfigureSes({})).toMatchObject({ status: 'active', lastErrorCode: null });
+
     // Verify send-only Resend test while paused in auth_error also preserves status + original lastErrorCode.
     const resendPausedOrg = await makeOrg();
     const resendPausedCfg = await configureEmailProviderAccount({
@@ -1239,6 +1255,42 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(resendMissingSecond.ok).toBe(false);
     expect(resendMissingSecond.code).toBe('RESEND_DOMAIN_NOT_VERIFIED');
     expect(resendMissingSecond.account.status).toBe('auth_error');
+
+    // A webhook-only edit changes nothing about sending, so it keeps the auth_error pause and its cause (#12233).
+    const reconfigureResend = (input: { apiKey?: string; webhookSecret?: string; clearWebhookSecret?: boolean }) =>
+      configureEmailProviderAccount({
+        runtime: api,
+        broker: vault1,
+        orgId: resendPausedOrg.orgId,
+        actor: asFreshOwner(resendPausedOrg.owner),
+        input: { provider: 'resend', ...input, idempotencyKey: randomUUID() },
+        apiBaseUrl: 'https://api.ludy.test',
+      });
+    const pausedView = {
+      status: 'auth_error',
+      lastErrorCode: resendMissingSecond.account.lastErrorCode,
+      lastErrorAt: resendMissingSecond.account.lastErrorAt,
+      lastHealthCheckAt: resendMissingSecond.account.lastHealthCheckAt,
+      lastHealthCheckStatus: resendMissingSecond.account.lastHealthCheckStatus,
+    };
+    expect(pausedView.lastErrorCode).not.toBeNull();
+    const webhookSet = await reconfigureResend({ webhookSecret: `whsec_${randomBytes(24).toString('base64')}` });
+    expect(webhookSet).toMatchObject({ ...pausedView, webhookConfigured: true });
+    const webhookCleared = await reconfigureResend({ clearWebhookSecret: true });
+    expect(webhookCleared).toMatchObject({ ...pausedView, webhookConfigured: false });
+    // Saving again with nothing changed is the owner's resume (*_RESAVE_REQUIRED), and so is a new key, with a webhook edit too.
+    expect(await reconfigureResend({})).toMatchObject({ status: 'active', lastErrorCode: null });
+    await worker.execute(
+      'email.provider.record_auth_failure',
+      { accountId: resendPausedCfg.id, code: 'RESEND_403' },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: resendPausedOrg.orgId },
+    );
+    expect(
+      await reconfigureResend({
+        apiKey: `re_rotated_${randomBytes(8).toString('hex')}`,
+        webhookSecret: `whsec_${randomBytes(24).toString('base64')}`,
+      }),
+    ).toMatchObject({ status: 'active', lastErrorCode: null, webhookConfigured: true });
 
     // Reject partial Postmark Basic Auth updates (username without password) instead of pairing new+old.
     await expect(
