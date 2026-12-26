@@ -1327,7 +1327,7 @@ export interface RpcChannels {
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
   emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> &
-    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel'>>;
+    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel' | 'recommendJourneys' | 'draftJourneyStepCopy'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -15805,6 +15805,264 @@ export function createRpcHandler(
             );
           }
           return summaryResult.summary;
+        }),
+      ),
+      journeys: os.email.journeys.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.journey.list', input, { actor, orgId })),
+      ),
+      journey: os.email.journey.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.journey.get', input, { actor, orgId })),
+      ),
+      journeyTemplates: os.email.journeyTemplates.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.journey.templates', input, { actor, orgId })),
+      ),
+      createJourney: os.email.createJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateJourney: os.email.updateJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      submitJourney: os.email.submitJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.submit', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      decideJourney: os.email.decideJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.decide', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      pauseJourney: os.email.pauseJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.pause', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      resumeJourney: os.email.resumeJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.resume', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      archiveJourney: os.email.archiveJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.archive', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      enrollJourney: os.email.enrollJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.enroll', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      stopJourneyEnrollment: os.email.stopJourneyEnrollment.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.stop_enrollment', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      dryRunJourney: os.email.dryRunJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.journey.dry_run', input, { actor, orgId })),
+      ),
+      recommendJourneysWithAi: os.email.recommendJourneysWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Viewer role cannot request journey recommendations');
+          }
+          const snapshot = await runtime.query<{
+            subscribedContacts: number;
+            activeJourneys: number;
+            activeTemplateKeys: Array<'welcome_new_customer' | 'abandoned_quote_48h' | 'post_purchase_vip' | 'winback_30d'>;
+            activeEnrollments: number;
+            completedEnrollments: number;
+            exitedUnsubscribed: number;
+          }>('email.journey.funnel_snapshot', {}, { actor, orgId });
+
+          const fallback = () => {
+            const activeSet = new Set(snapshot.activeTemplateKeys);
+            const isVi = input.language === 'vi';
+            const candidates: Array<{
+              templateKey: 'welcome_new_customer' | 'abandoned_quote_48h' | 'post_purchase_vip' | 'winback_30d';
+              priority: 'high' | 'medium';
+              reason: string;
+              metricHint: string;
+            }> = [];
+            if (!activeSet.has('welcome_new_customer')) {
+              candidates.push({
+                templateKey: 'welcome_new_customer',
+                priority: 'high',
+                reason: isVi
+                  ? 'Chưa bật kịch bản chào mừng tự động cho khách mới đăng ký.'
+                  : 'No active welcome journey for newly subscribed contacts yet.',
+                metricHint: isVi
+                  ? `${snapshot.subscribedContacts} liên hệ đã đăng ký`
+                  : `${snapshot.subscribedContacts} subscribed contacts`,
+              });
+            }
+            if (!activeSet.has('abandoned_quote_48h')) {
+              candidates.push({
+                templateKey: 'abandoned_quote_48h',
+                priority: 'high',
+                reason: isVi
+                  ? 'Tự động nhắc nhẹ báo giá quá 48h chưa chốt và tạo việc gọi chăm sóc.'
+                  : 'Follow up politely on quotes open for 48h and assign a CRM call task.',
+                metricHint: isVi ? 'Nhắc sau 48h' : '48h follow-up window',
+              });
+            }
+            if (!activeSet.has('post_purchase_vip')) {
+              candidates.push({
+                templateKey: 'post_purchase_vip',
+                priority: 'medium',
+                reason: isVi
+                  ? 'Xin góp ý sau mua và tự động gắn thẻ khách hàng VIP.'
+                  : 'Collect post-purchase feedback and automatically tag repeat VIP buyers.',
+                metricHint: isVi ? 'Chăm sóc sau mua' : 'Post-purchase retention',
+              });
+            }
+            if (!activeSet.has('winback_30d')) {
+              candidates.push({
+                templateKey: 'winback_30d',
+                priority: 'medium',
+                reason: isVi
+                  ? 'Kéo lại khách hàng im lặng trên 30 ngày qua Email và Zalo ZNS.'
+                  : 'Re-engage contacts quiet for 30+ days via Email and Zalo ZNS.',
+                metricHint: isVi ? 'Khách im lặng 30 ngày' : '30-day win-back',
+              });
+            }
+            if (candidates.length === 0) {
+              candidates.push({
+                templateKey: 'welcome_new_customer',
+                priority: 'medium',
+                reason: isVi
+                  ? 'Cả 4 kịch bản mẫu đã hoạt động. Kiểm tra tỷ lệ hoàn thành và chạy thử khi cập nhật nhánh.'
+                  : 'All 4 core templates are active. Review completion rates and dry-run edits safely.',
+                metricHint: isVi
+                  ? `${snapshot.activeEnrollments} đang chạy, ${snapshot.completedEnrollments} hoàn thành`
+                  : `${snapshot.activeEnrollments} active, ${snapshot.completedEnrollments} completed`,
+              });
+            }
+            return {
+              source: 'deterministic_fallback' as const,
+              tainted: false,
+              recommendations: candidates.slice(0, 4),
+            };
+          };
+
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.recommendJourneys) {
+            return fallback();
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            return fallback();
+          }
+          try {
+            const res = await emailWriter.recommendJourneys({
+              language: input.language,
+              ...snapshot,
+            });
+            if (res.kind === 'recommendations' && res.items.length > 0) {
+              return {
+                source: 'ai' as const,
+                tainted: true,
+                recommendations: res.items,
+              };
+            }
+            return fallback();
+          } catch (error) {
+            console.error('[email-ai] journey recommend fallback', error instanceof Error ? error.name : typeof error);
+            return fallback();
+          } finally {
+            ticket.release();
+          }
+        }),
+      ),
+      draftJourneyStepCopyWithAi: os.email.draftJourneyStepCopyWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Viewer role cannot draft journey step copy');
+          }
+          const isVi = input.language === 'vi';
+          const fallback = () => {
+            if (input.channel === 'zns') {
+              return {
+                channel: 'zns' as const,
+                source: 'deterministic_fallback' as const,
+                tainted: true as const,
+                subject: null,
+                preheader: null,
+                blocks: null,
+                znsPreviewText: isVi
+                  ? `Xin chào, gửi bạn cập nhật cho bước "${input.stepLabel}": ${input.goal.slice(0, 200)}`
+                  : `Hello, quick update for "${input.stepLabel}": ${input.goal.slice(0, 200)}`,
+              };
+            }
+            return {
+              channel: 'email' as const,
+              source: 'deterministic_fallback' as const,
+              tainted: true as const,
+              subject: isVi
+                ? `${input.stepLabel} từ {{brand_name}}`
+                : `${input.stepLabel} from {{brand_name}}`,
+              preheader: isVi ? 'Cập nhật nhanh dành cho bạn' : 'Quick update for you',
+              blocks: [
+                {
+                  type: 'heading' as const,
+                  level: 2 as const,
+                  text: isVi ? 'Xin chào {{recipient_name}}' : 'Hello {{recipient_name}}',
+                },
+                {
+                  type: 'text' as const,
+                  text: input.goal.trim().slice(0, 1200),
+                },
+              ],
+              znsPreviewText: null,
+            };
+          };
+
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.draftJourneyStepCopy) {
+            return fallback();
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            return fallback();
+          }
+          try {
+            const res = await emailWriter.draftJourneyStepCopy({
+              channel: input.channel,
+              journeyName: input.journeyName,
+              stepLabel: input.stepLabel,
+              goal: input.goal,
+              language: input.language,
+            });
+            if (res.kind !== 'draft') return fallback();
+            return {
+              channel: res.channel,
+              source: 'ai' as const,
+              tainted: true as const,
+              subject: res.subject,
+              preheader: res.preheader,
+              blocks: (res.blocks as EmailBlock[] | null) ?? null,
+              znsPreviewText: res.znsPreviewText,
+            };
+          } catch (error) {
+            console.error('[email-ai] journey step copy fallback', error instanceof Error ? error.name : typeof error);
+            return fallback();
+          } finally {
+            ticket.release();
+          }
         }),
       ),
       webhooks: {

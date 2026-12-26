@@ -645,6 +645,9 @@ export const AI_FEATURES = {
   'email.send_time_explain': 'email',
   // Uy optional step-level sequence funnel optimization summary (#10762): aggregate counts/rates and step orders/delays only, zero PII, grounded by summaryNumbersOutside.
   'email.sequence_funnel_summary': 'email',
+  // Uy multi-branch customer journey template recommendations & step-copy drafts (#13110): zero PII aggregate funnel counts for recommendations, fenced goal/label for step copy, tainted drafts only, deterministic AI-off fallback.
+  'email.journey_recommend': 'email',
+  'email.journey_step_copy': 'email',
   // Ludy Messenger Phase 2A (#9580, Refs #9274): @Vy mention replies in channels/DMs/threads, metered through the org AI budget.
   'messenger.vy_mention': 'messenger',
   // Vy's metered Client Portal payment-nudge, CSAT recovery & testimonial drafter (#10913, Wave 35A Slice 3): zero tools, <<< >>> fenced untrusted text, decimal.js money/bank/memo grounding, 100% deterministic VI/EN fallback; zero DB writes or auto-sends.
