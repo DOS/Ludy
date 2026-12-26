@@ -249,6 +249,8 @@ export const DRAWINGS_MESSAGES_VI = {
   'teamwork.drawings.queue.statusFailed': 'Cần kiểm tra',
   'teamwork.drawings.queue.statusOutcomeUnknown':
     'Không rõ máy chủ đã nhận chưa. Nhấn Thử lại (khóa trùng lặp an toàn) hoặc Hủy bỏ.',
+  'teamwork.drawings.queue.idempotencyExpired':
+    'Quá hạn khóa chống trùng lặp (6 ngày) và chưa rõ máy chủ đã nhận chưa. Hãy kiểm tra trên máy chủ rồi nhấn Hủy bỏ.',
   'teamwork.drawings.queue.syncedBanner': 'Đã đồng bộ {count} mục bản vẽ lên máy chủ.',
   'teamwork.drawings.queue.stillPendingBanner':
     'Còn {count} mục trong hàng đợi bản vẽ chưa đồng bộ.',
@@ -582,6 +584,8 @@ export const DRAWINGS_MESSAGES_EN: Record<DrawingsMessageKey, string> = {
   'teamwork.drawings.queue.statusFailed': 'Needs attention',
   'teamwork.drawings.queue.statusOutcomeUnknown':
     'Server status unknown. Tap Retry (safe idempotent replay) or Discard.',
+  'teamwork.drawings.queue.idempotencyExpired':
+    'Idempotency window (6 days) expired with unknown server status. Check the drawing on the server, then tap Discard.',
   'teamwork.drawings.queue.syncedBanner': 'Synced {count} queued drawing items.',
   'teamwork.drawings.queue.stillPendingBanner': '{count} drawing items still pending sync.',
   'teamwork.drawings.account.disconnectWarn':

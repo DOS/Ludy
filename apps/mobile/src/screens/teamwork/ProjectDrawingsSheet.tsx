@@ -88,6 +88,7 @@ import {
   hasImmutableDrawingRevisions,
   isDrawingIfcReady,
   isDrawingsProjectAccessRevokedKind,
+  isQueuedDrawingIdempotencyExpired,
   isValidProjectDrawingCode,
   listDrawingsOnServer,
   PROJECT_DRAWING_DISCIPLINES,
@@ -2075,43 +2076,48 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           />
         </View>
 
-        {projectQueuedDrawings.map((item) => (
-          <View
-            key={item.localId}
-            style={[localStyles.queueRow, { borderColor: palette.border }]}
-          >
-            <View style={styles.row}>
-              <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
-                {t('teamwork.drawings.queue.kindDrawing', { code: item.drawingNumber })}
-              </Text>
-              <Badge
-                label={
-                  item.status === 'failed'
-                    ? t('teamwork.drawings.queue.statusFailed')
-                    : t('teamwork.drawings.queue.statusPending')
-                }
-                tone={item.status === 'failed' ? 'danger' : 'warn'}
-              />
+        {projectQueuedDrawings.map((item) => {
+          const isIdempotencyExpired = isQueuedDrawingIdempotencyExpired(item, Date.now());
+          return (
+            <View
+              key={item.localId}
+              style={[localStyles.queueRow, { borderColor: palette.border }]}
+            >
+              <View style={styles.row}>
+                <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                  {t('teamwork.drawings.queue.kindDrawing', { code: item.drawingNumber })}
+                </Text>
+                <Badge
+                  label={
+                    item.status === 'failed' || isIdempotencyExpired
+                      ? t('teamwork.drawings.queue.statusFailed')
+                      : t('teamwork.drawings.queue.statusPending')
+                  }
+                  tone={item.status === 'failed' || isIdempotencyExpired ? 'danger' : 'warn'}
+                />
+              </View>
+              {isIdempotencyExpired ? (
+                <Body tone="danger">{t('teamwork.drawings.queue.idempotencyExpired')}</Body>
+              ) : item.outcomeUnknown ? (
+                <Body tone="warning">{t('teamwork.drawings.queue.statusOutcomeUnknown')}</Body>
+              ) : item.lastError ? (
+                <Body tone="danger">{item.lastError}</Body>
+              ) : null}
+              <View style={styles.actionsRow}>
+                <SecondaryButton
+                  label={t('teamwork.drawings.queue.retry')}
+                  disabled={syncingQueue || isOfflineOrReadOnly || isIdempotencyExpired}
+                  onPress={() => void handleRetryQueueItem('drawings', item.localId)}
+                />
+                <DangerButton
+                  label={t('teamwork.drawings.queue.discard')}
+                  disabled={syncingQueue}
+                  onPress={() => void handleDiscardQueueItem('drawings', item.localId)}
+                />
+              </View>
             </View>
-            {item.outcomeUnknown ? (
-              <Body tone="warning">{t('teamwork.drawings.queue.statusOutcomeUnknown')}</Body>
-            ) : item.lastError ? (
-              <Body tone="danger">{item.lastError}</Body>
-            ) : null}
-            <View style={styles.actionsRow}>
-              <SecondaryButton
-                label={t('teamwork.drawings.queue.retry')}
-                disabled={syncingQueue || isOfflineOrReadOnly}
-                onPress={() => void handleRetryQueueItem('drawings', item.localId)}
-              />
-              <DangerButton
-                label={t('teamwork.drawings.queue.discard')}
-                disabled={syncingQueue}
-                onPress={() => void handleDiscardQueueItem('drawings', item.localId)}
-              />
-            </View>
-          </View>
-        ))}
+          );
+        })}
 
         {projectQueuedRevisions.map((item) => (
           <View
@@ -2155,7 +2161,8 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           const isIfcChanged = item.lastErrorCode === 'PROJECT_DRAWING_IFC_CHANGED';
           const isAlreadySuperseded =
             item.lastErrorCode === 'PROJECT_DRAWING_REVISION_ALREADY_SUPERSEDED';
-          const retryBlocked = isIfcChanged || isAlreadySuperseded;
+          const isIdempotencyExpired = isQueuedDrawingIdempotencyExpired(item, Date.now());
+          const retryBlocked = isIfcChanged || isAlreadySuperseded || isIdempotencyExpired;
           return (
             <View
               key={item.localId}
@@ -2175,17 +2182,19 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
                 </Text>
                 <Badge
                   label={
-                    item.status === 'failed'
+                    item.status === 'failed' || isIdempotencyExpired
                       ? t('teamwork.drawings.queue.statusFailed')
                       : t('teamwork.drawings.queue.statusPending')
                   }
-                  tone={item.status === 'failed' ? 'danger' : 'warn'}
+                  tone={item.status === 'failed' || isIdempotencyExpired ? 'danger' : 'warn'}
                 />
               </View>
               {isIfcChanged ? (
                 <Body tone="danger">{t('teamwork.drawings.error.ifcChanged')}</Body>
               ) : isAlreadySuperseded ? (
                 <Body tone="danger">{t('teamwork.drawings.error.alreadySuperseded')}</Body>
+              ) : isIdempotencyExpired ? (
+                <Body tone="danger">{t('teamwork.drawings.queue.idempotencyExpired')}</Body>
               ) : item.outcomeUnknown ? (
                 <Body tone="warning">{t('teamwork.drawings.queue.statusOutcomeUnknown')}</Body>
               ) : item.lastError ? (

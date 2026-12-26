@@ -1198,6 +1198,30 @@ export function createTeamworkDrawingsCache(kv: KeyValue): TeamworkDrawingsCache
           details: {},
         };
         const key = snapshot.projectId.toLowerCase();
+        // Drop any cached drawing detail whose register entry has a newer updatedAt or changed
+        // IFC/revision metadata (checked against ALL incoming items before the 120-item trim)
+        // so offline detail view never displays a superseded revision as the official IFC.
+        for (const incoming of snapshot.items) {
+          const dKey = detailCacheKey(key, incoming.id);
+          const cachedDetail = env.details[dKey];
+          if (!cachedDetail) continue;
+          const incomingMs = Date.parse(incoming.updatedAt);
+          const cachedMs = Date.parse(cachedDetail.drawing.updatedAt);
+          const isNewerTimestamp =
+            Number.isFinite(incomingMs) && Number.isFinite(cachedMs)
+              ? incomingMs > cachedMs
+              : incoming.updatedAt !== cachedDetail.drawing.updatedAt;
+          const currentRevChanged =
+            (incoming.currentRevision?.id ?? null) !==
+              (cachedDetail.drawing.currentRevision?.id ?? null) ||
+            (incoming.currentRevision?.status ?? null) !==
+              (cachedDetail.drawing.currentRevision?.status ?? null) ||
+            incoming.revisionCount !== cachedDetail.drawing.revisionCount ||
+            incoming.status !== cachedDetail.drawing.status;
+          if (isNewerTimestamp || currentRevChanged) {
+            delete env.details[dKey];
+          }
+        }
         const trimmed = snapshot.items.length > MAX_CACHED_DRAWINGS_PER_PROJECT;
         env.projects[key] = {
           projectId: key,
@@ -1986,6 +2010,7 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
     async resetItemForRetry(rawScope, bucket, localId) {
       const scope = normalizeScope(rawScope);
       if (!scope) return emptyDrawingsQueueState();
+      const nowMs = Date.now();
       return withLock(async () => {
         const cur = await readInternal(scope);
         const next: DrawingsQueueState = {
@@ -1993,15 +2018,24 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
             bucket === 'drawings'
               ? cur.drawings.map((d) =>
                   d.localId === localId
-                    ? {
-                        ...d,
-                        status: 'pending' as const,
-                        attempts: 0,
-                        nextRetryAt: null,
-                        retryable: true,
-                        lastError: null,
-                        lastErrorCode: null,
-                      }
+                    ? isQueuedDrawingIdempotencyExpired(d, nowMs)
+                      ? {
+                          ...d,
+                          status: 'failed' as const,
+                          nextRetryAt: null,
+                          retryable: false,
+                          lastError: null,
+                          lastErrorCode: DRAWING_IDEMPOTENCY_EXPIRED_CODE,
+                        }
+                      : {
+                          ...d,
+                          status: 'pending' as const,
+                          attempts: 0,
+                          nextRetryAt: null,
+                          retryable: true,
+                          lastError: null,
+                          lastErrorCode: null,
+                        }
                     : d,
                 )
               : cur.drawings,
@@ -2025,15 +2059,24 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
             bucket === 'actions'
               ? cur.actions.map((a) =>
                   a.localId === localId
-                    ? {
-                        ...a,
-                        status: 'pending' as const,
-                        attempts: 0,
-                        nextRetryAt: null,
-                        retryable: true,
-                        lastError: null,
-                        lastErrorCode: null,
-                      }
+                    ? isQueuedDrawingIdempotencyExpired(a, nowMs)
+                      ? {
+                          ...a,
+                          status: 'failed' as const,
+                          nextRetryAt: null,
+                          retryable: false,
+                          lastError: null,
+                          lastErrorCode: DRAWING_IDEMPOTENCY_EXPIRED_CODE,
+                        }
+                      : {
+                          ...a,
+                          status: 'pending' as const,
+                          attempts: 0,
+                          nextRetryAt: null,
+                          retryable: true,
+                          lastError: null,
+                          lastErrorCode: null,
+                        }
                     : a,
                 )
               : cur.actions,
@@ -2122,6 +2165,18 @@ export function watchDrawingsQueuePendingCount(
     cancelled = true;
     unsub();
   };
+}
+
+export const DRAWING_IDEMPOTENCY_EXPIRED_CODE = 'PROJECT_DRAWING_IDEMPOTENCY_EXPIRED' as const;
+
+export function isQueuedDrawingIdempotencyExpired(
+  item: Pick<QueuedDrawingCreate | QueuedDrawingAction, 'outcomeUnknown' | 'createdAt' | 'lastErrorCode'>,
+  nowMs: number,
+): boolean {
+  return (
+    item.lastErrorCode === DRAWING_IDEMPOTENCY_EXPIRED_CODE ||
+    (Boolean(item.outcomeUnknown) && nowMs - item.createdAt > DRAWINGS_IDEMPOTENCY_WINDOW_MS)
+  );
 }
 
 export function isDrawingsProjectAccessRevokedKind(
@@ -3431,14 +3486,37 @@ export async function flushDrawingsQueue(deps: {
       if (!item) continue;
 
       const nowMs = now();
+      if (item.outcomeUnknown && nowMs - item.createdAt > DRAWINGS_IDEMPOTENCY_WINDOW_MS) {
+        if (
+          item.status !== 'failed' ||
+          item.retryable ||
+          item.lastErrorCode !== DRAWING_IDEMPOTENCY_EXPIRED_CODE
+        ) {
+          failedCount += 1;
+          const ok = await commitUpdate((fresh) => ({
+            ...fresh,
+            drawings: fresh.drawings.map((d) =>
+              d.localId === item.localId
+                ? {
+                    ...d,
+                    status: 'failed' as const,
+                    nextRetryAt: null,
+                    lastErrorCode: DRAWING_IDEMPOTENCY_EXPIRED_CODE,
+                    lastError: null,
+                    retryable: false,
+                  }
+                : d,
+            ),
+          }));
+          if (!ok) break;
+        }
+        continue;
+      }
       if (!deps.forceRetry) {
         if (!isQueuedDrawingOpAutoRetryEligible(item, nowMs)) continue;
         if (item.nextRetryAt !== null && item.nextRetryAt > nowMs) continue;
-      } else {
-        if (!item.retryable) continue;
-        if (item.outcomeUnknown && nowMs - item.createdAt > DRAWINGS_IDEMPOTENCY_WINDOW_MS) {
-          continue;
-        }
+      } else if (!item.retryable) {
+        continue;
       }
 
       const outcome = await createDrawingOnServer(
@@ -3661,14 +3739,37 @@ export async function flushDrawingsQueue(deps: {
         if (!item) continue;
 
         const nowMs = now();
+        if (item.outcomeUnknown && nowMs - item.createdAt > DRAWINGS_IDEMPOTENCY_WINDOW_MS) {
+          if (
+            item.status !== 'failed' ||
+            item.retryable ||
+            item.lastErrorCode !== DRAWING_IDEMPOTENCY_EXPIRED_CODE
+          ) {
+            failedCount += 1;
+            const ok = await commitUpdate((fresh) => ({
+              ...fresh,
+              actions: fresh.actions.map((a) =>
+                a.localId === item.localId
+                  ? {
+                      ...a,
+                      status: 'failed' as const,
+                      nextRetryAt: null,
+                      lastErrorCode: DRAWING_IDEMPOTENCY_EXPIRED_CODE,
+                      lastError: null,
+                      retryable: false,
+                    }
+                  : a,
+              ),
+            }));
+            if (!ok) break;
+          }
+          continue;
+        }
         if (!deps.forceRetry) {
           if (!isQueuedDrawingOpAutoRetryEligible(item, nowMs)) continue;
           if (item.nextRetryAt !== null && item.nextRetryAt > nowMs) continue;
-        } else {
-          if (!item.retryable) continue;
-          if (item.outcomeUnknown && nowMs - item.createdAt > DRAWINGS_IDEMPOTENCY_WINDOW_MS) {
-            continue;
-          }
+        } else if (!item.retryable) {
+          continue;
         }
 
         // Shared IFC-drift safety precheck for every queued IFC approval (including outcomeUnknown):

@@ -28,6 +28,7 @@ import {
   countDrawingsQueueItems,
   createTeamworkDrawingsCache,
   createTeamworkDrawingsQueue,
+  DRAWING_IDEMPOTENCY_EXPIRED_CODE,
   DRAWINGS_IDEMPOTENCY_WINDOW_MS,
   DRAWINGS_QUEUE_MAX_ATTEMPTS,
   effectiveCanManageDrawings,
@@ -36,6 +37,7 @@ import {
   flushDrawingsQueue,
   formatDrawingOutcomeError,
   isDrawingsProjectAccessRevokedKind,
+  isQueuedDrawingIdempotencyExpired,
   isQueuedDrawingOpAutoRetryEligible,
   isValidProjectDrawingCode,
   matchesReconciledServerRevision,
@@ -2370,6 +2372,8 @@ describe('Click-only @Vy (gm) IFC Readiness Advisor & DESIGN.md 1.1 compliance',
     expect(sheetSrc).toContain('clearRevokedProjectState');
     expect(sheetSrc).toContain('purgeDrawingsCacheOnError');
     expect(sheetSrc).toContain('isDrawingsProjectAccessRevokedKind');
+    expect(sheetSrc).toContain('isQueuedDrawingIdempotencyExpired');
+    expect(sheetSrc).toContain('teamwork.drawings.queue.idempotencyExpired');
     expect(sheetSrc).toContain('resolveOfflinePreviewState');
     expect(sheetSrc).toContain('if (isOfflineOrReadOnly && lastServerQueryRef.current)');
     expect(sheetSrc).toContain('fallbackRevisions');
@@ -2868,5 +2872,167 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
       data: null,
       error: 'Offline unavailable',
     });
+  });
+
+  it('invalidates stale cached drawing detail when saveProject caches a newer IFC revision (including beyond 120-item trim)', async () => {
+    const cache = createTeamworkDrawingsCache(createMemoryKv());
+    const revA = makeRevision({
+      id: REV_ID_1,
+      drawingId: DRAWING_ID_1,
+      revisionCode: 'REV-A',
+      status: 'approved_ifc',
+      isCurrent: true,
+    });
+    const drawingWithRevA = makeDrawing({
+      id: DRAWING_ID_1,
+      drawingNumber: 'A-101',
+      currentRevision: revA,
+      revisionCount: 1,
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    });
+    const unchangedDrawing = makeDrawing({
+      id: DRAWING_ID_2,
+      drawingNumber: 'A-102',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    });
+
+    // 1. User opens A-101 and A-102 online -> both details cached (A-101 has REV-A as IFC)
+    await cache.saveDetail(SCOPE_A, {
+      projectId: PROJECT_ID,
+      drawing: drawingWithRevA,
+      revisions: [revA],
+      canManage: true,
+      savedAt: 1000,
+    });
+    await cache.saveDetail(SCOPE_A, {
+      projectId: PROJECT_ID,
+      drawing: unchangedDrawing,
+      revisions: [makeRevision({ id: REV_ID_2, drawingId: DRAWING_ID_2 })],
+      canManage: true,
+      savedAt: 1000,
+    });
+    expect((await cache.loadDetail(SCOPE_A, PROJECT_ID, DRAWING_ID_1))?.drawing.currentRevision?.revisionCode).toBe(
+      'REV-A',
+    );
+
+    // 2. Office approves REV-B; user refreshes register online (even if A-101 is past index 120!)
+    const revB = makeRevision({
+      id: REV_ID_2,
+      drawingId: DRAWING_ID_1,
+      revisionCode: 'REV-B',
+      status: 'approved_ifc',
+      isCurrent: true,
+    });
+    const drawingWithRevB = makeDrawing({
+      id: DRAWING_ID_1,
+      drawingNumber: 'A-101',
+      currentRevision: revB,
+      revisionCount: 2,
+      updatedAt: '2026-12-21T10:00:00.000Z',
+    });
+    const filler = Array.from({ length: 121 }, (_, idx) =>
+      makeDrawing({
+        id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+        drawingNumber: `F-${idx + 1}`,
+        updatedAt: '2026-12-19T08:00:00.000Z',
+      }),
+    );
+    await cache.saveProject(SCOPE_A, {
+      projectId: PROJECT_ID,
+      items: [...filler, unchangedDrawing, drawingWithRevB],
+      summary: makeSummary({ totalDrawings: 123 }),
+      canManage: true,
+      savedAt: 2000,
+    });
+
+    // 3. Offline: stale detail for A-101 (REV-A) MUST be evicted so it cannot display REV-A as IFC,
+    // while unchanged A-102 detail stays cached.
+    expect(await cache.loadDetail(SCOPE_A, PROJECT_ID, DRAWING_ID_1)).toBeNull();
+    expect((await cache.loadDetail(SCOPE_A, PROJECT_ID, DRAWING_ID_2))?.drawing.drawingNumber).toBe('A-102');
+  });
+
+  it('marks expired (>6d) outcomeUnknown queued creates and actions permanently failed with DRAWING_IDEMPOTENCY_EXPIRED_CODE', async () => {
+    const queue = createTeamworkDrawingsQueue(createMemoryKv());
+    const crypto = createFakeCrypto();
+    const createdAt = 1_000_000;
+    const afterExpiry = createdAt + DRAWINGS_IDEMPOTENCY_WINDOW_MS + 60_000;
+
+    const dEnq = await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'A-901',
+        title: 'Roof Details',
+        discipline: 'architectural',
+        sheetSize: 'A1',
+        scaleLabel: '1:50',
+        description: '',
+        portalVisible: false,
+        outcomeUnknown: true,
+      },
+      crypto,
+      createdAt,
+    );
+    expect(dEnq.ok).toBe(true);
+
+    const aEnq = await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_1,
+        revisionCode: 'REV-A',
+        kind: 'approve_ifc',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: null,
+        outcomeUnknown: true,
+      },
+      crypto,
+      createdAt,
+    );
+    expect(aEnq.ok).toBe(true);
+
+    const createSpy = vi.fn();
+    const approveSpy = vi.fn();
+    const client = makeClient({ create: createSpy, approveIfc: approveSpy });
+
+    const res = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client,
+      getAccessToken: async () => 'tok',
+      blobPort: { readBytes: async () => new Uint8Array() },
+      forceRetry: true,
+      nowMs: () => afterExpiry,
+    });
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(approveSpy).not.toHaveBeenCalled();
+    expect(res.failedCount).toBe(2);
+
+    const loaded = await queue.load(SCOPE_A);
+    expect(loaded.drawings[0]?.status).toBe('failed');
+    expect(loaded.drawings[0]?.retryable).toBe(false);
+    expect(loaded.drawings[0]?.lastErrorCode).toBe(DRAWING_IDEMPOTENCY_EXPIRED_CODE);
+    expect(isQueuedDrawingIdempotencyExpired(loaded.drawings[0]!, afterExpiry)).toBe(true);
+
+    expect(loaded.actions[0]?.status).toBe('failed');
+    expect(loaded.actions[0]?.retryable).toBe(false);
+    expect(loaded.actions[0]?.lastErrorCode).toBe(DRAWING_IDEMPOTENCY_EXPIRED_CODE);
+    expect(isQueuedDrawingIdempotencyExpired(loaded.actions[0]!, afterExpiry)).toBe(true);
+
+    // resetItemForRetry must refuse to re-arm an expired outcomeUnknown item
+    if (dEnq.ok && aEnq.ok) {
+      const afterResetD = await queue.resetItemForRetry(SCOPE_A, 'drawings', dEnq.item.localId);
+      expect(afterResetD.drawings[0]?.status).toBe('failed');
+      expect(afterResetD.drawings[0]?.retryable).toBe(false);
+      expect(afterResetD.drawings[0]?.lastErrorCode).toBe(DRAWING_IDEMPOTENCY_EXPIRED_CODE);
+
+      const afterResetA = await queue.resetItemForRetry(SCOPE_A, 'actions', aEnq.item.localId);
+      expect(afterResetA.actions[0]?.status).toBe('failed');
+      expect(afterResetA.actions[0]?.retryable).toBe(false);
+      expect(afterResetA.actions[0]?.lastErrorCode).toBe(DRAWING_IDEMPOTENCY_EXPIRED_CODE);
+    }
   });
 });
