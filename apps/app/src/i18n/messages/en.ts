@@ -70719,6 +70719,8 @@ export const en = {
       proposedBadge: 'Proposed by {gm}',
       deterministicBadge: 'Deterministic draft',
       vyInvoicePreview: 'Suggested invoice line: {text}',
+      vySuggestedDirection: 'Suggested direction: {direction}',
+      vyApplyDirectionButton: 'Apply suggested direction',
       vyDraftReadyToast: '{gm} prepared a post-seal handoff draft',
       checklistHeading: 'Select actions to execute in 1 click',
       statusDone: 'Done',

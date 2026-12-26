@@ -70752,6 +70752,8 @@ export const vi = {
       proposedBadge: 'Đề xuất từ {gm}',
       deterministicBadge: 'Tự động từ hợp đồng',
       vyInvoicePreview: 'Gợi ý diễn giải hóa đơn: {text}',
+      vySuggestedDirection: 'Gợi ý phân loại: {direction}',
+      vyApplyDirectionButton: 'Áp dụng phân loại này',
       vyDraftReadyToast: '{gm} đã điền nháp gợi ý bàn giao sau ký',
       checklistHeading: 'Chọn các bước bàn giao sẽ thực thi trong 1 lần bấm',
       statusDone: 'Đã xong',

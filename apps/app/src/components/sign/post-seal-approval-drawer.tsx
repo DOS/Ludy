@@ -1485,9 +1485,6 @@ export function PostSealApprovalDrawer({
         return;
       }
       setAiDraft(res);
-      if (vars.isStandaloneTarget && res.contractDirection) {
-        setDirectionOverride(res.contractDirection);
-      }
       toast(t('vyDraftReadyToast', { gm: gmName }));
     },
     onError: (err, vars) => {
@@ -1867,6 +1864,31 @@ export function PostSealApprovalDrawer({
                   <p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
                     {t('vyInvoicePreview', { text: aiDraft.invoiceDescription })}
                   </p>
+                ) : null}
+                {isStandalone && aiDraft.contractDirection && aiDraft.contractDirection !== contractDirection ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+                      {t('vySuggestedDirection', {
+                        direction: t(`direction.${aiDraft.contractDirection}`),
+                      })}
+                      {aiDraft.directionRationale ? ` - ${aiDraft.directionRationale}` : ''}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 text-xs"
+                      disabled={!canEdit || isBusy}
+                      onClick={() => {
+                        if (aiDraft.contractDirection) {
+                          setDirectionOverride(aiDraft.contractDirection);
+                        }
+                      }}
+                      data-testid="post-seal-drawer-apply-vy-direction-btn"
+                    >
+                      {t('vyApplyDirectionButton')}
+                    </Button>
+                  </div>
                 ) : null}
               </ProposalSurface>
             ) : (
