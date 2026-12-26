@@ -151,11 +151,28 @@ async function openStoredReceiptFile(
   isStale?: () => boolean,
 ): Promise<void> {
   if (!safeReceiptFileHref(fileId)) return;
-  const blob = await fetchFile(fileId);
-  if (isStale?.()) return;
+  // Open the blank tab synchronously inside the click gesture before awaiting fetchFile:
+  // window.open(url, '_blank', 'noopener,noreferrer') returns null by spec even when a tab opens,
+  // which would otherwise trigger both a new tab and a duplicate download.
+  const win = window.open('', '_blank');
+  if (win) {
+    win.opener = null;
+  }
+  let blob: Blob;
+  try {
+    blob = await fetchFile(fileId);
+  } catch (err) {
+    win?.close();
+    throw err;
+  }
+  if (isStale?.()) {
+    win?.close();
+    return;
+  }
   const url = URL.createObjectURL(blob);
-  const opened = window.open(url, '_blank', 'noopener,noreferrer');
-  if (!opened) {
+  if (win && !win.closed) {
+    win.location.href = url;
+  } else {
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = filename || `receipt-${fileId.slice(0, 8)}`;
@@ -665,11 +682,12 @@ export function NewExpenseClaimSheet({
 
   const documentsQuery = useQuery({
     ...orpc.documents.listPage.queryOptions({
-      input: { ...(legalEntityId ? { legalEntityId } : {}), limit: 200 },
+      input: { ...(legalEntityId ? { legalEntityId } : {}), limit: 500 },
     }),
     enabled: open,
     staleTime: 60_000,
   });
+  const purchaseDocsTruncated = documentsQuery.data?.truncated === true;
   const purchaseDocs = useMemo<readonly ClaimPurchaseDocumentOption[]>(
     () => (Array.isArray(documentsQuery.data?.items) ? documentsQuery.data.items : []),
     [documentsQuery.data?.items],
@@ -850,6 +868,7 @@ export function NewExpenseClaimSheet({
     updateLine(localId, {
       purchaseDocumentId: doc.id,
       vendorName: doc.partyName,
+      vendorTaxCode: '',
       invoiceSeries: doc.series,
       invoiceNumber: doc.number,
       invoiceDate: doc.issueDate,
@@ -1444,6 +1463,11 @@ export function NewExpenseClaimSheet({
                     </NativeSelect>
                     {documentsQuery.isError && (
                       <p className="text-xs text-subtle-foreground">{t('claims.purchaseDocsLoadError')}</p>
+                    )}
+                    {purchaseDocsTruncated && !documentsQuery.isError && (
+                      <p className="text-xs text-subtle-foreground" data-testid={`claim-line-${lineNumber}-purchase-doc-truncated`}>
+                        {t('claims.purchaseDocsTruncatedNotice')}
+                      </p>
                     )}
                     {line.purchaseDocumentId && (
                       <p className="text-xs text-muted-foreground" data-testid={`claim-line-${lineNumber}-purchase-doc-hint`}>
@@ -2813,6 +2837,7 @@ export function AccountingAdvancesPage() {
       setFeedbackNotice({ message: t('feedback.claimSubmitted') });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.get.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
       ]);
     },
@@ -2827,7 +2852,10 @@ export function AccountingAdvancesPage() {
     onSuccess: async () => {
       setFeedbackError(null);
       setFeedbackNotice({ message: t('feedback.claimCancelled') });
-      await queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.get.key() }),
+      ]);
     },
     onError: (err) => {
       setFeedbackNotice(null);

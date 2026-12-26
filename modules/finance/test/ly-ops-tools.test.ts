@@ -529,12 +529,15 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
     expect(json).toContain('non_cash_vat_risk_5m');
     expect(json).toContain('missing_vat_invoice');
 
-    // Every query scoped to caller orgId & actor.
+    // Every query scoped to caller orgId & actor, and claims filtered server-side to pending_approval.
     expect(calls.length).toBe(2);
     for (const c of calls) {
       expect(c.orgId).toBe(ORG_ID);
       expect(c.userId).toBe(USER_ACTOR.userId);
     }
+    expect(calls.find((c) => c.name === 'finance.expense_claim.list')?.input).toMatchObject({
+      status: 'pending_approval',
+    });
   });
 
   it('marks ly_employee_advances as truncated when open advances exceed limit and rejects invalid limit', async () => {

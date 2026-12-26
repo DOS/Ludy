@@ -78357,6 +78357,7 @@ export const vi = {
       receiptUploaded: 'Đã đính kèm chứng từ',
       receiptOpenError: 'Không mở được tệp đính kèm. Vui lòng thử lại.',
       purchaseDocsLoadError: 'Không tải được danh sách chứng từ mua vào; bạn vẫn có thể nhập thủ công.',
+      purchaseDocsTruncatedNotice: 'Chỉ hiển thị 500 chứng từ gần nhất; nếu không thấy hóa đơn cũ hơn, vui lòng nhập thủ công.',
       detailTitle: 'Chi tiết quyết toán / hoàn chi',
       detailDescription: 'Xem từng dòng hóa đơn, chứng từ đính kèm, cảnh báo rủi ro thuế GTGT và chứng từ liên kết.',
       detailLinesHeading: 'Chi tiết các dòng hóa đơn / chi phí ({count})',

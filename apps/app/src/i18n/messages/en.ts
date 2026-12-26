@@ -78351,6 +78351,7 @@ export const en = {
       receiptUploaded: 'Receipt attached',
       receiptOpenError: 'Could not open the attached receipt file. Please try again.',
       purchaseDocsLoadError: 'Could not load posted purchase bills; you can still enter this line manually.',
+      purchaseDocsTruncatedNotice: 'Showing the 500 most recent documents; if an older bill is missing, enter it manually.',
       detailTitle: 'Expense claim details',
       detailDescription: 'Review line-by-line receipts, attachments, VAT risk flags, and linked advance or voucher records.',
       detailLinesHeading: 'Receipts & expense lines ({count})',

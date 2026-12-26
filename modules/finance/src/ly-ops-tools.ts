@@ -615,7 +615,7 @@ async function runEmployeeAdvances(
   };
   const [advancesRaw, claimsRaw] = await Promise.all([
     runner.query<unknown>('finance.advance_request.list', listInput, opts),
-    runner.query<unknown>('finance.expense_claim.list', listInput, opts),
+    runner.query<unknown>('finance.expense_claim.list', { ...listInput, status: 'pending_approval' }, opts),
   ]);
 
   const advancesRec = asRecord(advancesRaw);
