@@ -917,13 +917,21 @@ export const adsConversionRetry = defineCommand({
     if (row.status === 'sent') {
       throw new DomainError('CONVERSION_ALREADY_SENT', 409, 'Sự kiện này đã được gửi thành công trước đó');
     }
-    if (row.source_type !== 'test_event') {
-      const dest = await ctx.trx
-        .selectFrom('ludy_ads.conversion_destination')
-        .select(['enabled'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.destination_id)
-        .executeTakeFirst();
+    const dest = await ctx.trx
+      .selectFrom('ludy_ads.conversion_destination')
+      .select(['enabled', 'test_mode'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.destination_id)
+      .executeTakeFirst();
+    if (row.source_type === 'test_event') {
+      if (!dest || !dest.test_mode) {
+        throw new DomainError(
+          'TEST_EVENT_REQUIRES_TEST_MODE',
+          409,
+          'Chỉ có thể gửi lại sự kiện thử nghiệm khi đích đang ở chế độ thử nghiệm',
+        );
+      }
+    } else {
       if (!dest || !dest.enabled) {
         throw new DomainError(
           'CONVERSION_DESTINATION_PAUSED',

@@ -73,7 +73,7 @@ describe('PII normalization and SHA-256 hashing (#13108)', () => {
 
 describe('SSRF host pinning and vendor payload builders (#13108)', () => {
   it('accepts only exact pinned HTTPS vendor hosts and blocks SSRF bypasses', () => {
-    expect(assertPinnedVendorUrl(`https://${PINNED_CAPI_HOSTS.meta_capi}/v21.0/12345/events`, 'meta_capi').hostname).toBe('graph.facebook.com');
+    expect(assertPinnedVendorUrl(`https://${PINNED_CAPI_HOSTS.meta_capi}/v24.0/12345/events`, 'meta_capi').hostname).toBe('graph.facebook.com');
     expect(assertPinnedVendorUrl(`https://${PINNED_CAPI_HOSTS.google_offline}/v26/customers/1234567890:uploadClickConversions`, 'google_offline').hostname).toBe('googleads.googleapis.com');
     expect(assertPinnedVendorUrl(`https://${PINNED_CAPI_HOSTS.tiktok_events}/open_api/v1.3/event/track/`, 'tiktok_events').hostname).toBe('business-api.tiktok.com');
 
@@ -123,7 +123,7 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
       clickIdKind: 'fbclid',
       clickTouchedAtIso: '2026-12-20T09:00:00.000Z',
     });
-    expect(metaReq.url).toBe('https://graph.facebook.com/v21.0/1234567890/events');
+    expect(metaReq.url).toBe('https://graph.facebook.com/v24.0/1234567890/events');
     expect(metaReq.headers.Authorization).toBe('Bearer secret-meta-token');
     expect(metaReq.body.test_event_code).toBe('TEST42');
     const metaPayload = JSON.stringify(metaReq.body);
@@ -263,6 +263,7 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
     });
     expect(tiktokReq.url).toBe('https://business-api.tiktok.com/open_api/v1.3/event/track/');
     expect(tiktokReq.headers['Access-Token']).toBe('secret-tt-token');
+    expect(tiktokReq.body.event_source).toBe('web');
     expect(tiktokReq.body.test_event_code).toBe('TEST_TT');
     expect((tiktokReq.body.data as Array<Record<string, unknown>>)[0]?.event).toBe('CompletePayment');
   });

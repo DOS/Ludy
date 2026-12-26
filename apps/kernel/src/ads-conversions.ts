@@ -172,6 +172,21 @@ export async function runAdsConversionDeliver(
   if (!loaded || loaded.status !== 'queued') {
     return 'skipped';
   }
+  if (loaded.sourceType === 'test_event' && !loaded.testMode) {
+    await deps.runtime.execute(
+      'ads.conversion.delivery_record',
+      {
+        eventLogId: loaded.eventLogId,
+        destinationId: loaded.destinationId,
+        outcome: 'failed',
+        transportMode: 'live',
+        errorCode: 'TEST_EVENT_REQUIRES_TEST_MODE',
+        responseSummary: 'Test event blocked because destination is now in live mode',
+      },
+      ctx,
+    );
+    return 'failed';
+  }
   if (loaded.sourceType !== 'test_event' && (!loaded.consentActive || loaded.partyErased)) {
     const mode: AdsConversionTransportMode =
       loaded.testMode && !loaded.hasSecret ? 'stub' : loaded.testMode ? 'test_event' : 'live';

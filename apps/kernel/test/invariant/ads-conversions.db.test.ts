@@ -23,6 +23,7 @@ import type { AdsConversionDestinationView, AdsConversionHealthSummary } from '@
 import { CredentialVault, DomainError, parseVaultKey, Runtime, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
 import { adsCommands, adsManifest, adsQueries, hashEmailForCapi, hashPhoneForCapi } from '@ludy/mod-ads';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { runAdsConversionDeliver } from '../../src/ads-conversions.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -39,6 +40,7 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
   const pools: pg.Pool[] = [];
   let appPool: pg.Pool;
   let workerPool: pg.Pool;
+  let workerDb: ReturnType<typeof createDb>;
   let runtime: Runtime;
   let workerRuntime: Runtime;
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
@@ -130,7 +132,7 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     workerUrl.password = 'test-worker-pw';
     workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 5 }, dbIds);
     pools.push(workerPool);
-    const workerDb = createDb(workerPool);
+    workerDb = createDb(workerPool);
 
     const manifests = [...TEST_MANIFESTS, adsManifest.tables];
     const defs = {
@@ -586,6 +588,72 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     );
     expect(afterAccountDelete.rows).toHaveLength(1);
     expect(afterAccountDelete.rows[0]?.ad_account_id).toBeNull();
+
+    // A queued synthetic test_event MUST NOT be delivered or retried once the destination switches to live mode.
+    const sentTest = await runtime.execute<{ eventLogId: string; status: string }>(
+      'ads.conversion.send_test',
+      { destinationId: metaDest.id, valueAmount: '100000', currency: 'VND' },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(sentTest.status).toBe('queued');
+    await runtime.execute(
+      'ads.conversion.destination_save',
+      {
+        destinationId: metaDest.id,
+        platform: 'meta_capi',
+        label: metaDest.label,
+        pixelOrDatasetId: metaDest.pixelOrDatasetId,
+        testMode: false,
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: true,
+        triggerBookingScheduled: true,
+      },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    let vendorCalls = 0;
+    const deliverOutcome = await runAdsConversionDeliver(
+      {
+        runtime: workerRuntime,
+        workerDb,
+        broker: vault,
+        egress: {
+          resolve: async () => {
+            vendorCalls += 1;
+            throw new Error('vendor egress must not be called for test_event on live destination');
+          },
+        },
+      },
+      { orgId: orgA, eventLogId: sentTest.eventLogId, destinationId: metaDest.id },
+    );
+    expect(deliverOutcome).toBe('failed');
+    expect(vendorCalls).toBe(0);
+    const retryOnLiveErr = await refusal(
+      runtime.execute(
+        'ads.conversion.retry',
+        { eventLogId: sentTest.eventLogId },
+        { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(retryOnLiveErr.code).toBe('TEST_EVENT_REQUIRES_TEST_MODE');
+
+    // Restore testMode = true so subsequent tests start from the expected baseline.
+    await runtime.execute(
+      'ads.conversion.destination_save',
+      {
+        destinationId: metaDest.id,
+        platform: 'meta_capi',
+        label: metaDest.label,
+        pixelOrDatasetId: metaDest.pixelOrDatasetId,
+        testMode: true,
+        testEventCode: 'TEST13108',
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: true,
+        triggerBookingScheduled: true,
+      },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
   });
 
   it('propagates consent revocation across merged duplicate_of contact clusters and emits crm.sales_order.paid on quote-paid orders', async () => {

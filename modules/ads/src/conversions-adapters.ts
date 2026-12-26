@@ -21,9 +21,11 @@ export const PINNED_CAPI_HOSTS: Readonly<Record<AdsConversionPlatform, string>> 
   tiktok_events: 'business-api.tiktok.com',
 };
 
-export const META_CAPI_API_VERSION = 'v21.0';
+export const META_CAPI_API_VERSION = 'v24.0';
 export const GOOGLE_ADS_API_VERSION = 'v26';
 export const TIKTOK_EVENTS_API_VERSION = 'v1.3';
+
+const META_GRAPH_VERSION_RE = /^v\d+\.\d+$/;
 
 export const CONVERSION_MAX_ATTEMPTS = 5;
 export const CONVERSION_RESPONSE_SUMMARY_MAX = 240;
@@ -163,6 +165,7 @@ export interface ConversionRequestPayloadInput {
   testEventCode: string | null;
   accessToken: string;
   developerToken?: string | null | undefined;
+  metaGraphVersion?: string | null | undefined;
   eventId: string;
   eventName: AdsConversionEventName;
   eventTimeIso: string;
@@ -231,8 +234,12 @@ export function buildConversionVendorRequest(input: ConversionRequestPayloadInpu
 
   if (input.platform === 'meta_capi') {
     const pixelId = assertSafeIdentifier(input.pixelOrDatasetId, 'pixel_id');
+    const graphVersion =
+      input.metaGraphVersion && META_GRAPH_VERSION_RE.test(input.metaGraphVersion)
+        ? input.metaGraphVersion
+        : META_CAPI_API_VERSION;
     const url = assertPinnedVendorUrl(
-      `https://${PINNED_CAPI_HOSTS.meta_capi}/${META_CAPI_API_VERSION}/${encodeURIComponent(pixelId)}/events`,
+      `https://${PINNED_CAPI_HOSTS.meta_capi}/${graphVersion}/${encodeURIComponent(pixelId)}/events`,
       'meta_capi',
     );
     const userData: Record<string, unknown> = {};
@@ -358,7 +365,7 @@ export function buildConversionVendorRequest(input: ConversionRequestPayloadInpu
     },
   };
   const body: Record<string, unknown> = {
-    event_source: 'crm',
+    event_source: 'web',
     event_source_id: pixelCode,
     data: [eventEntry],
   };
