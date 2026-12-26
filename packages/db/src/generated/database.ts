@@ -414,6 +414,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.meeting_platform_recording': KernelMeetingPlatformRecordingTable;
   'ludy_kernel.member_availability': KernelMemberAvailabilityTable;
   'ludy_kernel.member_briefing_table': KernelMemberBriefingTableTable;
+  'ludy_kernel.member_coworker_attachment': KernelMemberCoworkerAttachmentTable;
   'ludy_kernel.member_coworker_thread': KernelMemberCoworkerThreadTable;
   'ludy_kernel.member_home_layout': KernelMemberHomeLayoutTable;
   'ludy_kernel.member_invite': KernelMemberInviteTable;
@@ -8377,6 +8378,29 @@ export interface KernelMemberBriefingTableTable {
   table_name: ColumnType<string, NotGranted, NotGranted>;
   mode: ColumnType<string, NotGranted, NotGranted>;
   adr: ColumnType<string, NotGranted, NotGranted>;
+}
+
+/** ludy_kernel.member_coworker_attachment */
+export interface KernelMemberCoworkerAttachmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  thread_id: ColumnType<string, string, NotGranted>;
+  member_user_id: ColumnType<string, string, NotGranted>;
+  coworker_key: ColumnType<string, string, NotGranted>;
+  storage_key: ColumnType<string, string, NotGranted>;
+  generation: ColumnType<string, string, NotGranted>;
+  sha256: ColumnType<string, string, NotGranted>;
+  filename: ColumnType<string, string, NotGranted>;
+  content_type: ColumnType<string, string, NotGranted>;
+  size_bytes: ColumnType<string, string, NotGranted>;
+  extraction_kind: ColumnType<string | null, string | null, NotGranted>;
+  extraction_status: ColumnType<string, string, NotGranted>;
+  extracted_text: ColumnType<string | null, string | null, NotGranted>;
+  extracted_meta: ColumnType<unknown, string | undefined, NotGranted>;
+  attached_message_id: string | null;
+  expires_at: ColumnType<Date, Date | string, NotGranted>;
+  deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_kernel.member_coworker_thread */

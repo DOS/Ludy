@@ -308,8 +308,7 @@ const PENDING_TABLES = new Set<string>([
   // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #13114 (Vy chat attachments Slice 1a, Step 0): per-member Vy chat file & image attachments; sealed to owning member in user context only (own_member_coworker_attachment). Lands before its table.
-  'ludy_kernel.member_coworker_attachment',
+  // #13114 (Vy chat attachments, graduated from Step 0 #13124 -> Slice 1b): ludy_kernel.member_coworker_attachment graduated to active RLS checks (own_member_coworker_attachment).
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
   // #12845 (Wave I1, Step 0 #12857 -> Step 1): ludy_kernel.conversation_comment_log, conversation_comment_opt_out, conversation_comment_rule, and conversation_comment_suggestion graduated to active RLS checks.
   // #12306 (Wave E4, Step 0 #12319 -> Step 1): ludy_kernel.conversation_faq_hit, ludy_kernel.conversation_faq_rule, and ludy_kernel.conversation_faq_suggestion graduated to active RLS checks.

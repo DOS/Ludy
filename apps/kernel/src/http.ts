@@ -11142,6 +11142,10 @@ export function createHttpApp(deps: HttpDeps) {
     billingSnapshot: deps.billingSnapshot,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
+    store,
+    extract: deps.extract,
+    requireAppOn,
+    ingestFile: ingest,
     problem,
   });
   const externalAgentConnectors =

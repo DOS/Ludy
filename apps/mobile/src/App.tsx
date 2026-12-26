@@ -27,6 +27,8 @@ import {
   teamworkMaterialsQueue,
   teamworkPunchHandoverQueue,
   teamworkEquipmentQueue,
+  teamworkDrawingsCache,
+  teamworkDrawingsQueue,
   teamworkEodCache,
   teamworkFieldOpsCache,
   teamworkProofsCache,
@@ -43,6 +45,7 @@ import { wipeLocalMobileData } from './screens/account/model.ts';
 import { sharedMaterialReceiptsIdempotencyStore } from './screens/teamwork/materials-model.ts';
 import { sharedPunchHandoverIdempotencyStore } from './screens/teamwork/punch-handover-model.ts';
 import { sharedEquipmentIdempotencyStore } from './screens/teamwork/equipment-model.ts';
+import { sharedDrawingsIdempotencyStore } from './screens/teamwork/drawings-model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { wipeVyAndMessengerQueries } from './screens/vy/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
@@ -125,6 +128,9 @@ export default function App() {
         sharedPunchHandoverIdempotencyStore.clearAll();
         void teamworkEquipmentQueue.clear();
         sharedEquipmentIdempotencyStore.clearAll();
+        void teamworkDrawingsCache.clear();
+        void teamworkDrawingsQueue.clear();
+        sharedDrawingsIdempotencyStore.clearAll();
         void teamworkPhotoController.clearAll();
         void teamworkSiteLogPhotoController.clearAll();
         void teamworkTimeQueue.clear();
@@ -167,6 +173,11 @@ export default function App() {
         clearTeamworkEquipmentQueue: async () => {
           sharedEquipmentIdempotencyStore.clearAll();
           await teamworkEquipmentQueue.clear();
+        },
+        clearTeamworkDrawingsCache: () => teamworkDrawingsCache.clear(),
+        clearTeamworkDrawingsQueue: async () => {
+          sharedDrawingsIdempotencyStore.clearAll();
+          await teamworkDrawingsQueue.clear();
         },
         clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
         clearTeamworkSiteLogPhotoQueue: () => teamworkSiteLogPhotoController.clearAll(),

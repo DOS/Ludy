@@ -216,6 +216,8 @@ export const QUEUES = {
   signExpireSweep: 'sign-expire-sweep',
   signCleanup: 'sign-cleanup',
   signBulkDispatch: 'sign-bulk-dispatch',
+  // Worker-side sandboxed Vy chat attachment extraction via crove-extract (#13114).
+  coworkerAttachmentExtract: 'kernel-coworker-attachment-extract',
   // Worker-side sandboxed PDF/DOCX CV text extraction via crove-extract (#4446 Stage 5D, T12).
   hrCvExtract: 'hr-cv-extract',
   // Created by the eSign webhooks migration (20270316100000): signed HMAC outbound webhook delivery and its minute sweep (#4440).
@@ -473,6 +475,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.signExpireSweep]: 'none',
   [QUEUES.signCleanup]: 'none',
   [QUEUES.signBulkDispatch]: 'none',
+  // Vy chat attachment extraction talks only to the internal crove-extract sandbox and shared BlobStore (#13114).
+  [QUEUES.coworkerAttachmentExtract]: 'none',
   // HR CV extraction talks only to the internal crove-extract sandbox and shared BlobStore (#4446).
   [QUEUES.hrCvExtract]: 'none',
   // eSign outbound webhooks (#4440): one signed HTTPS POST per delivery to an owner/admin-configured receiver URL through postSigned (egressFetch), and a sweep that reads and updates the database only.
