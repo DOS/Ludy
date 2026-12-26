@@ -507,17 +507,21 @@ const COMMON_VOCABULARY = [
   .join(' ; ');
 
 function meaningfulForbidden(forbidden: readonly string[]): string[] {
-  return forbidden.filter((term) => {
+  const shaped: string[] = [];
+  for (const term of forbidden) {
     const trimmed = term.trim();
     // Preserve 5+ digit tokens (phones, national IDs, exact salaries) so any leak is caught.
     if (trimmed.length < 2 || /^[COD]\d{1,4}$/iu.test(trimmed) || /^\d{1,4}$/u.test(trimmed)) {
-      return false;
+      continue;
     }
-    return (
-      promptLeaks(COMMON_VOCABULARY, [trimmed]).length === 0 &&
-      findForbiddenLeaks(COMMON_VOCABULARY, [trimmed]).length === 0
-    );
-  });
+    shaped.push(term);
+  }
+  if (shaped.length === 0) return [];
+  const commonMatches = new Set([
+    ...promptLeaks(COMMON_VOCABULARY, shaped),
+    ...findForbiddenLeaks(COMMON_VOCABULARY, shaped),
+  ]);
+  return shaped.filter((term) => !commonMatches.has(term));
 }
 
 function leak(): never {
@@ -955,8 +959,8 @@ export async function askRecruitingPipelineBrief(
   options: AskRecruitingPipelineBriefOptions = {},
 ): Promise<HrRecruitingPipelineBriefOutcome> {
   const s = input.source;
-  const forbidden = options.forbidden ?? [];
-  const { prompt, allowedAliases } = buildRecruitingPipelineBriefPrompt(input, forbidden);
+  const filteredForbidden = meaningfulForbidden(options.forbidden ?? []);
+  const { prompt, allowedAliases } = buildRecruitingPipelineBriefPrompt(input, filteredForbidden);
   const checks = evaluateRecruitingPipelineChecks(s);
   const deterministic = buildDeterministicRecruitingPipelineBrief(input, checks);
 
@@ -996,7 +1000,7 @@ export async function askRecruitingPipelineBrief(
   const rules: OutputRules = {
     facts: briefFacts(s, prompt, checks),
     aliases: allowedAliases,
-    forbidden: meaningfulForbidden(forbidden),
+    forbidden: filteredForbidden,
     isGlobal: s.isGlobalPack || s.localizationPack === 'global',
     isFlagged: checks.some((c) => c.severity !== 'info'),
   };

@@ -228,7 +228,7 @@ suite('HR Stage 46 S46-2 Ly 4 Recruiting Checks, Metered Brief & 2 Content-Free 
       name: string,
       input: unknown = {},
       actor: Actor = asMfa(userId),
-    ) => rt.execute<O>(name, input, { actor, orgId, idempotencyKey: randomUUID() });
+    ) => rt.execute<O>(name, input, { actor, orgId });
 
     const query = <O = unknown>(
       userId: string,
