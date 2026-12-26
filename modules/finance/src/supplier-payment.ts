@@ -104,7 +104,12 @@ async function refuseDuplicate(ctx: CommandContext, invoiceId: string): Promise<
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('purchase_document_id', '=', invoiceId)
-    .where('status', 'in', ['queued', 'submitting', 'submitted', 'succeeded', 'ambiguous'])
+    .where((eb) =>
+      eb.or([
+        eb('status', 'in', ['queued', 'submitting', 'submitted', 'succeeded', 'ambiguous']),
+        eb('provider_code', 'in', ['LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE']),
+      ]),
+    )
     .executeTakeFirst();
   if (inDisbursement) {
     throw new DomainError('SUPPLIER_PAYMENT_IN_DISBURSEMENT', 409, 'Hóa đơn này đang nằm trong một lô chi hộ tự động');
@@ -363,7 +368,12 @@ export const supplierPaymentCancel = defineCommand({
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('supplier_payment_id', '=', row.id)
-      .where('status', 'in', ['queued', 'submitting', 'submitted', 'succeeded', 'ambiguous'])
+      .where((eb) =>
+        eb.or([
+          eb('status', 'in', ['queued', 'submitting', 'submitted', 'succeeded', 'ambiguous']),
+          eb('provider_code', 'in', ['LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE']),
+        ]),
+      )
       .executeTakeFirst();
     if (inDisbursement) {
       throw new DomainError('SUPPLIER_PAYMENT_IN_DISBURSEMENT', 409, 'Khoản chi này đang thuộc một lô chi hộ nên không thể hủy trực tiếp');

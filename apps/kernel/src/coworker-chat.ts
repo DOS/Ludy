@@ -28,11 +28,15 @@ import {
 import { COWORKER_ROSTER, plainLine, zId } from '@ludy/kernel-contract';
 import {
   COWORKER_EXTERNAL_ID_MAX_LEN,
+  PAID_COWORKER_KEYS,
+  assertPaidCoworkerBillingEntitled,
+  resolveCoworkerBillingSnapshot,
   sanitizeCoworkerThreadTitle,
   zBoundedExternalId,
   zCoworkerEntitlementStatus,
   zCoworkerExternalGrantMode,
   zCoworkerKey,
+  type CoworkerBillingSnapshotPort,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementView,
   type CoworkerThreadView,
@@ -106,6 +110,7 @@ export interface CoworkerChatRouteDeps {
   runtime: Runtime;
   externalAgentChat: ExternalAgentChatPort;
   agentProvisioning?: AgentProvisioningPort | undefined;
+  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
   aiMeter?: ((actor: UserActor) => AiMeter) | undefined;
   turnSlots?: ConcurrencyLimiter | undefined;
   provisionOrgLimiter?: RateLimiter | undefined;
@@ -442,16 +447,45 @@ export function mountCoworkerChatRoutes(
         parsed.data.externalAgentId !== undefined ||
         parsed.data.externalGrantId !== undefined;
 
-      // Self-serve 1-click enable via the configured provisioning gateway (#7289).
-      if (canAutoProvision && parsed.data.status === 'active' && !hasManualIds) {
-        const { entitlement: existing, removalPending: existingRemovalPending } = await runtime.query<{
+      // Cloud manual-enable gate (#12738 Slice 1D, Section 4.5): verify ADMIN_ROLES via manage_check FIRST so
+      // non-admin members never observe org billing state, then resolve billing snapshot BEFORE DB write locks,
+      // rate limits, or gateway calls for paid coworkers (finance, sales, marketing).
+      let precheckedExisting: { entitlement: CoworkerEntitlementView | null; removalPending: boolean; billingDisabled: boolean } | null = null;
+      if (parsed.data.status === 'active' && PAID_COWORKER_KEYS.has(coworkerKey) && deps.billingSnapshot) {
+        precheckedExisting = await runtime.query<{
           entitlement: CoworkerEntitlementView | null;
           removalPending: boolean;
+          billingDisabled: boolean;
         }>(
           'kernel.coworker.entitlement.manage_check',
           { coworkerKey },
           { actor, orgId },
         );
+        const snap = await resolveCoworkerBillingSnapshot(deps.billingSnapshot, orgId);
+        assertPaidCoworkerBillingEntitled(snap, coworkerKey, {
+          alreadyActiveAndEntitled:
+            precheckedExisting.entitlement?.status === 'active' &&
+            precheckedExisting.entitlement?.billingEntitled === true,
+        });
+      }
+
+      // Self-serve 1-click enable via the configured provisioning gateway (#7289).
+      if (canAutoProvision && parsed.data.status === 'active' && !hasManualIds) {
+        const {
+          entitlement: existing,
+          removalPending: existingRemovalPending,
+          billingDisabled: existingBillingDisabled,
+        } =
+          precheckedExisting ??
+          (await runtime.query<{
+            entitlement: CoworkerEntitlementView | null;
+            removalPending: boolean;
+            billingDisabled: boolean;
+          }>(
+            'kernel.coworker.entitlement.manage_check',
+            { coworkerKey },
+            { actor, orgId },
+          ));
         enforceProvisionRateLimit(c, orgId, 1);
         // Commit intent first so an interrupted/timed-out/pending POST never orphans an add-on agent:
         // when re-enabling a non-active row, clear old/possibly dead ids so a transient failure shows "preparing" (never "active" on a dead agent).
@@ -508,6 +542,10 @@ export function mountCoworkerChatRoutes(
                 externalGrantId: existing?.externalGrantId ?? null,
                 ...(existing?.status === 'active' ? { allowPendingProvision: true } : {}),
                 removalPending: existingRemovalPending,
+                billingDisabled:
+                  existing !== null
+                    ? existingBillingDisabled
+                    : Boolean(deps.billingSnapshot && PAID_COWORKER_KEYS.has(coworkerKey)),
                 onlyIfStatus: 'active',
                 expectedAgentId: pendingRow.externalAgentId,
                 expectedUpdatedAt: pendingRow.updatedAt,

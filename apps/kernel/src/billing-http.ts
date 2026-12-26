@@ -776,7 +776,14 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
       if (!orgId) return;
       setBounded(generations, orgId, currentGeneration(orgId) + 1, ENTITLEMENT_CACHE_MAX);
       inflight.delete(orgId);
-      cache.delete(orgId);
+      // Expire freshness and clear ETag/backoff so the next call fetches unconditionally, while retaining
+      // the last-known snapshot as stale fallback if the immediate refetch fails (never losing commercial caps).
+      const existing = cache.get(orgId);
+      if (existing) {
+        existing.freshUntilMs = 0;
+        existing.etag = null;
+        existing.retryAfterMs = 0;
+      }
       coldFailures.delete(orgId);
     },
   };

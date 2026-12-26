@@ -4,6 +4,7 @@
 import type { Translate } from '../../i18n.ts';
 import type { HrDecisionStage } from './actions.ts';
 import type { CachedApprovalSummary, CachedTodayNotice } from './cache.ts';
+import { isEngageBlockingWarning } from './engage-format.ts';
 import { formatMoney, type Locale } from './format.ts';
 import {
   isAdsProposalKind,
@@ -660,6 +661,7 @@ export function pickableAccountsForMobile(
 interface InboxActionGuards {
   inFlightExtraction: boolean;
   hasBlockingChecks: boolean;
+  hasEngageBlockingFlag: boolean;
   hasUnclassifiedLines: boolean;
   missingForeignRate: boolean;
   unsupportedOnMobile: boolean;
@@ -690,6 +692,7 @@ export function resolveInboxActionGuards(
     return {
       inFlightExtraction: false,
       hasBlockingChecks: false,
+      hasEngageBlockingFlag: false,
       hasUnclassifiedLines: false,
       missingForeignRate: false,
       unsupportedOnMobile: false,
@@ -710,6 +713,7 @@ export function resolveInboxActionGuards(
 
   const hasBlockingChecks =
     purchase?.checks.some((c) => c.status === 'fail' && BLOCKING_CHECK_ID_SET.has(c.id)) ?? false;
+  const hasEngageBlockingFlag = isEngageBlockingWarning(detail);
   const hasUnclassifiedLines = detail.unclassifiedLines > 0;
   const missingForeignRate = Boolean(
     (detail.kind === 'finance.purchase' || detail.kind === 'finance.sale') &&
@@ -747,6 +751,7 @@ export function resolveInboxActionGuards(
   const canWrite = !options.isOffline && !options.editingAccounts && !inFlightExtraction;
   const checksSatisfied =
     !hasBlockingChecks &&
+    !hasEngageBlockingFlag &&
     !hasUnclassifiedLines &&
     !missingForeignRate &&
     (!needsFailedAck || options.acceptFailedChecks) &&
@@ -755,6 +760,7 @@ export function resolveInboxActionGuards(
   return {
     inFlightExtraction,
     hasBlockingChecks,
+    hasEngageBlockingFlag,
     hasUnclassifiedLines,
     missingForeignRate,
     unsupportedOnMobile,
@@ -770,6 +776,7 @@ export function resolveInboxActionGuards(
       unsupportedOnMobile ||
       needsFourEyes ||
       hasBlockingChecks ||
+      hasEngageBlockingFlag ||
       missingForeignRate ||
       cannotActOnMobile,
   };

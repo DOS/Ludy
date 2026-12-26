@@ -25,6 +25,7 @@ import { CaptureReceiptScreen } from '../screens/capture/CaptureReceiptScreen.ts
 import { ContactsLookupScreen } from '../screens/contacts/ContactsLookupScreen.tsx';
 import { ConversationsInboxScreen } from '../screens/conversations/ConversationsInboxScreen.tsx';
 import { isAccessRefusalError, isAuthBlockingError } from '../screens/conversations/model.ts';
+import { DealsPipelineScreen } from '../screens/deals/DealsPipelineScreen.tsx';
 import { HrWorkspaceScreen } from '../screens/hr/HrWorkspaceScreen.tsx';
 import { MeetingsListScreen } from '../screens/meetings/MeetingsListScreen.tsx';
 import { MessengerInboxScreen } from '../screens/messenger/MessengerInboxScreen.tsx';
@@ -136,7 +137,7 @@ export function LockScreen() {
 // that says so: the phone is signed out within this time, or at once on the next tap.
 export const SESSION_CHECK_MS = 5 * 60_000;
 
-type HomeTab = 'vy' | 'messenger' | 'approvals' | 'conversations' | 'capture' | 'contacts' | 'meetings' | 'hr' | 'teamwork';
+type HomeTab = 'vy' | 'messenger' | 'approvals' | 'conversations' | 'capture' | 'contacts' | 'deals' | 'meetings' | 'hr' | 'teamwork';
 
 function matchesActiveHrOrg(
   route: HrDeepLinkRoute | null | undefined,
@@ -784,6 +785,36 @@ export function HomeScreen(props: {
 
           <Pressable
             accessibilityRole="tab"
+            accessibilityLabel={t('tabs.deals')}
+            accessibilityState={{ selected: activeTab === 'deals' }}
+            onPress={() => setActiveTab('deals')}
+            style={{
+              flexGrow: 1,
+              minHeight: 48,
+              minWidth: 64,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'deals' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'deals' ? palette.primary : palette.surface,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingHorizontal: 10,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 14,
+                fontWeight: '700',
+                color: activeTab === 'deals' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.deals')}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="tab"
             accessibilityLabel={t('tabs.meetings')}
             accessibilityState={{ selected: activeTab === 'meetings' }}
             onPress={() => setActiveTab('meetings')}
@@ -1013,6 +1044,21 @@ export function HomeScreen(props: {
               setPendingConversationId(conversationId);
               setActiveTab('conversations');
             }}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userId={activeWorkspace.userId}
+          />
+        </View>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'deals' ? 'flex' : 'none' }}>
+          <DealsPipelineScreen
+            key={`deals:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isActiveTab={!accountOpen && activeTab === 'deals'}
+            isReadOnly={isReadOnly}
+            locale={locale}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgName={activeWorkspace.orgName}
             orgSlug={activeWorkspace.orgSlug}

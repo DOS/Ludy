@@ -607,9 +607,9 @@ describe('createHttpBillingAdapter', () => {
     nowMs += ENTITLEMENT_STALE_MAX_MS + ENTITLEMENT_RETRY_MS + 1_000;
     expect(await httpBilling.entitlements(ORG_A)).toEqual(['sign', 'finance']);
 
-    // Explicit invalidate clears last-known modules so a cold outage falls back to ['full'].
+    // Explicit invalidate forces immediate refetch while retaining last-known modules during outage (never widening to ['full']).
     httpBilling.invalidate?.(ORG_A);
-    expect(await httpBilling.entitlements(ORG_A)).toEqual(['full']);
+    expect(await httpBilling.entitlements(ORG_A)).toEqual(['sign', 'finance']);
   });
 
   it('logs sanitized failure reason on refresh failure without leaking secrets or URLs', async () => {

@@ -21,6 +21,7 @@ import { createCaptureQueueStore, type CaptureQueueStore } from './screens/captu
 import { createCaptureQueueController, type CaptureQueueController } from './screens/capture/uploader.ts';
 import { createContactsCache, type ContactsCache } from './screens/contacts/cache.ts';
 import { createConversationsCache, type ConversationsCache } from './screens/conversations/cache.ts';
+import { createDealsCache, type DealsCache } from './screens/deals/cache.ts';
 import {
   createActiveRecordingStore,
   createHeldRecordingStore,
@@ -144,6 +145,7 @@ export const t = createTranslator(locale);
 export const approvalsCache: ApprovalsCache = createApprovalsCache(secureKeyValue);
 export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
+export const dealsCache: DealsCache = createDealsCache(secureKeyValue);
 const rawMeetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const todayChecklistCache: TodayChecklistCache = createTodayChecklistCache(secureKeyValue);
 registerTodayChecklistCache(todayChecklistCache);
