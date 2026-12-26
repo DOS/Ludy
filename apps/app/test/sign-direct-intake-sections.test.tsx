@@ -357,7 +357,7 @@ describe('eSign Wave 53B Grouped Vietnam SME Intake Sections & Conditional Toggl
     expect(html).toContain('data-testid="direct-intake-input-cccd_number"');
     expect(html).toContain('data-testid="direct-intake-input-bank_name"');
     expect(html).toContain('data-testid="direct-intake-input-confirm_terms"');
-    expect(html).toContain('inputMode="numeric"'.toLowerCase());
+    expect(html).toContain('inputMode="numeric"');
     expect(html).toContain('min-h-11');
     // Hidden B2B section & fields must not be rendered when Individual is selected.
     expect(html).not.toContain('Thông tin công ty (B2B)');
