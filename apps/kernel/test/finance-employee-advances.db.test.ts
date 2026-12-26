@@ -1810,21 +1810,30 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
       expect(await ingestedEventCount(o.orgId, publicReceipt.fileId)).toBe(0);
       const tokenHash = sha256Hex(new TextEncoder().encode(`doc-req-token-${randomUUID()}`));
       const { reqId, itemId } = await admin(async (c) => {
+        const bankLineRes = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.bank_line (
+             org_id, legal_entity_id, bank_account, import_id, position, value_date, amount, description
+           )
+           VALUES ($1, $2, '1121', $3, 1, '2026-10-14', '-1500000', 'CK khach san Da Nang')
+           RETURNING id`,
+          [o.orgId, branchEntity, randomUUID()],
+        );
+        const bankLineId = bankLineRes.rows[0]!.id;
         const reqRes = await c.query<{ id: string }>(
           `INSERT INTO ludy_finance.document_request (
-             org_id, legal_entity_id, party_id, title, status,
+             org_id, legal_entity_id, recipient_name, channel, status, due_date,
              link_token_hash, link_expires_at, link_issued_by, created_by
            )
-           VALUES ($1, $2, $3, 'Yêu cầu hóa đơn công tác', 'sent', $4, now() + interval '7 days', $5, $5)
+           VALUES ($1, $2, 'Khách sạn Đà Nẵng', 'link', 'sent', '2026-10-30', $3, now() + interval '7 days', $4, $4)
            RETURNING id`,
-          [o.orgId, branchEntity, o.employeePartyId, tokenHash, o.owner],
+          [o.orgId, branchEntity, tokenHash, o.owner],
         );
         const reqId = reqRes.rows[0]!.id;
         const itemRes = await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.document_request_item (org_id, request_id, label, status)
-           VALUES ($1, $2, 'Hóa đơn khách sạn', 'pending')
+          `INSERT INTO ludy_finance.document_request_item (org_id, legal_entity_id, request_id, bank_line_id, status)
+           VALUES ($1, $2, $3, $4, 'pending')
            RETURNING id`,
-          [o.orgId, reqId],
+          [o.orgId, branchEntity, reqId, bankLineId],
         );
         return { reqId, itemId: itemRes.rows[0]!.id };
       });
