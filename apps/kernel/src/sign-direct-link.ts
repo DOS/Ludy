@@ -35,6 +35,7 @@ import {
 import {
   buildA4PageDimensions,
   buildStarterDraftVariablesFromConfig,
+  filterVisibleStarterIntakeValues,
   generateRawSigningToken,
   hashSigningToken,
   normalizeSignPageDimensions,
@@ -519,12 +520,17 @@ export async function runSignDirectStart(
   if (store && resolved.state === 'ready' && resolved.starterConfig) {
     const parsedConfig = zSignTemplateStarterConfig.safeParse(resolved.starterConfig);
     if (parsedConfig.success) {
+      const parsedSchema = zSignDirectIntakeSchema.safeParse(resolved.intakeSchema);
+      const visibleIntakeValues = filterVisibleStarterIntakeValues(
+        parsedSchema.success ? parsedSchema.data : null,
+        parsed.data.intakeValues ?? null,
+      );
       let draftVars: ReturnType<typeof buildStarterDraftVariablesFromConfig>;
       try {
         draftVars = buildStarterDraftVariablesFromConfig({
           config: parsedConfig.data,
           submittedName: parsed.data.name,
-          values: parsed.data.intakeValues ?? null,
+          values: visibleIntakeValues,
         });
       } catch (err) {
         return {

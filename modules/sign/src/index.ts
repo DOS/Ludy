@@ -157,6 +157,7 @@ export {
   buildStarterContractFilename,
   buildStarterContractTitle,
   buildStarterDraftVariablesFromConfig,
+  filterVisibleStarterIntakeValues,
   formatContractDecimalAmount,
   isDynamicReflowStarterKind,
   neutralizeContractInputText,

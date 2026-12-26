@@ -24,6 +24,7 @@ import {
   buildA4PageDimensions,
   buildDefaultStarterIntakeSchema,
   buildStarterDraftVariablesFromConfig,
+  filterVisibleStarterIntakeValues,
   generateRawSigningToken,
   hashSigningToken,
   parseStrictStarterDecimal,
@@ -417,6 +418,71 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
     expect(envDetail.envelope.inspectStatus).toBe('passed');
     expect(envDetail.envelope.pageCount).toBe(reflowPdf.pageCount);
     expect(envDetail.fields.every((f) => f.pageNumber === reflowPdf.pageCount)).toBe(true);
+
+    // Regression test: Wave 53B showWhen hidden conditional keys are stripped before PDF reflow
+    const conditionalSchema = [
+      {
+        key: 'customer_type',
+        label: 'Loại khách hàng',
+        type: 'dropdown' as const,
+        required: true,
+        options: ['company', 'individual'],
+      },
+      {
+        key: 'party_b_tax_code',
+        label: 'Mã số thuế công ty',
+        type: 'tax_code' as const,
+        required: false,
+        showWhen: { key: 'customer_type', equals: 'company' },
+      },
+      {
+        key: 'party_b_name',
+        label: 'Tên Bên B',
+        type: 'text' as const,
+        required: true,
+      },
+    ];
+    const filteredIndividual = filterVisibleStarterIntakeValues(conditionalSchema, {
+      customer_type: 'individual',
+      party_b_name: 'Nguyễn Văn Cá Nhân',
+      party_b_tax_code: '0319998887',
+    });
+    expect(filteredIndividual.party_b_tax_code).toBeUndefined();
+    const hiddenStrippedVars = buildStarterDraftVariablesFromConfig({
+      config: starterConfig,
+      submittedName: 'Nguyễn Văn Cá Nhân',
+      values: filteredIndividual,
+      todayIso: '2026-12-26',
+    });
+    expect(hiddenStrippedVars.partyB.taxCode).toBeNull();
+    const hiddenStrippedPdf = renderStarterContractPdf(hiddenStrippedVars);
+    expect(Buffer.from(hiddenStrippedPdf.bytes).toString('latin1')).not.toContain('0319998887');
+
+    // Race-safety regression: a second public_direct_start with the same reflow PDF SHA-256 succeeds without 23505
+    const secondTokenHash = hashSigningToken(generateRawSigningToken());
+    const secondStartRes = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ result: { status: string; envelopeId?: string } }>`
+        WITH _cfg AS MATERIALIZED (
+          SELECT
+            pg_catalog.set_config('ludy_sign.direct_intake_values', ${JSON.stringify(intakeValues)}, true) AS _v1,
+            pg_catalog.set_config('ludy_sign.direct_starter_reflow', ${starterReflowPayload}, true) AS _v2
+        )
+        SELECT ludy_sign.public_direct_start(
+          ${tokenHash},
+          ${'Lê Thị Hồng Nhung'},
+          ${'nhung@example.com'},
+          ${null},
+          ${secondTokenHash},
+          ${null}::jsonb,
+          ${sha256Hex(Buffer.from('127.0.0.1'))},
+          ${'Mozilla/5.0'},
+          ${null}::jsonb
+        ) AS result
+        FROM _cfg
+      `.execute(db);
+      return rows[0]?.result;
+    });
+    expect(secondStartRes?.status).toBe('ok');
 
     // Strict decimal validation rejects negative and comma-decimal inputs (no silent fallback)
     expect(() => parseStrictStarterDecimal('-50000000')).toThrow();

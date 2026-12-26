@@ -1341,31 +1341,32 @@ BEGIN
       );
       v_sr_size_bytes := GREATEST(COALESCE((v_starter_reflow ->> 'sizeBytes')::bigint, 1), 1);
 
-      SELECT f.id
-      INTO v_eff_file_id
-      FROM ludy_kernel.file f
-      WHERE f.org_id = v_lookup.org_id
-        AND f.sha256 = (v_starter_reflow ->> 'sha256')
-        AND f.source = 'sign_document'
-      LIMIT 1;
+      v_eff_file_id := NULL;
+      INSERT INTO ludy_kernel.file (
+        org_id, sha256, storage_key, filename, content_type, size_bytes, source, created_by, created_at, generation
+      )
+      VALUES (
+        v_lookup.org_id,
+        v_starter_reflow ->> 'sha256',
+        v_starter_reflow ->> 'storageKey',
+        v_sr_filename,
+        'application/pdf',
+        v_sr_size_bytes,
+        'sign_document',
+        v_link.created_by,
+        v_now,
+        v_starter_reflow ->> 'generation'
+      )
+      ON CONFLICT (org_id, sha256) DO NOTHING
+      RETURNING id INTO v_eff_file_id;
 
       IF v_eff_file_id IS NULL THEN
-        INSERT INTO ludy_kernel.file (
-          org_id, sha256, storage_key, filename, content_type, size_bytes, source, created_by, created_at, generation
-        )
-        VALUES (
-          v_lookup.org_id,
-          v_starter_reflow ->> 'sha256',
-          v_starter_reflow ->> 'storageKey',
-          v_sr_filename,
-          'application/pdf',
-          v_sr_size_bytes,
-          'sign_document',
-          v_link.created_by,
-          v_now,
-          v_starter_reflow ->> 'generation'
-        )
-        RETURNING id INTO v_eff_file_id;
+        SELECT f.id
+        INTO v_eff_file_id
+        FROM ludy_kernel.file f
+        WHERE f.org_id = v_lookup.org_id
+          AND f.sha256 = (v_starter_reflow ->> 'sha256')
+        LIMIT 1;
       END IF;
 
       v_eff_storage_key := v_starter_reflow ->> 'storageKey';

@@ -1178,6 +1178,39 @@ export function parseStrictStarterDecimal(raw: string): string {
   return formatted;
 }
 
+export function filterVisibleStarterIntakeValues(
+  intakeSchema: readonly SignDirectIntakeField[] | null | undefined,
+  values: Readonly<Record<string, string>> | null | undefined,
+): Record<string, string> {
+  if (!values) return {};
+  const trimmed: Record<string, string> = {};
+  for (const [k, v] of Object.entries(values)) {
+    if (typeof v === 'string') {
+      trimmed[k] = v.trim();
+    }
+  }
+  if (!intakeSchema || intakeSchema.length === 0) {
+    return trimmed;
+  }
+  const hiddenKeys = new Set<string>();
+  for (const field of intakeSchema) {
+    if (field.showWhen) {
+      const driverVal = trimmed[field.showWhen.key] ?? '';
+      if (driverVal !== field.showWhen.equals) {
+        hiddenKeys.add(field.key);
+      }
+    }
+  }
+  if (hiddenKeys.size === 0) return trimmed;
+  const visible: Record<string, string> = {};
+  for (const [k, v] of Object.entries(trimmed)) {
+    if (!hiddenKeys.has(k)) {
+      visible[k] = v;
+    }
+  }
+  return visible;
+}
+
 export function buildStarterDraftVariablesFromConfig(params: {
   readonly config: SignTemplateStarterConfig;
   readonly submittedName?: string | null | undefined;
