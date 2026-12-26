@@ -205,6 +205,10 @@ export const zRecurringExpenseVarianceItem = z.object({
 });
 export type RecurringExpenseVarianceItem = z.infer<typeof zRecurringExpenseVarianceItem>;
 
+// Aggregate totals across up to RECURRING_EXPENSE_TEMPLATES_MAX (100) templates can reach 10^17,
+// exceeding single-item zMoney's 16 integer digit limit.
+const zAggregateMoney = z.string().regex(/^-?\d{1,20}(\.\d{1,8})?$/, 'aggregate decimal string');
+
 export const zRecurringExpenseVarianceSummary = z.object({
   month: zExpenseBudgetMonth,
   spikeThresholdPercent: z.string(),
@@ -213,10 +217,10 @@ export const zRecurringExpenseVarianceSummary = z.object({
   priceSpikeCount: z.number().int().nonnegative(),
   onTrackCount: z.number().int().nonnegative(),
   actionableAccrualCount: z.number().int().nonnegative(),
-  totalExpectedAmount: zMoney,
-  totalPostedAmount: zMoney,
-  totalMissingAmount: zMoney,
-  totalSpikeExcessAmount: zMoney,
+  totalExpectedAmount: zAggregateMoney,
+  totalPostedAmount: zAggregateMoney,
+  totalMissingAmount: zAggregateMoney,
+  totalSpikeExcessAmount: zAggregateMoney,
   items: z.array(zRecurringExpenseVarianceItem),
 });
 export type RecurringExpenseVarianceSummary = z.infer<typeof zRecurringExpenseVarianceSummary>;

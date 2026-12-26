@@ -220,6 +220,59 @@ describe('recurring operating expense variance detection & CSV export (Wave 28-5
     expect(spike?.varianceAmount).toBe('500000');
   });
 
+  it('allocates shared (expenseAccount, partyId) posted totals once without double-counting or false price spikes', () => {
+    const a = makeTemplate({
+      id: '0195d000-0000-7000-8000-000000000030',
+      label: 'Internet A',
+      amount: '100',
+      partyId: null,
+      expenseAccount: '6422',
+    });
+    const b = makeTemplate({
+      id: '0195d000-0000-7000-8000-000000000031',
+      label: 'Water B',
+      amount: '100',
+      partyId: null,
+      expenseAccount: '6422',
+    });
+
+    const summary = evaluateRecurringExpenseVariance({
+      month: '2026-10',
+      templates: [a, b],
+      postedLines: [{ accountCode: '6422', partyId: null, netAmount: '200' }],
+    });
+
+    expect(summary.totalExpectedAmount).toBe('200');
+    expect(summary.totalPostedAmount).toBe('200');
+    expect(summary.priceSpikeCount).toBe(0);
+    expect(summary.missingBillCount).toBe(0);
+    expect(summary.onTrackCount).toBe(2);
+    expect(summary.items.every((i) => i.postedAmount === '100' && i.status === 'on_track')).toBe(true);
+  });
+
+  it('preserves net credit/refund posted amounts instead of clamping to zero or flagging as missing bill', () => {
+    const refunded = makeTemplate({
+      id: '0195d000-0000-7000-8000-000000000040',
+      label: 'Refunded SaaS',
+      amount: '1000000',
+      expenseAccount: '6427',
+    });
+
+    const summary = evaluateRecurringExpenseVariance({
+      month: '2026-10',
+      templates: [refunded],
+      postedLines: [{ accountCode: '6427', partyId: null, netAmount: '-500000' }],
+    });
+
+    expect(summary.missingBillCount).toBe(0);
+    expect(summary.onTrackCount).toBe(1);
+    expect(summary.actionableAccrualCount).toBe(0);
+    expect(summary.totalPostedAmount).toBe('-500000');
+    expect(summary.items[0]?.postedAmount).toBe('-500000');
+    expect(summary.items[0]?.status).toBe('on_track');
+    expect(summary.items[0]?.accrualNeeded).toBe(false);
+  });
+
   it('neutralizes spreadsheet formula injection and produces UTF-8 BOM RFC 4180 CRLF CSV', () => {
     expect(neutralizeRecurringCsvFormula('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
     expect(neutralizeRecurringCsvFormula('  +cmd|calc')).toBe("'  +cmd|calc");

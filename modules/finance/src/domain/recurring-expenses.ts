@@ -175,6 +175,54 @@ export function evaluateRecurringExpenseVariance(
     }
   }
 
+  // Group active templates by matching key so multiple templates sharing (expenseAccount, partyId)
+  // or unscoped expenseAccount allocate the group's posted pool once instead of double-counting it.
+  const templateGroupKey = (t: RecurringExpenseVarianceTemplateInput): string =>
+    t.partyId !== null ? `${t.expenseAccount}::${t.partyId}` : `${t.expenseAccount}::__unscoped__`;
+
+  const activeGroups = new Map<string, RecurringExpenseVarianceTemplateInput[]>();
+  for (const template of params.templates) {
+    if (!template.active) continue;
+    const key = templateGroupKey(template);
+    const list = activeGroups.get(key);
+    if (list) list.push(template);
+    else activeGroups.set(key, [template]);
+  }
+
+  const allocatedPostedById = new Map<string, DecimalValue>();
+  for (const [key, group] of activeGroups.entries()) {
+    const first = group[0]!;
+    const groupPosted =
+      first.partyId !== null
+        ? (byAccountAndParty.get(key) ?? new Decimal(0))
+        : (byAccountUnclaimed.get(first.expenseAccount) ?? new Decimal(0));
+
+    if (group.length === 1) {
+      allocatedPostedById.set(first.id, groupPosted);
+      continue;
+    }
+
+    let groupExpected = new Decimal(0);
+    for (const t of group) {
+      const exp = parseDecimal(t.amount);
+      if (exp.gt(0)) groupExpected = groupExpected.plus(exp);
+    }
+
+    let allocatedSoFar = new Decimal(0);
+    for (let i = 0; i < group.length; i += 1) {
+      const t = group[i]!;
+      if (i === group.length - 1) {
+        allocatedPostedById.set(t.id, groupPosted.minus(allocatedSoFar));
+      } else {
+        const share = groupExpected.gt(0)
+          ? groupPosted.mul(parseDecimal(t.amount)).div(groupExpected).toDecimalPlaces(4)
+          : groupPosted.div(group.length).toDecimalPlaces(4);
+        allocatedPostedById.set(t.id, share);
+        allocatedSoFar = allocatedSoFar.plus(share);
+      }
+    }
+  }
+
   let activeCount = 0;
   let missingBillCount = 0;
   let priceSpikeCount = 0;
@@ -216,24 +264,26 @@ export function evaluateRecurringExpenseVariance(
     activeCount += 1;
     totalExpected = totalExpected.plus(expected);
 
-    const rawPosted =
-      template.partyId !== null
-        ? (byAccountAndParty.get(`${template.expenseAccount}::${template.partyId}`) ?? new Decimal(0))
-        : (byAccountUnclaimed.get(template.expenseAccount) ?? new Decimal(0));
-    const posted = rawPosted.gt(0) ? rawPosted : new Decimal(0);
+    const posted = allocatedPostedById.get(template.id) ?? new Decimal(0);
     totalPosted = totalPosted.plus(posted);
 
     const variance = posted.minus(expected);
     let status: RecurringExpenseVarianceStatus;
     let variancePercent: string | null;
 
-    if (posted.lte(0)) {
+    if (posted.isZero()) {
       status = 'missing_bill';
       variancePercent = expected.gt(0) ? '-100.0' : null;
       missingBillCount += 1;
       if (expected.gt(0)) {
         totalMissing = totalMissing.plus(expected);
       }
+    } else if (posted.lt(0)) {
+      // Net credit/refund posted on this account in the month: preserve exact negative posted
+      // amount in totals and do not misclassify as a missing bill or propose a duplicate draft.
+      status = 'on_track';
+      variancePercent = expected.gt(0) ? formatPercent(variance.div(expected).mul(100)) : null;
+      onTrackCount += 1;
     } else if (expected.lte(0)) {
       // Safe zero-baseline handling: never divide by zero.
       status = 'price_spike';

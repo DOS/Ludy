@@ -265,7 +265,7 @@ describe('recurring operating expense variance advisor strip (Wave 28-5, #13051)
     expect(htmlVi).toContain('data-testid="recurring-variance-advisor"');
     expect(htmlVi).toContain('Thiếu hóa đơn');
     expect(htmlVi).toContain('Tăng đột biến (+30,0%)');
-    expect(htmlVi).toContain('Tạo đề xuất trích trước');
+    expect(htmlVi).toContain('Tạo đề xuất chứng từ chi');
     expect(htmlVi).toContain('Xuất CSV định kỳ');
     expect(htmlVi).toContain('min-h-11');
     expect(htmlVi).toContain('tabular-nums');
