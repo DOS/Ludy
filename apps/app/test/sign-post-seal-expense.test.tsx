@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit and SSR component tests for Issue #13040 Wave 54B (Slice 190):
 //   - Vendor Bill / Lease Payable (AP) prefill & contract subtype detection
-//   - Exact decimal.js (@ludy/l10n-vn) 10% PIT withholding preview (Circular 111/2013/TT-BTC, >= 2,000,000 VND)
+//   - Exact decimal.js (@ludy/l10n-vn) PIT preview per payout (Decree 253/2026/ND-CP, Art. 50.2, #13153)
 //   - Real matched KYC extractedNationalIds (CCCD), personal 10-digit MST, company & HKD guards
 //   - 1-click recurring rent / retainer / PIT reminder task payload & cross-locale deduplication
 //   - PostSealBridgeCard & PostSealExpenseCard SSR rendering (AI-off, Vy ProposalSurface, hr/meeting exclusion, VI/EN i18n)
@@ -26,7 +26,8 @@ import {
   isPostSealExpenseEligible,
   resolveExpensePaymentDueDate,
   resolveVendorTaxCode,
-  VN_FREELANCER_PIT_CIRCULAR,
+  type FreelancerPitFacts,
+  VN_FREELANCER_PIT_LEGAL_REF,
   VN_FREELANCER_PIT_THRESHOLD_VND,
 } from '../src/features/sign/post-seal-expense.ts';
 
@@ -531,80 +532,188 @@ describe('Wave 54B post-seal expense eligibility & subtype detection (#13040)', 
   });
 });
 
-describe('Wave 54B exact decimal.js 10% PIT withholding preview (#13040)', () => {
-  it('applies Circular 111/2013/TT-BTC 10% PIT strictly at >= 2,000,000 VND with ROUND_HALF_UP and zero float drift', () => {
-    expect(VN_FREELANCER_PIT_THRESHOLD_VND).toBe('2000000');
-    expect(VN_FREELANCER_PIT_CIRCULAR).toBe('111/2013/TT-BTC');
+const SERVICE_PAYOUT: FreelancerPitFacts = {
+  classification: 'resident_service',
+  election: 'none',
+  payoutAmount: '5000000',
+  payoutDate: '2026-12-26',
+};
 
-    expect(
-      computeFreelancerPitPreview({
-        amount: '1999999',
-        currency: 'VND',
-        isIndividualContractor: true,
-      }),
-    ).toMatchObject({
-      applicable: false,
-      reason: 'below_threshold',
-      grossVnd: '1999999',
-      pitWithholdingVnd: '0',
-      netTransferVnd: '1999999',
-    });
+function pit(facts: Partial<FreelancerPitFacts> = {}, currency = 'VND') {
+  return computeFreelancerPitPreview({ ...SERVICE_PAYOUT, ...facts, currency, isIndividualContractor: true });
+}
 
-    expect(
-      computeFreelancerPitPreview({
-        amount: '2000000',
-        currency: 'VND',
-        isIndividualContractor: true,
-      }),
-    ).toMatchObject({
-      applicable: true,
-      reason: 'applicable',
-      grossVnd: '2000000',
-      pitWithholdingVnd: '200000',
-      netTransferVnd: '1800000',
-    });
+const NO_FIGURES = { grossVnd: null, pitWithholdingVnd: null, netTransferVnd: null };
 
-    const halfUp = computeFreelancerPitPreview({
-      amount: '2000005',
-      currency: 'VND',
-      isIndividualContractor: true,
-    });
-    expect(halfUp).toMatchObject({
-      applicable: true,
-      grossVnd: '2000005',
-      pitWithholdingVnd: '200001',
-      netTransferVnd: '1800004',
-    });
-    expect(new Decimal(halfUp.pitWithholdingVnd!).plus(halfUp.netTransferVnd!).toFixed(0)).toBe(halfUp.grossVnd);
+describe('PIT preview per payout, Decree 253/2026/ND-CP Art. 50.2 (#13153)', () => {
+  it('withholds 10% from 5,000,000 VND per payout and nothing below it', () => {
+    expect(VN_FREELANCER_PIT_THRESHOLD_VND).toBe('5000000');
+    expect(VN_FREELANCER_PIT_LEGAL_REF).toBe('253/2026/NĐ-CP');
 
-    const large = computeFreelancerPitPreview({
-      amount: '125000000.50',
-      currency: 'VND',
-      isIndividualContractor: true,
+    for (const amount of ['1999999', '2000000', '4999999']) {
+      expect(pit({ payoutAmount: amount }), amount).toMatchObject({
+        status: 'no_withholding',
+        reason: 'below_threshold',
+        grossVnd: amount,
+        pitWithholdingVnd: '0',
+        netTransferVnd: amount,
+      });
+    }
+    expect(pit()).toMatchObject({
+      status: 'withhold',
+      reason: 'mandatory',
+      grossVnd: '5000000',
+      pitWithholdingVnd: '500000',
+      netTransferVnd: '4500000',
     });
-    expect(large.applicable).toBe(true);
-    expect(large.grossVnd).toBe('125000001');
-    expect(large.pitWithholdingVnd).toBe('12500000');
-    expect(large.netTransferVnd).toBe('112500001');
-    expect(new Decimal(large.pitWithholdingVnd!).plus(large.netTransferVnd!).toFixed(0)).toBe(large.grossVnd);
+    expect(pit({ payoutAmount: '5000001' })).toMatchObject({
+      status: 'withhold',
+      pitWithholdingVnd: '500000',
+      netTransferVnd: '4500001',
+    });
   });
 
-  it('skips PIT for non-VND, non-freelancer, and missing/invalid amounts', () => {
+  it('keeps gross = withholding + net with ROUND_HALF_UP and no float drift', () => {
+    expect(pit({ payoutAmount: '5000005' }).pitWithholdingVnd).toBe('500001');
+    for (const amount of ['5000005', '125000000.50', '90071992547409931']) {
+      const preview = pit({ payoutAmount: amount });
+      expect(new Decimal(preview.pitWithholdingVnd!).plus(preview.netTransferVnd!).toFixed(0)).toBe(preview.grossVnd);
+    }
+  });
+
+  it('withholds below the threshold only on request, and not at all with a valid commitment', () => {
+    expect(pit({ payoutAmount: '4999999', election: 'individual_request' })).toMatchObject({
+      status: 'withhold',
+      reason: 'individual_request',
+      pitWithholdingVnd: '500000',
+      netTransferVnd: '4499999',
+    });
+    for (const payoutAmount of ['2000000', '20000000']) {
+      expect(pit({ payoutAmount, election: 'valid_commitment' })).toMatchObject({
+        status: 'no_withholding',
+        reason: 'valid_commitment',
+        pitWithholdingVnd: '0',
+        netTransferVnd: payoutAmount,
+      });
+    }
+  });
+
+  it('gives no figures until the accountant classifies the payout as resident service income', () => {
+    expect(pit({ classification: 'unknown' })).toMatchObject({
+      status: 'review_required',
+      reason: 'unknown_classification',
+      ...NO_FIGURES,
+    });
+    for (const classification of ['employment_3_months_plus', 'nonresident', 'individual_business'] as const) {
+      // An election never turns another regime into the 10% rule.
+      expect(pit({ classification, election: 'individual_request' }), classification).toMatchObject({
+        status: 'review_required',
+        reason: classification,
+        ...NO_FIGURES,
+      });
+    }
     expect(
-      computeFreelancerPitPreview({ amount: '5000', currency: 'USD', isIndividualContractor: true }).reason,
-    ).toBe('non_vnd');
-    expect(
-      computeFreelancerPitPreview({ amount: '10000000', currency: 'VND', isIndividualContractor: false }).reason,
-    ).toBe('not_freelancer');
-    expect(
-      computeFreelancerPitPreview({ amount: '0', currency: 'VND', isIndividualContractor: true }).reason,
-    ).toBe('missing_amount');
-    expect(
-      computeFreelancerPitPreview({ amount: '-5000000', currency: 'VND', isIndividualContractor: true }).reason,
-    ).toBe('missing_amount');
-    expect(
-      computeFreelancerPitPreview({ amount: null, currency: 'VND', isIndividualContractor: true }).reason,
-    ).toBe('missing_amount');
+      computeFreelancerPitPreview({ ...SERVICE_PAYOUT, currency: 'VND', isIndividualContractor: false }),
+    ).toMatchObject({ status: 'not_applicable', reason: 'not_individual', ...NO_FIGURES });
+  });
+
+  it('asks for review on a missing amount, a foreign currency or a missing date', () => {
+    for (const payoutAmount of [null, '', '0', '-5000000', 'abc']) {
+      expect(pit({ payoutAmount })).toMatchObject({ status: 'review_required', reason: 'missing_amount', ...NO_FIGURES });
+    }
+    expect(pit({}, 'USD')).toMatchObject({ status: 'review_required', reason: 'non_vnd', ...NO_FIGURES });
+    for (const payoutDate of [null, '', '26/12/2026', '2026-13-01', '2026-02-30']) {
+      expect(pit({ payoutDate })).toMatchObject({ reason: 'missing_payout_date', ...NO_FIGURES });
+    }
+  });
+
+  it('applies from 2026-07-01 and never recalculates earlier payouts', () => {
+    expect(pit({ payoutDate: '2026-07-01' }).status).toBe('withhold');
+    for (const payoutDate of ['2026-06-30', '2026-01-01']) {
+      expect(pit({ payoutDate })).toMatchObject({
+        status: 'review_required',
+        reason: 'transition_period',
+        ...NO_FIGURES,
+      });
+    }
+    expect(pit({ payoutDate: '2025-12-31' })).toMatchObject({
+      status: 'review_required',
+      reason: 'prior_period',
+      ...NO_FIGURES,
+    });
+  });
+
+  it('uses the payout, never the contract total, for an 8M contract paid as two 4M installments', () => {
+    const build = (pitFacts?: Partial<FreelancerPitFacts>) =>
+      buildPostSealExpensePrefill({
+        envelope: { id: 'env-8m', title: 'Hợp đồng cộng tác viên', createdAt: '2026-12-26T00:00:00.000Z' },
+        obligation: null,
+        vendorName: 'Nguyễn Minh Anh',
+        vendorTaxCode: null,
+        contractAmount: '8000000',
+        contractCurrency: 'VND',
+        pitFacts,
+        locale: 'en',
+      });
+
+    // The contract amount alone never yields a withholding.
+    expect(build().pitPreview.reason).toBe('unknown_classification');
+    expect(build({ ...SERVICE_PAYOUT, payoutAmount: null }).pitPreview.reason).toBe('missing_amount');
+
+    for (const payoutDate of ['2026-11-30', '2026-12-31']) {
+      const prefill = build({ ...SERVICE_PAYOUT, payoutAmount: '4000000', payoutDate });
+      expect(prefill.amount).toBe('8000000');
+      expect(prefill.pitPreview).toMatchObject({ status: 'no_withholding', grossVnd: '4000000', pitWithholdingVnd: '0' });
+      expect(prefill.accountingEntryHint).not.toContain('3335');
+      expect(prefill.deterministicVoucherMemo).not.toContain('PIT');
+    }
+  });
+
+  it('keeps memo, entry hint, task and clipboard consistent with the status in both languages', () => {
+    for (const locale of ['vi', 'en'] as const) {
+      const build = (pitFacts?: Partial<FreelancerPitFacts>) => {
+        const prefill = buildPostSealExpensePrefill({
+          envelope: { id: 'env-sync', title: 'Freelancer design', createdAt: '2026-12-26T00:00:00.000Z' },
+          obligation: null,
+          vendorName: 'Nguyễn Minh Anh',
+          vendorTaxCode: null,
+          contractAmount: '15000000',
+          contractCurrency: 'VND',
+          pitFacts,
+          locale,
+        });
+        const task = buildExpenseReminderTaskInput({
+          envelopeId: 'env-sync',
+          envelopeTitle: 'Freelancer design',
+          prefill,
+          slug: 'acme',
+          timeZone: 'Asia/Ho_Chi_Minh',
+          locale,
+        });
+        const checklist = (task.checklist ?? []).map((step) => step.text).join('\n');
+        return {
+          prefill,
+          text: [task.title, task.description, checklist, formatExpensePrefillClipboardText(prefill, locale)].join('\n'),
+        };
+      };
+
+      const review = build();
+      expect(review.prefill.pitPreview.status).toBe('review_required');
+      expect(review.prefill.accountingEntryHint).not.toContain('3335');
+      expect(review.text).toContain(locale === 'vi' ? 'cần kế toán kiểm tra' : 'accountant review required');
+      expect(review.text).toContain('253/2026');
+      expect(review.text).not.toContain('1500000 VND');
+
+      const withheld = build(SERVICE_PAYOUT);
+      expect(withheld.prefill.accountingEntryHint).toContain('3335');
+      expect(withheld.prefill.deterministicVoucherMemo).toContain('253/2026');
+      expect(withheld.text).toContain('500000 VND');
+      expect(withheld.text).toContain('4500000 VND');
+
+      for (const { text } of [review, withheld]) {
+        expect(text).not.toMatch(/111\/2013|2[.,]000[.,]000|[\u2013\u2014]/);
+      }
+    }
   });
 });
 
@@ -669,12 +778,13 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
       contractAmount: '15000000',
       contractCurrency: 'VND',
       depositDueDays: null,
+      pitFacts: { ...SERVICE_PAYOUT, payoutAmount: '15000000' },
       locale: 'vi',
     });
 
     expect(prefill.vendorTaxCode).toBe('079095001234');
     expect(prefill.vendorTaxCodeKind).toBe('individual');
-    expect(prefill.pitPreview.applicable).toBe(true);
+    expect(prefill.pitPreview.status).toBe('withhold');
     expect(prefill.pitPreview.pitWithholdingVnd).toBe('1500000');
     expect(prefill.pitPreview.netTransferVnd).toBe('13500000');
 
@@ -709,7 +819,7 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
     expect(clip).toContain('1500000 VND');
     expect(clip).toContain('13500000 VND');
 
-    // Recurring freelancer retainer: task & clipboard state per-payout 10% rule rather than whole-contract withhold
+    // Recurring freelancer retainer: only the entered period payout is used, never the whole contract
     const retainerPrefill = buildPostSealExpensePrefill({
       envelope: {
         id: '01900000-0000-7000-8000-000000000202',
@@ -723,6 +833,7 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
       contractAmount: '120000000',
       contractCurrency: 'VND',
       depositDueDays: null,
+      pitFacts: { ...SERVICE_PAYOUT, payoutAmount: '10000000' },
       locale: 'vi',
     });
     expect(retainerPrefill.isRecurringRentOrRetainer).toBe(true);
@@ -735,10 +846,10 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
       locale: 'vi',
     });
     expect(retainerTask.description).not.toContain('12000000 VND');
-    expect(retainerTask.description).toContain('từng đợt chi trả');
+    expect(retainerTask.description).toContain('khấu trừ thuế TNCN 1000000 VND');
     const retainerClip = formatExpensePrefillClipboardText(retainerPrefill, 'vi');
     expect(retainerClip).not.toContain('12000000 VND');
-    expect(retainerClip).toContain('từng đợt chi trả');
+    expect(retainerClip).toContain('khấu trừ thuế TNCN 1000000 VND');
   });
 });
 
@@ -796,7 +907,7 @@ describe('Wave 54B PostSealBridgeCard & PostSealExpenseCard SSR rendering (#1304
     expect(html).not.toContain('post-seal-expense-pit-preview');
   });
 
-  it('renders 10% PIT withholding preview for sealed freelancer contract >= 2M VND (AI-off & Vy ProposalSurface)', () => {
+  it('renders the PIT review form without figures for a sealed freelancer contract (AI-off & Vy ProposalSurface)', () => {
     const envId = '01900000-0000-7000-8000-000000000302';
     const ob = makeObligation({
       envelopeId: envId,
@@ -839,10 +950,12 @@ describe('Wave 54B PostSealBridgeCard & PostSealExpenseCard SSR rendering (#1304
     );
 
     expect(aiOffHtml).toContain('post-seal-expense-pit-preview');
-    expect(aiOffHtml).toContain('post-seal-expense-pit-gross');
-    expect(aiOffHtml).toContain('post-seal-expense-pit-withholding');
-    expect(aiOffHtml).toContain('post-seal-expense-pit-net');
-    expect(aiOffHtml).toContain('TT 111/2013/TT-BTC');
+    expect(aiOffHtml).toContain('post-seal-expense-pit-classification');
+    expect(aiOffHtml).toContain('post-seal-expense-pit-review-badge');
+    expect(aiOffHtml).not.toContain('post-seal-expense-pit-gross');
+    expect(aiOffHtml).not.toContain('post-seal-expense-pit-withholding');
+    expect(aiOffHtml).toContain('NĐ 253/2026/NĐ-CP');
+    expect(aiOffHtml).not.toContain('111/2013');
     expect(aiOffHtml).toContain('079092008899');
     expect(aiOffHtml).not.toContain('post-seal-expense-vy-surface');
 
@@ -920,7 +1033,7 @@ describe('Wave 54B PostSealBridgeCard & PostSealExpenseCard SSR rendering (#1304
     expect(fallbackHtml).toContain('Chi phí dịch vụ cộng tác viên');
   });
 
-  it('renders below-threshold note for freelancer < 2M VND and excludes hr_contract/meeting_minutes', () => {
+  it('keeps a small freelancer contract under review and excludes hr_contract/meeting_minutes', () => {
     const belowHtml = renderWithIntl(
       <PostSealExpenseCard
         slug="acme"
@@ -951,8 +1064,9 @@ describe('Wave 54B PostSealBridgeCard & PostSealExpenseCard SSR rendering (#1304
       'en',
     );
 
-    expect(belowHtml).not.toContain('post-seal-expense-pit-preview');
-    expect(belowHtml).toContain('post-seal-expense-pit-below-threshold');
+    expect(belowHtml).toContain('post-seal-expense-pit-review-badge');
+    expect(belowHtml).toContain('Accountant review required');
+    expect(belowHtml).not.toContain('post-seal-expense-pit-net');
 
     for (const sourceKind of ['hr_contract', 'meeting_minutes'] as const) {
       const html = renderWithIntl(
@@ -993,18 +1107,31 @@ describe('Wave 54B PostSealBridgeCard & PostSealExpenseCard SSR rendering (#1304
       'expenseEntryHintLabel',
       'expenseValueMissing',
       'expensePitTitle',
-      'expensePitRecurringTitle',
-      'expensePitCircularBadge',
+      'expensePitLegalBadge',
+      'expensePitClassificationLabel',
+      'expensePitClassUnknown',
+      'expensePitClassResidentService',
+      'expensePitClassLongEmployment',
+      'expensePitClassNonresident',
+      'expensePitClassBusiness',
+      'expensePitPayoutAmountLabel',
+      'expensePitPayoutAmountHint',
+      'expensePitPayoutAmountInvalid',
+      'expensePitPayoutDateLabel',
+      'expensePitElectionLabel',
+      'expensePitElectionNone',
+      'expensePitElectionRequest',
+      'expensePitElectionCommitment',
+      'expensePitReviewBadge',
       'expensePitGrossLabel',
       'expensePitWithholdingLabel',
       'expensePitNetLabel',
-      'expensePitNote',
-      'expensePitRecurringNote',
-      'expensePitBelowThresholdNote',
+      'expensePitDraftNote',
       'expenseVoucherMemoLabel',
       'expenseVyMemoButton',
       'expenseCreateRentReminderButton',
       'expenseCreatePitReminderButton',
+      'expenseCreatePitReviewReminderButton',
       'expenseCreateRecurringReminderButton',
       'expenseCreatePaymentReminderButton',
       'expenseReminderCreatedToast',

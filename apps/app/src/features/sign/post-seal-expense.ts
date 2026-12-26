@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Deterministic Vendor Bill / Lease Payable (AP) & Freelancer 10% PIT (Circular 111/2013/TT-BTC)
+// Deterministic Vendor Bill / Lease Payable (AP) & individual payout PIT review (Decree 253/2026/ND-CP, Art. 50.2, #13153)
 // post-seal handoff helpers for Ludy eSign Wave 54B (#13040).
 // Zero React imports, zero network calls, 100% AI-off deterministic, exact decimal.js (@ludy/l10n-vn) math.
 import {
@@ -15,9 +15,15 @@ import { taskDueFromDay } from '../../lib/agents.ts';
 import type { SignObligationTaskInput, SignObligationTaskLocale } from '../../lib/sign-obligation-tasks.ts';
 import { computeSuggestedDueDateIso } from '../../lib/sign-pricing-invoice.ts';
 
-export const VN_FREELANCER_PIT_THRESHOLD_VND = '2000000';
+// Decree 253/2026/ND-CP, Art. 50(2): resident individual, no labor contract or one under 3 months, paid salary,
+// remuneration or similar. 10% is withheld from VND 5,000,000 per payout; below that only when the individual asks.
+export const VN_FREELANCER_PIT_THRESHOLD_VND = '5000000';
 export const VN_FREELANCER_PIT_RATE = '0.10';
-export const VN_FREELANCER_PIT_CIRCULAR = '111/2013/TT-BTC' as const;
+export const VN_FREELANCER_PIT_LEGAL_REF = '253/2026/NĐ-CP' as const;
+// Art. 69(1): in force from this day. Art. 69(1)(a) and 70(2): the wage rules cover the whole 2026 tax period, but tax
+// already declared for January to June 2026 is adjusted in the annual finalization, never recomputed per payout.
+export const VN_FREELANCER_PIT_EFFECTIVE_FROM = '2026-07-01';
+export const VN_FREELANCER_PIT_TRANSITION_FROM = '2026-01-01';
 
 export type PostSealExpenseContractKind = 'freelancer_contract' | 'office_lease' | 'vendor_contract';
 
@@ -28,15 +34,53 @@ export interface PostSealExpenseKindDetection {
   readonly isRecurringRentOrRetainer: boolean;
 }
 
+// What the accountant says the payout is. A freelancer title or a CCCD never decides this on its own.
+export type FreelancerPitClassification =
+  | 'unknown'
+  | 'resident_service'
+  | 'employment_3_months_plus'
+  | 'nonresident'
+  | 'individual_business';
+
+export type FreelancerPitElection = 'none' | 'individual_request' | 'valid_commitment';
+
+export interface FreelancerPitFacts {
+  readonly classification: FreelancerPitClassification;
+  readonly election: FreelancerPitElection;
+  // The amount of this one payout, never the contract total.
+  readonly payoutAmount: string | null;
+  // The day the income is paid (YYYY-MM-DD).
+  readonly payoutDate: string | null;
+}
+
+export type FreelancerPitStatus = 'withhold' | 'no_withholding' | 'review_required' | 'not_applicable';
+
+export type FreelancerPitReason =
+  | 'mandatory'
+  | 'individual_request'
+  | 'below_threshold'
+  | 'valid_commitment'
+  | 'unknown_classification'
+  | 'employment_3_months_plus'
+  | 'nonresident'
+  | 'individual_business'
+  | 'non_vnd'
+  | 'missing_payout_date'
+  | 'prior_period'
+  | 'transition_period'
+  | 'missing_amount'
+  | 'not_individual';
+
+// The three amounts are set only for 'withhold' and 'no_withholding', and gross = withholding + net.
 export interface FreelancerPitPreview {
-  readonly applicable: boolean;
-  readonly reason: 'applicable' | 'below_threshold' | 'non_vnd' | 'not_freelancer' | 'missing_amount';
+  readonly status: FreelancerPitStatus;
+  readonly reason: FreelancerPitReason;
   readonly thresholdVnd: string;
   readonly ratePercent: '10';
   readonly grossVnd: string | null;
   readonly pitWithholdingVnd: string | null;
   readonly netTransferVnd: string | null;
-  readonly circularRef: typeof VN_FREELANCER_PIT_CIRCULAR;
+  readonly legalRef: typeof VN_FREELANCER_PIT_LEGAL_REF;
 }
 
 export interface PostSealExpensePrefill {
@@ -117,7 +161,7 @@ const PAYMENT_OBLIGATION_PATTERNS = [
   /\bphi\b/,
 ];
 
-// Enterprises, branches, and household businesses (HKD) are never subject to individual 10% Circular 111 PIT.
+// Enterprises, branches, and household businesses (HKD) are never subject to the individual 10% PIT withholding.
 const ORGANIZATION_NAME_PATTERNS = [
   /\bcong ty\b/,
   /\bcty\b/,
@@ -298,7 +342,7 @@ export function resolveVendorTaxCode(input: {
  * - Organization / household business (HKD) names and 13-digit branch MSTs are never individual freelancers.
  * - A 10-digit MST can belong to either an enterprise or an individual in Vietnam; when the vendor name
  *   is NOT an organization and the contract title explicitly indicates a freelancer/contractor, it is
- *   classified as freelancer_contract so personal-MST freelancers still receive the 10% PIT preview.
+ *   classified as freelancer_contract so personal-MST freelancers still receive the PIT review.
  * - Real 12-digit CCCDs are read from parsed vendorTaxCode and matched, entity-compatible KYC
  *   `findings.extractedNationalIds` / `findings.extractedTaxCodes` (never from attachment labels alone).
  */
@@ -399,86 +443,145 @@ export function detectPostSealExpenseKind(input: {
   };
 }
 
+function isIsoDay(value: string): boolean {
+  if (!ISO_DAY_RE.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 /**
- * Computes Vietnam Circular 111/2013/TT-BTC (Art. 25.1.i) 10% PIT withholding preview
- * for individual/freelancer service contracts >= 2,000,000 VND.
+ * Previews the PIT withholding of ONE payout to an individual under Decree 253/2026/ND-CP, Art. 50(2).
  *
- * Strictly uses @ludy/l10n-vn Decimal (ROUND_HALF_UP whole VND) with zero JS float arithmetic.
- * Guarantees pitWithholdingVnd + netTransferVnd === grossVnd.
+ * Only an accountant's explicit `resident_service` classification, with this payout's own amount and date, gives
+ * figures. Everything else stays `review_required` with no figures. Exact Decimal arithmetic (ROUND_HALF_UP whole VND);
+ * pitWithholdingVnd + netTransferVnd === grossVnd.
  */
-export function computeFreelancerPitPreview(input: {
-  amount: string | null | undefined;
-  currency: string | null | undefined;
-  isIndividualContractor: boolean;
-}): FreelancerPitPreview {
-  const base = {
+export function computeFreelancerPitPreview(
+  input: FreelancerPitFacts & {
+    currency: string | null | undefined;
+    isIndividualContractor: boolean;
+  },
+): FreelancerPitPreview {
+  const without = (status: FreelancerPitStatus, reason: FreelancerPitReason): FreelancerPitPreview => ({
+    status,
+    reason,
     thresholdVnd: VN_FREELANCER_PIT_THRESHOLD_VND,
-    ratePercent: '10' as const,
-    circularRef: VN_FREELANCER_PIT_CIRCULAR,
+    ratePercent: '10',
+    grossVnd: null,
+    pitWithholdingVnd: null,
+    netTransferVnd: null,
+    legalRef: VN_FREELANCER_PIT_LEGAL_REF,
+  });
+
+  if (!input.isIndividualContractor) return without('not_applicable', 'not_individual');
+  if (input.classification === 'unknown') return without('review_required', 'unknown_classification');
+  if (input.classification !== 'resident_service') return without('review_required', input.classification);
+
+  const currency = (input.currency ?? 'VND').trim().toUpperCase() || 'VND';
+  if (currency !== 'VND') return without('review_required', 'non_vnd');
+
+  const day = input.payoutDate?.trim() ?? '';
+  if (!isIsoDay(day)) return without('review_required', 'missing_payout_date');
+  if (day < VN_FREELANCER_PIT_TRANSITION_FROM) return without('review_required', 'prior_period');
+  if (day < VN_FREELANCER_PIT_EFFECTIVE_FROM) return without('review_required', 'transition_period');
+
+  const amount = parsePositiveDecimal(input.payoutAmount);
+  if (!amount) return without('review_required', 'missing_amount');
+
+  const gross = amount.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  const settle = (reason: FreelancerPitReason, withhold: boolean): FreelancerPitPreview => {
+    const pit = withhold
+      ? gross.mul(new Decimal(VN_FREELANCER_PIT_RATE)).toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+      : new Decimal(0);
+    return {
+      ...without(withhold ? 'withhold' : 'no_withholding', reason),
+      grossVnd: gross.toFixed(0),
+      pitWithholdingVnd: pit.toFixed(0),
+      netTransferVnd: gross.minus(pit).toFixed(0),
+    };
   };
 
-  if (!input.isIndividualContractor) {
-    return {
-      ...base,
-      applicable: false,
-      reason: 'not_freelancer',
-      grossVnd: null,
-      pitWithholdingVnd: null,
-      netTransferVnd: null,
-    };
+  if (input.election === 'valid_commitment') return settle('valid_commitment', false);
+  if (gross.gte(new Decimal(VN_FREELANCER_PIT_THRESHOLD_VND))) return settle('mandatory', true);
+  if (input.election === 'individual_request') return settle('individual_request', true);
+  return settle('below_threshold', false);
+}
+
+const PIT_NOTES: Record<Exclude<FreelancerPitReason, 'not_individual'>, { vi: string; en: string }> = {
+  mandatory: {
+    vi: 'Lần chi từ 5.000.000 VND trở lên: khấu trừ 10% trước khi trả.',
+    en: 'This payout is 5,000,000 VND or more: withhold 10% before paying.',
+  },
+  individual_request: {
+    vi: 'Lần chi dưới 5.000.000 VND: khấu trừ 10% vì cá nhân yêu cầu.',
+    en: 'This payout is below 5,000,000 VND: 10% is withheld because the individual asked for it.',
+  },
+  below_threshold: {
+    vi: 'Lần chi dưới 5.000.000 VND: không bắt buộc khấu trừ, trừ khi cá nhân yêu cầu. Khoản này vẫn tính vào thu nhập cả năm của cá nhân.',
+    en: 'This payout is below 5,000,000 VND: withholding is not mandatory unless the individual asks. It still counts toward their annual income.',
+  },
+  valid_commitment: {
+    vi: 'Có bản cam kết hợp lệ: tạm thời chưa khấu trừ. Lưu bản cam kết và đưa khoản chi vào danh sách tổng hợp cuối năm nộp cơ quan thuế.',
+    en: 'A valid commitment is on file: no withholding for now. Keep the commitment and include the payout in the year-end list for the tax office.',
+  },
+  unknown_classification: {
+    vi: 'Kế toán cần xác định loại thu nhập, tình trạng cư trú và quan hệ lao động trước khi tính thuế.',
+    en: 'An accountant must confirm the income type, residency and employment relationship before any tax is calculated.',
+  },
+  employment_3_months_plus: {
+    vi: 'Hợp đồng lao động từ 3 tháng trở lên: khấu trừ theo biểu thuế lũy tiến từng phần, không áp dụng mức 10%.',
+    en: 'Labor contract of 3 months or more: withholding follows the progressive tax schedule, not the 10% rate.',
+  },
+  nonresident: {
+    vi: 'Cá nhân không cư trú có quy định khấu trừ riêng. Kế toán xác định mức thuế trước khi trả.',
+    en: 'Nonresident individuals have separate withholding rules. An accountant must set the tax before payment.',
+  },
+  individual_business: {
+    vi: 'Thu nhập kinh doanh hoặc cho thuê của cá nhân có quy định thuế riêng, không áp dụng mức 10% của tiền công, thù lao.',
+    en: 'Individual business or rental income has its own tax rules; the 10% rate for wages and remuneration does not apply.',
+  },
+  non_vnd: {
+    vi: 'Khoản chi không phải VND: kế toán quy đổi và xác định thuế.',
+    en: 'This payout is not in VND: an accountant must convert it and determine the tax.',
+  },
+  missing_payout_date: {
+    vi: 'Nhập ngày chi trả để xác định quy định áp dụng.',
+    en: 'Enter the payout date to determine which rules apply.',
+  },
+  prior_period: {
+    vi: 'Ngày chi thuộc kỳ thuế trước năm 2026: giữ số liệu đã ghi nhận theo quy định tại thời điểm chi.',
+    en: 'This payout falls in a tax period before 2026: keep the figures recorded under the rules in force at that time.',
+  },
+  transition_period: {
+    vi: 'Lần chi từ 01/01 đến 30/06/2026: giữ hồ sơ đã kê khai, phần chênh lệch (nếu có) điều chỉnh trong quyết toán thuế năm 2026.',
+    en: 'Payout between January 1 and June 30, 2026: keep what was already declared; any difference is adjusted in the 2026 annual finalization.',
+  },
+  missing_amount: {
+    vi: 'Nhập số tiền của riêng lần chi này, không dùng tổng giá trị hợp đồng.',
+    en: 'Enter the amount of this payout only, not the contract total.',
+  },
+};
+
+/** The plain-language reason behind a preview, shared by the card, the reminder task and the clipboard text. */
+export function describeFreelancerPit(preview: FreelancerPitPreview, locale: 'vi' | 'en'): string | null {
+  return preview.reason === 'not_individual' ? null : PIT_NOTES[preview.reason][locale];
+}
+
+function freelancerPitLines(preview: FreelancerPitPreview, locale: 'vi' | 'en'): string[] {
+  const note = describeFreelancerPit(preview, locale);
+  if (note === null) return [];
+  const lines =
+    locale === 'en'
+      ? [`PIT (Decree 253/2026/ND-CP, Art. 50.2): ${preview.status === 'review_required' ? 'accountant review required. ' : ''}${note}`]
+      : [`Thuế TNCN (NĐ 253/2026/NĐ-CP, Điều 50.2): ${preview.status === 'review_required' ? 'cần kế toán kiểm tra. ' : ''}${note}`];
+  if (preview.grossVnd !== null) {
+    lines.push(
+      locale === 'en'
+        ? `This payout: gross ${preview.grossVnd} VND, PIT withheld ${preview.pitWithholdingVnd} VND, net transfer ${preview.netTransferVnd} VND`
+        : `Lần chi này: tổng ${preview.grossVnd} VND, khấu trừ thuế TNCN ${preview.pitWithholdingVnd} VND, thực chuyển ${preview.netTransferVnd} VND`,
+    );
   }
-
-  const normalizedCurrency = (input.currency ?? 'VND').trim().toUpperCase() || 'VND';
-  if (normalizedCurrency !== 'VND') {
-    return {
-      ...base,
-      applicable: false,
-      reason: 'non_vnd',
-      grossVnd: null,
-      pitWithholdingVnd: null,
-      netTransferVnd: null,
-    };
-  }
-
-  const parsed = parsePositiveDecimal(input.amount);
-  if (!parsed) {
-    return {
-      ...base,
-      applicable: false,
-      reason: 'missing_amount',
-      grossVnd: null,
-      pitWithholdingVnd: null,
-      netTransferVnd: null,
-    };
-  }
-
-  const grossWhole = parsed.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-  const threshold = new Decimal(VN_FREELANCER_PIT_THRESHOLD_VND);
-
-  if (grossWhole.lt(threshold)) {
-    return {
-      ...base,
-      applicable: false,
-      reason: 'below_threshold',
-      grossVnd: grossWhole.toFixed(0),
-      pitWithholdingVnd: '0',
-      netTransferVnd: grossWhole.toFixed(0),
-    };
-  }
-
-  const pitWithholding = grossWhole
-    .mul(new Decimal(VN_FREELANCER_PIT_RATE))
-    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-  const netTransfer = grossWhole.minus(pitWithholding);
-
-  return {
-    ...base,
-    applicable: true,
-    reason: 'applicable',
-    grossVnd: grossWhole.toFixed(0),
-    pitWithholdingVnd: pitWithholding.toFixed(0),
-    netTransferVnd: netTransfer.toFixed(0),
-  };
+  return lines;
 }
 
 /**
@@ -527,7 +630,7 @@ export function buildDeterministicExpenseVoucherMemo(input: {
   title: string;
   vendorName: string | null;
   certificateCode?: string | null | undefined;
-  pitApplicable: boolean;
+  pitStatus: FreelancerPitStatus;
 }): string {
   const cleanTitle = input.title.trim() || (input.locale === 'en' ? 'Sealed contract' : 'Hợp đồng đã đóng dấu');
   const vendorSuffix = input.vendorName?.trim() ? ` - ${input.vendorName.trim()}` : '';
@@ -542,7 +645,7 @@ export function buildDeterministicExpenseVoucherMemo(input: {
       return `Office / premises lease payable per ${cleanTitle}${vendorSuffix}${certSuffix}`;
     }
     if (input.contractKind === 'freelancer_contract') {
-      const pitNote = input.pitApplicable ? ' [Withhold 10% PIT per Circular 111/2013/TT-BTC]' : '';
+      const pitNote = input.pitStatus === 'withhold' ? ' [Withhold 10% PIT per Decree 253/2026/ND-CP]' : '';
       return `Freelancer service payable per ${cleanTitle}${vendorSuffix}${pitNote}${certSuffix}`;
     }
     return `Vendor payable / input expense per ${cleanTitle}${vendorSuffix}${certSuffix}`;
@@ -552,7 +655,7 @@ export function buildDeterministicExpenseVoucherMemo(input: {
     return `Chi phí thuê văn phòng/mặt bằng theo ${cleanTitle}${vendorSuffix}${certSuffix}`;
   }
   if (input.contractKind === 'freelancer_contract') {
-    const pitNote = input.pitApplicable ? ' (Khấu trừ 10% thuế TNCN theo TT 111/2013/TT-BTC)' : '';
+    const pitNote = input.pitStatus === 'withhold' ? ' (Khấu trừ 10% thuế TNCN theo NĐ 253/2026/NĐ-CP)' : '';
     return `Chi phí dịch vụ cộng tác viên theo ${cleanTitle}${vendorSuffix}${pitNote}${certSuffix}`;
   }
   return `Chi phí mua hàng/dịch vụ đầu vào theo ${cleanTitle}${vendorSuffix}${certSuffix}`;
@@ -563,15 +666,20 @@ export function buildDeterministicExpenseVoucherMemo(input: {
  */
 export function buildExpenseAccountingEntryHint(input: {
   locale: 'vi' | 'en';
-  pitApplicable: boolean;
+  pitStatus: FreelancerPitStatus;
 }): string {
-  if (input.locale === 'en') {
-    return input.pitApplicable
+  if (input.pitStatus === 'withhold') {
+    return input.locale === 'en'
       ? 'Dr 642 (Expense) / Cr 331 (90% Payable) + Cr 3335 (10% PIT)'
-      : 'Dr 642 / 156 (Expense) / Cr 331 (Vendor Payable)';
+      : 'Nợ 642 / Có 331 (90% phải trả) + Có 3335 (10% thuế TNCN)';
   }
-  return input.pitApplicable
-    ? 'Nợ 642 / Có 331 (90% phải trả) + Có 3335 (10% thuế TNCN)'
+  if (input.pitStatus === 'review_required') {
+    return input.locale === 'en'
+      ? 'Dr 642 (Expense) / Cr 331 (Payable); PIT entry pending accountant review'
+      : 'Nợ 642 / Có 331 (Phải trả); bút toán thuế TNCN chờ kế toán xác định';
+  }
+  return input.locale === 'en'
+    ? 'Dr 642 / 156 (Expense) / Cr 331 (Vendor Payable)'
     : 'Nợ 642 / 156 / Có 331 (Phải trả nhà cung cấp)';
 }
 
@@ -590,6 +698,8 @@ export function buildPostSealExpensePrefill(input: {
   contractAmount: string | null;
   contractCurrency: string;
   depositDueDays?: number | null | undefined;
+  // What the accountant entered for this payout; without it the PIT stays under review.
+  pitFacts?: Partial<FreelancerPitFacts> | undefined;
   locale: 'vi' | 'en';
 }): PostSealExpensePrefill {
   const cleanVendorName = input.vendorName?.trim() || null;
@@ -609,17 +719,20 @@ export function buildPostSealExpensePrefill(input: {
   });
 
   const normalizedCurrency = (input.contractCurrency || 'VND').trim().toUpperCase() || 'VND';
-  const pitPreview = computeFreelancerPitPreview({
-    amount: input.contractAmount,
-    currency: normalizedCurrency,
-    isIndividualContractor: detection.isIndividualContractor,
-  });
-
   const paymentDueDate = resolveExpensePaymentDueDate({
     obligation: input.obligation,
     completedAt: input.envelope.completedAt,
     createdAt: input.envelope.createdAt,
     depositDueDays: input.depositDueDays,
+  });
+
+  const pitPreview = computeFreelancerPitPreview({
+    classification: input.pitFacts?.classification ?? 'unknown',
+    election: input.pitFacts?.election ?? 'none',
+    payoutAmount: input.pitFacts?.payoutAmount ?? null,
+    payoutDate: input.pitFacts?.payoutDate ?? null,
+    currency: normalizedCurrency,
+    isIndividualContractor: detection.isIndividualContractor,
   });
 
   const deterministicVoucherMemo = buildDeterministicExpenseVoucherMemo({
@@ -628,12 +741,12 @@ export function buildPostSealExpensePrefill(input: {
     title: input.envelope.title,
     vendorName: cleanVendorName,
     certificateCode: input.envelope.certificateCode,
-    pitApplicable: pitPreview.applicable,
+    pitStatus: pitPreview.status,
   });
 
   const accountingEntryHint = buildExpenseAccountingEntryHint({
     locale: input.locale,
-    pitApplicable: pitPreview.applicable,
+    pitStatus: pitPreview.status,
   });
 
   return {
@@ -710,8 +823,10 @@ export function buildExpenseReminderTaskInput(params: {
   if (locale === 'en') {
     if (prefill.contractKind === 'office_lease') {
       titlePrefix = '[Next Rent] Pay lease payable: ';
-    } else if (prefill.pitPreview.applicable) {
+    } else if (prefill.pitPreview.status === 'withhold') {
       titlePrefix = '[AP + 10% PIT] Pay contractor & withhold PIT: ';
+    } else if (prefill.pitPreview.status === 'review_required') {
+      titlePrefix = '[AP + PIT review] Review tax & pay contractor: ';
     } else if (prefill.isRecurringRentOrRetainer) {
       titlePrefix = '[Next Period AP] Pay retainer / vendor bill: ';
     } else {
@@ -720,8 +835,10 @@ export function buildExpenseReminderTaskInput(params: {
   } else {
     if (prefill.contractKind === 'office_lease') {
       titlePrefix = '[Tiền thuê kỳ tới] Trả tiền thuê theo HĐ: ';
-    } else if (prefill.pitPreview.applicable) {
+    } else if (prefill.pitPreview.status === 'withhold') {
       titlePrefix = '[Chi phí + 10% TNCN] Thanh toán CTV & khấu trừ thuế: ';
+    } else if (prefill.pitPreview.status === 'review_required') {
+      titlePrefix = '[Chi phí + kiểm tra TNCN] Xác định thuế & thanh toán CTV: ';
     } else if (prefill.isRecurringRentOrRetainer) {
       titlePrefix = '[Chi phí kỳ tới] Thanh toán phí duy trì: ';
     } else {
@@ -755,21 +872,7 @@ export function buildExpenseReminderTaskInput(params: {
         : `Số tiền hợp đồng: ${prefill.amount} ${prefill.currency}`,
     );
   }
-  if (prefill.pitPreview.applicable && prefill.pitPreview.pitWithholdingVnd && prefill.pitPreview.netTransferVnd) {
-    if (prefill.isRecurringRentOrRetainer) {
-      lines.push(
-        locale === 'en'
-          ? 'Circular 111/2013/TT-BTC: withhold 10% PIT on each individual payout >= 2,000,000 VND.'
-          : 'TT 111/2013/TT-BTC: khấu trừ 10% thuế TNCN trên từng đợt chi trả >= 2.000.000 VND.',
-      );
-    } else {
-      lines.push(
-        locale === 'en'
-          ? `Circular 111/2013/TT-BTC 10% PIT: withhold ${prefill.pitPreview.pitWithholdingVnd} VND, net transfer ${prefill.pitPreview.netTransferVnd} VND`
-          : `Khấu trừ 10% thuế TNCN (TT 111/2013/TT-BTC): giữ lại ${prefill.pitPreview.pitWithholdingVnd} VND, thực chuyển ${prefill.pitPreview.netTransferVnd} VND`,
-      );
-    }
-  }
+  lines.push(...freelancerPitLines(prefill.pitPreview, locale));
   if (prefill.paymentDueDate) {
     lines.push(
       locale === 'en' ? `Payment due date: ${prefill.paymentDueDate}` : `Hạn thanh toán: ${prefill.paymentDueDate}`,
@@ -795,22 +898,24 @@ export function buildExpenseReminderTaskInput(params: {
             'Record AP voucher in Finance and schedule rent transfer before due date',
             'Attach bank transfer receipt to the accounting voucher',
           ]
-        : prefill.pitPreview.applicable
-          ? prefill.isRecurringRentOrRetainer
+        : prefill.pitPreview.status === 'withhold'
+          ? [
+              'Verify contractor identity and the service acceptance record for this payout',
+              `Withhold 10% PIT (${prefill.pitPreview.pitWithholdingVnd} VND) per Decree 253/2026/ND-CP, Art. 50.2`,
+              `Transfer the net payable (${prefill.pitPreview.netTransferVnd} VND) and issue the PIT withholding certificate`,
+            ]
+          : prefill.contractKind === 'freelancer_contract'
             ? [
-                'Verify contractor CCCD and service acceptance record for this period',
-                'Check payout amount: withhold 10% PIT per Circular 111/2013/TT-BTC if payout >= 2,000,000 VND',
-                'Transfer net payable and issue PIT withholding certificate',
+                'Verify contractor identity and the service acceptance record for this payout',
+                prefill.pitPreview.status === 'review_required'
+                  ? 'Accountant confirms the PIT treatment of this payout (Decree 253/2026/ND-CP) before any transfer'
+                  : 'Accountant confirms no PIT is withheld and files the supporting documents',
+                'Record the AP voucher in Finance and pay the confirmed amount',
               ]
             : [
-                'Verify contractor CCCD and service acceptance record',
-                `Withhold 10% PIT (${prefill.pitPreview.pitWithholdingVnd} VND) per Circular 111/2013/TT-BTC`,
-                `Transfer 90% net payable (${prefill.pitPreview.netTransferVnd} VND) and issue PIT withholding certificate`,
-              ]
-          : [
-              'Collect valid input VAT invoice / supporting receipt from vendor',
-              'Record vendor bill (AP) in Finance',
-              'Schedule bank transfer before payment due date',
+                'Collect valid input VAT invoice / supporting receipt from vendor',
+                'Record vendor bill (AP) in Finance',
+                'Schedule bank transfer before payment due date',
             ]
       : prefill.contractKind === 'office_lease'
         ? [
@@ -818,22 +923,24 @@ export function buildExpenseReminderTaskInput(params: {
             'Ghi nhận chứng từ chi phí bên Kế toán và lên lịch chuyển khoản trước hạn',
             'Đính kèm ủy nhiệm chi ngân hàng vào chứng từ kế toán',
           ]
-        : prefill.pitPreview.applicable
-          ? prefill.isRecurringRentOrRetainer
+        : prefill.pitPreview.status === 'withhold'
+          ? [
+              'Kiểm tra danh tính cá nhân và biên bản nghiệm thu của lần chi này',
+              `Khấu trừ 10% thuế TNCN (${prefill.pitPreview.pitWithholdingVnd} VND) theo NĐ 253/2026/NĐ-CP, Điều 50.2`,
+              `Chuyển khoản phần thực nhận (${prefill.pitPreview.netTransferVnd} VND) và lập chứng từ khấu trừ thuế TNCN`,
+            ]
+          : prefill.contractKind === 'freelancer_contract'
             ? [
-                'Kiểm tra CCCD cá nhân và biên bản nghiệm thu dịch vụ kỳ này',
-                'Kiểm tra giá trị chi trả đợt này: khấu trừ 10% thuế TNCN theo TT 111/2013/TT-BTC nếu từ 2.000.000 VND trở lên',
-                'Chuyển khoản phần thực nhận và lập chứng từ khấu trừ thuế TNCN',
+                'Kiểm tra danh tính cá nhân và biên bản nghiệm thu của lần chi này',
+                prefill.pitPreview.status === 'review_required'
+                  ? 'Kế toán xác định thuế TNCN của lần chi này (NĐ 253/2026/NĐ-CP) trước khi chuyển tiền'
+                  : 'Kế toán xác nhận không khấu trừ thuế TNCN và lưu hồ sơ kèm theo',
+                'Ghi nhận chứng từ chi phí bên Kế toán và thanh toán số tiền đã xác nhận',
               ]
             : [
-                'Kiểm tra CCCD cá nhân và biên bản nghiệm thu bàn giao dịch vụ',
-                `Khấu trừ 10% thuế TNCN (${prefill.pitPreview.pitWithholdingVnd} VND) theo TT 111/2013/TT-BTC`,
-                `Chuyển khoản 90% thực nhận (${prefill.pitPreview.netTransferVnd} VND) và lập chứng từ khấu trừ thuế TNCN`,
-              ]
-          : [
-              'Thu thập hóa đơn GTGT đầu vào hợp lệ từ nhà cung cấp',
-              'Ghi nhận chứng từ mua hàng / công nợ phải trả (TK 331) bên Kế toán',
-              'Chuyển khoản thanh toán đúng hạn theo hợp đồng',
+                'Thu thập hóa đơn GTGT đầu vào hợp lệ từ nhà cung cấp',
+                'Ghi nhận chứng từ mua hàng / công nợ phải trả (TK 331) bên Kế toán',
+                'Chuyển khoản thanh toán đúng hạn theo hợp đồng',
             ];
 
   const checklist: TaskChecklistStep[] = rawSteps.slice(0, TASK_CHECKLIST_STEPS_MAX).map((step) => ({
@@ -871,14 +978,7 @@ export function formatExpensePrefillClipboardText(
     if (prefill.amount) {
       lines.push(`Amount: ${prefill.amount} ${prefill.currency}`);
     }
-    if (prefill.pitPreview.applicable && prefill.pitPreview.pitWithholdingVnd && prefill.pitPreview.netTransferVnd) {
-      if (prefill.isRecurringRentOrRetainer) {
-        lines.push('10% PIT rule (Circular 111/2013/TT-BTC): apply 10% withholding per payout >= 2,000,000 VND');
-      } else {
-        lines.push(`10% PIT withholding (Circular 111/2013/TT-BTC): ${prefill.pitPreview.pitWithholdingVnd} VND`);
-        lines.push(`90% Net transfer: ${prefill.pitPreview.netTransferVnd} VND`);
-      }
-    }
+    lines.push(...freelancerPitLines(prefill.pitPreview, 'en'));
     if (prefill.paymentDueDate) {
       lines.push(`Payment due date: ${prefill.paymentDueDate}`);
     }
@@ -892,14 +992,7 @@ export function formatExpensePrefillClipboardText(
     if (prefill.amount) {
       lines.push(`Số tiền: ${prefill.amount} ${prefill.currency}`);
     }
-    if (prefill.pitPreview.applicable && prefill.pitPreview.pitWithholdingVnd && prefill.pitPreview.netTransferVnd) {
-      if (prefill.isRecurringRentOrRetainer) {
-        lines.push('Thuế TNCN 10% (TT 111/2013/TT-BTC): khấu trừ 10% trên từng đợt chi trả >= 2.000.000 VND');
-      } else {
-        lines.push(`Khấu trừ 10% thuế TNCN (TT 111/2013/TT-BTC): ${prefill.pitPreview.pitWithholdingVnd} VND`);
-        lines.push(`Thực chuyển 90%: ${prefill.pitPreview.netTransferVnd} VND`);
-      }
-    }
+    lines.push(...freelancerPitLines(prefill.pitPreview, 'vi'));
     if (prefill.paymentDueDate) {
       lines.push(`Hạn thanh toán: ${prefill.paymentDueDate}`);
     }

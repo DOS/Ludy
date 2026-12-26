@@ -1309,6 +1309,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
           isExpenseContract ? (
             <div className="space-y-2">
               <PostSealExpenseCard
+                key={envelope.id}
                 slug={slug}
                 envelope={envelope}
                 obligation={obligation}

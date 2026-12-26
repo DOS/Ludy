@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vendor Bill / Lease Payable (AP) & Freelancer 10% PIT (Circular 111/2013/TT-BTC)
+// Vendor Bill / Lease Payable (AP) & individual payout PIT review (Decree 253/2026/ND-CP, Art. 50.2, #13153)
 // post-seal handoff card rendered inside PostSealBridgeCard when contractDirection === 'expense' (#13040, Wave 54B).
 // All actions require explicit human clicks; zero automatic background money/bill creation.
 // Works 100% deterministically with AI off; optional metered Vy (sign.post_seal_draft) drafts voucher memos.
@@ -9,16 +9,22 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import {
   buildExpenseReminderTaskInput,
   buildPostSealExpensePrefill,
+  describeFreelancerPit,
   findExistingExpenseReminderTask,
   formatExpensePrefillClipboardText,
+  type FreelancerPitClassification,
+  type FreelancerPitElection,
 } from '../../features/sign/post-seal-expense.ts';
 import { useFormat } from '../../i18n/provider.tsx';
 import { OPEN_TASK_STATUSES } from '../../lib/agents.ts';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { parseMoneyInput, tidyMoneyInput } from '../../lib/money-input.ts';
 import { browserTimeZone } from '../../lib/my-work.ts';
 import type {
   SignEnvelopeObligationRecordContract,
@@ -28,7 +34,7 @@ import type {
 import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
-import { ErrorText } from '../ui.tsx';
+import { ErrorText, Field } from '../ui.tsx';
 
 export interface PostSealExpenseCardProps {
   slug: string;
@@ -62,6 +68,20 @@ function keyForPayload(
   return prev !== null && prev.payload === payload ? prev : { payload, key: crypto.randomUUID() };
 }
 
+const PIT_CLASSIFICATIONS = [
+  ['unknown', 'expensePitClassUnknown'],
+  ['resident_service', 'expensePitClassResidentService'],
+  ['employment_3_months_plus', 'expensePitClassLongEmployment'],
+  ['nonresident', 'expensePitClassNonresident'],
+  ['individual_business', 'expensePitClassBusiness'],
+] as const satisfies ReadonlyArray<readonly [FreelancerPitClassification, string]>;
+
+const PIT_ELECTIONS = [
+  ['none', 'expensePitElectionNone'],
+  ['individual_request', 'expensePitElectionRequest'],
+  ['valid_commitment', 'expensePitElectionCommitment'],
+] as const satisfies ReadonlyArray<readonly [FreelancerPitElection, string]>;
+
 export function PostSealExpenseCard({
   slug,
   envelope,
@@ -85,6 +105,12 @@ export function PostSealExpenseCard({
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const aiAvailability = useAiAvailability('sign');
 
+  // The accountant's facts for one payout: a local calculation only, nothing here is saved, posted or paid.
+  const [pitClassification, setPitClassification] = useState<FreelancerPitClassification>('unknown');
+  const [pitElection, setPitElection] = useState<FreelancerPitElection>('none');
+  const [payoutAmountText, setPayoutAmountText] = useState('');
+  const [payoutDate, setPayoutDate] = useState('');
+  const payoutAmount = parseMoneyInput(payoutAmountText);
   const [reminderTaskId, setReminderTaskId] = useState<string | null>(null);
   const [reminderWasDuplicate, setReminderWasDuplicate] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -110,12 +136,27 @@ export function PostSealExpenseCard({
         contractAmount,
         contractCurrency,
         depositDueDays,
+        pitFacts: { classification: pitClassification, election: pitElection, payoutAmount, payoutDate },
         locale,
       }),
-    [envelope, obligation, kycItems, vendorName, vendorTaxCode, contractAmount, contractCurrency, depositDueDays, locale],
+    [
+      envelope,
+      obligation,
+      kycItems,
+      vendorName,
+      vendorTaxCode,
+      contractAmount,
+      contractCurrency,
+      depositDueDays,
+      pitClassification,
+      pitElection,
+      payoutAmount,
+      payoutDate,
+      locale,
+    ],
   );
 
-  // Keep the deterministic AP voucher memo (with Circular 111 PIT note) authoritative in the card,
+  // Keep the deterministic AP voucher memo (with its PIT note) authoritative in the card,
   // reminder task, and clipboard. Only surface Vy's ProposalSurface as an auxiliary suggestion when
   // Vy explicitly produced an expense-aligned AI proposal (never silently overwriting AP memo with
   // sales-invoice text or deterministic sales fallback).
@@ -203,11 +244,15 @@ export function PostSealExpenseCard({
   const reminderButtonLabel =
     prefill.contractKind === 'office_lease'
       ? t('expenseCreateRentReminderButton')
-      : prefill.pitPreview.applicable
+      : prefill.pitPreview.status === 'withhold'
         ? t('expenseCreatePitReminderButton')
-        : prefill.isRecurringRentOrRetainer
-          ? t('expenseCreateRecurringReminderButton')
-          : t('expenseCreatePaymentReminderButton');
+        : prefill.pitPreview.status === 'review_required'
+          ? t('expenseCreatePitReviewReminderButton')
+          : prefill.isRecurringRentOrRetainer
+            ? t('expenseCreateRecurringReminderButton')
+            : t('expenseCreatePaymentReminderButton');
+
+  const pit = prefill.pitPreview;
 
   return (
     <div
@@ -281,62 +326,137 @@ export function PostSealExpenseCard({
         </div>
       </dl>
 
-      {prefill.pitPreview.applicable &&
-      prefill.pitPreview.grossVnd &&
-      prefill.pitPreview.pitWithholdingVnd &&
-      prefill.pitPreview.netTransferVnd ? (
+      {pit.status !== 'not_applicable' ? (
         <div
           className="min-w-0 space-y-2 rounded-md border border-border bg-background p-2.5"
           data-testid="post-seal-expense-pit-preview"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="min-w-0 font-semibold text-foreground [overflow-wrap:anywhere]">
-              {prefill.isRecurringRentOrRetainer ? t('expensePitRecurringTitle') : t('expensePitTitle')}
-            </p>
-            <Badge variant="outline" data-testid="post-seal-expense-pit-circular-badge">
-              {t('expensePitCircularBadge')}
+            <p className="min-w-0 font-semibold text-foreground [overflow-wrap:anywhere]">{t('expensePitTitle')}</p>
+            <Badge variant="outline" data-testid="post-seal-expense-pit-legal-badge">
+              {t('expensePitLegalBadge')}
             </Badge>
           </div>
-          <dl className="space-y-1">
-            <div className="flex items-baseline justify-between gap-2">
-              <dt className="text-muted-foreground">{t('expensePitGrossLabel')}</dt>
-              <dd
-                className="font-sans tabular-nums whitespace-nowrap text-foreground"
-                data-testid="post-seal-expense-pit-gross"
-              >
-                {f.money(prefill.pitPreview.grossVnd, 'VND')}
-              </dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-2">
-              <dt className="text-muted-foreground">{t('expensePitWithholdingLabel')}</dt>
-              <dd
-                className="font-sans font-medium tabular-nums whitespace-nowrap text-warning"
-                data-testid="post-seal-expense-pit-withholding"
-              >
-                {f.money(prefill.pitPreview.pitWithholdingVnd, 'VND')}
-              </dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-2 border-t border-border/60 pt-1">
-              <dt className="font-medium text-foreground">{t('expensePitNetLabel')}</dt>
-              <dd
-                className="font-sans font-semibold tabular-nums whitespace-nowrap text-foreground"
-                data-testid="post-seal-expense-pit-net"
-              >
-                {f.money(prefill.pitPreview.netTransferVnd, 'VND')}
-              </dd>
-            </div>
-          </dl>
-          <p className="text-muted-foreground [overflow-wrap:anywhere]">
-            {prefill.isRecurringRentOrRetainer ? t('expensePitRecurringNote') : t('expensePitNote')}
-          </p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <Field label={t('expensePitClassificationLabel')} className="min-w-0 sm:col-span-2">
+              {(control) => (
+                <NativeSelect
+                  {...control}
+                  className="w-full"
+                  value={pitClassification}
+                  disabled={disabled}
+                  onChange={(e) => setPitClassification(e.target.value as FreelancerPitClassification)}
+                  data-testid="post-seal-expense-pit-classification"
+                >
+                  {PIT_CLASSIFICATIONS.map(([value, label]) => (
+                    <NativeSelectOption key={value} value={value}>
+                      {t(label)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+            {pitClassification === 'resident_service' ? (
+              <>
+                <Field
+                  label={t('expensePitPayoutAmountLabel')}
+                  hint={t('expensePitPayoutAmountHint')}
+                  error={
+                    payoutAmountText.trim() !== '' && payoutAmount === null ? t('expensePitPayoutAmountInvalid') : null
+                  }
+                  className="min-w-0"
+                >
+                  {(control) => (
+                    <Input
+                      {...control}
+                      className="max-md:min-h-11"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      value={payoutAmountText}
+                      disabled={disabled}
+                      onChange={(e) => setPayoutAmountText(e.target.value)}
+                      onBlur={() => setPayoutAmountText(tidyMoneyInput)}
+                      data-testid="post-seal-expense-pit-payout-amount"
+                    />
+                  )}
+                </Field>
+                <Field label={t('expensePitPayoutDateLabel')} className="min-w-0">
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="date"
+                      className="max-md:min-h-11"
+                      value={payoutDate}
+                      disabled={disabled}
+                      onChange={(e) => setPayoutDate(e.target.value)}
+                      data-testid="post-seal-expense-pit-payout-date"
+                    />
+                  )}
+                </Field>
+                <Field label={t('expensePitElectionLabel')} className="min-w-0 sm:col-span-2">
+                  {(control) => (
+                    <NativeSelect
+                      {...control}
+                      className="w-full"
+                      value={pitElection}
+                      disabled={disabled}
+                      onChange={(e) => setPitElection(e.target.value as FreelancerPitElection)}
+                      data-testid="post-seal-expense-pit-election"
+                    >
+                      {PIT_ELECTIONS.map(([value, label]) => (
+                        <NativeSelectOption key={value} value={value}>
+                          {t(label)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+              </>
+            ) : null}
+          </div>
+          <div className="space-y-2" aria-live="polite">
+            {pit.status === 'review_required' ? (
+              <Badge variant="secondary" data-testid="post-seal-expense-pit-review-badge">
+                {t('expensePitReviewBadge')}
+              </Badge>
+            ) : null}
+            {pit.grossVnd && pit.pitWithholdingVnd && pit.netTransferVnd ? (
+              <dl className="space-y-1">
+                <div className="flex items-baseline justify-between gap-2">
+                  <dt className="text-muted-foreground">{t('expensePitGrossLabel')}</dt>
+                  <dd
+                    className="font-sans tabular-nums whitespace-nowrap text-foreground"
+                    data-testid="post-seal-expense-pit-gross"
+                  >
+                    {f.money(pit.grossVnd, 'VND')}
+                  </dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-2">
+                  <dt className="text-muted-foreground">{t('expensePitWithholdingLabel')}</dt>
+                  <dd
+                    className="font-sans font-medium tabular-nums whitespace-nowrap text-warning"
+                    data-testid="post-seal-expense-pit-withholding"
+                  >
+                    {f.money(pit.pitWithholdingVnd, 'VND')}
+                  </dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-2 border-t border-border/60 pt-1">
+                  <dt className="font-medium text-foreground">{t('expensePitNetLabel')}</dt>
+                  <dd
+                    className="font-sans font-semibold tabular-nums whitespace-nowrap text-foreground"
+                    data-testid="post-seal-expense-pit-net"
+                  >
+                    {f.money(pit.netTransferVnd, 'VND')}
+                  </dd>
+                </div>
+              </dl>
+            ) : null}
+            <p className="text-muted-foreground [overflow-wrap:anywhere]" data-testid="post-seal-expense-pit-note">
+              {describeFreelancerPit(pit, locale)}
+            </p>
+          </div>
+          <p className="text-muted-foreground [overflow-wrap:anywhere]">{t('expensePitDraftNote')}</p>
         </div>
-      ) : prefill.pitPreview.reason === 'below_threshold' ? (
-        <p
-          className="rounded-md border border-border bg-background p-2 text-muted-foreground [overflow-wrap:anywhere]"
-          data-testid="post-seal-expense-pit-below-threshold"
-        >
-          {t('expensePitBelowThresholdNote')}
-        </p>
       ) : null}
 
       <div
