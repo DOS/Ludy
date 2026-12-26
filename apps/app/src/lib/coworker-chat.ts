@@ -524,24 +524,67 @@ export async function* streamMessage(
   yield* parseCoworkerSseStream(response.body, opts.signal);
 }
 
+function parseRetryAfterMs(header: string | null): number {
+  if (!header) return 500;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(5_000, Math.max(200, Math.round(seconds * 1_000)));
+  }
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(5_000, Math.max(200, dateMs - Date.now()));
+  }
+  return 500;
+}
+
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function uploadCoworkerAttachment(
   opts: ClientRequestOptions & {
     threadId: string;
     file: File;
   },
 ): Promise<{ attachment: CoworkerAttachmentView; accepted: boolean }> {
-  const form = new FormData();
-  form.append('file', opts.file, opts.file.name || 'attachment');
-  const response = await authorizedFetch(
-    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments`,
-    opts,
-    {
+  const path = `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments`;
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const form = new FormData();
+    form.append('file', opts.file, opts.file.name || 'attachment');
+    const baseHeaders = requestHeaders(await accessToken(), opts.orgSlug ?? null);
+    const response = await fetchFn(apiUrl(path), {
       method: 'POST',
       body: form,
-    },
-  );
-  const data = (await response.json()) as { attachment: CoworkerAttachmentView };
-  return { attachment: data.attachment, accepted: response.status === 202 };
+      headers: baseHeaders,
+      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+    });
+    if (response.ok) {
+      const data = (await response.json()) as { attachment: CoworkerAttachmentView };
+      return { attachment: data.attachment, accepted: response.status === 202 };
+    }
+    if (response.status === 429 && attempt === 0) {
+      const delayMs = parseRetryAfterMs(response.headers.get('retry-after'));
+      await waitAbortable(delayMs, opts.signal);
+      continue;
+    }
+    throw await apiErrorFromResponse(response);
+  }
+  throw new ApiError('RATE_LIMITED', 429, null);
 }
 
 export async function listCoworkerAttachments(

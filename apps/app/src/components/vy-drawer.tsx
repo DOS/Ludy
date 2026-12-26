@@ -149,9 +149,11 @@ export function VyDrawerBody({
       composerRef.current?.focus();
       // Auto-submit the initial prompt as soon as CoworkerChatPanel finishes loading coworkersQuery
       if (effectiveStatus === 'ready' && chatPanelRef.current && chatIsReady && !chatIsStreaming) {
-        chatPanelRef.current.submitMessage(prompt);
-        setSubmittedPrompt(prompt);
-        setDraftText('');
+        const accepted = chatPanelRef.current.submitMessage(prompt);
+        if (accepted) {
+          setSubmittedPrompt(prompt);
+          setDraftText('');
+        }
       }
     }
   }, [prompt, effectiveStatus, submittedPrompt, chatIsReady, chatIsStreaming]);
@@ -168,8 +170,9 @@ export function VyDrawerBody({
 
   const handleDrawerSubmit = () => {
     if (!canSendDrawer || !chatPanelRef.current) return;
-    chatPanelRef.current.submitMessage(draftText);
-    setDraftText('');
+    if (chatPanelRef.current.submitMessage(draftText)) {
+      setDraftText('');
+    }
   };
 
   const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -179,8 +182,9 @@ export function VyDrawerBody({
 
       if (effectiveStatus === 'ready' && chatPanelRef.current) {
         if (canSendDrawer && !chatIsStreaming) {
-          chatPanelRef.current.submitMessage(draftText);
-          setDraftText('');
+          if (chatPanelRef.current.submitMessage(draftText)) {
+            setDraftText('');
+          }
         }
       } else {
         // Offline deterministic handling is inline in the feed. We keep the draftText so matched targets render.

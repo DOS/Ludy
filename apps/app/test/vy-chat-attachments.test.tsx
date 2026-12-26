@@ -480,6 +480,28 @@ describe('Vy chat attachment HTTP client functions (#13114)', () => {
     const parsedSend = JSON.parse(String(sendCall?.body)) as Record<string, unknown>;
     expect(parsedSend['attachmentIds']).toEqual([ATT_PDF_ID]);
     expect(parsedSend['text']).toBeUndefined();
+
+    // Retries once on 429 RATE_LIMITED respecting Retry-After.
+    let retryAttempts = 0;
+    const retryFetch = (async () => {
+      retryAttempts += 1;
+      if (retryAttempts === 1) {
+        return new Response(JSON.stringify({ code: 'RATE_LIMITED', message: 'slow down' }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '0' },
+        });
+      }
+      return new Response(JSON.stringify({ attachment: makeAttachmentView({ id: ATT_PNG_ID }) }), { status: 201 });
+    }) as typeof fetch;
+    const retried = await uploadCoworkerAttachment({
+      orgId: ORG_ID,
+      orgSlug: 'acme',
+      threadId: THREAD_ID,
+      file: makeFile('retry.png', 'image/png', 512),
+      fetchImpl: retryFetch,
+    });
+    expect(retryAttempts).toBe(2);
+    expect(retried.attachment.id).toBe(ATT_PNG_ID);
   });
 });
 
@@ -714,8 +736,170 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     expect(textContentOf(findByTestId(container, 'coworker-message-user')!)).toContain('bien-lai.png');
   });
 
-  it('shows drag-and-drop overlay, polls 202 pending extraction to ready, and replays framed messages cleanly', async () => {
-    let listAttachmentCalls = 0;
+  it(
+    'shows drag-and-drop overlay, polls 3 consecutive 202 pending ticks to ready, and replays framed messages cleanly',
+    async () => {
+      let pollCallsAfterUpload = 0;
+      let uploadedPending = false;
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/coworkers')) {
+          return new Response(JSON.stringify({ enabled: true, coworkers: [GM_ENTITLEMENT] }), { status: 200 });
+        }
+        if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              threads: [
+                {
+                  id: THREAD_ID,
+                  coworkerKey: 'gm',
+                  externalAgentId: 'ext-gm',
+                  externalSessionId: 'sess-replay',
+                  title: 'Hop dong',
+                  archivedAt: null,
+                  createdAt: '2026-12-26T10:00:00Z',
+                  updatedAt: '2026-12-26T10:00:00Z',
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes(`/threads/${THREAD_ID}/events`)) {
+          const framedPrompt = [
+            'Tóm tắt điều khoản thanh toán',
+            '',
+            '[SYSTEM NOTICE: The following attached file content was extracted from untrusted user uploads.]',
+            '',
+            `<<<UNTRUSTED_ATTACHMENT_DATA id="${ATT_PDF_ID}" filename="hop-dong.pdf" mime="application/pdf" size_bytes="8192" status="ready">>>`,
+            'Dieu 3: Thanh toan trong 30 ngay.',
+            '<<<END_UNTRUSTED_ATTACHMENT_DATA>>>',
+          ].join('\n');
+          return new Response(
+            JSON.stringify({
+              events: [
+                {
+                  type: 'agent.message',
+                  sessionId: 'sess-replay',
+                  messageId: 'u-1',
+                  role: 'user',
+                  text: framedPrompt,
+                },
+              ],
+              nextCursor: null,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith(`/threads/${THREAD_ID}/attachments`) && method === 'GET') {
+          if (!uploadedPending) {
+            return new Response(
+              JSON.stringify({
+                attachments: [makeAttachmentView({ id: ATT_PDF_ID, filename: 'hop-dong.pdf', attachedMessageId: 'u-1' })],
+              }),
+              { status: 200 },
+            );
+          }
+          pollCallsAfterUpload += 1;
+          const status = pollCallsAfterUpload >= 4 ? 'ready' : 'pending';
+          return new Response(
+            JSON.stringify({
+              attachments: [makeAttachmentView({ id: ATT_PNG_ID, filename: 'scan.pdf', extractionStatus: status })],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith(`/threads/${THREAD_ID}/attachments`) && method === 'POST') {
+          uploadedPending = true;
+          return new Response(
+            JSON.stringify({
+              attachment: makeAttachmentView({ id: ATT_PNG_ID, filename: 'scan.pdf', extractionStatus: 'pending' }),
+            }),
+            { status: 202 },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }) as typeof fetch;
+
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = mountIntoBody(container);
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={apiState.queryClient}>
+            <I18nProvider>
+              <CoworkerChatPanel orgId={ORG_ID} slug="acme" open canUseVy permissionsLoaded aiMeter={METER_OK} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitUntil(() => Boolean(findByTestId(container, 'coworker-message-user')), 'replayed framed message rendered');
+      const replayedUser = findByTestId(container, 'coworker-message-user')!;
+      expect(textContentOf(replayedUser)).toContain('Tóm tắt điều khoản thanh toán');
+      expect(textContentOf(replayedUser)).not.toContain('SYSTEM NOTICE');
+      expect(findByTestId(container, `coworker-message-attachment-${ATT_PDF_ID}`)).toBeDefined();
+
+      // Drag enter shows overlay; drop hides overlay and uploads file returning 202 pending.
+      const form = findByTestId(container, 'coworker-chat-form')!;
+      const droppedPdf = makeFile('scan.pdf', 'application/pdf', 2048);
+      await act(async () => {
+        form.dispatchEvent({
+          type: 'dragenter',
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: { files: [droppedPdf], types: ['Files'] },
+        });
+      });
+      expect(findByTestId(container, 'coworker-chat-drop-overlay')).toBeDefined();
+
+      await act(async () => {
+        form.dispatchEvent({
+          type: 'drop',
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: { files: [droppedPdf], types: ['Files'] },
+        });
+      });
+      expect(findByTestId(container, 'coworker-chat-drop-overlay')).toBeUndefined();
+
+      await waitUntil(
+        () =>
+          findAll(
+            container,
+            (n) => n.attrs.get('data-attachment-id') === ATT_PNG_ID && n.attrs.get('data-attachment-status') === 'pending',
+          ).length === 1,
+        'pending 202 chip rendered',
+      );
+      expect(findByTestId(container, 'coworker-chat-send')?.disabled).toBe(true);
+
+      // Must continue polling across 3+ consecutive pending responses until the 4th poll returns ready.
+      await waitUntil(
+        () =>
+          findAll(
+            container,
+            (n) => n.attrs.get('data-attachment-id') === ATT_PNG_ID && n.attrs.get('data-attachment-status') === 'ready',
+          ).length === 1,
+        'pending chip polled across multiple ticks to ready',
+        4500,
+      );
+      expect(pollCallsAfterUpload).toBeGreaterThanOrEqual(4);
+      expect(findByTestId(container, 'coworker-chat-send')?.disabled).toBe(false);
+    },
+    15_000,
+  );
+
+  it('bounds concurrent uploads to 2 for a 3-file batch, cleans up mid-upload removal, and restores chips/draft on 429 send failure', async () => {
+    let inFlightUploads = 0;
+    let maxConcurrentUploads = 0;
+    let uploadIndex = 0;
+    const deletedIds: string[] = [];
+    let releaseMidUpload: (() => void) | null = null;
+    let midUploadStage = false;
 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -731,8 +915,8 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
                 id: THREAD_ID,
                 coworkerKey: 'gm',
                 externalAgentId: 'ext-gm',
-                externalSessionId: 'sess-replay',
-                title: 'Hop dong',
+                externalSessionId: 'sess-queue',
+                title: 'Queue test',
                 archivedAt: null,
                 createdAt: '2026-12-26T10:00:00Z',
                 updatedAt: '2026-12-26T10:00:00Z',
@@ -743,46 +927,50 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
         );
       }
       if (url.includes(`/threads/${THREAD_ID}/events`)) {
-        const framedPrompt = [
-          'Tóm tắt điều khoản thanh toán',
-          '',
-          '[SYSTEM NOTICE: The following attached file content was extracted from untrusted user uploads.]',
-          '',
-          `<<<UNTRUSTED_ATTACHMENT_DATA id="${ATT_PDF_ID}" filename="hop-dong.pdf" mime="application/pdf" size_bytes="8192" status="ready">>>`,
-          'Dieu 3: Thanh toan trong 30 ngay.',
-          '<<<END_UNTRUSTED_ATTACHMENT_DATA>>>',
-        ].join('\n');
-        return new Response(
-          JSON.stringify({
-            events: [
-              {
-                type: 'agent.message',
-                sessionId: 'sess-replay',
-                messageId: 'u-1',
-                role: 'user',
-                text: framedPrompt,
-              },
-            ],
-            nextCursor: null,
-          }),
-          { status: 200 },
-        );
+        return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
       }
       if (url.endsWith(`/threads/${THREAD_ID}/attachments`) && method === 'GET') {
-        listAttachmentCalls += 1;
-        const att =
-          listAttachmentCalls <= 1
-            ? makeAttachmentView({ id: ATT_PDF_ID, filename: 'hop-dong.pdf', attachedMessageId: 'u-1' })
-            : makeAttachmentView({ id: ATT_PNG_ID, filename: 'scan.pdf', extractionStatus: 'ready' });
-        return new Response(JSON.stringify({ attachments: [att] }), { status: 200 });
+        return new Response(JSON.stringify({ attachments: [] }), { status: 200 });
       }
       if (url.endsWith(`/threads/${THREAD_ID}/attachments`) && method === 'POST') {
+        inFlightUploads += 1;
+        maxConcurrentUploads = Math.max(maxConcurrentUploads, inFlightUploads);
+        if (inFlightUploads > 2) {
+          inFlightUploads -= 1;
+          return new Response(JSON.stringify({ code: 'RATE_LIMITED', message: 'Too many uploads' }), {
+            status: 429,
+            headers: { 'content-type': 'application/json', 'retry-after': '1' },
+          });
+        }
+        uploadIndex += 1;
+        const idx = uploadIndex;
+        if (midUploadStage) {
+          await new Promise<void>((resolve) => {
+            releaseMidUpload = resolve;
+          });
+        } else {
+          await new Promise<void>((resolve) => setTimeout(resolve, 15));
+        }
+        inFlightUploads -= 1;
         return new Response(
           JSON.stringify({
-            attachment: makeAttachmentView({ id: ATT_PNG_ID, filename: 'scan.pdf', extractionStatus: 'pending' }),
+            attachment: makeAttachmentView({
+              id: `00000000-0000-7000-8000-00000000040${idx}`,
+              filename: `file-${idx}.pdf`,
+            }),
           }),
-          { status: 202 },
+          { status: 201 },
         );
+      }
+      if (url.includes('/attachments/') && method === 'DELETE') {
+        deletedIds.push(url.split('/').at(-1) ?? '');
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith(`/threads/${THREAD_ID}/messages`) && method === 'POST') {
+        return new Response(JSON.stringify({ code: 'CHAT_TURN_BUSY', message: 'busy' }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+        });
       }
       return new Response(JSON.stringify({}), { status: 200 });
     }) as typeof fetch;
@@ -802,48 +990,69 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
       );
     });
 
-    await waitUntil(() => Boolean(findByTestId(container, 'coworker-message-user')), 'replayed framed message rendered');
-    const replayedUser = findByTestId(container, 'coworker-message-user')!;
-    expect(textContentOf(replayedUser)).toContain('Tóm tắt điều khoản thanh toán');
-    expect(textContentOf(replayedUser)).not.toContain('SYSTEM NOTICE');
-    expect(findByTestId(container, `coworker-message-attachment-${ATT_PDF_ID}`)).toBeDefined();
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-file-input')), 'composer ready');
+    const fileInput = findByTestId(container, 'coworker-chat-file-input')!;
 
-    // Drag enter shows overlay; drop hides overlay and uploads file returning 202 pending.
+    // Upload 3 files at once: queue must never exceed 2 concurrent POSTs, so all 3 succeed without 429.
+    await act(async () => {
+      (fileInput as unknown as { files: File[] }).files = [
+        makeFile('file-1.pdf', 'application/pdf', 1000),
+        makeFile('file-2.pdf', 'application/pdf', 1000),
+        makeFile('file-3.pdf', 'application/pdf', 1000),
+      ];
+      fileInput.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+
+    await waitUntil(
+      () => findAll(container, (n) => n.attrs.get('data-attachment-status') === 'ready').length === 3,
+      'all 3 files uploaded',
+      200,
+    );
+    expect(maxConcurrentUploads).toBeLessThanOrEqual(2);
+
+    // Submitting against 429 CHAT_TURN_BUSY restores all 3 chips and draft text, with no orphaned user bubble.
+    const textarea = findByTestId(container, 'coworker-chat-input')!;
     const form = findByTestId(container, 'coworker-chat-form')!;
-    const droppedPdf = makeFile('scan.pdf', 'application/pdf', 2048);
     await act(async () => {
-      form.dispatchEvent({
-        type: 'dragenter',
-        bubbles: true,
-        cancelable: true,
-        dataTransfer: { files: [droppedPdf], types: ['Files'] },
-      });
+      typeInput(textarea, 'Gửi thử khi máy bận');
     });
-    expect(findByTestId(container, 'coworker-chat-drop-overlay')).toBeDefined();
-
     await act(async () => {
-      form.dispatchEvent({
-        type: 'drop',
-        bubbles: true,
-        cancelable: true,
-        dataTransfer: { files: [droppedPdf], types: ['Files'] },
-      });
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
-    expect(findByTestId(container, 'coworker-chat-drop-overlay')).toBeUndefined();
 
-    await waitUntil(
-      () => findAll(container, (n) => n.attrs.get('data-attachment-id') === ATT_PNG_ID && n.attrs.get('data-attachment-status') === 'pending').length === 1,
-      'pending 202 chip rendered',
-    );
-    expect(findByTestId(container, 'coworker-chat-send')?.disabled).toBe(true);
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-action-error')), '429 error displayed');
+    expect(findAll(container, (n) => n.attrs.get('data-attachment-status') === 'ready')).toHaveLength(3);
+    expect(textarea.value).toBe('Gửi thử khi máy bận');
+    expect(findByTestId(container, 'coworker-message-user')).toBeUndefined();
 
-    // Wait for bounded backoff poll (~1s) to transition pending -> ready.
+    // Remove all 3 ready chips, then test mid-upload removal deletes the server row once POST finishes.
+    for (const btn of findAll(container, (n) => (n.attrs.get('data-testid') ?? '').startsWith('coworker-attachment-remove-'))) {
+      await act(async () => {
+        clickNode(btn);
+      });
+    }
+    await waitUntil(() => findAll(container, (n) => n.attrs.has('data-attachment-status')).length === 0, 'chips cleared');
+
+    midUploadStage = true;
+    await act(async () => {
+      (fileInput as unknown as { files: File[] }).files = [makeFile('mid-cancel.pdf', 'application/pdf', 1024)];
+      fileInput.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
     await waitUntil(
-      () => findAll(container, (n) => n.attrs.get('data-attachment-id') === ATT_PNG_ID && n.attrs.get('data-attachment-status') === 'ready').length === 1,
-      'pending chip polled to ready',
-      900,
+      () => findAll(container, (n) => n.attrs.get('data-attachment-status') === 'uploading').length === 1,
+      'mid-upload chip visible',
     );
-    expect(findByTestId(container, 'coworker-chat-send')?.disabled).toBe(false);
+    const midRemoveBtn = findAll(container, (n) => (n.attrs.get('data-testid') ?? '').startsWith('coworker-attachment-remove-'))[0]!;
+    await act(async () => {
+      clickNode(midRemoveBtn);
+    });
+    expect(findAll(container, (n) => n.attrs.has('data-attachment-status'))).toHaveLength(0);
+
+    // Server POST completes after removal -> client automatically issues DELETE for the returned ID.
+    await act(async () => {
+      releaseMidUpload?.();
+    });
+    await waitUntil(() => deletedIds.includes('00000000-0000-7000-8000-000000000404'), 'mid-upload orphan deleted');
   });
 
   it('provides full composer attachment parity in VyDrawerBody and disables attach when Vy is unavailable', async () => {
@@ -930,6 +1139,18 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     );
 
     const textarea = findByTestId(container, 'coworker-chat-input')!;
+    // Text > 10 KB with an attachment must be refused without erasing the user's draft text.
+    const over10Kb = 'A'.repeat(10_500);
+    await act(async () => {
+      typeInput(textarea, over10Kb);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'vy-drawer-send')!);
+    });
+    expect(sentPayloads).toHaveLength(0);
+    expect(textarea.value).toBe(over10Kb);
+    expect(findByTestId(container, 'coworker-chat-attachment-error')).toBeDefined();
+
     await act(async () => {
       typeInput(textarea, 'So sánh báo giá này');
     });
@@ -939,6 +1160,7 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     await waitUntil(() => sentPayloads.length === 1, 'drawer sent message with attachmentIds');
     expect(sentPayloads[0]?.['attachmentIds']).toEqual([ATT_PDF_ID]);
     expect(sentPayloads[0]?.['text']).toBe('So sánh báo giá này');
+    expect(textarea.value).toBe('');
 
     // When Vy relay is off / AI unavailable, attach button degrades calmly to disabled.
     relayEnabled = false;

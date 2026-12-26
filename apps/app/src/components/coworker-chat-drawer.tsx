@@ -100,6 +100,8 @@ const PROMOTABLE_STATUS_CODES = new Set([
 
 const VY_COWORKER_KEY: ChatCoworkerKey = 'gm';
 const BACKGROUND_PROMPT_MAX_CHARS = 40;
+// Kernel enforces at most 2 concurrent attachment uploads per member (apps/kernel/src/coworker-chat.ts).
+const MAX_CONCURRENT_ATTACHMENT_UPLOADS = 2;
 
 function formatBackgroundPromptLabel(text: string): string | null {
   const normalized = text.replace(/\s+/g, ' ').trim();
@@ -143,7 +145,7 @@ function viewToPendingAttachment(view: CoworkerAttachmentView): PendingVyAttachm
 }
 
 export interface CoworkerChatPanelHandle {
-  submitMessage: (text?: string) => void;
+  submitMessage: (text?: string) => boolean;
   interrupt: () => void;
   attachFiles: (files: readonly File[]) => void;
   removeAttachment: (localId: string) => void;
@@ -232,6 +234,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const removedLocalIdsRef = useRef<Set<string>>(new Set());
+  const uploadQueueRef = useRef<Array<() => Promise<void>>>([]);
+  const activeUploadCountRef = useRef(0);
   const previewUrlsRef = useRef<Map<string, string>>(new Map());
   const creatingThreadPromiseRef = useRef<Promise<string> | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
@@ -240,6 +245,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   pendingAttachmentsRef.current = pendingAttachments;
   const hydratedThreadRef = useRef<string | null>(null);
   const hydratedAttachmentsThreadRef = useRef<string | null>(null);
+  const threadSelectedAtRef = useRef(0);
   const scopeVersionRef = useRef(0);
   const prevInitialPromptRef = useRef<string | null>(null);
   const onBackgroundStatusChangeRef = useRef(onBackgroundStatusChange);
@@ -250,6 +256,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   activeScopeRef.current = { orgId, coworkerKey: VY_COWORKER_KEY };
 
   const resetPendingAttachmentResources = useCallback(() => {
+    uploadQueueRef.current = [];
+    removedLocalIdsRef.current.clear();
     for (const controller of uploadControllersRef.current.values()) {
       controller.abort();
     }
@@ -260,6 +268,25 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     previewUrlsRef.current.clear();
     creatingThreadPromiseRef.current = null;
   }, []);
+
+  const drainUploadQueue = useCallback(() => {
+    while (activeUploadCountRef.current < MAX_CONCURRENT_ATTACHMENT_UPLOADS && uploadQueueRef.current.length > 0) {
+      const nextTask = uploadQueueRef.current.shift()!;
+      activeUploadCountRef.current += 1;
+      void nextTask().finally(() => {
+        activeUploadCountRef.current = Math.max(0, activeUploadCountRef.current - 1);
+        drainUploadQueue();
+      });
+    }
+  }, []);
+
+  const enqueueUploadTask = useCallback(
+    (task: () => Promise<void>) => {
+      uploadQueueRef.current.push(task);
+      drainUploadQueue();
+    },
+    [drainUploadQueue],
+  );
 
   const clearPendingAttachmentsState = useCallback(() => {
     resetPendingAttachmentResources();
@@ -434,7 +461,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   }, [activeThreadId, eventsQuery.isSuccess, eventsQuery.data, isStreaming]);
 
   useEffect(() => {
-    if (isStreaming || activeThreadId === null || !attachmentsQuery.isSuccess) return;
+    if (isStreaming || activeThreadId === null || !attachmentsQuery.isSuccess || attachmentsQuery.isFetching) return;
+    if (attachmentsQuery.dataUpdatedAt < threadSelectedAtRef.current) return;
     if (hydratedAttachmentsThreadRef.current === activeThreadId) return;
     hydratedAttachmentsThreadRef.current = activeThreadId;
     const unattached = attachmentsQuery.data.attachments
@@ -449,7 +477,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       if (additions.length === 0) return prev;
       return [...prev, ...additions].slice(0, VY_ATTACHMENT_MAX_PER_TURN);
     });
-  }, [activeThreadId, attachmentsQuery.isSuccess, attachmentsQuery.data, isStreaming]);
+  }, [activeThreadId, attachmentsQuery.isSuccess, attachmentsQuery.isFetching, attachmentsQuery.dataUpdatedAt, attachmentsQuery.data, isStreaming]);
 
   // Bounded backoff poll when split API/worker topology returns 202 (extractionStatus === 'pending').
   const hasExtractingAttachment = pendingAttachments.some((item) => item.status === 'pending' && item.serverId !== null);
@@ -460,9 +488,26 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
     const pollScopeVersion = scopeVersionRef.current;
 
+    const failRemainingPending = (timeoutMsg: string) => {
+      setPendingAttachments((prev) =>
+        prev.map((item) =>
+          item.status === 'pending'
+            ? {
+                ...item,
+                status: 'failed',
+                errorText: timeoutMsg,
+              }
+            : item,
+        ),
+      );
+      setAttachmentErrorText(timeoutMsg);
+      setAttachmentLiveAnnouncement(timeoutMsg);
+    };
+
     const tick = async () => {
       if (cancelled || scopeVersionRef.current !== pollScopeVersion) return;
       attempt += 1;
+      const reachedLimit = attempt >= VY_ATTACHMENT_POLL_MAX_ATTEMPTS;
       try {
         const res = await listCoworkerAttachments({
           orgId,
@@ -471,33 +516,58 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         });
         if (cancelled || scopeVersionRef.current !== pollScopeVersion) return;
         const byId = new Map(res.attachments.map((att) => [att.id, att]));
-        let stillPending = false;
+        const currentPending = pendingAttachmentsRef.current;
+        const stillPending = currentPending.some((item) => {
+          if (!item.serverId || item.status !== 'pending') return false;
+          const latest = byId.get(item.serverId);
+          return latest !== undefined && latest.extractionStatus === 'pending';
+        });
+        const timeoutMsg = errorMessage(new ApiError('ATTACHMENT_EXTRACTING', 409, null));
+        const missingMsg = errorMessage(new ApiError('ATTACHMENT_FILE_MISSING', 404, null));
+        const invalidMsg = errorMessage(new ApiError('ATTACHMENT_INVALID', 422, null));
+
         setPendingAttachments((prev) =>
           prev.map((item) => {
             if (!item.serverId || item.status !== 'pending') return item;
             const latest = byId.get(item.serverId);
-            if (!latest) return item;
+            if (!latest) {
+              return {
+                ...item,
+                status: 'failed',
+                errorText: missingMsg,
+              };
+            }
             if (latest.extractionStatus === 'pending') {
-              stillPending = true;
+              if (reachedLimit) {
+                return {
+                  ...item,
+                  status: 'failed',
+                  errorText: timeoutMsg,
+                };
+              }
               return item;
             }
             return {
               ...item,
               status: latest.extractionStatus,
               suggestedWorkflows: latest.suggestedWorkflows,
-              errorText:
-                latest.extractionStatus === 'failed'
-                  ? errorMessage(new ApiError('ATTACHMENT_INVALID', 422, null))
-                  : null,
+              errorText: latest.extractionStatus === 'failed' ? invalidMsg : null,
             };
           }),
         );
-        if (stillPending && attempt < VY_ATTACHMENT_POLL_MAX_ATTEMPTS) {
+
+        if (stillPending && !reachedLimit) {
           timer = globalThis.setTimeout(() => void tick(), nextAttachmentPollDelayMs(attempt));
+        } else if (stillPending && reachedLimit) {
+          setAttachmentErrorText(timeoutMsg);
+          setAttachmentLiveAnnouncement(timeoutMsg);
         }
       } catch {
-        if (!cancelled && attempt < VY_ATTACHMENT_POLL_MAX_ATTEMPTS) {
+        if (cancelled || scopeVersionRef.current !== pollScopeVersion) return;
+        if (!reachedLimit) {
           timer = globalThis.setTimeout(() => void tick(), nextAttachmentPollDelayMs(attempt));
+        } else {
+          failRemainingPending(errorMessage(new ApiError('ATTACHMENT_EXTRACTING', 409, null)));
         }
       }
     };
@@ -592,6 +662,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
     clearPendingAttachmentsState();
+    threadSelectedAtRef.current = Date.now();
+    void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', orgId, threadId] });
     setIsStreaming(false);
     setActivePromptSnippet(null);
     setDraftNewThread(false);
@@ -736,9 +808,14 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
       if (scopeVersionRef.current !== uploadScopeVersion || activeScopeRef.current.orgId !== uploadOrgId) return;
 
-      await Promise.all(
-        pendingItems.map(async ({ localId, file, controller }) => {
-          if (controller.signal.aborted) {
+      for (const { localId, file, controller } of pendingItems) {
+        enqueueUploadTask(async () => {
+          if (
+            controller.signal.aborted ||
+            removedLocalIdsRef.current.has(localId) ||
+            scopeVersionRef.current !== uploadScopeVersion ||
+            activeScopeRef.current.orgId !== uploadOrgId
+          ) {
             uploadControllersRef.current.delete(localId);
             return;
           }
@@ -750,6 +827,20 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               file,
               signal: controller.signal,
             });
+            // If user removed the chip while the upload was already in flight on the server, delete the persisted row.
+            if (removedLocalIdsRef.current.has(localId)) {
+              removedLocalIdsRef.current.delete(localId);
+              void deleteCoworkerAttachment({
+                orgId: uploadOrgId,
+                orgSlug: slug,
+                threadId,
+                attachmentId: attachment.id,
+              }).catch(() => {
+                // Ignore best-effort cleanup error if already gone.
+              });
+              void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', uploadOrgId, threadId] });
+              return;
+            }
             if (
               controller.signal.aborted ||
               scopeVersionRef.current !== uploadScopeVersion ||
@@ -777,11 +868,13 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', uploadOrgId, threadId] });
           } catch (err) {
             if (
+              removedLocalIdsRef.current.has(localId) ||
               isAbortError(err) ||
               controller.signal.aborted ||
               scopeVersionRef.current !== uploadScopeVersion ||
               activeScopeRef.current.orgId !== uploadOrgId
             ) {
+              removedLocalIdsRef.current.delete(localId);
               return;
             }
             const code = errorCodeOf(err);
@@ -807,8 +900,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           } finally {
             uploadControllersRef.current.delete(localId);
           }
-        }),
-      );
+        });
+      }
     },
     [
       isStreaming,
@@ -817,6 +910,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       formatValidationIssue,
       orgId,
       ensureThreadForAttachment,
+      enqueueUploadTask,
       slug,
       t,
       queryClient,
@@ -827,10 +921,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     async (localId: string) => {
       const target = pendingAttachmentsRef.current.find((item) => item.localId === localId);
       if (!target) return;
-      const inFlight = uploadControllersRef.current.get(localId);
-      if (inFlight) {
-        inFlight.abort();
-        uploadControllersRef.current.delete(localId);
+      // Keep an in-flight upload unmarked for abort so if the server already stored the row we delete its returned ID;
+      // queued tasks check removedLocalIdsRef before starting and skip the POST entirely.
+      if (target.serverId === null && uploadControllersRef.current.has(localId)) {
+        removedLocalIdsRef.current.add(localId);
       }
       const previewUrl = previewUrlsRef.current.get(localId) ?? null;
       if (previewUrl) {
@@ -918,6 +1012,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       }),
     );
     if (!threadId) return;
+    void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', orgId, threadId] });
     try {
       await interruptMutation.mutateAsync({ threadId, runId });
     } catch {
@@ -925,32 +1020,13 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     }
   };
 
-  const submitMessage = async (overrideText?: string) => {
-    const trimmed = (overrideText ?? draftText).trim();
-    const currentPending = pendingAttachmentsRef.current;
-    const hasBusyAttachments = currentPending.some((item) => item.status === 'uploading' || item.status === 'pending');
-    if (hasBusyAttachments) {
-      const waitMsg = t('attachments.waitForExtract');
-      setAttachmentErrorText(waitMsg);
-      setAttachmentLiveAnnouncement(waitMsg);
-      return;
-    }
-    const readyAttachments = currentPending.filter(
-      (item): item is PendingVyAttachment & { serverId: string } =>
-        item.serverId !== null && (item.status === 'ready' || item.status === 'image_no_text'),
-    );
+  const runSubmitMessage = async (input: {
+    trimmed: string;
+    overrideText: string | undefined;
+    readyAttachments: Array<PendingVyAttachment & { serverId: string }>;
+  }) => {
+    const { trimmed, overrideText, readyAttachments } = input;
     const attachmentIds = readyAttachments.map((item) => item.serverId);
-
-    if ((trimmed === '' && attachmentIds.length === 0) || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) {
-      return;
-    }
-    if (attachmentIds.length > 0 && utf8ByteLength(trimmed) > VY_ATTACHMENT_USER_TEXT_MAX_BYTES) {
-      const msg = t('attachments.textTooLongWithAttachments');
-      setAttachmentErrorText(msg);
-      setAttachmentLiveAnnouncement(msg);
-      return;
-    }
-
     const sentPills: MessageAttachmentPill[] = readyAttachments.map((item) => ({
       id: item.serverId,
       filename: item.filename,
@@ -969,13 +1045,6 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     setIsStreaming(true);
 
     if (attachmentIds.length > 0) {
-      for (const item of readyAttachments) {
-        const previewUrl = previewUrlsRef.current.get(item.localId) ?? null;
-        if (previewUrl) {
-          safeRevokePreviewUrl(previewUrl);
-          previewUrlsRef.current.delete(item.localId);
-        }
-      }
       const sentLocalIds = new Set(readyAttachments.map((item) => item.localId));
       setPendingAttachments((prev) => prev.filter((item) => !sentLocalIds.has(item.localId)));
     }
@@ -985,6 +1054,18 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     const submitScopeVersion = scopeVersionRef.current;
     const submitOrgId = orgId;
     const submitCoworkerKey = VY_COWORKER_KEY;
+    let localMessageId: string | null = null;
+    let receivedStreamEvent = false;
+
+    const revokeSentPreviews = () => {
+      for (const item of readyAttachments) {
+        const previewUrl = previewUrlsRef.current.get(item.localId) ?? null;
+        if (previewUrl) {
+          safeRevokePreviewUrl(previewUrl);
+          previewUrlsRef.current.delete(item.localId);
+        }
+      }
+    };
 
     try {
       let threadId = activeThreadIdRef.current;
@@ -1000,7 +1081,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         threadId = created.thread.id;
       }
 
-      const localMessageId = `user-${createIdempotencyKey()}`;
+      localMessageId = `user-${createIdempotencyKey()}`;
       setChatState((prev) => ({
         ...prev,
         running: true,
@@ -1008,7 +1089,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         messages: [
           ...prev.messages,
           {
-            id: localMessageId,
+            id: localMessageId!,
             role: 'user',
             text: trimmed,
             tainted: false,
@@ -1027,12 +1108,19 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         signal: controller.signal,
       })) {
         if (controller.signal.aborted || scopeVersionRef.current !== submitScopeVersion) break;
+        if (!receivedStreamEvent) {
+          receivedStreamEvent = true;
+          revokeSentPreviews();
+        }
         setChatState((prev) => applyStreamEventToChatState(prev, event));
         if (event.type === 'session.error' && PROMOTABLE_STATUS_CODES.has(event.code)) {
           setTurnErrorCode(event.code);
         }
       }
 
+      if (receivedStreamEvent) {
+        revokeSentPreviews();
+      }
       if (!controller.signal.aborted && scopeVersionRef.current === submitScopeVersion) {
         void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'threads', submitOrgId, submitCoworkerKey] });
         if (attachmentIds.length > 0) {
@@ -1041,6 +1129,33 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       }
     } catch (err) {
       if (!isAbortError(err) && !controller.signal.aborted && scopeVersionRef.current === submitScopeVersion) {
+        // If /messages failed before any stream event arrived, the kernel has not linked the attachments;
+        // restore chips and composer draft text so the user does not lose their uploads or message.
+        if (!receivedStreamEvent) {
+          if (localMessageId !== null) {
+            const dropId = localMessageId;
+            setChatState((prev) => ({
+              ...prev,
+              running: false,
+              messages: prev.messages.filter((m) => m.id !== dropId),
+            }));
+          }
+          if (readyAttachments.length > 0) {
+            revokeSentPreviews();
+            const restored: PendingVyAttachment[] = readyAttachments.map((item) => ({
+              ...item,
+              previewUrl: null,
+            }));
+            setPendingAttachments((prev) => {
+              const existingIds = new Set(prev.map((item) => item.serverId).filter(Boolean));
+              const additions = restored.filter((item) => !existingIds.has(item.serverId));
+              return [...additions, ...prev].slice(0, VY_ATTACHMENT_MAX_PER_TURN);
+            });
+          }
+          if (!overrideText && trimmed !== '') {
+            setDraftText((prev) => (prev === '' ? trimmed : prev));
+          }
+        }
         const code = errorCodeOf(err);
         if (code && PROMOTABLE_STATUS_CODES.has(code)) {
           setTurnErrorCode(code);
@@ -1055,6 +1170,40 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         setActivePromptSnippet(null);
       }
     }
+  };
+
+  const submitMessage = (overrideText?: string): boolean => {
+    const trimmed = (overrideText ?? draftText).trim();
+    const currentPending = pendingAttachmentsRef.current;
+    const hasBusyAttachments = currentPending.some((item) => item.status === 'uploading' || item.status === 'pending');
+    if (hasBusyAttachments) {
+      const waitMsg = t('attachments.waitForExtract');
+      setAttachmentErrorText(waitMsg);
+      setAttachmentLiveAnnouncement(waitMsg);
+      return false;
+    }
+    const readyAttachments = currentPending.filter(
+      (item): item is PendingVyAttachment & { serverId: string } =>
+        item.serverId !== null && (item.status === 'ready' || item.status === 'image_no_text'),
+    );
+
+    if (
+      (trimmed === '' && readyAttachments.length === 0) ||
+      isStreaming ||
+      status !== 'ready' ||
+      coworkersQuery.data?.enabled !== true
+    ) {
+      return false;
+    }
+    if (readyAttachments.length > 0 && utf8ByteLength(trimmed) > VY_ATTACHMENT_USER_TEXT_MAX_BYTES) {
+      const msg = t('attachments.textTooLongWithAttachments');
+      setAttachmentErrorText(msg);
+      setAttachmentLiveAnnouncement(msg);
+      return false;
+    }
+
+    void runSubmitMessage({ trimmed, overrideText, readyAttachments });
+    return true;
   };
 
   const handleSubmit = (event?: FormEvent<HTMLFormElement>) => {
@@ -1108,7 +1257,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   useImperativeHandle(
     ref,
     () => ({
-      submitMessage: (text?: string) => void submitMessage(text),
+      submitMessage: (text?: string) => submitMessage(text),
       interrupt: () => void handleInterrupt(),
       attachFiles: (files: readonly File[]) => void handleAttachFiles(files),
       removeAttachment: (localId: string) => void handleRemoveAttachment(localId),
