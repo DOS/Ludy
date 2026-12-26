@@ -422,6 +422,37 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
     const json = (await putRes.json()) as { entitlement: CoworkerEntitlementView };
     expect(json.entitlement.status).toBe('active');
     expect(json.entitlement.billingEntitled).toBe(true);
+    // Self-host disable-then-enable on a fresh paid coworker key ('sales') keeps billingEntitled = true.
+    const disableFirst = await selfHostApp.request(`/api/orgs/${orgId}/coworkers/sales`, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(disableFirst.status).toBe(200);
+    const enableAfter = await selfHostApp.request(`/api/orgs/${orgId}/coworkers/sales`, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        status: 'active',
+        externalAgentId: `agent-selfhost-sales-${randomUUID().slice(0, 8)}`,
+        externalGrantId: `grant-selfhost-sales-${randomUUID().slice(0, 8)}`,
+      }),
+    });
+    expect(enableAfter.status).toBe(200);
+    const enableAfterJson = (await enableAfter.json()) as { entitlement: CoworkerEntitlementView };
+    expect(enableAfterJson.entitlement.status).toBe('active');
+    expect(enableAfterJson.entitlement.billingEntitled).toBe(true);
+    // Clean up 'sales' row so subsequent Cloud reconciliation tests start with no 'sales' row.
+    await sqlAdmin(
+      `DELETE FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'sales'`,
+      [orgId],
+    );
   });
 
   it('enforces Cloud manual-enable gate (403 unpaid, 503 outage for new activation, 200 fresh-active & existing-active)', async () => {
@@ -776,6 +807,28 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
     });
     expect(sweepRes.orgsChecked).toBeGreaterThanOrEqual(1);
     expect(sweepRes.failed).toBe(0);
+
+    // 6. Second identical reconciliation pass is a read-only noop writing ZERO new audit_event rows.
+    const { rows: auditBefore } = await sqlAdmin<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'kernel.coworker.entitlement.reconcile'`,
+      [orgId],
+    );
+    const noopRes = await reconcileOrgCoworkers({
+      orgId,
+      runtime: workerRuntime,
+      billingSnapshot: async () => ({
+        kind: 'fresh',
+        snapshot: { coworkers: [{ key: 'sales', active: true }] },
+      }),
+    });
+    expect(noopRes.status).toBe('noop');
+    const { rows: auditAfter } = await sqlAdmin<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'kernel.coworker.entitlement.reconcile'`,
+      [orgId],
+    );
+    expect(auditAfter[0]?.count).toBe(auditBefore[0]?.count);
   });
 
   it('clears all 4 in-process caches across processes via POST /api/internal/billing/invalidate + PG NOTIFY/LISTEN', async () => {
@@ -922,6 +975,47 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
       expect(await peerRuntime.appOn(orgId, 'finance')).toBe(true);
       expect(await homeLayoutReader(orgId)).toEqual(['crm', 'finance']);
       expect(upstreamCalls).toBeGreaterThan(callsAfterPrime);
+
+      // Invalidation followed by a billing outage MUST fall back to last-known restricted modules
+      // (never widening to ['full']).
+      const failingAdapter = createHttpBillingAdapter(
+        {
+          baseUrl: 'https://billing.example.test/v1/entitlements',
+          keyId: KEY_ACTIVE,
+          secret: SECRET_ACTIVE,
+          aiCurrency: 'VND',
+        },
+        {
+          fetch: async (input, init) => {
+            if (upstreamCalls > 1000) return new Response('down', { status: 503 });
+            return mockFetch(input, init);
+          },
+        },
+      );
+      upstreamModules = ['crm'];
+      const restrictedRuntime = new Runtime(singleCell(appDb), {
+        manifests: TEST_MANIFESTS,
+        sessions,
+        stepUp: 'off',
+        entitlements: (id) => failingAdapter.entitlements(id),
+      }).register({
+        commands: buildKernelCommands(),
+        queries: [...kernelQueries({ inboundDomain: null }), financePingQuery],
+      });
+      const restrictedReader = createEntitlementsReader((id) => failingAdapter.entitlements(id));
+      expect(await restrictedRuntime.appEntitled(orgId, 'finance')).toBe(false);
+      expect(await restrictedReader(orgId)).toEqual(['crm']);
+
+      // Simulate outage right after invalidation.
+      upstreamCalls = 1001;
+      failingAdapter.invalidate(orgId);
+      restrictedRuntime.invalidateEntitlements(orgId);
+      restrictedReader.invalidate(orgId);
+      // Restricted org stays restricted (never widened to ['full']), and snapshot retains stale commercial cap.
+      expect(await restrictedRuntime.appEntitled(orgId, 'finance')).toBe(false);
+      expect(await restrictedReader(orgId)).toEqual(['crm']);
+      const staleAfterOutage = await failingAdapter.snapshot(orgId);
+      expect(staleAfterOutage.kind).toBe('stale');
     } finally {
       await listener.close();
     }

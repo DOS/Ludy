@@ -101,8 +101,7 @@ import {
   sweepBillingCoworkerReconciliation,
   type BillingCoworkerReconcileCursor,
 } from './billing-coworker-worker.ts';
-import { BILLING_INVALIDATE_CHANNEL } from './billing-invalidate.ts';
-import { normalizeCanonicalOrgId } from './billing-http.ts';
+import { startBillingInvalidateListener, type BillingInvalidateListener } from './billing-invalidate.ts';
 import { jobGroup, jobKey, systemJobKey } from './job-keys.ts';
 import { runLinkPreviewJob } from './link-preview.ts';
 import { runPushJob, type PushSender } from './web-push.ts';
@@ -8051,23 +8050,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   listener.on('error', (error) => console.error('[relay] listen connection lost', error.message));
   await listener.connect();
   await listener.query('LISTEN ludy_outbox');
+  listener.on('notification', () => void relay());
+  let billingInvalidateListener: BillingInvalidateListener | null = null;
   if (billingCommercial || billingInvalidate) {
-    await listener.query(`LISTEN ${BILLING_INVALIDATE_CHANNEL}`);
+    billingInvalidateListener = await startBillingInvalidateListener({
+      connectionString: deps.connectionString,
+      onInvalidate: (orgId) => {
+        try {
+          billingInvalidate?.(orgId);
+        } catch (error) {
+          console.warn('[billing-invalidate] worker cache clear failed', error instanceof Error ? error.name : 'unknown');
+        }
+        enqueueOrgCoworkerReconcile(orgId);
+      },
+    });
   }
-  listener.on('notification', (msg) => {
-    if (msg.channel === BILLING_INVALIDATE_CHANNEL) {
-      const orgId = normalizeCanonicalOrgId(msg.payload ?? '');
-      if (!orgId) return;
-      try {
-        billingInvalidate?.(orgId);
-      } catch (error) {
-        console.warn('[billing-invalidate] worker cache clear failed', error instanceof Error ? error.name : 'unknown');
-      }
-      enqueueOrgCoworkerReconcile(orgId);
-      return;
-    }
-    void relay();
-  });
   const timer = setInterval(() => void relay(), 1000);
   void relay();
   const instance = deps.instance ?? hostname();
@@ -8162,6 +8159,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     clearInterval(securityTimer);
     if (billingOverageTimer) clearInterval(billingOverageTimer);
     if (billingCoworkerTimer) clearInterval(billingCoworkerTimer);
+    if (billingInvalidateListener) await billingInvalidateListener.close();
     if (closingTimer) clearInterval(closingTimer);
     if (documentRequestReminderTimer) clearInterval(documentRequestReminderTimer);
     if (reportTimer) clearInterval(reportTimer);

@@ -409,7 +409,7 @@ export function failOpenHttpBilling(billing: Billing): Billing {
         }
       },
       invalidate: (orgId: string) => {
-        lastKnown.delete(keyOf(orgId));
+        // Keep lastKnown as outage fallback (never widen a restricted org to ['full'] on post-invalidate outage).
         billing.invalidate?.(orgId);
       },
     };
@@ -430,7 +430,7 @@ export function failOpenHttpBilling(billing: Billing): Billing {
     },
     snapshot: snapshotPort,
     invalidate: (orgId: string) => {
-      lastKnown.delete(keyOf(orgId));
+      // Keep lastKnown as outage fallback (never widen a restricted org to ['full'] on post-invalidate outage).
       billing.invalidate?.(orgId);
     },
   };

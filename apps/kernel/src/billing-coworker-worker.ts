@@ -48,6 +48,48 @@ export async function reconcileOrgCoworkers(deps: {
   if (coworkers.length === 0) {
     return { status: 'noop', activated: 0, entitled: 0, revoked: 0, unchanged: 0 };
   }
+  // Read-only diff pre-check so unchanged orgs skip kernel.coworker.entitlement.reconcile (zero no-op audit_event rows).
+  const currentState = await deps.runtime.query<{
+    rows: Array<{
+      coworkerKey: OrgCoworkerKey;
+      status: string;
+      billingEntitled: boolean;
+      billingDisabled: boolean;
+      hasExternalAgent: boolean;
+      removalPending: boolean;
+    }>;
+  }>('kernel.coworker.entitlement.reconcile_state', {}, { actor: BILLING_COWORKER_ACTOR, orgId: deps.orgId });
+  const existingByKey = new Map(currentState.rows.map((r) => [r.coworkerKey, r]));
+  let needsWrite = false;
+  for (const { coworkerKey, active } of coworkers) {
+    const existing = existingByKey.get(coworkerKey);
+    if (active) {
+      if (!existing) {
+        needsWrite = true;
+        break;
+      }
+      if ((existing.status === 'disabled' && existing.billingDisabled) || !existing.billingEntitled || existing.billingDisabled) {
+        needsWrite = true;
+        break;
+      }
+    } else if (existing) {
+      const wasActive = existing.status === 'active';
+      const nextRemovalPending = existing.hasExternalAgent || wasActive ? true : existing.removalPending;
+      const nextBillingDisabled = wasActive ? true : existing.billingDisabled;
+      if (
+        existing.billingEntitled !== false ||
+        existing.status !== 'disabled' ||
+        existing.billingDisabled !== nextBillingDisabled ||
+        existing.removalPending !== nextRemovalPending
+      ) {
+        needsWrite = true;
+        break;
+      }
+    }
+  }
+  if (!needsWrite) {
+    return { status: 'noop', activated: 0, entitled: 0, revoked: 0, unchanged: coworkers.length };
+  }
   const res = await deps.runtime.execute<{
     activated: number;
     entitled: number;

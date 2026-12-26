@@ -2364,8 +2364,10 @@ export class Runtime {
     }
   }
 
-  // Clears this process's cached billing entitlements and derived appOn state for one org (#12738 Slice 1D).
+  // Expires this process's cached billing entitlements and clears derived appOn state for one org (#12738 Slice 1D).
   // Bumps a per-org generation counter so any inflight fetch started before invalidation never writes stale data back.
+  // Keeps the last-known keys as an expired entry (at: 0) so the next read always refetches immediately, while an
+  // outage right after invalidation still falls back to the last-known restricted modules instead of widening to ['full'].
   invalidateEntitlements(orgId: string): void {
     const key = orgId.toLowerCase();
     const nextGen = (this.#entitlementGenerations.get(key) ?? 0) + 1;
@@ -2376,7 +2378,10 @@ export class Runtime {
       if (oldest !== undefined) this.#entitlementGenerations.delete(oldest);
     }
     this.#entitlementInflight.delete(key);
-    this.#entitlementCache.delete(key);
+    const existing = this.#entitlementCache.get(key);
+    if (existing) {
+      this.#entitlementCache.set(key, { keys: existing.keys, at: 0 });
+    }
     this.#appsOnCache.delete(key);
   }
 

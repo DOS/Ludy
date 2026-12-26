@@ -263,7 +263,10 @@ export function createEntitlementsReader(
         if (oldest !== undefined) generations.delete(oldest);
       }
       inflight.delete(key);
-      cache.delete(key);
+      const existing = cache.get(key);
+      if (existing) {
+        cache.set(key, { keys: existing.keys, at: 0, failed: existing.failed });
+      }
     },
   });
   SHARED_ENTITLEMENTS_READERS.add(reader);

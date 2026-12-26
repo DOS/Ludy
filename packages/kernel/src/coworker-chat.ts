@@ -554,10 +554,13 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
       }
     }
 
-    const markBillingEntitled = paidSnap?.kind === 'fresh';
+    const markBillingEntitled = paidSnap?.kind === 'fresh' || paidSnap?.kind === 'self_host';
     const nextBillingDisabled = input.status === 'disabled' ? (input.billingDisabled ?? false) : false;
-    const initialBillingEntitled =
-      input.status === 'active' || !PAID_COWORKER_KEYS.has(input.coworkerKey) || !billingSnapshot;
+    let initialBillingEntitled = true;
+    if (input.status !== 'active' && PAID_COWORKER_KEYS.has(input.coworkerKey) && billingSnapshot) {
+      const nonActiveSnap = await resolveCoworkerBillingSnapshot(billingSnapshot, ctx.orgId);
+      initialBillingEntitled = nonActiveSnap.kind === 'self_host';
+    }
     const row = await ctx.trx
       .insertInto('ludy_kernel.org_coworker_entitlement')
       .values({
@@ -1384,10 +1387,50 @@ export function buildCoworkerChatCommands(options?: { billingSnapshot?: Coworker
 
 export const coworkerChatCommands = buildCoworkerChatCommands();
 
+// Read-only system pre-check for the billing coworker reconciliation sweep (#12738 Slice 1D) so unchanged orgs
+// skip kernel.coworker.entitlement.reconcile and avoid writing no-op rows to the hot audit_event table.
+export const coworkerEntitlementReconcileState = defineQuery({
+  name: 'kernel.coworker.entitlement.reconcile_state',
+  input: z.object({}),
+  access: 'system',
+  handler: async (
+    ctx,
+  ): Promise<{
+    rows: Array<{
+      coworkerKey: CoworkerKey;
+      status: CoworkerEntitlementStatus;
+      billingEntitled: boolean;
+      billingDisabled: boolean;
+      hasExternalAgent: boolean;
+      removalPending: boolean;
+    }>;
+  }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    }
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.org_coworker_entitlement')
+      .select(['coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'removal_pending'])
+      .where('org_id', '=', ctx.orgId)
+      .execute();
+    return {
+      rows: rows.map((row) => ({
+        coworkerKey: row.coworker_key as CoworkerKey,
+        status: row.status as CoworkerEntitlementStatus,
+        billingEntitled: row.billing_entitled,
+        billingDisabled: row.billing_disabled,
+        hasExternalAgent: row.external_agent_id !== null,
+        removalPending: row.removal_pending,
+      })),
+    };
+  },
+});
+
 export function buildCoworkerChatQueries(options?: { billingSnapshot?: BillingSnapshotPort | undefined }) {
   return [
     coworkerEntitlementList,
     coworkerEntitlementManageCheck,
+    coworkerEntitlementReconcileState,
     coworkerProvisionRemovalDue,
     coworkerProvisionReconcileDue,
     coworkerThreadList,
