@@ -131,6 +131,7 @@ BEGIN
      AND m.stream IN ('transactional', 'marketing')
      AND m.status IN ('queued', 'scheduled', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
      AND m.template_key <> ALL(v_exempt)
+     AND m.id IS DISTINCT FROM NEW.id
      AND COALESCE(m.sent_at, m.scheduled_at, m.created_at) >= v_month_start
      AND COALESCE(m.sent_at, m.scheduled_at, m.created_at) < v_next_month_start;
 
