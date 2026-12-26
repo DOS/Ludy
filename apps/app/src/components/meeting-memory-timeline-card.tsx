@@ -599,7 +599,7 @@ export function MeetingMemoryTimelineCard({
                     className={`min-w-0 font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}
                     data-testid="meeting-memory-latest-meeting-link"
                   >
-                    <span className="truncate">{title}</span>
+                    <span className="block truncate">{title}</span>
                   </Link>
                   {dateLabel !== null && (
                     <span className="shrink-0 tabular-nums text-muted-foreground">{dateLabel}</span>

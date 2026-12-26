@@ -968,17 +968,20 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
       await flush();
     });
     expect(beforeRedact.container.textContent).not.toContain('Báo giá bí mật chưa che 500 triệu');
-    const cachedReel = state.queryClient
-      .getQueryCache()
-      .find({
-        queryKey: operationKey(['meetings', 'highlight', 'listReel'], {
+    const cachedReelEntry = state.queryClient.getQueryCache().find({
+      queryKey: operationKey(
+        ['meetings', 'highlight', 'listReel'],
+        {
           targetKind: 'deal',
           targetId: DEAL_1,
           limit: 15,
-        }),
-        exact: true,
-      })?.state.data;
-    expect(cachedReel).toBeUndefined();
+        },
+        'query',
+      ),
+      exact: true,
+    });
+    expect(cachedReelEntry).toBeDefined();
+    expect(cachedReelEntry?.state.data).toBeUndefined();
     await domHarness.teardownScopedDom();
 
     // Simulate user jumping to [mm:ss], redacting/removing the highlight, and navigating back immediately.
