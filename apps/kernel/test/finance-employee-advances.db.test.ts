@@ -1522,12 +1522,12 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     const standalone = await ingest(o.orgId, o.member, standaloneBytes, 'expense_receipt');
     expect(standalone.duplicate).toBe(false);
     expect(await ingestedEventCount(o.orgId, standalone.fileId)).toBe(0);
-    const recentFiles = await rt.query<Array<{ fileId: string }>>(
+    const recentBeforeUpload = await rt.query<Array<{ id: string }>>(
       'kernel.files.recent',
       {},
       { actor: asMfa(o.member), orgId: o.orgId },
     );
-    expect(recentFiles.some((f) => f.fileId === standalone.fileId)).toBe(false);
+    expect(recentBeforeUpload.some((f) => f.id === standalone.fileId)).toBe(false);
 
     // Re-uploading identical bytes as expense_receipt is a quiet duplicate with zero ingestion events.
     const standaloneDup = await ingest(o.orgId, o.member, standaloneBytes, 'expense_receipt');
@@ -1538,6 +1538,13 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     const uploadBytes = new TextEncoder().encode(`%PDF-1.4 inbox-upload-${randomUUID()}`);
     const existingUpload = await ingest(o.orgId, o.member, uploadBytes, 'upload');
     expect(await ingestedEventCount(o.orgId, existingUpload.fileId)).toBe(1);
+    const recentAfterUpload = await rt.query<Array<{ id: string }>>(
+      'kernel.files.recent',
+      {},
+      { actor: asMfa(o.member), orgId: o.orgId },
+    );
+    expect(recentAfterUpload.some((f) => f.id === existingUpload.fileId)).toBe(true);
+    expect(recentAfterUpload.some((f) => f.id === standalone.fileId)).toBe(false);
     const reusedUpload = await ingest(o.orgId, o.member, uploadBytes, 'expense_receipt');
     expect(reusedUpload).toEqual({ fileId: existingUpload.fileId, duplicate: true });
     expect(await ingestedEventCount(o.orgId, existingUpload.fileId)).toBe(1);
@@ -1683,5 +1690,45 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     const promotedAgain = await ingest(o.orgId, o.member, standaloneBytes, 'upload');
     expect(promotedAgain).toEqual({ fileId: standalone.fileId, duplicate: true });
     expect(await ingestedEventCount(o.orgId, standalone.fileId)).toBe(1);
+
+    // 8. A partner uploading the same bytes as an existing expense_receipt via a public document-request link
+    // attaches the file to the request item and emits kernel.file.ingested once without conflict_source_skipped.
+    const publicBytes = new TextEncoder().encode(`%PDF-1.4 public-doc-req-receipt-${randomUUID()}`);
+    const publicSha = sha256Hex(publicBytes);
+    const publicReceipt = await ingest(o.orgId, o.member, publicBytes, 'expense_receipt');
+    expect(await ingestedEventCount(o.orgId, publicReceipt.fileId)).toBe(0);
+    const tokenHash = sha256Hex(new TextEncoder().encode(`doc-req-token-${randomUUID()}`));
+    const { reqId, itemId } = await admin(async (c) => {
+      const reqRes = await c.query<{ id: string }>(
+        `INSERT INTO ludy_finance.document_request (
+           org_id, legal_entity_id, party_id, title, status,
+           link_token_hash, link_expires_at, link_issued_by, created_by
+         )
+         VALUES ($1, $2, $3, 'Yêu cầu hóa đơn công tác', 'sent', $4, now() + interval '7 days', $5, $5)
+         RETURNING id`,
+        [o.orgId, o.entity, o.employeePartyId, tokenHash, o.owner],
+      );
+      const reqId = reqRes.rows[0]!.id;
+      const itemRes = await c.query<{ id: string }>(
+        `INSERT INTO ludy_finance.document_request_item (org_id, request_id, label, status)
+         VALUES ($1, $2, 'Hóa đơn khách sạn', 'pending')
+         RETURNING id`,
+        [o.orgId, reqId],
+      );
+      return { reqId, itemId: itemRes.rows[0]!.id };
+    });
+    const publicUploadRes = await pool.query<{ res: { status: string; uploadCount: number } }>(
+      `SELECT ludy_finance.document_request_public_record_upload($1, $2::uuid, 'hotel.pdf', 'application/pdf', $3::int, $4, $5, $6) AS res`,
+      [tokenHash, itemId, publicBytes.byteLength, publicSha, `org/${o.orgId}/${publicSha}`, `content:${publicSha}`],
+    );
+    expect(publicUploadRes.rows[0]?.res).toMatchObject({ status: 'ok', uploadCount: 1 });
+    expect(await ingestedEventCount(o.orgId, publicReceipt.fileId)).toBe(1);
+    const itemAfter = await admin(async (c) =>
+      (await c.query<{ status: string; received_file_ids: string[] }>(
+        'SELECT status, received_file_ids FROM ludy_finance.document_request_item WHERE org_id = $1 AND request_id = $2 AND id = $3',
+        [o.orgId, reqId, itemId],
+      )).rows[0],
+    );
+    expect(itemAfter).toEqual({ status: 'received', received_file_ids: [publicReceipt.fileId] });
   });
 });

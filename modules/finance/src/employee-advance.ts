@@ -1050,9 +1050,9 @@ async function resolvePurchaseDocsForClaim(
   legalEntityId: string,
   docIds: readonly string[],
   options: { excludeClaimId?: string; lock?: boolean; claimDate?: string; regime?: AccountingRegime | undefined } = {},
-): Promise<Map<string, { supplierPartyId: string; total: string; openPayable: string }>> {
+): Promise<Map<string, { supplierPartyId: string; total: string; openPayable: string; sourceFileId: string | null }>> {
   const uniqueIds = [...new Set(docIds.map((id) => id.toLowerCase()))].sort();
-  const map = new Map<string, { supplierPartyId: string; total: string; openPayable: string }>();
+  const map = new Map<string, { supplierPartyId: string; total: string; openPayable: string; sourceFileId: string | null }>();
   if (uniqueIds.length === 0) return map;
 
   if (options.lock) {
@@ -1103,6 +1103,7 @@ async function resolvePurchaseDocsForClaim(
     .select([
       'd.id',
       'd.total',
+      'd.source_file_id',
       sql<string>`coalesce(p.duplicate_of, p.id)::text`.as('supplier_party_id'),
     ])
     .where('d.org_id', '=', ctx.orgId)
@@ -1237,6 +1238,7 @@ async function resolvePurchaseDocsForClaim(
       supplierPartyId: r.supplier_party_id,
       total: canonical(money(r.total)),
       openPayable: openBySupplier.get(r.supplier_party_id) ?? '0',
+      sourceFileId: r.source_file_id ? r.source_file_id.toLowerCase() : null,
     });
   }
   return map;
@@ -1327,13 +1329,25 @@ export const expenseClaimCreate = defineCommand({
     if (linkedFileIds.length > 0) {
       const files = await ctx.trx
         .selectFrom('ludy_kernel.file')
-        .select('id')
+        .select(['id', 'source'])
         .where('org_id', '=', ctx.orgId)
         .where('id', 'in', linkedFileIds)
-        .where('source', 'in', ['expense_receipt', 'upload', 'email'])
         .execute();
-      if (files.length !== linkedFileIds.length) {
-        throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
+      const fileSourceById = new Map(files.map((f) => [f.id.toLowerCase(), f.source]));
+      const allowedStandaloneReceiptSources = new Set(['expense_receipt', 'upload', 'email']);
+      for (const l of input.lines) {
+        if (!l.receiptFileId) continue;
+        const fid = l.receiptFileId.toLowerCase();
+        const source = fileSourceById.get(fid);
+        if (!source) {
+          throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
+        }
+        const linkedDocSourceFileId = l.purchaseDocumentId
+          ? docMap.get(l.purchaseDocumentId.toLowerCase())?.sourceFileId ?? null
+          : null;
+        if (!allowedStandaloneReceiptSources.has(source) && fid !== linkedDocSourceFileId) {
+          throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
+        }
       }
     }
 
