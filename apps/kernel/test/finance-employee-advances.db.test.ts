@@ -1478,6 +1478,7 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
       bytes: Uint8Array,
       source: 'expense_receipt' | 'upload' | 'email' | 'agreement' | 'sign_document' | 'social' | 'import',
       contentType = 'application/pdf',
+      legalEntityId?: string,
     ) => {
       const sha = sha256Hex(bytes);
       return rt.execute<{ fileId: string; duplicate: boolean }>(
@@ -1490,6 +1491,7 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
           storageKey: `org/${orgId}/${sha}`,
           generation: `content:${sha}`,
           source,
+          ...(legalEntityId ? { legalEntityId } : {}),
         },
         {
           actor: source === 'email' ? { type: 'system', component: 'test-inbound' } : asMfa(userId),
@@ -1683,52 +1685,190 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
       ),
     ).rejects.toMatchObject({ code: 'FILE_NOT_FOUND', status: 422 });
 
-    // 7. Uploading a previously standalone expense_receipt as a Finance Inbox document ('upload') triggers extraction at most once.
-    const promoted = await ingest(o.orgId, o.member, standaloneBytes, 'upload');
-    expect(promoted).toEqual({ fileId: standalone.fileId, duplicate: false });
-    expect(await ingestedEventCount(o.orgId, standalone.fileId)).toBe(1);
-    const promotedAgain = await ingest(o.orgId, o.member, standaloneBytes, 'upload');
-    expect(promotedAgain).toEqual({ fileId: standalone.fileId, duplicate: true });
-    expect(await ingestedEventCount(o.orgId, standalone.fileId)).toBe(1);
-
-    // 8. A partner uploading the same bytes as an existing expense_receipt via a public document-request link
-    // attaches the file to the request item and emits kernel.file.ingested once without conflict_source_skipped.
-    const publicBytes = new TextEncoder().encode(`%PDF-1.4 public-doc-req-receipt-${randomUUID()}`);
-    const publicSha = sha256Hex(publicBytes);
-    const publicReceipt = await ingest(o.orgId, o.member, publicBytes, 'expense_receipt');
-    expect(await ingestedEventCount(o.orgId, publicReceipt.fileId)).toBe(0);
-    const tokenHash = sha256Hex(new TextEncoder().encode(`doc-req-token-${randomUUID()}`));
-    const { reqId, itemId } = await admin(async (c) => {
-      const reqRes = await c.query<{ id: string }>(
-        `INSERT INTO ludy_finance.document_request (
-           org_id, legal_entity_id, party_id, title, status,
-           link_token_hash, link_expires_at, link_issued_by, created_by
-         )
-         VALUES ($1, $2, $3, 'Yêu cầu hóa đơn công tác', 'sent', $4, now() + interval '7 days', $5, $5)
+    // 7. Promoting a standalone expense_receipt to a Finance Inbox document ('upload') for a non-default
+    // legal entity persists upload_entity_id once so extraction lands in that entity's books, not the default entity.
+    const branchEntity = await admin(async (c) =>
+      (await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Chi nhánh Đà Nẵng', 'branch', $2)
          RETURNING id`,
-        [o.orgId, o.entity, o.employeePartyId, tokenHash, o.owner],
-      );
-      const reqId = reqRes.rows[0]!.id;
-      const itemRes = await c.query<{ id: string }>(
-        `INSERT INTO ludy_finance.document_request_item (org_id, request_id, label, status)
-         VALUES ($1, $2, 'Hóa đơn khách sạn', 'pending')
-         RETURNING id`,
-        [o.orgId, reqId],
-      );
-      return { reqId, itemId: itemRes.rows[0]!.id };
+        [o.orgId, o.owner],
+      )).rows[0]!.id,
+    );
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
-    const publicUploadRes = await pool.query<{ res: { status: string; uploadCount: number } }>(
-      `SELECT ludy_finance.document_request_public_record_upload($1, $2::uuid, 'hotel.pdf', 'application/pdf', $3::int, $4, $5, $6) AS res`,
-      [tokenHash, itemId, publicBytes.byteLength, publicSha, `org/${o.orgId}/${publicSha}`, `content:${publicSha}`],
-    );
-    expect(publicUploadRes.rows[0]?.res).toMatchObject({ status: 'ok', uploadCount: 1 });
-    expect(await ingestedEventCount(o.orgId, publicReceipt.fileId)).toBe(1);
-    const itemAfter = await admin(async (c) =>
-      (await c.query<{ status: string; received_file_ids: string[] }>(
-        'SELECT status, received_file_ids FROM ludy_finance.document_request_item WHERE org_id = $1 AND request_id = $2 AND id = $3',
-        [o.orgId, reqId, itemId],
-      )).rows[0],
-    );
-    expect(itemAfter).toEqual({ status: 'received', received_file_ids: [publicReceipt.fileId] });
+    const WORKER = { type: 'system' as const, component: 'worker' };
+
+    try {
+      // Unpromoted expense_receipt cannot be mutated directly without the promotion setting, and is refused by Universal Intake.
+      const unpromotedBytes = new TextEncoder().encode(`%PDF-1.4 unpromoted-receipt-${randomUUID()}`);
+      const unpromotedReceipt = await ingest(o.orgId, o.member, unpromotedBytes, 'expense_receipt');
+      await expect(
+        admin((c) =>
+          c.query('UPDATE ludy_kernel.file SET upload_entity_id = $2 WHERE id = $1', [
+            unpromotedReceipt.fileId,
+            branchEntity,
+          ]),
+        ),
+      ).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
+
+      const intakeBatch = await rt.execute<{ id: string }>(
+        'finance.intake.batch_create',
+        { label: 'Receipt intake test', legalEntityId: branchEntity },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+      await expect(
+        rt.execute(
+          'finance.intake.item_add',
+          { batchId: intakeBatch.id, fileId: unpromotedReceipt.fileId },
+          { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+      const promoted = await ingest(o.orgId, o.member, standaloneBytes, 'upload', 'application/pdf', branchEntity);
+      expect(promoted).toEqual({ fileId: standalone.fileId, duplicate: false });
+      expect(await ingestedEventCount(o.orgId, standalone.fileId)).toBe(1);
+      const promotedFileRow = await admin(async (c) =>
+        (await c.query<{ upload_entity_id: string | null }>(
+          'SELECT upload_entity_id FROM ludy_kernel.file WHERE org_id = $1 AND id = $2',
+          [o.orgId, standalone.fileId],
+        )).rows[0],
+      );
+      expect(promotedFileRow?.upload_entity_id).toBe(branchEntity);
+
+      // Once upload_entity_id is set, changing it again fails even with the promotion setting enabled.
+      await expect(
+        admin(async (c) => {
+          await c.query('BEGIN');
+          try {
+            await c.query(`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true)`);
+            await c.query('UPDATE ludy_kernel.file SET upload_entity_id = $2 WHERE id = $1', [
+              standalone.fileId,
+              o.entity,
+            ]);
+            await c.query('COMMIT');
+          } catch (err) {
+            await c.query('ROLLBACK').catch(() => {});
+            throw err;
+          }
+        }),
+      ).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
+
+      const promotedAgain = await ingest(o.orgId, o.member, standaloneBytes, 'upload', 'application/pdf', branchEntity);
+      expect(promotedAgain).toEqual({ fileId: standalone.fileId, duplicate: true });
+      expect(await ingestedEventCount(o.orgId, standalone.fileId)).toBe(1);
+
+      // Promoted expense_receipt is accepted by Universal Intake and visible in batch_get for branchEntity.
+      await rt.execute(
+        'finance.intake.item_add',
+        { batchId: intakeBatch.id, fileId: standalone.fileId },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+      const batchView = await rt.query<{ items: Array<{ fileId: string }> }>(
+        'finance.intake.batch_get',
+        { batchId: intakeBatch.id },
+        { actor: asMfa(o.member), orgId: o.orgId },
+      );
+      expect(batchView.items.some((item) => item.fileId === standalone.fileId)).toBe(true);
+
+      // Recording the first extraction lands in branchEntity (not the default entity).
+      const directExtraction = await workerRt.execute<{ extractionId: string }>(
+        'kernel.extraction.record',
+        {
+          fileId: standalone.fileId,
+          method: 'pdf_text_ai',
+          status: 'done',
+          result: { kind: 'invoice' },
+          checks: [],
+          error: null,
+          proposal: null,
+        },
+        { actor: WORKER, orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+      const directExtractionEntity = await admin(async (c) =>
+        (await c.query<{ legal_entity_id: string }>(
+          'SELECT legal_entity_id FROM ludy_kernel.extraction WHERE org_id = $1 AND id = $2',
+          [o.orgId, directExtraction.extractionId],
+        )).rows[0]?.legal_entity_id,
+      );
+      expect(directExtractionEntity).toBe(branchEntity);
+
+      // 8. A partner uploading the same bytes as an existing expense_receipt via a public document-request link
+      // for a non-default entity attaches the file, persists upload_entity_id = branchEntity, emits kernel.file.ingested once,
+      // and records the subsequent extraction in branchEntity.
+      const publicBytes = new TextEncoder().encode(`%PDF-1.4 public-doc-req-receipt-${randomUUID()}`);
+      const publicSha = sha256Hex(publicBytes);
+      const publicReceipt = await ingest(o.orgId, o.member, publicBytes, 'expense_receipt');
+      expect(await ingestedEventCount(o.orgId, publicReceipt.fileId)).toBe(0);
+      const tokenHash = sha256Hex(new TextEncoder().encode(`doc-req-token-${randomUUID()}`));
+      const { reqId, itemId } = await admin(async (c) => {
+        const reqRes = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.document_request (
+             org_id, legal_entity_id, party_id, title, status,
+             link_token_hash, link_expires_at, link_issued_by, created_by
+           )
+           VALUES ($1, $2, $3, 'Yêu cầu hóa đơn công tác', 'sent', $4, now() + interval '7 days', $5, $5)
+           RETURNING id`,
+          [o.orgId, branchEntity, o.employeePartyId, tokenHash, o.owner],
+        );
+        const reqId = reqRes.rows[0]!.id;
+        const itemRes = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.document_request_item (org_id, request_id, label, status)
+           VALUES ($1, $2, 'Hóa đơn khách sạn', 'pending')
+           RETURNING id`,
+          [o.orgId, reqId],
+        );
+        return { reqId, itemId: itemRes.rows[0]!.id };
+      });
+      const publicUploadRes = await pool.query<{ res: { status: string; uploadCount: number } }>(
+        `SELECT ludy_finance.document_request_public_record_upload($1, $2::uuid, 'hotel.pdf', 'application/pdf', $3::int, $4, $5, $6) AS res`,
+        [tokenHash, itemId, publicBytes.byteLength, publicSha, `org/${o.orgId}/${publicSha}`, `content:${publicSha}`],
+      );
+      expect(publicUploadRes.rows[0]?.res).toMatchObject({ status: 'ok', uploadCount: 1 });
+      expect(await ingestedEventCount(o.orgId, publicReceipt.fileId)).toBe(1);
+      const itemAfter = await admin(async (c) =>
+        (await c.query<{ status: string; received_file_ids: string[] }>(
+          'SELECT status, received_file_ids FROM ludy_finance.document_request_item WHERE org_id = $1 AND request_id = $2 AND id = $3',
+          [o.orgId, reqId, itemId],
+        )).rows[0],
+      );
+      expect(itemAfter).toEqual({ status: 'received', received_file_ids: [publicReceipt.fileId] });
+      const publicFileRow = await admin(async (c) =>
+        (await c.query<{ upload_entity_id: string | null }>(
+          'SELECT upload_entity_id FROM ludy_kernel.file WHERE org_id = $1 AND id = $2',
+          [o.orgId, publicReceipt.fileId],
+        )).rows[0],
+      );
+      expect(publicFileRow?.upload_entity_id).toBe(branchEntity);
+
+      const publicExtraction = await workerRt.execute<{ extractionId: string }>(
+        'kernel.extraction.record',
+        {
+          fileId: publicReceipt.fileId,
+          method: 'pdf_text_ai',
+          status: 'done',
+          result: { kind: 'invoice' },
+          checks: [],
+          error: null,
+          proposal: null,
+        },
+        { actor: WORKER, orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+      const publicExtractionEntity = await admin(async (c) =>
+        (await c.query<{ legal_entity_id: string }>(
+          'SELECT legal_entity_id FROM ludy_kernel.extraction WHERE org_id = $1 AND id = $2',
+          [o.orgId, publicExtraction.extractionId],
+        )).rows[0]?.legal_entity_id,
+      );
+      expect(publicExtractionEntity).toBe(branchEntity);
+    } finally {
+      await workerPool.end();
+    }
   });
 });

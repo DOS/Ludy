@@ -117,7 +117,7 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     // a sha256 with it, and this path is the generic ingest, which refuses those sources.
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'source', 'original_deleted_at'])
+      .select(['id', 'source', 'original_deleted_at', 'upload_entity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('sha256', '=', input.sha256)
       .forUpdate()
@@ -170,6 +170,17 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
             .limit(1)
             .executeTakeFirst();
       if (!received) {
+        if (input.legalEntityId !== undefined && existing.upload_entity_id === null) {
+          await sql`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true)`.execute(ctx.trx);
+          await ctx.trx
+            .updateTable('ludy_kernel.file')
+            .set({ upload_entity_id: input.legalEntityId })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existing.id)
+            .where('upload_entity_id', 'is', null)
+            .execute();
+          await sql`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '', true)`.execute(ctx.trx);
+        }
         await ctx.activity('kernel.file', existing.id, 'file.received', 'Nhận chứng từ');
         await ctx.emit('kernel.file.ingested', { fileId: existing.id });
         return { fileId: existing.id, duplicate: false };
