@@ -433,6 +433,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.number_void': KernelNumberVoidTable;
   'ludy_kernel.org_coworker_entitlement': KernelOrgCoworkerEntitlementTable;
   'ludy_kernel.org_external_link': KernelOrgExternalLinkTable;
+  'ludy_kernel.org_storage_reservation': KernelOrgStorageReservationTable;
   'ludy_kernel.org_usage': KernelOrgUsageTable;
   'ludy_kernel.outbox_event': KernelOutboxEventTable;
   'ludy_kernel.partner_grant': KernelPartnerGrantTable;
@@ -8615,6 +8616,16 @@ export interface KernelOrgExternalLinkTable {
   last_synced_at: ColumnType<Date, Date | string | undefined, Date | string>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.org_storage_reservation */
+export interface KernelOrgStorageReservationTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  size_bytes: ColumnType<string, string, NotGranted>;
+  sha256: ColumnType<string | null, string | null, NotGranted>;
+  expires_at: ColumnType<Date, Date | string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_kernel.org_usage */

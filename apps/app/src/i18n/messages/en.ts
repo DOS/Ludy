@@ -4137,6 +4137,7 @@ export const en = {
         kernel_telegram_chat_displaced: 'Telegram bot moved to another organization',
         kernel_mcp_engage_reads: 'AI app read access',
         kernel_coworker_provision_stuck: '{name} could not be set up or ended',
+        kernel_quota_warning: 'Approaching current plan quota limit',
         email_guard_paused: 'Marketing sending paused',
         email_api_guard_paused: 'External API email sending paused',
         crm_zns_cap_reached: 'Monthly Zalo ZNS spend cap reached',
@@ -4436,6 +4437,10 @@ export const en = {
       telegram_chat_displaced: 'A Telegram bot was switched on for customer messages in another organization, so receiving messages was turned off here. Open Channels to turn it back on if intended.',
       coworker_provision_stuck_provision: 'Could not set up {name} at the AI gateway after several tries; {name} chat may be unavailable. Ludy keeps trying and the books keep working.',
       coworker_provision_stuck_remove: 'Could not end {name} at the AI gateway after several tries, so it may still be billed. Ludy keeps trying; check the AI gateway if this stays.',
+      quota_warning_esign_envelopes: 'Organization reached the soft eSign envelope threshold for {period} ({current} / {limit}). Upgrade your plan if you need to send more.',
+      quota_warning_outbound_emails: 'Organization reached the soft outbound email threshold for {period} ({current} / {limit}). Upgrade your plan if you need to send more.',
+      quota_warning_storage_bytes: 'Organization reached the soft storage threshold ({current} / {limit}). Upgrade your plan or delete unused files.',
+      quota_warning_other: 'Organization reached the soft plan quota threshold for {period}.',
       mcp_engage_reads: 'AI apps you connected earlier hold "Read only", and that now also reads the Engage Inbox (comments, private messages and email from customers), deals and quotes, bookings, Social post results and ads. Open AI connections to see each app and disconnect it if you do not want this. Ludy changes nothing about your connection on its own.',
       mcp_engage_reads_member: 'AI apps you connected for yourself earlier hold "Read only", and that now also reads what you can read in the Engage Inbox (private messages and email only when you may read them), and the whole organization\'s deals and quotes. Open AI connections to see it and disconnect it if you do not want this. Ludy changes nothing about your connection on its own.',
       mcp_engage_reads_both: 'AI apps you connected earlier hold "Read only", and that now also reads the Engage Inbox (comments, private messages and email; for your own connection only what you may read), deals and quotes. A company connection also reads bookings, Social post results and ads. Open AI connections to see each app and disconnect it if you do not want this. Ludy changes nothing about your connection on its own.',
@@ -63287,6 +63292,9 @@ export const en = {
         preflight: 'Check external AI connector management access',
         connect_start: 'Start external AI connector OAuth',
         disconnect: 'Disconnect external AI connector',
+      },
+      quota: {
+        warn: 'Send plan quota soft-limit warning notification',
       },
       api_key: {
         create: 'Create a unified organization API key',

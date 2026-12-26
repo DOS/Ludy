@@ -6,6 +6,7 @@ import { isSimulatedSandboxAnchorReceipt } from '@ludy/sign';
 // and enforces per-IP + per-token-hash rate limits plus bounded PDF read concurrency without CAPTCHA (#203).
 import { inflateSync } from 'node:zlib';
 import { sql } from 'kysely';
+import { type ResourceQuotaSnapshotReader } from '@ludy/kernel';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import { Decimal, bankByCode, vietQrBinOf } from '@ludy/l10n-vn';
@@ -200,6 +201,7 @@ function throwSqlDomainError(row: SqlErrorPayload): never {
 
 export interface SignBilling {
   entitlements(orgId: string): Promise<readonly string[]>;
+  snapshot?: ResourceQuotaSnapshotReader | undefined;
 }
 
 export interface SignTokenLimitDecision {
