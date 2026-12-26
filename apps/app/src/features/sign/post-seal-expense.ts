@@ -802,7 +802,9 @@ export function findExistingExpenseReminderTask<T extends { id: string; title: s
   const closed = new Set(['done', 'cancelled']);
   for (const task of tasks) {
     if (task.status && closed.has(task.status)) continue;
-    if (task.title.toLowerCase().includes(marker)) {
+    const title = task.title.toLowerCase();
+    // Without figures, a task made for one particular payout is not a match.
+    if (title.includes(marker) && (pitPreview?.payoutDate || !title.includes(`${marker} [`))) {
       return task;
     }
   }
@@ -861,7 +863,9 @@ export function buildExpenseReminderTaskInput(params: {
 
   const maxTitleBase = Math.max(1, TASK_TITLE_MAX - marker.length - 1);
   const title = `${truncateText(`${titlePrefix}${cleanTitle}`, maxTitleBase)} ${marker}`;
-  const due = prefill.paymentDueDate ? taskDueFromDay(prefill.paymentDueDate, timeZone) : null;
+  // The payout the accountant entered has its own day; the contract date is only the fallback.
+  const dueDay = prefill.pitPreview.payoutDate ?? prefill.paymentDueDate;
+  const due = dueDay ? taskDueFromDay(dueDay, timeZone) : null;
 
   const memo = voucherMemoOverride?.trim() || prefill.deterministicVoucherMemo;
   const lines: string[] = [];
@@ -886,10 +890,8 @@ export function buildExpenseReminderTaskInput(params: {
     );
   }
   lines.push(...freelancerPitLines(prefill.pitPreview, locale));
-  if (prefill.paymentDueDate) {
-    lines.push(
-      locale === 'en' ? `Payment due date: ${prefill.paymentDueDate}` : `Hạn thanh toán: ${prefill.paymentDueDate}`,
-    );
+  if (dueDay) {
+    lines.push(locale === 'en' ? `Payment due date: ${dueDay}` : `Hạn thanh toán: ${dueDay}`);
   }
   lines.push(locale === 'en' ? `Voucher memo: ${memo}` : `Diễn giải chứng từ: ${memo}`);
   lines.push(
@@ -980,6 +982,7 @@ export function formatExpensePrefillClipboardText(
   voucherMemoOverride?: string | null | undefined,
 ): string {
   const memo = voucherMemoOverride?.trim() || prefill.deterministicVoucherMemo;
+  const dueDay = prefill.pitPreview.payoutDate ?? prefill.paymentDueDate;
   const lines: string[] = [];
   if (locale === 'en') {
     lines.push(`Vendor: ${prefill.vendorName ?? 'Pending'}`);
@@ -992,8 +995,8 @@ export function formatExpensePrefillClipboardText(
       lines.push(`Contract amount: ${prefill.amount} ${prefill.currency}`);
     }
     lines.push(...freelancerPitLines(prefill.pitPreview, 'en'));
-    if (prefill.paymentDueDate) {
-      lines.push(`Payment due date: ${prefill.paymentDueDate}`);
+    if (dueDay) {
+      lines.push(`Payment due date: ${dueDay}`);
     }
     lines.push(`Voucher memo: ${memo}`);
     lines.push(`Entry hint: ${prefill.accountingEntryHint}`);
@@ -1006,8 +1009,8 @@ export function formatExpensePrefillClipboardText(
       lines.push(`Số tiền hợp đồng: ${prefill.amount} ${prefill.currency}`);
     }
     lines.push(...freelancerPitLines(prefill.pitPreview, 'vi'));
-    if (prefill.paymentDueDate) {
-      lines.push(`Hạn thanh toán: ${prefill.paymentDueDate}`);
+    if (dueDay) {
+      lines.push(`Hạn thanh toán: ${dueDay}`);
     }
     lines.push(`Diễn giải chứng từ: ${memo}`);
     lines.push(`Định khoản gợi ý: ${prefill.accountingEntryHint}`);

@@ -15,6 +15,7 @@ import {
   buildExpenseReminderTaskInput,
   buildPostSealExpensePrefill,
   describeFreelancerPit,
+  expenseReminderMarker,
   findExistingExpenseReminderTask,
   formatExpensePrefillClipboardText,
   type FreelancerPitClassification,
@@ -111,8 +112,7 @@ export function PostSealExpenseCard({
   const [payoutAmountText, setPayoutAmountText] = useState('');
   const [payoutDate, setPayoutDate] = useState('');
   const payoutAmount = parseMoneyInput(payoutAmountText);
-  const [reminderTaskId, setReminderTaskId] = useState<string | null>(null);
-  const [reminderWasDuplicate, setReminderWasDuplicate] = useState(false);
+  const [reminder, setReminder] = useState<{ marker: string; taskId: string; duplicate: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const taskAttemptRef = useRef<{ payload: string; key: string } | null>(null);
@@ -168,8 +168,13 @@ export function PostSealExpenseCard({
       ? aiDraft.invoiceDescription.trim()
       : null;
 
+  const reminderMarker = expenseReminderMarker(envelope.id, envelope.certificateCode, prefill.pitPreview);
+  // The result belongs to the figures it was made from: other figures on screen hide it.
+  const shownReminder = reminder?.marker === reminderMarker ? reminder : null;
+
   const reminderTaskMutation = useMutation({
     mutationFn: async () => {
+      const marker = reminderMarker;
       const baseInput = buildExpenseReminderTaskInput({
         envelopeId: envelope.id,
         envelopeTitle: envelope.title,
@@ -187,7 +192,7 @@ export function PostSealExpenseCard({
         prefill.pitPreview,
       );
       if (duplicateMatch) {
-        return { duplicate: true as const, taskId: duplicateMatch.id };
+        return { duplicate: true as const, taskId: duplicateMatch.id, marker };
       }
       const { idempotencyKey: _unused, ...payloadFields } = baseInput;
       const attempt = keyForPayload(taskAttemptRef.current, JSON.stringify(payloadFields));
@@ -196,13 +201,12 @@ export function PostSealExpenseCard({
         ...payloadFields,
         idempotencyKey: attempt.key,
       });
-      return { duplicate: false as const, taskId: created.taskId };
+      return { duplicate: false as const, taskId: created.taskId, marker };
     },
     onSuccess: async (res) => {
       taskAttemptRef.current = null;
-      setReminderWasDuplicate(res.duplicate);
       if (res.taskId) {
-        setReminderTaskId(res.taskId);
+        setReminder({ marker: res.marker, taskId: res.taskId, duplicate: res.duplicate });
       }
       if (res.duplicate) {
         toast(t('expenseReminderDuplicateToast'));
@@ -565,15 +569,15 @@ export function PostSealExpenseCard({
 
       {reminderTaskMutation.error ? <ErrorText>{errorMessage(reminderTaskMutation.error)}</ErrorText> : null}
 
-      {reminderTaskId ? (
+      {shownReminder ? (
         <div
           className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background p-2"
           data-testid="post-seal-expense-reminder-result"
         >
-          {reminderWasDuplicate ? <Badge variant="outline">{t('expenseReminderAlreadyTrackedBadge')}</Badge> : null}
+          {shownReminder.duplicate ? <Badge variant="outline">{t('expenseReminderAlreadyTrackedBadge')}</Badge> : null}
           <Link
             to="/$slug/tasks/$id"
-            params={{ slug, id: reminderTaskId }}
+            params={{ slug, id: shownReminder.taskId }}
             className="inline-flex min-h-11 items-center font-medium text-link underline"
             data-testid="post-seal-expense-reminder-task-link"
           >

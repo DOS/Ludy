@@ -828,6 +828,22 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
         ),
       ).toBeNull();
     }
+    // and a payout's task never stands in for the review of the next payout.
+    expect(
+      findExistingExpenseReminderTask(
+        [
+          { id: 'task-1', title: taskVi.title, status: 'todo' },
+          { id: 'task-review', title: 'Review [SIGN-2026-088]', status: 'todo' },
+        ],
+        '01900000-0000-7000-8000-000000000201',
+        'SIGN-2026-088',
+        pit({ classification: 'unknown' }),
+      )?.id,
+    ).toBe('task-review');
+    // The task is due on the entered payout day, not on the first contract date (2027-01-05).
+    expect(prefill.paymentDueDate).toBe('2027-01-05');
+    expect(taskVi.description).toContain('Hạn thanh toán: 2026-12-26');
+    expect(taskVi.description).not.toContain('2027-01-05');
 
     const clip = formatExpensePrefillClipboardText(prefill, 'vi');
     expect(clip).toContain('Nguyễn Minh Anh');
