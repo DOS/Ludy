@@ -92,11 +92,25 @@ export function hrAttendanceWorkbenchWatchHref(id: string, rawHref?: string | nu
   return safeHrHref(canonical);
 }
 
+// Stage 46 S46-3 (#13065): The two content-free recruiting pipeline watches (#13064) reach Vy as Today items.
+export const HR_RECRUITING_PIPELINE_WATCH_HREFS: Readonly<Record<string, string>> = {
+  'hr-recruiting-sla-bottleneck': '/hr/recruiting?view=board&focus=bottleneck',
+  'hr-recruiting-offer-ready-to-hire': '/hr/recruiting?view=board&stage=offer',
+};
+
+export function hrRecruitingPipelineWatchHref(id: string): string | null {
+  if (!Object.hasOwn(HR_RECRUITING_PIPELINE_WATCH_HREFS, id)) return null;
+  const canonical = HR_RECRUITING_PIPELINE_WATCH_HREFS[id] ?? null;
+  return canonical === null ? null : safeHrHref(canonical);
+}
+
 export function hrTodayWatchHref(id: string, rawHref?: string | null): string | null {
   if (Object.hasOwn(HR_TODAY_WATCH_HREFS, id)) {
     return HR_TODAY_WATCH_HREFS[id] ?? null;
   }
-  return hrAttendanceWorkbenchWatchHref(id, rawHref);
+  const attendanceHref = hrAttendanceWorkbenchWatchHref(id, rawHref);
+  if (attendanceHref !== null) return attendanceHref;
+  return hrRecruitingPipelineWatchHref(id);
 }
 
 // An in-app HR path only: `/hr` or below it, no scheme, host, protocol-relative start, backslash, dot segment, whitespace or
