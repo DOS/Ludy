@@ -8,6 +8,7 @@ import { sql } from 'kysely';
 import {
   HR_DEFAULT_WORKING_DAYS,
   HR_ERASED_NAME,
+  isGlobalPack,
   tableWrite,
   vietnamToday,
   zHrJobPayChangeApplyDueInput,
@@ -1052,6 +1053,14 @@ async function applyLifecycleChangeLocked(
       probationWage: baseline.probation_wage,
     });
 
+    const tenantLocale = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['localization_pack'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const localizationPack: LocalizationPack =
+      tenantLocale?.localization_pack === 'global' ? 'global' : 'vn';
+
     const prepared = prepareEmploymentTerms(
       {
         effectiveFrom: effectiveOn,
@@ -1073,7 +1082,10 @@ async function applyLifecycleChangeLocked(
         ...preservedProbation,
       },
       baseline.pay_function,
-      contractAnchorStart !== undefined ? { contractAnchorStart } : undefined,
+      {
+        ...(contractAnchorStart !== undefined ? { contractAnchorStart } : {}),
+        isGlobalPack: isGlobalPack(localizationPack),
+      },
     );
 
     const inserted = await ctx.trx
