@@ -1452,8 +1452,19 @@ export const disbursementReconcileStatus = defineCommand({
         ORDER BY i.id ASC
         FOR UPDATE OF i
       `.execute(ctx.trx);
-      if (conflictRows.length > 0) {
-        const allQueued = conflictRows.every((r) => r.status === 'queued');
+      const { rows: manualRailConflict } = await sql<{ id: string }>`
+        SELECT p.id
+        FROM ludy_finance.supplier_payment p
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND (p.id = ${item.supplier_payment_id}::uuid OR p.purchase_document_id = ${item.purchase_document_id}::uuid)
+          AND (p.export_count > 0 OR p.status = 'paid')
+        ORDER BY p.id ASC
+        LIMIT 1
+        FOR SHARE OF p
+      `.execute(ctx.trx);
+
+      if (conflictRows.length > 0 || manualRailConflict.length > 0) {
+        const allQueued = manualRailConflict.length === 0 && conflictRows.every((r) => r.status === 'queued');
         if (allQueued) {
           const conflictIds = conflictRows.map((r) => r.id);
           await ctx.trx

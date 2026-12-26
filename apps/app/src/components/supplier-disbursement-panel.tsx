@@ -681,9 +681,11 @@ export function SupplierDisbursementPanel({
                                     resolveAmbiguous.reset();
                                   } else {
                                     setResolvingItemId(item.id);
-                                    setResolveOutcome('failed');
+                                    setResolveOutcome(
+                                      item.providerCode === 'LATE_SUCCESS_DUPLICATE' ? 'succeeded' : 'failed',
+                                    );
                                     setResolveReason('');
-                                    setResolveConfirmedAmount(needsConfirmedAmount ? '0' : '');
+                                    setResolveConfirmedAmount('');
                                     setResolveProviderTxId(item.providerTxId ?? '');
                                     setStepUpAction(null);
                                     resolveAmbiguous.reset();
