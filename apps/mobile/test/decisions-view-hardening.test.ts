@@ -319,6 +319,7 @@ vi.mock('../src/screens/meetings/actions.ts', () => ({
 
 const {
   DecisionsView,
+  buildDecisionFilterOptions,
   clampDecisionsRetryAfterSeconds,
   formatDecisionDate,
   isDecisionsBoundUser,
@@ -1241,5 +1242,155 @@ describe('Req 5: Hermes-safe Unicode hygiene, date guard, and alert accessibilit
     expect(emptyBanner.props.tone).toBe('info');
     expect(emptyBanner.props.accessibilityRole).toBe('alert');
     expect(emptyBanner.props.accessibilityLiveRegion).toBe('polite');
+  });
+});
+
+describe('Offline recovery, option dedup, typed filters and unmount cleanup (#11084)', () => {
+  const retryLabel = t('meetings.decisions.retry');
+  const clearFiltersLabel = t('meetings.decisions.clearFilters');
+  const buttons = (tree: ReactElement, label: string) =>
+    findElements(
+      tree,
+      (el) => el.type === stubComponents.SecondaryButton && el.props.label === label,
+    );
+
+  it('keeps a working Retry on a transient offline error with no loaded data', async () => {
+    const refetch = vi.fn(async () => ({ isSuccess: true }));
+    queryHarness.state = makeQueryState({
+      isError: true,
+      error: makeQueryError('offline', { epoch: 1 }),
+      refetch,
+    });
+    const tree = renderView(defaultProps());
+
+    const banners = findElements(tree, (el) => el.type === stubComponents.Banner);
+    expect(banners).toHaveLength(1);
+    expect(banners[0]!.props.tone).toBe('warn');
+    expect(banners[0]!.props.accessibilityRole).toBe('alert');
+    expect(banners[0]!.props.accessibilityLiveRegion).toBe('polite');
+    expect(collectText(banners[0]!)).toContain(t('meetings.decisions.offline'));
+
+    const retry = buttons(tree, retryLabel);
+    expect(retry).toHaveLength(1);
+    expect(retry[0]!.props.disabled).toBe(false);
+    const onPress = retry[0]!.props.onPress as () => void;
+    onPress();
+    onPress();
+    expect(refetch).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+  });
+
+  it('keeps loaded rows and the search box on a transient offline error', () => {
+    const data = makeInfiniteData([makeDecisionPage()]);
+    queryHarness.state = makeQueryState({
+      data,
+      isError: true,
+      error: makeQueryError('offline', { epoch: 1 }),
+    });
+    const tree = renderView(defaultProps());
+    expect(getFlatListProps(tree).data).toHaveLength(1);
+    expect(findElements(tree, (el) => el.type === stubComponents.TextInput)).toHaveLength(1);
+    expect(buttons(tree, retryLabel)).toHaveLength(1);
+  });
+
+  it('still hides rows and Retry in a read-only session', () => {
+    queryHarness.state = makeQueryState({
+      data: makeInfiniteData([makeDecisionPage()]),
+      isError: true,
+      error: makeQueryError('offline', { epoch: 1 }),
+    });
+    const tree = renderView(defaultProps({ isReadOnly: true }));
+    expect(getFlatListProps(tree).data).toEqual([]);
+    expect(buttons(tree, retryLabel)).toHaveLength(0);
+    expect(findElements(tree, (el) => el.type === stubComponents.Banner)).toHaveLength(1);
+  });
+
+  it('deduplicates filter options by id and keeps the first readable label', () => {
+    expect(
+      buildDecisionFilterOptions([
+        { id: 'a', label: '\u200b' },
+        { id: 'a', label: '\u202eAlpha' },
+        { id: 'a', label: 'Alpha 2' },
+        { id: 'b', label: 'Alpha' },
+      ]),
+    ).toEqual([
+      { id: 'a', label: 'Alpha' },
+      { id: 'b', label: 'Alpha' },
+    ]);
+
+    queryHarness.state = makeQueryState({
+      data: makeInfiniteData([
+        makeDecisionPage({
+          series: [
+            { seriesId: SERIES_1, title: 'S', meetings: 2 },
+            { seriesId: SERIES_1, title: 'S', meetings: 2 },
+          ],
+          dealOptions: [
+            { id: DEAL_1, name: 'D' },
+            { id: DEAL_1, name: 'D' },
+          ],
+          projectOptions: [
+            { id: PROJECT_1, name: 'P' },
+            { id: PROJECT_1, name: 'P' },
+          ],
+        }),
+      ]),
+    });
+    const labels = findElements(
+      renderView(defaultProps()),
+      (el) => el.type === stubComponents.ChoiceChip,
+    ).map((el) => el.props.label);
+    for (const label of ['S', 'D', 'P']) {
+      expect(labels.filter((l) => l === label)).toHaveLength(1);
+    }
+  });
+
+  it('counts typed text as an active filter before the debounce, but not blanks', () => {
+    vi.useFakeTimers();
+    queryHarness.state = makeQueryState({
+      data: makeInfiniteData([makeDecisionPage({ rows: [] })]),
+    });
+    const props = defaultProps();
+    const type = (tree: ReactElement, text: string) => {
+      const input = findElements(tree, (el) => el.type === stubComponents.TextInput)[0]!;
+      (input.props.onChangeText as (v: string) => void)(text);
+      return renderView(props);
+    };
+
+    let tree = renderView(props);
+    expect(buttons(tree, clearFiltersLabel)).toHaveLength(0);
+    tree = type(tree, '   ');
+    expect(buttons(tree, clearFiltersLabel)).toHaveLength(0);
+    tree = type(tree, ' ngân sách ');
+    expect(buttons(tree, clearFiltersLabel)).toHaveLength(1);
+    expect(collectText(getFlatListProps(tree).ListEmptyComponent as ReactNode)).toContain(
+      t('meetings.decisions.emptyFiltered'),
+    );
+    (buttons(tree, clearFiltersLabel)[0]!.props.onPress as () => void)();
+    expect(buttons(renderView(props), clearFiltersLabel)).toHaveLength(0);
+  });
+
+  it('removes only its own scope from the query cache on unmount', () => {
+    const own = ['meetings', 'decisions', SERVER, ORG_A, USER_1, '', '', '', ''];
+    const unrelated = ['meetings', 'list', SERVER, ORG_A, USER_1];
+    renderView(defaultProps());
+    // Written after mount: another scope mounted by then must survive this unmount.
+    const other = ['meetings', 'decisions', SERVER, ORG_B, USER_1, '', '', '', ''];
+    for (const key of [own, other, unrelated]) queryHarness.qc.setQueryData(key, 'x');
+    unmountView();
+    expect(queryHarness.qc.getQueryData(own)).toBeUndefined();
+    expect(queryHarness.qc.getQueryData(other)).toBe('x');
+    expect(queryHarness.qc.getQueryData(unrelated)).toBe('x');
+  });
+
+  it('announces the loading state', () => {
+    queryHarness.state = makeQueryState({ isPending: true, isFetching: true });
+    const empty = getFlatListProps(renderView(defaultProps())).ListEmptyComponent as ReactElement<
+      Record<string, unknown>
+    >;
+    expect(empty.props.accessibilityLiveRegion).toBe('polite');
+    const spinner = findElements(empty, (el) => el.type === stubComponents.ActivityIndicator)[0]!;
+    expect(spinner.props.accessibilityRole).toBe('progressbar');
+    expect(spinner.props.accessibilityLabel).toBe(t('meetings.decisions.loading'));
   });
 });
