@@ -130,9 +130,18 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
 
     const kernelBillingSnapshot = async (orgId: string) => {
       const res = await billingSnapshot(orgId);
-      if (res.kind === 'fresh' || res.kind === 'stale') {
+      if (res.kind === 'fresh') {
         return {
-          kind: res.kind,
+          kind: 'fresh' as const,
+          snapshot: {
+            ...res.snapshot,
+            quotas: { seats: { hard: null }, ...res.snapshot.quotas },
+          },
+        };
+      }
+      if (res.kind === 'stale') {
+        return {
+          kind: 'stale' as const,
           snapshot: {
             ...res.snapshot,
             quotas: { seats: { hard: null }, ...res.snapshot.quotas },
@@ -184,14 +193,10 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     const purgedHash = sha256(`purged-${orgId}`);
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
-         VALUES ($1, $2, $3, 'content:' || $2, 'a.pdf', 'application/pdf', 900, 'upload', $4),
-                ($1, $5, $6, 'content:' || $5, 'old.pdf', 'application/pdf', 5000, 'upload', $4)`,
+        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by, original_deleted_at)
+         VALUES ($1, $2, $3, 'content:' || $2, 'a.pdf', 'application/pdf', 900, 'upload', $4, NULL),
+                ($1, $5, $6, 'content:' || $5, 'old.pdf', 'application/pdf', 5000, 'upload', $4, pg_catalog.now())`,
         [orgId, activeHash, fileKey(orgId, activeHash), owner.id, purgedHash, fileKey(orgId, purgedHash)],
-      );
-      await c.query(
-        `UPDATE ludy_kernel.file SET original_deleted_at = pg_catalog.now() WHERE org_id = $1 AND sha256 = $2`,
-        [orgId, purgedHash],
       );
     });
 
@@ -497,11 +502,21 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     );
     expect(warn2.sent).toBe(0);
 
-    // Self-host fails open and allows creating Contract 3.
+    // Self-host fails open and allows creating Contract 3 with a fresh non-confidential source PDF.
+    const pdfHash3 = sha256(`sign-pdf-3-${orgId}`);
+    const fileId3 = await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
+         VALUES ($1, $2, $3, 'content:' || $2, 'contract-3.pdf', 'application/pdf', 1024, 'sign_document', $4)
+         RETURNING id`,
+        [orgId, pdfHash3, fileKey(orgId, pdfHash3), owner.id],
+      );
+      return rows[0]!.id;
+    });
     snapshotsByOrg.set(orgId, { kind: 'self_host' });
     const env3 = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
-      { title: 'Contract 3', sourceFileId: fileId },
+      { title: 'Contract 3', sourceFileId: fileId3 },
       { actor: asUser(owner.id), orgId },
     );
     expect(env3.envelopeId).toBeTruthy();

@@ -11,6 +11,10 @@ CREATE INDEX IF NOT EXISTS file_org_active_bytes_idx
   INCLUDE (size_bytes)
   WHERE original_deleted_at IS NULL;
 
+CREATE INDEX IF NOT EXISTS mail_message_org_quota_ts_idx
+  ON ludy_kernel.mail_message (org_id, COALESCE(sent_at, scheduled_at, created_at))
+  WHERE stream IN ('transactional', 'marketing');
+
 CREATE TABLE IF NOT EXISTS ludy_kernel.org_storage_reservation (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT gen_random_uuid(),

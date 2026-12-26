@@ -2029,10 +2029,22 @@ export function createHttpApp(deps: HttpDeps) {
     deps.billing?.snapshot
       ? async (orgId) => {
           const res = await deps.billing!.snapshot!(orgId);
-          if (res.kind === 'fresh' || res.kind === 'stale') {
+          if (res.kind === 'fresh') {
             return {
-              kind: res.kind,
-              snapshot: { quotas: { seats: res.snapshot.quotas.seats ?? { hard: null } } },
+              kind: 'fresh' as const,
+              snapshot: {
+                ...res.snapshot,
+                quotas: { ...res.snapshot.quotas, seats: res.snapshot.quotas.seats ?? { hard: null } },
+              },
+            };
+          }
+          if (res.kind === 'stale') {
+            return {
+              kind: 'stale' as const,
+              snapshot: {
+                ...res.snapshot,
+                quotas: { ...res.snapshot.quotas, seats: res.snapshot.quotas.seats ?? { hard: null } },
+              },
             };
           }
           return res;
