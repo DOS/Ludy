@@ -3,6 +3,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import * as RN from 'react-native';
 import {
   ActivityIndicator,
   AppState,
@@ -18,6 +19,7 @@ import {
   type AudioRecorderStatus,
   type RecordedMeetingAudio,
 } from '../../platform/audio-recorder.ts';
+import { createSharePort, type SharePort } from '../../platform/share.ts';
 import {
   activeRecordingStore,
   clientFor,
@@ -96,6 +98,17 @@ import {
   type LiveRecordingNotesScope,
   type PersistedLiveRecordingNotes,
 } from './live-notes-offline-store.ts';
+import { PostRecordWrapupSheet } from './PostRecordWrapupSheet.tsx';
+import {
+  bindPostRecordWrapupSessionWipe,
+  ensureDefaultPostRecordWrapupSessionWipeBound,
+  getDefaultPostRecordWrapupCache,
+  type PostRecordWrapupCache,
+} from './post-record-wrapup-cache.ts';
+import {
+  shouldAutoOpenPostRecordWrapup,
+  type PostRecordWrapupState,
+} from './post-record-wrapup-model.ts';
 import {
   acquireQueueItemLock,
   allowedConsentMethodsForPolicy,
@@ -156,6 +169,12 @@ try {
   // Safe no-op in partial test mocks where session lacks lifecycle methods.
 }
 
+try {
+  ensureDefaultPostRecordWrapupSessionWipeBound(session);
+} catch {
+  // Safe no-op in partial test mocks where session lacks lifecycle methods.
+}
+
 export interface RecordMeetingScreenProps {
   serverUrl: string;
   orgId: string | null;
@@ -176,6 +195,8 @@ export interface RecordMeetingScreenProps {
   activeStore?: ActiveRecordingStore;
   heldStore?: HeldRecordingStore;
   liveNotesOfflineStore?: LiveRecordingNotesOfflineStore;
+  sharePort?: SharePort;
+  wrapupCache?: PostRecordWrapupCache;
 }
 
 export function sanitizeNoteDraft(raw: string): string {
@@ -335,6 +356,19 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const activeStore = props.activeStore ?? activeRecordingStore;
   const heldStore = props.heldStore ?? heldRecordingStore;
   const offlineNotesStore = props.liveNotesOfflineStore ?? getDefaultLiveRecordingNotesOfflineStore();
+  const resolvedWrapupCache = props.wrapupCache ?? getDefaultPostRecordWrapupCache();
+  const resolvedSharePort = useMemo<SharePort>(
+    () =>
+      props.sharePort ??
+      createSharePort({
+        setClipboardString: RN.Clipboard?.setString
+          ? (text) => RN.Clipboard.setString(text)
+          : undefined,
+        openShareSheet: RN.Share?.share ? (content) => RN.Share.share(content) : undefined,
+        dismissedAction: RN.Share?.dismissedAction,
+      }),
+    [props.sharePort],
+  );
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
@@ -448,6 +482,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [items, setItems] = useState<QueuedMeetingRecording[]>([]);
   const [loadingQueue, setLoadingQueue] = useState(true);
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+  const [wrapupRecording, setWrapupRecording] = useState<QueuedMeetingRecording | null>(null);
+  const [wrapupStatesById, setWrapupStatesById] = useState<Record<string, PostRecordWrapupState>>({});
+  const wrapupLoadSeqRef = useRef(0);
 
   const activeRecording = useSyncExternalStore(activeStore.subscribe, activeStore.get);
   const heldRecording = useSyncExternalStore(heldStore.subscribe, heldStore.get);
@@ -715,6 +752,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     discardConfirmRef.current = null;
     setConfirmingDiscard(false);
     setConfirmingQueueDiscardId(null);
+    wrapupLoadSeqRef.current += 1;
+    setWrapupRecording(null);
+    setWrapupStatesById({});
     queueLocksRef.current = {};
     setQueueLocks({});
     retryingAllRef.current = false;
@@ -740,6 +780,49 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       }
     });
   }, [props.liveNotesOfflineStore, offlineNotesStore, clearDraftSaveTimer]);
+
+  useEffect(() => {
+    if (!props.wrapupCache) {
+      ensureDefaultPostRecordWrapupSessionWipeBound(session);
+    }
+    return bindPostRecordWrapupSessionWipe(session, resolvedWrapupCache, () => {
+      wrapupLoadSeqRef.current += 1;
+      if (mountedRef.current) {
+        setWrapupRecording(null);
+        setWrapupStatesById({});
+      }
+    });
+  }, [props.wrapupCache, resolvedWrapupCache]);
+
+  useEffect(() => {
+    if (!serverUrl || !orgSlug || !userId || role === 'viewer') {
+      setWrapupStatesById((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      setWrapupRecording(null);
+      return;
+    }
+    const seq = ++wrapupLoadSeqRef.current;
+    const expectedTenantScope = tenantScopeRef.current;
+    const expectedEpoch = resolvedWrapupCache.epoch();
+    void resolvedWrapupCache
+      .loadAll({ serverUrl, orgSlug, userId })
+      .then((loaded) => {
+        if (
+          !mountedRef.current ||
+          wrapupLoadSeqRef.current !== seq ||
+          tenantScopeRef.current !== expectedTenantScope ||
+          resolvedWrapupCache.epoch() !== expectedEpoch
+        ) {
+          return;
+        }
+        setWrapupStatesById((prev) => {
+          if (Object.keys(prev).length === 0 && Object.keys(loaded).length === 0) {
+            return prev;
+          }
+          return loaded;
+        });
+      })
+      .catch(() => undefined);
+  }, [serverUrl, orgSlug, userId, role, resolvedWrapupCache]);
 
   useEffect(() => {
     if (prevTenantScopeRef.current !== tenantScopeKey) {
@@ -1769,6 +1852,15 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           tone: 'info',
           text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
         });
+        if (
+          shouldAutoOpenPostRecordWrapup({
+            role,
+            hasActiveScope: Boolean(scope),
+            recording: enqueued.item,
+          })
+        ) {
+          setWrapupRecording(enqueued.item);
+        }
       }
     } catch {
       if (mountedRef.current && !sessionMoved()) {
@@ -1822,6 +1914,15 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           tone: 'info',
           text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
         });
+        if (
+          shouldAutoOpenPostRecordWrapup({
+            role,
+            hasActiveScope: Boolean(targetScope),
+            recording: enqueued.item,
+          })
+        ) {
+          setWrapupRecording(enqueued.item);
+        }
         return;
       }
       // Whatever the refusal, the audio stays held: only the member's own discard (or the end of the session) deletes it.
@@ -1943,13 +2044,34 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     const targetScope = scope;
     const keyBefore = scopeKeyRef.current;
     const epochBefore = meetingRecordingQueueStore.epoch();
+    const wrapupEpochBefore = resolvedWrapupCache.epoch();
     const genBefore = uiResetGenRef.current;
     queueLocksRef.current = lockAttempt.next;
     setQueueLocks(lockAttempt.next);
     try {
       await ctrl.removeItem(targetScope, itemId);
       if (mountedRef.current && scopeKeyRef.current === keyBefore && meetingRecordingQueueStore.epoch() === epochBefore) {
+        if (resolvedWrapupCache.epoch() === wrapupEpochBefore) {
+          void resolvedWrapupCache
+            .removeRecord(
+              {
+                serverUrl: targetScope.serverUrl,
+                orgSlug: targetScope.orgSlug,
+                userId: targetScope.userId,
+              },
+              itemId,
+              { expectedEpoch: wrapupEpochBefore },
+            )
+            .catch(() => undefined);
+        }
         setConfirmingQueueDiscardId((prev) => (prev === itemId ? null : prev));
+        setWrapupRecording((prev) => (prev?.id === itemId ? null : prev));
+        setWrapupStatesById((prev) => {
+          if (!Object.hasOwn(prev, itemId)) return prev;
+          const next = { ...prev };
+          delete next[itemId];
+          return next;
+        });
       }
     } catch {
       if (mountedRef.current && scopeKeyRef.current === keyBefore && meetingRecordingQueueStore.epoch() === epochBefore) {
@@ -2240,6 +2362,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const showRetryAllFailed = shouldShowRetryAllFailed(items);
   const hasBusyQueueItem = Object.keys(queueLocks).length > 0;
   const sanitizedNoteDraft = sanitizeNoteDraft(noteDraft);
+  const activeWrapupRecording = useMemo(() => {
+    if (!wrapupRecording || role === 'viewer') return null;
+    return items.find((item) => item.id === wrapupRecording.id) ?? wrapupRecording;
+  }, [wrapupRecording, items, role]);
 
   function handleRetryRecoveryLoad() {
     if (busyAction !== null || actionLockRef.current || startLockRef.current) return;
@@ -3364,7 +3490,15 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               >
                 <View style={styles.row}>
                   <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>{item.title}</Text>
-                  <Badge label={badge.label} tone={badge.tone} />
+                  <View style={styles.actionsRow}>
+                    {wrapupStatesById[item.id]?.status === 'completed' ? (
+                      <Badge
+                        label={locale === 'en' ? 'Wrapped up' : 'Đã chốt việc'}
+                        tone="success"
+                      />
+                    ) : null}
+                    <Badge label={badge.label} tone={badge.tone} />
+                  </View>
                 </View>
 
                 <Text style={[styles.meta, { color: palette.muted }]}>{metaLine}</Text>
@@ -3386,6 +3520,39 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                 ) : null}
 
                 {daysLeft !== null ? <Body tone="muted">{t('meetings.record.failedExpires', { days: String(daysLeft) })}</Body> : null}
+
+                {role !== 'viewer' && scope && !isActiveRecording ? (
+                  <View style={styles.actionsRow}>
+                    <Pressable
+                      testID={`queue-wrapup-button-${item.id}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        locale === 'en'
+                          ? `Open 30-second wrap-up for ${item.title}`
+                          : `Mở chốt việc 30 giây cho ${item.title}`
+                      }
+                      accessibilityState={{ disabled: busyAction !== null }}
+                      disabled={busyAction !== null}
+                      onPress={() => setWrapupRecording(item)}
+                      style={{
+                        minHeight: 48,
+                        minWidth: 48,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: palette.primary,
+                        backgroundColor: palette.background,
+                        paddingHorizontal: 14,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: busyAction !== null ? 0.55 : 1,
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, fontWeight: '600', color: palette.primary }}>
+                        {locale === 'en' ? '30s wrap-up' : 'Chốt việc 30s'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
 
                 {openableMeetingId && onOpenMeeting ? (
                   <View style={styles.actionsRow}>
@@ -3445,6 +3612,32 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           })
         )}
       </View>
+
+      {activeWrapupRecording !== null && role !== 'viewer' ? (
+        <PostRecordWrapupSheet
+          key={`wrapup:${serverUrl}:${orgSlug}:${userId ?? ''}:${activeWrapupRecording.id}`}
+          visible
+          recording={activeWrapupRecording}
+          serverUrl={serverUrl}
+          orgId={resolvedOrgId}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          isReadOnly={isReadOnly}
+          partyTargets={partyTargets}
+          projectTargets={projectTargets}
+          sharePort={resolvedSharePort}
+          wrapupCache={resolvedWrapupCache}
+          onWrapupStateChange={(recordingId, nextState) => {
+            setWrapupStatesById((prev) => ({ ...prev, [recordingId]: nextState }));
+          }}
+          onQueueUpdated={() => {
+            void refreshQueue();
+          }}
+          onClose={() => setWrapupRecording(null)}
+        />
+      ) : null}
     </ScrollView>
   );
 }

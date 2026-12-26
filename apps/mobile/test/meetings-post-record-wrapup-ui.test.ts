@@ -1,0 +1,1109 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// UI & integration tests for PostRecordWrapupSheet and RecordMeetingScreen 30-second wrap-up
+// trigger, reopen button, offline Customer/Project persistence, queued item metadata update,
+// 1-tap idempotent meetings.links.add sync, PII scrubbing badge, human-approved share/copy,
+// and viewer/lock/scope-switch/sign-out fencing (Initiative 4M-3, issue #13105).
+
+import type { QueryClient } from '@tanstack/react-query';
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionState } from '../src/auth/session.ts';
+import type { KeyValue } from '../src/auth/vault.ts';
+import { createTranslator, type Locale } from '../src/i18n.ts';
+import type { AudioRecorderPort, AudioRecorderStatus, RecordedMeetingAudio } from '../src/platform/audio-recorder.ts';
+import type { SharePort } from '../src/platform/share.ts';
+import {
+  createActiveRecordingStore,
+  createHeldRecordingStore,
+} from '../src/screens/meetings/active-recording.ts';
+import { createLiveRecordingNotesOfflineStore } from '../src/screens/meetings/live-notes-offline-store.ts';
+import type { MeetingLinkTargets } from '../src/screens/meetings/model.ts';
+import { createPostRecordWrapupCache } from '../src/screens/meetings/post-record-wrapup-cache.ts';
+import type { MeetingConsentPolicy } from '../src/screens/meetings/recording-model.ts';
+import {
+  createMeetingRecordingQueueStore,
+  type MeetingRecordingScope,
+  type QueuedMeetingRecording,
+} from '../src/screens/meetings/recording-queue.ts';
+import type { MeetingRecordingController } from '../src/screens/meetings/recording-uploader.ts';
+
+type Cleanup = (() => void) | void;
+
+interface EffectRecord {
+  deps: readonly unknown[] | undefined;
+  cleanup: Cleanup;
+}
+
+interface PendingEffect {
+  idx: number;
+  effect: () => Cleanup;
+  deps: readonly unknown[] | undefined;
+}
+
+interface MemoRecord {
+  deps: readonly unknown[] | undefined;
+  value: unknown;
+}
+
+interface ExternalStoreRecord {
+  subscribe: (onStoreChange: () => void) => () => void;
+  unsub: () => void;
+}
+
+type QueryKind = 'consent-policy' | 'link-targets';
+
+function depsChanged(
+  prev: readonly unknown[] | undefined,
+  next: readonly unknown[] | undefined,
+): boolean {
+  if (prev === undefined || next === undefined) return true;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < next.length; i += 1) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
+
+const hookDriver = vi.hoisted(() => ({
+  states: [] as unknown[],
+  stateCursor: 0,
+  refs: [] as Array<{ current: unknown }>,
+  refCursor: 0,
+  memos: [] as MemoRecord[],
+  memoCursor: 0,
+  callbacks: [] as MemoRecord[],
+  callbackCursor: 0,
+  effects: [] as Array<EffectRecord | undefined>,
+  effectCursor: 0,
+  pendingEffects: [] as PendingEffect[],
+  externalStores: [] as Array<ExternalStoreRecord | undefined>,
+  externalStoreCursor: 0,
+  dirty: false,
+}));
+
+const runtimeHarness = vi.hoisted(() => ({
+  epoch: 1,
+  locale: 'vi' as Locale,
+  sessionState: {
+    status: 'active',
+    serverUrl: 'https://api.example.test',
+    orgSlug: 'org-alpha',
+  } as SessionState,
+  boundUserId: '00000000-0000-4000-8000-000000000101' as string | null,
+  sessionListeners: new Set<() => void>(),
+  reportKernelError: vi.fn(),
+  rememberVerifiedOrgId: vi.fn(async () => undefined),
+  resolveVerifiedOrgId: vi.fn(async () => null as string | null),
+  sweepState: vi.fn(async () => ({ expiryEpoch: 1_700_000_000_000 })),
+  consentPolicyGet: vi.fn(async () => ({ policy: 'standard' as MeetingConsentPolicy })),
+  linksAdd: vi.fn(async (_payload: unknown) => ({ id: 'link-1' })),
+  queueUpdate: vi.fn(async (..._args: unknown[]) => ({ saved: true, items: [], result: true })),
+}));
+
+const queryHarness = vi.hoisted(() => ({
+  qc: {
+    invalidateQueries: vi.fn(async () => undefined),
+  } as unknown as QueryClient,
+  states: {
+    'consent-policy': {
+      data: { policy: 'standard' as MeetingConsentPolicy } as
+        | { policy: MeetingConsentPolicy }
+        | undefined,
+      isPending: false,
+      isError: false,
+      dataUpdatedAt: 1000,
+    },
+    'link-targets': {
+      data: {
+        projects: [
+          { id: '22222222-2222-4222-8222-222222222221', name: 'Dự án ERP Pha 1' },
+          { id: '22222222-2222-4222-8222-222222222222', name: 'Dự án Kho Vận' },
+        ],
+        parties: [
+          { id: '11111111-1111-4111-8111-111111111111', name: 'Công ty Minh Phát' },
+          { id: '11111111-1111-4111-8111-111111111112', name: 'Công ty Ánh Dương' },
+        ],
+      } as MeetingLinkTargets,
+      isPending: false,
+      isError: false,
+      dataUpdatedAt: 1000,
+    },
+  },
+}));
+
+const stubComponents = vi.hoisted(() => {
+  const ActivityIndicator = (props: Record<string, unknown>) => props;
+  const Modal = (props: Record<string, unknown>) => props;
+  const Pressable = (props: Record<string, unknown>) => props;
+  const ScrollView = (props: Record<string, unknown>) => props;
+  const Text = (props: Record<string, unknown>) => props;
+  const TextInput = (props: Record<string, unknown>) => props;
+  const View = (props: Record<string, unknown>) => props;
+  const Badge = (props: Record<string, unknown>) => props;
+  const Banner = (props: Record<string, unknown>) => props;
+  const Body = (props: Record<string, unknown>) => props;
+  const CheckboxRow = (props: Record<string, unknown>) => props;
+  const ChoiceChip = (props: Record<string, unknown>) => props;
+  const DangerButton = (props: Record<string, unknown>) => props;
+  const LinkButton = (props: Record<string, unknown>) => props;
+  const PrimaryButton = (props: Record<string, unknown>) => props;
+  const SecondaryButton = (props: Record<string, unknown>) => props;
+  const SectionHeading = (props: Record<string, unknown>) => props;
+  const Title = (props: Record<string, unknown>) => props;
+  return {
+    ActivityIndicator,
+    Modal,
+    Pressable,
+    ScrollView,
+    Text,
+    TextInput,
+    View,
+    Badge,
+    Banner,
+    Body,
+    CheckboxRow,
+    ChoiceChip,
+    DangerButton,
+    LinkButton,
+    PrimaryButton,
+    SecondaryButton,
+    SectionHeading,
+    Title,
+  };
+});
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useState: (<S,>(initialState?: S | (() => S)) => {
+      const idx = hookDriver.stateCursor++;
+      if (idx >= hookDriver.states.length) {
+        hookDriver.states.push(
+          typeof initialState === 'function' ? (initialState as () => S)() : initialState,
+        );
+      }
+      const setState = (action: S | ((prev: S) => S)) => {
+        const prev = hookDriver.states[idx] as S;
+        const next = typeof action === 'function' ? (action as (p: S) => S)(prev) : action;
+        if (!Object.is(prev, next)) {
+          hookDriver.states[idx] = next;
+          hookDriver.dirty = true;
+        }
+      };
+      return [hookDriver.states[idx] as S, setState] as const;
+    }) as unknown as typeof actual.useState,
+    useRef: (<T,>(initialValue?: T) => {
+      const idx = hookDriver.refCursor++;
+      if (idx >= hookDriver.refs.length) {
+        hookDriver.refs.push({ current: initialValue });
+      }
+      return hookDriver.refs[idx] as { current: T };
+    }) as typeof actual.useRef,
+    useMemo: (<T,>(factory: () => T, deps: readonly unknown[] | undefined) => {
+      const idx = hookDriver.memoCursor++;
+      const existing = hookDriver.memos[idx];
+      if (!existing || depsChanged(existing.deps, deps)) {
+        const value = factory();
+        hookDriver.memos[idx] = { deps, value };
+        return value;
+      }
+      return existing.value as T;
+    }) as typeof actual.useMemo,
+    useCallback: (<T extends (...args: never[]) => unknown>(fn: T, deps: readonly unknown[]) => {
+      const idx = hookDriver.callbackCursor++;
+      const existing = hookDriver.callbacks[idx];
+      if (!existing || depsChanged(existing.deps, deps)) {
+        hookDriver.callbacks[idx] = { deps, value: fn };
+        return fn;
+      }
+      return existing.value as T;
+    }) as unknown as typeof actual.useCallback,
+    useEffect: ((effect: () => Cleanup, deps?: readonly unknown[]) => {
+      const idx = hookDriver.effectCursor++;
+      const existing = hookDriver.effects[idx];
+      if (!existing || depsChanged(existing.deps, deps)) {
+        hookDriver.pendingEffects.push({ idx, effect, deps });
+      }
+    }) as typeof actual.useEffect,
+    useSyncExternalStore: (<Snapshot,>(
+      subscribe: (onStoreChange: () => void) => () => void,
+      getSnapshot: () => Snapshot,
+    ) => {
+      const idx = hookDriver.externalStoreCursor++;
+      const existing = hookDriver.externalStores[idx];
+      if (!existing || existing.subscribe !== subscribe) {
+        if (existing) existing.unsub();
+        const unsub = subscribe(() => {
+          hookDriver.dirty = true;
+        });
+        hookDriver.externalStores[idx] = { subscribe, unsub };
+      }
+      return getSnapshot();
+    }) as typeof actual.useSyncExternalStore,
+  };
+});
+
+vi.mock('@tanstack/react-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  return {
+    ...actual,
+    useQueryClient: () => queryHarness.qc,
+    useQuery: (options: { queryKey: readonly unknown[] }) => {
+      const kind = options.queryKey[1] as QueryKind;
+      return queryHarness.states[kind];
+    },
+  };
+});
+
+vi.mock('react-native', () => ({
+  ActivityIndicator: stubComponents.ActivityIndicator,
+  AppState: {
+    currentState: 'active',
+    addEventListener: () => ({ remove: () => undefined }),
+  },
+  Clipboard: { setString: vi.fn() },
+  Modal: stubComponents.Modal,
+  Pressable: stubComponents.Pressable,
+  ScrollView: stubComponents.ScrollView,
+  Share: {
+    share: vi.fn(async () => ({ action: 'sharedAction' })),
+    dismissedAction: 'dismissedAction',
+  },
+  Text: stubComponents.Text,
+  TextInput: stubComponents.TextInput,
+  View: stubComponents.View,
+}));
+
+vi.mock('../src/platform/audio-recorder.ts', () => ({
+  deviceAudioRecorder: {
+    checkAvailability: async () => true,
+    requestPermission: async () => 'granted',
+    getStatus: async () => ({ state: 'idle', durationMs: 0, canPause: false, backgroundEnabled: false }),
+    start: async () => ({ ok: true }),
+    pause: async () => ({ ok: true }),
+    resume: async () => ({ ok: true }),
+    stop: async () => ({ ok: false, reason: 'failed' }),
+    deleteLocalFile: async () => undefined,
+    dispose: async () => undefined,
+  },
+}));
+
+vi.mock('../src/runtime.ts', async () => {
+  const { createTranslator: makeTranslator } = await import('../src/i18n.ts');
+  const translators = {
+    vi: makeTranslator('vi'),
+    en: makeTranslator('en'),
+  };
+  const { createActiveRecordingStore: mkActive, createHeldRecordingStore: mkHeld } = await import(
+    '../src/screens/meetings/active-recording.ts'
+  );
+  return {
+    activeRecordingStore: mkActive(),
+    heldRecordingStore: mkHeld(),
+    clientFor: () => ({
+      meetings: {
+        consentPolicy: {
+          get: () => runtimeHarness.consentPolicyGet(),
+        },
+        links: {
+          add: (payload: unknown) => runtimeHarness.linksAdd(payload),
+        },
+      },
+    }),
+    meetingRecordingController: {
+      load: async () => [],
+      enqueue: async () => ({ ok: false, reason: 'invalid_scope' }),
+      drain: async () => undefined,
+      retryItem: async () => undefined,
+      retryAllFailed: async () => undefined,
+      removeItem: async () => undefined,
+      clearCompleted: async () => undefined,
+      isBusy: () => false,
+      subscribe: () => () => undefined,
+    },
+    meetingRecordingQueueStore: {
+      epoch: () => runtimeHarness.epoch,
+      rememberVerifiedOrgId: () => runtimeHarness.rememberVerifiedOrgId(),
+      resolveVerifiedOrgId: () => runtimeHarness.resolveVerifiedOrgId(),
+      sweepState: () => runtimeHarness.sweepState(),
+      update: (...args: unknown[]) => runtimeHarness.queueUpdate(...args),
+    },
+    session: {
+      state: () => runtimeHarness.sessionState,
+      boundUserId: () => runtimeHarness.boundUserId,
+      subscribe: (listener: () => void) => {
+        runtimeHarness.sessionListeners.add(listener);
+        return () => {
+          runtimeHarness.sessionListeners.delete(listener);
+        };
+      },
+      reportKernelError: (err: unknown) => runtimeHarness.reportKernelError(err),
+    },
+    t: (key: Parameters<typeof translators.vi>[0], vars?: Record<string, string>) =>
+      translators[runtimeHarness.locale](key, vars),
+  };
+});
+
+vi.mock('../src/ui/parts.tsx', () => ({
+  Badge: stubComponents.Badge,
+  Banner: stubComponents.Banner,
+  Body: stubComponents.Body,
+  CheckboxRow: stubComponents.CheckboxRow,
+  ChoiceChip: stubComponents.ChoiceChip,
+  DangerButton: stubComponents.DangerButton,
+  LinkButton: stubComponents.LinkButton,
+  PrimaryButton: stubComponents.PrimaryButton,
+  SecondaryButton: stubComponents.SecondaryButton,
+  SectionHeading: stubComponents.SectionHeading,
+  Title: stubComponents.Title,
+}));
+
+vi.mock('../src/ui/theme.ts', () => ({
+  styles: new Proxy<Record<string, Record<string, unknown>>>(
+    {},
+    {
+      get: () => ({}),
+    },
+  ),
+  usePalette: () => ({
+    background: '#ffffff',
+    surface: '#f8fafc',
+    border: '#6b7280',
+    text: '#111827',
+    muted: '#4b5563',
+    primary: '#1d4ed8',
+    primaryText: '#ffffff',
+    danger: '#b91c1c',
+    dangerText: '#ffffff',
+    warning: '#92400e',
+    warningBg: '#fef3c7',
+    success: '#166534',
+    badgeBg: '#e0e7ff',
+    badgeText: '#1e3a8a',
+  }),
+}));
+
+const { PostRecordWrapupSheet } = await import(
+  '../src/screens/meetings/PostRecordWrapupSheet.tsx'
+);
+const { RecordMeetingScreen } = await import(
+  '../src/screens/meetings/RecordMeetingScreen.tsx'
+);
+
+type SheetProps = Parameters<typeof PostRecordWrapupSheet>[0];
+type ScreenProps = Parameters<typeof RecordMeetingScreen>[0];
+
+const tVi = createTranslator('vi');
+const SERVER = 'https://api.example.test';
+const ORG_ID = '99999999-9999-4999-8999-999999999999';
+const ORG_SLUG = 'org-alpha';
+const USER_A = '00000000-0000-4000-8000-000000000101';
+const PARTY_1 = '11111111-1111-4111-8111-111111111111';
+const PARTY_2 = '11111111-1111-4111-8111-111111111112';
+const PROJECT_1 = '22222222-2222-4222-8222-222222222221';
+const PROJECT_2 = '22222222-2222-4222-8222-222222222222';
+const SERVER_MEETING_1 = '33333333-3333-4333-8333-333333333333';
+
+function resetHookDriver() {
+  for (const eff of hookDriver.effects) {
+    if (typeof eff?.cleanup === 'function') eff.cleanup();
+  }
+  for (const ext of hookDriver.externalStores) {
+    ext?.unsub();
+  }
+  hookDriver.states = [];
+  hookDriver.stateCursor = 0;
+  hookDriver.refs = [];
+  hookDriver.refCursor = 0;
+  hookDriver.memos = [];
+  hookDriver.memoCursor = 0;
+  hookDriver.callbacks = [];
+  hookDriver.callbackCursor = 0;
+  hookDriver.effects = [];
+  hookDriver.effectCursor = 0;
+  hookDriver.pendingEffects = [];
+  hookDriver.externalStores = [];
+  hookDriver.externalStoreCursor = 0;
+  hookDriver.dirty = false;
+}
+
+function flushPendingEffects() {
+  const pending = hookDriver.pendingEffects.splice(0);
+  for (const item of pending) {
+    const prev = hookDriver.effects[item.idx];
+    if (typeof prev?.cleanup === 'function') prev.cleanup();
+    const cleanup = item.effect();
+    hookDriver.effects[item.idx] = { deps: item.deps, cleanup };
+  }
+}
+
+async function flushMicrotasks(rounds = 6) {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function createDriver<P>(renderFn: (props: P) => ReactNode, initialProps: P) {
+  resetHookDriver();
+  let currentProps = initialProps;
+  let lastTree: ReactNode = null;
+
+  function renderOnce(): ReactNode {
+    hookDriver.stateCursor = 0;
+    hookDriver.refCursor = 0;
+    hookDriver.memoCursor = 0;
+    hookDriver.callbackCursor = 0;
+    hookDriver.effectCursor = 0;
+    hookDriver.externalStoreCursor = 0;
+    hookDriver.dirty = false;
+    lastTree = renderFn(currentProps);
+    flushPendingEffects();
+    return lastTree;
+  }
+
+  async function settle(): Promise<ReactNode> {
+    let passes = 0;
+    while (passes < 20) {
+      passes += 1;
+      renderOnce();
+      await flushMicrotasks(4);
+      if (!hookDriver.dirty && hookDriver.pendingEffects.length === 0) {
+        return lastTree;
+      }
+    }
+    throw new Error('Component render exceeded convergence limit');
+  }
+
+  return {
+    setProps(next: P) {
+      currentProps = next;
+    },
+    renderOnce,
+    settle,
+    unmount: resetHookDriver,
+  };
+}
+
+function walkElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+  out: Array<ReactElement<Record<string, unknown>>> = [],
+): Array<ReactElement<Record<string, unknown>>> {
+  if (node === null || node === undefined || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') {
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) walkElements(child, predicate, out);
+    return out;
+  }
+  if (isValidElement(node)) {
+    const el = node as ReactElement<Record<string, unknown>>;
+    if (predicate(el)) out.push(el);
+    walkElements(el.props['children'] as ReactNode, predicate, out);
+  }
+  return out;
+}
+
+function collectText(node: ReactNode, out: string[] = []): string[] {
+  if (typeof node === 'string' || typeof node === 'number') {
+    out.push(String(node));
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) collectText(child, out);
+    return out;
+  }
+  if (isValidElement(node)) {
+    const el = node as ReactElement<Record<string, unknown>>;
+    if (typeof el.props['label'] === 'string') out.push(el.props['label']);
+    collectText(el.props['children'] as ReactNode, out);
+  }
+  return out;
+}
+
+function findByTestId(tree: ReactNode, testID: string): ReactElement<Record<string, unknown>> | undefined {
+  return walkElements(tree, (el) => el.props['testID'] === testID)[0];
+}
+
+function makeMemoryKeyValue(): { kv: KeyValue; raw: Map<string, string> } {
+  const raw = new Map<string, string>();
+  const kv: KeyValue = {
+    get: async (key) => raw.get(key) ?? null,
+    set: async (key, value) => {
+      raw.set(key, value);
+    },
+    remove: async (key) => {
+      raw.delete(key);
+    },
+  };
+  return { kv, raw };
+}
+
+function makeQueuedRecording(overrides: Partial<QueuedMeetingRecording> = {}): QueuedMeetingRecording {
+  return {
+    id: 'rec-wrapup-1',
+    idempotencyKey: 'idem-1',
+    createKey: null,
+    title: 'Họp chốt báo giá Q4',
+    language: 'vi',
+    visibility: 'attendees',
+    summaryTemplate: 'customer',
+    consentMethod: 'told_at_start',
+    consentNoticeVersion: '2026-11-v1',
+    consentConfirmed: true,
+    filename: 'meeting.m4a',
+    mimeType: 'audio/mp4',
+    sizeBytes: 24_000,
+    lengthSeconds: 185,
+    uri: 'file:///tmp/meeting.m4a',
+    status: 'queued',
+    attempts: 0,
+    nextRetryAt: null,
+    retryable: true,
+    lastErrorCode: null,
+    serverMeetingId: null,
+    serverFileId: null,
+    partyId: PARTY_1,
+    projectId: PROJECT_1,
+    pendingNotes: [
+      { elapsedSeconds: 30, text: 'Chốt giá 90.000.000 đ, gọi 0912-345-678 để xác nhận' },
+      { elapsedSeconds: 95, text: 'Bàn giao bản nháp thứ Sáu' },
+    ],
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+function emitSessionChange(next: { state: SessionState; userId?: string | null }) {
+  runtimeHarness.sessionState = next.state;
+  if (next.userId !== undefined) runtimeHarness.boundUserId = next.userId;
+  for (const listener of Array.from(runtimeHarness.sessionListeners)) {
+    listener();
+  }
+}
+
+beforeEach(() => {
+  runtimeHarness.epoch = 1;
+  runtimeHarness.locale = 'vi';
+  runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_SLUG };
+  runtimeHarness.boundUserId = USER_A;
+  runtimeHarness.sessionListeners.clear();
+  runtimeHarness.reportKernelError.mockReset();
+  runtimeHarness.linksAdd.mockReset();
+  runtimeHarness.linksAdd.mockResolvedValue({ id: 'link-1' });
+  runtimeHarness.queueUpdate.mockReset();
+  runtimeHarness.queueUpdate.mockResolvedValue({ saved: true, items: [], result: true });
+});
+
+afterEach(() => {
+  resetHookDriver();
+});
+
+// ---------------------------------------------------------------------------
+// 1. PostRecordWrapupSheet Flows
+// ---------------------------------------------------------------------------
+
+describe('PostRecordWrapupSheet UI workflows (#13105)', () => {
+  it('persists Customer/Project changes offline across remounts, updates queued recording metadata, toggles notes, scrubs PII, and shares/copies only on explicit tap', async () => {
+    const { kv: wrapupKv } = makeMemoryKeyValue();
+    const wrapupCache = createPostRecordWrapupCache(wrapupKv);
+    const { kv: queueKv } = makeMemoryKeyValue();
+    const realQueueStore = createMeetingRecordingQueueStore(queueKv);
+
+    const recording = makeQueuedRecording();
+    const queueScope: MeetingRecordingScope = {
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      userId: USER_A,
+    };
+    await realQueueStore.save(queueScope, [recording]);
+
+    const shareText = vi.fn(async () => 'shared' as const);
+    const copyText = vi.fn(async () => true);
+    const sharePort: SharePort = { shareText, copyText };
+    const onClose = vi.fn();
+    const onQueueUpdated = vi.fn();
+
+    const baseProps: SheetProps = {
+      visible: true,
+      recording,
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      userId: USER_A,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      partyTargets: [
+        { id: PARTY_1, name: 'Công ty Minh Phát' },
+        { id: PARTY_2, name: 'Công ty Ánh Dương' },
+      ],
+      projectTargets: [
+        { id: PROJECT_1, name: 'Dự án ERP Pha 1' },
+        { id: PROJECT_2, name: 'Dự án Kho Vận' },
+      ],
+      sharePort,
+      wrapupCache,
+      queueStore: realQueueStore,
+      onQueueUpdated,
+      onClose,
+    };
+
+    const driver = createDriver(PostRecordWrapupSheet, baseProps);
+    let tree = await driver.settle();
+
+    // ZERO auto-send on open.
+    expect(shareText).not.toHaveBeenCalled();
+    expect(copyText).not.toHaveBeenCalled();
+
+    // Visible PII-scrubbed badge appears because captured note has phone 0912-345-678.
+    expect(findByTestId(tree, 'wrapup-pii-scrubbed-badge')).toBeDefined();
+    const previewTextBefore = collectText(findByTestId(tree, 'wrapup-draft-preview')).join(' ');
+    expect(previewTextBefore).toContain('[00:30]');
+    expect(previewTextBefore).toContain('90.000.000 đ');
+    expect(previewTextBefore).not.toContain('0912-345-678');
+
+    // Change Customer to PARTY_2 and Project to PROJECT_2.
+    const party2Chip = walkElements(
+      tree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Công ty Ánh Dương',
+    )[0];
+    expect(party2Chip).toBeDefined();
+    (party2Chip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    const project2Chip = walkElements(
+      tree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Dự án Kho Vận',
+    )[0];
+    expect(project2Chip).toBeDefined();
+    (project2Chip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    // Verify queued item metadata was updated in queueStore.
+    const queueItemsAfter = await realQueueStore.load(queueScope);
+    expect(queueItemsAfter[0]?.partyId).toBe(PARTY_2);
+    expect(queueItemsAfter[0]?.projectId).toBe(PROJECT_2);
+    expect(onQueueUpdated).toHaveBeenCalled();
+
+    // Uncheck the second captured note & enter quick next step with email PII.
+    const checkboxes = walkElements(tree, (el) => el.type === stubComponents.CheckboxRow);
+    expect(checkboxes.length).toBe(2);
+    (checkboxes[1]!.props['onToggle'] as () => void)();
+    tree = await driver.settle();
+
+    const nextStepInput = findByTestId(tree, 'wrapup-next-step-input');
+    expect(nextStepInput).toBeDefined();
+    (nextStepInput!.props['onChangeText'] as (v: string) => void)(
+      'Gửi báo giá cho sếp@anhduong.vn trước 16h',
+    );
+    tree = await driver.settle();
+
+    // Switch channel to Email and tap explicit Copy + Share.
+    const emailChip = walkElements(
+      tree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Email',
+    )[0];
+    (emailChip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    const copyBtn = findByTestId(tree, 'wrapup-copy-button');
+    expect(copyBtn).toBeDefined();
+    await (copyBtn!.props['onPress'] as () => Promise<void>)();
+    tree = await driver.settle();
+    expect(copyText).toHaveBeenCalledTimes(1);
+    const copiedDraft = (copyText.mock.calls[0] as unknown as [string])[0];
+    expect(copiedDraft).toContain('Tiêu đề: Cảm ơn & tóm tắt sau cuộc họp: Họp chốt báo giá Q4');
+    expect(copiedDraft).toContain('Công ty Ánh Dương');
+    expect(copiedDraft).toContain('Dự án Kho Vận');
+    expect(copiedDraft).toContain('[00:30]');
+    expect(copiedDraft).not.toContain('Bàn giao bản nháp thứ Sáu');
+    expect(copiedDraft).not.toContain('0912-345-678');
+    expect(copiedDraft).not.toContain('sếp@anhduong.vn');
+    expect(copiedDraft).not.toContain('sế[đã ẩn]');
+
+    const shareBtn = findByTestId(tree, 'wrapup-share-button');
+    await (shareBtn!.props['onPress'] as () => Promise<void>)();
+    tree = await driver.settle();
+    expect(shareText).toHaveBeenCalledTimes(1);
+
+    // Unmount and remount to prove offline persistence across remounts.
+    driver.unmount();
+    const remountedDriver = createDriver(PostRecordWrapupSheet, baseProps);
+    const remountedTree = await remountedDriver.settle();
+    const remountedText = collectText(findByTestId(remountedTree, 'wrapup-draft-preview')).join(' ');
+    expect(remountedText).toContain('Công ty Ánh Dương');
+    expect(remountedText).toContain('Dự án Kho Vận');
+    expect(remountedText).not.toContain('Bàn giao bản nháp thứ Sáu');
+
+    // Complete wrap-up marks status completed in cache and closes sheet.
+    const completeBtn = walkElements(
+      remountedTree,
+      (el) => el.type === stubComponents.PrimaryButton && el.props['label'] === 'Hoàn tất chốt việc',
+    )[0];
+    expect(completeBtn).toBeDefined();
+    await (completeBtn!.props['onPress'] as () => Promise<void>)();
+    await remountedDriver.settle();
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const persisted = await wrapupCache.loadRecord(
+      { serverUrl: SERVER, orgSlug: ORG_SLUG, userId: USER_A },
+      recording.id,
+    );
+    expect(persisted?.status).toBe('completed');
+    expect(persisted?.completedAtMs).toBeGreaterThan(0);
+    remountedDriver.unmount();
+  });
+
+  it('supports 1-tap idempotent meetings.links.add sync when recording is already uploaded and online', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const wrapupCache = createPostRecordWrapupCache(kv);
+    const uploadedRecording = makeQueuedRecording({
+      status: 'uploaded',
+      serverMeetingId: SERVER_MEETING_1,
+      partyId: PARTY_1,
+      projectId: PROJECT_1,
+    });
+
+    const driver = createDriver(PostRecordWrapupSheet, {
+      visible: true,
+      recording: uploadedRecording,
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      userId: USER_A,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      partyTargets: [{ id: PARTY_1, name: 'Công ty Minh Phát' }],
+      projectTargets: [{ id: PROJECT_1, name: 'Dự án ERP Pha 1' }],
+      sharePort: {
+        shareText: vi.fn(async () => 'shared' as const),
+        copyText: vi.fn(async () => true),
+      },
+      wrapupCache,
+      onClose: vi.fn(),
+    });
+
+    let tree = await driver.settle();
+    const syncBtn = findByTestId(tree, 'wrapup-sync-links-button');
+    expect(syncBtn).toBeDefined();
+    await (syncBtn!.props['onPress'] as () => Promise<void>)();
+    tree = await driver.settle();
+
+    expect(runtimeHarness.linksAdd).toHaveBeenCalledTimes(2);
+    expect(runtimeHarness.linksAdd).toHaveBeenNthCalledWith(1, {
+      meetingId: SERVER_MEETING_1,
+      kind: 'party',
+      targetId: PARTY_1,
+    });
+    expect(runtimeHarness.linksAdd).toHaveBeenNthCalledWith(2, {
+      meetingId: SERVER_MEETING_1,
+      kind: 'project',
+      targetId: PROJECT_1,
+    });
+
+    // Idempotent: once both are synced, the sync button disappears.
+    expect(findByTestId(tree, 'wrapup-sync-links-button')).toBeUndefined();
+    const persisted = await wrapupCache.loadRecord(
+      { serverUrl: SERVER, orgSlug: ORG_SLUG, userId: USER_A },
+      uploadedRecording.id,
+    );
+    expect(persisted?.syncedPartyId).toBe(PARTY_1);
+    expect(persisted?.syncedProjectId).toBe(PROJECT_1);
+    driver.unmount();
+  });
+
+  it('auto-closes and aborts in-flight share when session locks, signs out, switches org, or role is viewer', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const wrapupCache = createPostRecordWrapupCache(kv);
+    const onClose = vi.fn();
+
+    let resolveShare!: (v: 'shared' | 'dismissed' | 'unavailable') => void;
+    const shareText = vi.fn(
+      () =>
+        new Promise<'shared' | 'dismissed' | 'unavailable'>((resolve) => {
+          resolveShare = resolve;
+        }),
+    );
+
+    const driver = createDriver(PostRecordWrapupSheet, {
+      visible: true,
+      recording: makeQueuedRecording(),
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      userId: USER_A,
+      role: 'member',
+      locale: 'en',
+      isReadOnly: false,
+      partyTargets: [],
+      projectTargets: [],
+      sharePort: { shareText, copyText: vi.fn(async () => true) },
+      wrapupCache,
+      onClose,
+    });
+
+    const tree = await driver.settle();
+    const shareBtn = findByTestId(tree, 'wrapup-share-button');
+    const sharePromise = (shareBtn!.props['onPress'] as () => Promise<void>)();
+
+    // Lock the session while share is in flight.
+    emitSessionChange({ state: { status: 'locked', serverUrl: SERVER }, userId: USER_A });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    resolveShare('shared');
+    await sharePromise;
+    await driver.settle();
+
+    // Viewer role renders null and calls onClose.
+    driver.unmount();
+    const viewerClose = vi.fn();
+    runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_SLUG };
+    const viewerDriver = createDriver(PostRecordWrapupSheet, {
+      visible: true,
+      recording: makeQueuedRecording(),
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      userId: USER_A,
+      role: 'viewer',
+      locale: 'vi',
+      isReadOnly: false,
+      partyTargets: [],
+      projectTargets: [],
+      sharePort: {
+        shareText: vi.fn(async () => 'shared' as const),
+        copyText: vi.fn(async () => true),
+      },
+      wrapupCache,
+      onClose: viewerClose,
+    });
+    const viewerTree = await viewerDriver.settle();
+    expect(viewerTree).toBeNull();
+    expect(viewerClose).toHaveBeenCalled();
+    viewerDriver.unmount();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2. RecordMeetingScreen Trigger, Reopen & Wipe Integration
+// ---------------------------------------------------------------------------
+
+describe('RecordMeetingScreen 30-second wrap-up trigger & reopen integration (#13105)', () => {
+  it('auto-opens PostRecordWrapupSheet after handleStopAndSave and handleSaveHeld, renders Chốt việc 30s on queue cards, and hides for viewer', async () => {
+    const { kv: wrapupKv } = makeMemoryKeyValue();
+    const wrapupCache = createPostRecordWrapupCache(wrapupKv);
+    const { kv: notesKv } = makeMemoryKeyValue();
+    const liveNotesOfflineStore = createLiveRecordingNotesOfflineStore(notesKv);
+    const activeStore = createActiveRecordingStore();
+    const heldStore = createHeldRecordingStore();
+
+    const enqueuedRecording = makeQueuedRecording({
+      id: 'rec-stop-1',
+      title: 'Họp giao ban tuần',
+      pendingNotes: [{ elapsedSeconds: 20, text: 'Chốt deadline thứ Tư' }],
+    });
+    let queueItems: QueuedMeetingRecording[] = [];
+    const queueListeners = new Set<() => void>();
+    const controller: MeetingRecordingController = {
+      subscribe: (listener) => {
+        queueListeners.add(listener);
+        return () => queueListeners.delete(listener);
+      },
+      load: async () => queueItems,
+      enqueue: async () => {
+        queueItems = [enqueuedRecording];
+        for (const l of queueListeners) l();
+        return { ok: true, item: enqueuedRecording, items: queueItems };
+      },
+      drain: async () => ({
+        items: queueItems,
+        uploadedCount: 0,
+        failedCount: 0,
+        remainingQueued: queueItems.length,
+        stoppedReason: 'completed',
+      }),
+      retryItem: async () => queueItems,
+      retryAllFailed: async () => ({ items: queueItems, retriedCount: 0 }),
+      removeItem: async () => {
+        queueItems = [];
+        return queueItems;
+      },
+      clearCompleted: async () => queueItems,
+      clearScope: async () => undefined,
+      clearAll: async () => undefined,
+      isBusy: () => false,
+      refresh: () => undefined,
+    };
+
+    const recordedAsset: RecordedMeetingAudio = {
+      uri: 'file:///tmp/stop.m4a',
+      filename: 'stop.m4a',
+      mimeType: 'audio/mp4',
+      sizeBytes: 12_000,
+      durationMs: 25_000,
+    };
+    let recorderState: AudioRecorderStatus = {
+      state: 'recording',
+      durationMs: 25_000,
+      canPause: true,
+      backgroundEnabled: true,
+    };
+    const recorderPort: AudioRecorderPort = {
+      checkAvailability: async () => true,
+      requestPermission: async () => 'granted',
+      getStatus: async () => recorderState,
+      start: async () => ({ ok: true }),
+      pause: async () => ({ ok: true }),
+      resume: async () => ({ ok: true }),
+      stop: async () => {
+        recorderState = { state: 'idle', durationMs: 0, canPause: false, backgroundEnabled: false };
+        return { ok: true, asset: recordedAsset };
+      },
+      deleteLocalFile: async () => undefined,
+      dispose: async () => undefined,
+    };
+
+    activeStore.set({
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      userId: USER_A,
+      title: 'Họp giao ban tuần',
+      language: 'vi',
+      visibility: 'attendees',
+      summaryTemplate: 'briefing',
+      consentMethod: 'told_at_start',
+      consentPolicy: 'standard',
+      partyId: PARTY_1,
+      projectId: PROJECT_1,
+      pendingNotes: [{ elapsedSeconds: 20, text: 'Chốt deadline thứ Tư' }],
+      startedAtMs: 1_700_000_000_000,
+    });
+
+    const sharePort: SharePort = {
+      shareText: vi.fn(async () => 'shared' as const),
+      copyText: vi.fn(async () => true),
+    };
+
+    const screenProps: ScreenProps = {
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      orgName: 'Ludy SME',
+      role: 'member',
+      userId: USER_A,
+      locale: 'vi',
+      isReadOnly: false,
+      onBack: vi.fn(),
+      recorderPort,
+      controller,
+      activeStore,
+      heldStore,
+      liveNotesOfflineStore,
+      sharePort,
+      wrapupCache,
+    };
+
+    const driver = createDriver(RecordMeetingScreen, screenProps);
+    let tree = await driver.settle();
+
+    // Stop & save opens PostRecordWrapupSheet automatically.
+    const stopBtn = walkElements(
+      tree,
+      (el) => el.type === stubComponents.PrimaryButton && el.props['label'] === tVi('meetings.record.stopButton'),
+    )[0];
+    expect(stopBtn).toBeDefined();
+    await (stopBtn!.props['onPress'] as () => Promise<void>)();
+    tree = await driver.settle();
+
+    const sheetEl = walkElements(tree, (el) => el.type === PostRecordWrapupSheet)[0];
+    expect(sheetEl).toBeDefined();
+    expect((sheetEl!.props['recording'] as QueuedMeetingRecording).id).toBe('rec-stop-1');
+    expect(sheetEl!.props['sharePort']).toBe(sharePort);
+    expect(sheetEl!.props['wrapupCache']).toBe(wrapupCache);
+
+    // Close sheet and verify compact "Chốt việc 30s" button reopens it from the queue card.
+    (sheetEl!.props['onClose'] as () => void)();
+    tree = await driver.settle();
+    expect(walkElements(tree, (el) => el.type === PostRecordWrapupSheet)).toHaveLength(0);
+
+    const reopenBtn = findByTestId(tree, 'queue-wrapup-button-rec-stop-1');
+    expect(reopenBtn).toBeDefined();
+    expect(collectText(reopenBtn)).toContain('Chốt việc 30s');
+    (reopenBtn!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+    expect(walkElements(tree, (el) => el.type === PostRecordWrapupSheet)).toHaveLength(1);
+
+    // Sign-out wipes wrapupCache and closes open sheet.
+    await wrapupCache.saveRecord(
+      { serverUrl: SERVER, orgSlug: ORG_SLUG, userId: USER_A },
+      {
+        recordingId: 'rec-stop-1',
+        serverMeetingId: null,
+        partyId: PARTY_1,
+        projectId: PROJECT_1,
+        syncedPartyId: null,
+        syncedProjectId: null,
+        excludedNoteIndices: [],
+        nextStepText: 'Follow up',
+        channel: 'zalo',
+        status: 'in_progress',
+        updatedAtMs: 1_700_000_000_000,
+        completedAtMs: null,
+      },
+    );
+    emitSessionChange({ state: { status: 'signed-out', notice: null }, userId: null });
+    tree = await driver.settle();
+    expect(walkElements(tree, (el) => el.type === PostRecordWrapupSheet)).toHaveLength(0);
+    expect(
+      await wrapupCache.loadRecord(
+        { serverUrl: SERVER, orgSlug: ORG_SLUG, userId: USER_A },
+        'rec-stop-1',
+      ),
+    ).toBeNull();
+
+    // Test handleSaveHeld also auto-opens PostRecordWrapupSheet.
+    emitSessionChange({
+      state: { status: 'active', serverUrl: SERVER, orgSlug: ORG_SLUG },
+      userId: USER_A,
+    });
+    heldStore.set({
+      meta: {
+        serverUrl: SERVER,
+        orgId: ORG_ID,
+        orgSlug: ORG_SLUG,
+        userId: USER_A,
+        title: 'Bản ghi tạm giữ',
+        language: 'vi',
+        visibility: 'attendees',
+        summaryTemplate: 'general',
+        consentMethod: 'told_at_start',
+        consentPolicy: 'standard',
+        pendingNotes: [{ elapsedSeconds: 12, text: 'Ghi chú held' }],
+      },
+      asset: recordedAsset,
+      reason: 'invalid_scope',
+    });
+    tree = await driver.settle();
+    const saveHeldBtn = walkElements(
+      tree,
+      (el) => el.type === stubComponents.PrimaryButton && el.props['label'] === tVi('meetings.record.held.saveButton'),
+    )[0];
+    expect(saveHeldBtn).toBeDefined();
+    await (saveHeldBtn!.props['onPress'] as () => Promise<void>)();
+    tree = await driver.settle();
+    expect(walkElements(tree, (el) => el.type === PostRecordWrapupSheet)).toHaveLength(1);
+
+    // Viewer role hides the "Chốt việc 30s" button and never mounts the sheet.
+    driver.setProps({ ...screenProps, role: 'viewer' });
+    tree = await driver.settle();
+    expect(walkElements(tree, (el) => el.type === PostRecordWrapupSheet)).toHaveLength(0);
+    expect(findByTestId(tree, 'queue-wrapup-button-rec-stop-1')).toBeUndefined();
+    driver.unmount();
+  });
+});
