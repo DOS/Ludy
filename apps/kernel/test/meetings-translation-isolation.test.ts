@@ -541,6 +541,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_supplier_disbursement.sql',
       // #12738 (Slice 1B open-core AiMeter commercial overage): org_purge restates the full table list adding ludy_kernel.ai_overage_event in v_kernel_first ahead of ludy_kernel.ai_step, preserving the meetings translation policy intact.
       'ludy_kernel_billing_ai_overage.sql',
+      // #13039 (eSign Wave 54A Slice 189): org_purge restates the full table list adding ludy_sign.envelope_post_seal_state ahead of ludy_sign.envelope, preserving the meetings translation policy intact.
+      'ludy_kernel_org_purge_post_seal_state.sql',
     ]);
   });
 });

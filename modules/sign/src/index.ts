@@ -464,6 +464,11 @@ export {
   type SignChangeRequestSummarySource,
 } from './change-requests.ts';
 export {
+  inferDeterministicContractDirection,
+  signPostSealCommands,
+  signPostSealQueries,
+} from './post-seal.ts';
+export {
   mapClosedBulkErrorCode,
   signBulkCommands,
   signBulkQueries,

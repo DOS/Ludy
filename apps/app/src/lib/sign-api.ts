@@ -200,6 +200,11 @@ import {
   type SignEnvelopeChangeRequestsListResult,
   type SignEnvelopeChangeRequestsSummarizeResult,
   type SignPostSealDraftResult,
+  type SignPostSealGetResult,
+  type SignPostSealPendingListInput,
+  type SignPostSealPendingListResult,
+  type SignPostSealRecordActionInput,
+  type SignPostSealRecordActionResult,
   type SignPublicBranding,
   type SignPublicDepositNoticeResult,
   type SignPublicDepositSummary,
@@ -2135,6 +2140,15 @@ export const signApi = {
     client.sign.deposit.clear({ envelopeId }),
   draftPostSealSummary: (envelopeId: string, language?: 'vi' | 'en') =>
     client.sign.ai.post_seal_draft({ envelopeId, ...(language ? { language } : {}) }),
+  getPostSealState: (envelopeId: string): Promise<SignPostSealGetResult> =>
+    client.sign.post_seal.get({ envelopeId }),
+  recordPostSealAction: (input: SignPostSealRecordActionInput): Promise<SignPostSealRecordActionResult> =>
+    client.sign.post_seal.record_action({
+      ...input,
+      idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+    }),
+  listPendingPostSeal: (input: SignPostSealPendingListInput = {}): Promise<SignPostSealPendingListResult> =>
+    client.sign.post_seal.pending_list(input),
   checkIntake: (input: { templateId?: string; envelopeId?: string; language?: 'vi' | 'en' }) =>
     client.sign.ai.intake_check({ ...input, language: input.language ?? 'vi' }),
   getDossierReadiness: (input: SignDossierFilterInput = {}) =>

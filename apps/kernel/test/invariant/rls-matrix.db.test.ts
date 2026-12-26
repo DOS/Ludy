@@ -687,6 +687,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.envelope_folder', () => 'false'], // Envelope-to-folder assignment (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.envelope_installment', () => 'false'], // Multi-installment payment schedule row (#7829 Wave 4 Slice 30); user or system context only, agent reads none.
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
+  ['ludy_sign.envelope_post_seal_state', () => 'false'], // Persistent post-seal handoff state ledger (#13039 Wave 54A Slice 189); user or system context only, agent reads none.
   ['ludy_sign.envelope_star', () => 'false'], // Per-member starred envelope state (#7358 / #7353 Slice 15a); read in a user context only, agent reads none.
   ['ludy_sign.folder', () => 'false'], // Per-org eSign folder (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
@@ -13061,6 +13062,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           clause_excerpt: 'Section 4.2 payment terms',
           comment: 'RLS matrix clause change request',
           status: 'open',
+        },
+      };
+    },
+  },
+  // eSign Wave 54A Slice 189 (#13039): persistent post-seal handoff ledger row bound to an envelope; user or system context only, agent reads none.
+  'ludy_sign.envelope_post_seal_state': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          envelope_id: envelope.id,
+          contract_direction: 'revenue',
+          ops_status: 'pending',
+          updated_by: o.owner,
         },
       };
     },

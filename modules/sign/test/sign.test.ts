@@ -386,6 +386,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'envelope_installment',
       'envelope_obligation',
       'envelope_page_text',
+      'envelope_post_seal_state',
       'envelope_star',
       'field',
       'folder',

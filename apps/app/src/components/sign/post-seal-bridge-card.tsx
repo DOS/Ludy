@@ -707,6 +707,40 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
     enabled: eligible,
   });
 
+  const postSealStateQuery = useQuery({
+    queryKey: ['sign', 'post-seal-state', envelope.id],
+    queryFn: () => signApi.getPostSealState(envelope.id),
+    enabled: eligible,
+    retry: false,
+  });
+
+  const recordPostSealMutation = useMutation({
+    mutationFn: (patch: {
+      contractDirection?: 'revenue' | 'expense' | 'internal';
+      salesInvoiceDraftId?: string | null;
+      expenseBillRefId?: string | null;
+      projectId?: string | null;
+      crmSyncedAt?: string | null;
+      opsStatus?: 'pending' | 'completed' | 'skipped';
+    }) =>
+      signApi.recordPostSealAction({
+        envelopeId: envelope.id,
+        ...patch,
+      }),
+    onSuccess: (res) => {
+      queryClient.setQueryData(['sign', 'post-seal-state', envelope.id], res);
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelope.id] });
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  const postSealState = postSealStateQuery.data?.state ?? null;
+  const contractDirection = postSealState?.contractDirection ?? 'revenue';
+  const persistedInvoiceDraftId = postSealState?.salesInvoiceDraftId ?? null;
+  const persistedProjectId = postSealState?.projectId ?? null;
+  const opsStatus = postSealState?.opsStatus ?? 'pending';
+  const isStandalone = envelope.sourceKind === 'standalone';
+
   const quoteQuery = useQuery({
     ...orpc.crm.quotes.get.queryOptions({ input: { quoteId: envelope.sourceId ?? '' } }),
     enabled: eligible && hasCrm && envelope.sourceKind === 'crm_quote' && Boolean(envelope.sourceId),
@@ -827,6 +861,9 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       orderSentRef.current = null;
       setInvoiceNotice({ kind: 'created', skippedLines: res.skipped });
       toast(t('invoiceFromOrderToast'));
+      if (res.draft?.id) {
+        recordPostSealMutation.mutate({ salesInvoiceDraftId: res.draft.id });
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
     },
@@ -868,6 +905,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       if (res.orderId) {
         setAcceptedOrder({ id: res.orderId, number: res.orderNumber });
       }
+      recordPostSealMutation.mutate({ crmSyncedAt: new Date().toISOString() });
       toast(t('quoteAcceptedToast', { orderNumber: res.orderNumber ?? '' }));
       await queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
       await queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
@@ -924,6 +962,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       return { moved, syncFailed: null };
     },
     onSuccess: (res) => {
+      recordPostSealMutation.mutate({ crmSyncedAt: new Date().toISOString() });
       if (res.syncFailed) {
         toast(t('moveSucceededSyncFailedToast'), 'error');
       } else {
@@ -1044,7 +1083,13 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
 
   const protocolCurrencyUnsupported = contractCurrency !== 'VND';
   const protocolCurrencyNoteId = `${idPrefix}-protocol-currency-unsupported-note`;
+  const isExpenseContract = isStandalone && contractDirection === 'expense';
+  const invoiceAlreadyCreated = Boolean(persistedInvoiceDraftId);
+  const projectAlreadyCreated = Boolean(persistedProjectId || createdProject);
+  const resolvedProjectId = persistedProjectId ?? createdProject?.projectId ?? null;
   const invoiceButtonDisabled =
+    invoiceAlreadyCreated ||
+    isExpenseContract ||
     sourceStateLoadingOrMissing ||
     invoiceCurrencyUnsupported ||
     (requiresOrderHandoff && !linkedConfirmedOrderId);
@@ -1066,12 +1111,71 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       <CardHeader className="pb-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-sm">{t('title')}</CardTitle>
-          <Badge variant="success">{t('sealedBadge')}</Badge>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {opsStatus === 'completed' ? (
+              <Badge variant="success" data-testid="post-seal-ops-completed-badge">
+                {t('opsStatusCompletedBadge')}
+              </Badge>
+            ) : opsStatus === 'skipped' ? (
+              <Badge variant="secondary" data-testid="post-seal-ops-skipped-badge">
+                {t('opsStatusSkippedBadge')}
+              </Badge>
+            ) : null}
+            <Badge variant="success">{t('sealedBadge')}</Badge>
+          </div>
         </div>
         <CardDescription className="text-xs">{t('subtitle')}</CardDescription>
       </CardHeader>
 
       <CardContent className="space-y-3 text-xs">
+        {isStandalone ? (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/10 p-2"
+            data-testid="post-seal-direction-toggle"
+          >
+            <span className="font-medium text-muted-foreground">{t('directionLabel')}</span>
+            <div className="inline-flex rounded-md border border-border bg-background p-0.5" role="group" aria-label={t('directionLabel')}>
+              <Button
+                type="button"
+                size="sm"
+                variant={contractDirection === 'revenue' ? 'default' : 'ghost'}
+                className="min-h-11 px-3 text-xs"
+                disabled={!canEdit || recordPostSealMutation.isPending}
+                aria-pressed={contractDirection === 'revenue'}
+                onClick={() => {
+                  if (contractDirection !== 'revenue') {
+                    recordPostSealMutation.mutate(
+                      { contractDirection: 'revenue' },
+                      { onSuccess: () => toast(t('directionUpdatedToast')) },
+                    );
+                  }
+                }}
+                data-testid="post-seal-direction-revenue-btn"
+              >
+                {t('directionRevenueOption')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={contractDirection === 'expense' ? 'default' : 'ghost'}
+                className="min-h-11 px-3 text-xs"
+                disabled={!canEdit || recordPostSealMutation.isPending}
+                aria-pressed={contractDirection === 'expense'}
+                onClick={() => {
+                  if (contractDirection !== 'expense') {
+                    recordPostSealMutation.mutate(
+                      { contractDirection: 'expense' },
+                      { onSuccess: () => toast(t('directionUpdatedToast')) },
+                    );
+                  }
+                }}
+                data-testid="post-seal-direction-expense-btn"
+              >
+                {t('directionExpenseOption')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
         <dl className="space-y-1.5 rounded-md border border-border bg-muted/20 p-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <dt className="text-muted-foreground">{t('contractTotalLabel')}</dt>
@@ -1149,18 +1253,26 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               <ErrorText>{errorMessage(orderInvoiceMutation.error)}</ErrorText>
             ) : null}
 
-            {invoiceNotice ? (
+            {isExpenseContract ? (
+              <p className="text-muted-foreground" data-testid="post-seal-expense-finance-hint">
+                {t('directionExpenseFinanceHint')}
+              </p>
+            ) : null}
+
+            {invoiceNotice || persistedInvoiceDraftId ? (
               <div className="rounded-md border border-border bg-muted/20 p-2.5" data-testid="post-seal-invoice-link-box">
                 <p className="text-foreground">
-                  {invoiceNotice.kind === 'already_invoiced'
-                    ? t('orderAlreadyInvoicedToast')
-                    : invoiceNotice.kind === 'nothing_to_invoice'
-                      ? t('orderNothingToInvoiceToast')
-                      : invoiceNotice.kind === 'pricing_created'
-                        ? t('pricingDraftCreatedToast')
-                        : t('invoiceFromOrderToast')}
+                  {invoiceNotice
+                    ? invoiceNotice.kind === 'already_invoiced'
+                      ? t('orderAlreadyInvoicedToast')
+                      : invoiceNotice.kind === 'nothing_to_invoice'
+                        ? t('orderNothingToInvoiceToast')
+                        : invoiceNotice.kind === 'pricing_created'
+                          ? t('pricingDraftCreatedToast')
+                          : t('invoiceFromOrderToast')
+                    : t('persistedInvoiceCreatedNote')}
                 </p>
-                {invoiceNotice.skippedLines.length > 0 ? (
+                {invoiceNotice && invoiceNotice.skippedLines.length > 0 ? (
                   <p className="mt-1 text-muted-foreground" data-testid="post-seal-skipped-lines">
                     {t('skippedLinesNote', { lines: invoiceNotice.skippedLines.join(', ') })}
                   </p>
@@ -1197,6 +1309,51 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                     {t('pricingSuggestedDueDate', { date: aiDraft.suggestedDueDate })}
                   </p>
                 ) : null}
+                {isStandalone && aiDraft.contractDirection ? (
+                  <div className="space-y-1 border-t border-border/60 pt-1.5" data-testid="post-seal-vy-direction-box">
+                    <p className="font-medium text-foreground">
+                      {t('vyDirectionLabel', {
+                        direction:
+                          aiDraft.contractDirection === 'expense'
+                            ? t('directionExpenseOption')
+                            : aiDraft.contractDirection === 'internal'
+                              ? t('directionInternalOption')
+                              : t('directionRevenueOption'),
+                      })}
+                    </p>
+                    {aiDraft.directionRationale ? (
+                      <p className="text-muted-foreground">{aiDraft.directionRationale}</p>
+                    ) : null}
+                    {aiDraft.directionQuoteExcerpt && aiDraft.directionPageNumber ? (
+                      <p className="italic text-muted-foreground" data-testid="post-seal-vy-direction-quote">
+                        {t('vyDirectionQuote', {
+                          page: String(aiDraft.directionPageNumber),
+                          quote: aiDraft.directionQuoteExcerpt,
+                        })}
+                      </p>
+                    ) : null}
+                    {canEdit && aiDraft.contractDirection !== contractDirection ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11"
+                        disabled={recordPostSealMutation.isPending}
+                        onClick={() => {
+                          if (aiDraft.contractDirection) {
+                            recordPostSealMutation.mutate(
+                              { contractDirection: aiDraft.contractDirection },
+                              { onSuccess: () => toast(t('directionUpdatedToast')) },
+                            );
+                          }
+                        }}
+                        data-testid="post-seal-vy-direction-apply-btn"
+                      >
+                        {t('vyDirectionApplyButton')}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
               </ProposalSurface>
             ) : null}
 
@@ -1214,7 +1371,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aiDraft={aiDraft}
                 vyPending={vyDraftMutation.isPending}
                 onRequestVyDraft={() => vyDraftMutation.mutate()}
-                onDraftCreated={() => setInvoiceNotice({ kind: 'pricing_created', skippedLines: [] })}
+                onDraftCreated={(draftId) => {
+                  setInvoiceNotice({ kind: 'pricing_created', skippedLines: [] });
+                  recordPostSealMutation.mutate({ salesInvoiceDraftId: draftId });
+                }}
               />
             ) : null}
           </div>
@@ -1232,6 +1392,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 size="sm"
                 variant={hasFinance ? 'outline' : 'default'}
                 className="min-h-11"
+                disabled={projectAlreadyCreated}
                 onClick={() => setProjectDialogOpen(true)}
                 data-testid="post-seal-create-project-btn"
               >
@@ -1239,17 +1400,19 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               </Button>
             </div>
 
-            {createdProject ? (
+            {resolvedProjectId ? (
               <div className="rounded-md border border-border bg-muted/20 p-2.5" data-testid="post-seal-project-link-box">
                 <p className="text-foreground">
-                  {t('projectCreatedNotice', {
-                    name: createdProject.projectName,
-                    count: String(createdProject.taskCount),
-                  })}
+                  {createdProject
+                    ? t('projectCreatedNotice', {
+                        name: createdProject.projectName,
+                        count: String(createdProject.taskCount),
+                      })
+                    : t('persistedProjectCreatedNote')}
                 </p>
                 <Link
                   to="/$slug/projects/$id"
-                  params={{ slug, id: createdProject.projectId }}
+                  params={{ slug, id: resolvedProjectId }}
                   className="mt-1 inline-flex min-h-11 items-center font-medium text-link underline"
                   data-testid="post-seal-open-project-link"
                 >
@@ -1271,7 +1434,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               aiDraft={aiDraft}
               vyPending={vyDraftMutation.isPending}
               onRequestVyDraft={() => vyDraftMutation.mutate()}
-              onProjectCreated={(created) => setCreatedProject(created)}
+              onProjectCreated={(created) => {
+                setCreatedProject(created);
+                recordPostSealMutation.mutate({ projectId: created.projectId });
+              }}
             />
           </div>
         ) : null}
@@ -1424,6 +1590,63 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 ) : null}
               </div>
             ) : null}
+          </div>
+        ) : null}
+        {canEdit ? (
+          <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2.5" data-testid="post-seal-ops-status-actions">
+            {opsStatus === 'pending' ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  disabled={recordPostSealMutation.isPending}
+                  onClick={() =>
+                    recordPostSealMutation.mutate(
+                      { opsStatus: 'completed' },
+                      { onSuccess: () => toast(t('opsStatusUpdatedToast')) },
+                    )
+                  }
+                  data-testid="post-seal-ops-complete-btn"
+                >
+                  {t('opsMarkCompletedButton')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="min-h-11"
+                  disabled={recordPostSealMutation.isPending}
+                  onClick={() =>
+                    recordPostSealMutation.mutate(
+                      { opsStatus: 'skipped' },
+                      { onSuccess: () => toast(t('opsStatusUpdatedToast')) },
+                    )
+                  }
+                  data-testid="post-seal-ops-skip-btn"
+                >
+                  {t('opsSkipButton')}
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11"
+                disabled={recordPostSealMutation.isPending}
+                onClick={() =>
+                  recordPostSealMutation.mutate(
+                    { opsStatus: 'pending' },
+                    { onSuccess: () => toast(t('opsStatusUpdatedToast')) },
+                  )
+                }
+                data-testid="post-seal-ops-reopen-btn"
+              >
+                {t('opsReopenButton')}
+              </Button>
+            )}
           </div>
         ) : null}
       </CardContent>
