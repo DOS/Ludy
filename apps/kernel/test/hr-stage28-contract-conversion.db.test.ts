@@ -1274,6 +1274,61 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     );
     expect(globalHubCleared.summary.totalActionable).toBe(0);
 
+    // Global renew_contract and convert_contract addenda also store English summaries without VN Art. 20 copy.
+    const globalFixedEmp = await globalOrg.exec<HrWritten>(globalOrg.owner, 'hr.payroll.employee.add', {
+      displayName: 'Sam Global Fixed',
+      jobTitle: 'Product Designer',
+      employment: {
+        effectiveFrom: addCalendarDaysIso(today, -370)!,
+        contractType: 'fixed_term',
+        contractEndOn: addCalendarDaysIso(today, -5)!,
+        fixedTermSequence: 1,
+        region: 'I',
+        baseWage: '7000.00',
+        payFunction: 'admin',
+      },
+    });
+    const globalRenewRes = await globalOrg.exec<HrContractOneClickConvertResult>(
+      globalOrg.admin,
+      'hr.contract.one_click_convert',
+      {
+        items: [
+          {
+            employeeId: globalFixedEmp.employeeId!,
+            mode: 'renew_contract',
+            contractType: 'fixed_term',
+            termMonths: 12,
+          },
+        ],
+      },
+    );
+    const { rows: globalRenewAddendums } = await adminPool.query<{ change_summary: string }>(
+      `SELECT change_summary FROM ludy_hr.contract_addendum WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, globalRenewRes.results[0]!.addendumId],
+    );
+    expect(globalRenewAddendums[0]!.change_summary).toContain('Renewed fixed-term contract');
+    expect(globalRenewAddendums[0]!.change_summary).not.toContain('Gia hạn hợp đồng');
+
+    const globalIndefRes = await globalOrg.exec<HrContractOneClickConvertResult>(
+      globalOrg.admin,
+      'hr.contract.one_click_convert',
+      {
+        items: [
+          {
+            employeeId: globalFixedEmp.employeeId!,
+            mode: 'convert_contract',
+            effectiveFrom: addCalendarDaysIso(today, 1)!,
+          },
+        ],
+      },
+    );
+    const { rows: globalIndefAddendums } = await adminPool.query<{ change_summary: string }>(
+      `SELECT change_summary FROM ludy_hr.contract_addendum WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, globalIndefRes.results[0]!.addendumId],
+    );
+    expect(globalIndefAddendums[0]!.change_summary).toContain('Converted to indefinite-term contract');
+    expect(globalIndefAddendums[0]!.change_summary).not.toContain('Điều 20');
+
     // (c) VN org with probation_role_tier = NULL still enforces existing VN Art. 25 'other' 6-day cap (no regression).
     const vnStart = addCalendarDaysIso(today, -20)!;
     const vnProbationEndOn = addCalendarDaysIso(today, 9)!;

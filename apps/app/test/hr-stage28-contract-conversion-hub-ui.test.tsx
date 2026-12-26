@@ -316,8 +316,22 @@ describe('HR Stage 28A S28-2 Contract Conversion Hub UI (#8749)', () => {
     expect(globalHtml).not.toContain('data-testid="hr-contract-conversion-art25-badge"');
 
     const globalExtendSheet = buildOneClickSheetState(globalItem, 'extend_probation', '2026-05-15');
-    expect(globalExtendSheet.extendedUntil).toBe('2026-05-17');
+    expect(globalExtendSheet.effectiveFrom).toBe('2026-05-15');
+    expect(globalExtendSheet.extendedUntil).toBe('2026-05-22');
     expect(getOneClickSheetValidation(globalExtendSheet).confirmDisabled).toBe(false);
+
+    // Overdue by >7 days: uncapped Global rows must anchor extendedUntil from today, never backdating effectiveFrom.
+    const longOverdueGlobalItem = {
+      ...globalItem,
+      effectiveFrom: '2026-01-01',
+      probationEndOn: '2026-03-31',
+      daysDelta: -45,
+    };
+    const longOverdueSheet = buildOneClickSheetState(longOverdueGlobalItem, 'extend_probation', '2026-05-15');
+    expect(longOverdueSheet.effectiveFrom).toBe('2026-05-15');
+    expect(longOverdueSheet.extendedUntil).toBe('2026-05-22');
+    expect(longOverdueSheet.extendedUntil > '2026-05-15').toBe(true);
+    expect(getOneClickSheetValidation(longOverdueSheet).confirmDisabled).toBe(false);
   });
 
   it('builds compliant sheet state and oneClickConvert payloads across modes', () => {

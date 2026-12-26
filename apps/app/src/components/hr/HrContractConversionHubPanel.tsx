@@ -169,7 +169,11 @@ export function buildOneClickSheetState(
     ) {
       extendedUntil = item.maxProbationExtendedUntil;
     } else if (item.probationEndOn !== null) {
-      extendedUntil = addCalendarDaysIso(item.probationEndOn, 7) ?? todayVn;
+      const baseDate =
+        item.probationCapDays === null && todayVn > item.probationEndOn
+          ? todayVn
+          : item.probationEndOn;
+      extendedUntil = addCalendarDaysIso(baseDate, 7) ?? todayVn;
     } else {
       extendedUntil = addCalendarDaysIso(todayVn, 7) ?? todayVn;
     }

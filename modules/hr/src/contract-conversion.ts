@@ -1744,14 +1744,14 @@ export const contractOneClickConvertCommand = defineCommand({
       const changeSummary = isArt20Override && item.art20ExceptionCode && item.art20ExceptionNote
         ? `[Ngoại lệ Điều 20(2): ${item.art20ExceptionCode}] ${item.art20ExceptionNote.trim()}`.slice(0, 2000)
         : prepared.contract_type === 'indefinite'
-          ? `Chuyển đổi sang hợp đồng lao động không xác định thời hạn theo Điều 20 BLLĐ 2019 từ ngày ${effectiveFrom}.${noteSuffix}`.slice(
-              0,
-              2000,
-            )
-          : `Gia hạn hợp đồng lao động xác định thời hạn (lần ${prepared.fixed_term_sequence ?? 1}) từ ngày ${effectiveFrom} đến ${prepared.contract_end_on ?? ''}.${noteSuffix}`.slice(
-              0,
-              2000,
-            );
+          ? (globalPack
+              ? `Converted to indefinite-term contract effective ${effectiveFrom}.${noteSuffix}`
+              : `Chuyển đổi sang hợp đồng lao động không xác định thời hạn theo Điều 20 BLLĐ 2019 từ ngày ${effectiveFrom}.${noteSuffix}`
+            ).slice(0, 2000)
+          : (globalPack
+              ? `Renewed fixed-term contract (term ${prepared.fixed_term_sequence ?? 1}) from ${effectiveFrom} to ${prepared.contract_end_on ?? ''}.${noteSuffix}`
+              : `Gia hạn hợp đồng lao động xác định thời hạn (lần ${prepared.fixed_term_sequence ?? 1}) từ ngày ${effectiveFrom} đến ${prepared.contract_end_on ?? ''}.${noteSuffix}`
+            ).slice(0, 2000);
 
       const previousPayRate = payRateOfTerms(newest);
       const newPayRate = payRateOfTerms({
