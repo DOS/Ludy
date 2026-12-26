@@ -4,7 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { COWORKER_ROSTER } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, type SignPostSealPendingItem } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -117,7 +117,6 @@ import {
   type SignObligationRenewalListItem,
   type SignObligationRenewalsSummary,
   type SignPipelinePulseBriefResult,
-  type SignPostSealPendingItem,
   type SignPulseStuckDeal,
   type SignPulseWindowDays,
   type SignRadarDepositItem,
@@ -5343,7 +5342,7 @@ export function SignEnvelopesPage() {
                           {entry.completedAt ? f.dateTime(entry.completedAt) : '-'}
                         </TableCell>
                         <TableCell data-label={t('postSealApprovalDrawer.queueColStatus')}>
-                          <Badge variant={hasPartialProgress ? 'info' : 'warning'}>
+                          <Badge variant={hasPartialProgress ? 'secondary' : 'warning'}>
                             {hasPartialProgress
                               ? t('postSealApprovalDrawer.queueStatusPartial')
                               : t('postSealApprovalDrawer.queueStatusPending')}

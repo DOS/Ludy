@@ -9,7 +9,6 @@ import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
-  COWORKER_ROSTER,
   vietnamToday,
   type Deal,
   type EInvoiceDraftSave,
@@ -1092,7 +1091,6 @@ export function PostSealApprovalDrawer({
   const tCommon = useTranslations('common');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const gmName = COWORKER_ROSTER.gm;
   const idPrefix = useId();
   useModulesVersion();
 
@@ -1160,7 +1158,7 @@ export function PostSealApprovalDrawer({
     queryKey: ['sign', 'post-seal-state', envelopeId],
     queryFn: () => signApi.getPostSealState(envelopeId),
     enabled: eligible && Boolean(envelopeId),
-    placeholderData: item ? { state: item.state } : undefined,
+    ...(item ? { placeholderData: { state: item.state } } : {}),
     retry: false,
   });
 
@@ -1485,7 +1483,7 @@ export function PostSealApprovalDrawer({
         return;
       }
       setAiDraft(res);
-      toast(t('vyDraftReadyToast', { gm: gmName }));
+      toast(t('vyDraftReadyToast'));
     },
     onError: (err, vars) => {
       if (activeEnvelopeIdRef.current !== vars.targetEnvelopeId) {
@@ -1826,7 +1824,7 @@ export function PostSealApprovalDrawer({
           <div className="space-y-2 rounded-md border border-border bg-muted/10 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="min-w-0 text-xs font-medium text-foreground [overflow-wrap:anywhere]">
-                {t('vyAssistHeading', { gm: gmName })}
+                {t('vyAssistHeading')}
               </p>
               <AiActionButton
                 type="button"
@@ -1844,7 +1842,7 @@ export function PostSealApprovalDrawer({
                 }
                 data-testid="post-seal-drawer-vy-draft-btn"
               >
-                {t('vyDraftAllButton', { gm: gmName })}
+                {t('vyDraftAllButton')}
               </AiActionButton>
             </div>
             {aiDraft ? (
@@ -1855,7 +1853,7 @@ export function PostSealApprovalDrawer({
               >
                 <CoworkerAttribution
                   coworker="gm"
-                  badgeLabel={aiDraft.proposedByAi ? t('proposedBadge', { gm: gmName }) : t('deterministicBadge')}
+                  badgeLabel={aiDraft.proposedByAi ? t('proposedBadge') : t('deterministicBadge')}
                   badgeVariant={aiDraft.proposedByAi ? 'proposal' : 'secondary'}
                   tag={aiDraft.proposedByAi ? 'ai' : null}
                 />
@@ -1893,7 +1891,7 @@ export function PostSealApprovalDrawer({
               </ProposalSurface>
             ) : (
               <p className="text-xs text-muted-foreground">
-                {aiAvailability.status === 'off' ? t('aiOffDeterministicHint') : t('vyAssistHint', { gm: gmName })}
+                {aiAvailability.status === 'off' ? t('aiOffDeterministicHint') : t('vyAssistHint')}
               </p>
             )}
           </div>
@@ -2112,7 +2110,7 @@ export function PostSealApprovalDrawer({
             </Link>
             {contractDirection === 'expense' && hasFinance ? (
               <Link
-                to="/$slug/ke-toan"
+                to="/$slug/accounting"
                 params={{ slug }}
                 className="inline-flex min-h-11 items-center font-medium text-link underline"
                 data-testid="post-seal-drawer-open-finance-link"
