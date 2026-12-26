@@ -432,6 +432,22 @@ import {
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
 import {
+  zLifecycleDueListInput,
+  zLifecycleDueListResult,
+  zLifecycleEnrollSequenceInput,
+  zLifecycleEnrollSequenceResult,
+  zLifecycleIssueVoucherInput,
+  zLifecycleIssueVoucherResult,
+  zLifecycleSendReminderInput,
+  zLifecycleSendReminderResult,
+  zLifecycleSnoozeInput,
+  zLifecycleSnoozeResult,
+  zLifecycleSuggestBirthdayCampaignInput,
+  zLifecycleSuggestBirthdayCampaignResult,
+  zLifecycleSuggestMessageInput,
+  zLifecycleSuggestMessageResult,
+} from './crm-lifecycle.ts';
+import {
   zLoyaltyCampaignSuggestInput,
   zLoyaltyCampaignSuggestOutput,
   zLoyaltyMessageSuggestInput,
@@ -2128,6 +2144,16 @@ export const crmContract = {
     draftExpiryReminder: oc.input(zGiftCardExpiryDraftInput).output(zGiftCardExpiryDraftResult),
     sendExpiryReminder: oc.input(zGiftCardSendExpiryReminderInput).output(zGiftCardSendExpiryReminderResult),
     draftPromoCopy: oc.input(zGiftCardPromoDraftInput).output(zGiftCardPromoDraftResult),
+  },
+  // Customer Birthday Perks and Product Consumable Reorder Cadence (#12846, Wave I2).
+  lifecycle: {
+    dueList: oc.input(zLifecycleDueListInput).output(zLifecycleDueListResult),
+    issueVoucher: oc.input(zLifecycleIssueVoucherInput).output(zLifecycleIssueVoucherResult),
+    enrollSequence: oc.input(zLifecycleEnrollSequenceInput).output(zLifecycleEnrollSequenceResult),
+    snooze: oc.input(zLifecycleSnoozeInput).output(zLifecycleSnoozeResult),
+    sendReminder: oc.input(zLifecycleSendReminderInput).output(zLifecycleSendReminderResult),
+    suggestMessage: oc.input(zLifecycleSuggestMessageInput).output(zLifecycleSuggestMessageResult),
+    suggestBirthdayCampaign: oc.input(zLifecycleSuggestBirthdayCampaignInput).output(zLifecycleSuggestBirthdayCampaignResult),
   },
   // External Collaborator (CTV / KOC) Affiliate Tracking Links & Monthly Commission Statements (#12847, Wave I3).
   affiliates: {

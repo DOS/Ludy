@@ -131,6 +131,8 @@ export async function engageAboutOf(
       return crmGiftCardExpiryReminderAbout(trx, orgId, p);
     case 'crm.affiliate.send_settlement_notice_approved':
       return crmAffiliateSettlementNoticeAbout(trx, orgId, p);
+    case 'crm.lifecycle.send_reminder_approved':
+      return crmLifecycleReminderAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -1755,5 +1757,97 @@ async function crmAffiliateSettlementNoticeAbout(trx: Transaction<Database>, org
   if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
   push(out, 'partyEmail', row.party_email);
   if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  return out;
+}
+
+async function crmLifecycleReminderAbout(trx: Transaction<Database>, orgId: string, payload: Record<string, unknown>): Promise<About> {
+  const partyId = idOf(payload.partyId);
+  if (!partyId) return [];
+  const contactPointId = idOf(payload.contactPointId);
+  const quotePresetId = idOf(payload.quotePresetId);
+  const promoCodeId = idOf(payload.promoCodeId);
+  const { rows } = await sql<{
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: Date | string | null;
+    target_email: string | null;
+    target_source_trust: string | null;
+    target_verified_at: Date | string | null;
+    preset_name: string | null;
+    promo_code: string | null;
+  }>`
+    SELECT pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at,
+           target_cp.value_norm AS target_email,
+           target_cp.source_trust AS target_source_trust,
+           target_cp.verified_at AS target_verified_at,
+           qp.name AS preset_name,
+           pc.code AS promo_code
+      FROM ludy_kernel.party pt0
+      JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+      LEFT JOIN LATERAL (
+        SELECT cp.value_norm,
+               cp.source_trust,
+               cp.verified_at
+          FROM ludy_kernel.party pm
+          JOIN ludy_kernel.contact_point cp
+            ON cp.org_id = pm.org_id
+           AND cp.party_id = pm.id
+           AND cp.kind = 'email'
+           AND cp.erased_at IS NULL
+           AND cp.value_norm IS NOT NULL
+           AND pg_catalog.btrim(cp.value_norm) <> ''
+          JOIN ludy_email.subscription s
+            ON s.org_id = cp.org_id
+           AND s.contact_point_id = cp.id
+           AND s.status = 'subscribed'
+          JOIN ludy_email.topic tp
+            ON tp.org_id = s.org_id
+           AND tp.id = s.topic_id
+           AND tp.archived_at IS NULL
+         WHERE pm.org_id = pt.org_id
+           AND pm.erased_at IS NULL
+           AND COALESCE(pm.duplicate_of, pm.id) = pt.id
+           AND (${contactPointId}::uuid IS NULL OR cp.id = ${contactPointId}::uuid)
+         ORDER BY
+           (pt.email IS NOT NULL AND pg_catalog.btrim(pt.email) <> '' AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = pg_catalog.lower(pg_catalog.btrim(pt.email))) DESC,
+           (pm.duplicate_of IS NULL) DESC,
+           tp.is_default DESC,
+           s.updated_at DESC,
+           cp.id ASC
+         LIMIT 1
+      ) target_cp ON true
+      LEFT JOIN ludy_crm.quote_preset qp ON qp.org_id = pt0.org_id AND qp.id = ${quotePresetId}::uuid
+      LEFT JOIN ludy_crm.promo_code pc ON pc.org_id = pt0.org_id AND pc.id = ${promoCodeId}::uuid
+     WHERE pt0.org_id = ${orgId}::uuid
+       AND pt0.id = ${partyId}::uuid
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  if (typeof payload.kind === 'string') push(out, 'lifecycleKind', payload.kind, 40);
+  if (typeof payload.dueOn === 'string') push(out, 'dueOn', payload.dueOn.slice(0, 10), 40);
+  if (row.preset_name) push(out, 'product', row.preset_name, 160);
+  if (row.promo_code) push(out, 'promoCode', row.promo_code, 64);
+  if (typeof payload.checkoutSlug === 'string' && payload.checkoutSlug.trim()) {
+    push(out, 'checkoutPath', `/p/${payload.checkoutSlug.trim()}`, 140);
+  }
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  const targetEmail = row.target_email?.trim() || null;
+  const partyEmail = row.party_email?.trim() || null;
+  push(out, 'partyEmail', targetEmail);
+  if ((contactPointId && targetEmail === null) || (targetEmail !== null && partyEmail !== null && targetEmail.toLowerCase() !== partyEmail.toLowerCase())) {
+    push(out, 'recipientMismatch', 'yes');
+  }
+  if (
+    targetEmail !== null &&
+    ((row.target_source_trust === 'external' && row.target_verified_at === null) ||
+      (row.party_email_trust === 'unverified' && partyEmail !== null && targetEmail.toLowerCase() === partyEmail.toLowerCase()))
+  ) {
+    push(out, 'contactEmailTrust', 'unverified');
+  }
   return out;
 }

@@ -74,6 +74,7 @@ export interface LudyCrmSchema {
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;
   'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
+  'ludy_crm.lifecycle_reminder': CrmLifecycleReminderTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_return_claim': CrmOrderReturnClaimTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
@@ -1879,6 +1880,25 @@ export interface CrmItemBundleTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_crm.lifecycle_reminder */
+export interface CrmLifecycleReminderTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  kind: string;
+  cycle_key: string;
+  quote_preset_id: string | null;
+  source_order_id: string | null;
+  due_on: string | null;
+  action_kind: string;
+  promo_code_id: string | null;
+  sequence_id: string | null;
+  snoozed_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  acted_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.loyalty_tier */
 export interface CrmLoyaltyTierTable {
   org_id: string;
@@ -1998,6 +2018,9 @@ export interface CrmPartyProfileTable {
   archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   archived_by: string | null;
   price_list_id: string | null;
+  birth_month: number | null;
+  birth_day: number | null;
+  birth_year: number | null;
 }
 
 /** ludy_crm.party_whatsapp_consent */
@@ -2184,6 +2207,7 @@ export interface CrmQuoteLineTable {
   optional: Generated<boolean>;
   selected: Generated<boolean>;
   warranty_months: number | null;
+  quote_preset_id: string | null;
 }
 
 /** ludy_crm.quote_link */
@@ -2232,6 +2256,7 @@ export interface CrmQuotePresetTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  reorder_cycle_days: number | null;
 }
 
 /** ludy_crm.quote_setting */
@@ -2478,6 +2503,7 @@ export interface CrmSalesOrderLineTable {
   vat_amount: ColumnType<string, string | undefined, NotGranted>;
   stock_item_id: ColumnType<string | null, string | null, NotGranted>;
   warranty_months: ColumnType<number | null, number | null, NotGranted>;
+  quote_preset_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.sales_order_link */

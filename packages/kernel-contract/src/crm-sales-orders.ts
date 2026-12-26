@@ -286,6 +286,7 @@ const zDirectOrderItemLineInput = z.strictObject({
   discountPercent: zDirectDiscount.optional(),
   vatRate: z.string().trim().min(1).max(DIRECT_VAT_RATE_INPUT_MAX).optional(),
   stockItemId: zId.nullable().optional(),
+  quotePresetId: zId.nullable().optional(),
   warrantyMonths: zWarrantyMonthsOptional,
 });
 const zDirectOrderTextLineInput = z.strictObject({
