@@ -3317,6 +3317,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     async ([job]) => {
       if (!job) return;
       await runCoworkerAttachmentExtractJob({
+        runtime: deps.runtime,
         workerDb: deps.workerDb,
         store: deps.store,
         extract: deps.extract,
@@ -6662,7 +6663,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 await boss.send(
                   QUEUES.coworkerAttachmentExtract,
                   { orgId: row.org_id, attachmentId },
-                  { singletonKey: attachmentId, retryLimit: 3, retryDelay: 5 },
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.coworkerAttachmentExtract, attachmentId),
+                    retryLimit: 3,
+                    retryDelay: 5,
+                    retryBackoff: true,
+                  },
                 );
               }
               if (notes && row.type === 'notes.attachment.extract_queued') {

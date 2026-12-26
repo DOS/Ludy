@@ -1600,6 +1600,7 @@ export const coworkerAttachmentCreate = defineCommand({
         AND thread_id = ${input.threadId}::uuid
         AND member_user_id = ${userId}::uuid
         AND attached_message_id IS NULL
+        AND extraction_status <> 'failed'
         AND deleted_at IS NULL
         AND expires_at > pg_catalog.now()`.execute(ctx.trx);
     if (Number(pendingRows[0]?.count ?? 0) >= COWORKER_ATTACHMENT_MAX_PENDING_PER_THREAD) {
@@ -1786,6 +1787,50 @@ export const coworkerAttachmentDelete = defineCommand({
   },
 });
 
+export const coworkerAttachmentExtractComplete = defineCommand({
+  name: 'kernel.coworker.attachment.extract_complete',
+  input: z.strictObject({
+    attachmentId: zId,
+    extractionStatus: z.enum(['ready', 'image_no_text', 'failed']),
+    extractedText: z
+      .string()
+      .refine((v) => Buffer.byteLength(v, 'utf8') <= COWORKER_ATTACHMENT_MAX_EXTRACTED_BYTES, 'extractedText exceeds byte cap')
+      .nullable(),
+    extractedMeta: z.record(z.string(), z.unknown()).default({}),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [
+    tableWrite(COWORKER_TABLES, 'ludy_kernel', 'member_coworker_attachment', [
+      'extraction_status',
+      'extracted_text',
+      'extracted_meta',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<{ completed: boolean }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    }
+    const { rows } = await sql<{ ok: boolean }>`
+      SELECT ludy_kernel.coworker_attachment_complete_extraction(
+        ${ctx.orgId}::uuid,
+        ${input.attachmentId}::uuid,
+        ${input.extractionStatus}::text,
+        ${input.extractedText}::text,
+        ${JSON.stringify(input.extractedMeta)}::jsonb
+      ) AS ok
+    `.execute(ctx.trx);
+    const completed = rows[0]?.ok === true;
+    ctx.audit({
+      attachmentId: input.attachmentId,
+      extractionStatus: input.extractionStatus,
+      completed,
+    });
+    return { completed };
+  },
+});
+
 export const coworkerAttachmentList = defineQuery({
   name: 'kernel.coworker.attachment.list',
   input: z.strictObject({
@@ -1920,6 +1965,9 @@ export const coworkerAttachmentResolveForTurn = defineQuery({
     if (rows.some((r) => r.extraction_status === 'pending')) {
       throw new DomainError('ATTACHMENT_EXTRACTING', 409, 'Tệp đính kèm đang được trích xuất, hãy thử lại sau giây lát');
     }
+    if (rows.some((r) => r.extraction_status === 'failed')) {
+      throw new DomainError('ATTACHMENT_INVALID', 422, 'Không đọc được nội dung tệp đính kèm; hãy xóa và tải lên tệp khác');
+    }
     const byId = new Map(rows.map((r) => [r.id, r]));
     return {
       attachments: uniqueIds.map((id) => {
@@ -2007,6 +2055,7 @@ export function buildCoworkerChatCommands(options?: {
     coworkerAttachmentCreate,
     coworkerAttachmentLink,
     coworkerAttachmentDelete,
+    coworkerAttachmentExtractComplete,
   ] as const;
 }
 

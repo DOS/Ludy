@@ -17,7 +17,7 @@ import {
   type CoworkerAttachmentWorkflowTarget,
 } from '@ludy/kernel';
 import { plainLine } from '@ludy/kernel-contract';
-import { DomainError, readVerified, type BlobStore } from '@ludy/kernel-runtime';
+import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 
 export const ATTACHMENT_UPLOAD_MAX_BODY_BYTES = COWORKER_ATTACHMENT_MAX_BYTES + 256 * 1024;
 export const ATTACHMENT_TURN_USER_TEXT_MAX_BYTES = 10_240;
@@ -600,6 +600,7 @@ export interface CoworkerAttachmentExtractJob {
  * zeros raw bytes in finally, and records the bounded result via coworker_attachment_complete_extraction.
  */
 export async function runCoworkerAttachmentExtractJob(deps: {
+  runtime: Runtime;
   workerDb: Db;
   store: BlobStore;
   extract: ExtractClient | undefined;
@@ -637,27 +638,29 @@ export async function runCoworkerAttachmentExtractJob(deps: {
       bytes,
     });
     const extracted = await extractCoworkerAttachment(deps.extract, validated, bytes);
-    const { rows: doneRows } = await sql<{ ok: boolean }>`
-      SELECT ludy_kernel.coworker_attachment_complete_extraction(
-        ${deps.orgId}::uuid,
-        ${deps.attachmentId}::uuid,
-        ${extracted.extractionStatus}::text,
-        ${extracted.extractedText}::text,
-        ${JSON.stringify(extracted.extractedMeta)}::jsonb
-      ) AS ok
-    `.execute(deps.workerDb);
-    return { completed: doneRows[0]?.ok === true, status: extracted.extractionStatus };
+    const done = await deps.runtime.execute<{ completed: boolean }>(
+      'kernel.coworker.attachment.extract_complete',
+      {
+        attachmentId: deps.attachmentId,
+        extractionStatus: extracted.extractionStatus,
+        extractedText: extracted.extractedText,
+        extractedMeta: extracted.extractedMeta,
+      },
+      { actor: { type: 'system', component: 'kernel.coworker_attachment_extract' }, orgId: deps.orgId },
+    );
+    return { completed: done.completed, status: extracted.extractionStatus };
   } catch (error) {
     if (error instanceof DomainError && error.status === 422) {
-      await sql`
-        SELECT ludy_kernel.coworker_attachment_complete_extraction(
-          ${deps.orgId}::uuid,
-          ${deps.attachmentId}::uuid,
-          'failed'::text,
-          NULL::text,
-          ${JSON.stringify({ errorCode: error.code })}::jsonb
-        )
-      `.execute(deps.workerDb);
+      await deps.runtime.execute<{ completed: boolean }>(
+        'kernel.coworker.attachment.extract_complete',
+        {
+          attachmentId: deps.attachmentId,
+          extractionStatus: 'failed',
+          extractedText: null,
+          extractedMeta: { errorCode: error.code },
+        },
+        { actor: { type: 'system', component: 'kernel.coworker_attachment_extract' }, orgId: deps.orgId },
+      );
       return { completed: true, status: 'failed' };
     }
     throw error;

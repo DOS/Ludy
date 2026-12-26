@@ -1352,6 +1352,13 @@ export function mountCoworkerChatRoutes(
             );
           }
           if (attachment.extractionStatus === 'failed') {
+            await runtime
+              .execute(
+                'kernel.coworker.attachment.delete',
+                { threadId, attachmentId: attachment.id },
+                { actor, orgId },
+              )
+              .catch(() => {});
             throw new DomainError(
               'ATTACHMENT_INVALID',
               422,

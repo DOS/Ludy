@@ -795,8 +795,17 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
     expect(earlySend.status).toBe(409);
     expect(await earlySend.json()).toMatchObject({ code: 'ATTACHMENT_EXTRACTING' });
 
-    // Worker processes the queued job using workerDb + fakeExtract and transitions row to 'ready'
+    // Worker processes the queued job using workerRuntime + workerDb + fakeExtract and transitions row to 'ready'
+    const workerRuntime = new Runtime(workerDb, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      stepUp: 'required',
+    }).register({
+      commands: kernelCommands,
+      queries: kernelQueries({ inboundDomain: null }),
+    });
     const jobRes = await runCoworkerAttachmentExtractJob({
+      runtime: workerRuntime,
       workerDb,
       store,
       extract: fakeExtract,
