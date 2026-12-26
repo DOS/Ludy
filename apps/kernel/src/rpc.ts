@@ -8300,7 +8300,19 @@ export function createRpcHandler(
         ),
         updateSettings: os.crm.repMailbox.updateSettings.handler(crmCommand('crm.rep_mailbox.update_settings')),
         setPaused: os.crm.repMailbox.setPaused.handler(crmCommand('crm.rep_mailbox.set_paused')),
-        syncNow: os.crm.repMailbox.syncNow.handler(crmCommand('crm.rep_mailbox.sync_request')),
+        syncNow: os.crm.repMailbox.syncNow.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const cfg = channels?.repMailbox?.config ?? repMailboxConfigFromEnv();
+            if (!cfg.sandboxAvailable) {
+              const connections = await runtime.query<RepMailboxConnectionView[]>('crm.rep_mailbox.list', {}, { actor, orgId });
+              const target = connections.find((c) => c.id === input.connectionId);
+              if (target?.sandboxMode) {
+                throw new DomainError('MAILBOX_SANDBOX_DISABLED', 404, 'Chế độ hộp thư mẫu cục bộ đang tắt');
+              }
+            }
+            return runtime.execute('crm.rep_mailbox.sync_request', input, { actor, orgId });
+          }),
+        ),
         disconnect: os.crm.repMailbox.disconnect.handler(crmCommand('crm.rep_mailbox.disconnect')),
         contactEmails: os.crm.repMailbox.contactEmails.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.rep_mailbox.contact_emails', input, { actor, orgId })),
@@ -8308,7 +8320,30 @@ export function createRpcHandler(
         dealEmails: os.crm.repMailbox.dealEmails.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.rep_mailbox.deal_emails', input, { actor, orgId })),
         ),
-        sendReply: os.crm.repMailbox.sendReply.handler(crmCommand('crm.rep_mailbox.reply_send')),
+        sendReply: os.crm.repMailbox.sendReply.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const cfg = channels?.repMailbox?.config ?? repMailboxConfigFromEnv();
+            let resolvedInput = input;
+            if (!cfg.sandboxAvailable) {
+              const connections = await runtime.query<RepMailboxConnectionView[]>('crm.rep_mailbox.list', {}, { actor, orgId });
+              if (input.connectionId) {
+                const target = connections.find((c) => c.id === input.connectionId);
+                if (target?.sandboxMode) {
+                  throw new DomainError('MAILBOX_SANDBOX_DISABLED', 404, 'Chế độ hộp thư mẫu cục bộ đang tắt');
+                }
+              } else {
+                const activeLive = connections.find((c) => c.status === 'active' && !c.sandboxMode);
+                const activeSandbox = connections.find((c) => c.status === 'active' && c.sandboxMode);
+                if (activeLive) {
+                  resolvedInput = { ...input, connectionId: activeLive.id };
+                } else if (activeSandbox) {
+                  throw new DomainError('MAILBOX_SANDBOX_DISABLED', 404, 'Chế độ hộp thư mẫu cục bộ đang tắt');
+                }
+              }
+            }
+            return runtime.execute('crm.rep_mailbox.reply_send', resolvedInput, { actor, orgId });
+          }),
+        ),
         setMessageVisibility: os.crm.repMailbox.setMessageVisibility.handler(crmCommand('crm.rep_mailbox.visibility_set')),
         approveProposal: os.crm.repMailbox.approveProposal.handler(crmCommand('crm.rep_mailbox.proposal_approve')),
         dismissProposal: os.crm.repMailbox.dismissProposal.handler(crmCommand('crm.rep_mailbox.proposal_dismiss')),

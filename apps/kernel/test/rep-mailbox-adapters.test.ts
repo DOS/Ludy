@@ -2203,4 +2203,85 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(res.messages[0]?.fromEmail).toBe('sales@brand-alias.example');
     expect(res.messages[0]?.toEmails).toEqual(['buyer@client.example']);
   });
+
+  it('refuses stored sandbox connections in worker when sandboxAvailable is false while still allowing disconnect', async () => {
+    const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const makeRuntime = (status: 'active' | 'disconnecting'): Runtime =>
+      ({
+        query: async (name: string) => {
+          if (name === 'crm.rep_mailbox.worker_context') {
+            return {
+              connection: {
+                id: '00000000-0000-4000-8000-000000000901',
+                userId: '00000000-0000-4000-8000-000000000902',
+                provider: 'gmail',
+                mailboxEmail: 'spoofed@company.example',
+                syncCursor: null,
+                status,
+                sandboxMode: true,
+                expiresAt: null,
+                lastSyncedAt: null,
+                connectedAt: '2026-12-26T00:00:00.000Z',
+                updatedAt: '2026-12-26T00:00:00.000Z',
+              },
+              credential: null,
+              pendingReplies:
+                status === 'active'
+                  ? [
+                      {
+                        id: '00000000-0000-4000-8000-000000000903',
+                        threadId: 'th-sandbox-blocked',
+                        replyToProviderMessageId: null,
+                        fromEmail: 'spoofed@company.example',
+                        toEmails: ['buyer@client.example'],
+                        subject: 'Fabricated quote',
+                        bodyText: 'Should never be marked sent on a public deployment',
+                        createdAt: '2026-12-26T01:00:00.000Z',
+                      },
+                    ]
+                  : [],
+              sampleContacts: [{ name: 'Buyer', email: 'buyer@client.example' }],
+            };
+          }
+          return null;
+        },
+        execute: async (name: string, input: Record<string, unknown>) => {
+          executed.push({ name, input });
+          return { updated: true, deleted: true };
+        },
+      }) as unknown as Runtime;
+
+    const blocked = await runRepMailboxSyncJob(
+      {
+        runtime: makeRuntime('active'),
+        broker: null,
+        workerDb: {} as never,
+        sandboxAvailable: false,
+      },
+      { orgId: '00000000-0000-4000-8000-000000000900', connectionId: '00000000-0000-4000-8000-000000000901' },
+    );
+    expect(blocked).toEqual({ synced: false, sent: 0, ingested: 0, disconnected: false });
+    expect(executed).toHaveLength(1);
+    expect(executed[0]).toMatchObject({
+      name: 'crm.rep_mailbox.reply_mark',
+      input: {
+        messageId: '00000000-0000-4000-8000-000000000903',
+        deliveryStatus: 'send_failed',
+        expectedDeliveryStatus: 'pending_send',
+      },
+    });
+
+    executed.length = 0;
+    const disc = await runRepMailboxSyncJob(
+      {
+        runtime: makeRuntime('disconnecting'),
+        broker: null,
+        workerDb: {} as never,
+        sandboxAvailable: false,
+      },
+      { orgId: '00000000-0000-4000-8000-000000000900', connectionId: '00000000-0000-4000-8000-000000000901' },
+    );
+    expect(disc).toEqual({ synced: false, sent: 0, ingested: 0, disconnected: true });
+    expect(executed[0]?.name).toBe('crm.rep_mailbox.finish_disconnect');
+  });
 });

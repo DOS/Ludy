@@ -16,6 +16,7 @@ import {
   SandboxMailboxAdapter,
   createRepMailboxAdapters,
   repMailboxBinding,
+  repMailboxConfigFromEnv,
   zRepMailboxSecret,
   type RepMailboxAdapter,
   type RepMailboxSecret,
@@ -88,8 +89,9 @@ function adapterFor(
   provider: RepMailboxProvider,
   sandboxMode: boolean,
   liveAdapters: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>,
+  sandboxAvailable: boolean,
 ): RepMailboxAdapter | null {
-  if (sandboxMode) return new SandboxMailboxAdapter(provider);
+  if (sandboxMode) return sandboxAvailable ? new SandboxMailboxAdapter(provider) : null;
   return liveAdapters[provider] ?? null;
 }
 
@@ -137,6 +139,7 @@ export async function runRepMailboxSyncJob(
     broker: CredentialBroker | null;
     workerDb: Db;
     adapters?: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>;
+    sandboxAvailable?: boolean;
   },
   job: RepMailboxSyncJob,
   options?: { skipOutboundReplies?: boolean; now?: () => Date },
@@ -150,7 +153,8 @@ export async function runRepMailboxSyncJob(
 
   const { connection, credential, pendingReplies, sampleContacts } = ctxData;
   const liveAdapters = deps.adapters ?? createRepMailboxAdapters();
-  const adapter = adapterFor(connection.provider, connection.sandboxMode, liveAdapters);
+  const sandboxAvailable = deps.sandboxAvailable ?? repMailboxConfigFromEnv().sandboxAvailable;
+  const adapter = adapterFor(connection.provider, connection.sandboxMode, liveAdapters, sandboxAvailable);
 
   // 1. Handle disconnecting connections: retry transient revoke/key/adapter failures up to REVOKE_GIVE_UP_MS (3 days),
   //    then complete finish_disconnect with an explicit audit reason so a temporary outage never orphans a live grant.
@@ -219,6 +223,24 @@ export async function runRepMailboxSyncJob(
       throw new DomainError('MAILBOX_REVOKE_RETRY', 503, `OAuth revocation failed transiently (${rev.reason})`);
     }
     return finishDisconnect(false, 'revoke_failed');
+  }
+
+  if (connection.sandboxMode && !sandboxAvailable) {
+    // Fail closed on any pre-existing sandbox connection once the deployment disables sandbox mode (e.g. moved to a
+    // public URL): never synthesize fake sent/ingested emails, and fail any already-queued replies cleanly.
+    for (const reply of pendingReplies) {
+      await deps.runtime.execute(
+        'crm.rep_mailbox.reply_mark',
+        {
+          messageId: reply.id,
+          deliveryStatus: 'send_failed',
+          expectedDeliveryStatus: 'pending_send',
+          sendError: 'Mailbox sandbox mode is disabled on this deployment',
+        },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+    }
+    return { synced: false, sent: 0, ingested: 0, disconnected: false };
   }
 
   if (connection.status !== 'active' || !adapter) {

@@ -1654,10 +1654,26 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       { actor: systemActor, orgId },
     );
 
-    await adminPool.query(
-      "UPDATE ludy_kernel.tenant SET status = 'deleting', delete_requested_at = now() - interval '31 days' WHERE org_id = $1",
-      [orgId],
-    );
+    // Backdate the audited offboard event and record a completed export >30 days ago so org_purge(30) accepts the org.
+    const adminClient = await adminPool.connect();
+    try {
+      await adminClient.query('BEGIN');
+      await adminClient.query('SET LOCAL session_replication_role = replica');
+      await adminClient.query(
+        `UPDATE ludy_kernel.audit_event
+            SET occurred_at = now() - interval '35 days'
+          WHERE org_id = $1 AND command = 'kernel.org.offboard'`,
+        [orgId],
+      );
+      await adminClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, now() - interval '31 days', 'system', NULL, 'kernel.org.export.record', $2, 'ok', $3, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [orgId, randomUUID(), '0'.repeat(64)],
+      );
+      await adminClient.query('COMMIT');
+    } finally {
+      adminClient.release();
+    }
     const wc = await workerPool.connect();
     try {
       await wc.query('BEGIN');
