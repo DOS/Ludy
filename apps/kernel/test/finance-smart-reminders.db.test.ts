@@ -452,9 +452,9 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
     const branchId = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, code, name, is_default)
-         VALUES ($1, $2, 'CN2', 'Chi nhánh 2', false)`,
-        [o.orgId, branchId],
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default, created_by)
+         VALUES ($1, $2, 'Chi nhánh 2', false, $3)`,
+        [o.orgId, branchId, o.owner],
       ),
     );
 
