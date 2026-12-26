@@ -27,6 +27,7 @@ import {
   normalizeSignEmbedOrigin,
   parseSignPricingTableComputed,
   sanitizePublicPaymentCollection,
+  sanitizeSignSellerContact,
   serializeSignPricingTableComputed,
   validateSignTextFieldValue,
   zSignPublicChangeRequestInput,
@@ -537,16 +538,33 @@ export async function runSignView(
     const installmentBank = parsePublicInstallmentBank((view as { installmentBank?: unknown }).installmentBank ?? null);
     const installments = parsePublicInstallments((view as { installments?: unknown }).installments ?? null, installmentBank);
     const normalizedDocs = Array.isArray(view.documents)
-      ? view.documents.map((doc) => ({
-          ...doc,
-          pageDimensions: normalizeSignPageDimensions(doc.pageDimensions),
-        }))
+      ? view.documents.map((doc) => {
+          const packetRole =
+            doc.packetRole === 'intro_deck'
+              ? ('intro_deck' as const)
+              : doc.packetRole === 'appendix'
+                ? ('appendix' as const)
+                : ('contract' as const);
+          return {
+            ...doc,
+            pageDimensions: normalizeSignPageDimensions(doc.pageDimensions),
+            packetRole,
+            isReadOnly: packetRole === 'intro_deck',
+          };
+        })
       : undefined;
+    const sellerContact = inPerson
+      ? null
+      : sanitizeSignSellerContact(
+          (view as { sellerContact?: unknown }).sellerContact,
+          branding?.displayName || view.orgName,
+        );
     return {
       status: 'ok',
       view: {
         ...view,
         ...brandingProp,
+        ...(sellerContact ? { sellerContact } : {}),
         signerRole: view.signerRole === 'approver' || resolved.signerRole === 'approver' ? 'approver' : 'signer',
         pageDimensions: normalizeSignPageDimensions(view.pageDimensions),
         ...(normalizedDocs ? { documents: normalizedDocs } : {}),
@@ -594,6 +612,7 @@ export async function runSignView(
       deposit?: unknown;
       installmentBank?: unknown;
       installments?: unknown;
+      sellerContact?: unknown;
     };
     const deposit = parsePublicDepositSummary(rawCompleted.deposit ?? null);
     const installmentBank = parsePublicInstallmentBank(rawCompleted.installmentBank ?? null);
@@ -602,12 +621,19 @@ export async function runSignView(
     const completedAt = typeof rawCompleted.completedAt === 'string' ? rawCompleted.completedAt : null;
     const hasSealedPdf = rawCompleted.hasSealedPdf === true;
     const hasCertificate = rawCompleted.hasCertificate === true;
+    const sellerContact = inPerson
+      ? null
+      : sanitizeSignSellerContact(
+          rawCompleted.sellerContact,
+          branding?.displayName || (typeof rawCompleted.orgName === 'string' ? rawCompleted.orgName : null),
+        );
     return {
       status: 'ok',
       view: {
         state: 'already_completed',
         ...(typeof rawCompleted.orgName === 'string' ? { orgName: rawCompleted.orgName } : {}),
         ...brandingProp,
+        ...(sellerContact ? { sellerContact } : {}),
         title: view.title,
         status: view.status,
         signerRole: view.signerRole === 'approver' || resolved.signerRole === 'approver' ? 'approver' : 'signer',

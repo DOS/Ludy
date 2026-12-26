@@ -12001,6 +12001,7 @@ export interface SignEnvelopeDocumentTable {
   detected_tags_json: ColumnType<unknown, string | null | undefined, string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  packet_role: Generated<string>;
 }
 
 /** ludy_sign.envelope_folder */
@@ -12179,6 +12180,7 @@ export interface SignEnvelopeTable {
   scheduled_send_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   scheduled_by: string | null;
   scheduled_content_hash: string | null;
+  seller_contact_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_sign.field */

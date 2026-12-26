@@ -108,6 +108,7 @@ export async function computeEnvelopeApprovalContentHash(
       'auto_remind_before_expiry',
       'share_summary_with_signers',
       'shared_summary_json',
+      'seller_contact_json',
       'source_file_id',
       'source_sha256',
       'parent_envelope_id',
@@ -119,7 +120,7 @@ export async function computeEnvelopeApprovalContentHash(
 
   const documents = await trx
     .selectFrom('ludy_sign.envelope_document')
-    .select(['id', 'doc_index', 'title', 'file_id', 'source_sha256'])
+    .select(['id', 'doc_index', 'title', 'file_id', 'source_sha256', 'packet_role'])
     .where('org_id', '=', orgId)
     .where('envelope_id', '=', envelopeId)
     .orderBy('doc_index', 'asc')
@@ -223,6 +224,9 @@ export async function computeEnvelopeApprovalContentHash(
         auto_remind_before_expiry: Boolean(env.auto_remind_before_expiry),
         share_summary_with_signers: Boolean(env.share_summary_with_signers),
         shared_summary_json: env.shared_summary_json,
+        ...(env.seller_contact_json !== null && env.seller_contact_json !== undefined
+          ? { seller_contact_json: env.seller_contact_json }
+          : {}),
         source_file_id: env.source_file_id,
         source_sha256: env.source_sha256,
         parent_envelope_id: env.parent_envelope_id,
@@ -234,6 +238,7 @@ export async function computeEnvelopeApprovalContentHash(
         title: d.title,
         file_id: d.file_id,
         source_sha256: d.source_sha256,
+        ...(d.packet_role !== 'contract' ? { packet_role: d.packet_role } : {}),
       })),
       signers: signers.map((s) => ({
         id: s.id,
@@ -1296,6 +1301,7 @@ export async function sendDraftEnvelope(
       'ed.doc_index',
       'ed.inspect_status',
       'ed.page_count',
+      'ed.packet_role',
       'f.size_bytes',
     ])
     .where('ed.org_id', '=', ctx.orgId)
@@ -1326,6 +1332,22 @@ export async function sendDraftEnvelope(
     }
     if (totalPacketBytes > EXTRACT_LIMITS.maxFileBytes) {
       throw new DomainError('SIGN_PACKET_SIZE_LIMIT', 422, 'Total PDF size across packet documents exceeds 25 MiB');
+    }
+    const introDocIds = new Set(docRows.filter((d) => d.packet_role === 'intro_deck').map((d) => d.id));
+    if (introDocIds.size > 0) {
+      const doc1IsIntro = docRows[0]?.packet_role === 'intro_deck';
+      if (
+        fields.some((f) => {
+          const docId = f.document_id ?? null;
+          return docId !== null ? introDocIds.has(docId) : doc1IsIntro;
+        })
+      ) {
+        throw new DomainError(
+          'SIGN_INVALID_FIELD',
+          422,
+          'Read-only intro deck documents cannot hold signer fields',
+        );
+      }
     }
   }
 
