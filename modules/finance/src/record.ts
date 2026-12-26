@@ -195,15 +195,48 @@ export function buildTaggedInvoiceJournal(
   }
 
   // Remap accounts whose net sum moved to the sales deduction account in canonicalJournal.
-  const effectiveLinesByAccount = new Map<string, Array<{ amount: ReturnType<typeof money>; costObject: CostObjectTag | null }>>();
+  // Keep each source revenue account for positive groups so a net-negative mixed-sign TT99/Global
+  // sale posts Cr 511/4000 for positive groups and Dr 521/4100 only for negative groups (never Cr 521).
+  const effectiveLinesByAccount = new Map<string, Array<{ amount: ReturnType<typeof money>; costObject: CostObjectTag | null; sourceAccount: string }>>();
+  const emittedAccounts = new Set<string>(canonicalJournal.map((j) => j.accountCode));
+  const zeroNetExtraAccounts: string[] = [];
   for (const [acct, items] of byAccount.entries()) {
     const net = accountTotals.get(acct) ?? money(0);
     const movedToDeduction = sale && deductionAccount !== null && acct.startsWith(revenueRoot) && net.isNegative();
     const targetAcct = movedToDeduction ? deductionAccount : acct;
     const targetList = effectiveLinesByAccount.get(targetAcct) ?? [];
-    targetList.push(...items);
+    targetList.push(...items.map((item) => ({ ...item, sourceAccount: acct })));
     effectiveLinesByAccount.set(targetAcct, targetList);
+    if (!emittedAccounts.has(targetAcct) && !isVatLine(targetAcct) && targetAcct !== counterAccount) {
+      zeroNetExtraAccounts.push(targetAcct);
+    }
   }
+
+  const pushTagGroup = (
+    out: Array<Omit<TaggedJournalLineDraft, 'lineNo'>>,
+    accountCode: string,
+    memoText: string,
+    costObject: CostObjectTag | null,
+    value: ReturnType<typeof money>,
+    sourceAccount: string,
+  ) => {
+    const isDeductionSplit = sale && deductionAccount !== null && accountCode === deductionAccount && sourceAccount.startsWith(revenueRoot);
+    const targetCode = isDeductionSplit && value.isPositive() ? sourceAccount : accountCode;
+    const tagField = costObject ? { costObject } : {};
+    if (sale) {
+      out.push(
+        value.isNegative()
+          ? { accountCode: targetCode, debit: toMoney(value.negated()), credit: '0', memo: memoText, ...tagField }
+          : { accountCode: targetCode, debit: '0', credit: toMoney(value), memo: memoText, ...tagField },
+      );
+    } else {
+      out.push(
+        value.isNegative()
+          ? { accountCode: targetCode, debit: '0', credit: toMoney(value.negated()), memo: memoText, ...tagField }
+          : { accountCode: targetCode, debit: toMoney(value), credit: '0', memo: memoText, ...tagField },
+      );
+    }
+  };
 
   const out: Array<Omit<TaggedJournalLineDraft, 'lineNo'>> = [];
   for (const entry of canonicalJournal) {
@@ -218,12 +251,12 @@ export function buildTaggedInvoiceJournal(
       continue;
     }
 
-    const byTag = new Map<string, { costObject: CostObjectTag | null; value: ReturnType<typeof money> }>();
+    const byTag = new Map<string, { costObject: CostObjectTag | null; value: ReturnType<typeof money>; sourceAccount: string }>();
     for (const c of candidates) {
-      const k = tagKey(c.costObject);
+      const k = `${c.sourceAccount}:${tagKey(c.costObject)}`;
       const prev = byTag.get(k);
       if (prev) prev.value = prev.value.plus(c.amount);
-      else byTag.set(k, { costObject: c.costObject, value: c.amount });
+      else byTag.set(k, { costObject: c.costObject, value: c.amount, sourceAccount: c.sourceAccount });
     }
 
     const nonZeroGroups = [...byTag.entries()]
@@ -244,18 +277,26 @@ export function buildTaggedInvoiceJournal(
 
     // Split the canonical line across distinct cost objects while keeping exact per-account net parity.
     for (const [, g] of nonZeroGroups) {
-      if (sale) {
-        out.push(
-          g.value.isNegative()
-            ? { accountCode: entry.accountCode, debit: toMoney(g.value.negated()), credit: '0', memo: entry.memo, ...(g.costObject ? { costObject: g.costObject } : {}) }
-            : { accountCode: entry.accountCode, debit: '0', credit: toMoney(g.value), memo: entry.memo, ...(g.costObject ? { costObject: g.costObject } : {}) },
-        );
-      } else {
-        out.push(
-          g.value.isNegative()
-            ? { accountCode: entry.accountCode, debit: '0', credit: toMoney(g.value.negated()), memo: entry.memo, ...(g.costObject ? { costObject: g.costObject } : {}) }
-            : { accountCode: entry.accountCode, debit: toMoney(g.value), credit: '0', memo: entry.memo, ...(g.costObject ? { costObject: g.costObject } : {}) },
-        );
+      pushTagGroup(out, entry.accountCode, entry.memo, g.costObject, g.value, g.sourceAccount);
+    }
+  }
+
+  // Emit tagged groups for any account whose lines netted to zero across opposing cost objects so no tag is lost.
+  for (const acct of zeroNetExtraAccounts.sort()) {
+    const candidates = effectiveLinesByAccount.get(acct) ?? [];
+    const byTag = new Map<string, { costObject: CostObjectTag | null; value: ReturnType<typeof money>; sourceAccount: string }>();
+    for (const c of candidates) {
+      const k = `${c.sourceAccount}:${tagKey(c.costObject)}`;
+      const prev = byTag.get(k);
+      if (prev) prev.value = prev.value.plus(c.amount);
+      else byTag.set(k, { costObject: c.costObject, value: c.amount, sourceAccount: c.sourceAccount });
+    }
+    const nonZeroGroups = [...byTag.entries()]
+      .filter(([, g]) => !g.value.isZero())
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (nonZeroGroups.length > 1) {
+      for (const [, g] of nonZeroGroups) {
+        pushTagGroup(out, acct, memo, g.costObject, g.value, g.sourceAccount);
       }
     }
   }
@@ -663,7 +704,11 @@ export const revisePurchase = defineCommand({
     if (directionOf(payload) === 'purchase' && reviseRegimeRefused({ regime: payload.regime, version: payload.chartVersion }, books)) {
       throw booksRegimeChanged(payload.regime, regime, { proposed: payload.chartVersion, current: books?.version });
     }
-    const revised = { ...payload, lines, checks, ...(books ? { regime: books.regime, chartVersion: books.version } : {}), journal: invoiceJournal(directionOf(payload), lines, payload.invoice.vatTotal, journalMemo(payload), regime) };
+    const reviseMemo = journalMemo(payload);
+    const revisedJournal: JournalLineDraft[] = lines.some((l) => l.costObject != null)
+      ? buildTaggedInvoiceJournal(directionOf(payload), lines, payload.invoice.vatTotal, reviseMemo, regime).map(({ costObject: _co, ...rest }) => rest)
+      : invoiceJournal(directionOf(payload), lines, payload.invoice.vatTotal, reviseMemo, regime);
+    const revised = { ...payload, lines, checks, ...(books ? { regime: books.regime, chartVersion: books.version } : {}), journal: revisedJournal };
     return { changed: true as const, payload: revised };
   },
 });

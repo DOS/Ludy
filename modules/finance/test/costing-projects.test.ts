@@ -56,7 +56,7 @@ describe('projectPnlPrefixesFor & resolveProjectPnlRange (#13187)', () => {
       salesDeductions: ['521'],
       cogs: ['632'],
       wip: ['154'],
-      opex: ['642'],
+      opex: ['641', '642'],
       closing: '911',
     });
     expect(projectPnlPrefixesFor('us_gaap')).toEqual({
@@ -355,5 +355,23 @@ describe('buildProjectPnlReport (#13187)', () => {
     expect(taggedSale.some((l) => l.accountCode === '521')).toBe(baseSale.some((l) => l.accountCode === '521'));
     expect(taggedSale.find((l) => l.costObject?.code === 'PRJ-1')?.credit).toBe('100');
     expect(taggedSale.find((l) => l.costObject?.code === 'PRJ-2')?.debit).toBe('10');
+
+    // Net-negative mixed-sign TT99 sale: positive group posts Cr 511, negative group posts Dr 521 (never Cr 521).
+    const mixedNegSale = [
+      { lineNo: 1, description: 'Refund', unit: 'goi', quantity: '1', unitPrice: '-100', amount: '-100', vatRate: '0%', reason: 'ok', account: '511', costObject: { kind: 'project' as const, code: 'PRJ-A' } },
+      { lineNo: 2, description: 'Fee', unit: 'goi', quantity: '1', unitPrice: '20', amount: '20', vatRate: '0%', reason: 'ok', account: '511', costObject: { kind: 'project' as const, code: 'PRJ-B' } },
+    ];
+    const taggedNegSale = buildTaggedInvoiceJournal('sale', mixedNegSale, '0', 'sale-neg', 'tt99');
+    expect(taggedNegSale.find((l) => l.costObject?.code === 'PRJ-A')).toMatchObject({ accountCode: '521', debit: '100', credit: '0' });
+    expect(taggedNegSale.find((l) => l.costObject?.code === 'PRJ-B')).toMatchObject({ accountCode: '511', debit: '0', credit: '20' });
+
+    // Zero-net opposing-tag purchase account preserves both project tags.
+    const zeroNetPurchase = [
+      { lineNo: 1, description: 'Charge', unit: 'cai', quantity: '1', unitPrice: '100', amount: '100', vatRate: '0%', reason: 'ok', account: '642', costObject: { kind: 'project' as const, code: 'PRJ-A' } },
+      { lineNo: 2, description: 'Credit', unit: 'cai', quantity: '1', unitPrice: '-100', amount: '-100', vatRate: '0%', reason: 'ok', account: '642', costObject: { kind: 'project' as const, code: 'PRJ-B' } },
+    ];
+    const taggedZeroNet = buildTaggedInvoiceJournal('purchase', zeroNetPurchase, '0', 'zero-net');
+    expect(taggedZeroNet.find((l) => l.costObject?.code === 'PRJ-A')).toMatchObject({ accountCode: '642', debit: '100', credit: '0' });
+    expect(taggedZeroNet.find((l) => l.costObject?.code === 'PRJ-B')).toMatchObject({ accountCode: '642', debit: '0', credit: '100' });
   });
 });

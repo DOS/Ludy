@@ -55,13 +55,21 @@ async function loadOptionalProjectNames(
   if (neededIds.size === 0) return { available: true, names };
 
   try {
-    const res = await ctx.query<{ projects: Array<{ id: string; name: string }> }>(
-      'projects.project.list',
-      { limit: 200 },
-    );
-    if (res.status !== 'ok') return { available: false, names };
-    for (const p of res.value.projects) {
-      if (neededIds.has(p.id)) names.set(p.id, p.name);
+    let cursor: string | undefined;
+    for (let page = 0; page < 5 && names.size < neededIds.size; page += 1) {
+      const res = await ctx.query<{
+        projects: Array<{ id: string; name: string }>;
+        nextCursor?: string | null;
+      }>('projects.project.list', {
+        limit: 200,
+        ...(cursor ? { cursor } : {}),
+      });
+      if (res.status !== 'ok') return { available: false, names };
+      for (const p of res.value.projects) {
+        if (neededIds.has(p.id)) names.set(p.id, p.name);
+      }
+      if (!res.value.nextCursor) break;
+      cursor = res.value.nextCursor;
     }
     return { available: true, names };
   } catch (err) {
