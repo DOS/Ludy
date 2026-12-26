@@ -290,6 +290,7 @@ export const EXPORT_TABLES = {
   // External collaborator (CTV / KOC) affiliate partners and append-only VND commission ledger (#12847, Wave I3).
   'crm.affiliate_partner': { from: 'ludy_crm.affiliate_partner', omit: [] },
   'crm.affiliate_commission_ledger': { from: 'ludy_crm.affiliate_commission_ledger', omit: [] },
+  'crm.lifecycle_reminder': { from: 'ludy_crm.lifecycle_reminder', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.price_list': { from: 'ludy_crm.price_list', omit: [] },
   'crm.price_list_item': { from: 'ludy_crm.price_list_item', omit: [] },

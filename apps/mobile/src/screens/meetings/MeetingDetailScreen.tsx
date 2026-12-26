@@ -142,6 +142,12 @@ import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
 import { SmartShareAudienceCard } from './SmartShareAudienceCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
+import { MobileCallScorecardCard } from './MobileCallScorecardCard.tsx';
+import {
+  buildScorecardTranscriptSignature,
+  readScorecardLinksFromQueryClient,
+  subscribeScorecardLinksCache,
+} from './sme-templates-scorecard-model.ts';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
 import {
   aggregateSpeakers,
@@ -918,6 +924,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     text: string;
   } | null>(null);
   const [wordReplaceModalOpen, setWordReplaceModalOpen] = useState(false);
+  const [transcriptEditRevision, setTranscriptEditRevision] = useState(0);
+  const [redactionRevision, setRedactionRevision] = useState(0);
   const [wordReplaceFeedback, setWordReplaceFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
@@ -1135,6 +1143,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setEditingSegment(null);
     setLineEditFeedback(null);
     setWordReplaceModalOpen(false);
+    setTranscriptEditRevision(0);
+    setRedactionRevision(0);
     setWordReplaceFeedback(null);
     setRedactionModalOpen(false);
     setChatRecapModalOpen(false);
@@ -1736,6 +1746,29 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const transcriptSignature = useMemo(
     () => buildTranscriptContentSignature(transcript),
     [transcript],
+  );
+  const scorecardTranscriptSignature = useMemo(
+    () => buildScorecardTranscriptSignature(transcript),
+    [transcript],
+  );
+  const [scorecardLinksTick, setScorecardLinksTick] = useState(0);
+  useEffect(
+    () =>
+      subscribeScorecardLinksCache(
+        qc,
+        { serverUrl, orgSlug, userId, meetingId },
+        () => setScorecardLinksTick((n) => n + 1),
+      ),
+    [qc, serverUrl, orgSlug, userId, meetingId],
+  );
+  const scorecardLinks = useMemo(
+    () =>
+      readScorecardLinksFromQueryClient(
+        qc,
+        { serverUrl, orgSlug, userId, meetingId },
+        initialMeeting?.links ?? cachedListLinks ?? null,
+      ),
+    [qc, serverUrl, orgSlug, userId, meetingId, initialMeeting?.links, cachedListLinks, scorecardLinksTick],
   );
   const effectiveIsRecorder = transcript?.isRecorder ?? isRecorder;
   const distinctSpeakerLabels = useMemo(
@@ -3465,6 +3498,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }) {
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (result.text !== undefined) {
+      setTranscriptEditRevision((n) => n + 1);
+    }
     qc.setQueryData<MeetingTranscript>(transcriptQueryKey, (prev) => {
       if (!prev) return prev;
       return {
@@ -3514,6 +3550,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
     setCachedDetail(null);
     setEditingSegment(null);
+    setTranscriptEditRevision((n) => n + 1);
     setWordReplaceFeedback({
       tone: 'info',
       text: t('meetings.detail.wordReplace.bannerSuccess', {
@@ -3560,6 +3597,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
     setCachedDetail(null);
     setLastRedactedSummary(result);
+    setRedactionRevision((n) => n + 1);
     setEditingSegment(null);
     setWordReplaceModalOpen(false);
     setChatRecapModalOpen(false);
@@ -6401,6 +6439,33 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               sharePort={activeSharePort}
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
+          {role !== 'viewer' && !accessRevoked && !resultsRestricted ? (
+            <MobileCallScorecardCard
+              key={`call-scorecard:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              meetingTitle={meeting.title}
+              summaryTemplate={meeting.summaryTemplate}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              locale={locale}
+              transcriptSegments={transcriptSegments}
+              results={results}
+              links={scorecardLinks}
+              transcriptSignature={scorecardTranscriptSignature}
+              transcriptLoading={shouldLoadTranscript && transcriptQuery.isPending}
+              preserveOnTranscriptEdit={wordReplaceModalOpen || editingSegment !== null}
+              transcriptEditRevision={transcriptEditRevision}
+              redactionRevision={redactionRevision}
+              isReadOnly={effectiveReadOnly}
+              resultsRestricted={resultsRestricted}
+              accessRevoked={accessRevoked}
+              sharePort={activeSharePort}
+              onJumpToSecond={handleJumpToChapter}
             />
           ) : null}
 

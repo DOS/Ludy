@@ -41,6 +41,12 @@ import {
   type MomentsSearchCache,
 } from './screens/meetings/moments-search-cache.ts';
 import {
+  bindScorecardCacheSessionWipe,
+  createScorecardOfflineCache,
+  registerScorecardOfflineCache,
+  type ScorecardOfflineCache,
+} from './screens/meetings/scorecard-offline-cache.ts';
+import {
   createMeetingRecordingQueueStore,
   type MeetingRecordingQueueStore,
 } from './screens/meetings/recording-queue.ts';
@@ -143,12 +149,20 @@ export const todayChecklistCache: TodayChecklistCache = createTodayChecklistCach
 registerTodayChecklistCache(todayChecklistCache);
 export const momentsSearchCache: MomentsSearchCache = createMomentsSearchCache(secureKeyValue);
 registerMomentsSearchCache(momentsSearchCache);
+export const scorecardOfflineCache: ScorecardOfflineCache = createScorecardOfflineCache(secureKeyValue);
+registerScorecardOfflineCache(scorecardOfflineCache);
 export const meetingsCache: MeetingsCache = {
   ...rawMeetingsCache,
   evictMeeting: async (params) => {
     await Promise.all([
       rawMeetingsCache.evictMeeting(params),
       momentsSearchCache.evictMeeting({
+        serverUrl: params.serverUrl,
+        orgSlug: params.orgSlug,
+        userId: params.userId,
+        meetingId: params.meetingId,
+      }),
+      scorecardOfflineCache.evictMeeting({
         serverUrl: params.serverUrl,
         orgSlug: params.orgSlug,
         userId: params.userId,
@@ -161,6 +175,7 @@ export const meetingsCache: MeetingsCache = {
       rawMeetingsCache.clearScope(params),
       todayChecklistCache.clearScope(params),
       momentsSearchCache.clearScope(params),
+      scorecardOfflineCache.clearScope(params),
     ]);
   },
   clear: async () => {
@@ -168,6 +183,7 @@ export const meetingsCache: MeetingsCache = {
       rawMeetingsCache.clear(),
       todayChecklistCache.clear(),
       momentsSearchCache.clear(),
+      scorecardOfflineCache.clear(),
     ]);
   },
 };
@@ -273,6 +289,7 @@ bindProofsCacheSessionWipe(session, teamworkProofsCache, () => {
 
 bindTodayChecklistCacheSessionWipe(session, todayChecklistCache);
 bindMomentsSearchCacheSessionWipe(session, momentsSearchCache);
+bindScorecardCacheSessionWipe(session, scorecardOfflineCache);
 
 export const stepUp = createStepUpGate({
   localAuth: deviceLocalAuth,

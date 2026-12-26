@@ -353,6 +353,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.gift_card_ledger.party_id',
       // External CTV / KOC affiliate collaborator registrations (#12847, Wave I3) reference the canonical party without reading party.kind in SQL.
       'ludy_crm.affiliate_partner.party_id',
+      // Customer birthday perks and consumable product reorder reminder dedupe rows (#12846, Wave I2) reference the canonical customer party (ON DELETE RESTRICT) without reading party.kind in SQL.
+      'ludy_crm.lifecycle_reminder.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(
