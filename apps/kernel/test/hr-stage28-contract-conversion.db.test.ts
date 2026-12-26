@@ -1330,29 +1330,66 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     expect(globalIndefAddendums[0]!.change_summary).not.toContain('Điều 20');
 
     // (c) VN org with probation_role_tier = NULL still enforces existing VN Art. 25 'other' 6-day cap (no regression).
+    // payroll_employment is append-only, so append a newer employment row with probation_role_tier = NULL.
+    const vnInitialEffective = addCalendarDaysIso(today, -25)!;
     const vnStart = addCalendarDaysIso(today, -20)!;
     const vnProbationEndOn = addCalendarDaysIso(today, 9)!;
     const vnEmp = await vnOrg.exec<HrWritten>(vnOrg.owner, 'hr.payroll.employee.add', {
       displayName: 'Nguyễn Văn VN Null Tier',
       jobTitle: 'Nhân viên VN',
       employment: {
-        effectiveFrom: vnStart,
+        effectiveFrom: vnInitialEffective,
         contractType: 'fixed_term',
         contractEndOn: addCalendarDaysIso(today, 344)!,
         fixedTermSequence: 1,
-        probationRoleTier: 'college_or_above',
-        probationEndOn: vnProbationEndOn,
-        probationWage: '16000000',
         region: 'I',
         baseWage: '18000000',
         payFunction: 'admin',
       },
     });
     await adminPool.query(
-      `UPDATE ludy_hr.payroll_employment
-          SET probation_role_tier = NULL
-        WHERE org_id = $1 AND id = $2`,
-      [vnOrg.orgId, vnEmp.employmentId!],
+      `INSERT INTO ludy_hr.payroll_employment (
+         org_id,
+         legal_entity_id,
+         employee_id,
+         effective_from,
+         contract_type,
+         region,
+         base_wage,
+         pay_function,
+         contract_form,
+         term_months,
+         contract_end_on,
+         fixed_term_sequence,
+         probation_role_tier,
+         probation_end_on,
+         probation_wage,
+         pay_basis,
+         tax_resident,
+         created_by
+       )
+       SELECT
+         org_id,
+         legal_entity_id,
+         employee_id,
+         $3::date,
+         contract_type,
+         region,
+         base_wage,
+         pay_function,
+         contract_form,
+         term_months,
+         contract_end_on,
+         fixed_term_sequence,
+         NULL,
+         $4::date,
+         16000000,
+         pay_basis,
+         tax_resident,
+         created_by
+       FROM ludy_hr.payroll_employment
+       WHERE org_id = $1 AND id = $2`,
+      [vnOrg.orgId, vnEmp.employmentId!, vnStart, vnProbationEndOn],
     );
 
     const vnHub = await vnOrg.query<HrContractConversionHubResult>(
