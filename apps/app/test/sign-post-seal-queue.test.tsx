@@ -92,6 +92,8 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: proxyNode([]),
     queryClient: new QC({ defaultOptions: { queries: { retry: false } } }),
     client: {},
+    clientForOrg: () => ({}),
+    getCurrentOrg: () => 'acme',
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   };
 });

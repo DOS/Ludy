@@ -41,7 +41,7 @@ import {
 } from '@ludy/ui/components/sheet';
 import { useFormat } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
-import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../../lib/api.ts';
 import { toUnits } from '../../lib/decimal.ts';
 import { ApiError } from '../../lib/errors.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
@@ -1659,6 +1659,14 @@ export function PostSealApprovalDrawer({
         throw new Error('Envelope is not eligible for post-seal handoff');
       }
       setSubmitError(null);
+      const scopedSlug = slug;
+      const scopedClient = clientForOrg(scopedSlug);
+      const assertSameOrg = () => {
+        const liveOrg = getCurrentOrg();
+        if (liveOrg !== null && liveOrg !== scopedSlug) {
+          throw new ApiError('CONFLICT', 409, t('alreadyClosedConflict'));
+        }
+      };
       return executePostSealBundle({
         item: submittedItem,
         contractDirection,
@@ -1712,17 +1720,56 @@ export function PostSealApprovalDrawer({
           alreadyClosed: t('alreadyClosedConflict'),
         },
         api: {
-          getPostSealState: (id) => signApi.getPostSealState(id),
-          recordPostSealAction: (input) => signApi.recordPostSealAction(input),
-          batchConfirmObligations: (input) => signApi.batchConfirmObligations(input),
-          acceptQuote: (input) => client.crm.quotes.accept(input),
-          moveDeal: (input) => client.crm.deals.move(input),
-          orderHandoff: (input) => client.crm.salesOrders.handoff(input),
-          orderLines: (input) => client.einvoice.drafts.orderLines(input),
-          createInvoiceFromOrder: (input) => client.einvoice.drafts.fromOrder(input),
-          saveInvoiceDraft: (input) => client.einvoice.drafts.save(input),
-          createProject: (input) => client.projects.create(input),
-          createProjectTask: (input) => client.projects.createTask(input),
+          getPostSealState: (id) => {
+            assertSameOrg();
+            return scopedClient.sign.post_seal.get({ envelopeId: id });
+          },
+          recordPostSealAction: (input) => {
+            assertSameOrg();
+            return scopedClient.sign.post_seal.record_action({
+              ...input,
+              idempotencyKey: crypto.randomUUID(),
+            });
+          },
+          batchConfirmObligations: (input) => {
+            assertSameOrg();
+            return scopedClient.sign.obligation.batch_confirm({
+              ...input,
+              idempotencyKey: crypto.randomUUID(),
+            });
+          },
+          acceptQuote: (input) => {
+            assertSameOrg();
+            return scopedClient.crm.quotes.accept(input);
+          },
+          moveDeal: (input) => {
+            assertSameOrg();
+            return scopedClient.crm.deals.move(input);
+          },
+          orderHandoff: (input) => {
+            assertSameOrg();
+            return scopedClient.crm.salesOrders.handoff(input);
+          },
+          orderLines: (input) => {
+            assertSameOrg();
+            return scopedClient.einvoice.drafts.orderLines(input);
+          },
+          createInvoiceFromOrder: (input) => {
+            assertSameOrg();
+            return scopedClient.einvoice.drafts.fromOrder(input);
+          },
+          saveInvoiceDraft: (input) => {
+            assertSameOrg();
+            return scopedClient.einvoice.drafts.save(input);
+          },
+          createProject: (input) => {
+            assertSameOrg();
+            return scopedClient.projects.create(input);
+          },
+          createProjectTask: (input) => {
+            assertSameOrg();
+            return scopedClient.projects.createTask(input);
+          },
         },
       });
     },
@@ -1771,13 +1818,30 @@ export function PostSealApprovalDrawer({
 
   const dismissMutation = useMutation({
     mutationFn: async (vars: { submittedItem: SignPostSealPendingItem }) => {
+      const scopedSlug = slug;
+      const scopedClient = clientForOrg(scopedSlug);
+      const assertSameOrg = () => {
+        const liveOrg = getCurrentOrg();
+        if (liveOrg !== null && liveOrg !== scopedSlug) {
+          throw new ApiError('CONFLICT', 409, t('alreadyClosedConflict'));
+        }
+      };
       return executePostSealDismiss({
         item: vars.submittedItem,
         contractDirection,
         alreadyClosedError: t('alreadyClosedConflict'),
         api: {
-          getPostSealState: (id) => signApi.getPostSealState(id),
-          recordPostSealAction: (input) => signApi.recordPostSealAction(input),
+          getPostSealState: (id) => {
+            assertSameOrg();
+            return scopedClient.sign.post_seal.get({ envelopeId: id });
+          },
+          recordPostSealAction: (input) => {
+            assertSameOrg();
+            return scopedClient.sign.post_seal.record_action({
+              ...input,
+              idempotencyKey: crypto.randomUUID(),
+            });
+          },
         },
       });
     },
