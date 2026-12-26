@@ -148,15 +148,14 @@ export function MeetingMemoryTimelineCard({
     enabled: shouldFetchLinks,
   });
 
+  const hasByTargetData = byTargetQuery.data !== undefined;
   const linkedMeetings: readonly CrossMeetingLinkedSummary[] = useMemo(() => {
     if (!baseAllowed) return EMPTY_MEETINGS;
     if (meetings !== undefined) {
       return Array.isArray(meetings) ? meetings : EMPTY_MEETINGS;
     }
-    return byTargetQuery.isSuccess && Array.isArray(byTargetQuery.data)
-      ? byTargetQuery.data
-      : EMPTY_MEETINGS;
-  }, [baseAllowed, meetings, byTargetQuery.isSuccess, byTargetQuery.data]);
+    return Array.isArray(byTargetQuery.data) ? byTargetQuery.data : EMPTY_MEETINGS;
+  }, [baseAllowed, meetings, byTargetQuery.data]);
 
   // Zero wasted secondary RPCs when target has 0 linked meetings.
   const secondaryEnabled = baseAllowed && linkedMeetings.length > 0;
@@ -234,25 +233,28 @@ export function MeetingMemoryTimelineCard({
     }
   }, [baseAllowed, linksResolved, secondaryEnabled, scopeKey, meetingsSignature, decisionsEnabled]);
 
+  const hasReelData = highlightReelQuery.data !== undefined;
+  const hasOpenData = openActionsQuery.data !== undefined;
+  const hasDecisionsData = decisionsEnabled && decisionsQuery.data !== undefined;
+
   const model = useMemo(
     () =>
       buildMeetingMemoryTimeline({
         meetings: linkedMeetings,
         members: orgMembers,
-        highlightReel: highlightReelQuery.isSuccess ? highlightReelQuery.data : null,
-        openActions: openActionsQuery.isSuccess ? openActionsQuery.data : null,
-        decisionsRegister: decisionsEnabled && decisionsQuery.isSuccess ? decisionsQuery.data : null,
+        highlightReel: hasReelData ? highlightReelQuery.data : null,
+        openActions: hasOpenData ? openActionsQuery.data : null,
+        decisionsRegister: hasDecisionsData ? decisionsQuery.data : null,
         now,
       }),
     [
       linkedMeetings,
       orgMembers,
-      highlightReelQuery.isSuccess,
+      hasReelData,
       highlightReelQuery.data,
-      openActionsQuery.isSuccess,
+      hasOpenData,
       openActionsQuery.data,
-      decisionsEnabled,
-      decisionsQuery.isSuccess,
+      hasDecisionsData,
       decisionsQuery.data,
       now,
     ],
@@ -260,8 +262,8 @@ export function MeetingMemoryTimelineCard({
 
   if (!baseAllowed || cleanSlug === null) return null;
 
-  // Fail-closed error alert with retry when the primary link lookup fails on deal/party.
-  if (shouldFetchLinks && byTargetQuery.isError) {
+  // Fail-closed error alert with retry only when primary link lookup fails with no cached data.
+  if (shouldFetchLinks && byTargetQuery.isError && !hasByTargetData) {
     const errorNode = (
       <Alert variant="destructive" role="alert" data-testid="meeting-memory-error">
         <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -313,13 +315,18 @@ export function MeetingMemoryTimelineCard({
   // Zero clutter on Deal Overview / Contact Detail when there are 0 linked meetings (or still loading links).
   if (linkedMeetings.length === 0) return null;
 
-  const secondaryErrors = [
-    highlightReelQuery.isError,
-    openActionsQuery.isError,
-    ...(decisionsEnabled ? [decisionsQuery.isError] : []),
+  const secondaryHardErrors = [
+    highlightReelQuery.isError && !hasReelData,
+    openActionsQuery.isError && !hasOpenData,
+    ...(decisionsEnabled ? [decisionsQuery.isError && !hasDecisionsData] : []),
   ];
-  const allSecondaryFailed = secondaryErrors.every(Boolean);
-  const partialSecondaryError = !allSecondaryFailed && secondaryErrors.some(Boolean);
+  const allSecondaryFailed = secondaryHardErrors.every(Boolean);
+  const anyQueryErrored =
+    (shouldFetchLinks && byTargetQuery.isError) ||
+    highlightReelQuery.isError ||
+    openActionsQuery.isError ||
+    (decisionsEnabled && decisionsQuery.isError);
+  const partialSecondaryError = !allSecondaryFailed && anyQueryErrored;
 
   const filteredEntries = filterMeetingMemoryEntries(model.entries, activeFilter);
   const visibleEntries = expanded
@@ -327,42 +334,47 @@ export function MeetingMemoryTimelineCard({
     : filteredEntries.slice(0, MEETING_MEMORY_VISIBLE_LIMIT);
   const remainingCount = Math.max(0, filteredEntries.length - visibleEntries.length);
 
-  // On party targets where meetings.decisions.list is unavailable by contract, never present a false
-  // zero when linkedMeetings[].decisions already confirms published decisions exist.
+  // Align decision KPI with CrossMeetingRollup when decisions.list is capped (hasMore) or on party
+  // targets where meetings.decisions.list is unavailable by contract.
   const kpiDecisionCount = decisionsEnabled
-    ? model.counts.decision
+    ? model.decisionsHasMore
+      ? Math.max(model.counts.decision, model.counts.linkedDecisionsCount)
+      : model.counts.decision
     : Math.max(model.counts.decision, model.counts.linkedDecisionsCount);
-  const showOpenKpi = openActionsQuery.isSuccess;
-  const showHighlightKpis = highlightReelQuery.isSuccess;
-  const showDecisionKpi =
-    highlightReelQuery.isSuccess ||
-    (decisionsEnabled && decisionsQuery.isSuccess) ||
-    (!decisionsEnabled && model.counts.linkedDecisionsCount > 0);
+  const showOpenKpi = hasOpenData;
+  const showHighlightKpis = hasReelData;
+  const showDecisionKpi = decisionsEnabled
+    ? hasReelData && hasDecisionsData
+    : hasReelData || model.counts.linkedDecisionsCount > 0;
 
   const filterCountFor = (filter: MeetingMemoryFilter): number | null => {
     if (filter === 'all') {
-      const settledAny =
-        highlightReelQuery.isSuccess ||
-        openActionsQuery.isSuccess ||
-        (decisionsEnabled && decisionsQuery.isSuccess);
+      const settledAny = hasReelData || hasOpenData || hasDecisionsData;
       return settledAny ? model.counts.all : null;
     }
-    if (filter === 'open') return openActionsQuery.isSuccess ? model.counts.loadedOpenCommitments : null;
-    if (filter === 'pricing') return highlightReelQuery.isSuccess ? model.counts.pricing : null;
-    if (filter === 'risk') return highlightReelQuery.isSuccess ? model.counts.risk : null;
-    return showDecisionKpi ? model.counts.decision : null;
+    if (filter === 'open') return hasOpenData ? model.counts.loadedOpenCommitments : null;
+    if (filter === 'pricing') return hasReelData ? model.counts.pricing : null;
+    if (filter === 'risk') return hasReelData ? model.counts.risk : null;
+    if (!showDecisionKpi) return null;
+    // On party targets, omit pill count when linkedMeetings[].decisions exceeds highlight-derived count
+    // so the pill never shows "(0)" while the KPI shows a positive published decision count.
+    if (!decisionsEnabled && model.counts.linkedDecisionsCount > model.counts.decision) {
+      return null;
+    }
+    return model.counts.decision;
   };
 
   const activeFilterLoading =
     activeFilter === 'open'
-      ? openActionsQuery.isLoading
+      ? openActionsQuery.isLoading && !hasOpenData
       : activeFilter === 'pricing' || activeFilter === 'risk'
-        ? highlightReelQuery.isLoading
+        ? highlightReelQuery.isLoading && !hasReelData
         : activeFilter === 'decision'
-          ? highlightReelQuery.isLoading || (decisionsEnabled && decisionsQuery.isLoading)
-          : highlightReelQuery.isLoading ||
-            openActionsQuery.isLoading ||
-            (decisionsEnabled && decisionsQuery.isLoading);
+          ? (highlightReelQuery.isLoading && !hasReelData) ||
+            (decisionsEnabled && decisionsQuery.isLoading && !hasDecisionsData)
+          : (highlightReelQuery.isLoading && !hasReelData) ||
+            (openActionsQuery.isLoading && !hasOpenData) ||
+            (decisionsEnabled && decisionsQuery.isLoading && !hasDecisionsData);
 
   const activeFilterQueryFailed =
     activeFilter === 'open'
@@ -370,7 +382,7 @@ export function MeetingMemoryTimelineCard({
       : activeFilter === 'pricing' || activeFilter === 'risk'
         ? highlightReelQuery.isError
         : activeFilter === 'decision'
-          ? highlightReelQuery.isError && (!decisionsEnabled || decisionsQuery.isError)
+          ? highlightReelQuery.isError || (decisionsEnabled && decisionsQuery.isError)
           : partialSecondaryError;
 
   const showPartyDecisionsPointer =
@@ -494,6 +506,13 @@ export function MeetingMemoryTimelineCard({
         (activeFilter === 'all' || activeFilter === 'pricing' || activeFilter === 'risk' || activeFilter === 'decision') && (
           <p className="text-xs text-muted-foreground" data-testid="meeting-memory-truncated-notice">
             {copy.truncatedNotice}
+          </p>
+        )}
+
+      {model.decisionsHasMore &&
+        (activeFilter === 'all' || activeFilter === 'decision') && (
+          <p className="text-xs text-muted-foreground" data-testid="meeting-memory-decisions-truncated-notice">
+            {copy.decisionsTruncatedNotice}
           </p>
         )}
 

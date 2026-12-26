@@ -152,8 +152,13 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     // Ordinary deadline wording ("chậm nhất") and negated risk must NOT be misclassified as risk.
     expect(classifyHighlightSignal('Gửi báo giá chậm nhất thứ Sáu')).toBe('pricing');
     expect(classifyHighlightSignal('Hoàn thành trễ nhất ngày mai')).toBeNull();
+    expect(classifyHighlightSignal('Cam kết bàn giao không chậm trễ')).toBeNull();
+    expect(classifyHighlightSignal('Dự án không bị chậm trễ theo kế hoạch')).toBeNull();
     expect(classifyHighlightSignal('Không có rủi ro nào được ghi nhận')).toBeNull();
     expect(classifyHighlightSignal('No risk found for this milestone')).toBeNull();
+
+    // Unaccented "noi dung" / "su dung" must NOT suppress real decisions.
+    expect(classifyHighlightSignal('Noi dung da thong nhat voi khach hang')).toBe('decision');
   });
 
   it('returns all matched signals and prioritizes risk > pricing > decision deterministically', () => {
@@ -324,13 +329,37 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
       expect(riskEntry.timestampLabel).toBe('04:00');
     }
 
-    // Filter checks
+    // Filter checks (including multi-signal membership)
     expect(filterMeetingMemoryEntries(model.entries, 'pricing')).toHaveLength(1);
     expect(filterMeetingMemoryEntries(model.entries, 'risk')).toHaveLength(1);
     expect(filterMeetingMemoryEntries(model.entries, 'decision')).toHaveLength(2);
     expect(filterMeetingMemoryEntries(model.entries, 'open')).toHaveLength(2);
     // Draft never leaked
     expect(model.entries.some((e) => (e.entryKind === 'moment' ? e.excerpt : e.text).includes('Bản nháp'))).toBe(false);
+
+    // Multi-signal quote ("Đã chốt báo giá giảm 10%") appears under BOTH pricing and decision filters.
+    const multiSignalModel = buildMeetingMemoryTimeline({
+      meetings: [{ meetingId: MEETING_1, title: 'Họp chốt giá', startedAt: '2026-12-20T03:00:00.000Z', decisions: 25 }],
+      highlightReel: {
+        truncated: false,
+        items: [makeReelItem({ highlightId: HL_1, quote: 'Đã chốt báo giá giảm 10%' })],
+      },
+      decisionsRegister: {
+        hasMore: true,
+        rows: [],
+        series: [],
+        deals: [],
+        projects: [],
+        dealOptions: [],
+        projectOptions: [],
+      },
+    });
+    expect(multiSignalModel.counts.pricing).toBe(1);
+    expect(multiSignalModel.counts.decision).toBe(1);
+    expect(multiSignalModel.decisionsHasMore).toBe(true);
+    expect(multiSignalModel.counts.linkedDecisionsCount).toBe(25);
+    expect(filterMeetingMemoryEntries(multiSignalModel.entries, 'pricing')).toHaveLength(1);
+    expect(filterMeetingMemoryEntries(multiSignalModel.entries, 'decision')).toHaveLength(1);
   });
 
   it('enforces strict role allowlist, safe UUID title fallback, and VI/EN copy without em dashes', () => {
@@ -369,6 +398,7 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
         copy.errorFull,
         copy.errorPartial,
         copy.truncatedNotice,
+        copy.decisionsTruncatedNotice,
         copy.emptyAll,
         ...Object.values(copy.emptyFilter),
         copy.footerMeetingsLabel,

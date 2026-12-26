@@ -104,6 +104,8 @@ const RISK_ACCENTED_EXCLUSIONS: readonly string[] = [
   ' chưa có rủi ro ',
   ' không phát sinh ',
   ' chưa phát sinh ',
+  ' không bị chậm trễ ',
+  ' không chậm trễ ',
   ' không bị chậm ',
   ' không chậm ',
   ' không bị trễ ',
@@ -119,6 +121,8 @@ const RISK_UNACCENTED_VI_EXCLUSIONS: readonly string[] = [
   ' chua co rui ro ',
   ' khong phat sinh ',
   ' chua phat sinh ',
+  ' khong bi cham tre ',
+  ' khong cham tre ',
 ];
 
 const RISK_EN_EXCLUSIONS: readonly string[] = [
@@ -180,7 +184,6 @@ const UNACCENTED_VI_NEGATORS: ReadonlySet<string> = new Set([
   'khong',
   'chua',
   'chang',
-  'dung',
 ]);
 
 const EN_NEGATORS: ReadonlySet<string> = new Set([
@@ -277,6 +280,7 @@ export interface MeetingMemoryMomentEntry {
   readonly entryKind: 'moment';
   readonly id: string;
   readonly signal: MeetingMemorySignalKind;
+  readonly signals: readonly MeetingMemorySignalKind[];
   readonly source: 'highlight' | 'decision_register';
   readonly highlightId: string | null;
   readonly startSeconds: number | null;
@@ -332,6 +336,7 @@ export interface MeetingMemoryTimelineModel {
   readonly entries: readonly MeetingMemoryTimelineEntry[];
   readonly latestMeetings: readonly MeetingMemoryLatestMeeting[];
   readonly highlightReelTruncated: boolean;
+  readonly decisionsHasMore: boolean;
   readonly todayVietnam: string;
 }
 
@@ -368,6 +373,7 @@ export interface MeetingMemoryCopy {
   readonly emptyFilter: Readonly<Record<Exclude<MeetingMemoryFilter, 'all'>, string>>;
   readonly linkedDecisionsPointer: (count: number) => string;
   readonly truncatedNotice: string;
+  readonly decisionsTruncatedNotice: string;
   readonly errorLinks: string;
   readonly retryLabel: string;
   readonly errorFull: string;
@@ -423,6 +429,7 @@ export const MEETING_MEMORY_COPY: Readonly<Record<MeetingMemoryLocale, MeetingMe
     linkedDecisionsPointer: (count) =>
       `Có ${count} quyết định đã công bố trong các cuộc họp bên dưới (chưa có đoạn nổi bật đánh dấu). Mở từng cuộc họp để xem chi tiết.`,
     truncatedNotice: 'Chỉ phân tích các đoạn nổi bật gần nhất; mở Tuyển tập nổi bật để xem đầy đủ.',
+    decisionsTruncatedNotice: 'Hiển thị các quyết định gần nhất; mở từng cuộc họp bên dưới để xem thêm.',
     errorLinks: 'Không thể tải danh sách cuộc họp liên kết lúc này. Vui lòng thử lại.',
     retryLabel: 'Thử lại',
     errorFull: 'Không thể tải ký ức cuộc họp lúc này. Vui lòng thử lại sau hoặc mở trực tiếp cuộc họp bên dưới.',
@@ -476,6 +483,7 @@ export const MEETING_MEMORY_COPY: Readonly<Record<MeetingMemoryLocale, MeetingMe
     linkedDecisionsPointer: (count) =>
       `${count} published decision(s) exist in the linked meetings below (none marked as highlights). Open a meeting below to inspect.`,
     truncatedNotice: 'Showing signals from the latest highlights only; open Highlight reel to view all.',
+    decisionsTruncatedNotice: 'Showing the latest decisions; open individual meetings below for more.',
     errorLinks: 'Unable to load linked meetings right now. Please try again.',
     retryLabel: 'Retry',
     errorFull: 'Unable to load meeting memory right now. Try again later or open a linked meeting below.',
@@ -953,7 +961,8 @@ export function buildMeetingMemoryTimeline(
       const excerpt = sanitizeQuoteExcerpt(item.quote, QUOTE_MAX_CHARS);
       if (excerpt === '') continue;
 
-      const signal = classifyHighlightSignal(item.quote);
+      const signals = matchHighlightSignals(item.quote);
+      const signal = signals[0] ?? null;
       if (signal === null) continue;
 
       const rawStart = item.startSeconds;
@@ -971,7 +980,7 @@ export function buildMeetingMemoryTimeline(
       const occurredDay = toVietnamCalendarDay(occurredAt);
       const speakerLabel = sanitizeSafeLabel(item.speakerLabel, SPEAKER_MAX_CHARS);
 
-      if (signal === 'decision') {
+      if (signals.includes('decision')) {
         decisionDedupKeys.add(`${meetingId}\u0000${normalizeDedupText(excerpt)}`);
       }
 
@@ -979,6 +988,7 @@ export function buildMeetingMemoryTimeline(
         entryKind: 'moment',
         id: `hl:${highlightId}`,
         signal,
+        signals,
         source: 'highlight',
         highlightId,
         startSeconds,
@@ -1022,6 +1032,7 @@ export function buildMeetingMemoryTimeline(
         entryKind: 'moment',
         id: `dec:${meetingId}:${position}`,
         signal: 'decision',
+        signals: ['decision'],
         source: 'decision_register',
         highlightId: null,
         startSeconds: null,
@@ -1142,13 +1153,15 @@ export function buildMeetingMemoryTimeline(
   let riskCount = 0;
   let decisionCount = 0;
   for (const m of momentEntries) {
-    if (m.signal === 'pricing') pricingCount += 1;
-    else if (m.signal === 'risk') riskCount += 1;
-    else decisionCount += 1;
+    if (m.signals.includes('pricing')) pricingCount += 1;
+    if (m.signals.includes('risk')) riskCount += 1;
+    if (m.signals.includes('decision')) decisionCount += 1;
   }
 
   const highlightReelTruncated =
     isPlainRecord(input.highlightReel) && input.highlightReel.truncated === true;
+  const decisionsHasMore =
+    isPlainRecord(input.decisionsRegister) && input.decisionsRegister.hasMore === true;
 
   return {
     counts: {
@@ -1165,6 +1178,7 @@ export function buildMeetingMemoryTimeline(
     entries,
     latestMeetings,
     highlightReelTruncated,
+    decisionsHasMore,
     todayVietnam,
   };
 }
@@ -1178,5 +1192,5 @@ export function filterMeetingMemoryEntries(
   if (filter === 'open') {
     return entries.filter((entry) => entry.entryKind === 'commitment');
   }
-  return entries.filter((entry) => entry.entryKind === 'moment' && entry.signal === filter);
+  return entries.filter((entry) => entry.entryKind === 'moment' && entry.signals.includes(filter));
 }

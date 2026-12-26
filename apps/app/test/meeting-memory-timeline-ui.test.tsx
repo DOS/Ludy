@@ -699,7 +699,7 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     await domHarness.teardownScopedDom();
 
     // 5. Party target with published decisions in linkedMeetings[].decisions (0 decision highlights)
-    // must NOT show false "Quyết định: 0" or "Chưa có quyết định nào được ghi nhận."
+    // must NOT show false "Quyết định: 0", must omit misleading "(0)" on pill, and point to linked meetings.
     state.queryClient.clear();
     resetMeetingMemorySignatureCache();
     state.rpcCalls = [];
@@ -722,10 +722,98 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     expect(partyDecisionsMount.container.querySelector('[data-testid="meeting-memory-kpi-decision"]')?.textContent).toContain(
       'Quyết định: 2',
     );
+    expect(partyDecisionsMount.container.querySelector('[data-testid="meeting-memory-filter-decision"]')?.textContent).toBe(
+      'Quyết định',
+    );
     await click(partyDecisionsMount.container.querySelector('[data-testid="meeting-memory-filter-decision"]'));
     expect(partyDecisionsMount.container.querySelector('[data-testid="meeting-memory-empty"]')?.textContent).toContain(
       'Có 2 quyết định đã công bố',
     );
+    await domHarness.teardownScopedDom();
+
+    // 5b. Deal with reel OK (0 decision highlights) + decisions.list failed -> hides decision KPI & empty copy.
+    state.queryClient.clear();
+    resetMeetingMemorySignatureCache();
+    state.rpcCalls = [];
+    state.byTargetImpl = async () => [
+      { ...makeTargetMeeting(MEETING_1, 'Họp deal', '2026-12-20T03:00:00.000Z'), decisions: 3, openItems: 0 },
+    ];
+    state.listReelImpl = async () => ({ items: [], truncated: false });
+    state.openListImpl = async () => ({
+      rows: [],
+      hasMore: false,
+      totalOpen: 0,
+      overdueCount: 0,
+      partyOptions: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+    state.decisionsListImpl = async () => {
+      throw new Error('decisions failed');
+    };
+    const decErrMount = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
+    );
+    expect(decErrMount.container.querySelector('[data-testid="meeting-memory-kpi-decision"]')).toBeNull();
+    await click(decErrMount.container.querySelector('[data-testid="meeting-memory-filter-decision"]'));
+    expect(decErrMount.container.querySelector('[data-testid="meeting-memory-empty"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 5c. Deal with reel OK + decisions.list pending -> hides decision KPI and shows loading on Decisions filter,
+    // then resolves with hasMore: true -> aligns KPI with linkedDecisionsCount (20) and shows decisions truncation notice.
+    state.queryClient.clear();
+    resetMeetingMemorySignatureCache();
+    state.rpcCalls = [];
+    let resolveDecisions!: (v: DecisionRegister) => void;
+    state.byTargetImpl = async () => [
+      { ...makeTargetMeeting(MEETING_1, 'Họp deal lớn', '2026-12-20T03:00:00.000Z'), decisions: 20, openItems: 0 },
+    ];
+    state.listReelImpl = async () => ({ items: [], truncated: false });
+    state.openListImpl = async () => ({
+      rows: [],
+      hasMore: false,
+      totalOpen: 0,
+      overdueCount: 0,
+      partyOptions: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+    state.decisionsListImpl = () =>
+      new Promise<DecisionRegister>((resolve) => {
+        resolveDecisions = resolve;
+      });
+    const decPendingMount = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
+    );
+    expect(decPendingMount.container.querySelector('[data-testid="meeting-memory-kpi-decision"]')).toBeNull();
+    await click(decPendingMount.container.querySelector('[data-testid="meeting-memory-filter-decision"]'));
+    expect(decPendingMount.container.querySelector('[data-testid="meeting-memory-loading"]')).not.toBeNull();
+    await act(async () => {
+      resolveDecisions({
+        rows: [
+          {
+            meetingId: MEETING_1,
+            meetingTitle: 'Họp deal lớn',
+            heldAt: '2026-12-20T03:00:00.000Z',
+            heldOn: '2026-12-20',
+            seriesId: null,
+            position: 1,
+            text: 'Chốt tiến độ giao hàng quý 1',
+          },
+        ],
+        hasMore: true,
+        series: [],
+        deals: [],
+        projects: [],
+        dealOptions: [],
+        projectOptions: [],
+      });
+      await flush(4);
+    });
+    expect(decPendingMount.container.querySelector('[data-testid="meeting-memory-kpi-decision"]')?.textContent).toContain(
+      'Quyết định: 20',
+    );
+    expect(decPendingMount.container.querySelector('[data-testid="meeting-memory-decisions-truncated-notice"]')).not.toBeNull();
     await domHarness.teardownScopedDom();
 
     // 6. Unmount Overview -> link new meeting (invalidating byTarget) -> remount within staleTime refreshes secondary queries.
