@@ -771,6 +771,7 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
         kind: 'approve_ifc',
         reviewNote: 'Approved on site',
         expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: REV_ID_1,
       },
       crypto,
       1003,
@@ -1031,6 +1032,7 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
         kind: 'approve_ifc',
         reviewNote: '',
         expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: REV_ID_1,
         idempotencyKey: actionKey,
         outcomeUnknown: true,
       },
@@ -2978,7 +2980,14 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
       updatedAt: '2026-12-20T09:00:00.000Z',
     });
 
-    // 1. User opens A-101 and A-102 online -> both details cached (A-101 has REV-A as IFC)
+    // 1. User opens register online, then opens A-101 and A-102 online -> both details cached (A-101 has REV-A as IFC)
+    await cache.saveProject(SCOPE_A, {
+      projectId: PROJECT_ID,
+      items: [drawingWithRevA, unchangedDrawing],
+      summary: makeSummary({ totalDrawings: 2 }),
+      canManage: true,
+      savedAt: 900,
+    });
     await cache.saveDetail(SCOPE_A, {
       projectId: PROJECT_ID,
       drawing: drawingWithRevA,
