@@ -1629,6 +1629,8 @@ export interface WorkerDeps {
   conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions'>>) | null;
   // Org provisioning (#7278): makes an org's default Vy at the agent gateway and ends a disabled one; null or the no-op port runs without it (the sweep is not scheduled).
   agentProvisioning?: AgentProvisioningPort | null;
+  // Prepare the images attached to a Vy chat for a vision model (#13114 Phase 2, AGENT_GATEWAY_VISION_ENABLED). Absent: off.
+  coworkerVision?: boolean | undefined;
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
   // AI (a request is settled as none with the code AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
@@ -3337,6 +3339,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         workerDb: deps.workerDb,
         store: deps.store,
         extract: deps.extract,
+        visionEnabled: deps.coworkerVision === true,
         orgId: job.data.orgId,
         attachmentId: job.data.attachmentId,
       });

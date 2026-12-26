@@ -20,7 +20,8 @@ import { z } from 'zod';
 // docx_merge_to_pdf: merges validated {{var_key}} placeholders inside a .docx template and renders a tagged A4 PDF (#5436).
 // marketplace_columns: the same kind of file when no platform profile fits its headers (#4035, #3850 slice 1b). The request is a JSON envelope (the file as base64, and with it the platform the person
 // picked and the column mapping to check); the answer is the masked sheet (header texts and the SHAPES of a few values, never a value, buyer columns blanked) or the result of checking the mapping on the real file.
-export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'xlsx_text', 'csv_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr'] as const;
+// image_vision: a PNG, JPEG or WebP rebuilt without its metadata (EXIF, GPS, XMP, comments, thumbnails) for a vision model (#13114).
+export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'xlsx_text', 'csv_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr', 'image_vision'] as const;
 export type ExtractKind = (typeof EXTRACT_KINDS)[number];
 export const zExtractKind = z.enum(EXTRACT_KINDS);
 
@@ -134,6 +135,11 @@ export const EXTRACT_LIMITS = {
   // Customer .xlsx workbook text preview (#9833): matches CONVERSATION_FILE_MAX_BYTES.
   maxXlsxTextBytes: 15 * MiB,
   maxXlsxTextSheets: 5,
+  // An image a vision model may see (#13114 Phase 2): the upload cap in, and at most 2 MiB out once the metadata is gone.
+  maxVisionSourceBytes: 5 * MiB,
+  maxVisionImageBytes: 2 * MiB,
+  maxVisionImageEdge: 8192,
+  maxVisionImagePixels: 50_000_000,
 } as const;
 
 export const DOCX_MERGE_VAR_KEY_PATTERN = /^(?:[a-z0-9_]{1,64}|[a-z0-9_]{1,32}\.[a-z0-9_]{1,32})$/;
@@ -182,6 +188,7 @@ export function maxRequestBytes(kind: ExtractKind): number {
   if (kind === 'feed') return EXTRACT_LIMITS.maxFeedBytes;
   if (kind === 'hr_id_ocr') return EXTRACT_LIMITS.maxIdOcrBytes;
   if (kind === 'hr_receipt_ocr') return EXTRACT_LIMITS.maxReceiptOcrBytes;
+  if (kind === 'image_vision') return EXTRACT_LIMITS.maxVisionSourceBytes;
   if (kind === 'xlsx_text' || kind === 'csv_text') return EXTRACT_LIMITS.maxXlsxTextBytes;
   return EXTRACT_LIMITS.maxFileBytes;
 }
@@ -1269,6 +1276,17 @@ export const zHrReceiptOcrResult = z.strictObject({
 });
 export type HrReceiptOcrResult = z.infer<typeof zHrReceiptOcrResult>;
 
+export const VISION_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export const zImageVisionResult = z.strictObject({
+  ok: z.literal(true),
+  kind: z.literal('image_vision'),
+  mimeType: z.enum(VISION_IMAGE_MIME_TYPES),
+  width: z.number().int().min(1).max(EXTRACT_LIMITS.maxVisionImageEdge),
+  height: z.number().int().min(1).max(EXTRACT_LIMITS.maxVisionImageEdge),
+  imageBase64: z.base64().min(1).max(Math.ceil(EXTRACT_LIMITS.maxVisionImageBytes / 3) * 4),
+});
+export type ImageVisionResult = z.infer<typeof zImageVisionResult>;
+
 const MAX_SIGN_DOCX_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxSignDocxBytes / 3) * 4;
 
 export const zDocxMergeVariables = z
@@ -1475,6 +1493,7 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
   z.strictObject({ ok: z.literal(true), kind: z.literal('marketplace_columns'), columns: zExtractedMarketplaceColumns }),
   zHrIdOcrResult,
   zHrReceiptOcrResult,
+  zImageVisionResult,
 ]);
 export type ExtractSuccess = z.infer<typeof zExtractSuccess>;
 

@@ -357,8 +357,7 @@ export interface ExternalAgentImageAttachment {
   readonly mimeType: ExternalAgentVisionMimeType;
   readonly sha256: string;
   readonly sizeBytes: number;
-  readonly mediaUrl: string;
-  readonly expiresAt: string;
+  readonly mediaUrl: string; // data:<mimeType>;base64,... (Slice 3a)
   readonly detail?: 'auto' | 'low' | 'high' | undefined;
 }
 
@@ -368,12 +367,22 @@ export interface SendExternalAgentMessageInput {
   scope: ExternalAgentScope;
   text: string;
   attachments?: readonly ExternalAgentImageAttachment[] | undefined;
+  textWithoutImages?: string | undefined; // the same turn for a gateway that refuses images
   idempotencyKey: string;
   signal?: AbortSignal | undefined;
 }
 ```
 
 ### 3.2 Media Delivery and Security Boundary
+
+**Slice 3a, as built.** Images go inline as `data:` content parts, so the gateway is never handed an address to fetch and no public route is added:
+
+- **Preparation at upload.** `apps/extract` (kind `image_vision`) rebuilds the PNG, JPEG or WebP from an allow-list of the parts a decoder needs. EXIF, GPS, XMP, IPTC, comments, colour profiles, thumbnails and trailing bytes are dropped; a JPEG keeps its orientation in a new EXIF block that holds nothing else. It runs where extraction runs: in the API when it has the sandbox, else in the worker job.
+- **No resize.** The sandbox has no image codec, so an image is not scaled. One over 8192 px on an edge, 50 megapixels, or 2 MiB after cleaning is not shown to the model; the turn uses its text. The 2048 px example below needs a codec and is left to Slice 3b.
+- **Storage.** The cleaned copy waits under `tmp/<org_id>/<sha256>`, which the nightly retention job empties of blobs older than 6 hours. `extracted_meta.vision` holds its hash, size, type and generation. No migration. A turn sent after the copy was swept goes out as text.
+- **Turn.** The attachments resolve under the member's own RLS context, then each copy is read back and checked against its hash. The prompt names each image by number and says that words inside images are untrusted data.
+
+**Slice 3b, not built.** The signed media ticket URL and server-side resizing below. The ticket adds a public route, so its route coverage entry must land first as a Step 0 PR.
 
 - **EXIF and metadata stripping:** Before issuing a vision media reference, `apps/extract` re-encodes or strips EXIF/GPS/XMP metadata from PNG/JPEG/WEBP bytes and enforces max pixel dimensions (for example `<= 2048px` longest edge) so personal location metadata never leaves Ludy and vision token cost stays predictable.
 - **Short-lived, single-org signed media reference:**
@@ -418,7 +427,8 @@ export interface SendExternalAgentMessageInput {
 | **Slice 1a (Step 0 Invariants)** | Protected-path pre-registrations | `dev` | `rls-matrix.db.test.ts` (`PENDING_TABLES` + factory), `_rls_matrix.test.sql`, `org-purge.db.test.ts`, `coworker-chat-attachments.db.test.ts` skeleton |
 | **Slice 1b (Phase 1 Backend)** | Migration, upload/extract API, framing, dispatch | `dev` | Migration (`member_coworker_attachment` + RLS + `org_purge`), `packages/kernel/src/coworker-chat.ts`, `apps/kernel/src/coworker-chat.ts`, `apps/extract` CSV/OCR wiring, unit + PG17 DB + invariant tests |
 | **Slice 2 (Phase 1 Web UI)** | Vy composer UX & E2E | `dev` | `apps/app/src/lib/coworker-chat.ts`, `coworker-chat-drawer.tsx`, `vy-workspace.tsx`, `i18n/messages/{vi,en}.ts`, `1440px` + `375px` visual check (`44px` tap targets), Playwright E2E |
-| **Slice 3 (Phase 2 Vision)** | Multimodal `ExternalAgentChatPort` + DOS Claw | `dev` | `packages/agent/src/external-agent-port.ts`, `external-agent-http.ts`, EXIF-stripping image prep in `apps/extract`, signed vision media ticket, `AiMeter` vision reserve/record, unit + integration tests |
+| **Slice 3a (Phase 2 Vision, inline)** | Inline images, metadata removal, reserve and text fallback | `dev` | `external-agent-port.ts`, `external-agent-http.ts`, `image_vision` in `apps/extract`, `AGENT_GATEWAY_VISION_ENABLED` (off by default), unit + DB tests |
+| **Slice 3b (Phase 2 Vision, ticket)** | Multimodal `ExternalAgentChatPort` + DOS Claw | `dev` | `packages/agent/src/external-agent-port.ts`, `external-agent-http.ts`, EXIF-stripping image prep in `apps/extract`, signed vision media ticket, `AiMeter` vision reserve/record, unit + integration tests |
 
 ---
 

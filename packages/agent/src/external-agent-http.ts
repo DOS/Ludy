@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Env-configured RFC 7523 ES256 HTTP+SSE client implementing the external agent chat contract (#5681, #5673).
 // Off by default when AGENT_GATEWAY_URL is unset; zero hardcoded external URLs or secrets.
-import { createPrivateKey, randomUUID, sign, type KeyObject } from 'node:crypto';
+import { createHash, createPrivateKey, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { readFileSync as defaultReadFileSync } from 'node:fs';
 import {
   EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE,
   EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES,
   EXTERNAL_AGENT_SSE_MAX_BYTES,
+  EXTERNAL_AGENT_VISION_MAX_IMAGES,
+  EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES,
+  EXTERNAL_AGENT_VISION_MIME_TYPES,
+  EXTERNAL_AGENT_VISION_RESERVE_TOKENS_PER_IMAGE,
   ExternalAgentHttpError,
   ExternalAgentStreamError,
   ExternalAgentValidationError,
@@ -15,6 +19,7 @@ import {
   type CreateExternalAgentSessionInput,
   type ExternalAgentChatPort,
   type ExternalAgentEventPage,
+  type ExternalAgentImageAttachment,
   type ExternalAgentInterruptResult,
   type ExternalAgentScope,
   type ExternalAgentSession,
@@ -43,6 +48,8 @@ const ES256_RAW_SIGNATURE_BYTES = 64;
 const JWT_CLIENT_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const VALID_ROLES = new Set(['assistant', 'user', 'system']);
+// How a gateway that does not take image parts refuses the message before running it: the turn is then sent once more as text.
+const IMAGE_PART_REFUSALS = new Set([400, 413, 415, 422]);
 const P256_CURVES = new Set(['prime256v1', 'secp256r1', 'P-256']);
 
 export interface ExternalAgentHttpConfig {
@@ -53,6 +60,8 @@ export interface ExternalAgentHttpConfig {
   requestTimeoutMs?: number | undefined;
   streamTimeoutMs?: number | undefined;
   maxOutputBytes?: number | undefined;
+  /** Forward images to the gateway (#13114 Phase 2). Off unless the operator turns it on. */
+  visionEnabled?: boolean | undefined;
 }
 
 export interface ExternalAgentHttpDeps {
@@ -194,8 +203,12 @@ export function parseExternalAgentEnv(
   const keyIdRaw = env.AGENT_GATEWAY_KEY_ID?.trim() ?? '';
   const pemRaw = env.AGENT_GATEWAY_PRIVATE_KEY_PEM?.trim() ?? '';
   const keyFileRaw = env.AGENT_GATEWAY_PRIVATE_KEY_FILE?.trim() ?? '';
+  const visionRaw = env.AGENT_GATEWAY_VISION_ENABLED?.trim() ?? '';
+  if (visionRaw !== '' && visionRaw !== 'true' && visionRaw !== 'false') {
+    throw new ExternalAgentValidationError('AGENT_GATEWAY_VISION_ENABLED must be true or false', 'AGENT_GATEWAY_VISION_ENABLED');
+  }
 
-  const hasAny = urlRaw !== '' || clientIdRaw !== '' || keyIdRaw !== '' || pemRaw !== '' || keyFileRaw !== '';
+  const hasAny = urlRaw !== '' || clientIdRaw !== '' || keyIdRaw !== '' || pemRaw !== '' || keyFileRaw !== '' || visionRaw === 'true';
   if (!hasAny) return null;
 
   if (urlRaw === '') {
@@ -238,6 +251,7 @@ export function parseExternalAgentEnv(
     clientId: clientIdRaw,
     keyId: keyIdRaw,
     privateKeyPem,
+    ...(visionRaw === 'true' ? { visionEnabled: true } : {}),
   };
 }
 
@@ -613,8 +627,10 @@ async function streamExternalAgentTurn(
   signal: AbortSignal,
   onEvent: (event: ExternalAgentStreamEvent) => void,
   fallbackSessionId?: string,
+  onSend?: () => void,
 ): Promise<{ usage: { inputTokens: number; outputTokens: number } }> {
   const token = await getToken();
+  if (!signal.aborted) onSend?.();
   const response = await fetchImpl(url, buildInit(token));
   if (!response.ok) {
     throw await readHttpError(response);
@@ -746,6 +762,28 @@ async function* parseSseStream(
     }
     reader.releaseLock();
   }
+}
+
+// The images of a turn, checked again at the door: only an inline image of an allowed type whose bytes are the ones the caller names, so no address of any kind is ever handed to the gateway to fetch.
+function requireImages(images: readonly ExternalAgentImageAttachment[]): readonly ExternalAgentImageAttachment[] {
+  if (images.length > EXTERNAL_AGENT_VISION_MAX_IMAGES) {
+    throw new ExternalAgentValidationError(`At most ${EXTERNAL_AGENT_VISION_MAX_IMAGES} images per message`, 'attachments');
+  }
+  for (const image of images) {
+    const prefix = `data:${image.mimeType};base64,`;
+    if (!EXTERNAL_AGENT_VISION_MIME_TYPES.includes(image.mimeType) || !image.mediaUrl.startsWith(prefix)) {
+      throw new ExternalAgentValidationError('An image must be an inline PNG, JPEG or WebP', 'attachments');
+    }
+    const encoded = image.mediaUrl.slice(prefix.length);
+    if (encoded.length > Math.ceil(EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES / 3) * 4) {
+      throw new ExternalAgentValidationError(`An image must be at most ${EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES} bytes`, 'attachments');
+    }
+    const bytes = Buffer.from(encoded, 'base64');
+    if (bytes.byteLength === 0 || bytes.byteLength !== image.sizeBytes || createHash('sha256').update(bytes).digest('hex') !== image.sha256) {
+      throw new ExternalAgentValidationError('An image does not match its size or sha256', 'attachments');
+    }
+  }
+  return images;
 }
 
 export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, deps: ExternalAgentHttpDeps = {}): ExternalAgentChatPort {
@@ -909,7 +947,11 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
     return readJsonObject(response, 'External agent endpoint');
   }
 
+  const visionEnabled = config.visionEnabled === true;
+
   return {
+    visionEnabled,
+
     async createSession(input: CreateExternalAgentSessionInput): Promise<ExternalAgentSession> {
       const agentSegment = encodePathSegment(input.agentId, 'agentId');
       const scope = validateScope(input.scope);
@@ -938,13 +980,17 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
           'idempotencyKey',
         );
       }
-      const textBytes = Buffer.byteLength(input.text, 'utf8');
-      if (textBytes < 1 || textBytes > EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES) {
-        throw new ExternalAgentValidationError(
-          `Message text must be between 1 and ${EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES} UTF-8 bytes`,
-          'text',
-        );
+      const plainText = input.textWithoutImages ?? input.text;
+      for (const text of [input.text, plainText]) {
+        const textBytes = Buffer.byteLength(text, 'utf8');
+        if (textBytes < 1 || textBytes > EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES) {
+          throw new ExternalAgentValidationError(
+            `Message text must be between 1 and ${EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES} UTF-8 bytes`,
+            'text',
+          );
+        }
       }
+      const images = visionEnabled ? requireImages(input.attachments ?? []) : [];
 
       const url = `${gatewayUrl}/v1/apps/agents/${agentSegment}/sessions/${sessionSegment}/messages`;
       return (async function* () {
@@ -967,9 +1013,15 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
           fn?.();
         };
 
-        const runTurn = async () => {
-          const turnSignal = combineSignals(streamTimeoutMs, controller.signal);
-          await metered('kernel.coworker_chat', () =>
+        const turnSignal = combineSignals(streamTimeoutMs, controller.signal);
+        const attempt = async (withImages: boolean, idempotencyKey: string) => {
+          const content: unknown[] = [{ type: 'text', text: withImages ? input.text : plainText }];
+          if (withImages) {
+            for (const image of images) content.push({ type: 'image_url', image_url: { url: image.mediaUrl, detail: image.detail ?? 'auto' } });
+          }
+          // The images are what this turn is known to cost before it runs, so they are reserved, and settled when the turn is cut off.
+          const expected = withImages ? { inputTokens: images.length * EXTERNAL_AGENT_VISION_RESERVE_TOKENS_PER_IMAGE, outputTokens: 0 } : undefined;
+          await metered('kernel.coworker_chat', (sent) =>
             streamExternalAgentTurn(
               url,
               () => getAccessToken(scope, turnSignal),
@@ -979,9 +1031,9 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
                   authorization: `Bearer ${token}`,
                   'content-type': 'application/json',
                   accept: 'text/event-stream',
-                  'idempotency-key': input.idempotencyKey,
+                  'idempotency-key': idempotencyKey,
                 },
-                body: JSON.stringify({ type: 'user.message', content: [{ type: 'text', text: input.text }] }),
+                body: JSON.stringify({ type: 'user.message', content }),
                 redirect: 'error',
                 signal: turnSignal,
               }),
@@ -993,8 +1045,24 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
                 wake();
               },
               cleanSessionId,
+              withImages ? sent : undefined,
             ),
+            undefined,
+            expected,
           );
+        };
+
+        const runTurn = async () => {
+          if (images.length === 0) return attempt(false, input.idempotencyKey);
+          try {
+            await attempt(true, input.idempotencyKey);
+          } catch (error: unknown) {
+            const refused = error instanceof ExternalAgentHttpError && IMAGE_PART_REFUSALS.has(error.status);
+            if (!refused || turnSignal.aborted) throw error;
+            console.warn(`[external-agent] the gateway refused a message with images (HTTP ${error.status}); sending it as text`);
+            // Another body needs another key. It is derived from the caller's, so a retried turn is still sent once.
+            await attempt(false, `${createHash('sha256').update(input.idempotencyKey).digest('hex')}.text`);
+          }
         };
 
         const turnPromise = runTurn()
