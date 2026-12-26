@@ -128,6 +128,8 @@ function makeObligation(
         title: 'Thanh toán tiền thuê tháng 01/2027',
         dueDate: '2027-01-05',
         status: 'pending',
+        completedAt: null,
+        proposedByAi: false,
         quoteExcerpt: 'Thanh toán trước ngày 05 hàng tháng',
         pageNumber: 2,
       },
@@ -171,11 +173,12 @@ function makeMatchedKycSlot(input: {
     obligationCounterpartyName: input.expectedEntityName ?? null,
     check: {
       id: '01900000-0000-7000-8000-000000000404',
-      orgId: '01900000-0000-7000-8000-000000000001',
       envelopeId: '01900000-0000-7000-8000-000000000201',
       fieldId: '01900000-0000-7000-8000-000000000401',
       fileId: '01900000-0000-7000-8000-000000000403',
+      fileSha256: 'a'.repeat(64),
       status: 'matched',
+      mode: 'deterministic',
       findings: {
         documentKind: docKind,
         mimeType: 'application/pdf',
@@ -614,6 +617,8 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
           title: 'Nộp thuế nhà thầu quý 4',
           dueDate: '2026-12-30',
           status: 'pending',
+          completedAt: null,
+          proposedByAi: false,
           quoteExcerpt: null,
           pageNumber: null,
         },
@@ -622,6 +627,8 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
           title: 'Thanh toán tiền thuê tháng 01/2027',
           dueDate: '2027-01-05',
           status: 'pending',
+          completedAt: null,
+          proposedByAi: false,
           quoteExcerpt: 'Thanh toán trước ngày 05 hàng tháng',
           pageNumber: 2,
         },
@@ -840,7 +847,7 @@ describe('Wave 54B PostSealBridgeCard & PostSealExpenseCard SSR rendering (#1304
     expect(aiOffHtml).not.toContain('post-seal-expense-vy-surface');
 
     const aiDraft: SignPostSealDraftResult = {
-      ai: 'ok',
+      ai: 'used',
       invoiceDescription: 'Chi phí dịch vụ lập trình cộng tác viên Trần Quốc Bảo (khấu trừ 10% TNCN)',
       summaryNote: 'Kiểm tra CCCD và chứng từ khấu trừ thuế TNCN trước khi chuyển khoản.',
       contractDirection: 'expense',
