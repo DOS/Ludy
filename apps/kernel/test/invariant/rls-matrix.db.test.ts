@@ -228,9 +228,7 @@ const PENDING_TABLES = new Set<string>([
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card and append-only ludy_crm.gift_card_ledger graduated to active RLS checks.
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim graduated to active RLS checks.
   // #12627 (Wave H1, graduated from Step 0 #12639): ludy_crm.quote_payment_milestone and ludy_crm.sales_order_payment_milestone graduated to active RLS checks.
-  // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partners and append-only VND commission ledger. Land before their tables.
-  'ludy_crm.affiliate_commission_ledger',
-  'ludy_crm.affiliate_partner',
+  // #12847 (Wave I3, graduated from Step 0 #12853): ludy_crm.affiliate_partner and append-only ludy_crm.affiliate_commission_ledger graduated to active RLS checks.
   // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table.
   'ludy_crm.lifecycle_reminder',
   // #12849 (Wave I5, Step 0): opted-in contacts waiting for a sold-out mini-catalog item. Lands before its table.
@@ -2786,7 +2784,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'title = title' },
   },
-  // #12847 (Wave I3, Step 0): append-only external collaborator (CTV/KOC) commission ledger (accrual, clawback, settlement; NUMERIC(20,4), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  // #12847 (Wave I3, graduated from Step 0 #12853): append-only external collaborator (CTV/KOC) commission ledger (accrual, clawback, settlement; NUMERIC(20,4), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant).
   'ludy_crm.affiliate_commission_ledger': {
     make: (o) => {
       const partyId = randomUUID();
@@ -2825,7 +2823,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partner registration (single-level only, UNIQUE (org_id, party_id), UNIQUE (org_id, code_norm), NUMERIC(20,4) rate, apply_tenant_rls, REVOKE DELETE). Lands in PENDING_TABLES before its migration.
+  // #12847 (Wave I3, graduated from Step 0 #12853): external collaborator (CTV/KOC) affiliate partner registration (single-level only, UNIQUE (org_id, party_id), UNIQUE (org_id, code_norm), NUMERIC(20,4) rate, apply_tenant_rls, REVOKE DELETE).
   'ludy_crm.affiliate_partner': {
     make: (o) => {
       const partyId = randomUUID();

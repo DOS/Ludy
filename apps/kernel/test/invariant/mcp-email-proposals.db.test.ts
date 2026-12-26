@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 49/50/51/52 (#12847 Wave I3 Step 0 + #12846 Wave I2 Step 0 + #12849 Wave I5 Step 0 additive conditional pin for `crm.affiliate.send_settlement_notice_approved`, `crm.lifecycle.send_reminder_approved`, and `crm.restock_waitlist.send_notice_approved`).
+    // Approval audit records APPROVAL_POLICY_VERSION = 51 (#12946 disbursement batch + #12847 Wave I3, graduated from Step 0 #12853; additive +1 each for #12846 Wave I2 Step 0 and #12849 Wave I5 Step 0).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -454,16 +454,14 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.service_pack.send_renewal_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.group_session.send_waitlist_offer_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved')).toBe(true);
-    const hasAffiliateSettlementNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved');
+    expect(registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved')).toBe(true);
     const hasLifecycleReminderProposal = registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved');
     const hasRestockNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved');
-    const hasDisbursementBatchApproveProposal = registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch');
     expect(approveAudit[0]?.detail.policy_version).toBe(
-      49 +
-        Number(hasAffiliateSettlementNoticeProposal) +
+      51 +
         Number(hasLifecycleReminderProposal) +
-        Number(hasRestockNoticeProposal) +
-        Number(hasDisbursementBatchApproveProposal),
+        Number(hasRestockNoticeProposal),
     );
 
     // Second approval is refused and never runs again.

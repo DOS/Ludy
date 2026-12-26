@@ -2246,6 +2246,46 @@ export type CrmGiftCardLedgerTable = Refine<
     >;
   }
 >;
+// External Collaborator (CTV / KOC) Affiliate Tracking & Monthly Commissions (#12847, Wave I3).
+export const CRM_AFFILIATE_RATE_KINDS = ['percent', 'fixed_vnd'] as const;
+export const CRM_AFFILIATE_PARTNER_STATUSES = ['active', 'paused'] as const;
+export const CRM_AFFILIATE_LEDGER_ENTRY_KINDS = [
+  'accrual',
+  'clawback',
+  'clawback_reversal',
+  'carry_forward_out',
+  'carry_forward_in',
+  'settlement',
+] as const;
+export const CRM_AFFILIATE_CURRENCIES = ['VND'] as const;
+export type CrmAffiliatePartnerTable = Refine<
+  G.CrmAffiliatePartnerTable,
+  {
+    rate_kind: (typeof CRM_AFFILIATE_RATE_KINDS)[number];
+    status: Generated<(typeof CRM_AFFILIATE_PARTNER_STATUSES)[number]>;
+    currency: Generated<(typeof CRM_AFFILIATE_CURRENCIES)[number]>;
+  }
+>;
+export type CrmAffiliateCommissionLedgerTable = Refine<
+  G.CrmAffiliateCommissionLedgerTable,
+  {
+    entry_kind: ColumnType<
+      (typeof CRM_AFFILIATE_LEDGER_ENTRY_KINDS)[number],
+      (typeof CRM_AFFILIATE_LEDGER_ENTRY_KINDS)[number],
+      G.NotGranted
+    >;
+    rate_kind: ColumnType<
+      (typeof CRM_AFFILIATE_RATE_KINDS)[number] | null,
+      (typeof CRM_AFFILIATE_RATE_KINDS)[number] | null,
+      G.NotGranted
+    >;
+    currency: ColumnType<
+      (typeof CRM_AFFILIATE_CURRENCIES)[number],
+      (typeof CRM_AFFILIATE_CURRENCIES)[number] | undefined,
+      G.NotGranted
+    >;
+  }
+>;
 // Customer-group & loyalty-tier price lists and multi-line combo bundles (#12509, Wave G5).
 export const CRM_PRICE_LIST_STATUSES = ['active', 'archived'] as const;
 export const CRM_PRICE_LIST_ITEM_TARGET_KINDS = ['stock_item', 'quote_preset', 'description'] as const;
@@ -5809,6 +5849,8 @@ type Refined = Tables<{
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
   'ludy_crm.activity_log': CrmActivityLogTable;
+  'ludy_crm.affiliate_commission_ledger': CrmAffiliateCommissionLedgerTable;
+  'ludy_crm.affiliate_partner': CrmAffiliatePartnerTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
