@@ -53,7 +53,7 @@ function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
   return ACCEPTANCE_TITLE_RE.test(norm) && !ACCEPTANCE_TITLE_EXCLUDE_RE.test(norm);
 }
 const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat|hoa don gtgt)\b/i;
-const INVOICE_NON_FINAL_NFC_RE = /(?<![\p{L}\p{N}])(?:pro ?forma|draft\s+invoice|invoice\s+draft|temp\s+invoice|h(?:óa|oá)\s+đơn\s+(?:nháp|tạm|chiếu\s+lệ)|nháp\s+h(?:óa|oá)\s+đơn)(?![\p{L}\p{N}])/iu;
+const INVOICE_NON_FINAL_NFC_RE = /(?<![\p{L}\p{N}])(?:pro ?forma|draft\s+invoice|invoice\s+draft|temp\s+invoice|h(?:óa|oá)\s+đơn\s+(?:nháp|tạm(?!\s+ứng)|chiếu\s+lệ)|nháp\s+h(?:óa|oá)\s+đơn)(?![\p{L}\p{N}])/iu;
 const INVOICE_NON_FINAL_ALWAYS_RE = /\b(?:hoa\s+don\s+chieu\s+le|nhap\s+hoa\s+don)\b/i;
 const INVOICE_NON_FINAL_ASCII_RE = /\bhoa\s+don\s+(?:nhap|tam)(?=$|\s*(?:[._/-]|\d|tinh\b))/i;
 const INVOICE_DOC_CONTEXT_EXCLUDE_RE = /\b(?:bao gia|bang gia|bao cao|bang ke|quotation|to khai|don dat hang|chua\s+(?:gom\s+|bao gom\s+)?vat|(?:huy|thu hoi|dieu chinh)\s+hoa don)\b/i;
@@ -1183,7 +1183,7 @@ async function hydrateDossierEnvelopes(
       revisionSeedParentById.set(child.id, child.parent_envelope_id);
     }
   }
-  // Follow up to 3 bounded revision hops from acceptance/termination addenda so a revised
+  // Follow up to 3 bounded revision hops from acceptance addenda so a revised
   // signed acceptance still credits the root contract.
   let revFrontier = new Map(revisionSeedParentById);
   const seenRevIds = new Set(revFrontier.keys());
@@ -1437,18 +1437,36 @@ async function hydrateDossierEnvelopes(
   const resolveRootContractId = (startParentId: string): string => {
     let currId = startParentId;
     const visited = new Set<string>();
-    for (let hop = 0; hop < 4 && !visited.has(currId); hop += 1) {
-      visited.add(currId);
-      const row = allParentRows.get(currId);
-      if (!row || isConfidentialSourceKind(row.source_kind)) break;
+    for (let group = 0; group < 2; group += 1) {
+      let firstCompletedInRun: string | null = null;
+      let runOriginId = currId;
+      while (!visited.has(currId) && visited.size < 6) {
+        visited.add(currId);
+        runOriginId = currId;
+        const row = allParentRows.get(currId);
+        if (!row || isConfidentialSourceKind(row.source_kind)) return currId;
+        if (firstCompletedInRun === null && row.status === 'completed') {
+          firstCompletedInRun = row.id;
+        }
+        if (row.relationship_kind === 'revision' && row.parent_envelope_id) {
+          currId = row.parent_envelope_id;
+          continue;
+        }
+        break;
+      }
+      const originRow = allParentRows.get(runOriginId);
       if (
-        (row.relationship_kind === 'revision' || row.relationship_kind === 'addendum') &&
-        row.parent_envelope_id
+        originRow &&
+        !isConfidentialSourceKind(originRow.source_kind) &&
+        originRow.relationship_kind === 'addendum' &&
+        originRow.parent_envelope_id
       ) {
-        currId = row.parent_envelope_id;
+        // Revised acceptance addendum chain: jump past the addendum to the contract run above it.
+        currId = originRow.parent_envelope_id;
         continue;
       }
-      break;
+      // This run is the contract itself (e.g. voided v1 -> completed revision v2); keep the completed revision, never voided v1.
+      return firstCompletedInRun ?? runOriginId;
     }
     return currId;
   };

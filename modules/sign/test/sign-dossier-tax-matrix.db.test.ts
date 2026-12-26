@@ -633,6 +633,14 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       isInvoice: true,
       isBankProof: false,
     });
+    expect(classifyTaxAttachmentEvidence(null, 'Hóa đơn tạm ứng đợt 1.pdf')).toEqual({
+      isInvoice: true,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'hoa-don-tam-ung.pdf')).toEqual({
+      isInvoice: true,
+      isBankProof: false,
+    });
     expect(classifyTaxAttachmentEvidence(null, 'Hợp đồng thuê vật tư.pdf')).toEqual({
       isInvoice: false,
       isBankProof: false,
@@ -1213,6 +1221,45 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
       completeCount: 1,
       contract: { status: 'present', source: 'sealed_envelope' },
       acceptance: { status: 'missing', source: 'none' },
+    });
+
+    // Revised contract chain: voided contract v1 -> sealed revision v2 -> acceptance addendum & termination
+    const contractV1 = await createSealedEnvelope(ownerA, orgA, 'HD goc v1 da huy');
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET status = 'voided' WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, contractV1],
+    );
+    const contractV2 = await createSealedEnvelope(ownerA, orgA, 'HD goc v2 da ky', {
+      parentEnvelopeId: contractV1,
+      relationshipKind: 'revision',
+    });
+    const addendumOfV2 = await createSealedEnvelope(ownerA, orgA, 'Biên bản nghiệm thu v2', {
+      parentEnvelopeId: contractV2,
+      relationshipKind: 'addendum',
+    });
+    const termOfV2 = await createSealedEnvelope(ownerA, orgA, 'Biên bản thanh lý v2', {
+      parentEnvelopeId: contractV2,
+      relationshipKind: 'termination',
+    });
+
+    const resRevisedContract = await runtime.query<SignDossierReadinessResult>(
+      'sign.dossier.readiness',
+      { dateFrom: '2026-04-01', dateTo: '2026-06-30' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(
+      resRevisedContract.items.find((i) => i.envelopeId === addendumOfV2)?.taxAuditMatrix,
+    ).toMatchObject({
+      completeCount: 2,
+      contract: { status: 'present', source: 'sealed_envelope' },
+      acceptance: { status: 'present', source: 'parent_envelope' },
+    });
+    expect(
+      resRevisedContract.items.find((i) => i.envelopeId === termOfV2)?.taxAuditMatrix,
+    ).toMatchObject({
+      completeCount: 2,
+      contract: { status: 'present', source: 'sealed_envelope' },
+      acceptance: { status: 'present', source: 'parent_envelope' },
     });
   });
 });
