@@ -96,6 +96,29 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#13133 (Projects Wave 45B Step 0: Client Portal RFI & Submittal sign-off decision RPC; Slice 1 graduates to CHECKED)',
     expires: '2027-07-31',
   },
+  // #13136 (eSign Wave 55C Step 0): read-only quote-to-sign bridge definer and its internal helper; Step 1 graduates into CHECKED below.
+  {
+    fn: 'ludy_sign.public_quote_sign_bridge(uuid,uuid)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'sql_helper',
+    secdef: true,
+    appExecutable: false,
+    reason: '#13136 (eSign Wave 55C Step 0: internal quote-to-sign bridge helper, revoked from ludy_app; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_sign.public_quote_sign_bridge_for_token(uuid,text)',
+    app: 'sign',
+    mode: 'delegate',
+    delegate: 'ludy_sign.public_quote_sign_bridge(uuid,uuid)',
+    entitlement: 'public_page_gate',
+    callerFile: 'quote-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13136 (eSign Wave 55C Step 0: read-only quote-to-sign bridge token wrapper for accepted quotes, ZERO bearer tokens; Step 1 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -1647,6 +1670,19 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
       }
 
       if (entry.entitlement === 'public_page_gate') {
+        if (entry.fn === 'ludy_sign.public_quote_sign_bridge_for_token(uuid,text)') {
+          for (const block of fnBlocks) {
+            expect(
+              block.body,
+              `${entry.callerFile}:${block.name} must gate ${qualName} via publicPageAllowed/publicPageAllowedOrg for crm quote_link`,
+            ).toMatch(/publicPageAllowed(?:Org)?\s*\([^)]*module:\s*'crm'[^)]*kind:\s*'quote_link'/);
+            expect(
+              block.body,
+              `${entry.callerFile}:${block.name} must enforce runtime.appEntitled(..., 'sign') for ${qualName}`,
+            ).toMatch(/runtime\.appEntitled\s*\([^,]+,\s*'sign'\s*\)/);
+          }
+          continue;
+        }
         const gateRe =
           entry.callerFile === 'public-page-gate.ts'
             ? /runtime\.appEntitled\s*\(\s*orgId\s*,\s*spec\.module\s*\)/
