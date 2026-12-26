@@ -1429,6 +1429,12 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
               label={isEn ? `${summary.days}d` : `${summary.days} ngày`}
               tone="info"
             />
+            {summary.isPartial ? (
+              <Badge
+                label={isEn ? 'Partial' : 'Chưa đầy đủ'}
+                tone="warn"
+              />
+            ) : null}
             {offlineSavedAt !== null ? (
               <Badge
                 label={
@@ -1461,7 +1467,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
               {String(summary.meetingsCount)}
             </Text>
             <Text style={[styles.meta, { color: palette.muted }]}>
-              {isEn ? 'Meetings' : 'Cuộc họp'}
+              {isEn ? 'Meetings w/ outcomes' : 'Cuộc họp có quyết định/việc mở'}
             </Text>
           </View>
           <View
@@ -1475,7 +1481,9 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
             }}
           >
             <Text style={[styles.cardTitle, { color: palette.text }]}>
-              {String(summary.publishedDecisionsCount)}
+              {summary.isPartial && summary.publishedDecisionsCount >= 30
+                ? `${summary.publishedDecisionsCount}+`
+                : String(summary.publishedDecisionsCount)}
             </Text>
             <Text style={[styles.meta, { color: palette.muted }]}>
               {isEn ? 'Decisions' : 'Quyết định'}
@@ -1492,7 +1500,9 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
             }}
           >
             <Text style={[styles.cardTitle, { color: palette.text }]}>
-              {String(summary.openItemsCount)}
+              {summary.isPartial && summary.openItemsCount >= 30
+                ? `${summary.openItemsCount}+`
+                : String(summary.openItemsCount)}
             </Text>
             <Text style={[styles.meta, { color: palette.muted }]}>
               {isEn ? 'Open items' : 'Việc còn mở'}
@@ -1533,6 +1543,14 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
             </Text>
           </View>
         </View>
+
+        {summary.isPartial ? (
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {isEn
+              ? 'Partial summary: server caps at latest 30 decisions and 30 open items; actual totals may be higher.'
+              : 'Số liệu chưa đầy đủ: máy chủ giới hạn 30 quyết định và 30 việc mở gần nhất; tổng thực tế có thể cao hơn.'}
+          </Text>
+        ) : null}
 
         {summary.topMeeting ? (
           offlineSavedAt === null ? (

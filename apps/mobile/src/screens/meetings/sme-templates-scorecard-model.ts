@@ -871,6 +871,7 @@ export interface WeeklyExecutiveTopMeeting {
 
 export interface WeeklyExecutiveSummary {
   readonly days: 7 | 14 | 30;
+  readonly isPartial: boolean;
   readonly meetingsCount: number;
   readonly publishedDecisionsCount: number;
   readonly openItemsCount: number;
@@ -1022,6 +1023,7 @@ export function computeWeeklyExecutiveSummary(input: {
     }
   }
 
+  const isPartial = Boolean(facts.cut);
   const meetingsCount = facts.meetings.length;
   const assignedItemsCount = Math.max(0, openItemsCount - unassignedItemsCount);
   const topMeeting = topCandidate?.meeting ?? null;
@@ -1049,15 +1051,27 @@ export function computeWeeklyExecutiveSummary(input: {
     );
   }
 
+  const decisionsLabel =
+    isPartial && publishedDecisionsCount >= 30
+      ? `${publishedDecisionsCount}+`
+      : String(publishedDecisionsCount);
+  const openItemsLabel =
+    isPartial && openItemsCount >= 30 ? `${openItemsCount}+` : String(openItemsCount);
+
   const shareLines: string[] = [];
   if (locale === 'en') {
     shareLines.push(`60-Second Executive Meetings Summary (Last ${safeDays} days)`);
     shareLines.push(
-      `- Meetings: ${meetingsCount} | Published decisions: ${publishedDecisionsCount}`,
+      `- Meetings with decisions/open items: ${meetingsCount} | Published decisions: ${decisionsLabel}`,
     );
     shareLines.push(
-      `- Open items: ${openItemsCount} (Overdue: ${overdueItemsCount}, Unassigned: ${unassignedItemsCount})`,
+      `- Open items: ${openItemsLabel} (Overdue: ${overdueItemsCount}, Unassigned: ${unassignedItemsCount})`,
     );
+    if (isPartial) {
+      shareLines.push(
+        '- Note: partial summary (capped at latest 30 decisions / 30 open items); actual totals may be higher.',
+      );
+    }
     if (topMeeting) {
       shareLines.push(
         `- Top meeting: ${topMeeting.title} (${topMeeting.decisionCount} decisions, ${topMeeting.openItemCount} open)`,
@@ -1069,11 +1083,16 @@ export function computeWeeklyExecutiveSummary(input: {
   } else {
     shareLines.push(`Tóm tắt điều hành cuộc họp 60 giây (${safeDays} ngày qua)`);
     shareLines.push(
-      `- Tổng số cuộc họp: ${meetingsCount} | Quyết định đã xuất bản: ${publishedDecisionsCount}`,
+      `- Cuộc họp có quyết định/việc mở: ${meetingsCount} | Quyết định đã xuất bản: ${decisionsLabel}`,
     );
     shareLines.push(
-      `- Việc còn mở: ${openItemsCount} (Quá hạn: ${overdueItemsCount}, Chưa giao: ${unassignedItemsCount})`,
+      `- Việc còn mở: ${openItemsLabel} (Quá hạn: ${overdueItemsCount}, Chưa giao: ${unassignedItemsCount})`,
     );
+    if (isPartial) {
+      shareLines.push(
+        '- Lưu ý: số liệu chưa đầy đủ (giới hạn 30 quyết định / 30 việc mở gần nhất); tổng thực tế có thể cao hơn.',
+      );
+    }
     if (topMeeting) {
       shareLines.push(
         `- Cuộc họp nổi bật: ${topMeeting.title} (${topMeeting.decisionCount} quyết định, ${topMeeting.openItemCount} việc mở)`,
@@ -1088,6 +1107,7 @@ export function computeWeeklyExecutiveSummary(input: {
 
   return {
     days: safeDays,
+    isPartial,
     meetingsCount,
     publishedDecisionsCount,
     openItemsCount,

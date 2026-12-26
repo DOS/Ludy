@@ -42,6 +42,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export interface CachedWeeklyExecutiveSnapshot {
   readonly days: 7 | 14 | 30;
+  readonly isPartial: boolean;
   readonly meetingsCount: number;
   readonly publishedDecisionsCount: number;
   readonly openItemsCount: number;
@@ -363,6 +364,7 @@ function sanitizeWeeklySummary(raw: unknown, fallbackSavedAt?: number): CachedWe
     scrubExecutiveShareText(raw.shareText),
     MAX_SHARE_TEXT_LEN,
   );
+  const isPartial = raw.isPartial === true;
   const meetingsCount = clampNonNegInt(raw.meetingsCount);
   const publishedDecisionsCount = clampNonNegInt(raw.publishedDecisionsCount);
   const openItemsCount = clampNonNegInt(raw.openItemsCount);
@@ -374,6 +376,7 @@ function sanitizeWeeklySummary(raw: unknown, fallbackSavedAt?: number): CachedWe
 
   return {
     days,
+    isPartial,
     meetingsCount,
     publishedDecisionsCount,
     openItemsCount,

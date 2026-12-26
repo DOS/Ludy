@@ -798,6 +798,7 @@ describe('Tenant-scoped scorecardOfflineCache (#13009)', () => {
       savedAt: baseNow,
       summary: {
         days: 7,
+        isPartial: false,
         meetingsCount: 1,
         publishedDecisionsCount: 1,
         openItemsCount: 1,
@@ -861,6 +862,7 @@ describe('Tenant-scoped scorecardOfflineCache (#13009)', () => {
       savedAt: baseNow + 2000,
       summary: {
         days: 7,
+        isPartial: false,
         meetingsCount: 1,
         publishedDecisionsCount: 0,
         openItemsCount: 0,
@@ -904,6 +906,7 @@ describe('Tenant-scoped scorecardOfflineCache (#13009)', () => {
       savedAt: baseNow,
       summary: {
         days: 7,
+        isPartial: false,
         meetingsCount: 3,
         publishedDecisionsCount: 4,
         openItemsCount: 5,
@@ -2647,5 +2650,113 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
         transcriptSignature: 'text:1:empty-s3-redacted',
       }),
     ).toBeNull();
+
+    // (e) Word replace whose transcript refetch fails (evictMeeting ran, revision bumped while
+    // signature stays S1) MUST keep note/overrides in UI, re-save under S1, and restamp when S2 arrives.
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:refetch-fail-s1',
+      rubricId: 'sales_bant_vn',
+      overrides: { need_pain: 'pass' },
+      coachingNote: 'Ghi chú giữ nguyên khi tải lại bản nháp bị lỗi',
+      savedAt: Date.now(),
+    });
+    resetHookDriver();
+    const refetchFailProps = {
+      ...baseProps,
+      transcriptSignature: 'text:1:refetch-fail-s1',
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 0,
+      redactionRevision: 0,
+    };
+    let rfTree = renderWithDriver(MobileCallScorecardCard, refetchFailProps);
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    rfTree = renderWithDriver(MobileCallScorecardCard, refetchFailProps);
+
+    rfTree = renderWithDriver(MobileCallScorecardCard, {
+      ...refetchFailProps,
+      preserveOnTranscriptEdit: true,
+    });
+    // Modal evicts disk entry, refetch fails (sig stays S1), onReplaced bumps revision
+    await cache.evictMeeting({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+    });
+    rfTree = renderWithDriver(MobileCallScorecardCard, {
+      ...refetchFailProps,
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:refetch-fail-s1',
+    });
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    rfTree = renderWithDriver(MobileCallScorecardCard, {
+      ...refetchFailProps,
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:refetch-fail-s1',
+    });
+    const [noteAfterFailedRefetch] = findElements(
+      rfTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(noteAfterFailedRefetch?.props.value).toBe('Ghi chú giữ nguyên khi tải lại bản nháp bị lỗi');
+    const savedUnderS1 = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:refetch-fail-s1',
+    });
+    expect(savedUnderS1?.coachingNote).toBe('Ghi chú giữ nguyên khi tải lại bản nháp bị lỗi');
+
+    // (f) Weekly executive summary marks partial/capped facts (cut: true) accurately in model,
+    // share text, and offline cache round-trip, and never labels filtered count as total meetings.
+    const cappedFacts: DigestFacts = {
+      days: 7,
+      cut: true,
+      meetings: [
+        {
+          meetingId: MEETING_1,
+          title: 'Họp giao ban quý',
+          startedAt: '2026-12-20T09:00:00Z',
+          decisions: Array.from({ length: 30 }, (_, i) => `Quyết định #${i + 1}`),
+          openItems: Array.from({ length: 30 }, (_, i) => ({
+            id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+            title: `Đầu việc #${i + 1}`,
+            ownerLabel: i === 0 ? null : 'Minh',
+            assigned: i !== 0,
+            dueOn: '2026-12-10',
+            taskStatus: 'todo',
+          })),
+        },
+      ],
+    };
+    const partialVi = computeWeeklyExecutiveSummary({
+      facts: cappedFacts,
+      locale: 'vi',
+      nowMs: Date.parse('2026-12-26T00:00:00Z'),
+    });
+    expect(partialVi?.isPartial).toBe(true);
+    expect(partialVi?.shareText).toContain('Cuộc họp có quyết định/việc mở: 1');
+    expect(partialVi?.shareText).not.toContain('Tổng số cuộc họp');
+    expect(partialVi?.shareText).toContain('30+');
+    expect(partialVi?.shareText).toContain('chưa đầy đủ');
+
+    const savedPartial = await cache.saveWeeklySummary({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      summary: partialVi!,
+      savedAt: Date.now(),
+    });
+    expect(savedPartial?.isPartial).toBe(true);
+    const loadedPartial = await cache.loadWeeklySummary(SERVER_A, ORG_A, USER_A);
+    expect(loadedPartial?.isPartial).toBe(true);
+    expect(loadedPartial?.shareText).toContain('30+');
   });
 });

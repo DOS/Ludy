@@ -524,6 +524,64 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       return;
     }
 
+    const pendingEditUnchangedSig =
+      eligible &&
+      !meetingChanged &&
+      !redactionRevisionChanged &&
+      !transcriptLoading &&
+      editRevisionChanged &&
+      !isRealSignatureChange &&
+      !alreadySettledBeforeRevBump &&
+      isSessionMatchingScope(serverUrl, orgSlug, userId);
+
+    if (pendingEditUnchangedSig) {
+      const snap = latestFlushRef.current;
+      const preserved = editPreserveSnapshotRef.current ?? {
+        rubricId: snap.selectedRubricId,
+        overrides: { ...snap.overrides },
+        coachingNote: snap.coachingNote,
+        fromSig: baselineSig,
+      };
+      const hasPreservedContent =
+        preserved.rubricId !== null ||
+        Object.keys(preserved.overrides).length > 0 ||
+        preserved.coachingNote.trim().length > 0;
+      if (!preserveOnTranscriptEditRef.current) {
+        editPreserveSnapshotRef.current = null;
+      }
+      setLoadError(false);
+      setSelectedRubricId(preserved.rubricId);
+      setOverrides({ ...preserved.overrides });
+      setCoachingNote(preserved.coachingNote);
+      setHydrated(true);
+      if (hasPreservedContent && activeCache) {
+        const restampMeetingsEpoch = observedEpochRef.current;
+        const restampCacheEpoch = activeCache.epoch();
+        const effectiveSig =
+          transcriptSignature && transcriptSignature !== 'none'
+            ? transcriptSignature
+            : (loadedSignatureRef.current ?? transcriptSignature);
+        void activeCache
+          .saveMeetingScorecard({
+            serverUrl,
+            orgSlug,
+            userId: normalizedUserId,
+            meetingId,
+            transcriptSignature: effectiveSig,
+            rubricId: preserved.rubricId,
+            overrides: preserved.overrides,
+            coachingNote: preserved.coachingNote,
+            savedAt: Date.now(),
+            expectedEpoch: restampCacheEpoch,
+            isSessionStillActive: () =>
+              readMeetingsEpoch() === restampMeetingsEpoch &&
+              isSessionMatchingScope(serverUrl, orgSlug, userId),
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+
     const isRealSignatureRedactionChange = isRealSignatureChange;
 
     const isUnchangedScopeWithDirtyEdit =
@@ -574,6 +632,11 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     }
 
     if (meetingChanged || redactionRevisionChanged || isRealSignatureRedactionChange) {
+      const snapBeforeClear = latestFlushRef.current;
+      const hadLocalContent =
+        snapBeforeClear.selectedRubricId !== null ||
+        Object.keys(snapBeforeClear.overrides).length > 0 ||
+        snapBeforeClear.coachingNote.trim().length > 0;
       loadedSignatureRef.current = null;
       dirtyNoteRef.current = false;
       setLoadError(false);
@@ -581,7 +644,16 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       setOverrides({});
       setCoachingNote('');
       setIncludeNoteInShare(false);
-      setSaveFeedback(null);
+      setSaveFeedback(
+        !meetingChanged && hadLocalContent
+          ? {
+              tone: 'info',
+              text: isEn
+                ? 'Local coaching note and manual overrides were cleared because the transcript changed.'
+                : 'Đã xóa ghi chú riêng và chấm tay trên máy do bản chép lời cuộc họp vừa thay đổi.',
+            }
+          : null,
+      );
       setShareBusy(false);
       setShareFeedback(null);
     }
