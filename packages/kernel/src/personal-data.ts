@@ -8399,8 +8399,24 @@ export const personalDataErase = defineCommand({
       } finally {
         await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
       }
-      // Cross-channel attribution (#12390): also scrub raw UTM/referrer JSON stored on conversations linked to erased person parties.
+      // Cross-channel attribution (#12390, click IDs #13108): also scrub raw UTM/click-ID/referrer JSON stored on
+      // conversations and bookings linked to erased person parties across the full multi-hop duplicate_of cluster.
       const { rows: clearedConversationAttribution } = await sql<{ id: string }>`
+        WITH RECURSIVE cluster(id) AS (
+          SELECT p.id
+            FROM ludy_kernel.party p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${linkedPartyIds}::uuid[])
+             AND p.kind = 'person'
+          UNION
+          SELECT cand.id
+            FROM ludy_kernel.party p
+            JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+            CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND cand.id IS NOT NULL
+             AND p.kind = 'person'
+        )
         UPDATE ludy_kernel.conversation c
            SET attribution = NULL,
                updated_at = ${ctx.now}
@@ -8409,12 +8425,41 @@ export const personalDataErase = defineCommand({
            AND c.party_id IN (
              SELECT lp.id
                FROM ludy_kernel.party lp
+               JOIN cluster cl ON lp.id = cl.id
               WHERE lp.org_id = c.org_id
-                AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
                 AND lp.kind = 'person'
            )
          RETURNING c.id`.execute(ctx.trx);
       add('ludy_kernel.conversation.attribution', clearedConversationAttribution.length);
+      const { rows: clearedPartyBookingAttribution } = await sql<{ id: string }>`
+        WITH RECURSIVE cluster(id) AS (
+          SELECT p.id
+            FROM ludy_kernel.party p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${linkedPartyIds}::uuid[])
+             AND p.kind = 'person'
+          UNION
+          SELECT cand.id
+            FROM ludy_kernel.party p
+            JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+            CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND cand.id IS NOT NULL
+             AND p.kind = 'person'
+        )
+        UPDATE ludy_crm.booking b
+           SET attribution = NULL
+         WHERE b.org_id = ${ctx.orgId}::uuid
+           AND b.attribution IS NOT NULL
+           AND b.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+               JOIN cluster cl ON lp.id = cl.id
+              WHERE lp.org_id = b.org_id
+                AND lp.kind = 'person'
+           )
+         RETURNING b.id`.execute(ctx.trx);
+      add('ludy_crm.booking.attribution', clearedPartyBookingAttribution.length);
     }
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).

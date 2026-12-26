@@ -930,58 +930,58 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       'crm.attribution.record',
       {
         partyId: partyMultiClick,
-        channel: 'meta_ads',
         utmSource: 'facebook',
         utmMedium: 'cpc',
         clickId: 'fb_match_13108',
         clickIdKind: 'fbclid',
         sourceKind: 'landing_page',
+        touchedAt: '2026-12-20T08:00:00Z',
       },
       { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
     );
     const t1 = await sqlAdmin<{ click_touched_at: Date | null }>(
-      `SELECT click_touched_at FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND touch_kind = 'first'`,
+      `SELECT click_touched_at FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND touch_role = 'first'`,
       [orgA, partyMultiClick],
     );
-    expect(t1.rows[0]?.click_touched_at).not.toBeNull();
+    expect(t1.rows[0]?.click_touched_at?.toISOString()).toBe('2026-12-20T08:00:00.000Z');
 
     // Touch 2: Google gclid (becomes last touch)
     await workerRuntime.execute(
       'crm.attribution.record',
       {
         partyId: partyMultiClick,
-        channel: 'google_ads',
         utmSource: 'google',
         utmMedium: 'cpc',
         clickId: 'gclid_match_13108',
         clickIdKind: 'gclid',
         sourceKind: 'landing_page',
+        touchedAt: '2026-12-21T09:00:00Z',
       },
       { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
     );
     const t2 = await sqlAdmin<{ click_touched_at: Date | null }>(
-      `SELECT click_touched_at FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND touch_kind = 'last'`,
+      `SELECT click_touched_at FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND touch_role = 'last'`,
       [orgA, partyMultiClick],
     );
-    expect(t2.rows[0]?.click_touched_at).not.toBeNull();
+    expect(t2.rows[0]?.click_touched_at?.toISOString()).toBe('2026-12-21T09:00:00.000Z');
 
     // Touch 3: later organic touch (no click ID) MUST preserve gclid and its click_touched_at on last touch.
     await workerRuntime.execute(
       'crm.attribution.record',
       {
         partyId: partyMultiClick,
-        channel: 'direct',
         utmSource: 'organic',
         sourceKind: 'web_chat',
+        touchedAt: '2026-12-22T10:00:00Z',
       },
       { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
     );
     const afterOrganic = await sqlAdmin<{ click_id: string | null; click_touched_at: Date | null }>(
-      `SELECT click_id, click_touched_at FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND touch_kind = 'last'`,
+      `SELECT click_id, click_touched_at FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND touch_role = 'last'`,
       [orgA, partyMultiClick],
     );
     expect(afterOrganic.rows[0]?.click_id).toBe('gclid_match_13108');
-    expect(afterOrganic.rows[0]?.click_touched_at?.toISOString()).toBe(t2.rows[0]?.click_touched_at?.toISOString());
+    expect(afterOrganic.rows[0]?.click_touched_at?.toISOString()).toBe('2026-12-21T09:00:00.000Z');
 
     const fbCtx = await workerRuntime.query<{
       clickId: string | null;
@@ -1059,7 +1059,6 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       'crm.attribution.record',
       {
         partyId: partyC,
-        channel: 'meta_ads',
         utmSource: 'facebook',
         clickId: 'fb_hop_c_13108',
         clickIdKind: 'fbclid',

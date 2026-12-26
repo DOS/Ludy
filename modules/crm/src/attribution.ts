@@ -12,6 +12,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  ATTRIBUTION_CLICK_ID_KINDS,
   ATTRIBUTION_REPORT_MAX_ROWS,
   ATTRIBUTION_SOURCE_KINDS,
   hasAnyPublicUtm,
