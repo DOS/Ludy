@@ -2199,9 +2199,16 @@ describe('SignAiReader.extractObligations scanned PDF Vision fallback & red-team
 });
 
 describe('isDepositPercentGroundedInQuote and Vy depositPercent extraction (#13135)', () => {
-  it('grounds only exact integer percentages (1..100) printed with % in the quote', () => {
+  it('grounds only exact integer percentages (1..100) printed with % in a deposit clause', () => {
     expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% giá trị hợp đồng (tương đương 6.000.000 VND)')).toBe(true);
     expect(isDepositPercentGroundedInQuote(30, 'Deposit: 30 % within 5 days')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(30, '30% deposit within 5 days')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(8, 'Đặt cọc 6.000.000 VND, phạt vi phạm 8%')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(8, 'Đặt cọc 6.000.000 VND và phạt vi phạm 8%')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(10, 'Đặt cọc 30% giá trị (VAT 10%)')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(10, 'Đặt cọc 30% trên giá đã gồm 10% VAT')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(10, 'Đặt cọc 30% (giảm giá 10%)')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% (VAT 10%)')).toBe(true);
     expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 130% giá trị hợp đồng')).toBe(false);
     expect(isDepositPercentGroundedInQuote(12, 'Đặt cọc 12.5% giá trị hợp đồng')).toBe(false);
     expect(isDepositPercentGroundedInQuote(5, 'Đặt cọc 12.5% giá trị hợp đồng')).toBe(false);

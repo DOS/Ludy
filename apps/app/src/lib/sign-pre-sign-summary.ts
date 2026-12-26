@@ -360,9 +360,10 @@ export function buildPreSignSummary(input: BuildPreSignSummaryInput): PreSignSum
             uniqueTargetKey &&
             preview?.amountMode === 'formula' &&
             field.fieldKey === uniqueTargetKey &&
-            preview.depositPercent > 0
+            preview.depositPercent > 0 &&
+            computedDec
           ) {
-            matchedDepositTargetTotal = fieldTotalDec;
+            matchedDepositTargetTotal = computedDec;
           }
         }
       }

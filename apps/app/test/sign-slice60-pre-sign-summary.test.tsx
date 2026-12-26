@@ -406,6 +406,65 @@ describe('eSign Slice 60: buildPreSignSummary pure helper (#8142)', () => {
     });
     expect(duplicateSummary.line2.depositPercent).toBeNull();
     expect(duplicateSummary.line2.text).not.toContain('9,240,000 VND');
+
+    // Missing computedPricingTotals must NOT derive a deposit from fallback totals (single without default or multi with discount).
+    const singleNoDefaultField = makeField({
+      id: 'f-pricing-nodef',
+      fieldKey: 'pkg_quote',
+      fieldType: 'pricing_table',
+      label: 'Bảng giá',
+      options: {
+        currency: 'VND',
+        vatRate: '10',
+        packages: [{ id: 'pkg-a', name: 'A', unitPrice: '10000000' }],
+        addons: [],
+      },
+    });
+    const noDefaultSummary = buildPreSignSummary({
+      viewState: makeReadyView({
+        fields: [singleNoDefaultField, makeField({ id: 'f-sig', fieldType: 'signature' })],
+        depositPreview: {
+          amountMode: 'formula',
+          formulaFieldKey: 'pkg_quote',
+          depositPercent: 30,
+        },
+      }),
+      locale: 'en',
+      incompleteRequiredCount: 1,
+    });
+    expect(noDefaultSummary.line2.depositPercent).toBeNull();
+    expect(noDefaultSummary.line2.text).not.toContain('VietQR deposit');
+
+    const multiDiscountField = makeField({
+      id: 'f-pricing-multi',
+      fieldKey: 'pkg_quote',
+      fieldType: 'pricing_table',
+      label: 'Bảng giá',
+      options: {
+        currency: 'VND',
+        selectionMode: 'multi',
+        vatRate: '10',
+        discountPercent: '20',
+        packages: [
+          { id: 'pkg-base', name: 'Base', unitPrice: '10000000', optional: true },
+        ],
+        addons: [],
+      },
+    });
+    const multiDiscountSummary = buildPreSignSummary({
+      viewState: makeReadyView({
+        fields: [multiDiscountField, makeField({ id: 'f-sig', fieldType: 'signature' })],
+        depositPreview: {
+          amountMode: 'formula',
+          formulaFieldKey: 'pkg_quote',
+          depositPercent: 30,
+        },
+      }),
+      locale: 'vi',
+      incompleteRequiredCount: 1,
+    });
+    expect(multiDiscountSummary.line2.depositPercent).toBeNull();
+    expect(multiDiscountSummary.line2.text).not.toContain('Cọc VietQR');
   });
 
   it('falls back to required fields scope + OTP/delegation notes and handles signer vs approver Line 3', () => {
