@@ -17,7 +17,6 @@ import { Card, CardContent } from '@ludy/ui/components/card';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { useFormat } from '../../i18n/provider.tsx';
 import { triggerBlobDownload } from '../../lib/attachments.ts';
-import { formatFileSize } from '../../lib/format.ts';
 import { drawingMimeShortLabel } from '../../lib/project-drawings.ts';
 import { downloadProjectPortalDrawingRevision } from '../../lib/project-portal.ts';
 import { publicErrorMessage } from '../../lib/public-errors.ts';
@@ -173,7 +172,7 @@ export function PortalDrawingsSection({
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                   <span className="break-all font-medium text-foreground">{rev.filename}</span>
                   <span>{drawingMimeShortLabel(rev.mimeType)}</span>
-                  <span className="tabular-nums">{formatFileSize(rev.byteSize)}</span>
+                  <span className="tabular-nums">{f.fileSize(rev.byteSize)}</span>
                   {approvedDay && (
                     <span>{t('approvedOn', { date: approvedDay })}</span>
                   )}

@@ -46254,7 +46254,7 @@ export const vi = {
         archivedHint: 'Đã lưu trữ: {count}',
         ifcApproved: 'Đã duyệt IFC',
         missingIfcBadge: '{count} chưa có IFC',
-        pendingReview: 'Chờ duyệt / Nháp',
+        pendingReview: 'Chờ duyệt',
         totalRevisionsHint: 'Tổng phiên bản: {count}',
         missingIfcHint: 'Chưa có bản IFC: {count}',
         portalVisible: 'Mở trên cổng KH',
@@ -46424,7 +46424,7 @@ export const vi = {
         pageCounter: 'Trang {page} / {total}',
         pdfCanvasAria: 'Nội dung trang bản vẽ PDF',
         pdfFallbackTitle: 'Không thể dựng xem trước PDF trực tiếp trong trình duyệt',
-        pdfFallbackHint: 'Bạn vẫn có thể tải xuống tệp PDF gốc bằng nút Tải xuống ở góc trên.',
+        pdfFallbackHint: 'Bạn vẫn có thể tải xuống tệp PDF gốc bằng nút Tải xuống ở bên dưới.',
       },
       toasts: {
         drawingCreated: 'Đã thêm bản vẽ {number}.',

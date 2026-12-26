@@ -462,6 +462,19 @@ export async function downloadProjectPortalDrawingRevision(
       message: err.message ?? 'Download failed',
     };
   }
+  const contentType = (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+  if (
+    contentType &&
+    (contentType === 'image/svg+xml' ||
+      contentType === 'text/html' ||
+      contentType === 'application/xhtml+xml' ||
+      contentType === 'application/xml' ||
+      contentType === 'text/xml' ||
+      contentType === 'text/javascript' ||
+      contentType === 'application/javascript')
+  ) {
+    return { kind: 'error', code: 'UNSUPPORTED_FILE_TYPE', message: 'Blocked content type' };
+  }
   const blob = await res.blob();
   return { kind: 'ok', blob };
 }

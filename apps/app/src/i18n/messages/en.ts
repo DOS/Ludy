@@ -46222,7 +46222,7 @@ export const en = {
         archivedHint: 'Archived: {count}',
         ifcApproved: 'IFC approved',
         missingIfcBadge: '{count} without IFC',
-        pendingReview: 'Pending / Draft',
+        pendingReview: 'Pending review',
         totalRevisionsHint: 'Total revisions: {count}',
         missingIfcHint: 'Missing IFC: {count}',
         portalVisible: 'Portal visible',
@@ -46392,7 +46392,7 @@ export const en = {
         pageCounter: 'Page {page} / {total}',
         pdfCanvasAria: 'PDF drawing page preview',
         pdfFallbackTitle: 'Unable to render inline PDF preview in this browser',
-        pdfFallbackHint: 'You can still download the original PDF file using the Download button above.',
+        pdfFallbackHint: 'You can still download the original PDF file using the Download button below.',
       },
       toasts: {
         drawingCreated: 'Drawing {number} created.',

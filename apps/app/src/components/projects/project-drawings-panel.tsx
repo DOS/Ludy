@@ -71,7 +71,6 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc } from '../../lib/api.ts';
 import { triggerBlobDownload } from '../../lib/attachments.ts';
-import { formatFileSize } from '../../lib/format.ts';
 import {
   PROJECT_DRAWING_INITIAL_LIMIT,
   PROJECT_DRAWING_MAX_LIMIT,
@@ -240,11 +239,17 @@ export function ProjectDrawingsPanel({
   const [drawingForm, setDrawingForm] = useState<DrawingFormState>(EMPTY_DRAWING_FORM);
   const [drawingFormError, setDrawingFormError] = useState<string | null>(null);
 
-  const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
+  const [uploadTarget, setUploadTarget] = useState<{
+    id: string;
+    drawingNumber: string;
+  } | null>(null);
   const [uploadForm, setUploadForm] = useState<RevisionUploadFormState>(EMPTY_UPLOAD_FORM);
   const [uploadFormError, setUploadFormError] = useState<string | null>(null);
 
-  const [approveTarget, setApproveTarget] = useState<ProjectDrawingRevisionItem | null>(null);
+  const [approveTarget, setApproveTarget] = useState<{
+    revision: ProjectDrawingRevisionItem;
+    previousIfcCode: string | null;
+  } | null>(null);
   const [approveNote, setApproveNote] = useState('');
   const [approveError, setApproveError] = useState<string | null>(null);
 
@@ -288,7 +293,7 @@ export function ProjectDrawingsPanel({
     setActionError(null);
     setDrawingFormOpen(false);
     setEditingDrawing(null);
-    setUploadDialogOpen(false);
+    setUploadTarget(null);
     setApproveTarget(null);
     setSupersedeTarget(null);
     setDeleteRevTarget(null);
@@ -296,6 +301,15 @@ export function ProjectDrawingsPanel({
     setDeleteDrawingTarget(null);
     setPreviewRevision(null);
   }, [slug, projectId, initialDetailData?.drawing.id]);
+
+  const hasActiveFilters =
+    searchInput.trim().length > 0 ||
+    disciplineFilter !== 'all' ||
+    statusFilter !== 'active' ||
+    ifcFilter !== 'all' ||
+    portalFilter !== 'all';
+
+  const effectiveLimit = ifcFilter !== 'all' ? PROJECT_DRAWING_MAX_LIMIT : limit;
 
   // Queries
   const listInput = useMemo(
@@ -305,15 +319,17 @@ export function ProjectDrawingsPanel({
       ...(statusFilter === 'all' ? {} : { status: statusFilter }),
       ...(portalFilter === 'all' ? {} : { portalVisible: portalFilter === 'visible' }),
       ...(debouncedSearch ? { search: debouncedSearch } : {}),
-      limit,
+      limit: effectiveLimit,
     }),
-    [projectId, disciplineFilter, statusFilter, portalFilter, debouncedSearch, limit],
+    [projectId, disciplineFilter, statusFilter, portalFilter, debouncedSearch, effectiveLimit],
   );
 
   const listQuery = useQuery({
     ...orpc.projects.drawings.list.queryOptions({ input: listInput }),
     enabled: Boolean(projectId) && !isTemplate,
-    initialData: initialListData,
+    ...(initialListData && !hasActiveFilters && effectiveLimit === PROJECT_DRAWING_INITIAL_LIMIT
+      ? { initialData: initialListData }
+      : {}),
     retry: false,
   });
 
@@ -348,10 +364,9 @@ export function ProjectDrawingsPanel({
       input: { projectId, drawingId: effectiveSelectedDrawingId ?? '' },
     }),
     enabled: Boolean(projectId) && Boolean(effectiveSelectedDrawingId) && !isTemplate,
-    initialData:
-      initialDetailData && initialDetailData.drawing.id === effectiveSelectedDrawingId
-        ? initialDetailData
-        : undefined,
+    ...(initialDetailData && initialDetailData.drawing.id === effectiveSelectedDrawingId
+      ? { initialData: initialDetailData }
+      : {}),
     retry: false,
   });
 
@@ -397,7 +412,7 @@ export function ProjectDrawingsPanel({
       if (isDrawingRevisionAlreadySupersededError(err)) {
         return t('errors.revisionAlreadySuperseded');
       }
-      return errorMessage(err, fallback);
+      return errorMessage(err) || fallback;
     },
     [t],
   );
@@ -430,9 +445,14 @@ export function ProjectDrawingsPanel({
       setEditingDrawing(null);
       setDrawingFormError(null);
       setSelectedDrawingId(res.drawing.id);
+      setSearchInput('');
+      setDebouncedSearch('');
+      setDisciplineFilter('all');
       setStatusFilter('active');
+      setIfcFilter('all');
+      setPortalFilter('all');
       await invalidateAll();
-      toast.success(t('toasts.drawingCreated', { number: res.drawing.drawingNumber }));
+      toast(t('toasts.drawingCreated', { number: res.drawing.drawingNumber }), 'success');
     },
     onError: (err) => {
       setDrawingFormError(mapDrawingError(err, t('errors.saveFailed')));
@@ -472,10 +492,11 @@ export function ProjectDrawingsPanel({
         setDrawingFormOpen(false);
         setEditingDrawing(null);
         setDrawingFormError(null);
-        toast.success(t('toasts.drawingUpdated', { number: res.drawing.drawingNumber }));
+        toast(t('toasts.drawingUpdated', { number: res.drawing.drawingNumber }), 'success');
       } else if (vars.portalVisible !== undefined) {
-        toast.success(
+        toast(
           vars.portalVisible ? t('toasts.portalShown') : t('toasts.portalHidden'),
+          'success',
         );
       }
       await invalidateAll();
@@ -507,10 +528,11 @@ export function ProjectDrawingsPanel({
       setArchiveError(null);
       setStaleNotice(null);
       await invalidateAll();
-      toast.success(
+      toast(
         vars.nextStatus === 'archived'
           ? t('toasts.drawingArchived', { number: res.drawing.drawingNumber })
           : t('toasts.drawingRestored', { number: res.drawing.drawingNumber }),
+        'success',
       );
     },
     onError: (err) => {
@@ -532,7 +554,7 @@ export function ProjectDrawingsPanel({
         setSelectedDrawingId(null);
       }
       await invalidateAll();
-      toast.success(t('toasts.drawingDeleted', { number: drawing.drawingNumber }));
+      toast(t('toasts.drawingDeleted', { number: drawing.drawingNumber }), 'success');
     },
     onError: (err) => {
       setDeleteDrawingError(mapDrawingError(err, t('errors.deleteFailed')));
@@ -557,14 +579,14 @@ export function ProjectDrawingsPanel({
       });
     },
     onSuccess: async (res) => {
-      setUploadDialogOpen(false);
+      setUploadTarget(null);
       setUploadForm(EMPTY_UPLOAD_FORM);
       setUploadFormError(null);
       if (uploadFileInputRef.current) {
         uploadFileInputRef.current.value = '';
       }
       await invalidateAll();
-      toast.success(t('toasts.revisionUploaded', { code: res.revision.revisionCode }));
+      toast(t('toasts.revisionUploaded', { code: res.revision.revisionCode }), 'success');
     },
     onError: (err) => {
       if (err instanceof Error && err.message.startsWith('PROJECT_DRAWING_FILE_INVALID:')) {
@@ -586,7 +608,7 @@ export function ProjectDrawingsPanel({
         projectId,
         drawingId: vars.drawingId,
         revisionId: vars.revision.id,
-        ...(vars.reviewNote.trim() ? { reviewNote: vars.reviewNote.trim() } : {}),
+        reviewNote: vars.reviewNote.trim(),
         expectedUpdatedAt: vars.revision.updatedAt,
         idempotencyKey: crypto.randomUUID(),
       }),
@@ -596,7 +618,7 @@ export function ProjectDrawingsPanel({
       setApproveError(null);
       setStaleNotice(null);
       await invalidateAll();
-      toast.success(t('toasts.revisionApprovedIfc', { code: res.revision.revisionCode }));
+      toast(t('toasts.revisionApprovedIfc', { code: res.revision.revisionCode }), 'success');
     },
     onError: (err) => {
       setApproveError(mapDrawingError(err, t('errors.saveFailed')));
@@ -617,7 +639,7 @@ export function ProjectDrawingsPanel({
       setSupersedeError(null);
       setStaleNotice(null);
       await invalidateAll();
-      toast.success(t('toasts.revisionSuperseded', { code: res.revision.revisionCode }));
+      toast(t('toasts.revisionSuperseded', { code: res.revision.revisionCode }), 'success');
     },
     onError: (err) => {
       setSupersedeError(mapDrawingError(err, t('errors.saveFailed')));
@@ -639,7 +661,7 @@ export function ProjectDrawingsPanel({
         setPreviewRevision(null);
       }
       await invalidateAll();
-      toast.success(t('toasts.revisionDeleted', { code: vars.revision.revisionCode }));
+      toast(t('toasts.revisionDeleted', { code: vars.revision.revisionCode }), 'success');
     },
     onError: (err) => {
       setDeleteRevError(mapDrawingError(err, t('errors.deleteFailed')));
@@ -660,7 +682,7 @@ export function ProjectDrawingsPanel({
           }));
         triggerBlobDownload(blob, revision.filename);
       } catch (err) {
-        setActionError(errorMessage(err, t('errors.downloadFailed')));
+        setActionError(errorMessage(err) || t('errors.downloadFailed'));
       } finally {
         setDownloadingRevisionId(null);
       }
@@ -722,13 +744,13 @@ export function ProjectDrawingsPanel({
     }
   };
 
-  const openUploadDialog = () => {
+  const openUploadDialog = (drawing: ProjectDrawingView) => {
     setUploadForm(EMPTY_UPLOAD_FORM);
     setUploadFormError(null);
     if (uploadFileInputRef.current) {
       uploadFileInputRef.current.value = '';
     }
-    setUploadDialogOpen(true);
+    setUploadTarget({ id: drawing.id, drawingNumber: drawing.drawingNumber });
   };
 
   const handleUploadFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -750,7 +772,7 @@ export function ProjectDrawingsPanel({
 
   const handleUploadFormSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!activeDrawing) return;
+    if (!uploadTarget) return;
     if (!uploadForm.revisionCode.trim()) {
       setUploadFormError(t('errors.revisionCodeRequired'));
       return;
@@ -765,15 +787,8 @@ export function ProjectDrawingsPanel({
       return;
     }
     setUploadFormError(null);
-    uploadRevisionMutation.mutate({ drawingId: activeDrawing.id, form: uploadForm });
+    uploadRevisionMutation.mutate({ drawingId: uploadTarget.id, form: uploadForm });
   };
-
-  const hasActiveFilters =
-    searchInput.trim().length > 0 ||
-    disciplineFilter !== 'all' ||
-    statusFilter !== 'active' ||
-    ifcFilter !== 'all' ||
-    portalFilter !== 'all';
 
   const clearFilters = () => {
     setSearchInput('');
@@ -979,6 +994,7 @@ export function ProjectDrawingsPanel({
               <Input
                 id={`${idPrefix}-search`}
                 value={searchInput}
+                maxLength={120}
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder={t('filters.searchPlaceholder')}
                 className="min-h-11"
@@ -1091,7 +1107,7 @@ export function ProjectDrawingsPanel({
       {listQuery.isPending ? (
         <ListSkeleton rows={4} />
       ) : listQuery.isError ? (
-        <ErrorText>{errorMessage(listQuery.error, t('errors.loadFailed'))}</ErrorText>
+        <ErrorText>{errorMessage(listQuery.error) || t('errors.loadFailed')}</ErrorText>
       ) : filteredItems.length === 0 ? (
         <Card data-testid="drawings-empty-state">
           <CardContent className="space-y-3 p-6 text-center">
@@ -1100,6 +1116,22 @@ export function ProjectDrawingsPanel({
               hint={hasActiveFilters ? t('empty.filteredHint') : t('empty.hint')}
             />
             <div className="flex flex-wrap items-center justify-center gap-2">
+              {rawItems.length >= effectiveLimit && effectiveLimit < PROJECT_DRAWING_MAX_LIMIT && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() =>
+                    setLimit((prev) =>
+                      Math.min(PROJECT_DRAWING_MAX_LIMIT, prev + PROJECT_DRAWING_PAGE_STEP),
+                    )
+                  }
+                  data-testid="drawings-load-more-btn"
+                >
+                  {t('actions.loadMore')}
+                </Button>
+              )}
               {hasActiveFilters && (
                 <Button
                   type="button"
@@ -1194,7 +1226,7 @@ export function ProjectDrawingsPanel({
               );
             })}
 
-            {rawItems.length >= limit && limit < PROJECT_DRAWING_MAX_LIMIT && (
+            {rawItems.length >= effectiveLimit && effectiveLimit < PROJECT_DRAWING_MAX_LIMIT && (
               <Button
                 type="button"
                 variant="outline"
@@ -1399,7 +1431,7 @@ export function ProjectDrawingsPanel({
                                 {drawingMimeShortLabel(activeDrawing.currentRevision.mimeType)}
                               </Badge>
                               <span className="text-xs tabular-nums text-muted-foreground">
-                                {formatFileSize(activeDrawing.currentRevision.byteSize)}
+                                {f.fileSize(activeDrawing.currentRevision.byteSize)}
                               </span>
                             </div>
                             <p className="break-all text-sm font-medium text-foreground">
@@ -1477,7 +1509,7 @@ export function ProjectDrawingsPanel({
                           type="button"
                           size="sm"
                           className="min-h-11 gap-1.5"
-                          onClick={openUploadDialog}
+                          onClick={() => openUploadDialog(activeDrawing)}
                           data-testid="drawing-revision-upload-open-btn"
                         >
                           <ProjectIcon name="upload" className="size-4" />
@@ -1490,7 +1522,7 @@ export function ProjectDrawingsPanel({
                       <ListSkeleton rows={2} />
                     ) : detailQuery.isError ? (
                       <ErrorText>
-                        {errorMessage(detailQuery.error, t('errors.loadFailed'))}
+                        {errorMessage(detailQuery.error) || t('errors.loadFailed')}
                       </ErrorText>
                     ) : revisions.length === 0 ? (
                       <div
@@ -1538,7 +1570,7 @@ export function ProjectDrawingsPanel({
                                       {drawingMimeShortLabel(rev.mimeType)}
                                     </Badge>
                                     <span className="text-xs tabular-nums text-muted-foreground">
-                                      {formatFileSize(rev.byteSize)}
+                                      {f.fileSize(rev.byteSize)}
                                     </span>
                                   </div>
                                   <p className="break-all text-sm font-medium text-foreground">
@@ -1627,7 +1659,14 @@ export function ProjectDrawingsPanel({
                                     size="sm"
                                     className="min-h-11 gap-1.5"
                                     onClick={() => {
-                                      setApproveTarget(rev);
+                                      setApproveTarget({
+                                        revision: rev,
+                                        previousIfcCode:
+                                          activeDrawing.currentRevision &&
+                                          activeDrawing.currentRevision.id !== rev.id
+                                            ? activeDrawing.currentRevision.revisionCode
+                                            : null,
+                                      });
                                       setApproveNote(rev.reviewNote);
                                       setApproveError(null);
                                     }}
@@ -1687,7 +1726,8 @@ export function ProjectDrawingsPanel({
       {/* Dialog 1: Create / Edit Drawing */}
       <Dialog open={drawingFormOpen} onOpenChange={setDrawingFormOpen}>
         <DialogContent
-          className="max-h-[90vh] max-w-lg overflow-y-auto"
+          className="max-h-[90vh] sm:max-w-lg overflow-y-auto"
+          closeLabel={t('actions.close')}
           data-testid="drawing-form-dialog"
         >
           <DialogHeader>
@@ -1848,15 +1888,21 @@ export function ProjectDrawingsPanel({
       </Dialog>
 
       {/* Dialog 2: Upload New Revision */}
-      <Dialog open={uploadDialogOpen} onOpenChange={setUploadDialogOpen}>
+      <Dialog
+        open={Boolean(uploadTarget)}
+        onOpenChange={(open) => {
+          if (!open) setUploadTarget(null);
+        }}
+      >
         <DialogContent
-          className="max-h-[90vh] max-w-lg overflow-y-auto"
+          className="max-h-[90vh] sm:max-w-lg overflow-y-auto"
+          closeLabel={t('actions.close')}
           data-testid="drawing-revision-upload-dialog"
         >
           <DialogHeader>
             <DialogTitle>{t('upload.title')}</DialogTitle>
             <DialogDescription>
-              {t('upload.description', { number: activeDrawing?.drawingNumber ?? '' })}
+              {t('upload.description', { number: uploadTarget?.drawingNumber ?? '' })}
             </DialogDescription>
           </DialogHeader>
 
@@ -1920,7 +1966,7 @@ export function ProjectDrawingsPanel({
                   className="text-xs font-medium text-foreground"
                   data-testid="drawing-upload-file-selected"
                 >
-                  {uploadForm.file.name} ({formatFileSize(uploadForm.file.size)})
+                  {uploadForm.file.name} ({f.fileSize(uploadForm.file.size)})
                 </p>
               )}
             </div>
@@ -1960,7 +2006,7 @@ export function ProjectDrawingsPanel({
                 type="button"
                 variant="outline"
                 className="min-h-11"
-                onClick={() => setUploadDialogOpen(false)}
+                onClick={() => setUploadTarget(null)}
               >
                 {t('actions.cancel')}
               </Button>
@@ -1986,10 +2032,13 @@ export function ProjectDrawingsPanel({
           if (!open) setApproveTarget(null);
         }}
       >
-        <DialogContent data-testid="drawing-revision-approve-dialog">
+        <DialogContent
+          closeLabel={t('actions.close')}
+          data-testid="drawing-revision-approve-dialog"
+        >
           <DialogHeader>
             <DialogTitle>
-              {t('approveIfc.title', { code: approveTarget?.revisionCode ?? '' })}
+              {t('approveIfc.title', { code: approveTarget?.revision.revisionCode ?? '' })}
             </DialogTitle>
             <DialogDescription>{t('approveIfc.description')}</DialogDescription>
           </DialogHeader>
@@ -1997,18 +2046,16 @@ export function ProjectDrawingsPanel({
           <div className="space-y-3">
             {approveError && <ErrorText>{approveError}</ErrorText>}
 
-            {activeDrawing?.currentRevision &&
-              approveTarget &&
-              activeDrawing.currentRevision.id !== approveTarget.id && (
-                <Alert data-testid="drawing-approve-supersede-warning">
-                  <AlertDescription>
-                    {t('approveIfc.supersedeWarning', {
-                      previous: activeDrawing.currentRevision.revisionCode,
-                      next: approveTarget.revisionCode,
-                    })}
-                  </AlertDescription>
-                </Alert>
-              )}
+            {approveTarget?.previousIfcCode && (
+              <Alert data-testid="drawing-approve-supersede-warning">
+                <AlertDescription>
+                  {t('approveIfc.supersedeWarning', {
+                    previous: approveTarget.previousIfcCode,
+                    next: approveTarget.revision.revisionCode,
+                  })}
+                </AlertDescription>
+              </Alert>
+            )}
 
             <div className="space-y-1.5">
               <Label htmlFor={`${idPrefix}-approve-note`}>{t('approveIfc.reviewNoteLabel')}</Label>
@@ -2036,12 +2083,12 @@ export function ProjectDrawingsPanel({
             <Button
               type="button"
               className="min-h-11"
-              disabled={approveIfcMutation.isPending || !activeDrawing || !approveTarget}
+              disabled={approveIfcMutation.isPending || !approveTarget}
               onClick={() => {
-                if (!activeDrawing || !approveTarget) return;
+                if (!approveTarget) return;
                 approveIfcMutation.mutate({
-                  drawingId: activeDrawing.id,
-                  revision: approveTarget,
+                  drawingId: approveTarget.revision.drawingId,
+                  revision: approveTarget.revision,
                   reviewNote: approveNote,
                 });
               }}
@@ -2060,7 +2107,10 @@ export function ProjectDrawingsPanel({
           if (!open) setSupersedeTarget(null);
         }}
       >
-        <DialogContent data-testid="drawing-revision-supersede-dialog">
+        <DialogContent
+          closeLabel={t('actions.close')}
+          data-testid="drawing-revision-supersede-dialog"
+        >
           <DialogHeader>
             <DialogTitle>
               {t('supersede.title', { code: supersedeTarget?.revisionCode ?? '' })}
@@ -2085,11 +2135,11 @@ export function ProjectDrawingsPanel({
               type="button"
               variant="destructive"
               className="min-h-11"
-              disabled={supersedeMutation.isPending || !activeDrawing || !supersedeTarget}
+              disabled={supersedeMutation.isPending || !supersedeTarget}
               onClick={() => {
-                if (!activeDrawing || !supersedeTarget) return;
+                if (!supersedeTarget) return;
                 supersedeMutation.mutate({
-                  drawingId: activeDrawing.id,
+                  drawingId: supersedeTarget.drawingId,
                   revision: supersedeTarget,
                 });
               }}
@@ -2108,7 +2158,10 @@ export function ProjectDrawingsPanel({
           if (!open) setDeleteRevTarget(null);
         }}
       >
-        <DialogContent data-testid="drawing-revision-delete-dialog">
+        <DialogContent
+          closeLabel={t('actions.close')}
+          data-testid="drawing-revision-delete-dialog"
+        >
           <DialogHeader>
             <DialogTitle>
               {t('deleteRevision.title', { code: deleteRevTarget?.revisionCode ?? '' })}
@@ -2129,11 +2182,11 @@ export function ProjectDrawingsPanel({
               type="button"
               variant="destructive"
               className="min-h-11"
-              disabled={deleteRevisionMutation.isPending || !activeDrawing || !deleteRevTarget}
+              disabled={deleteRevisionMutation.isPending || !deleteRevTarget}
               onClick={() => {
-                if (!activeDrawing || !deleteRevTarget) return;
+                if (!deleteRevTarget) return;
                 deleteRevisionMutation.mutate({
-                  drawingId: activeDrawing.id,
+                  drawingId: deleteRevTarget.drawingId,
                   revision: deleteRevTarget,
                 });
               }}
@@ -2152,7 +2205,10 @@ export function ProjectDrawingsPanel({
           if (!open) setArchiveTarget(null);
         }}
       >
-        <DialogContent data-testid="drawing-archive-dialog">
+        <DialogContent
+          closeLabel={t('actions.close')}
+          data-testid="drawing-archive-dialog"
+        >
           <DialogHeader>
             <DialogTitle>
               {archiveTarget?.nextStatus === 'archived'
@@ -2202,7 +2258,10 @@ export function ProjectDrawingsPanel({
           if (!open) setDeleteDrawingTarget(null);
         }}
       >
-        <DialogContent data-testid="drawing-delete-dialog">
+        <DialogContent
+          closeLabel={t('actions.close')}
+          data-testid="drawing-delete-dialog"
+        >
           <DialogHeader>
             <DialogTitle>
               {t('deleteDrawing.title', { number: deleteDrawingTarget?.drawingNumber ?? '' })}

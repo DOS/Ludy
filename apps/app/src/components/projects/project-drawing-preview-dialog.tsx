@@ -18,7 +18,7 @@ import {
   DialogTitle,
 } from '@ludy/ui/components/dialog';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
-import { formatFileSize } from '../../lib/format.ts';
+import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
 import {
   drawingMimeShortLabel,
@@ -58,6 +58,7 @@ export function ProjectDrawingPreviewDialog({
   doApiFetch,
 }: ProjectDrawingPreviewDialogProps) {
   const t = useTranslations('projects.drawings');
+  const f = useFormat();
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
 
@@ -68,7 +69,8 @@ export function ProjectDrawingPreviewDialog({
 
   const [pdfDoc, setPdfDoc] = useState<PdfDocumentHandle | null>(null);
   const [pdfPage, setPdfPage] = useState(1);
-  const [pdfFailed, setPdfFailed] = useState(false);
+  const [pdfDocFailed, setPdfDocFailed] = useState(false);
+  const [pdfPageFailed, setPdfPageFailed] = useState(false);
   const [pdfRendering, setPdfRendering] = useState(false);
 
   const isImage = revision ? isDrawingImageMime(revision.mimeType) : false;
@@ -90,7 +92,8 @@ export function ProjectDrawingPreviewDialog({
       setLoadError(null);
       setLoading(false);
       setPdfPage(1);
-      setPdfFailed(false);
+      setPdfDocFailed(false);
+      setPdfPageFailed(false);
       return;
     }
 
@@ -101,7 +104,8 @@ export function ProjectDrawingPreviewDialog({
     setLoadError(null);
     setLoading(true);
     setPdfPage(1);
-    setPdfFailed(false);
+    setPdfDocFailed(false);
+    setPdfPageFailed(false);
 
     void fetchProjectDrawingRevisionBlob({
       revisionId: revision.id,
@@ -121,7 +125,7 @@ export function ProjectDrawingPreviewDialog({
       })
       .catch((err: unknown) => {
         if (cancelled || controller.signal.aborted) return;
-        setLoadError(errorMessage(err, t('errors.previewLoadFailed')));
+        setLoadError(errorMessage(err) || t('errors.previewLoadFailed'));
         setLoading(false);
       });
 
@@ -139,13 +143,15 @@ export function ProjectDrawingPreviewDialog({
   useEffect(() => {
     if (!open || !isPdf || !blob || !revision) {
       setPdfDoc(null);
-      setPdfFailed(false);
+      setPdfDocFailed(false);
+      setPdfPageFailed(false);
       return;
     }
 
     let cancelled = false;
     let activeHandle: PdfDocumentHandle | null = null;
-    setPdfFailed(false);
+    setPdfDocFailed(false);
+    setPdfPageFailed(false);
 
     void blob
       .arrayBuffer()
@@ -164,7 +170,7 @@ export function ProjectDrawingPreviewDialog({
       .catch(() => {
         if (cancelled) return;
         setPdfDoc(null);
-        setPdfFailed(true);
+        setPdfDocFailed(true);
       });
 
     return () => {
@@ -186,6 +192,7 @@ export function ProjectDrawingPreviewDialog({
     const clampedPage = Math.min(Math.max(1, pdfPage), totalPages);
     const controller = new AbortController();
     let cancelled = false;
+    setPdfPageFailed(false);
     setPdfRendering(true);
 
     void pdfDoc
@@ -199,7 +206,7 @@ export function ProjectDrawingPreviewDialog({
       .catch(() => {
         if (cancelled || controller.signal.aborted) return;
         setPdfRendering(false);
-        setPdfFailed(true);
+        setPdfPageFailed(true);
       });
 
     return () => {
@@ -214,7 +221,8 @@ export function ProjectDrawingPreviewDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-h-[90vh] max-w-4xl overflow-y-auto"
+        className="max-h-[90vh] sm:max-w-4xl overflow-y-auto"
+        closeLabel={t('actions.close')}
         data-testid="drawing-preview-dialog"
       >
         <DialogHeader>
@@ -233,7 +241,7 @@ export function ProjectDrawingPreviewDialog({
             <DialogDescription className="flex flex-wrap items-center gap-2 text-xs">
               <span className="break-all font-medium text-foreground">{revision.filename}</span>
               <span>{drawingMimeShortLabel(revision.mimeType)}</span>
-              <span className="tabular-nums">{formatFileSize(revision.byteSize)}</span>
+              <span className="tabular-nums">{f.fileSize(revision.byteSize)}</span>
               <span className="font-mono">SHA-256: {shortSha256(revision.sha256)}</span>
             </DialogDescription>
           )}
@@ -297,7 +305,7 @@ export function ProjectDrawingPreviewDialog({
                 </div>
               )}
 
-              {pdfFailed ? (
+              {pdfDocFailed ? (
                 <div
                   className="space-y-2 rounded-lg border border-border bg-muted/20 p-6 text-center"
                   data-testid="drawing-preview-pdf-fallback"
@@ -308,13 +316,34 @@ export function ProjectDrawingPreviewDialog({
                   <p className="text-xs text-muted-foreground">{t('preview.pdfFallbackHint')}</p>
                 </div>
               ) : (
-                <div className="flex items-center justify-center overflow-auto rounded-lg border border-border bg-muted/20 p-3">
-                  <canvas
-                    ref={pdfCanvasRef}
-                    className="max-h-[60vh] max-w-full rounded bg-background shadow-xs"
-                    aria-label={t('preview.pdfCanvasAria')}
-                    data-testid="drawing-preview-pdf-canvas"
-                  />
+                <div className="space-y-2">
+                  {pdfPageFailed && (
+                    <div
+                      className="space-y-1 rounded-lg border border-border bg-muted/20 p-4 text-center"
+                      data-testid="drawing-preview-pdf-fallback"
+                    >
+                      <p className="text-sm font-medium text-foreground">
+                        {t('preview.pdfFallbackTitle')}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {t('preview.pdfFallbackHint')}
+                      </p>
+                    </div>
+                  )}
+                  <div
+                    className={
+                      pdfPageFailed
+                        ? 'hidden'
+                        : 'flex items-center justify-center overflow-auto rounded-lg border border-border bg-muted/20 p-3'
+                    }
+                  >
+                    <canvas
+                      ref={pdfCanvasRef}
+                      className="h-auto w-auto max-h-[60vh] max-w-full rounded bg-background shadow-xs"
+                      aria-label={t('preview.pdfCanvasAria')}
+                      data-testid="drawing-preview-pdf-canvas"
+                    />
+                  </div>
                 </div>
               )}
             </div>
