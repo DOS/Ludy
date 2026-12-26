@@ -2443,6 +2443,7 @@ export interface CrmConversionContextResult {
   partyId: string | null;
   clickId: string | null;
   clickIdKind: AttributionClickIdKind | null;
+  clickTouchedAtIso: string | null;
 }
 
 // System-only cross-module lookup for Ads Conversions API (#13108): resolves the CRM party_id
@@ -2488,10 +2489,11 @@ export const crmAttributionConversionContext = defineQuery({
 
     let clickId: string | null = null;
     let clickIdKind: AttributionClickIdKind | null = null;
+    let clickTouchedAtIso: string | null = null;
     if (input.sourceType === 'deal') {
       const dealTouch = await ctx.trx
         .selectFrom('ludy_crm.attribution_touch')
-        .select(['click_id', 'click_id_kind'])
+        .select(['click_id', 'click_id_kind', 'touched_at'])
         .where('org_id', '=', ctx.orgId)
         .where('deal_id', '=', input.sourceId)
         .where('click_id', 'is not', null)
@@ -2502,12 +2504,18 @@ export const crmAttributionConversionContext = defineQuery({
       if (dealTouch?.click_id && dealTouch.click_id_kind) {
         clickId = dealTouch.click_id;
         clickIdKind = dealTouch.click_id_kind;
+        clickTouchedAtIso =
+          dealTouch.touched_at instanceof Date
+            ? dealTouch.touched_at.toISOString()
+            : typeof dealTouch.touched_at === 'string'
+              ? dealTouch.touched_at
+              : null;
       }
     }
     if (!clickId && partyId) {
       const partyTouch = await ctx.trx
         .selectFrom('ludy_crm.attribution_touch')
-        .select(['click_id', 'click_id_kind'])
+        .select(['click_id', 'click_id_kind', 'touched_at'])
         .where('org_id', '=', ctx.orgId)
         .where('party_id', '=', partyId)
         .where('deal_id', 'is', null)
@@ -2519,9 +2527,15 @@ export const crmAttributionConversionContext = defineQuery({
       if (partyTouch?.click_id && partyTouch.click_id_kind) {
         clickId = partyTouch.click_id;
         clickIdKind = partyTouch.click_id_kind;
+        clickTouchedAtIso =
+          partyTouch.touched_at instanceof Date
+            ? partyTouch.touched_at.toISOString()
+            : typeof partyTouch.touched_at === 'string'
+              ? partyTouch.touched_at
+              : null;
       }
     }
-    return { partyId, clickId, clickIdKind };
+    return { partyId, clickId, clickIdKind, clickTouchedAtIso };
   },
 });
 

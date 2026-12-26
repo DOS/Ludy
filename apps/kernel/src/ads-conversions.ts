@@ -189,6 +189,25 @@ export async function runAdsConversionDeliver(
   const transportMode: AdsConversionTransportMode =
     loaded.testMode && !loaded.hasSecret ? 'stub' : loaded.testMode ? 'test_event' : 'live';
 
+  // Resolve click touch timestamp through the CRM query boundary so modules/ads performs zero cross-module SQL.
+  let clickTouchedAtIso = loaded.clickTouchedAtIso;
+  if (!clickTouchedAtIso && loaded.clickId && loaded.sourceType !== 'test_event') {
+    try {
+      const crmCtx = await deps.runtime.query<{ clickTouchedAtIso: string | null }>(
+        'crm.attribution.conversion_context',
+        {
+          sourceType: loaded.sourceType,
+          sourceId: loaded.sourceId,
+          partyId: loaded.partyId,
+        },
+        ctx,
+      );
+      clickTouchedAtIso = crmCtx.clickTouchedAtIso;
+    } catch {
+      clickTouchedAtIso = null;
+    }
+  }
+
   // Local stub mode is strictly permitted ONLY when `testMode` is enabled and no secret is stored.
   if (!loaded.hasSecret) {
     if (!loaded.testMode) {
@@ -225,7 +244,7 @@ export async function runAdsConversionDeliver(
         phoneSha256: loaded.phoneSha256,
         clickId: loaded.clickId,
         clickIdKind: loaded.clickIdKind,
-        clickTouchedAtIso: loaded.clickTouchedAtIso,
+        clickTouchedAtIso,
       });
       assertPinnedVendorUrl(built.url, loaded.platform);
 
@@ -325,7 +344,7 @@ export async function runAdsConversionDeliver(
       phoneSha256: loaded.phoneSha256,
       clickId: loaded.clickId,
       clickIdKind: loaded.clickIdKind,
-      clickTouchedAtIso: loaded.clickTouchedAtIso,
+      clickTouchedAtIso,
     });
     const pinnedUrl = assertPinnedVendorUrl(built.url, loaded.platform);
     const expectedHost = PINNED_CAPI_HOSTS[loaded.platform];

@@ -827,6 +827,19 @@ export const adsConversionRetry = defineCommand({
       throw new DomainError('CONVERSION_ALREADY_SENT', 409, 'Sự kiện này đã được gửi thành công trước đó');
     }
     if (row.source_type !== 'test_event') {
+      const dest = await ctx.trx
+        .selectFrom('ludy_ads.conversion_destination')
+        .select(['enabled'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.destination_id)
+        .executeTakeFirst();
+      if (!dest || !dest.enabled) {
+        throw new DomainError(
+          'CONVERSION_DESTINATION_PAUSED',
+          409,
+          'Đích chuyển đổi đang tạm dừng; hãy bật lại trước khi gửi lại sự kiện',
+        );
+      }
       if (!row.party_id) {
         throw new DomainError('CONVERSION_NO_CONSENT', 409, 'Sự kiện thiếu liên hệ có đồng ý PDPL nên không thể gửi lại');
       }
@@ -926,17 +939,25 @@ export const adsConversionDeliveryRecord = defineCommand({
             : input.outcome === 'skipped_no_consent'
               ? (input.errorCode ?? 'CONSENT_REVOKED')
               : (input.errorCode ?? 'DELIVERY_FAILED'),
-        ...(input.outcome === 'skipped_no_consent'
+        ...(input.outcome === 'sent'
           ? {
+              // Scrub raw hashes and click IDs immediately after delivery; boolean has_* flags preserve EMQ analytics.
               email_sha256: null,
               phone_sha256: null,
               click_id: null,
               click_id_kind: null,
-              has_email_hash: false,
-              has_phone_hash: false,
-              has_click_id: false,
             }
-          : {}),
+          : input.outcome === 'skipped_no_consent'
+            ? {
+                email_sha256: null,
+                phone_sha256: null,
+                click_id: null,
+                click_id_kind: null,
+                has_email_hash: false,
+                has_phone_hash: false,
+                has_click_id: false,
+              }
+            : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1298,6 +1319,8 @@ export const adsConversionConsentGet = defineQuery({
 export interface ConversionDeliveryLoadOutput {
   eventLogId: string;
   destinationId: string;
+  sourceId: string;
+  partyId: string | null;
   platform: AdsConversionPlatform;
   pixelOrDatasetId: string;
   conversionActionId: string | null;
@@ -1336,6 +1359,7 @@ export const adsConversionDeliveryLoad = defineQuery({
       .select([
         'e.id',
         'e.destination_id',
+        'e.source_id',
         'e.party_id',
         'd.platform',
         'd.pixel_or_dataset_id',
@@ -1365,9 +1389,8 @@ export const adsConversionDeliveryLoad = defineQuery({
 
     let consentActive = row.source_type === 'test_event';
     let partyErased = false;
-    let clickTouchedAtIso: string | null = null;
     if (row.source_type !== 'test_event' && row.party_id) {
-      const [party, consent, touch] = await Promise.all([
+      const [party, consent] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_kernel.party')
           .select(['erased_at'])
@@ -1380,26 +1403,16 @@ export const adsConversionDeliveryLoad = defineQuery({
           .where('org_id', '=', ctx.orgId)
           .where('party_id', '=', row.party_id)
           .executeTakeFirst(),
-        row.click_id
-          ? ctx.trx
-              .selectFrom('ludy_crm.attribution_touch')
-              .select(['touched_at'])
-              .where('org_id', '=', ctx.orgId)
-              .where('party_id', '=', row.party_id)
-              .where('click_id', '=', row.click_id)
-              .orderBy('touched_at', 'desc')
-              .limit(1)
-              .executeTakeFirst()
-          : Promise.resolve(undefined),
       ]);
       partyErased = !party || party.erased_at !== null;
       consentActive = !partyErased && consent?.consent_status === 'granted';
-      clickTouchedAtIso = iso(touch?.touched_at ?? null);
     }
 
     return {
       eventLogId: row.id,
       destinationId: row.destination_id,
+      sourceId: row.source_id,
+      partyId: row.party_id,
       platform: row.platform as AdsConversionPlatform,
       pixelOrDatasetId: row.pixel_or_dataset_id,
       conversionActionId: row.conversion_action_id,
@@ -1417,7 +1430,7 @@ export const adsConversionDeliveryLoad = defineQuery({
       phoneSha256: row.phone_sha256,
       clickId: row.click_id,
       clickIdKind: row.click_id_kind as AdsConversionClickIdKind | null,
-      clickTouchedAtIso,
+      clickTouchedAtIso: null,
       consentActive,
       partyErased,
       status: row.status as AdsConversionEventStatus,

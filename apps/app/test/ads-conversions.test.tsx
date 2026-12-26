@@ -7,13 +7,13 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AdsConversionHealthSummary, PartyConversionConsentView } from '@ludy/kernel-contract';
+import type { AdsConversionConsentView, AdsConversionHealthSummary } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const state = vi.hoisted(() => ({
   qc: null as unknown as import('@tanstack/react-query').QueryClient,
   consentCalls: [] as Array<{ partyId: string; consentStatus: string; consentSource: string }>,
-  consentData: null as PartyConversionConsentView | null,
+  consentData: null as AdsConversionConsentView | null,
 }));
 
 vi.mock('../src/lib/coworker-names.ts', async (importOriginal) => {
@@ -60,11 +60,14 @@ vi.mock('../src/lib/api.ts', async () => {
             consentStatus: input.consentStatus,
             consentSource: input.consentSource,
           });
-          const next: PartyConversionConsentView = {
+          const nowIso = '2026-12-26T10:00:00.000Z';
+          const next: AdsConversionConsentView = {
             partyId: input.partyId,
             consentStatus: input.consentStatus,
-            consentSource: input.consentSource as PartyConversionConsentView['consentSource'],
-            updatedAt: '2026-12-26T10:00:00.000Z',
+            consentSource: input.consentSource as AdsConversionConsentView['consentSource'],
+            grantedAt: input.consentStatus === 'granted' ? nowIso : null,
+            revokedAt: input.consentStatus === 'revoked' ? nowIso : null,
+            updatedAt: nowIso,
           };
           state.consentData = next;
           return next;
@@ -102,6 +105,7 @@ const EMPTY_HEALTH: AdsConversionHealthSummary = {
   days: 30,
   totalDestinations: 0,
   activeDestinations: 0,
+  totalEvents: 0,
   queuedEvents: 0,
   sentEvents: 0,
   failedEvents: 0,
@@ -112,6 +116,7 @@ const EMPTY_HEALTH: AdsConversionHealthSummary = {
   phoneCoveragePct: '0.0',
   clickIdCoveragePct: '0.0',
   destinations: [],
+  alerts: [],
 };
 
 describe('AdsConversionsPanel and PartyConversionConsentCard (#13108)', () => {
@@ -185,8 +190,10 @@ describe('AdsConversionsPanel and PartyConversionConsentCard (#13108)', () => {
     const partyId = '00000000-0000-4000-8000-000000000108';
     state.consentData = {
       partyId,
-      consentStatus: 'unset',
+      consentStatus: null,
       consentSource: null,
+      grantedAt: null,
+      revokedAt: null,
       updatedAt: null,
     };
     state.qc.setQueryData(['ads', 'conversionsPartyConsentGet', { partyId }], state.consentData);
