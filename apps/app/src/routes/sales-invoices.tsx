@@ -39,6 +39,7 @@ import { closesNoticeConfirm } from '../lib/notice-confirm.ts';
 import { useDebouncedValue } from '../lib/use-debounced-value.ts';
 import { appendSource, bookingDay, bookingSourceText, dealSourceText } from '../lib/invoice-crm-source.ts';
 import { ClientError, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient, uploadAgreement } from '../lib/api.ts';
+import { ApiError } from '../lib/errors.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { formatSalesInvoicePrefillDescription, type SalesInvoiceHandoffSearch } from '../lib/project-acceptance-pdf.ts';
 import {
@@ -475,18 +476,41 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   const check = useQuery({ ...orpc.einvoice.drafts.check.queryOptions({ input }), placeholderData: (previous) => previous });
   const draftCurrency = form.currency ?? check.data?.currency ?? (isInternational ? undefined : 'VND');
   const formatDraftMoney = (amount: string) => (draftCurrency ? f.money(amount, draftCurrency) : f.money(amount));
+  const savedEnvelopeDraftIdRef = useRef<string | null>(null);
   const save = useMutation({
-    mutationFn: () => client.einvoice.drafts.save({ ...toInput(form, locale), draftId: form.draftId, legalEntityId: legalEntityId ?? null }),
-    onSuccess: async (saved) => {
-      if (handoffPrefill?.envelopeId && !form.draftId && saved?.id) {
-        await client.sign.post_seal
-          .record_action({
-            envelopeId: handoffPrefill.envelopeId,
-            salesInvoiceDraftId: saved.id,
-            idempotencyKey: `post-seal-invoice:${handoffPrefill.envelopeId}:${saved.id}`,
-          })
-          .catch(() => {});
-        void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', handoffPrefill.envelopeId] });
+    mutationFn: async () => {
+      const envelopeId = handoffPrefill?.envelopeId ?? null;
+      let savedDraftId = savedEnvelopeDraftIdRef.current;
+      if (!savedDraftId) {
+        if (envelopeId && !form.draftId) {
+          const current = await client.sign.post_seal.get({ envelopeId });
+          if (current.state.salesInvoiceDraftId) {
+            throw new ApiError('SIGN_POST_SEAL_INVOICE_ALREADY_RECORDED', 409, null);
+          }
+        }
+        const saved = await client.einvoice.drafts.save({
+          ...toInput(form, locale),
+          draftId: form.draftId,
+          legalEntityId: legalEntityId ?? null,
+        });
+        savedDraftId = saved?.id ?? null;
+        if (envelopeId && !form.draftId && savedDraftId) {
+          savedEnvelopeDraftIdRef.current = savedDraftId;
+        }
+      }
+      if (envelopeId && !form.draftId && savedDraftId) {
+        await client.sign.post_seal.record_action({
+          envelopeId,
+          salesInvoiceDraftId: savedDraftId,
+          idempotencyKey: `post-seal-invoice:${envelopeId}:${savedDraftId}`,
+        });
+        savedEnvelopeDraftIdRef.current = null;
+        void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelopeId] });
+      }
+    },
+    onSuccess: async () => {
+      if (handoffPrefill?.envelopeId && typeof window !== 'undefined' && window.location.search) {
+        window.history.replaceState(null, '', window.location.pathname);
       }
       await refresh();
       onClose();

@@ -71223,6 +71223,7 @@ export const vi = {
       opsStatusUpdatedToast: 'Đã cập nhật trạng thái xử lý sau ký.',
       stateRetryButton: 'Thử lại',
       resetHandoffLinkButton: 'Đặt lại để tạo mới',
+      resumeProjectKickoffButton: 'Tiếp tục tạo việc cho dự án',
     },
     completionKit: {
       sectionTitle: 'Chứng nhận xác thực và bàn giao',

@@ -69,7 +69,8 @@ export interface PostSealProjectKickoffDialogProps {
   vyPending: boolean;
   idempotencyEpoch?: string | null | undefined;
   onRequestVyDraft: () => void;
-  onProjectRecorded?: ((projectId: string) => void) | undefined;
+  onBeforeCreateProject?: (() => Promise<boolean>) | undefined;
+  onProjectRecorded?: ((projectId: string) => Promise<void>) | undefined;
   onProjectCreated: (created: PostSealProjectKickoffCreated) => void;
 }
 
@@ -87,6 +88,7 @@ export function PostSealProjectKickoffDialog({
   vyPending,
   idempotencyEpoch,
   onRequestVyDraft,
+  onBeforeCreateProject,
   onProjectRecorded,
   onProjectCreated,
 }: PostSealProjectKickoffDialogProps) {
@@ -154,6 +156,12 @@ export function PostSealProjectKickoffDialog({
       const nonce = attemptNonceRef.current;
       let projectId = partialProjectId;
       if (!projectId) {
+        if (onBeforeCreateProject) {
+          const allowed = await onBeforeCreateProject();
+          if (!allowed) {
+            throw new Error(t('persistedProjectCreatedNote'));
+          }
+        }
         const projectPayload = buildProjectCreatePayload({
           envelopeId: envelope.id,
           attemptNonce: nonce,
@@ -162,8 +170,10 @@ export function PostSealProjectKickoffDialog({
         });
         const created = await client.projects.create(projectPayload);
         projectId = created.projectId;
+        if (onProjectRecorded) {
+          await onProjectRecorded(projectId);
+        }
         setPartialProjectId(projectId);
-        onProjectRecorded?.(projectId);
       }
 
       const taskPayloads = buildProjectTaskCreatePayloads({

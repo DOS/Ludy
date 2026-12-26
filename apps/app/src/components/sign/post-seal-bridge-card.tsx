@@ -695,6 +695,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const [pricingDialogOpen, setPricingDialogOpen] = useState(false);
   const [pricingDialogResetKey, setPricingDialogResetKey] = useState(0);
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [hasPartialProjectKickoff, setHasPartialProjectKickoff] = useState(false);
   const [protocolDialogOpen, setProtocolDialogOpen] = useState(false);
   const [createdProject, setCreatedProject] = useState<PostSealProjectKickoffCreated | null>(null);
   const [syncDealAmount, setSyncDealAmount] = useState(true);
@@ -1464,8 +1465,11 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 vyPending={vyDraftMutation.isPending}
                 onRequestVyDraft={() => vyDraftMutation.mutate()}
                 onBeforeSave={async () => {
-                  const latest = await postSealStateQuery.refetch();
-                  return !latest.data?.state.salesInvoiceDraftId;
+                  const latest = await postSealStateQuery.refetch({ throwOnError: true });
+                  if (!latest.data) return false;
+                  if (latest.data.state.salesInvoiceDraftId) return false;
+                  if (isStandalone && latest.data.state.contractDirection !== 'revenue') return false;
+                  return true;
                 }}
                 onDraftCreated={(draftId) => {
                   setInvoiceNotice({ kind: 'pricing_created', skippedLines: [] });
@@ -1488,11 +1492,11 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 size="sm"
                 variant={hasFinance ? 'outline' : 'default'}
                 className="min-h-11"
-                disabled={postSealStateUnavailable || projectAlreadyCreated}
+                disabled={postSealStateUnavailable || (projectAlreadyCreated && !hasPartialProjectKickoff)}
                 onClick={() => setProjectDialogOpen(true)}
                 data-testid="post-seal-create-project-btn"
               >
-                {t('createProjectKickoffButton')}
+                {hasPartialProjectKickoff ? t('resumeProjectKickoffButton') : t('createProjectKickoffButton')}
               </Button>
             </div>
 
@@ -1524,6 +1528,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                       disabled={recordPostSealMutation.isPending}
                       onClick={() => {
                         setCreatedProject(null);
+                        setHasPartialProjectKickoff(false);
                         recordPostSealMutation.mutate({ projectId: null });
                       }}
                       data-testid="post-seal-reset-project-btn"
@@ -1549,10 +1554,16 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               vyPending={vyDraftMutation.isPending}
               idempotencyEpoch={postSealState?.updatedAt ?? 'initial'}
               onRequestVyDraft={() => vyDraftMutation.mutate()}
-              onProjectRecorded={(projectId) => {
-                recordPostSealMutation.mutate({ projectId });
+              onBeforeCreateProject={async () => {
+                const latest = await postSealStateQuery.refetch({ throwOnError: true });
+                return Boolean(latest.data && !latest.data.state.projectId);
+              }}
+              onProjectRecorded={async (projectId) => {
+                await recordPostSealMutation.mutateAsync({ projectId });
+                setHasPartialProjectKickoff(true);
               }}
               onProjectCreated={(created) => {
+                setHasPartialProjectKickoff(false);
                 setCreatedProject(created);
                 recordPostSealMutation.mutate({ projectId: created.projectId });
               }}

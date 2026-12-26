@@ -71190,6 +71190,7 @@ export const en = {
       opsStatusUpdatedToast: 'Updated post-seal handoff status.',
       stateRetryButton: 'Retry',
       resetHandoffLinkButton: 'Reset to create again',
+      resumeProjectKickoffButton: 'Resume project tasks',
     },
     completionKit: {
       sectionTitle: 'Verification certificate and handoff',
