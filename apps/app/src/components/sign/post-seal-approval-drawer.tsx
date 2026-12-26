@@ -714,12 +714,25 @@ export async function executePostSealBundle(
                 input: built,
               };
             }
-            const draft = await api.createInvoiceFromOrder({
-              ...execState.orderInvoiceAttempt.input,
-              idempotencyKey: execState.orderInvoiceAttempt.key,
-            });
-            draftId = draft.id;
-            execState.createdInvoiceDraftId = draftId;
+            try {
+              const draft = await api.createInvoiceFromOrder({
+                ...execState.orderInvoiceAttempt.input,
+                idempotencyKey: execState.orderInvoiceAttempt.key,
+              });
+              draftId = draft.id;
+              execState.createdInvoiceDraftId = draftId;
+            } catch (orderErr) {
+              const status =
+                orderErr instanceof ApiError
+                  ? orderErr.status
+                  : typeof (orderErr as { status?: unknown } | null)?.status === 'number'
+                    ? ((orderErr as { status: number }).status)
+                    : null;
+              if (status !== null && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+                execState.orderInvoiceAttempt = null;
+              }
+              throw orderErr;
+            }
           } else if (contractDirection === 'revenue' && deps.signedPricingTable) {
             const payload = buildPricingTableEInvoiceDraftSaveInput({
               computed: deps.signedPricingTable,
@@ -773,43 +786,50 @@ export async function executePostSealBundle(
   }
 
   if (checked.createProjectKickoff && bundlePlan.createProjectKickoff.available && deps.projectDraft) {
-    try {
-      const nonce = deps.attemptEpoch || `drawer:${item.envelopeId}`;
-      let projectId = execState.partialProjectId ?? freshState.projectId;
-      if (!projectId) {
-        const projectPayload = buildProjectCreatePayload({
+    if (freshState.projectId && execState.partialProjectId !== freshState.projectId) {
+      // Another tab or user already created and recorded a project for this envelope; never add duplicate tasks.
+      reports.push({ key: 'createProjectKickoff', status: 'succeeded' });
+    } else {
+      try {
+        const nonce = deps.attemptEpoch || `drawer:${item.envelopeId}`;
+        let projectId = execState.partialProjectId;
+        if (!projectId) {
+          const projectPayload = buildProjectCreatePayload({
+            envelopeId: item.envelopeId,
+            attemptNonce: nonce,
+            projectName: deps.projectDraft.projectName,
+            projectDescription: deps.projectDraft.projectDescription,
+          });
+          const created = await api.createProject(projectPayload);
+          projectId = created.projectId;
+          execState.partialProjectId = projectId;
+        }
+        if (freshState.projectId !== projectId) {
+          await api.recordPostSealAction({
+            envelopeId: item.envelopeId,
+            contractDirection,
+            projectId,
+          });
+        }
+        const taskPayloads = buildProjectTaskCreatePayloads({
           envelopeId: item.envelopeId,
           attemptNonce: nonce,
-          projectName: deps.projectDraft.projectName,
-          projectDescription: deps.projectDraft.projectDescription,
-        });
-        const created = await api.createProject(projectPayload);
-        projectId = created.projectId;
-        execState.partialProjectId = projectId;
-        await api.recordPostSealAction({
-          envelopeId: item.envelopeId,
-          contractDirection,
           projectId,
+          tasks: deps.projectDraft.tasks,
         });
-      }
-      const taskPayloads = buildProjectTaskCreatePayloads({
-        envelopeId: item.envelopeId,
-        attemptNonce: nonce,
-        projectId,
-        tasks: deps.projectDraft.tasks,
-      });
-      for (const taskPayload of taskPayloads) {
-        if (execState.createdTaskKeys.has(taskPayload.idempotencyKey)) {
-          continue;
+        for (const taskPayload of taskPayloads) {
+          if (execState.createdTaskKeys.has(taskPayload.idempotencyKey)) {
+            continue;
+          }
+          await api.createProjectTask(taskPayload);
+          execState.createdTaskKeys.add(taskPayload.idempotencyKey);
         }
-        await api.createProjectTask(taskPayload);
-        execState.createdTaskKeys.add(taskPayload.idempotencyKey);
+        execState.partialProjectId = null;
+        execState.createdTaskKeys.clear();
+        reports.push({ key: 'createProjectKickoff', status: 'succeeded' });
+      } catch (err) {
+        reports.push({ key: 'createProjectKickoff', status: 'failed', message: errorMessage(err) });
       }
-      execState.partialProjectId = null;
-      execState.createdTaskKeys.clear();
-      reports.push({ key: 'createProjectKickoff', status: 'succeeded' });
-    } catch (err) {
-      reports.push({ key: 'createProjectKickoff', status: 'failed', message: errorMessage(err) });
     }
   }
 
@@ -862,6 +882,7 @@ export function PostSealApprovalDrawer({
 }: PostSealApprovalDrawerProps) {
   const t = useTranslations('sign.postSealApprovalDrawer');
   const tBridge = useTranslations('sign.postSealBridge');
+  const tCommon = useTranslations('common');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const gmName = COWORKER_ROSTER.gm;
@@ -894,8 +915,17 @@ export function PostSealApprovalDrawer({
   const [stepReports, setStepReports] = useState<readonly StepRunReport[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [hasPendingProjectTasks, setHasPendingProjectTasks] = useState(false);
+  const activeEnvelopeIdRef = useRef<string>('');
+  activeEnvelopeIdRef.current = envelopeId;
+  const execByEnvelopeRef = useRef<
+    Map<string, { state: PostSealBundleExecutionState; epoch: string }>
+  >(new Map());
   const attemptEpochRef = useRef<string>('');
   const execStateRef = useRef<PostSealBundleExecutionState>(createPostSealExecutionState());
+
+  useEffect(() => {
+    execByEnvelopeRef.current.clear();
+  }, [slug]);
 
   useEffect(() => {
     if (!eligible || !item) return;
@@ -906,9 +936,17 @@ export function PostSealApprovalDrawer({
     setUserTouchedKeys(new Set());
     setStepReports([]);
     setSubmitError(null);
-    setHasPendingProjectTasks(false);
-    attemptEpochRef.current = `drawer:${item.envelopeId}:${Date.now()}`;
-    execStateRef.current = createPostSealExecutionState();
+    let entry = execByEnvelopeRef.current.get(item.envelopeId);
+    if (!entry) {
+      entry = {
+        state: createPostSealExecutionState(),
+        epoch: `drawer:${item.envelopeId}:${Date.now()}`,
+      };
+      execByEnvelopeRef.current.set(item.envelopeId, entry);
+    }
+    execStateRef.current = entry.state;
+    attemptEpochRef.current = entry.epoch;
+    setHasPendingProjectTasks(entry.state.partialProjectId !== null);
   }, [eligible, item?.envelopeId]);
 
   const postSealStateQuery = useQuery({
@@ -1213,27 +1251,35 @@ export function PostSealApprovalDrawer({
   }, [isCrmLinked, signedPricingTable, contractDirection, standaloneAmountForPreview, standaloneVatRate, amountIncludesVat]);
 
   const vyDraftMutation = useMutation({
-    mutationFn: () => signApi.draftPostSealSummary(envelopeId, locale),
-    onSuccess: (res) => {
+    mutationFn: (vars: { targetEnvelopeId: string; isStandaloneTarget: boolean }) =>
+      signApi.draftPostSealSummary(vars.targetEnvelopeId, locale),
+    onSuccess: (res, vars) => {
+      if (activeEnvelopeIdRef.current !== vars.targetEnvelopeId) {
+        return;
+      }
       setAiDraft(res);
-      if (isStandalone && res.contractDirection) {
+      if (vars.isStandaloneTarget && res.contractDirection) {
         setDirectionOverride(res.contractDirection);
       }
       toast(t('vyDraftReadyToast', { gm: gmName }));
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (activeEnvelopeIdRef.current !== vars.targetEnvelopeId) {
+        return;
+      }
       toast(errorMessage(err), 'error');
     },
   });
 
   const approveBundleMutation = useMutation({
-    mutationFn: async () => {
-      if (!item || !isEligiblePostSealApprovalItem(item)) {
+    mutationFn: async (vars: { submittedItem: SignPostSealPendingItem }) => {
+      const submittedItem = vars.submittedItem;
+      if (!isEligiblePostSealApprovalItem(submittedItem)) {
         throw new Error('Envelope is not eligible for post-seal handoff');
       }
       setSubmitError(null);
       return executePostSealBundle({
-        item,
+        item: submittedItem,
         contractDirection,
         checked: checkedMap,
         bundlePlan,
@@ -1281,11 +1327,12 @@ export function PostSealApprovalDrawer({
         },
       });
     },
-    onSuccess: async (res) => {
-      if (!item) return;
-      setStepReports(res.reports);
-      setHasPendingProjectTasks(execStateRef.current.partialProjectId !== null);
-      await invalidatePostSealQueries(item.envelopeId);
+    onSuccess: async (res, vars) => {
+      const targetId = vars.submittedItem.envelopeId;
+      if (res.completedAll) {
+        execByEnvelopeRef.current.delete(targetId);
+      }
+      await invalidatePostSealQueries(targetId);
       try {
         void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
@@ -1295,43 +1342,60 @@ export function PostSealApprovalDrawer({
       } catch {
         // Test mocks may omit keys
       }
+      const isSameEnvelope = activeEnvelopeIdRef.current === targetId;
+      if (isSameEnvelope) {
+        setStepReports(res.reports);
+        setHasPendingProjectTasks(execStateRef.current.partialProjectId !== null);
+      }
       if (res.completedAll) {
         toast(t('approveSuccessToast'), 'success');
-        onCompleted?.(item.envelopeId, 'completed');
-        onOpenChange(false);
+        onCompleted?.(targetId, 'completed');
+        if (isSameEnvelope) {
+          onOpenChange(false);
+        }
       } else {
-        setSubmitError(t('partialFailureSummary'));
+        if (isSameEnvelope) {
+          setSubmitError(t('partialFailureSummary'));
+        }
         toast(t('partialFailureSummary'), 'error');
       }
     },
-    onError: (err) => {
+    onError: (err, vars) => {
       const msg = errorMessage(err);
-      setSubmitError(msg);
+      if (activeEnvelopeIdRef.current === vars.submittedItem.envelopeId) {
+        setSubmitError(msg);
+      }
       toast(msg, 'error');
     },
   });
 
   const dismissMutation = useMutation({
-    mutationFn: async () => {
-      if (!item || !isEligiblePostSealApprovalItem(item)) {
+    mutationFn: async (vars: { submittedItem: SignPostSealPendingItem }) => {
+      const submittedItem = vars.submittedItem;
+      if (!isEligiblePostSealApprovalItem(submittedItem)) {
         throw new Error('Envelope is not eligible for post-seal handoff');
       }
       return signApi.recordPostSealAction({
-        envelopeId: item.envelopeId,
+        envelopeId: submittedItem.envelopeId,
         contractDirection,
         opsStatus: 'skipped',
       });
     },
-    onSuccess: async () => {
-      if (!item) return;
-      await invalidatePostSealQueries(item.envelopeId);
+    onSuccess: async (_res, vars) => {
+      const targetId = vars.submittedItem.envelopeId;
+      execByEnvelopeRef.current.delete(targetId);
+      await invalidatePostSealQueries(targetId);
       toast(t('dismissSuccessToast'));
-      onCompleted?.(item.envelopeId, 'skipped');
-      onOpenChange(false);
+      onCompleted?.(targetId, 'skipped');
+      if (activeEnvelopeIdRef.current === targetId) {
+        onOpenChange(false);
+      }
     },
-    onError: (err) => {
+    onError: (err, vars) => {
       const msg = errorMessage(err);
-      setSubmitError(msg);
+      if (activeEnvelopeIdRef.current === vars.submittedItem.envelopeId) {
+        setSubmitError(msg);
+      }
       toast(msg, 'error');
     },
   });
@@ -1414,9 +1478,16 @@ export function PostSealApprovalDrawer({
   const proposal = obligation?.status === 'proposed' ? obligation.proposal : null;
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && isBusy) return;
+        onOpenChange(nextOpen);
+      }}
+    >
       <SheetContent
         side="right"
+        closeLabel={tCommon('close')}
         className="w-full max-w-full sm:max-w-lg"
         data-testid="post-seal-approval-drawer"
       >
@@ -1521,7 +1592,12 @@ export function PostSealApprovalDrawer({
                 className="min-h-11"
                 loading={vyDraftMutation.isPending}
                 disabled={!canEdit || isBusy}
-                onClick={() => vyDraftMutation.mutate()}
+                onClick={() =>
+                  vyDraftMutation.mutate({
+                    targetEnvelopeId: item.envelopeId,
+                    isStandaloneTarget: isStandalone,
+                  })
+                }
                 data-testid="post-seal-drawer-vy-draft-btn"
               >
                 {t('vyDraftAllButton', { gm: gmName })}
@@ -1737,7 +1813,7 @@ export function PostSealApprovalDrawer({
             className="min-h-11 w-full sm:w-auto"
             disabled={!canEdit || isBusy}
             loading={dismissMutation.isPending}
-            onClick={() => dismissMutation.mutate()}
+            onClick={() => dismissMutation.mutate({ submittedItem: item })}
             data-testid="post-seal-drawer-dismiss-btn"
           >
             {t('dismissButton')}
@@ -1747,7 +1823,7 @@ export function PostSealApprovalDrawer({
             className="min-h-11 w-full sm:w-auto"
             disabled={!approveEnabled}
             loading={approveBundleMutation.isPending}
-            onClick={() => approveBundleMutation.mutate()}
+            onClick={() => approveBundleMutation.mutate({ submittedItem: item })}
             data-testid="post-seal-drawer-approve-btn"
           >
             {isAnyDataLoading

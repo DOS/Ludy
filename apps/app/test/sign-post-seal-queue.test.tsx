@@ -595,6 +595,58 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     expect(deps.api.createProjectTask).toHaveBeenCalledTimes(3);
     expect(deps.execState.partialProjectId).toBeNull();
   });
+
+  it('re-records projectId on retry if recordPostSealAction failed right after createProject, and skips tasks on cross-tab race', async () => {
+    const deps = makeBaseExecDeps({
+      checked: {
+        confirmObligations: false,
+        syncCrmDeal: false,
+        createFinanceDraft: false,
+        createProjectKickoff: true,
+      },
+    });
+    let failProjectRecord = true;
+    const baseRecord = deps.api.recordPostSealAction;
+    deps.api.recordPostSealAction = vi.fn(async (patch) => {
+      if (patch.projectId && failProjectRecord) {
+        failProjectRecord = false;
+        throw new Error('record projectId failed');
+      }
+      return baseRecord(patch);
+    });
+
+    const first = await executePostSealBundle(deps);
+    expect(first.completedAll).toBe(false);
+    expect(deps.api.createProject).toHaveBeenCalledTimes(1);
+
+    const second = await executePostSealBundle(deps);
+    expect(second.completedAll).toBe(true);
+    expect(deps.api.createProject).toHaveBeenCalledTimes(1);
+    expect(deps.api.recordPostSealAction).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: '01900000-0000-7000-8000-000000000701' }),
+    );
+
+    // Cross-tab race: another tab already persisted projectId before this attempt started.
+    const racedDeps = makeBaseExecDeps({
+      checked: {
+        confirmObligations: false,
+        syncCrmDeal: false,
+        createFinanceDraft: false,
+        createProjectKickoff: true,
+      },
+    });
+    racedDeps.api.getPostSealState = vi.fn(async () => ({
+      state: {
+        ...racedDeps.item.state,
+        projectId: '01900000-0000-7000-8000-000000000999',
+        persisted: true,
+      },
+    }));
+    const racedRes = await executePostSealBundle(racedDeps);
+    expect(racedRes.completedAll).toBe(true);
+    expect(racedDeps.api.createProject).not.toHaveBeenCalled();
+    expect(racedDeps.api.createProjectTask).not.toHaveBeenCalled();
+  });
 });
 
 describe('Wave 54C (#13041): PostSealApprovalDrawer rendering, 375px a11y, and VI/EN i18n', () => {
