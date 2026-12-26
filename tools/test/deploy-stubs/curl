@@ -98,8 +98,8 @@ case "$url" in
     body="{\"build\":\"$build\",\"migrationsMissing\":$missing}"
     ;;
   */api/config)
-    # What the running API reports: the PUBLIC_AUTH_URL and LUDY_MODULES of the host's env file when present (#2704, #3531),
-    # else the bundled proxy and empty modules; STUB_AUTH_URL and STUB_CONFIG_MODULES override them.
+    # What the running API reports: the PUBLIC_AUTH_URL, LUDY_MODULES, TERMS_URL and PRIVACY_URL of the host's env file when present (#2704, #3531, #13185),
+    # else the bundled proxy, empty modules, and null legal URLs; STUB_AUTH_URL, STUB_CONFIG_MODULES, STUB_TERMS_URL and STUB_PRIVACY_URL override them.
     configured="$(sed -n 's/^PUBLIC_AUTH_URL=//p' "$STUB_DEPLOY_DIR/.env" 2>/dev/null | tail -n 1 | tr -d '\r')"
     modules_json='[]'
     if [ -n "${STUB_CONFIG_MODULES+x}" ]; then
@@ -120,7 +120,19 @@ case "$url" in
         modules_json="[\"${modules_list//,/\",\"}\"]"
       fi
     fi
-    body="{\"authUrl\":\"${STUB_AUTH_URL:-${configured:-${url%/api/config}/auth/v1}}\",\"modules\":$modules_json}"
+    if [ -n "${STUB_TERMS_URL+x}" ]; then
+      configured_terms="$STUB_TERMS_URL"
+    else
+      configured_terms="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?TERMS_URL[[:space:]]*[=:][[:space:]]*(.*)$/\2/p' "$STUB_DEPLOY_DIR/.env" 2>/dev/null | tail -n 1 | tr -d '\r')"
+    fi
+    if [ -n "$configured_terms" ]; then terms_json="\"$configured_terms\""; else terms_json='null'; fi
+    if [ -n "${STUB_PRIVACY_URL+x}" ]; then
+      configured_privacy="$STUB_PRIVACY_URL"
+    else
+      configured_privacy="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?PRIVACY_URL[[:space:]]*[=:][[:space:]]*(.*)$/\2/p' "$STUB_DEPLOY_DIR/.env" 2>/dev/null | tail -n 1 | tr -d '\r')"
+    fi
+    if [ -n "$configured_privacy" ]; then privacy_json="\"$configured_privacy\""; else privacy_json='null'; fi
+    body="{\"authUrl\":\"${STUB_AUTH_URL:-${configured:-${url%/api/config}/auth/v1}}\",\"modules\":$modules_json,\"termsUrl\":$terms_json,\"privacyUrl\":$privacy_json}"
     ;;
   */auth/v1/health)
     # A remote identity provider's address (https://...) answers unless STUB_IDP_HEALTH_FAIL; the key travels in a header file.
