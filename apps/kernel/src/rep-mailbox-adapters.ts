@@ -190,7 +190,7 @@ function isEgressSizeLimitError(error: unknown): boolean {
 async function providerJsonRequest<T>(
   provider: RepMailboxProvider,
   rawUrl: string,
-  req: { method: 'GET' | 'POST' | 'PATCH'; headers?: Readonly<Record<string, string>>; body?: Buffer },
+  req: { method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; headers?: Readonly<Record<string, string>>; body?: Buffer },
   requestFn: RepMailboxRequestFn = guardedRequest,
   egressOverrides?: Partial<EgressOptions>,
 ): Promise<{ status: number; data: T | null }> {
@@ -1279,6 +1279,20 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     let draftId: string;
     let conversationId: string = args.threadId;
 
+    const deleteDraftBestEffort = async (id: string) => {
+      try {
+        await providerJsonRequest<Record<string, unknown>>(
+          'outlook',
+          `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(id)}`,
+          { method: 'DELETE', headers: { authorization: `Bearer ${args.accessToken}` } },
+          this.requestFn,
+          this.egressOverrides,
+        );
+      } catch {
+        // Best-effort draft cleanup only.
+      }
+    };
+
     if (replyTarget) {
       const createReplyRes = await providerJsonRequest<{ id?: string; conversationId?: string }>(
         'outlook',
@@ -1320,6 +1334,9 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
         this.egressOverrides,
       );
       if (patchRes.status < 200 || patchRes.status >= 300) {
+        if (patchRes.status >= 400 && patchRes.status < 500) {
+          await deleteDraftBestEffort(draftId);
+        }
         throw new DomainError(
           'MAILBOX_SEND_FAILED',
           patchRes.status === 401 ? 401 : 502,
@@ -1374,6 +1391,9 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       );
     }
     if (sendRes.status < 200 || sendRes.status >= 300) {
+      if (sendRes.status >= 400 && sendRes.status < 500) {
+        await deleteDraftBestEffort(draftId);
+      }
       throw new DomainError(
         'MAILBOX_SEND_FAILED',
         sendRes.status === 401 ? 401 : 502,

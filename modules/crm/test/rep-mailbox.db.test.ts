@@ -1077,6 +1077,152 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       [orgId, mergeConn.id],
     );
 
+    // (d) Sandbox connect cannot overwrite an existing live (sandbox_mode = false) connection.
+    const liveConn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: consumerEmail('repa.live'),
+        displayName: 'Rep A Live Gmail',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+        expiresAt: '2026-12-27T12:00:00.000Z',
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-live-token').toString('base64') },
+      },
+      { actor: asUser(repA), orgId },
+    );
+    await expect(
+      api.execute<RepMailboxConnectionView>(
+        'crm.rep_mailbox.connect',
+        {
+          provider: 'gmail',
+          mailboxEmail: consumerEmail('repa.live'),
+          displayName: 'Sandbox overwrite attempt',
+          scopes: ['sandbox'],
+          expiresAt: null,
+          sandboxMode: true,
+          credential: null,
+        },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MAILBOX_LIVE_EXISTS', status: 409 });
+
+    // (e) Periodic sweep expires >24h pending_send replies even when the mailbox is paused/expired.
+    const oldPending = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: mergeConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Old pending on paused mailbox',
+        bodyText: 'Should expire after 24h even while mailbox is paused',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    await api.execute(
+      'crm.rep_mailbox.set_paused',
+      { connectionId: mergeConn.id, paused: true },
+      { actor: asUser(repA), orgId },
+    );
+    await adminPool.query(
+      "UPDATE ludy_crm.rep_mailbox_message SET created_at = now() - interval '25 hours' WHERE org_id = $1 AND id = $2",
+      [orgId, oldPending.id],
+    );
+    const expPendingRes = await workerPool.query<{ failed: number }>(
+      'SELECT ludy_crm.rep_mailbox_fail_expired_pending(24, 200) AS failed',
+    );
+    expect(Number(expPendingRes.rows[0]?.failed ?? 0)).toBeGreaterThanOrEqual(1);
+    const expPendingRow = await adminPool.query<{ delivery_status: string }>(
+      'SELECT delivery_status FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
+      [orgId, oldPending.id],
+    );
+    expect(expPendingRow.rows[0]?.delivery_status).toBe('send_failed');
+    await api.execute(
+      'crm.rep_mailbox.set_paused',
+      { connectionId: mergeConn.id, paused: false },
+      { actor: asUser(repA), orgId },
+    );
+
+    // (f) CRM switched OFF: rep can still disconnect live mailbox, rep_mailbox_sync_due still lists disconnecting
+    //     rows (excluding active ones), and worker_context + finish_disconnect complete OAuth cleanup cleanly.
+    await adminPool.query(
+      "UPDATE ludy_kernel.tenant SET apps_off = ARRAY['crm']::text[] WHERE org_id = $1",
+      [orgId],
+    );
+    const dueActiveWhileOff = await workerPool.query<{ connection_id: string }>(
+      'SELECT connection_id FROM ludy_crm.rep_mailbox_sync_due(NULL, NULL, 100) WHERE org_id = $1',
+      [orgId],
+    );
+    expect(dueActiveWhileOff.rows.some((r) => r.connection_id === liveConn.id)).toBe(false);
+    const liveDiscOff = await api.execute<{ status: string }>(
+      'crm.rep_mailbox.disconnect',
+      { connectionId: liveConn.id },
+      { actor: asUser(repA), orgId },
+    );
+    expect(liveDiscOff.status).toBe('disconnecting');
+    const dueDiscWhileOff = await workerPool.query<{ connection_id: string; status: string }>(
+      'SELECT connection_id, status FROM ludy_crm.rep_mailbox_sync_due(NULL, NULL, 100) WHERE org_id = $1',
+      [orgId],
+    );
+    expect(dueDiscWhileOff.rows.some((r) => r.connection_id === liveConn.id && r.status === 'disconnecting')).toBe(true);
+    const ctxWhileOff = await worker.query<{ connection: { id: string; status: string } } | null>(
+      'crm.rep_mailbox.worker_context',
+      { connectionId: liveConn.id },
+      { actor: systemActor, orgId },
+    );
+    expect(ctxWhileOff?.connection.status).toBe('disconnecting');
+    const finWhileOff = await worker.execute<{ deleted: boolean }>(
+      'crm.rep_mailbox.finish_disconnect',
+      { connectionId: liveConn.id },
+      { actor: systemActor, orgId },
+    );
+    expect(finWhileOff.deleted).toBe(true);
+    await adminPool.query(
+      "UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1",
+      [orgId],
+    );
+
+    // (g) Org offboarding trigger moves active live connections to 'disconnecting' synchronously and rep_mailbox_sync_due
+    //     lists them in 'offboarding' orgs so OAuth revocation finishes before org_purge.
+    const offboardConn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: consumerEmail('repa.offboard'),
+        displayName: 'Rep A Offboard Gmail',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+        expiresAt: '2026-12-27T12:00:00.000Z',
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-offboard-token').toString('base64') },
+      },
+      { actor: asUser(repA), orgId },
+    );
+    await adminPool.query(
+      "UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1",
+      [orgId],
+    );
+    const offboardDue = await workerPool.query<{ connection_id: string; status: string }>(
+      'SELECT connection_id, status FROM ludy_crm.rep_mailbox_sync_due(NULL, NULL, 100) WHERE org_id = $1',
+      [orgId],
+    );
+    expect(offboardDue.rows.some((r) => r.connection_id === offboardConn.id && r.status === 'disconnecting')).toBe(
+      true,
+    );
+    await worker.execute<{ deleted: boolean }>(
+      'crm.rep_mailbox.finish_disconnect',
+      { connectionId: offboardConn.id },
+      { actor: systemActor, orgId },
+    );
+    await adminPool.query(
+      "UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1",
+      [orgId],
+    );
+    // Restore mergeConn back to active for the remaining tests below.
+    await adminPool.query(
+      "UPDATE ludy_crm.rep_mailbox_connection SET status = 'active' WHERE org_id = $1 AND id = $2",
+      [orgId, mergeConn.id],
+    );
+
     // 1. Stale 'sending' reply (>15 min) is recovered to 'send_failed' without auto-resending via rep_mailbox_fail_stale_sending.
     const stuckReply = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.reply_send',

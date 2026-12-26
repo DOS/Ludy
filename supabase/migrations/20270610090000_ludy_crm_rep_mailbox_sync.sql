@@ -169,8 +169,14 @@ CREATE INDEX IF NOT EXISTS rep_mailbox_message_contact_idx
 CREATE INDEX IF NOT EXISTS rep_mailbox_message_deal_idx
   ON ludy_crm.rep_mailbox_message (org_id, deal_id, sent_at DESC, id DESC)
   WHERE deal_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS rep_mailbox_message_connection_idx
+  ON ludy_crm.rep_mailbox_message (org_id, connection_id)
+  WHERE connection_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS rep_mailbox_message_pending_send_idx
   ON ludy_crm.rep_mailbox_message (org_id, connection_id, created_at ASC)
+  WHERE delivery_status = 'pending_send';
+CREATE INDEX IF NOT EXISTS rep_mailbox_message_pending_age_idx
+  ON ludy_crm.rep_mailbox_message (created_at ASC, org_id, id)
   WHERE delivery_status = 'pending_send';
 CREATE INDEX IF NOT EXISTS rep_mailbox_message_sending_stale_idx
   ON ludy_crm.rep_mailbox_message (updated_at ASC, org_id, id)
@@ -486,8 +492,9 @@ BEGIN
     SET key_id = EXCLUDED.key_id, envelope = EXCLUDED.envelope, sealed_at = pg_catalog.now();
 END $$;
 
--- Deletes a rep mailbox credential envelope; allowed only for the connection's active editor owner (with CRM enabled) or system context.
--- migration-lint: cross-module #13111 rep_mailbox_credential_drop verifies active tenant, CRM app, and active editor role in ludy_kernel.tenant, tenant_member, and user_account
+-- Deletes a rep mailbox credential envelope; allowed for the connection's active editor owner (even while CRM
+-- is switched off or the org is offboarding, so leaked or retired OAuth tokens can always be purged) or system context.
+-- migration-lint: cross-module #13111 rep_mailbox_credential_drop verifies tenant status and active editor role in ludy_kernel.tenant, tenant_member, and user_account
 CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_credential_drop(p_connection_id uuid)
 RETURNS void
 LANGUAGE plpgsql
@@ -506,7 +513,7 @@ BEGIN
     v_actor_type = 'user'
     AND EXISTS (
       SELECT 1 FROM ludy_kernel.tenant t
-      WHERE t.org_id = v_org AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')
+      WHERE t.org_id = v_org AND t.status IN ('active', 'offboarding')
     )
     AND EXISTS (
       SELECT 1 FROM ludy_kernel.tenant_member m
@@ -576,7 +583,8 @@ BEGIN
     WHERE k.org_id = v_org AND k.id = p_connection_id;
 END $$;
 
--- Lists active or disconnecting connections in active orgs for the worker sweep. Worker-only.
+-- Lists active connections (in active orgs with CRM enabled) and disconnecting connections (in active or
+-- offboarding orgs regardless of whether CRM is currently on, so OAuth revocation always completes). Worker-only.
 -- migration-lint: cross-module #13111 rep_mailbox_sync_due joins ludy_kernel.tenant, tenant_member, and user_account
 CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_sync_due(
   p_after_org uuid,
@@ -600,13 +608,14 @@ AS $$
   FROM ludy_crm.rep_mailbox_connection c
   JOIN ludy_kernel.tenant t
     ON t.org_id = c.org_id
-   AND t.status = 'active'
-   AND ludy_kernel.org_app_on(t.org_id, 'crm')
+   AND t.status IN ('active', 'offboarding')
   WHERE (p_after_org IS NULL OR (c.org_id, c.id) > (p_after_org, p_after_id))
     AND (
       c.status = 'disconnecting'
       OR (
-        c.status = 'active'
+        t.status = 'active'
+        AND ludy_kernel.org_app_on(t.org_id, 'crm')
+        AND c.status = 'active'
         AND EXISTS (
           SELECT 1 FROM ludy_kernel.tenant_member m
           JOIN ludy_kernel.user_account u ON u.id = m.user_id
@@ -619,8 +628,8 @@ AS $$
   LIMIT LEAST(GREATEST(p_limit, 1), 1000)
 $$;
 
--- Retires connections whose owning member left the org, became a viewer, or was disabled. Worker-only.
--- migration-lint: cross-module #13111 rep_mailbox_drop_orphans checks ludy_kernel.tenant_member and user_account
+-- Retires connections whose owning member left the org, became a viewer, or was disabled, OR whose org entered offboarding. Worker-only.
+-- migration-lint: cross-module #13111 rep_mailbox_drop_orphans checks ludy_kernel.tenant, tenant_member, and user_account
 CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_drop_orphans(p_limit integer)
 RETURNS integer
 LANGUAGE plpgsql
@@ -631,23 +640,65 @@ DECLARE
   v_count integer := 0;
 BEGIN
   WITH orphans AS (
-    SELECT c.org_id, c.id
+    SELECT c.org_id, c.id, (t.status = 'offboarding') AS is_offboarding
     FROM ludy_crm.rep_mailbox_connection c
+    JOIN ludy_kernel.tenant t ON t.org_id = c.org_id
     WHERE c.status IN ('active', 'paused', 'expired')
-      AND NOT EXISTS (
-        SELECT 1 FROM ludy_kernel.tenant_member m
-        JOIN ludy_kernel.user_account u ON u.id = m.user_id
-        WHERE m.org_id = c.org_id AND m.user_id = c.member_id
-          AND m.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
+      AND (
+        t.status = 'offboarding'
+        OR NOT EXISTS (
+          SELECT 1 FROM ludy_kernel.tenant_member m
+          JOIN ludy_kernel.user_account u ON u.id = m.user_id
+          WHERE m.org_id = c.org_id AND m.user_id = c.member_id
+            AND m.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
+        )
       )
     ORDER BY c.org_id, c.id
     LIMIT LEAST(GREATEST(p_limit, 1), 500)
-    FOR UPDATE SKIP LOCKED
+    FOR UPDATE OF c SKIP LOCKED
   )
   UPDATE ludy_crm.rep_mailbox_connection c
-  SET status = 'disconnecting', status_reason = 'member_removed', updated_at = pg_catalog.now()
+  SET status = 'disconnecting',
+      status_reason = CASE WHEN o.is_offboarding THEN 'org_offboarding' ELSE 'member_removed' END,
+      updated_at = pg_catalog.now()
   FROM orphans o
   WHERE c.org_id = o.org_id AND c.id = o.id;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END $$;
+
+-- Expires queued pending_send replies older than p_max_age_hours across all orgs and connection states
+-- (including expired or paused mailboxes) so replies never stay stuck in 'pending_send' indefinitely. Worker-only.
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_fail_expired_pending(
+  p_max_age_hours integer,
+  p_limit integer
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_count integer := 0;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'REP_MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  WITH expired_rows AS (
+    SELECT m.org_id, m.id
+    FROM ludy_crm.rep_mailbox_message m
+    WHERE m.delivery_status = 'pending_send'
+      AND m.created_at < pg_catalog.now() - pg_catalog.make_interval(hours => LEAST(GREATEST(p_max_age_hours, 1), 720))
+    ORDER BY m.created_at ASC, m.org_id, m.id
+    LIMIT LEAST(GREATEST(p_limit, 1), 500)
+    FOR UPDATE SKIP LOCKED
+  )
+  UPDATE ludy_crm.rep_mailbox_message m
+     SET delivery_status = 'send_failed',
+         send_error = 'Reply expired after 24 hours without delivery; please resend manually',
+         updated_at = pg_catalog.now()
+    FROM expired_rows e
+   WHERE m.org_id = e.org_id AND m.id = e.id;
   GET DIAGNOSTICS v_count = ROW_COUNT;
   RETURN v_count;
 END $$;
@@ -937,6 +988,70 @@ CREATE TRIGGER z_rep_mailbox_party_erased
   FOR EACH ROW
   WHEN (OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL)
   EXECUTE FUNCTION ludy_crm.rep_mailbox_on_party_erased();
+
+-- Synchronously transitions all rep mailbox connections to 'disconnecting' and fails queued replies
+-- when an organization begins offboarding, so the worker revokes OAuth grants before org_purge runs.
+-- Trigger-only (zero EXECUTE grants to any application or worker role).
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_on_tenant_offboarding()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF OLD.status = 'active' AND NEW.status = 'offboarding' THEN
+    UPDATE ludy_crm.rep_mailbox_message
+       SET delivery_status = 'send_failed',
+           send_error = 'Organization offboarding started before reply was sent',
+           updated_at = pg_catalog.now()
+     WHERE org_id = NEW.org_id
+       AND delivery_status = 'pending_send';
+
+    UPDATE ludy_crm.rep_mailbox_connection
+       SET status = 'disconnecting',
+           status_reason = 'org_offboarding',
+           updated_at = pg_catalog.now()
+     WHERE org_id = NEW.org_id
+       AND status IN ('active', 'paused', 'expired');
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_on_tenant_offboarding() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_on_tenant_offboarding() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+-- migration-lint: cross-module #13111 attach org offboarding trigger to ludy_kernel.tenant so rep mailbox OAuth connections move to disconnecting synchronously
+DROP TRIGGER IF EXISTS z_rep_mailbox_tenant_offboarding ON ludy_kernel.tenant;
+-- migration-lint: cross-module #13111 attach org offboarding trigger to ludy_kernel.tenant so rep mailbox OAuth connections move to disconnecting synchronously
+CREATE TRIGGER z_rep_mailbox_tenant_offboarding
+  AFTER UPDATE OF status ON ludy_kernel.tenant
+  FOR EACH ROW
+  WHEN (OLD.status = 'active' AND NEW.status = 'offboarding')
+  EXECUTE FUNCTION ludy_crm.rep_mailbox_on_tenant_offboarding();
+
+REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_fail_expired_pending(integer, integer) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_fail_expired_pending(integer, integer) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_fail_expired_pending(integer, integer) TO ludy_worker;
 
 -- Owner-only PDPL erasure helper for sales rep mailbox messages and Dy proposals across ALL reps
 -- (including other reps' private_to_rep rows invisible to the owner under RLS, merged-duplicate rows

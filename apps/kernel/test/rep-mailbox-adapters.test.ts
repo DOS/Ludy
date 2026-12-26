@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EgressOptions } from '@ludy/kernel-runtime';
 import { sanitizeEmailHtmlToText, sanitizePlainEmailText } from '@ludy/mod-crm';
+import { loadConfig } from '../src/config.ts';
 import {
   GmailMailboxAdapter,
   OutlookMailboxAdapter,
@@ -1227,5 +1228,67 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
         replyToProviderMessageId: null,
       }),
     ).rejects.toMatchObject({ code: 'MAILBOX_SEND_UNKNOWN' });
+
+    // 8. Outlook deletes created draft on definite 4xx failure, NEVER on 5xx.
+    const deleteCalls: string[] = [];
+    const outlook400Send = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: async (url, req) => {
+        if (req.method === 'DELETE') {
+          deleteCalls.push(url);
+          return {
+            url,
+            status: 204,
+            contentType: 'application/json',
+            headers: {},
+            body: Buffer.alloc(0),
+            truncated: false,
+          };
+        }
+        if (url.endsWith('/send')) {
+          return {
+            url,
+            status: 400,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from('{}'),
+            truncated: false,
+          };
+        }
+        return {
+          url,
+          status: 201,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ id: 'draft-400', conversationId: 'conv-400' })),
+          truncated: false,
+        };
+      },
+    });
+    await expect(
+      outlook400Send.sendReply({
+        accessToken: 't',
+        fromEmail: 'rep@sales.example',
+        toEmail: 'buyer@client.example',
+        subject: 'Hi',
+        bodyText: 'Body',
+        threadId: 'ludy-thread-1',
+        replyToProviderMessageId: null,
+      }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED' });
+    expect(deleteCalls).toContain('https://graph.microsoft.com/v1.0/me/messages/draft-400');
+
+    // 9. Kernel config accepts blank CRM_MAILBOX_SANDBOX='' from .env.example without throwing.
+    const baseEnv = {
+      DATABASE_URL: 'postgres://localhost/x',
+      AUTH_JWT_SECRET: 'x'.repeat(32),
+      AUTH_ISSUER: 'crove-auth',
+      WEB_DIST: '/nonexistent',
+    };
+    expect(loadConfig({ ...baseEnv, CRM_MAILBOX_SANDBOX: '' }).CRM_MAILBOX_SANDBOX).toBeUndefined();
+    expect(loadConfig({ ...baseEnv, CRM_MAILBOX_SANDBOX: 'false' }).CRM_MAILBOX_SANDBOX).toBe('false');
+    expect(loadConfig({ ...baseEnv, CRM_MAILBOX_SANDBOX: 'true' }).CRM_MAILBOX_SANDBOX).toBe('true');
   });
 });

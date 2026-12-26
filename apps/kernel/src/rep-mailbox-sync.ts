@@ -455,12 +455,23 @@ export async function syncDueRepMailboxes(
     adapters?: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>;
   },
   options?: { resetCursor?: boolean },
-): Promise<{ orphansDropped: number; staleSendingFailed: number; synced: number; disconnected: number; failed: number }> {
+): Promise<{
+  orphansDropped: number;
+  staleSendingFailed: number;
+  expiredPendingFailed: number;
+  synced: number;
+  disconnected: number;
+  failed: number;
+}> {
   if (options?.resetCursor) sweepCursor = null;
 
   const { rows: staleRows } = await sql<{ failed: number }>`
     SELECT ludy_crm.rep_mailbox_fail_stale_sending(${STALE_SENDING_MINUTES}, 200) AS failed`.execute(deps.workerDb);
   const staleSendingFailed = Number(staleRows[0]?.failed ?? 0);
+
+  const { rows: expiredPendingRows } = await sql<{ failed: number }>`
+    SELECT ludy_crm.rep_mailbox_fail_expired_pending(24, 200) AS failed`.execute(deps.workerDb);
+  const expiredPendingFailed = Number(expiredPendingRows[0]?.failed ?? 0);
 
   const { rows: orphanRows } = await sql<{ dropped: number }>`
     SELECT ludy_crm.rep_mailbox_drop_orphans(200) AS dropped`.execute(deps.workerDb);
@@ -507,5 +518,5 @@ export async function syncDueRepMailboxes(
   }
 
   sweepCursor = reachedEnd || !afterOrg || !afterId ? null : { orgId: afterOrg, connectionId: afterId };
-  return { orphansDropped, staleSendingFailed, synced, disconnected, failed };
+  return { orphansDropped, staleSendingFailed, expiredPendingFailed, synced, disconnected, failed };
 }

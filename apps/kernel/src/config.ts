@@ -887,7 +887,7 @@ const schema = z.object({
   CRM_OUTLOOK_CLIENT_ID: optional,
   CRM_OUTLOOK_CLIENT_SECRET: optional,
   CRM_OUTLOOK_TENANT: optional,
-  CRM_MAILBOX_SANDBOX: z.enum(['true', 'false']).optional(),
+  CRM_MAILBOX_SANDBOX: optional.pipe(z.enum(['true', 'false']).optional()),
   // Zoom recordings (Meetings C3, #3175): the operator's own Zoom OAuth app, a user-managed app (authorization code with PKCE; a self-hoster's own private app needs no Zoom review) with the granular
   // cloud recording read scopes and the redirect URL APP_URL/meetings/oauth/zoom/callback (docs/runbooks/meetings-zoom.md). Off by default: with neither set there is no Zoom adapter and no Zoom connection. Both or neither.
   ZOOM_OAUTH_CLIENT_ID: optional,

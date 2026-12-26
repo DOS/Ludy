@@ -730,10 +730,11 @@ export const repMailboxConnect = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`rep_mailbox:${ctx.orgId}:${userId}:${input.provider}`}, 0))`.execute(ctx.trx);
 
     // Refuse reconnecting the same mailbox while an async provider token revocation is still in flight
-    // so Google's grant-wide revoke call cannot invalidate freshly issued OAuth tokens.
+    // so Google's grant-wide revoke call cannot invalidate freshly issued OAuth tokens, and never let
+    // sandbox mode overwrite an existing live connection (which would orphan its sealed credential).
     const existingConn = await ctx.trx
       .selectFrom('ludy_crm.rep_mailbox_connection')
-      .select(['id', 'status'])
+      .select(['id', 'status', 'sandbox_mode'])
       .where('org_id', '=', ctx.orgId)
       .where('member_id', '=', userId)
       .where('provider', '=', input.provider)
@@ -745,6 +746,13 @@ export const repMailboxConnect = defineCommand({
         'MAILBOX_DISCONNECTING',
         409,
         'Hộp thư đang hoàn tất ngắt kết nối; vui lòng thử kết nối lại sau vài giây',
+      );
+    }
+    if (input.sandboxMode && existingConn && !existingConn.sandbox_mode) {
+      throw new DomainError(
+        'MAILBOX_LIVE_EXISTS',
+        409,
+        'Hộp thư này đang kết nối thật; hãy ngắt kết nối trước khi chuyển sang chế độ thử nghiệm',
       );
     }
 
@@ -921,6 +929,7 @@ export const repMailboxSyncRequest = defineCommand({
 
 export const repMailboxDisconnect = defineCommand({
   name: 'crm.rep_mailbox.disconnect',
+  runsWhenOff: 'revokes a rep mailbox OAuth connection and drops sealed tokens even while CRM is off',
   input: zRepMailboxConnectionRef,
   risk: 'R2',
   sideEffect: 'external',
@@ -978,6 +987,7 @@ export const repMailboxDisconnect = defineCommand({
 
 export const repMailboxFinishDisconnect = defineCommand({
   name: 'crm.rep_mailbox.finish_disconnect',
+  runsWhenOff: 'completes async OAuth revocation and deletes disconnecting mailbox credentials while CRM is off or offboarding',
   input: z.strictObject({ connectionId: zId }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -2239,6 +2249,7 @@ export const repMailboxDealEmails = defineQuery({
 /** System query: loads connection state, sealed credential, pending replies, and known contact emails for sandbox/live sync. */
 export const repMailboxWorkerContext = defineQuery({
   name: 'crm.rep_mailbox.worker_context',
+  runsWhenOff: 'loads disconnecting mailbox metadata so the worker can revoke OAuth tokens while CRM is off or offboarding',
   input: z.strictObject({ connectionId: zId }),
   access: 'system',
   handler: async (ctx, input) => {
@@ -2252,6 +2263,15 @@ export const repMailboxWorkerContext = defineQuery({
          AND id = ${input.connectionId}::uuid`.execute(ctx.trx);
     const conn = connRows[0];
     if (!conn) return null;
+
+    // Only disconnecting rows may be loaded when CRM is off or the org is not active.
+    if (conn.status !== 'disconnecting') {
+      const { rows: gateRows } = await sql<{ allowed: boolean }>`
+        SELECT (t.status = 'active' AND NOT ('crm' = ANY(t.apps_off))) AS allowed
+          FROM ludy_kernel.tenant t
+         WHERE t.org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
+      if (!gateRows[0]?.allowed) return null;
+    }
 
     let cred: { key_id: string; envelope: Buffer } | null = null;
     if (!conn.sandbox_mode && (conn.status === 'active' || conn.status === 'disconnecting')) {
