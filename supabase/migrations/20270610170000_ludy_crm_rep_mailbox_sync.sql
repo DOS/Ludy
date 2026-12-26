@@ -17,7 +17,8 @@
 -- Definers:
 --   ludy_app:    rep_mailbox_oauth_begin, rep_mailbox_oauth_consume, rep_mailbox_credential_put,
 --                rep_mailbox_credential_drop.
---   ludy_worker: rep_mailbox_credential_get, rep_mailbox_sync_due, rep_mailbox_drop_orphans (plus put/drop).
+--   ludy_worker: rep_mailbox_credential_get, rep_mailbox_sync_due, rep_mailbox_orphans_due,
+--                rep_mailbox_expired_pending_due, rep_mailbox_stale_sending_due (plus put/drop).
 SET LOCAL lock_timeout = '2s';
 
 -- ============================================================================
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.rep_mailbox_connection (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
   -- The org member who connected their own mailbox. Not a foreign key, matching calendar_connection.user_id:
-  -- rep_mailbox_credential_get and rep_mailbox_drop_orphans verify active editor membership.
+  -- rep_mailbox_credential_get and rep_mailbox_orphans_due verify active editor membership.
   member_id uuid NOT NULL,
   provider text NOT NULL CHECK (provider IN ('gmail', 'outlook')),
   -- Lowercased mailbox email address reported by the OAuth provider (or sandbox profile).
@@ -630,115 +631,107 @@ AS $$
   LIMIT LEAST(GREATEST(p_limit, 1), 1000)
 $$;
 
--- Retires connections whose owning member left the org, became a viewer, or was disabled, OR whose org entered offboarding. Worker-only.
--- migration-lint: cross-module #13111 rep_mailbox_drop_orphans checks ludy_kernel.tenant, tenant_member, and user_account
-CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_drop_orphans(p_limit integer)
-RETURNS integer
+-- Lists orphaned connections whose owning member left the org, became a viewer, or was disabled, OR whose org
+-- entered offboarding, so the worker transitions them to 'disconnecting' through Runtime.execute(). Worker-only.
+-- migration-lint: cross-module #13111 rep_mailbox_orphans_due checks ludy_kernel.tenant, tenant_member, and user_account
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_orphans_due(p_limit integer)
+RETURNS TABLE (
+  org_id uuid,
+  connection_id uuid,
+  reason text
+)
 LANGUAGE plpgsql
+STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-DECLARE
-  v_count integer := 0;
 BEGIN
-  WITH orphans AS (
-    SELECT c.org_id, c.id, (t.status = 'offboarding') AS is_offboarding
-    FROM ludy_crm.rep_mailbox_connection c
-    JOIN ludy_kernel.tenant t ON t.org_id = c.org_id
-    WHERE c.status IN ('active', 'paused', 'expired')
-      AND (
-        t.status = 'offboarding'
-        OR NOT EXISTS (
-          SELECT 1 FROM ludy_kernel.tenant_member m
-          JOIN ludy_kernel.user_account u ON u.id = m.user_id
-          WHERE m.org_id = c.org_id AND m.user_id = c.member_id
-            AND m.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
-        )
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'REP_MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT c.org_id,
+         c.id AS connection_id,
+         CASE WHEN t.status = 'offboarding' THEN 'org_offboarding' ELSE 'member_removed' END AS reason
+  FROM ludy_crm.rep_mailbox_connection c
+  JOIN ludy_kernel.tenant t ON t.org_id = c.org_id
+  WHERE t.status IN ('active', 'offboarding')
+    AND c.status IN ('active', 'paused', 'expired')
+    AND (
+      t.status = 'offboarding'
+      OR NOT EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        JOIN ludy_kernel.user_account u ON u.id = m.user_id
+        WHERE m.org_id = c.org_id AND m.user_id = c.member_id
+          AND m.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
       )
-    ORDER BY c.org_id, c.id
-    LIMIT LEAST(GREATEST(p_limit, 1), 500)
-    FOR UPDATE OF c SKIP LOCKED
-  )
-  UPDATE ludy_crm.rep_mailbox_connection c
-  SET status = 'disconnecting',
-      status_reason = CASE WHEN o.is_offboarding THEN 'org_offboarding' ELSE 'member_removed' END,
-      updated_at = pg_catalog.now()
-  FROM orphans o
-  WHERE c.org_id = o.org_id AND c.id = o.id;
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  RETURN v_count;
+    )
+  ORDER BY c.org_id ASC, c.id ASC
+  LIMIT LEAST(GREATEST(p_limit, 1), 500);
 END $$;
 
--- Expires queued pending_send replies older than p_max_age_hours across all orgs and connection states
--- (including expired or paused mailboxes) so replies never stay stuck in 'pending_send' indefinitely. Worker-only.
-CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_fail_expired_pending(
+-- Lists queued pending_send replies older than p_max_age_hours in active orgs with CRM enabled so the worker
+-- transitions them to send_failed via Runtime.execute('crm.rep_mailbox.reply_mark'). Worker-only.
+-- migration-lint: cross-module #13111 rep_mailbox_expired_pending_due checks ludy_kernel.tenant and org_app_on
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_expired_pending_due(
   p_max_age_hours integer,
   p_limit integer
 )
-RETURNS integer
+RETURNS TABLE (
+  org_id uuid,
+  message_id uuid
+)
 LANGUAGE plpgsql
+STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-DECLARE
-  v_count integer := 0;
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'REP_MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
-  WITH expired_rows AS (
-    SELECT m.org_id, m.id
-    FROM ludy_crm.rep_mailbox_message m
-    WHERE m.delivery_status = 'pending_send'
-      AND m.created_at < pg_catalog.now() - pg_catalog.make_interval(hours => LEAST(GREATEST(p_max_age_hours, 1), 720))
-    ORDER BY m.created_at ASC, m.org_id, m.id
-    LIMIT LEAST(GREATEST(p_limit, 1), 500)
-    FOR UPDATE SKIP LOCKED
-  )
-  UPDATE ludy_crm.rep_mailbox_message m
-     SET delivery_status = 'send_failed',
-         send_error = 'Reply expired after 24 hours without delivery; please resend manually',
-         updated_at = pg_catalog.now()
-    FROM expired_rows e
-   WHERE m.org_id = e.org_id AND m.id = e.id;
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  RETURN v_count;
+  RETURN QUERY
+  SELECT m.org_id, m.id AS message_id
+  FROM ludy_crm.rep_mailbox_message m
+  JOIN ludy_kernel.tenant t ON t.org_id = m.org_id
+  WHERE t.status = 'active'
+    AND ludy_kernel.org_app_on(t.org_id, 'crm')
+    AND m.delivery_status = 'pending_send'
+    AND m.created_at < pg_catalog.now() - pg_catalog.make_interval(hours => LEAST(GREATEST(p_max_age_hours, 1), 720))
+  ORDER BY m.created_at ASC, m.org_id ASC, m.id ASC
+  LIMIT LEAST(GREATEST(p_limit, 1), 500);
 END $$;
 
--- Recovers outbound replies stuck in 'sending' after a worker crash or post-send DB failure (> stale minutes).
--- Marks them send_failed with a warning to check Sent folder instead of auto-resending. Worker-only.
-CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_fail_stale_sending(
+-- Lists outbound replies stuck in 'sending' longer than p_stale_minutes in active orgs with CRM enabled so the worker
+-- recovers them to send_failed via Runtime.execute('crm.rep_mailbox.reply_mark'). Worker-only.
+-- migration-lint: cross-module #13111 rep_mailbox_stale_sending_due checks ludy_kernel.tenant and org_app_on
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_stale_sending_due(
   p_stale_minutes integer,
   p_limit integer
 )
-RETURNS integer
+RETURNS TABLE (
+  org_id uuid,
+  message_id uuid
+)
 LANGUAGE plpgsql
+STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-DECLARE
-  v_count integer := 0;
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'REP_MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
-  WITH stale AS (
-    SELECT m.org_id, m.id
-    FROM ludy_crm.rep_mailbox_message m
-    WHERE m.delivery_status = 'sending'
-      AND m.updated_at < pg_catalog.now() - pg_catalog.make_interval(mins => LEAST(GREATEST(p_stale_minutes, 1), 1440))
-    ORDER BY m.org_id, m.id
-    LIMIT LEAST(GREATEST(p_limit, 1), 500)
-    FOR UPDATE SKIP LOCKED
-  )
-  UPDATE ludy_crm.rep_mailbox_message m
-     SET delivery_status = 'send_failed',
-         send_error = 'Delivery status unknown after worker interruption; check Sent folder before resending',
-         updated_at = pg_catalog.now()
-    FROM stale s
-   WHERE m.org_id = s.org_id AND m.id = s.id;
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  RETURN v_count;
+  RETURN QUERY
+  SELECT m.org_id, m.id AS message_id
+  FROM ludy_crm.rep_mailbox_message m
+  JOIN ludy_kernel.tenant t ON t.org_id = m.org_id
+  WHERE t.status = 'active'
+    AND ludy_kernel.org_app_on(t.org_id, 'crm')
+    AND m.delivery_status = 'sending'
+    AND m.updated_at < pg_catalog.now() - pg_catalog.make_interval(mins => LEAST(GREATEST(p_stale_minutes, 1), 1440))
+  ORDER BY m.org_id ASC, m.id ASC
+  LIMIT LEAST(GREATEST(p_limit, 1), 500);
 END $$;
 
 -- Worker-only credential-reseal helpers for CREDENTIAL_KEY rotation (#776, #13111).
@@ -921,7 +914,7 @@ REVOKE ALL ON FUNCTION
   ludy_crm.rep_mailbox_credential_key_counts(),
   ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid),
   ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea),
-  ludy_crm.rep_mailbox_fail_stale_sending(integer, integer),
+  ludy_crm.rep_mailbox_stale_sending_due(integer, integer),
   ludy_crm.rep_mailbox_grant_shared(uuid, uuid, text, text)
 FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
@@ -940,7 +933,7 @@ BEGIN
       'ludy_crm.rep_mailbox_credential_key_counts(), '
       'ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid), '
       'ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea), '
-      'ludy_crm.rep_mailbox_fail_stale_sending(integer, integer), '
+      'ludy_crm.rep_mailbox_stale_sending_due(integer, integer), '
       'ludy_crm.rep_mailbox_grant_shared(uuid, uuid, text, text) FROM %I',
       v_role
     );
@@ -952,7 +945,7 @@ GRANT EXECUTE ON FUNCTION
   ludy_crm.rep_mailbox_credential_key_counts(),
   ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid),
   ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea),
-  ludy_crm.rep_mailbox_fail_stale_sending(integer, integer),
+  ludy_crm.rep_mailbox_stale_sending_due(integer, integer),
   ludy_crm.rep_mailbox_grant_shared(uuid, uuid, text, text)
 TO ludy_worker;
 
@@ -1073,19 +1066,20 @@ CREATE TRIGGER z_rep_mailbox_tenant_offboarding
   WHEN (OLD.status = 'active' AND NEW.status = 'offboarding')
   EXECUTE FUNCTION ludy_crm.rep_mailbox_on_tenant_offboarding();
 
-REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_fail_expired_pending(integer, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_expired_pending_due(integer, integer) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
 BEGIN
   FOR v_role IN
     SELECT rolname FROM pg_catalog.pg_roles
-    WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('anon', 'authenticated', 'supabase_etl_admin', 'supabase_read_only_user')
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_fail_expired_pending(integer, integer) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_expired_pending_due(integer, integer) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_fail_expired_pending(integer, integer) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_expired_pending_due(integer, integer) TO ludy_worker;
 
 -- Owner-only PDPL erasure helper for sales rep mailbox messages and Dy proposals across ALL reps
 -- (including other reps' private_to_rep rows invisible to the owner under RLS, merged-duplicate rows
@@ -1329,7 +1323,20 @@ REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_credential_put(uuid, text, bytea) FR
 REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_credential_drop(uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker;
 REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_credential_get(uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker;
 REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_sync_due(uuid, uuid, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker;
-REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_drop_orphans(integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker;
+REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_orphans_due(integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker;
+
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('anon', 'authenticated', 'supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_orphans_due(integer) FROM %I', v_role);
+  END LOOP;
+END $$;
 
 GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_oauth_begin(text, text, text, integer) TO ludy_app;
 GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_oauth_consume(text, text) TO ludy_app;
@@ -1338,7 +1345,7 @@ GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_credential_drop(uuid) TO ludy_app
 -- Reading sealed tokens and sweeping across orgs are strictly worker-only.
 GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_credential_get(uuid) TO ludy_worker;
 GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_sync_due(uuid, uuid, integer) TO ludy_worker;
-GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_drop_orphans(integer) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_crm.rep_mailbox_orphans_due(integer) TO ludy_worker;
 
 -- ============================================================================
 -- 6. pg-boss queues for mailbox sync/send and Dy next-step extraction

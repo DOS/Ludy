@@ -561,13 +561,13 @@ export const PERSONAL_DATA_COLUMNS = {
   // 2-Way Sales Rep Mailbox Sync (#13111, Wave J4): own-rep connection email/name and synced Contact/Deal email & proposal text.
   'ludy_crm.rep_mailbox_connection.mailbox_email': {
     kind: 'email',
-    handling: 'erase',
-    reason: "The sales rep's own connected Gmail or Microsoft 365 address; disconnecting removes it, and its own-member row policy hides it from other members (#13111)",
+    handling: 'keep_record',
+    reason: "The sales rep's own connected Gmail or Microsoft 365 address (#13111): its own-member row policy hides it from other members, so generic erasure leaves active connections intact and reports the owner's own matching connection in kept; the member removes it via crm.rep_mailbox.disconnect, and member removal or org offboarding revokes and deletes it",
   },
   'ludy_crm.rep_mailbox_connection.display_name': {
     kind: 'name',
-    handling: 'erase',
-    reason: "The sales rep's own mailbox display name; disconnecting removes it, and its own-member row policy hides it from other members (#13111)",
+    handling: 'keep_record',
+    reason: "The sales rep's own connected mailbox display name (#13111): its own-member row policy hides it from other members, so generic erasure leaves active connections intact and reports the owner's own matching connection in kept; the member removes it via crm.rep_mailbox.disconnect, and member removal or org offboarding revokes and deletes it",
   },
   'ludy_crm.rep_mailbox_message.from_email': {
     kind: 'email',

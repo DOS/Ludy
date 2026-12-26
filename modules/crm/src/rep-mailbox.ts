@@ -987,6 +987,7 @@ export const repMailboxFinishDisconnect = defineCommand({
   runsWhenOff: 'completes async OAuth revocation and deletes disconnecting mailbox credentials while CRM is off or offboarding',
   input: z.strictObject({
     connectionId: zId,
+    mode: z.enum(['finish', 'mark_disconnecting']).optional(),
     revoked: z.boolean().optional(),
     reason: z.string().trim().min(1).max(120).optional(),
   }),
@@ -1002,9 +1003,47 @@ export const repMailboxFinishDisconnect = defineCommand({
          AND id = ${input.connectionId}::uuid
        FOR UPDATE`.execute(ctx.trx);
     const current = rows[0];
+    if (input.mode === 'mark_disconnecting') {
+      if (!current || (current.status !== 'active' && current.status !== 'paused' && current.status !== 'expired')) {
+        ctx.audit({
+          connectionId: input.connectionId,
+          markedDisconnecting: false,
+          skippedStatus: current?.status ?? 'missing',
+        });
+        return { connectionId: input.connectionId, deleted: false, markedDisconnecting: false };
+      }
+      const cause = input.reason === 'org_offboarding' ? 'org_offboarding' : 'member_removed';
+      await ctx.trx
+        .updateTable('ludy_crm.rep_mailbox_message')
+        .set({
+          delivery_status: 'send_failed',
+          send_error: 'Mailbox disconnected before reply was sent',
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('connection_id', '=', input.connectionId)
+        .where('delivery_status', '=', 'pending_send')
+        .execute();
+      await ctx.trx
+        .updateTable('ludy_crm.rep_mailbox_connection')
+        .set({
+          status: 'disconnecting',
+          status_reason: cause,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.connectionId)
+        .execute();
+      ctx.audit({
+        connectionId: input.connectionId,
+        markedDisconnecting: true,
+        disconnectCause: cause,
+      });
+      return { connectionId: input.connectionId, deleted: false, markedDisconnecting: true };
+    }
     if (!current || current.status !== 'disconnecting') {
       ctx.audit({ connectionId: input.connectionId, deleted: false, skippedStatus: current?.status ?? 'missing' });
-      return { connectionId: input.connectionId, deleted: false };
+      return { connectionId: input.connectionId, deleted: false, markedDisconnecting: false };
     }
     // Fail any pending_send replies (for example queued before orphan removal) before deleting the connection row.
     await ctx.trx
@@ -1031,7 +1070,7 @@ export const repMailboxFinishDisconnect = defineCommand({
       deleted: Boolean(deleted),
       revoked: input.revoked ?? true,
     });
-    return { connectionId: input.connectionId, deleted: Boolean(deleted) };
+    return { connectionId: input.connectionId, deleted: Boolean(deleted), markedDisconnecting: false };
   },
 });
 
@@ -1798,6 +1837,7 @@ export const repMailboxReplyMark = defineCommand({
   input: z.strictObject({
     messageId: zId,
     deliveryStatus: z.enum(['sent', 'send_failed']),
+    expectedDeliveryStatus: z.enum(['sending', 'pending_send']).optional(),
     providerMessageId: z.string().min(1).max(256).optional(),
     threadId: z.string().min(1).max(256).optional(),
     sendError: z.string().max(500).nullable().optional(),
@@ -1814,9 +1854,13 @@ export const repMailboxReplyMark = defineCommand({
          AND id = ${input.messageId}::uuid
        FOR UPDATE`.execute(ctx.trx);
     const target = targetRows[0];
-    if (!target || (target.delivery_status !== 'sending' && target.delivery_status !== 'pending_send')) {
+    if (
+      !target ||
+      (target.delivery_status !== 'sending' && target.delivery_status !== 'pending_send') ||
+      (input.expectedDeliveryStatus !== undefined && target.delivery_status !== input.expectedDeliveryStatus)
+    ) {
       ctx.audit({ messageId: input.messageId, deliveryStatus: input.deliveryStatus, alreadySettled: true });
-      return { messageId: input.messageId, deliveryStatus: input.deliveryStatus };
+      return { messageId: input.messageId, deliveryStatus: input.deliveryStatus, updated: false };
     }
 
     // Reconcile if a concurrent sweep already ingested this just-sent message under providerMessageId:
@@ -1846,8 +1890,8 @@ export const repMailboxReplyMark = defineCommand({
       .where('id', '=', target.id)
       .execute();
 
-    ctx.audit({ messageId: input.messageId, deliveryStatus: input.deliveryStatus });
-    return { messageId: input.messageId, deliveryStatus: input.deliveryStatus };
+    ctx.audit({ messageId: input.messageId, deliveryStatus: input.deliveryStatus, updated: true });
+    return { messageId: input.messageId, deliveryStatus: input.deliveryStatus, updated: true };
   },
 });
 
@@ -2453,6 +2497,21 @@ export const repMailboxExtractContext = defineQuery({
       candidateStages = stages.filter((s) => s.id !== row.stage_id);
     }
 
+    const { rows: aiGateRows } = await sql<{ ai_stopped: boolean }>`
+      SELECT (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1
+            FROM ludy_kernel.kill_switch k
+           WHERE k.org_id = ${ctx.orgId}::uuid
+             AND k.released_at IS NULL
+             AND (
+               k.scope = 'org'
+               OR (k.scope = 'module' AND k.target = 'crm')
+             )
+        )
+      ) AS ai_stopped`.execute(ctx.trx);
+
     return {
       messageId: row.id,
       contactId: row.contact_id,
@@ -2465,6 +2524,7 @@ export const repMailboxExtractContext = defineQuery({
       subject: row.subject,
       bodyText: row.body_text,
       sentAtIso: isoOf(row.sent_at),
+      aiAllowed: aiGateRows[0]?.ai_stopped !== true,
     };
   },
 });

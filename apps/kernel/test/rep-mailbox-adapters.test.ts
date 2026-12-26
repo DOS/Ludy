@@ -17,7 +17,7 @@ import {
   sanitizeHeaderValue,
   type RepMailboxRequestFn,
 } from '../src/rep-mailbox-adapters.ts';
-import { runRepMailboxSyncJob, syncDueRepMailboxes } from '../src/rep-mailbox-sync.ts';
+import { runRepMailboxExtractJob, runRepMailboxSyncJob, syncDueRepMailboxes } from '../src/rep-mailbox-sync.ts';
 
 interface RecordedCall {
   url: string;
@@ -1903,8 +1903,9 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     ]);
   });
 
-  it('forwards workerDb inside syncDueRepMailboxes so orphan/offboarding sweeps skip remote revoke on shared Gmail grants', async () => {
+  it('forwards workerDb inside syncDueRepMailboxes and routes stale/expired/orphan transitions through Runtime.execute', async () => {
     const finishCalls: Array<Record<string, unknown>> = [];
+    const replyMarkCalls: Array<Record<string, unknown>> = [];
     let revokeCalled = false;
     const sweepRuntime = {
       query: async () => ({
@@ -1927,7 +1928,16 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
         sampleContacts: [],
       }),
       execute: async (name: string, input: Record<string, unknown>) => {
-        if (name === 'crm.rep_mailbox.finish_disconnect') finishCalls.push(input);
+        if (name === 'crm.rep_mailbox.finish_disconnect') {
+          finishCalls.push(input);
+          return input.mode === 'mark_disconnecting'
+            ? { connectionId: input.connectionId, deleted: false, markedDisconnecting: true }
+            : { connectionId: input.connectionId, deleted: true, markedDisconnecting: false };
+        }
+        if (name === 'crm.rep_mailbox.reply_mark') {
+          replyMarkCalls.push(input);
+          return { messageId: input.messageId, deliveryStatus: input.deliveryStatus, updated: true };
+        }
         return {};
       },
     } as unknown as Runtime;
@@ -1936,9 +1946,37 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
         transformQuery: (node: unknown) => node,
         compileQuery: (node: unknown) => ({ sql: JSON.stringify(node), parameters: [] }),
         executeQuery: async (compiled: { sql: string }) => {
-          if (compiled.sql.includes('rep_mailbox_fail_stale_sending')) return { rows: [{ failed: 0 }] };
-          if (compiled.sql.includes('rep_mailbox_fail_expired_pending')) return { rows: [{ failed: 0 }] };
-          if (compiled.sql.includes('rep_mailbox_drop_orphans')) return { rows: [{ dropped: 1 }] };
+          if (compiled.sql.includes('rep_mailbox_stale_sending_due')) {
+            return {
+              rows: [
+                {
+                  org_id: '00000000-0000-4000-8000-000000000001',
+                  message_id: '00000000-0000-4000-8000-000000000071',
+                },
+              ],
+            };
+          }
+          if (compiled.sql.includes('rep_mailbox_expired_pending_due')) {
+            return {
+              rows: [
+                {
+                  org_id: '00000000-0000-4000-8000-000000000001',
+                  message_id: '00000000-0000-4000-8000-000000000072',
+                },
+              ],
+            };
+          }
+          if (compiled.sql.includes('rep_mailbox_orphans_due')) {
+            return {
+              rows: [
+                {
+                  org_id: '00000000-0000-4000-8000-000000000001',
+                  connection_id: '00000000-0000-4000-8000-000000000061',
+                  reason: 'member_removed',
+                },
+              ],
+            };
+          }
           if (compiled.sql.includes('rep_mailbox_sync_due')) {
             return {
               rows: [
@@ -1982,20 +2020,89 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     );
     expect(sweepRes).toEqual({
       orphansDropped: 1,
-      staleSendingFailed: 0,
-      expiredPendingFailed: 0,
+      staleSendingFailed: 1,
+      expiredPendingFailed: 1,
       synced: 0,
       disconnected: 1,
       failed: 0,
     });
     expect(revokeCalled).toBe(false);
+    expect(replyMarkCalls).toEqual([
+      {
+        messageId: '00000000-0000-4000-8000-000000000071',
+        deliveryStatus: 'send_failed',
+        expectedDeliveryStatus: 'sending',
+        sendError: 'Delivery status unknown after worker interruption; check Sent folder before resending',
+      },
+      {
+        messageId: '00000000-0000-4000-8000-000000000072',
+        deliveryStatus: 'send_failed',
+        expectedDeliveryStatus: 'pending_send',
+        sendError: 'Reply expired after 24 hours without delivery; please resend manually',
+      },
+    ]);
     expect(finishCalls).toEqual([
+      {
+        connectionId: '00000000-0000-4000-8000-000000000061',
+        mode: 'mark_disconnecting',
+        reason: 'member_removed',
+      },
       {
         connectionId: '00000000-0000-4000-8000-000000000061',
         revoked: false,
         reason: 'grant_shared',
       },
     ]);
+  });
+
+  it('skips AI model invocation and stages deterministic fallback when kill-switch sets aiAllowed=false', async () => {
+    let modelCalled = false;
+    const staged: Array<Record<string, unknown>> = [];
+    const extractRuntime = {
+      query: async () => ({
+        messageId: '00000000-0000-4000-8000-000000000081',
+        contactId: '00000000-0000-4000-8000-000000000082',
+        contactName: 'Chi Lan',
+        dealId: null,
+        dealTitle: null,
+        currentStageName: null,
+        candidateStages: [],
+        direction: 'inbound' as const,
+        subject: 'Bao gia goi nam',
+        bodyText: 'Gui giup chi bao gia trong thu 6 nay nhe.',
+        sentAtIso: '2026-12-26T10:00:00.000Z',
+        aiAllowed: false,
+      }),
+      execute: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'crm.rep_mailbox.proposal_stage') staged.push(input);
+        return {};
+      },
+    } as unknown as Runtime;
+
+    const res = await runRepMailboxExtractJob(
+      {
+        runtime: extractRuntime,
+        dyBundleWriter: {
+          generate: async () => ({ kind: 'skip', reason: 'EMPTY' }),
+          extractMailboxNextStep: async () => {
+            modelCalled = true;
+            return { kind: 'skip', reason: 'EMPTY' };
+          },
+        } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['dyBundleWriter'],
+        meter: {
+          admit: async () => ({ ok: true }),
+          record: async () => undefined,
+        } as unknown as Parameters<typeof runRepMailboxExtractJob>[0]['meter'],
+      },
+      {
+        orgId: '00000000-0000-4000-8000-000000000001',
+        messageId: '00000000-0000-4000-8000-000000000081',
+      },
+    );
+    expect(modelCalled).toBe(false);
+    expect(res).toEqual({ staged: true, origin: 'system' });
+    expect(staged).toHaveLength(1);
+    expect(staged[0]?.actorOrigin).toBe('system');
   });
 
   it('classifies Gmail messages with SENT label from a send-mail-as alias as outbound', async () => {

@@ -81,6 +81,7 @@ interface ExtractContextResult {
   subject: string;
   bodyText: string;
   sentAtIso: string;
+  aiAllowed?: boolean;
 }
 
 function adapterFor(
@@ -535,7 +536,7 @@ export async function runRepMailboxExtractJob(
   let actorOrigin: 'ai' | 'system' = 'system';
   let proposal: ReturnType<typeof buildFallbackRepMailboxProposal> | null = null;
 
-  if (deps.dyBundleWriter?.extractMailboxNextStep && deps.meter) {
+  if (ctxData.aiAllowed !== false && deps.dyBundleWriter?.extractMailboxNextStep && deps.meter) {
     try {
       const aiRes = await withAiScope({ orgId: job.orgId, meter: deps.meter }, () =>
         deps.dyBundleWriter!.extractMailboxNextStep!(facts),
@@ -594,21 +595,74 @@ export async function syncDueRepMailboxes(
 }> {
   if (options?.resetCursor) sweepCursor = null;
 
-  const { rows: staleRows } = await sql<{ failed: number }>`
-    SELECT ludy_crm.rep_mailbox_fail_stale_sending(${STALE_SENDING_MINUTES}, 200) AS failed`.execute(deps.workerDb);
-  const staleSendingFailed = Number(staleRows[0]?.failed ?? 0);
-
-  const { rows: expiredPendingRows } = await sql<{ failed: number }>`
-    SELECT ludy_crm.rep_mailbox_fail_expired_pending(24, 200) AS failed`.execute(deps.workerDb);
-  const expiredPendingFailed = Number(expiredPendingRows[0]?.failed ?? 0);
-
-  const { rows: orphanRows } = await sql<{ dropped: number }>`
-    SELECT ludy_crm.rep_mailbox_drop_orphans(200) AS dropped`.execute(deps.workerDb);
-  const orphansDropped = Number(orphanRows[0]?.dropped ?? 0);
-
+  let staleSendingFailed = 0;
+  let expiredPendingFailed = 0;
+  let orphansDropped = 0;
   let synced = 0;
   let disconnected = 0;
   let failed = 0;
+
+  const { rows: staleRows } = await sql<{ org_id: string; message_id: string }>`
+    SELECT org_id, message_id
+      FROM ludy_crm.rep_mailbox_stale_sending_due(${STALE_SENDING_MINUTES}, 200)`.execute(deps.workerDb);
+  for (const row of staleRows) {
+    try {
+      const res = await deps.runtime.execute<{ updated?: boolean }>(
+        'crm.rep_mailbox.reply_mark',
+        {
+          messageId: row.message_id,
+          deliveryStatus: 'send_failed',
+          expectedDeliveryStatus: 'sending',
+          sendError: 'Delivery status unknown after worker interruption; check Sent folder before resending',
+        },
+        { actor: SYSTEM, orgId: row.org_id },
+      );
+      if (res?.updated !== false) staleSendingFailed += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  const { rows: expiredPendingRows } = await sql<{ org_id: string; message_id: string }>`
+    SELECT org_id, message_id
+      FROM ludy_crm.rep_mailbox_expired_pending_due(24, 200)`.execute(deps.workerDb);
+  for (const row of expiredPendingRows) {
+    try {
+      const res = await deps.runtime.execute<{ updated?: boolean }>(
+        'crm.rep_mailbox.reply_mark',
+        {
+          messageId: row.message_id,
+          deliveryStatus: 'send_failed',
+          expectedDeliveryStatus: 'pending_send',
+          sendError: 'Reply expired after 24 hours without delivery; please resend manually',
+        },
+        { actor: SYSTEM, orgId: row.org_id },
+      );
+      if (res?.updated !== false) expiredPendingFailed += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  const { rows: orphanRows } = await sql<{ org_id: string; connection_id: string; reason: string }>`
+    SELECT org_id, connection_id, reason
+      FROM ludy_crm.rep_mailbox_orphans_due(200)`.execute(deps.workerDb);
+  for (const row of orphanRows) {
+    try {
+      const res = await deps.runtime.execute<{ markedDisconnecting?: boolean }>(
+        'crm.rep_mailbox.finish_disconnect',
+        {
+          connectionId: row.connection_id,
+          mode: 'mark_disconnecting',
+          reason: row.reason,
+        },
+        { actor: SYSTEM, orgId: row.org_id },
+      );
+      if (res?.markedDisconnecting !== false) orphansDropped += 1;
+    } catch {
+      failed += 1;
+    }
+  }
   let afterOrg: string | null = sweepCursor?.orgId ?? null;
   let afterId: string | null = sweepCursor?.connectionId ?? null;
   const PAGE_SIZE = 50;

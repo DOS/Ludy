@@ -1113,9 +1113,9 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     // (b2) Revoked/expired member_invite rows NEVER poison a customer's domain, and an active pending
     //      invite blocks ONLY the exact invitee email (never the whole domain), even if that address is
     //      also a CRM contact.
-    await api.execute<{ id: string }>(
+    await api.execute<{ partyId: string }>(
       'kernel.party.create',
-      { name: 'Pending Invitee Contact', kind: 'person', roles: ['customer'], email: 'pending-invitee@partner-client.example' },
+      { name: 'Pending Invitee Contact', kind: 'person', email: 'pending-invitee@partner-client.example' },
       { actor: asUser(repA), orgId },
     );
     await adminPool.query(
@@ -1166,9 +1166,9 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     const vnnDomain = ['vnn', 'vn'].join('.');
     const vnnCustomerEmail = `customer.vnn@${vnnDomain}`;
     const vnnRepEmail = `rep.sales@${vnnDomain}`;
-    const vnnCustomer = await api.execute<{ id: string }>(
+    const { partyId: vnnCustomerId } = await api.execute<{ partyId: string }>(
       'kernel.party.create',
-      { name: 'Khach VNN', kind: 'person', roles: ['customer'], email: vnnCustomerEmail },
+      { name: 'Khach VNN', kind: 'person', email: vnnCustomerEmail },
       { actor: asUser(repA), orgId },
     );
     const vnnConn = await api.execute<RepMailboxConnectionView>(
@@ -1210,7 +1210,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       'crm.rep_mailbox.reply_send',
       {
         connectionId: vnnConn.id,
-        contactId: vnnCustomer.id,
+        contactId: vnnCustomerId,
         toEmail: vnnCustomerEmail,
         subject: 'Re: VNN customer inquiry',
         bodyText: 'Reply to vnn.vn customer succeeds.',
@@ -1276,7 +1276,8 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       ),
     ).rejects.toMatchObject({ code: 'MAILBOX_LIVE_EXISTS', status: 409 });
 
-    // (e) Periodic sweep expires >24h pending_send replies even when the mailbox is paused/expired.
+    // (e) Periodic sweep lists >24h pending_send replies even when the mailbox is paused/expired,
+    //     and transitions them to send_failed via Runtime.execute('crm.rep_mailbox.reply_mark') with an audit trail.
     const oldPending = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.reply_send',
       {
@@ -1297,10 +1298,21 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       "UPDATE ludy_crm.rep_mailbox_message SET created_at = now() - interval '25 hours' WHERE org_id = $1 AND id = $2",
       [orgId, oldPending.id],
     );
-    const expPendingRes = await workerPool.query<{ failed: number }>(
-      'SELECT ludy_crm.rep_mailbox_fail_expired_pending(24, 200) AS failed',
+    const expPendingDue = await workerPool.query<{ org_id: string; message_id: string }>(
+      'SELECT org_id, message_id FROM ludy_crm.rep_mailbox_expired_pending_due(24, 200)',
     );
-    expect(Number(expPendingRes.rows[0]?.failed ?? 0)).toBeGreaterThanOrEqual(1);
+    expect(expPendingDue.rows.some((r) => r.org_id === orgId && r.message_id === oldPending.id)).toBe(true);
+    const expPendingMark = await worker.execute<{ updated: boolean }>(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: oldPending.id,
+        deliveryStatus: 'send_failed',
+        expectedDeliveryStatus: 'pending_send',
+        sendError: 'Reply expired after 24 hours without delivery; please resend manually',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(expPendingMark.updated).toBe(true);
     const expPendingRow = await adminPool.query<{ delivery_status: string }>(
       'SELECT delivery_status FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
       [orgId, oldPending.id],
@@ -1392,7 +1404,8 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       [orgId, mergeConn.id],
     );
 
-    // 1. Stale 'sending' reply (>15 min) is recovered to 'send_failed' without auto-resending via rep_mailbox_fail_stale_sending.
+    // 1. Stale 'sending' reply (>15 min) is listed by rep_mailbox_stale_sending_due and recovered to 'send_failed'
+    //    via Runtime.execute('crm.rep_mailbox.reply_mark') with an audit_event row (never bypassing the runtime).
     const stuckReply = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.reply_send',
       {
@@ -1413,16 +1426,64 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       "UPDATE ludy_crm.rep_mailbox_message SET updated_at = now() - interval '20 minutes' WHERE org_id = $1 AND id = $2",
       [orgId, stuckReply.id],
     );
-    const staleRes = await workerPool.query<{ failed: number }>(
-      'SELECT ludy_crm.rep_mailbox_fail_stale_sending(15, 200) AS failed',
+    const staleDue = await workerPool.query<{ org_id: string; message_id: string }>(
+      'SELECT org_id, message_id FROM ludy_crm.rep_mailbox_stale_sending_due(15, 200)',
     );
-    expect(Number(staleRes.rows[0]?.failed ?? 0)).toBeGreaterThanOrEqual(1);
+    expect(staleDue.rows.some((r) => r.org_id === orgId && r.message_id === stuckReply.id)).toBe(true);
+    const staleMark = await worker.execute<{ updated: boolean }>(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: stuckReply.id,
+        deliveryStatus: 'send_failed',
+        expectedDeliveryStatus: 'sending',
+        sendError: 'Delivery status unknown after worker interruption; check Sent folder before resending',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(staleMark.updated).toBe(true);
     const stuckRow = await adminPool.query<{ delivery_status: string; send_error: string | null }>(
       'SELECT delivery_status, send_error FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
       [orgId, stuckReply.id],
     );
     expect(stuckRow.rows[0]?.delivery_status).toBe('send_failed');
     expect(stuckRow.rows[0]?.send_error).toContain('Sent folder');
+    const sweepAuditRows = await adminPool.query<{ command: string }>(
+      `SELECT command FROM ludy_kernel.audit_event
+        WHERE org_id = $1 AND command = 'crm.rep_mailbox.reply_mark'
+          AND detail ->> 'messageId' = $2`,
+      [orgId, stuckReply.id],
+    );
+    expect(sweepAuditRows.rows.length).toBeGreaterThanOrEqual(1);
+
+    // 1a. CRM AI kill-switch sets extract_context.aiAllowed = false so Dy extraction skips LLM calls.
+    const extractBeforeSwitch = await worker.query<{ aiAllowed: boolean } | null>(
+      'crm.rep_mailbox.extract_context',
+      { messageId: stuckReply.id },
+      { actor: systemActor, orgId },
+    );
+    expect(extractBeforeSwitch?.aiAllowed).toBe(true);
+    const killSwitchInsert = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+       VALUES ($1, 'module', 'crm', 'Pause CRM AI for mailbox extraction test', $2)
+       RETURNING id`,
+      [orgId, owner],
+    );
+    const extractDuringSwitch = await worker.query<{ aiAllowed: boolean } | null>(
+      'crm.rep_mailbox.extract_context',
+      { messageId: stuckReply.id },
+      { actor: systemActor, orgId },
+    );
+    expect(extractDuringSwitch?.aiAllowed).toBe(false);
+    await adminPool.query(
+      'UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND id = $3',
+      [orgId, owner, killSwitchInsert.rows[0]!.id],
+    );
+    const extractAfterSwitch = await worker.query<{ aiAllowed: boolean } | null>(
+      'crm.rep_mailbox.extract_context',
+      { messageId: stuckReply.id },
+      { actor: systemActor, orgId },
+    );
+    expect(extractAfterSwitch?.aiAllowed).toBe(true);
 
     // 1b. Approving a stale deal_stage_change proposal after the deal is already Won/Lost MUST reject with 409 DEAL_CLOSED
     //     so historical revenue/closed_at is never silently reopened.
