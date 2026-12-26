@@ -1335,21 +1335,28 @@ export const expenseClaimCreate = defineCommand({
         .execute();
       const fileById = new Map(files.map((f) => [f.id.toLowerCase(), f]));
       const allowedStandaloneReceiptSources = new Set(['expense_receipt', 'upload', 'email']);
+      const allowedLinkedDocSources = new Set(['expense_receipt', 'upload', 'email', 'social']);
       const targetEntity = legalEntityId.toLowerCase();
       for (const l of input.lines) {
         if (!l.receiptFileId) continue;
         const fid = l.receiptFileId.toLowerCase();
         const file = fileById.get(fid);
-        if (!file) {
+        if (!file || file.original_deleted_at !== null) {
           throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
         }
         const linkedDocSourceFileId = l.purchaseDocumentId
           ? docMap.get(l.purchaseDocumentId.toLowerCase())?.sourceFileId ?? null
           : null;
-        if (fid === linkedDocSourceFileId) continue;
+        if (fid === linkedDocSourceFileId) {
+          // Entity ownership is already verified by resolvePurchaseDocsForClaim(legalEntityId), including
+          // re-read (readAgainIn) bills whose underlying file keeps its original upload_entity_id.
+          if (!allowedLinkedDocSources.has(file.source)) {
+            throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
+          }
+          continue;
+        }
         if (
           !allowedStandaloneReceiptSources.has(file.source) ||
-          file.original_deleted_at !== null ||
           (file.upload_entity_id !== null && file.upload_entity_id.toLowerCase() !== targetEntity)
         ) {
           throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');
