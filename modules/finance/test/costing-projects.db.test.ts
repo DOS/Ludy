@@ -618,4 +618,109 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
     const ctrL2 = aug.projects.find((p) => p.costObjectKind === 'contract' && p.costObjectCode === 'CTR-L2');
     expect(ctrL2).toMatchObject({ revenue: '0', opex: '200000', netProfit: '-200000' });
   });
+
+  it('edits costObject on a pending purchase proposal via kernel.proposal.edit and posts tags to purchase_line and journal_line', async () => {
+    const org = await makeOrg('PurchaseTag');
+    await configureBooksRegime(org, 'tt99', '2026-01-01');
+    const member = await identity('member-purchasetag');
+    await adminQuery(
+      "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'member')",
+      [org.orgId, member],
+    );
+    await adminQuery(
+      "UPDATE ludy_kernel.tenant SET tax_code = '0109998887' WHERE org_id = $1::uuid",
+      [org.orgId],
+    );
+    const fileId = randomUUID();
+    const sha = '0'.repeat(64);
+    await adminQuery(
+      `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, upload_entity_id, created_by)
+       VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'inv.xml', 'application/xml', 100, 'upload', $6::uuid, $7::uuid)`,
+      [org.orgId, fileId, sha, `org/${org.orgId}/${sha}`, `content:${sha}`, org.entity, member],
+    );
+    const proposalId = randomUUID();
+    const initialPayload = {
+      regime: 'tt99',
+      chartVersion: '2026.1',
+      seller: { name: 'Nha cung cap A', taxCode: '0301112223', address: null, email: null, phone: null },
+      buyer: { name: 'Cong ty Du An PurchaseTag', taxCode: '0109998887', address: null, email: null, phone: null },
+      invoice: {
+        template: '1',
+        series: 'C26TAA',
+        number: '00000123',
+        issueDate: '2026-09-05',
+        currency: 'VND',
+        paymentMethod: 'TM/CK',
+        taxAuthorityCode: null,
+        subtotal: '1000000',
+        vatTotal: '100000',
+        total: '1100000',
+      },
+      lines: [
+        { lineNo: 1, description: 'Service A', unit: 'goi', quantity: '1', unitPrice: '400000', amount: '400000', vatRate: '10%', reason: 'default', account: '642' },
+        { lineNo: 2, description: 'Service B', unit: 'goi', quantity: '1', unitPrice: '600000', amount: '600000', vatRate: '10%', reason: 'default', account: '642' },
+      ],
+      journal: [
+        { lineNo: 1, accountCode: '642', debit: '1000000', credit: '0', memo: 'HD C26TAA/00000123' },
+        { lineNo: 2, accountCode: '1331', debit: '100000', credit: '0', memo: 'Thue GTGT HD C26TAA/00000123' },
+        { lineNo: 3, accountCode: '331', debit: '0', credit: '1100000', memo: 'HD C26TAA/00000123' },
+      ],
+      checks: [],
+      sourceFileId: fileId,
+      extractionMethod: 'einvoice_xml',
+      legalEntityId: org.entity,
+    };
+    await adminQuery(
+      `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, title, payload, status, revision, source_file_id, eligible_approvers, authors, legal_entity_id)
+       VALUES ($1::uuid, $2::uuid, 'finance.purchase', 'finance.purchase.record', 'HD 123', $3::jsonb, 'pending', 1, $4::uuid, ARRAY[$5::uuid], $6::jsonb, $7::uuid)`,
+      [org.orgId, proposalId, JSON.stringify(initialPayload), fileId, org.owner, JSON.stringify([{ type: 'user', id: member }]), org.entity],
+    );
+
+    // Edit costObject tags only (same account '642') via kernel.proposal.edit.
+    const edited = await rt.execute<{ revision: number; changed: boolean }>(
+      'kernel.proposal.edit',
+      {
+        id: proposalId,
+        revision: 1,
+        lineAccounts: [
+          { lineNo: 1, account: '642', costObject: { kind: 'project', code: 'prj-inv-1' } },
+          { lineNo: 2, account: '642', costObject: { kind: 'department', code: 'dept-ops' } },
+        ],
+      },
+      { actor: asUser(member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(edited).toEqual({ revision: 2, changed: true });
+
+    const approved = await rt.execute<{ documentId: string; journalEntryId: string }>(
+      'kernel.proposal.approve',
+      { id: proposalId, revision: 2 },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const pLines = await adminQuery<{ line_no: number; cost_object_kind: string | null; cost_object_code: string | null }>(
+      'SELECT line_no, cost_object_kind, cost_object_code FROM ludy_finance.purchase_line WHERE org_id = $1::uuid AND document_id = $2::uuid ORDER BY line_no',
+      [org.orgId, approved.documentId],
+    );
+    expect(pLines).toEqual([
+      { line_no: 1, cost_object_kind: 'project', cost_object_code: 'PRJ-INV-1' },
+      { line_no: 2, cost_object_kind: 'department', cost_object_code: 'DEPT-OPS' },
+    ]);
+
+    const jLines = await adminQuery<{ account_code: string; debit: string; cost_object_kind: string | null; cost_object_code: string | null }>(
+      "SELECT account_code, debit::text, cost_object_kind, cost_object_code FROM ludy_finance.journal_line WHERE org_id = $1::uuid AND entry_id = $2::uuid AND account_code = '642' ORDER BY debit",
+      [org.orgId, approved.journalEntryId],
+    );
+    expect(jLines).toHaveLength(2);
+    expect(jLines[0]).toMatchObject({ cost_object_kind: 'project', cost_object_code: 'PRJ-INV-1' });
+    expect(jLines[1]).toMatchObject({ cost_object_kind: 'department', cost_object_code: 'DEPT-OPS' });
+
+    const sep = await rt.query<CostingProjectPnlReportOut>(
+      'finance.costing.project_pnl',
+      { periodKind: 'month', period: '2026-09' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(sep.tieOut.reconciled).toBe(true);
+    expect(sep.projects.find((p) => p.costObjectCode === 'PRJ-INV-1')?.opex).toBe('400000');
+    expect(sep.projects.find((p) => p.costObjectCode === 'DEPT-OPS')?.opex).toBe('600000');
+  });
 });

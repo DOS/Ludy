@@ -262,8 +262,8 @@ export const zProposedLine = zProposedLineFields
 // `account` and accepts legacy `debitAccount` for backward compatibility, refusing mismatched values.
 export const zLineAccount = z
   .union([
-    z.object({ lineNo: z.number().int().positive(), account: zAccountCode, debitAccount: zAccountCode.optional() }),
-    z.object({ lineNo: z.number().int().positive(), account: z.undefined().optional(), debitAccount: zAccountCode }),
+    z.object({ lineNo: z.number().int().positive(), account: zAccountCode, debitAccount: zAccountCode.optional(), costObject: zCostObjectTag.nullable().optional() }),
+    z.object({ lineNo: z.number().int().positive(), account: z.undefined().optional(), debitAccount: zAccountCode, costObject: zCostObjectTag.nullable().optional() }),
   ])
   .superRefine((line, ctx) => {
     if (line.account !== undefined && line.debitAccount !== undefined && line.account !== line.debitAccount) {
@@ -277,6 +277,7 @@ export const zLineAccount = z
   .transform((line) => ({
     lineNo: line.lineNo,
     account: (line.account ?? line.debitAccount) as string,
+    ...(line.costObject !== undefined ? { costObject: line.costObject } : {}),
   }));
 export type LineAccountInput = z.input<typeof zLineAccount>;
 export type LineAccount = z.infer<typeof zLineAccount>;

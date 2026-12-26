@@ -220,8 +220,16 @@ export function buildTaggedInvoiceJournal(
     value: ReturnType<typeof money>,
     sourceAccount: string,
   ) => {
-    const isDeductionSplit = sale && deductionAccount !== null && accountCode === deductionAccount && sourceAccount.startsWith(revenueRoot);
-    const targetCode = isDeductionSplit && value.isPositive() ? sourceAccount : accountCode;
+    const isRevenueSource = sale && deductionAccount !== null && (accountCode === deductionAccount || accountCode.startsWith(revenueRoot) || sourceAccount.startsWith(revenueRoot));
+    // Under TT99/Global, route every negative revenue tag group to 521/4100 (and positive groups back to source 511x/4000)
+    // so Dr 511x never sits beside Dr 521 in the same entry where B02's skipEntriesTouching(['521']) would drop it.
+    const targetCode = isRevenueSource
+      ? value.isNegative()
+        ? deductionAccount
+        : value.isPositive() && accountCode === deductionAccount
+          ? sourceAccount
+          : accountCode
+      : accountCode;
     const tagField = costObject ? { costObject } : {};
     if (sale) {
       out.push(
@@ -664,28 +672,49 @@ export const revisePurchase = defineCommand({
       : withEntity;
     const lineNos = new Set(payload.lines.map((l) => l.lineNo));
     if (lineAccounts.some((l) => !lineNos.has(l.lineNo))) throw new DomainError('UNKNOWN_LINE', 422, 'Có dòng không thuộc hóa đơn này');
-    const overrides = new Map(lineAccounts.map((l) => [l.lineNo, l.account]));
+    const overrides = new Map(lineAccounts.map((l) => [l.lineNo, l]));
     const chosen: Array<{ lineNo: number; account: string }> = [];
+    let costObjectChanged = false;
+    const sameTag = (a: CostObjectTag | null | undefined, b: CostObjectTag | null | undefined): boolean => {
+      if (!a && !b) return true;
+      if (!a || !b) return false;
+      return a.kind === b.kind && a.code.trim().toUpperCase() === b.code.trim().toUpperCase() && (a.id ?? null) === (b.id ?? null);
+    };
     const lines = payload.lines.map((raw) => {
       const { debitAccount, ...clean } = raw as (typeof payload.lines)[number] & { debitAccount?: string };
       const currentAccount = clean.account ?? debitAccount;
-      const account = overrides.get(clean.lineNo);
-      if (!account || account === currentAccount) {
+      const override = overrides.get(clean.lineNo);
+      const account = override?.account;
+      const accountMoved = Boolean(account && account !== currentAccount);
+      const tagProvided = override !== undefined && override.costObject !== undefined;
+      const nextTag: CostObjectTag | null | undefined = tagProvided
+        ? override.costObject
+          ? { kind: override.costObject.kind, code: override.costObject.code.trim().toUpperCase(), ...(override.costObject.id ? { id: override.costObject.id } : {}) }
+          : null
+        : clean.costObject;
+      const tagMoved = tagProvided && !sameTag(clean.costObject, nextTag);
+      if (tagMoved) costObjectChanged = true;
+      if (!accountMoved && !tagMoved) {
         return debitAccount === undefined ? clean : { ...clean, account: currentAccount as string };
       }
-      chosen.push({ lineNo: clean.lineNo, account });
+      if (!accountMoved) {
+        const baseLine = debitAccount === undefined ? clean : { ...clean, account: currentAccount as string };
+        return { ...baseLine, costObject: nextTag };
+      }
+      chosen.push({ lineNo: clean.lineNo, account: account as string });
       // The learned rule the line came with is remembered (#2379), so the rule's corrections can be counted; a line a
       // person changes twice keeps the first rule's id.
       const was = clean.accountRule;
       const corrected = was?.source === 'learned' ? was.ruleId : was?.source === 'user' ? was.correctedRuleId : undefined;
       return {
         ...clean,
-        account,
+        account: account as string,
+        ...(tagProvided ? { costObject: nextTag } : {}),
         reason: 'Người dùng chọn',
         accountRule: { source: 'user' as const, ...(corrected ? { correctedRuleId: corrected } : {}) },
       };
     });
-    if (chosen.length === 0 && !exchangeRate && !movesEntity && !changesDueDate) return { changed: false as const, payload };
+    if (chosen.length === 0 && !costObjectChanged && !exchangeRate && !movesEntity && !changesDueDate) return { changed: false as const, payload };
     // In the chart of the entity's books on the invoice's date (#1403): the entity of the proposal, else the one resolved for the caller.
     const reviseEntity = await resolveLegalEntity(ctx, payload.legalEntityId ?? (await proposalEntity(ctx)));
     // The books are read under the entity's lock: a switch of regime cannot commit between this read and the revision's own commit.
@@ -693,8 +722,10 @@ export const revisePurchase = defineCommand({
     const books = await documentBooks(ctx, directionOf(payload), reviseEntity, payload.invoice.issueDate);
     const regime = books?.regime;
     // The accounts the user picked now; the others are checked again when the proposal is approved.
-    assertDirectionAccounts(directionOf(payload), chosen, regime);
-    await assertUsableAccounts(ctx, chosen.map((l) => l.account), { legalEntityId: reviseEntity, date: payload.invoice.issueDate });
+    if (chosen.length > 0) {
+      assertDirectionAccounts(directionOf(payload), chosen, regime);
+      await assertUsableAccounts(ctx, chosen.map((l) => l.account), { legalEntityId: reviseEntity, date: payload.invoice.issueDate });
+    }
     // The accounts check (#2091) names the lines still waiting for an account, so it follows the picks: the
     // proposal carries one only when extraction found a line no rule matched.
     const classification = payload.checks.some((c) => c.id === 'accounts') ? classificationCheck(lines) : null;

@@ -11,6 +11,8 @@ import {
   projectPnlPrefixesFor,
   resolveProjectPnlRange,
 } from '../src/domain/costing-projects.ts';
+import { buildB02 } from '../src/domain/tt133-reports.ts';
+import { b02LinesFor } from '../src/domain/tt99-reports.ts';
 import { buildTaggedInvoiceJournal, invoiceJournal } from '../src/record.ts';
 import {
   buildSettlementJournalLines,
@@ -348,13 +350,37 @@ describe('buildProjectPnlReport (#13187)', () => {
       { lineNo: 1, description: 'Main', unit: 'goi', quantity: '1', unitPrice: '100', amount: '100', vatRate: '10%', reason: 'ok', account: '511', costObject: { kind: 'project' as const, code: 'PRJ-1' } },
       { lineNo: 2, description: 'Discount', unit: 'goi', quantity: '1', unitPrice: '-10', amount: '-10', vatRate: '10%', reason: 'ok', account: '511', costObject: { kind: 'project' as const, code: 'PRJ-2' } },
     ];
-    const baseSale = invoiceJournal('sale', tt99Sale, '9', 'sale', 'tt99');
     const taggedSale = buildTaggedInvoiceJournal('sale', tt99Sale, '9', 'sale', 'tt99');
     expect(taggedSale.some((l) => l.accountCode === '3331')).toBe(true);
     expect(taggedSale.some((l) => l.accountCode === '33311')).toBe(false);
-    expect(taggedSale.some((l) => l.accountCode === '521')).toBe(baseSale.some((l) => l.accountCode === '521'));
-    expect(taggedSale.find((l) => l.costObject?.code === 'PRJ-1')?.credit).toBe('100');
-    expect(taggedSale.find((l) => l.costObject?.code === 'PRJ-2')?.debit).toBe('10');
+    expect(taggedSale.find((l) => l.costObject?.code === 'PRJ-1')).toMatchObject({ accountCode: '511', credit: '100', debit: '0' });
+    expect(taggedSale.find((l) => l.costObject?.code === 'PRJ-2')).toMatchObject({ accountCode: '521', debit: '10', credit: '0' });
+
+    // Two-revenue-account TT99 sale: verify buildB02 reports exact net revenue 60 (no Dr 5111 dropped by skipEntriesTouching(['521'])).
+    const twoAcctSale = [
+      { lineNo: 1, description: 'Goods A', unit: 'goi', quantity: '1', unitPrice: '100', amount: '100', vatRate: '0%', reason: 'ok', account: '5111', costObject: { kind: 'project' as const, code: 'PRJ-A' } },
+      { lineNo: 2, description: 'Return B', unit: 'goi', quantity: '1', unitPrice: '-30', amount: '-30', vatRate: '0%', reason: 'ok', account: '5111', costObject: { kind: 'project' as const, code: 'PRJ-B' } },
+      { lineNo: 3, description: 'Rebate C', unit: 'goi', quantity: '1', unitPrice: '-10', amount: '-10', vatRate: '0%', reason: 'ok', account: '5112', costObject: { kind: 'project' as const, code: 'PRJ-C' } },
+    ];
+    const twoAcctJournal = buildTaggedInvoiceJournal('sale', twoAcctSale, '0', 'two-acct', 'tt99');
+    expect(twoAcctJournal.filter((l) => l.accountCode.startsWith('511') && l.debit !== '0')).toHaveLength(0);
+    const b02Check = buildB02(
+      [
+        {
+          legalEntityId: 'e1',
+          entryDate: '2026-05-10',
+          currency: 'VND',
+          reversal: false,
+          lines: twoAcctJournal.map((l) => ({ accountCode: l.accountCode, partyId: null, debit: l.debit, credit: l.credit })),
+        },
+      ],
+      'e1',
+      '2026-05-01',
+      '2026-05-31',
+      'VND',
+      b02LinesFor('tt99'),
+    );
+    expect(b02Check.lines.find((l) => l.code === '10')?.amount).toBe('60');
 
     // Net-negative mixed-sign TT99 sale: positive group posts Cr 511, negative group posts Dr 521 (never Cr 521).
     const mixedNegSale = [
