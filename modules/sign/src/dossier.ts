@@ -52,19 +52,21 @@ function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
   if (ACCEPTANCE_TITLE_PREFIX_RE.test(norm)) return true;
   return ACCEPTANCE_TITLE_RE.test(norm) && !ACCEPTANCE_TITLE_EXCLUDE_RE.test(norm);
 }
-const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat)\b/i;
-const INVOICE_NON_FINAL_EXCLUDE_RE = /\b(?:pro ?forma|draft\s+invoice|invoice\s+draft|hoa\s+don\s+(?:nhap|tam|chieu\s+le)|nhap\s+hoa\s+don|temp\s+invoice)\b/i;
+const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat|thue vat)\b/i;
+const INVOICE_NON_FINAL_NFC_RE = /\b(?:pro ?forma|draft\s+invoice|invoice\s+draft|temp\s+invoice|hóa\s+đơn\s+(?:nháp|tạm|chiếu\s+lệ)|nháp\s+hóa\s+đơn)\b/i;
+const INVOICE_NON_FINAL_ASCII_RE = /\b(?:hoa\s+don\s+(?:nhap|tam)(?=$|\s*(?:[._/-]|\d|tinh\b))|hoa\s+don\s+chieu\s+le|nhap\s+hoa\s+don)\b/i;
+const INVOICE_DOC_CONTEXT_EXCLUDE_RE = /\b(?:bao gia|bang gia|quotation|to khai|don dat hang|chua\s+(?:gom\s+|bao gom\s+)?vat|(?:huy|thu hoi|dieu chinh)\s+hoa don)\b/i;
 const INVOICE_REQUEST_EXCLUDE_RE = /\b(?:(?:thong tin|de nghi|yeu cau)\s+(?:(?:xuat|thanh toan|chuyen khoan)\s+)?(?:(?:tien|theo|cho|cac)\s+)?(?:hoa don|hoadon|gtgt|e ?invoice|invoice)|payment\s+request|(?:invoice|vat)\s+(?:request|info|information)|huong dan\s+(?:thanh toan|xuat\s+hoa don))\b/i;
 const NON_INVOICE_BILL_RECEIPT_EXCLUDE_RE = /\b(?:bill of (?:lading|materials|quantities)|(?:delivery|goods|warehouse) receipt)\b/i;
-const INVOICE_DIACRITIC_VAT_RE = /(?:^|[\s._/-])vat(?:$|[\s._/-])/i;
+const INVOICE_CONTEXT_VAT_RE = /(?:^|[\s._/-])(?:thue|hoa don|hoadon)[\s._/-]+vat(?:$|[\s._/-])|(?:^|[\s._/-])vat[\s._/-]+(?:invoice|e ?invoice)(?:$|[\s._/-])/i;
 const INVOICE_NON_TAX_VAT_RE = /\bvat[\s./_-]+(?:tu|lieu|dung|pham|chat|the)\b/i;
 const INVOICE_WEAK_RECEIPT_RE = /\b(?:receipt|bill)\b/i;
 const BANK_PROOF_TOKEN_ALT = '(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|giay bao no|giay bao co)';
 const BANK_STRONG_PROOF_RE = /\b(?:unc|uy nhiem chi|sao ke|giay bao no|giay bao co|bank proof|bank receipt|transfer proof|payment proof|wire receipt)\b/i;
-const BANK_INSTRUCTION_EXCLUDE_RE = /\b(?:ma qr|qr|noi dung|tai khoan|cu phap|thong tin|de nghi|yeu cau|huong dan)\b/i;
+const BANK_INSTRUCTION_EXCLUDE_RE = /\b(?:ma qr|qr|noi dung|tai khoan|cu phap|thong tin|de nghi|yeu cau|huong dan|mau)\b/i;
 const INVOICE_TERM_ALT = '(?:hoa don|hoadon|gtgt|e ?invoice|invoice|vat)(?:\\s+(?:vat|gtgt))?';
 const BANK_PROOF_ATTACHMENT_RE = new RegExp(`\\b${BANK_PROOF_TOKEN_ALT}\\b`, 'i');
-const BANK_REQUEST_EXCLUDE_RE = /\b(?:thong tin|de nghi|yeu cau|huong dan)\s+(?:thanh toan\s+)?chuyen khoan\b/i;
+const BANK_REQUEST_EXCLUDE_RE = /\b(?:thong tin|de nghi|yeu cau|huong dan|mau)\s+(?:(?:thanh toan|lap)\s+)?(?:chuyen khoan|unc|uy nhiem chi|sao ke|giay bao no|giay bao co)\b/i;
 const COMBINED_INVOICE_AND_BANK_RE = new RegExp(
   `\\b(?:${INVOICE_TERM_ALT}(?:\\s+(?:va|and|kem)\\s+|\\s*[&+]\\s*)${BANK_PROOF_TOKEN_ALT}|${BANK_PROOF_TOKEN_ALT}(?:\\s+(?:va|and|kem)\\s+|\\s*[&+]\\s*)${INVOICE_TERM_ALT})\\b`,
   'i',
@@ -80,6 +82,8 @@ export function classifyTaxAttachmentEvidence(
   const desc = normalizeLabelText(rawCombined.replace(/\./g, ' '));
   if (!desc) return { isInvoice: false, isBankProof: false };
   const nfcLower = rawCombined.normalize('NFC').toLowerCase();
+  const descNoDots = nfcLower.replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const hasDiacritics = /[\u0300-\u036fđ]/.test(nfcLower.normalize('NFD'));
   if (BANK_REQUEST_EXCLUDE_RE.test(desc)) {
     return { isInvoice: false, isBankProof: false };
   }
@@ -87,12 +91,19 @@ export function classifyTaxAttachmentEvidence(
   const isBankProof =
     hasBankToken &&
     (BANK_STRONG_PROOF_RE.test(desc) || !BANK_INSTRUCTION_EXCLUDE_RE.test(desc));
-  if (INVOICE_REQUEST_EXCLUDE_RE.test(desc) || INVOICE_NON_FINAL_EXCLUDE_RE.test(desc)) {
+  const isNonFinalInvoice =
+    INVOICE_NON_FINAL_NFC_RE.test(descNoDots) ||
+    (!hasDiacritics && INVOICE_NON_FINAL_ASCII_RE.test(desc));
+  if (
+    INVOICE_REQUEST_EXCLUDE_RE.test(desc) ||
+    isNonFinalInvoice ||
+    INVOICE_DOC_CONTEXT_EXCLUDE_RE.test(desc)
+  ) {
     return { isInvoice: false, isBankProof };
   }
-  // Require diacritic-preserving "vat" (so Vietnamese "vật tư"/"vật liệu" never match) and reject ASCII "vat tu/lieu/...".
+  // Require "vat" next to an invoice term or "thue" (never bare "VAT" in quotes/tax returns) and reject "vat tu/lieu/...".
   const hasExplicitVat =
-    INVOICE_DIACRITIC_VAT_RE.test(nfcLower) &&
+    INVOICE_CONTEXT_VAT_RE.test(desc) &&
     !INVOICE_NON_TAX_VAT_RE.test(nfcLower) &&
     !INVOICE_NON_TAX_VAT_RE.test(desc);
   if (!isBankProof) {
