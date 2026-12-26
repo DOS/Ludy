@@ -183,6 +183,7 @@ import {
   type ProjectDrawingsTarget,
 } from './ProjectDrawingsSheet.tsx';
 import {
+  computeNextDrawingsQueueRetryAt,
   countDrawingsQueueItems,
   emptyDrawingsQueueState,
   flushDrawingsQueue,
@@ -2567,42 +2568,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       return;
     }
     const nowMs = Date.now();
-    let earliestRetryAt: number | null = null;
-    let eligibleNow = false;
-    for (const d of queuedDrawings.drawings) {
-      if (!isQueuedDrawingOpAutoRetryEligible(d, nowMs)) continue;
-      if (d.nextRetryAt === null || d.nextRetryAt <= nowMs) {
-        eligibleNow = true;
-        break;
-      }
-      if (earliestRetryAt === null || d.nextRetryAt < earliestRetryAt) {
-        earliestRetryAt = d.nextRetryAt;
-      }
-    }
-    if (!eligibleNow) {
-      for (const r of queuedDrawings.revisions) {
-        if (!isQueuedDrawingRevisionAutoRetryEligible(r)) continue;
-        if (r.nextRetryAt === null || r.nextRetryAt <= nowMs) {
-          eligibleNow = true;
-          break;
-        }
-        if (earliestRetryAt === null || r.nextRetryAt < earliestRetryAt) {
-          earliestRetryAt = r.nextRetryAt;
-        }
-      }
-    }
-    if (!eligibleNow) {
-      for (const a of queuedDrawings.actions) {
-        if (!isQueuedDrawingOpAutoRetryEligible(a, nowMs)) continue;
-        if (a.nextRetryAt === null || a.nextRetryAt <= nowMs) {
-          eligibleNow = true;
-          break;
-        }
-        if (earliestRetryAt === null || a.nextRetryAt < earliestRetryAt) {
-          earliestRetryAt = a.nextRetryAt;
-        }
-      }
-    }
+    const { eligibleNow, earliestRetryAt } = computeNextDrawingsQueueRetryAt(queuedDrawings, {
+      nowMs,
+    });
     if (eligibleNow) {
       const cooldownRemaining = drawingsCooldownUntilRef.current - nowMs;
       if (cooldownRemaining > 0) {
@@ -4749,6 +4717,31 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         projectBoardOutcome.kind === 'offline'),
   );
   const projectsOfflineOrReadOnly = isReadOnly || projectsServerOffline;
+  const prevProjectsOfflineForDrawingsRef = useRef(projectsOfflineOrReadOnly);
+  useEffect(() => {
+    const transitionedOnline = prevProjectsOfflineForDrawingsRef.current && !projectsOfflineOrReadOnly;
+    prevProjectsOfflineForDrawingsRef.current = projectsOfflineOrReadOnly;
+    if (
+      transitionedOnline &&
+      allowed &&
+      !hydratingLocal &&
+      queueScope &&
+      drawingsTarget === null &&
+      countDrawingsQueueItems(queuedDrawings) > 0
+    ) {
+      drawingsAuthPausedRef.current = false;
+      drawingsCooldownUntilRef.current = 0;
+      void runDrawingsQueueFlush({ forceRetry: true });
+    }
+  }, [
+    allowed,
+    drawingsTarget,
+    hydratingLocal,
+    projectsOfflineOrReadOnly,
+    queueScope,
+    queuedDrawings,
+    runDrawingsQueueFlush,
+  ]);
   const isOrgManager = isOrgManagerRole(role);
   const managerApprovalsOutcome = managerApprovalsQuery.data;
   const managerApprovalsOfflineOrReadOnly = isManagerApprovalsReadOnly({

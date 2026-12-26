@@ -54,6 +54,7 @@ import { DrawingsAdvisorCard } from './DrawingsAdvisorCard.tsx';
 import {
   approveDrawingIfcOnServer,
   archiveDrawingOnServer,
+  buildDrawingUpdatePayload,
   buildProjectDrawingWebUrl,
   canApproveIfcRevision,
   canDeleteDrawing,
@@ -62,6 +63,8 @@ import {
   canShareDrawingPortalLink,
   canSupersedeDrawingRevision,
   canUploadDrawingRevision,
+  computeBytesSha256Hex,
+  computeNextDrawingsQueueRetryAt,
   countDrawingsQueueItemsForProject,
   createDrawingOnServer,
   deleteDrawingOnServer,
@@ -77,13 +80,13 @@ import {
   filterDrawings,
   flushDrawingsQueue,
   formatDrawingByteSize,
+  formatDrawingOutcomeError,
   getDrawingOnServer,
   hasDrawingPendingNewerRevision,
   hasImmutableDrawingRevisions,
   isDrawingIfcReady,
   isValidProjectDrawingCode,
   listDrawingsOnServer,
-  mapDrawingErrorToMessageKey,
   PROJECT_DRAWING_DISCIPLINES,
   sortDrawingRevisionsNewestFirst,
   suggestNextDrawingRevisionCode,
@@ -95,6 +98,7 @@ import {
   validateDrawingRevisionFormInput,
   type CachedDrawingDetailSnapshot,
   type CachedProjectDrawingsSnapshot,
+  type DrawingAdvisorApiResult,
   type DrawingDiscipline,
   type DrawingReadinessFilter,
   type DrawingRevisionCreateStatus,
@@ -156,7 +160,7 @@ export interface ProjectDrawingsSheetProps {
   blobPort?: ReceiptBlobPort;
   sharePort?: SharePort;
   browserPort?: typeof externalBrowser;
-  crypto?: RandomBytesPort;
+  crypto?: RandomBytesPort & { sha256?: (data: Uint8Array) => Promise<Uint8Array> };
   fetchFn?: typeof fetch;
 }
 
@@ -328,6 +332,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   // Detail state
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
   const [detail, setDetail] = useState<CachedDrawingDetailSnapshot | null>(null);
+  const [detailSource, setDetailSource] = useState<'none' | 'cache' | 'live'>('none');
   const [detailLoading, setDetailLoading] = useState(false);
   const [inspectedRevisionId, setInspectedRevisionId] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<{
@@ -337,6 +342,11 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     error: string | null;
   }>({ revisionId: null, loading: false, data: null, error: null });
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
+
+  // Lifted click-only @Vy advisor results (shared across list <-> detail transitions)
+  const [advisorResultsByKey, setAdvisorResultsByKey] = useState<
+    Record<string, DrawingAdvisorApiResult>
+  >({});
 
   // Offline queue state
   const [queueState, setQueueState] = useState<DrawingsQueueState>(emptyDrawingsQueueState);
@@ -371,6 +381,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     revision: DrawingRevisionItem;
   } | null>(null);
   const [approveNote, setApproveNote] = useState('');
+  const [approveError, setApproveError] = useState<string | null>(null);
   const [approvingIfc, setApprovingIfc] = useState(false);
 
   // Busy mutation flag
@@ -379,6 +390,25 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   const loadSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
   const previewAbortRef = useRef<AbortController | null>(null);
+  const queueAuthPausedRef = useRef(false);
+  const queueCooldownUntilRef = useRef(0);
+  const prevOfflineRef = useRef(isOfflineOrReadOnly);
+  const prevNeedsMfaRef = useRef(false);
+
+  const handleAdvisorResultCached = useCallback(
+    (cacheKey: string, res: DrawingAdvisorApiResult) => {
+      setAdvisorResultsByKey((prev) => ({ ...prev, [cacheKey]: res }));
+    },
+    [],
+  );
+
+  // Reset project-scoped advisor cache and queue retry pause flags on project switch.
+  useEffect(() => {
+    setAdvisorResultsByKey({});
+    setDetailSource('none');
+    queueAuthPausedRef.current = false;
+    queueCooldownUntilRef.current = 0;
+  }, [projectId]);
 
   const matchedDetail = useMemo(
     () => (detail && selectedDrawingId && detail.drawing.id === selectedDrawingId ? detail : null),
@@ -452,7 +482,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         } else if (outcome.kind !== 'offline') {
           setFeedback({
             tone: 'danger',
-            text: outcome.message || t(mapDrawingErrorToMessageKey(outcome)),
+            text: formatDrawingOutcomeError(outcome, t, gmName),
           });
         }
       }
@@ -462,7 +492,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         setRefreshing(false);
       }
     },
-    [cache, checkStillActive, client, isOfflineOrReadOnly, onKernelError, projectId, queueScope],
+    [cache, checkStillActive, client, gmName, isOfflineOrReadOnly, onKernelError, projectId, queueScope],
   );
 
   const loadDrawingDetail = useCallback(
@@ -477,6 +507,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         if (detailSeqRef.current !== seq || !checkStillActive()) return;
         if (cached) {
           setDetail(cached);
+          setDetailSource((prev) => (prev === 'live' ? prev : 'cache'));
           const defaultRevId =
             cached.drawing.currentRevision?.id ??
             sortDrawingRevisionsNewestFirst(cached.revisions)[0]?.id ??
@@ -504,6 +535,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           savedAt: Date.now(),
         };
         setDetail(nextDetail);
+        setDetailSource('live');
         setNeedsMfa(false);
         const preferredRevId =
           nextDetail.drawing.currentRevision?.id ?? nextDetail.revisions[0]?.id ?? null;
@@ -522,11 +554,12 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           void cache.evictDrawing(queueScope, projectId, drawingId).catch(() => undefined);
           setSelectedDrawingId(null);
           setDetail(null);
+          setDetailSource('none');
           setFeedback({ tone: 'warn', text: t('teamwork.drawings.error.notFound') });
         } else if (outcome.kind !== 'offline') {
           setFeedback({
             tone: 'danger',
-            text: outcome.message || t(mapDrawingErrorToMessageKey(outcome)),
+            text: formatDrawingOutcomeError(outcome, t, gmName),
           });
         }
       }
@@ -535,7 +568,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         setDetailLoading(false);
       }
     },
-    [cache, checkStillActive, client, isOfflineOrReadOnly, onKernelError, projectId, queueScope],
+    [cache, checkStillActive, client, gmName, isOfflineOrReadOnly, onKernelError, projectId, queueScope],
   );
 
   // Initial load & refreshToken updates
@@ -622,6 +655,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         previewAbortRef.current?.abort();
         previewAbortRef.current = null;
         setDetail(null);
+        setDetailSource('none');
         setInspectedRevisionId(null);
         setPreviewState({ revisionId: null, loading: false, data: null, error: null });
       }
@@ -685,11 +719,18 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           revisionId: revision.id,
           loading: false,
           data: null,
-          error: outcome.message || t('teamwork.drawings.preview.error'),
+          error:
+            outcome.kind === 'offline'
+              ? t('teamwork.drawings.preview.offlineUnavailable')
+              : outcome.kind === 'forbidden' ||
+                  outcome.kind === 'not-found' ||
+                  outcome.kind === 'module-disabled'
+                ? formatDrawingOutcomeError(outcome, t, gmName)
+                : t('teamwork.drawings.preview.error'),
         });
       }
     },
-    [checkStillActive, fetchFn, getAccessToken, isOfflineOrReadOnly, onKernelError, orgSlug, serverUrl],
+    [checkStillActive, fetchFn, getAccessToken, gmName, isOfflineOrReadOnly, onKernelError, orgSlug, serverUrl],
   );
 
   // Auto-load authenticated preview when inspecting a revision while online.
@@ -707,47 +748,143 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     void handleLoadRevisionPreview(inspectedRevision);
   }, [selectedDrawingId, inspectedRevision?.id, isOfflineOrReadOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function handleSyncQueueNow() {
-    if (!queueScope || syncingQueue || isOfflineOrReadOnly) return;
-    setSyncingQueue(true);
-    try {
-      const res = await flushDrawingsQueue({
-        queue,
-        scope: queueScope,
-        client,
-        getAccessToken,
-        blobPort,
-        fetchFn,
-        forceRetry: true,
-        isScopeStillActive: checkStillActive,
-        onKernelError,
-      });
-      if (!checkStillActive()) return;
-      setQueueState(res.state);
-      if (res.stoppedReason === 'mfa') {
-        setNeedsMfa(true);
-        return;
+  const runSheetQueueFlush = useCallback(
+    async (opts: { forceRetry: boolean; showFeedback: boolean }) => {
+      if (!queueScope || syncingQueue || isOfflineOrReadOnly) return;
+      if (opts.forceRetry) {
+        queueAuthPausedRef.current = false;
       }
-      if (res.syncedCount > 0) {
-        setFeedback({
-          tone: 'info',
-          text: t('teamwork.drawings.queue.syncedBanner', { count: String(res.syncedCount) }),
+      setSyncingQueue(true);
+      try {
+        const res = await flushDrawingsQueue({
+          queue,
+          scope: queueScope,
+          client,
+          getAccessToken,
+          blobPort,
+          fetchFn,
+          forceRetry: opts.forceRetry,
+          isScopeStillActive: checkStillActive,
+          onKernelError,
         });
-        await loadProjectList({ isRefresh: true });
-        if (selectedDrawingId) {
-          await loadDrawingDetail(selectedDrawingId);
+        if (!checkStillActive()) return;
+        setQueueState(res.state);
+        if (res.stoppedReason === 'mfa' || res.stoppedReason === 'auth') {
+          queueAuthPausedRef.current = true;
+          if (res.stoppedReason === 'mfa') setNeedsMfa(true);
+          return;
         }
-      } else if (res.remainingCount > 0) {
-        setFeedback({
-          tone: 'warn',
-          text: t('teamwork.drawings.queue.stillPendingBanner', {
-            count: String(res.remainingCount),
-          }),
-        });
+        if (res.stoppedReason === 'offline') {
+          queueCooldownUntilRef.current = Date.now() + 10_000;
+        }
+        if (res.syncedCount > 0) {
+          if (opts.showFeedback) {
+            setFeedback({
+              tone: 'info',
+              text: t('teamwork.drawings.queue.syncedBanner', { count: String(res.syncedCount) }),
+            });
+          }
+          await loadProjectList({ isRefresh: true });
+          if (selectedDrawingId) {
+            await loadDrawingDetail(selectedDrawingId);
+          }
+        } else if (opts.showFeedback && res.remainingCount > 0) {
+          setFeedback({
+            tone: 'warn',
+            text: t('teamwork.drawings.queue.stillPendingBanner', {
+              count: String(res.remainingCount),
+            }),
+          });
+        }
+      } finally {
+        if (checkStillActive()) setSyncingQueue(false);
       }
-    } finally {
-      if (checkStillActive()) setSyncingQueue(false);
+    },
+    [
+      blobPort,
+      checkStillActive,
+      client,
+      fetchFn,
+      getAccessToken,
+      isOfflineOrReadOnly,
+      loadDrawingDetail,
+      loadProjectList,
+      onKernelError,
+      queue,
+      queueScope,
+      selectedDrawingId,
+      syncingQueue,
+    ],
+  );
+
+  // Trigger reconnect flush when connectivity returns or MFA clears while sheet is open.
+  useEffect(() => {
+    const transitionedOnline = prevOfflineRef.current && !isOfflineOrReadOnly;
+    prevOfflineRef.current = isOfflineOrReadOnly;
+    const mfaCleared = prevNeedsMfaRef.current && !needsMfa;
+    prevNeedsMfaRef.current = needsMfa;
+
+    if (transitionedOnline || mfaCleared) {
+      queueAuthPausedRef.current = false;
+      queueCooldownUntilRef.current = 0;
+      if (!isOfflineOrReadOnly && !needsMfa && queueScope && projectQueueCount > 0) {
+        void runSheetQueueFlush({ forceRetry: true, showFeedback: false });
+      }
     }
+  }, [isOfflineOrReadOnly, needsMfa, projectQueueCount, queueScope, runSheetQueueFlush]);
+
+  // Schedule automatic backoff retry while the Drawings sheet stays open.
+  useEffect(() => {
+    if (
+      isOfflineOrReadOnly ||
+      !queueScope ||
+      syncingQueue ||
+      needsMfa ||
+      queueAuthPausedRef.current ||
+      projectQueueCount === 0
+    ) {
+      return;
+    }
+    const nowMs = Date.now();
+    const { eligibleNow, earliestRetryAt } = computeNextDrawingsQueueRetryAt(queueState, {
+      projectId,
+      nowMs,
+    });
+    if (eligibleNow) {
+      const cooldownRemaining = queueCooldownUntilRef.current - nowMs;
+      if (cooldownRemaining > 0) {
+        const timer = setTimeout(() => {
+          if (checkStillActive()) {
+            void runSheetQueueFlush({ forceRetry: false, showFeedback: false });
+          }
+        }, Math.min(cooldownRemaining + 50, 10_000));
+        return () => clearTimeout(timer);
+      }
+      void runSheetQueueFlush({ forceRetry: false, showFeedback: false });
+      return;
+    }
+    if (earliestRetryAt === null) return;
+    const delayMs = Math.max(1_000, Math.min(earliestRetryAt - nowMs + 50, 300_000));
+    const timer = setTimeout(() => {
+      if (checkStillActive()) {
+        void runSheetQueueFlush({ forceRetry: false, showFeedback: false });
+      }
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [
+    checkStillActive,
+    isOfflineOrReadOnly,
+    needsMfa,
+    projectId,
+    projectQueueCount,
+    queueScope,
+    queueState,
+    runSheetQueueFlush,
+    syncingQueue,
+  ]);
+
+  function handleSyncQueueNow() {
+    void runSheetQueueFlush({ forceRetry: true, showFeedback: true });
   }
 
   async function handleRetryQueueItem(
@@ -825,18 +962,17 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           setFormError(t('teamwork.drawings.error.offline'));
           return;
         }
+        const diff = buildDrawingUpdatePayload(editingDrawing, check.value);
+        if (!diff.changed) {
+          setDrawingModalOpen(false);
+          return;
+        }
         const outcome = await updateDrawingOnServer(
           client,
           {
             projectId,
             drawingId: editingDrawing.id,
-            drawingNumber: check.value.drawingNumber,
-            title: check.value.title,
-            discipline: check.value.discipline,
-            sheetSize: check.value.sheetSize,
-            scaleLabel: check.value.scaleLabel,
-            description: check.value.description,
-            portalVisible: check.value.portalVisible,
+            ...diff.patch,
             expectedUpdatedAt: editingDrawing.updatedAt,
             idempotencyKey: createIdempotencyKey(crypto),
           },
@@ -855,7 +991,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           await loadDrawingDetail(editingDrawing.id);
         } else {
           if (outcome.kind === 'mfa') setNeedsMfa(true);
-          setFormError(outcome.message || t(mapDrawingErrorToMessageKey(outcome)));
+          setFormError(formatDrawingOutcomeError(outcome, t, gmName));
         }
         return;
       }
@@ -897,12 +1033,13 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         return;
       }
 
+      const submissionKey = createIdempotencyKey(crypto);
       const outcome = await createDrawingOnServer(
         client,
         {
           projectId,
           ...check.value,
-          idempotencyKey: createIdempotencyKey(crypto),
+          idempotencyKey: submissionKey,
         },
         onKernelError,
       );
@@ -920,7 +1057,12 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       } else if (outcome.kind === 'offline' && queueScope) {
         const enqueued = await queue.enqueueDrawing(
           queueScope,
-          { projectId, ...check.value },
+          {
+            projectId,
+            ...check.value,
+            idempotencyKey: submissionKey,
+            outcomeUnknown: true,
+          },
           crypto,
         );
         if (enqueued.ok) {
@@ -939,7 +1081,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         }
       } else {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
-        setFormError(outcome.message || t(mapDrawingErrorToMessageKey(outcome)));
+        setFormError(formatDrawingOutcomeError(outcome, t, gmName));
       }
     } finally {
       if (checkStillActive()) setSavingDrawing(false);
@@ -1007,6 +1149,16 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           setUploadError(t('teamwork.drawings.error.offline'));
           return;
         }
+        let sha256: string | null = null;
+        try {
+          const rawBytes =
+            assetCheck.value.bytes ?? (await blobPort.readBytes(assetCheck.value.uri));
+          if (rawBytes && rawBytes.byteLength > 0) {
+            sha256 = await computeBytesSha256Hex(rawBytes, crypto.sha256);
+          }
+        } catch {
+          sha256 = null;
+        }
         const res = await queue.enqueueRevision(
           queueScope,
           {
@@ -1021,7 +1173,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             filename: assetCheck.value.filename,
             mimeType: assetCheck.value.mimeType,
             sizeBytes: assetCheck.value.sizeBytes,
-            sha256: null,
+            sha256,
           },
           crypto,
         );
@@ -1088,7 +1240,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         await enqueueOffline();
       } else {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
-        setUploadError(outcome.message || t(mapDrawingErrorToMessageKey(outcome)));
+        setUploadError(formatDrawingOutcomeError(outcome, t, gmName));
       }
     } finally {
       if (checkStillActive()) setUploadingRevision(false);
@@ -1099,11 +1251,11 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     if (!approveTarget || approvingIfc) return;
     const { drawing, revision } = approveTarget;
     setApprovingIfc(true);
+    setApproveError(null);
     try {
       if (isOfflineOrReadOnly) {
         if (!queueScope) {
-          setApproveTarget(null);
-          setFeedback({ tone: 'danger', text: t('teamwork.drawings.error.offline') });
+          setApproveError(t('teamwork.drawings.error.offline'));
           return;
         }
         const res = await queue.enqueueAction(
@@ -1124,23 +1276,22 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           setQueueState(res.state);
           setApproveTarget(null);
           setApproveNote('');
+          setApproveError(null);
           setFeedback({
             tone: 'info',
             text: t('teamwork.drawings.approveIfc.queued', { revCode: revision.revisionCode }),
           });
         } else {
-          setApproveTarget(null);
-          setFeedback({
-            tone: 'warn',
-            text:
-              res.reason === 'full'
-                ? t('teamwork.drawings.error.queueFull')
-                : t('teamwork.drawings.error.actionDuplicateQueued'),
-          });
+          setApproveError(
+            res.reason === 'full'
+              ? t('teamwork.drawings.error.queueFull')
+              : t('teamwork.drawings.error.actionDuplicateQueued'),
+          );
         }
         return;
       }
 
+      const submissionKey = createIdempotencyKey(crypto);
       const outcome = await approveDrawingIfcOnServer(
         client,
         {
@@ -1150,7 +1301,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           reviewNote: approveNote.trim() || undefined,
           expectedUpdatedAt: revision.updatedAt,
           confirmed: true,
-          idempotencyKey: createIdempotencyKey(crypto),
+          idempotencyKey: submissionKey,
         },
         onKernelError,
       );
@@ -1159,6 +1310,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       if (outcome.ok) {
         setApproveTarget(null);
         setApproveNote('');
+        setApproveError(null);
         setFeedback({
           tone: 'info',
           text: t('teamwork.drawings.approveIfc.success', { revCode: revision.revisionCode }),
@@ -1177,6 +1329,8 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             kind: 'approve_ifc',
             reviewNote: approveNote.trim(),
             expectedUpdatedAt: revision.updatedAt,
+            idempotencyKey: submissionKey,
+            outcomeUnknown: true,
           },
           crypto,
         );
@@ -1184,26 +1338,25 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           setQueueState(res.state);
           setApproveTarget(null);
           setApproveNote('');
+          setApproveError(null);
           setFeedback({
             tone: 'info',
             text: t('teamwork.drawings.approveIfc.queued', { revCode: revision.revisionCode }),
           });
         } else {
-          setApproveTarget(null);
-          setFeedback({
-            tone: 'warn',
-            text:
-              res.reason === 'full'
-                ? t('teamwork.drawings.error.queueFull')
-                : t('teamwork.drawings.error.actionDuplicateQueued'),
-          });
+          setApproveError(
+            res.reason === 'full'
+              ? t('teamwork.drawings.error.queueFull')
+              : t('teamwork.drawings.error.actionDuplicateQueued'),
+          );
         }
+      } else if (outcome.kind === 'mfa') {
+        setNeedsMfa(true);
+        setApproveTarget(null);
+        setApproveError(null);
+        setFeedback({ tone: 'warn', text: t('teamwork.drawings.mfaBody') });
       } else {
-        if (outcome.kind === 'mfa') setNeedsMfa(true);
-        setFeedback({
-          tone: 'danger',
-          text: outcome.message || t(mapDrawingErrorToMessageKey(outcome)),
-        });
+        setApproveError(formatDrawingOutcomeError(outcome, t, gmName));
       }
     } finally {
       if (checkStillActive()) setApprovingIfc(false);
@@ -1266,6 +1419,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         return;
       }
 
+      const submissionKey = createIdempotencyKey(crypto);
       const outcome = await supersedeDrawingRevisionOnServer(
         client,
         {
@@ -1273,7 +1427,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           drawingId: drawing.id,
           revisionId: revision.id,
           expectedUpdatedAt: revision.updatedAt,
-          idempotencyKey: createIdempotencyKey(crypto),
+          idempotencyKey: submissionKey,
         },
         onKernelError,
       );
@@ -1285,11 +1439,43 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         });
         await loadProjectList({ isRefresh: true });
         await loadDrawingDetail(drawing.id);
+      } else if (outcome.kind === 'offline' && queueScope) {
+        const res = await queue.enqueueAction(
+          queueScope,
+          {
+            projectId,
+            drawingId: drawing.id,
+            drawingNumber: drawing.drawingNumber,
+            revisionId: revision.id,
+            revisionCode: revision.revisionCode,
+            kind: 'supersede',
+            reviewNote: '',
+            expectedUpdatedAt: revision.updatedAt,
+            idempotencyKey: submissionKey,
+            outcomeUnknown: true,
+          },
+          crypto,
+        );
+        if (res.ok) {
+          setQueueState(res.state);
+          setFeedback({
+            tone: 'info',
+            text: t('teamwork.drawings.supersede.queued', { revCode: revision.revisionCode }),
+          });
+        } else {
+          setFeedback({
+            tone: 'warn',
+            text:
+              res.reason === 'full'
+                ? t('teamwork.drawings.error.queueFull')
+                : t('teamwork.drawings.error.actionDuplicateQueued'),
+          });
+        }
       } else {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
         setFeedback({
           tone: 'danger',
-          text: outcome.message || t(mapDrawingErrorToMessageKey(outcome)),
+          text: formatDrawingOutcomeError(outcome, t, gmName),
         });
       }
     } finally {
@@ -1338,7 +1524,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
         setFeedback({
           tone: 'danger',
-          text: outcome.message || t(mapDrawingErrorToMessageKey(outcome)),
+          text: formatDrawingOutcomeError(outcome, t, gmName),
         });
       }
     } finally {
@@ -1369,7 +1555,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
         setFeedback({
           tone: 'danger',
-          text: outcome.message || t(mapDrawingErrorToMessageKey(outcome)),
+          text: formatDrawingOutcomeError(outcome, t, gmName),
         });
       }
     } finally {
@@ -1427,7 +1613,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
         setFeedback({
           tone: 'danger',
-          text: outcome.message || t(mapDrawingErrorToMessageKey(outcome)),
+          text: formatDrawingOutcomeError(outcome, t, gmName),
         });
       }
     } finally {
@@ -1470,6 +1656,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         }
         setSelectedDrawingId(null);
         setDetail(null);
+        setDetailSource('none');
         setFeedback({
           tone: 'info',
           text: t('teamwork.drawings.delete.success', { code: drawing.drawingNumber }),
@@ -1479,7 +1666,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
         setFeedback({
           tone: 'danger',
-          text: outcome.message || t(mapDrawingErrorToMessageKey(outcome)),
+          text: formatDrawingOutcomeError(outcome, t, gmName),
         });
       }
     } finally {
@@ -2001,7 +2188,10 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       <Modal
         visible={approveTarget !== null}
         animationType="slide"
-        onRequestClose={() => setApproveTarget(null)}
+        onRequestClose={() => {
+          setApproveTarget(null);
+          setApproveError(null);
+        }}
       >
         <ScrollView
           style={[localStyles.modalScreen, { backgroundColor: palette.background }]}
@@ -2018,6 +2208,11 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
               })}
             </Body>
           </Banner>
+          {approveError ? (
+            <Banner tone="danger">
+              <Body tone="danger">{approveError}</Body>
+            </Banner>
+          ) : null}
           <Text style={[localStyles.fieldLabel, { color: palette.text }]}>
             {t('teamwork.drawings.approveIfc.noteLabel')}
           </Text>
@@ -2051,6 +2246,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
               onPress={() => {
                 setApproveTarget(null);
                 setApproveNote('');
+                setApproveError(null);
               }}
             />
           </View>
@@ -2121,6 +2317,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
               onPress={() => {
                 setSelectedDrawingId(null);
                 setDetail(null);
+                setDetailSource('none');
                 setInspectedRevisionId(null);
                 setPreviewState({ revisionId: null, loading: false, data: null, error: null });
               }}
@@ -2213,7 +2410,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
                 {canEdit ? (
                   <SecondaryButton
                     label={t('teamwork.drawings.detail.editDrawing')}
-                    disabled={busyAction || isOfflineOrReadOnly}
+                    disabled={busyAction || isOfflineOrReadOnly || detailSource !== 'live'}
                     onPress={() => openEditDrawingModal(activeDrawing)}
                   />
                 ) : null}
@@ -2561,7 +2758,8 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
                           disabled={busyAction}
                           onPress={() => {
                             setApproveTarget({ drawing: activeDrawing, revision: rev });
-                            setApproveNote(rev.reviewNote || '');
+                            setApproveNote('');
+                            setApproveError(null);
                           }}
                         />
                       ) : null}
@@ -2596,6 +2794,8 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             locale={locale}
             gmName={gmName}
             sharePort={sharePort}
+            cachedResultsByKey={advisorResultsByKey}
+            onResultCached={handleAdvisorResultCached}
             isScopeStillActive={checkStillActive}
             onSelectDrawing={handleFocusDrawingFromAdvisor}
             onNeedsMfa={() => setNeedsMfa(true)}
@@ -2814,6 +3014,8 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           locale={locale}
           gmName={gmName}
           sharePort={sharePort}
+          cachedResultsByKey={advisorResultsByKey}
+          onResultCached={handleAdvisorResultCached}
           isScopeStillActive={checkStillActive}
           onSelectDrawing={handleFocusDrawingFromAdvisor}
           onNeedsMfa={() => setNeedsMfa(true)}

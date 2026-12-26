@@ -22,6 +22,7 @@ import type { Locale } from '../approvals/format.ts';
 import { DEFAULT_COWORKERS } from '../approvals/model.ts';
 import {
   drawingDisciplineLabelKey,
+  formatDrawingOutcomeError,
   runDrawingAdvisorOnServer,
   type DrawingAdvisorAiState,
   type DrawingAdvisorApiResult,
@@ -41,6 +42,8 @@ export interface DrawingsAdvisorCardProps {
   locale: Locale;
   gmName?: string;
   sharePort?: SharePort;
+  cachedResultsByKey?: Record<string, DrawingAdvisorApiResult>;
+  onResultCached?: (cacheKey: string, result: DrawingAdvisorApiResult) => void;
   isScopeStillActive?: () => boolean;
   onSelectDrawing?: (drawingId: string) => void;
   onNeedsMfa?: () => void;
@@ -166,6 +169,8 @@ export function DrawingsAdvisorCard(props: DrawingsAdvisorCardProps) {
     locale,
     gmName = DEFAULT_COWORKERS.gm,
     sharePort: providedSharePort,
+    cachedResultsByKey,
+    onResultCached,
     isScopeStillActive,
     onSelectDrawing,
     onNeedsMfa,
@@ -187,17 +192,25 @@ export function DrawingsAdvisorCard(props: DrawingsAdvisorCardProps) {
   const sharePort = providedSharePort ?? defaultSharePort;
 
   const [advisorScope, setAdvisorScope] = useState<DrawingsAdvisorScope>('all');
-  const [result, setResult] = useState<DrawingAdvisorApiResult | null>(null);
+  const [localResult, setLocalResult] = useState<DrawingAdvisorApiResult | null>(null);
   const [running, setRunning] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [errorTone, setErrorTone] = useState<'danger' | 'warn'>('danger');
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
 
+  const activeCacheKey =
+    advisorScope === 'selectedDrawing' && selectedDrawingId
+      ? `${projectId}:${selectedDrawingId}`
+      : `${projectId}:all`;
+  const result = cachedResultsByKey
+    ? (cachedResultsByKey[activeCacheKey] ?? null)
+    : localResult;
+
   // Reset stale advisor output whenever the project changes (never auto-run!).
   useEffect(() => {
     requestSeqRef.current += 1;
-    setResult(null);
+    setLocalResult(null);
     setRunning(false);
     setErrorText(null);
     setCopyNotice(null);
@@ -227,6 +240,7 @@ export function DrawingsAdvisorCard(props: DrawingsAdvisorCardProps) {
     try {
       const targetDrawingId =
         advisorScope === 'selectedDrawing' && selectedDrawingId ? selectedDrawingId : undefined;
+      const runCacheKey = targetDrawingId ? `${projectId}:${targetDrawingId}` : `${projectId}:all`;
       const outcome = await runDrawingAdvisorOnServer(
         client,
         {
@@ -240,7 +254,10 @@ export function DrawingsAdvisorCard(props: DrawingsAdvisorCardProps) {
       if (isScopeStillActive && !isScopeStillActive()) return;
 
       if (outcome.ok) {
-        setResult(outcome.value);
+        onResultCached?.(runCacheKey, outcome.value);
+        if (!cachedResultsByKey) {
+          setLocalResult(outcome.value);
+        }
         return;
       }
 
@@ -266,7 +283,13 @@ export function DrawingsAdvisorCard(props: DrawingsAdvisorCardProps) {
         return;
       }
       setErrorTone('danger');
-      setErrorText(outcome.message || t('teamwork.drawings.advisor.errorGeneric', { gm: gmName }));
+      setErrorText(
+        outcome.kind === 'forbidden' ||
+          outcome.kind === 'not-found' ||
+          outcome.kind === 'module-disabled'
+          ? formatDrawingOutcomeError(outcome, t, gmName)
+          : t('teamwork.drawings.advisor.errorGeneric', { gm: gmName }),
+      );
     } finally {
       if (requestSeqRef.current === seq) {
         setRunning(false);

@@ -28,7 +28,7 @@ import {
   type Locale,
   type RandomBytesPort,
 } from '../approvals/format.ts';
-import { isLikelyNetworkError, readErrorCodeAndStatus } from '../approvals/model.ts';
+import { DEFAULT_COWORKERS, isLikelyNetworkError, readErrorCodeAndStatus } from '../approvals/model.ts';
 import {
   normalizeReceiptMimeType,
   sanitizeReceiptFilename,
@@ -1353,6 +1353,47 @@ export function isQueuedDrawingRevisionAutoRetryEligible(
   return item.status === 'pending' || item.status === 'uploading';
 }
 
+export function computeNextDrawingsQueueRetryAt(
+  state: DrawingsQueueState,
+  options?: { projectId?: string | null; nowMs?: number },
+): { eligibleNow: boolean; earliestRetryAt: number | null } {
+  const nowMs = options?.nowMs ?? Date.now();
+  const projectFilter = options?.projectId ? options.projectId.toLowerCase() : null;
+  let earliestRetryAt: number | null = null;
+
+  for (const d of state.drawings) {
+    if (projectFilter && d.projectId.toLowerCase() !== projectFilter) continue;
+    if (!isQueuedDrawingOpAutoRetryEligible(d, nowMs)) continue;
+    if (d.nextRetryAt === null || d.nextRetryAt <= nowMs) {
+      return { eligibleNow: true, earliestRetryAt: null };
+    }
+    if (earliestRetryAt === null || d.nextRetryAt < earliestRetryAt) {
+      earliestRetryAt = d.nextRetryAt;
+    }
+  }
+  for (const r of state.revisions) {
+    if (projectFilter && r.projectId.toLowerCase() !== projectFilter) continue;
+    if (!isQueuedDrawingRevisionAutoRetryEligible(r)) continue;
+    if (r.nextRetryAt === null || r.nextRetryAt <= nowMs) {
+      return { eligibleNow: true, earliestRetryAt: null };
+    }
+    if (earliestRetryAt === null || r.nextRetryAt < earliestRetryAt) {
+      earliestRetryAt = r.nextRetryAt;
+    }
+  }
+  for (const a of state.actions) {
+    if (projectFilter && a.projectId.toLowerCase() !== projectFilter) continue;
+    if (!isQueuedDrawingOpAutoRetryEligible(a, nowMs)) continue;
+    if (a.nextRetryAt === null || a.nextRetryAt <= nowMs) {
+      return { eligibleNow: true, earliestRetryAt: null };
+    }
+    if (earliestRetryAt === null || a.nextRetryAt < earliestRetryAt) {
+      earliestRetryAt = a.nextRetryAt;
+    }
+  }
+  return { eligibleNow: false, earliestRetryAt };
+}
+
 export interface TeamworkDrawingsQueue {
   load(scope: TeamworkQueueScope): Promise<DrawingsQueueState>;
   save(scope: TeamworkQueueScope, state: DrawingsQueueState): Promise<void>;
@@ -1370,7 +1411,7 @@ export interface TeamworkDrawingsQueue {
       | 'retryable'
       | 'outcomeUnknown'
       | 'createdAt'
-    >,
+    > & { idempotencyKey?: string; outcomeUnknown?: boolean },
     crypto: RandomBytesPort,
     nowMs?: number,
   ): Promise<{ ok: true; item: QueuedDrawingCreate; state: DrawingsQueueState } | { ok: false; reason: 'duplicate' | 'full' | 'invalid_scope' }>;
@@ -1404,7 +1445,7 @@ export interface TeamworkDrawingsQueue {
       | 'retryable'
       | 'outcomeUnknown'
       | 'createdAt'
-    >,
+    > & { idempotencyKey?: string; outcomeUnknown?: boolean },
     crypto: RandomBytesPort,
     nowMs?: number,
   ): Promise<{ ok: true; item: QueuedDrawingAction; state: DrawingsQueueState } | { ok: false; reason: 'duplicate' | 'full' | 'invalid_scope' }>;
@@ -1551,19 +1592,28 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
         if (cur.drawings.length >= MAX_QUEUED_DRAWINGS) {
           return { ok: false as const, reason: 'full' as const };
         }
+        const reusedKey =
+          input.idempotencyKey && isValidUuid(input.idempotencyKey)
+            ? input.idempotencyKey
+            : createIdempotencyKey(crypto);
         const item: QueuedDrawingCreate = {
-          ...input,
+          projectId: input.projectId,
           drawingNumber: input.drawingNumber.trim(),
           title: input.title.trim(),
+          discipline: input.discipline,
+          sheetSize: input.sheetSize,
+          scaleLabel: input.scaleLabel,
+          description: input.description,
+          portalVisible: input.portalVisible,
           localId: createIdempotencyKey(crypto),
-          idempotencyKey: createIdempotencyKey(crypto),
+          idempotencyKey: reusedKey,
           status: 'pending',
           attempts: 0,
           nextRetryAt: null,
           lastErrorCode: null,
           lastError: null,
           retryable: true,
-          outcomeUnknown: false,
+          outcomeUnknown: Boolean(input.outcomeUnknown),
           createdAt: nowMs,
         };
         const next: DrawingsQueueState = {
@@ -1635,17 +1685,28 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
         if (cur.actions.length >= MAX_QUEUED_DRAWING_ACTIONS) {
           return { ok: false as const, reason: 'full' as const };
         }
+        const reusedKey =
+          input.idempotencyKey && isValidUuid(input.idempotencyKey)
+            ? input.idempotencyKey
+            : createIdempotencyKey(crypto);
         const item: QueuedDrawingAction = {
-          ...input,
+          projectId: input.projectId,
+          drawingId: input.drawingId,
+          drawingNumber: input.drawingNumber,
+          revisionId: input.revisionId,
+          revisionCode: input.revisionCode,
+          kind: input.kind,
+          reviewNote: input.reviewNote,
+          expectedUpdatedAt: input.expectedUpdatedAt,
           localId: createIdempotencyKey(crypto),
-          idempotencyKey: createIdempotencyKey(crypto),
+          idempotencyKey: reusedKey,
           status: 'pending',
           attempts: 0,
           nextRetryAt: null,
           lastErrorCode: null,
           lastError: null,
           retryable: true,
-          outcomeUnknown: false,
+          outcomeUnknown: Boolean(input.outcomeUnknown),
           createdAt: nowMs,
         };
         const next: DrawingsQueueState = {
@@ -2037,6 +2098,79 @@ export function mapDrawingErrorToMessageKey(
     default:
       return 'teamwork.drawings.error.generic';
   }
+}
+
+export function formatDrawingOutcomeError(
+  outcome: Pick<Extract<DrawingsActionOutcome<never>, { ok: false }>, 'kind' | 'code' | 'message'>,
+  translate: (key: MessageKey, params?: Record<string, string>) => string,
+  gmName: string = DEFAULT_COWORKERS.gm,
+): string {
+  const key = mapDrawingErrorToMessageKey(outcome);
+  if (key === 'teamwork.drawings.advisor.aiState.busy') {
+    return translate(key, { gm: gmName });
+  }
+  if (key !== 'teamwork.drawings.error.generic') {
+    return translate(key);
+  }
+  return outcome.message || translate('teamwork.drawings.error.generic');
+}
+
+export async function computeBytesSha256Hex(
+  bytes: Uint8Array,
+  sha256Fn?: (data: Uint8Array) => Promise<Uint8Array>,
+): Promise<string | null> {
+  try {
+    let digestBytes: Uint8Array | null = null;
+    if (sha256Fn) {
+      digestBytes = await sha256Fn(bytes);
+    } else if (typeof globalThis.crypto?.subtle?.digest === 'function') {
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const buf = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
+      digestBytes = new Uint8Array(buf);
+    }
+    if (!digestBytes || digestBytes.length === 0) return null;
+    let hex = '';
+    for (let i = 0; i < digestBytes.length; i += 1) {
+      hex += (digestBytes[i] ?? 0).toString(16).padStart(2, '0');
+    }
+    return hex;
+  } catch {
+    return null;
+  }
+}
+
+export interface DrawingUpdatePatch {
+  drawingNumber?: string;
+  title?: string;
+  discipline?: DrawingDiscipline;
+  sheetSize?: string;
+  scaleLabel?: string;
+  description?: string;
+  portalVisible?: boolean;
+}
+
+/**
+ * Builds a minimal partial-update payload containing only fields whose value actually changed
+ * relative to the live drawing snapshot so untouched fields (such as long descriptions) are never
+ * overwritten.
+ */
+export function buildDrawingUpdatePayload(
+  original: Pick<
+    DrawingView,
+    'drawingNumber' | 'title' | 'discipline' | 'sheetSize' | 'scaleLabel' | 'description' | 'portalVisible'
+  >,
+  next: DrawingFormInput,
+): { changed: boolean; patch: DrawingUpdatePatch } {
+  const patch: DrawingUpdatePatch = {};
+  if (next.drawingNumber !== original.drawingNumber) patch.drawingNumber = next.drawingNumber;
+  if (next.title !== original.title) patch.title = next.title;
+  if (next.discipline !== original.discipline) patch.discipline = next.discipline;
+  if (next.sheetSize !== original.sheetSize) patch.sheetSize = next.sheetSize;
+  if (next.scaleLabel !== original.scaleLabel) patch.scaleLabel = next.scaleLabel;
+  if (next.description !== original.description) patch.description = next.description;
+  if (next.portalVisible !== original.portalVisible) patch.portalVisible = next.portalVisible;
+  return { changed: Object.keys(patch).length > 0, patch };
 }
 
 // ============================================================================
@@ -2974,6 +3108,33 @@ export async function flushDrawingsQueue(deps: {
           break;
         }
 
+        // Lost-response replay reconciliation: if the server reports REVISION_CODE_TAKEN and we
+        // stored the file SHA-256 at enqueue time, check whether that exact revision + content
+        // already landed on the server and treat it as synced instead of stranding it as failed.
+        if (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' && item.sha256) {
+          const checkOutcome = await getDrawingOnServer(
+            deps.client,
+            { projectId: item.projectId, drawingId: item.drawingId },
+            deps.onKernelError,
+          );
+          if (
+            checkOutcome.ok &&
+            checkOutcome.value.revisions.some(
+              (r) =>
+                r.revisionCode.toLowerCase() === item.revisionCode.toLowerCase() &&
+                r.sha256.toLowerCase() === item.sha256!.toLowerCase(),
+            )
+          ) {
+            syncedCount += 1;
+            const ok = await commitUpdate((fresh) => ({
+              ...fresh,
+              revisions: fresh.revisions.filter((r) => r.localId !== item.localId),
+            }));
+            if (!ok) break;
+            continue;
+          }
+        }
+
         const nextAttempts = item.attempts + 1;
         const retryable = isRetryableOutcome(outcome) && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
         const delayMs = computeDrawingsRetryDelayMs(nextAttempts);
@@ -3063,6 +3224,33 @@ export async function flushDrawingsQueue(deps: {
         if (outcome.kind === 'mfa' || outcome.kind === 'auth') {
           stoppedReason = outcome.kind;
           break;
+        }
+
+        // Lost-response replay reconciliation: if the server reports REVISION_CODE_TAKEN and we
+        // stored the file SHA-256 at enqueue time, check whether that exact revision + content
+        // already landed on the server and treat it as synced instead of stranding it as failed.
+        if (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' && item.sha256) {
+          const checkOutcome = await getDrawingOnServer(
+            deps.client,
+            { projectId: item.projectId, drawingId: item.drawingId },
+            deps.onKernelError,
+          );
+          if (
+            checkOutcome.ok &&
+            checkOutcome.value.revisions.some(
+              (r) =>
+                r.revisionCode.toLowerCase() === item.revisionCode.toLowerCase() &&
+                r.sha256.toLowerCase() === item.sha256!.toLowerCase(),
+            )
+          ) {
+            syncedCount += 1;
+            const ok = await commitUpdate((fresh) => ({
+              ...fresh,
+              revisions: fresh.revisions.filter((r) => r.localId !== item.localId),
+            }));
+            if (!ok) break;
+            continue;
+          }
         }
 
         const nextAttempts = item.attempts + 1;

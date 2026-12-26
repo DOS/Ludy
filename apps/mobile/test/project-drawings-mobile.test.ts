@@ -11,6 +11,7 @@ import { wipeLocalMobileData } from '../src/screens/account/model.ts';
 import {
   approveDrawingIfcOnServer,
   bindDrawingsSessionWipe,
+  buildDrawingUpdatePayload,
   buildProjectDrawingWebUrl,
   canApproveIfcRevision,
   canDeleteDrawing,
@@ -19,7 +20,9 @@ import {
   canShareDrawingPortalLink,
   canSupersedeDrawingRevision,
   canUploadDrawingRevision,
+  computeBytesSha256Hex,
   computeDrawingsRetryDelayMs,
+  computeNextDrawingsQueueRetryAt,
   countDrawingsQueueItems,
   createTeamworkDrawingsCache,
   createTeamworkDrawingsQueue,
@@ -29,6 +32,7 @@ import {
   fetchDrawingRevisionFileOnServer,
   filterDrawings,
   flushDrawingsQueue,
+  formatDrawingOutcomeError,
   isQueuedDrawingOpAutoRetryEligible,
   isValidProjectDrawingCode,
   MAX_DRAWING_REVISION_BYTES,
@@ -975,6 +979,250 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
     expect(wipeRes.stoppedReason).toBe('scope_changed');
     expect(countDrawingsQueueItems(await queue.load(SCOPE_A))).toBe(0);
   });
+
+  it('reuses caller idempotencyKey and marks outcomeUnknown on online-to-offline fallback', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+    const createKey = '99999999-9999-4999-8999-999999999991';
+    const actionKey = '99999999-9999-4999-8999-999999999992';
+
+    const enqDrawing = await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'A-301',
+        title: 'Lost response create',
+        discipline: 'architectural',
+        sheetSize: 'A1',
+        scaleLabel: '1:100',
+        description: '',
+        portalVisible: false,
+        idempotencyKey: createKey,
+        outcomeUnknown: true,
+      },
+      crypto,
+      1000,
+    );
+    expect(enqDrawing.ok).toBe(true);
+    if (enqDrawing.ok) {
+      expect(enqDrawing.item.idempotencyKey).toBe(createKey);
+      expect(enqDrawing.item.outcomeUnknown).toBe(true);
+    }
+
+    const enqAction = await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_2,
+        revisionCode: 'REV-B',
+        kind: 'approve_ifc',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        idempotencyKey: actionKey,
+        outcomeUnknown: true,
+      },
+      crypto,
+      1001,
+    );
+    expect(enqAction.ok).toBe(true);
+    if (enqAction.ok) {
+      expect(enqAction.item.idempotencyKey).toBe(actionKey);
+      expect(enqAction.item.outcomeUnknown).toBe(true);
+    }
+
+    const seenCreateKeys: string[] = [];
+    const seenApproveKeys: string[] = [];
+    const client = makeClient({
+      create: vi.fn(async (input) => {
+        seenCreateKeys.push(input.idempotencyKey);
+        return { drawing: makeDrawing({ drawingNumber: input.drawingNumber }), summary: makeSummary() };
+      }),
+      approveIfc: vi.fn(async (input) => {
+        seenApproveKeys.push(input.idempotencyKey);
+        return {
+          drawing: makeDrawing(),
+          revision: makeRevision({ id: input.revisionId }),
+          summary: makeSummary(),
+        };
+      }),
+    });
+
+    const flushRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 2000,
+    });
+    expect(flushRes.syncedCount).toBe(2);
+    expect(seenCreateKeys).toEqual([createKey]);
+    expect(seenApproveKeys).toEqual([actionKey]);
+  });
+
+  it('reconciles lost-response revision upload on REVISION_CODE_TAKEN when sha256 matches server', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+    const bytes = makePngBytes();
+    const sha = await computeBytesSha256Hex(bytes);
+    expect(sha).toBeTruthy();
+
+    await queue.enqueueRevision(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionCode: 'REV-C',
+        revisionStatus: 'in_review',
+        changeSummary: 'Lost response upload',
+        reviewNote: '',
+        localUri: 'file:///tmp/rev-c.png',
+        filename: 'rev-c.png',
+        mimeType: 'image/png',
+        sizeBytes: bytes.byteLength,
+        sha256: sha,
+      },
+      crypto,
+      1000,
+    );
+
+    const conflictFetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ code: 'PROJECT_DRAWING_REVISION_CODE_TAKEN', message: 'Revision exists' }),
+        { status: 409, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const client = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing(),
+        revisions: [makeRevision({ revisionCode: 'REV-C', sha256: sha ?? '' })],
+        canManage: true,
+      })),
+    });
+
+    const res = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client,
+      getAccessToken: async () => 'tok',
+      blobPort: { readBytes: async () => bytes },
+      fetchFn: conflictFetch,
+      forceRetry: true,
+      nowMs: () => 2000,
+    });
+    expect(res.syncedCount).toBe(1);
+    expect(res.remainingCount).toBe(0);
+  });
+
+  it('preserves untouched long text on partial update, schedules open-sheet auto-retry, and prefers localized errors', () => {
+    const longDesc = 'D'.repeat(2000);
+    const original = makeDrawing({ description: longDesc, title: 'Original title' });
+    const partial = buildDrawingUpdatePayload(original, {
+      drawingNumber: original.drawingNumber,
+      title: 'Updated title',
+      discipline: original.discipline,
+      sheetSize: original.sheetSize,
+      scaleLabel: original.scaleLabel,
+      description: longDesc,
+      portalVisible: original.portalVisible,
+    });
+    expect(partial.changed).toBe(true);
+    expect(partial.patch).toEqual({ title: 'Updated title' });
+    expect('description' in partial.patch).toBe(false);
+
+    const unchanged = buildDrawingUpdatePayload(original, {
+      drawingNumber: original.drawingNumber,
+      title: original.title,
+      discipline: original.discipline,
+      sheetSize: original.sheetSize,
+      scaleLabel: original.scaleLabel,
+      description: longDesc,
+      portalVisible: original.portalVisible,
+    });
+    expect(unchanged.changed).toBe(false);
+
+    const scheduleFuture = computeNextDrawingsQueueRetryAt(
+      {
+        drawings: [
+          {
+            localId: 'l1',
+            projectId: PROJECT_ID,
+            drawingNumber: 'A-101',
+            title: 'Test',
+            discipline: 'architectural',
+            sheetSize: '',
+            scaleLabel: '',
+            description: '',
+            portalVisible: false,
+            idempotencyKey: '99999999-9999-4999-8999-999999999993',
+            status: 'pending',
+            attempts: 1,
+            nextRetryAt: 15_000,
+            lastErrorCode: null,
+            lastError: null,
+            retryable: true,
+            outcomeUnknown: false,
+            createdAt: 1_000,
+          },
+        ],
+        revisions: [],
+        actions: [],
+      },
+      { projectId: PROJECT_ID, nowMs: 5_000 },
+    );
+    expect(scheduleFuture).toEqual({ eligibleNow: false, earliestRetryAt: 15_000 });
+
+    const scheduleOtherProject = computeNextDrawingsQueueRetryAt(
+      {
+        drawings: [
+          {
+            localId: 'l1',
+            projectId: PROJECT_ID,
+            drawingNumber: 'A-101',
+            title: 'Test',
+            discipline: 'architectural',
+            sheetSize: '',
+            scaleLabel: '',
+            description: '',
+            portalVisible: false,
+            idempotencyKey: '99999999-9999-4999-8999-999999999993',
+            status: 'pending',
+            attempts: 0,
+            nextRetryAt: null,
+            lastErrorCode: null,
+            lastError: null,
+            retryable: true,
+            outcomeUnknown: false,
+            createdAt: 1_000,
+          },
+        ],
+        revisions: [],
+        actions: [],
+      },
+      { projectId: DRAWING_ID_2, nowMs: 5_000 },
+    );
+    expect(scheduleOtherProject).toEqual({ eligibleNow: false, earliestRetryAt: null });
+
+    const localized = formatDrawingOutcomeError(
+      { kind: 'conflict', code: 'PROJECT_DRAWING_NUMBER_TAKEN', message: 'Raw English error' },
+      (key, params) => `${key}:${params?.['gm'] ?? ''}`,
+      'Vy',
+    );
+    expect(localized).toBe('teamwork.drawings.error.numberTaken:');
+
+    const localizedBusy = formatDrawingOutcomeError(
+      { kind: 'busy', code: 'AI_BUSY', message: 'Rate limited' },
+      (key, params) => `${key}:${params?.['gm'] ?? ''}`,
+      'Vy',
+    );
+    expect(localizedBusy).toBe('teamwork.drawings.advisor.aiState.busy:Vy');
+  });
 });
 
 describe('Authenticated HTTP revision upload and header-only preview fetch', () => {
@@ -1134,9 +1382,20 @@ describe('Click-only @Vy (gm) IFC Readiness Advisor & DESIGN.md 1.1 compliance',
       expect(eff).not.toContain('drawingAdvisor');
     }
 
-    // Must wire tap-to-focus drawing from advisor
+    // Must wire tap-to-focus drawing from advisor and preserve metered results across list <-> detail
     expect(advisorSrc).toContain('onSelectDrawing');
+    expect(advisorSrc).toContain('cachedResultsByKey');
     expect(sheetSrc).toContain('handleFocusDrawingFromAdvisor');
+    expect(sheetSrc).toContain('advisorResultsByKey');
+
+    // Open-sheet auto-retry, modal error visibility, partial update diff, and live-detail edit gating
+    expect(sheetSrc).toContain('computeNextDrawingsQueueRetryAt');
+    expect(sheetSrc).toContain('prevOfflineRef');
+    expect(sheetSrc).toContain('approveError');
+    expect(sheetSrc).toContain("setApproveNote('')");
+    expect(sheetSrc).toContain('buildDrawingUpdatePayload');
+    expect(sheetSrc).toContain("detailSource !== 'live'");
+    expect(sheetSrc).toContain('outcomeUnknown: true');
 
     // DESIGN.md 1.1: no "Hỏi <coworker>" buttons or separate coworker chat drawers
     for (const src of [advisorSrc, sheetSrc]) {
