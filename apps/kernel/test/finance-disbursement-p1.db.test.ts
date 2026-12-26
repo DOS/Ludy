@@ -860,10 +860,12 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       ),
     ).rejects.toMatchObject({ code: 'DISBURSEMENT_CAP_EXCEEDED', status: 422 });
 
-    // Now reduce daily cap to 1,200,000 VND so batch1 + batch2 (2,000,000) > cap, while each alone (1,000,000) <= cap.
+    // Now reduce daily cap (and batch cap to keep daily >= batch) to 1,200,000 VND so batch1 + batch2 (2,000,000) > cap, while each alone (1,000,000) <= cap.
     await admin((c) =>
       c.query(
-        `UPDATE ludy_finance.disbursement_limit_policy SET max_daily_amount_vnd = 1200000 WHERE org_id = $1`,
+        `UPDATE ludy_finance.disbursement_limit_policy
+         SET max_batch_amount_vnd = 1200000, max_daily_amount_vnd = 1200000
+         WHERE org_id = $1`,
         [org.orgId],
       ),
     );
