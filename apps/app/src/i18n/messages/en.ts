@@ -68313,6 +68313,8 @@ export const en = {
       vatLabel: 'VAT ({rate}%)',
       grandTotalLabel: 'Grand total',
       estimatedDepositLabel: 'Estimated VietQR deposit ({percent}%)',
+      remainingBalanceLabel: 'Remaining balance after deposit',
+      depositServerVerifiedNote: 'Payable VietQR / Tingee deposit updates live and is verified server-side on submission.',
       selectPackagePrompt: 'Select a package above to view Subtotal, VAT, and Grand Total.',
       selectItemPromptMulti: 'Select at least one item above to view Subtotal, Discount, VAT, and Grand Total.',
     },

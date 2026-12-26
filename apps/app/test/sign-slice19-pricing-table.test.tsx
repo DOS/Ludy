@@ -7,7 +7,10 @@ import type { SignPricingTableConfig } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { CeremonyPricingTableField } from '../src/components/sign/ceremony-pricing-table-field.tsx';
+import {
+  CeremonyPricingTableField,
+  computePricingTableDepositBreakdown,
+} from '../src/components/sign/ceremony-pricing-table-field.tsx';
 import { PricingTableConfigEditor } from '../src/components/sign/pricing-table-config-editor.tsx';
 
 vi.mock('../src/lib/api.ts', () => ({
@@ -71,6 +74,10 @@ describe('eSign Slice 19 pricing table UI SSR (#7723)', () => {
     expect(html).toContain('1,400,000 VND');
     expect(html).toContain('15,400,000 VND');
     expect(html).toContain('4,620,000 VND');
+    expect(html).toContain('10,780,000 VND');
+    expect(html).toContain('data-testid="ceremony-pricing-deposit-breakdown-field-pt-1"');
+    expect(html).toContain('data-testid="ceremony-pricing-remaining-balance-field-pt-1"');
+    expect(html).toContain(en.sign.pricingTable.depositServerVerifiedNote);
     expect(html).toContain('tabular-nums');
   });
 
@@ -200,5 +207,41 @@ describe('eSign Slice 19 pricing table UI SSR (#7723)', () => {
     expect(html).toContain('1,260,000 VND');
     expect(html).toContain('13,860,000 VND');
     expect(html).toContain('6,930,000 VND');
+    expect(html).toContain('data-testid="ceremony-pricing-deposit-breakdown-field-pt-multi"');
+    expect(html).toContain('data-testid="ceremony-pricing-remaining-balance-field-pt-multi"');
+    expect(html).toContain(viCatalog.sign.pricingTable.depositServerVerifiedNote);
+  });
+
+  it('computes live deposit and remaining balance strictly with Decimal ROUND_HALF_UP (#13135)', () => {
+    expect(computePricingTableDepositBreakdown('15400000', 30)).toEqual({
+      depositAmount: '4620000',
+      remainingBalance: '10780000',
+      depositPercent: 30,
+    });
+    expect(computePricingTableDepositBreakdown('101', 15)).toEqual({
+      depositAmount: '15',
+      remainingBalance: '86',
+      depositPercent: 15,
+    });
+    expect(computePricingTableDepositBreakdown('105', 15)).toEqual({
+      depositAmount: '16',
+      remainingBalance: '89',
+      depositPercent: 15,
+    });
+    expect(computePricingTableDepositBreakdown('1', 50)).toEqual({
+      depositAmount: '1',
+      remainingBalance: '0',
+      depositPercent: 50,
+    });
+    expect(computePricingTableDepositBreakdown('5000000', 100)).toEqual({
+      depositAmount: '5000000',
+      remainingBalance: '0',
+      depositPercent: 100,
+    });
+    expect(computePricingTableDepositBreakdown('5000000', 0)).toBeNull();
+    expect(computePricingTableDepositBreakdown('5000000', null)).toBeNull();
+    expect(computePricingTableDepositBreakdown('5000000', 101)).toBeNull();
+    expect(computePricingTableDepositBreakdown('0', 30)).toBeNull();
+    expect(computePricingTableDepositBreakdown('invalid', 30)).toBeNull();
   });
 });

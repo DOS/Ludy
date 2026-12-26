@@ -178,6 +178,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #12738 (Slice 1C, graduated from Step 0 #12989): ludy_kernel.invite_org_id(uuid,text,boolean) graduated to EXEMPT below.
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination_secret_{put,drop} graduated to EXEMPT below.
   [
+    'ludy_kernel.org_active_storage_bytes()',
+    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053); sealed-context STABLE read-only sum of active tenant blob bytes via ctx_org_id() for RLS-independent commercial storage quota checks (#12738)',
+    { reason: '#12738 (Slice 1E RLS-independent org_active_storage_bytes definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone)',
+    'sealed-context STABLE read-only count of monthly sent and preparing direct-link eSign envelopes via ctx_org_id() only; never returns rows or PII and only runs inside Runtime-entitled sign.* commands for RLS-independent commercial eSign quota checks (#12738)',
+    { reason: '#12738 (Slice 1E RLS-independent org_monthly_sent_envelopes definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
     'ludy_crm.rep_mailbox_oauth_begin(text,text,text,integer)',
     'sealed-context definer storing a single-use short-TTL OAuth CSRF state and PKCE verifier in ludy_kernel.oauth_state for ctx_org_id and ctx_user_id (active org + editor member + CRM enabled checked inside Runtime command crm.rep_mailbox.oauth_begin) (#13111)',
     { reason: '#13111 (Wave J4 sales rep mailbox OAuth state begin definer, Step 1 PR pending)', expires: '2027-06-30' },
