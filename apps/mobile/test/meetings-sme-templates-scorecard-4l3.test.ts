@@ -21,7 +21,10 @@ import type { SharePort } from '../src/platform/share.ts';
 import { hasLoneSurrogate } from '../src/screens/meetings/hermes-unicode.ts';
 import type { DigestFacts, MeetingResults, MeetingTranscriptSegment } from '../src/screens/meetings/model.ts';
 import {
+  appendPendingMomentNote,
+  flushDraftIntoPendingNotes,
   MEETING_SUMMARY_TEMPLATES,
+  NOTES_APPEND_TEXT_MAX,
   NOTES_BODY_MAX,
 } from '../src/screens/meetings/recording-model.ts';
 import {
@@ -42,13 +45,17 @@ import {
   countCodePoints,
   foldVietnameseAscii,
   formatCallScorecardShareText,
+  parseSmeScaffoldSections,
+  prefillCueIntoNoteDraft,
   readScorecardLinksFromQueryClient,
   recommendSmeQuickTemplate,
+  SCORECARD_ALL_CRITERION_IDS,
   scrubExecutiveShareLine,
   scrubExecutiveShareText,
   selectDefaultScorecardRubric,
   subscribeScorecardLinksCache,
   SME_QUICK_TEMPLATES,
+  type ScorecardManualOverride,
   type SmeQuickTemplateId,
 } from '../src/screens/meetings/sme-templates-scorecard-model.ts';
 
@@ -2058,5 +2065,194 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       (el) => el.props.testID === 'scorecard-coaching-note-input',
     );
     expect(noteAfterFailedReconnect?.props.value).toBe('Ghi chú chưa kịp đồng bộ khi mạng rớt');
+  });
+
+  it('keeps multi-line SME scaffold separate from live noteDraft, supports all 15 criterion overrides, survives unrelated concurrent eviction on load, surfaces null-save errors, and avoids rubric substring false positives', async () => {
+    // 1. Multi-line scaffold stays structured in activeSmeScaffoldDraft; noteDraft stays clean
+    // so 1-tap moment bookmarks and Stop flush never swallow or save blank template prompts.
+    const scaffold = buildSmeTemplateNoteScaffold({
+      existingDraft: '',
+      templateId: 'sales_b2b_discovery',
+      locale: 'vi',
+      maxChars: NOTES_APPEND_TEXT_MAX,
+    });
+    const sections = parseSmeScaffoldSections(scaffold.draft);
+    expect(sections).toHaveLength(1);
+    expect(sections[0]?.heading).toContain('Khảo sát B2B');
+    expect(sections[0]?.cues.length).toBeGreaterThanOrEqual(4);
+
+    // Start recording with scaffold isolated -> noteDraft is '' (not polluted with blank scaffold)
+    const liveNoteDraftAtStart = '';
+    const bookmark = appendPendingMomentNote([], {
+      durationMs: 12_000,
+      tag: 'decision',
+      locale: 'vi',
+      draftText: liveNoteDraftAtStart,
+    });
+    expect(bookmark.ok).toBe(true);
+    if (bookmark.ok) {
+      expect(bookmark.includedDraft).toBe(false);
+      expect(bookmark.note.text).not.toContain('[Khung ghi chú');
+    }
+    const flushedOnStopWithoutEdit = flushDraftIntoPendingNotes([], liveNoteDraftAtStart, 25_000);
+    expect(flushedOnStopWithoutEdit).toHaveLength(0);
+
+    // Tapping a single cue prefills ONLY that cue into noteDraft
+    const prefilled = prefillCueIntoNoteDraft('', sections[0]!.cues[0]!, NOTES_APPEND_TEXT_MAX);
+    expect(prefilled).toContain('Nhu cầu');
+    expect(prefilled).not.toContain('\n');
+
+    // Static check that RecordMeetingScreen keeps activeSmeScaffoldDraft isolated from carriedDraft
+    const recordScreenSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/meetings/RecordMeetingScreen.tsx'),
+      'utf8',
+    );
+    expect(recordScreenSrc).toContain('setActiveSmeScaffoldDraft(preInsertedDraft)');
+    expect(recordScreenSrc).toContain('testID="live-sme-scaffold-card"');
+    expect(recordScreenSrc).toContain('setRehydratedFromOffline(carriedNotes.length > 0 || recoveredDraft.length > 0)');
+
+    // 2. selectDefaultScorecardRubric uses whole-phrase matching: "Kiểm kê kho trống" must NOT match "ho tro"
+    expect(selectDefaultScorecardRubric({ title: 'Kiểm kê kho trống' }).rubricId).toBe('general');
+
+    // 3. All 15 unique criterion IDs across the 3 rubrics round-trip cleanly through offline cache
+    expect(SCORECARD_ALL_CRITERION_IDS.length).toBe(15);
+    const allFifteenOverrides: Record<string, ScorecardManualOverride> = {};
+    for (let i = 0; i < SCORECARD_ALL_CRITERION_IDS.length; i += 1) {
+      allFifteenOverrides[SCORECARD_ALL_CRITERION_IDS[i]!] = i % 2 === 0 ? 'pass' : 'needs_work';
+    }
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:fifteen',
+      rubricId: 'sales_bant_vn',
+      overrides: allFifteenOverrides,
+      coachingNote: 'Đủ 15 tiêu chí',
+      savedAt: Date.now(),
+    });
+    const loadedFifteen = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:fifteen',
+    });
+    expect(Object.keys(loadedFifteen?.overrides ?? {})).toHaveLength(15);
+    for (const id of SCORECARD_ALL_CRITERION_IDS) {
+      expect(loadedFifteen?.overrides[id]).toBe(allFifteenOverrides[id]);
+    }
+
+    // 4. Queued loadMeetingScorecard(MEETING_1) survives an overlapping unrelated evictMeeting(MEETING_2)
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_2,
+      transcriptSignature: 'text:1:m2',
+      rubricId: 'general',
+      overrides: { purpose_agenda: 'pass' },
+      coachingNote: 'Sẽ bị xóa',
+      savedAt: Date.now(),
+    });
+    const [m1Loaded] = await Promise.all([
+      cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_1,
+        transcriptSignature: 'text:1:fifteen',
+      }),
+      cache.evictMeeting({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_2,
+      }),
+    ]);
+    expect(m1Loaded?.coachingNote).toBe('Đủ 15 tiêu chí');
+
+    // 5. Card surfaces an error banner and preserves dirty retry when saveMeetingScorecard resolves null
+    // for non-empty content, while treating explicit clear (empty content -> null) as success.
+    let failSaveNull = true;
+    const fakeCache = {
+      ...cache,
+      saveMeetingScorecard: vi.fn(async (params: Parameters<typeof cache.saveMeetingScorecard>[0]) => {
+        if (failSaveNull) return null;
+        return cache.saveMeetingScorecard(params);
+      }),
+    };
+    const sharePort: SharePort = {
+      copyText: vi.fn(async () => true),
+      shareText: vi.fn(async () => 'shared' as const),
+    };
+    const cardProps = {
+      meetingId: MEETING_1,
+      meetingTitle: 'Khảo sát B2B',
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      role: 'member' as const,
+      locale: 'vi' as const,
+      transcriptSegments: [
+        {
+          id: '00000000-0000-4000-8000-000000000777',
+          speakerLabel: 'Sales',
+          text: 'Nhu cầu khách là đồng bộ đơn hàng.',
+          startSeconds: 5,
+          endSeconds: 10,
+          stage: 'published' as const,
+          corrected: false,
+          source: 'ludy' as const,
+        },
+      ],
+      results: null,
+      transcriptSignature: 'text:1:fifteen',
+      transcriptLoading: false,
+      isReadOnly: false,
+      accessRevoked: false,
+      sharePort,
+      scorecardCache: fakeCache,
+    };
+    resetHookDriver();
+    let cardTree = renderWithDriver(MobileCallScorecardCard, cardProps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    cardTree = renderWithDriver(MobileCallScorecardCard, cardProps);
+
+    const [noteInput] = findElements(
+      cardTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    (noteInput!.props.onChangeText as (v: string) => void)('Ghi chú cần báo lỗi nếu lưu null');
+    cardTree = renderWithDriver(MobileCallScorecardCard, cardProps);
+
+    const [saveBtn] = findElements(
+      cardTree,
+      (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Lưu ghi chú',
+    );
+    (saveBtn!.props.onPress as () => void)();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    cardTree = renderWithDriver(MobileCallScorecardCard, cardProps);
+
+    const dangerBanners = findElements(
+      cardTree,
+      (el) => el.type === uiStubs.Banner && el.props.tone === 'danger',
+    );
+    expect(dangerBanners.length).toBeGreaterThanOrEqual(1);
+
+    // Unmount retry flushes dirty note once storage recovers
+    failSaveNull = false;
+    resetHookDriver();
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    const persistedAfterRetry = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:fifteen',
+    });
+    expect(persistedAfterRetry?.coachingNote).toBe('Ghi chú cần báo lỗi nếu lưu null');
   });
 });

@@ -505,6 +505,10 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       transcriptSignature && transcriptSignature !== 'none'
         ? transcriptSignature
         : (loadedSignatureRef.current ?? transcriptSignature);
+    const hasNonEmptyContent =
+      nextRubricId !== null ||
+      Object.keys(nextOverrides).length > 0 ||
+      nextNote.trim().length > 0;
 
     void activeCache
       .saveMeetingScorecard({
@@ -532,10 +536,22 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
         ) {
           return;
         }
+        if (!savedEntry && hasNonEmptyContent) {
+          dirtyNoteRef.current = true;
+          dirtyMeetingsEpochRef.current = readMeetingsEpoch();
+          dirtyCacheEpochRef.current = activeCache.epoch();
+          setSaveFeedback({
+            tone: 'danger',
+            text: isEn
+              ? 'Could not save offline right now.'
+              : 'Chưa lưu được bản ghi ngoại tuyến lúc này.',
+          });
+          return;
+        }
         if (savedEntry && savedEntry.transcriptSignature && savedEntry.transcriptSignature !== 'none') {
           loadedSignatureRef.current = savedEntry.transcriptSignature;
         }
-        if (announceSaved && savedEntry) {
+        if (announceSaved) {
           setSaveFeedback({
             tone: 'info',
             text: isEn
@@ -551,6 +567,11 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           saveSeqRef.current !== seq
         ) {
           return;
+        }
+        if (hasNonEmptyContent) {
+          dirtyNoteRef.current = true;
+          dirtyMeetingsEpochRef.current = readMeetingsEpoch();
+          dirtyCacheEpochRef.current = activeCache.epoch();
         }
         setSaveFeedback({
           tone: 'danger',

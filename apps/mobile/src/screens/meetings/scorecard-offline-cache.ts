@@ -13,6 +13,7 @@ import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   isScorecardRubricId,
   sanitizeMultilineHermesText,
+  SCORECARD_ALL_CRITERION_IDS,
   scrubExecutiveShareLine,
   scrubExecutiveShareText,
   truncateCodePointsSafe,
@@ -35,7 +36,7 @@ export const SCORECARD_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const SCORECARD_CACHE_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 const MAX_SIGNATURE_LEN = 160;
-const MAX_OVERRIDE_KEYS = 10;
+const MAX_OVERRIDE_KEYS = Math.max(16, SCORECARD_ALL_CRITERION_IDS.length);
 const MAX_SHARE_TEXT_LEN = 1200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -861,12 +862,16 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
       }
       const userId = params.userId;
       const expectedSig = normalizeSignature(params.transcriptSignature);
-      const startEpoch = clearEpoch;
       const nowMs =
         typeof params.now === 'number' && Number.isFinite(params.now) ? params.now : Date.now();
 
       return serialize(async () => {
-        if (clearEpoch !== startEpoch) return null;
+        // Operations are already serialized: never short-circuit on an unrelated earlier
+        // `evictMeeting` epoch bump (if this scope or meeting was cleared/evicted, `loadUnlocked`
+        // naturally sees the updated state). Capture `opEpoch` inside the serialized turn so any
+        // concurrent clear/evict arriving while an internal restamp/redaction write awaits KV
+        // still fences out that write.
+        const opEpoch = clearEpoch;
         const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId, nowMs);
         if (!existing) return null;
         const entry = existing.meetings[meetingId];
@@ -896,7 +901,7 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
               weeklySummary: existing.weeklySummary,
               meetings: nextMeetings,
             },
-            { expectedEpoch: startEpoch },
+            { expectedEpoch: opEpoch },
           );
           return restamped;
         }
@@ -915,7 +920,7 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
               weeklySummary: existing.weeklySummary,
               meetings: nextMeetings,
             },
-            { expectedEpoch: startEpoch },
+            { expectedEpoch: opEpoch },
           );
           return null;
         }

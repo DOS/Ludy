@@ -59,6 +59,8 @@ import {
   buildSmeTemplateNoteScaffold,
   countCodePoints,
   getSmeQuickTemplate,
+  parseSmeScaffoldSections,
+  prefillCueIntoNoteDraft,
   smeQuickTemplateLabel,
   truncateCodePointsSafe,
   type SmeQuickTemplateId,
@@ -372,6 +374,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [preStartScaffoldDraft, setPreStartScaffoldDraft] = useState('');
   const preStartScaffoldDraftRef = useRef(preStartScaffoldDraft);
   preStartScaffoldDraftRef.current = preStartScaffoldDraft;
+  const [activeSmeScaffoldDraft, setActiveSmeScaffoldDraft] = useState('');
+  const activeSmeScaffoldSections = useMemo(
+    () => parseSmeScaffoldSections(activeSmeScaffoldDraft),
+    [activeSmeScaffoldDraft],
+  );
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | null>(null);
@@ -673,6 +680,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setMomentFeedback(null);
     preStartScaffoldDraftRef.current = '';
     setPreStartScaffoldDraft('');
+    setActiveSmeScaffoldDraft('');
     setSmeScaffoldFeedback(null);
     setSelectedSmeTemplateId(null);
     setLiveNotesFilter('all');
@@ -1016,6 +1024,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
     setSelectedSmeTemplateId(null);
     setSmeScaffoldFeedback(null);
+    setActiveSmeScaffoldDraft('');
     setSelectedProjectId(null);
     setSelectedPartyId(null);
     noteDraftRef.current = '';
@@ -1382,12 +1391,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         recoveredOfflineNotes !== null && recoveredCarryoverAccepted
           ? recoveredOfflineNotes.draftText
           : '';
-      const carriedDraft =
-        recoveredDraft.length > 0 && preInsertedDraft.trim().length > 0
-          ? recoveredDraft.includes(preInsertedDraft.trim())
-            ? truncateCodePointsSafe(recoveredDraft, NOTES_APPEND_TEXT_MAX)
-            : truncateCodePointsSafe(`${recoveredDraft}\n\n${preInsertedDraft}`, NOTES_APPEND_TEXT_MAX)
-          : truncateCodePointsSafe(recoveredDraft || preInsertedDraft, NOTES_APPEND_TEXT_MAX);
+      // Keep the multi-line SME scaffold in its own checklist state during recording so
+      // single-line quick-note sanitization, 1-tap bookmarks, and Stop flush never flatten,
+      // swallow, or save unedited blank template prompts as meeting notes.
+      const carriedDraft = truncateCodePointsSafe(recoveredDraft, NOTES_APPEND_TEXT_MAX);
       const startedAtMs = Date.now();
       localNotesMutationSeqRef.current += 1;
       rehydrateReqSeqRef.current += 1;
@@ -1414,6 +1421,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       };
       activeStore.set(nextActiveMeta);
       setConsentConfirmed(false);
+      setActiveSmeScaffoldDraft(preInsertedDraft);
       preStartScaffoldDraftRef.current = '';
       setPreStartScaffoldDraft('');
       setSmeScaffoldFeedback(null);
@@ -1532,6 +1540,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setMomentFeedback(null);
     preStartScaffoldDraftRef.current = '';
     setPreStartScaffoldDraft('');
+    setActiveSmeScaffoldDraft('');
     setSmeScaffoldFeedback(null);
     setSelectedSmeTemplateId(null);
     setLiveNotesFilter('all');
@@ -1859,6 +1868,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (mountedRef.current) {
       discardConfirmRef.current = null;
       setConfirmingDiscard(false);
+      setActiveSmeScaffoldDraft('');
       noteDraftRef.current = '';
       setNoteDraft('');
       setNoteError(null);
@@ -2456,8 +2466,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       tone: outcome.truncated ? 'warn' : 'info',
       text:
         locale === 'en'
-          ? `Inserted "${label}" note scaffold into draft notes.`
-          : `Đã chèn khung ghi chú "${label}" vào bản nháp (tự mang vào khi bắt đầu ghi âm).`,
+          ? `Prepared "${label}" multi-line note checklist for recording.`
+          : `Đã chuẩn bị khung ghi chú "${label}" (hiển thị dạng danh sách gợi ý khi ghi âm).`,
     });
   }
 
@@ -2719,6 +2729,99 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           </Text>
 
           <Body tone="muted">{t('meetings.record.lockScreenHint')}</Body>
+
+          {activeSmeScaffoldSections.length > 0 ? (
+            <View
+              testID="live-sme-scaffold-card"
+              style={{
+                borderWidth: 1,
+                borderColor: palette.border,
+                borderRadius: 12,
+                padding: 12,
+                backgroundColor: palette.background,
+                gap: 8,
+              }}
+            >
+              <View style={styles.row}>
+                <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                  {locale === 'en'
+                    ? 'SME Note Checklist (tap a cue to fill)'
+                    : 'Khung ghi chú nhanh (chạm mục để điền)'}
+                </Text>
+                <Pressable
+                  testID="live-sme-scaffold-dismiss"
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    locale === 'en'
+                      ? 'Dismiss SME note checklist'
+                      : 'Ẩn khung ghi chú nhanh'
+                  }
+                  onPress={() => setActiveSmeScaffoldDraft('')}
+                  style={{
+                    minHeight: 48,
+                    minWidth: 48,
+                    paddingHorizontal: 10,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: palette.border,
+                    backgroundColor: palette.surface,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                    {locale === 'en' ? 'Hide' : 'Ẩn khung'}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {activeSmeScaffoldSections.map((section, sIdx) => (
+                <View key={`${section.heading}-${sIdx}`} style={{ gap: 6 }}>
+                  {section.heading ? (
+                    <Text style={[styles.meta, { color: palette.primary, fontWeight: '700' }]}>
+                      {section.heading}
+                    </Text>
+                  ) : null}
+                  {section.cues.map((cue, cIdx) => (
+                    <Pressable
+                      key={`${sIdx}-${cIdx}`}
+                      testID={`live-sme-scaffold-cue-${sIdx}-${cIdx}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        locale === 'en'
+                          ? `Prefill note cue: ${cue}`
+                          : `Điền gợi ý vào ô ghi chú: ${cue}`
+                      }
+                      disabled={busyAction !== null || !activeMetaHere}
+                      onPress={() =>
+                        handleChangeNoteDraft(
+                          prefillCueIntoNoteDraft(
+                            noteDraftRef.current,
+                            cue,
+                            NOTES_APPEND_TEXT_MAX,
+                          ),
+                        )
+                      }
+                      style={{
+                        minHeight: 48,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: palette.border,
+                        backgroundColor: palette.surface,
+                        paddingHorizontal: 12,
+                        paddingVertical: 10,
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, color: palette.text }}>
+                        {`- ${cue}`}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ))}
+            </View>
+          ) : null}
 
           {renderLiveRecordingNotesPanel({
             palette,

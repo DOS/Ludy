@@ -803,6 +803,59 @@ export function buildSmeTemplateNoteScaffold(input: {
   };
 }
 
+export interface ParsedSmeScaffoldSection {
+  readonly heading: string;
+  readonly cues: readonly string[];
+}
+
+/**
+ * Parses a multi-line SME scaffold draft (built by `buildSmeTemplateNoteScaffold`) into
+ * structured heading + cue lists so the live recording screen can display them as a clean
+ * multi-line checklist without flattening newlines into the single-line quick-note input.
+ */
+export function parseSmeScaffoldSections(rawDraft: string | null | undefined): ParsedSmeScaffoldSection[] {
+  const cleaned = sanitizeMultilineHermesText(rawDraft ?? '').trim();
+  if (!cleaned) return [];
+  const lines = cleaned.split('\n');
+  const sections: { heading: string; cues: string[] }[] = [];
+  let current: { heading: string; cues: string[] } | null = null;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      current = { heading: line.slice(1, -1).trim(), cues: [] };
+      sections.push(current);
+      continue;
+    }
+    const cueText = line.startsWith('- ') ? line.slice(2).trim() : line;
+    if (!cueText) continue;
+    if (!current) {
+      current = { heading: '', cues: [] };
+      sections.push(current);
+    }
+    current.cues.push(cueText);
+  }
+  return sections.filter((s) => s.cues.length > 0);
+}
+
+/**
+ * Prefills a single selected scaffold cue into the live single-line quick-note draft so the user
+ * can fill in a real note without unedited blank template prompts polluting bookmarks or Stop flush.
+ */
+export function prefillCueIntoNoteDraft(
+  existingDraft: string | null | undefined,
+  cueLine: string,
+  maxChars: number,
+): string {
+  const cleanCue = sanitizeHermesDisplayLine(cueLine).replace(/^-\s*/, '').trim();
+  const prefix = cleanCue ? `${cleanCue} ` : '';
+  const current = sanitizeHermesDisplayLine(existingDraft ?? '').trim();
+  if (!prefix) return truncateCodePointsSafe(current, maxChars);
+  if (!current) return truncateCodePointsSafe(prefix, maxChars);
+  if (current.includes(cleanCue)) return truncateCodePointsSafe(current, maxChars);
+  return truncateCodePointsSafe(`${current} · ${prefix}`, maxChars);
+}
+
 // ---------------------------------------------------------------------------
 // 2. 60-Second SME Owner Weekly Executive Summary (from DigestFacts)
 // ---------------------------------------------------------------------------
@@ -1587,6 +1640,12 @@ const SCORECARD_RUBRICS: Readonly<Record<ScorecardRubricId, ScorecardRubricDefin
   },
 };
 
+export const SCORECARD_ALL_CRITERION_IDS: readonly string[] = Array.from(
+  new Set(
+    SCORECARD_RUBRIC_IDS.flatMap((id) => SCORECARD_RUBRICS[id].criteria.map((c) => c.id)),
+  ),
+);
+
 export function isScorecardRubricId(raw: unknown): raw is ScorecardRubricId {
   return raw === 'sales_bant_vn' || raw === 'cs_renewal' || raw === 'general';
 }
@@ -1637,8 +1696,8 @@ export function selectDefaultScorecardRubric(input: {
     'proposal',
   ];
 
-  const isCsTitle = csCues.some((cue) => foldedTitle.includes(cue));
-  const isSalesTitle = salesCues.some((cue) => foldedTitle.includes(cue));
+  const isCsTitle = csCues.some((cue) => containsWholePhrase(foldedTitle, cue));
+  const isSalesTitle = salesCues.some((cue) => containsWholePhrase(foldedTitle, cue));
 
   if (isCsTitle && !hasDealLink) {
     return { rubricId: 'cs_renewal', reason: 'title_cs' };
