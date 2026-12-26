@@ -7358,6 +7358,11 @@ export const personalDataErase = defineCommand({
            AND operator_note IS NOT NULL`.execute(ctx.trx);
       clearedEmailSubNotes += Number(clearedCpResult.numAffectedRows ?? 0);
       await ctx.trx
+        .deleteFrom('ludy_email.journey_enrollment')
+        .where('org_id', '=', ctx.orgId)
+        .where('contact_point_id', 'in', cpIds)
+        .execute();
+      await ctx.trx
         .deleteFrom('ludy_email.sequence_enrollment')
         .where('org_id', '=', ctx.orgId)
         .where('contact_point_id', 'in', cpIds)

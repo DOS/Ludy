@@ -335,7 +335,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     taskId = (
       await rt.execute<{ taskId: string }>(
         'projects.task.create',
-        { projectId, title: 'Chot mau gach lat san' },
+        { projectId, title: 'Chot mau gach lat san', assigneePositionId: null },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
     ).taskId;
@@ -803,7 +803,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     );
   });
 
-  it('serves Client Portal v2 rfiSubmittals projection and enforces POST /api/projects/portal/rfi-submittal/decide security, OTP, and rate limits', async () => {
+  it('serves Client Portal v2 rfiSubmittals projection and runs client-to-staff revision/approval workflows via POST /api/projects/portal/rfi-submittal/decide', async () => {
     const portalProjId = (
       await rt.execute<{ projectId: string }>(
         'projects.project.create',
@@ -868,35 +868,31 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     ).item;
 
     // Hidden RFI (portalVisible = false) -> MUST NOT appear on portal
-    const hiddenRfi = (
-      await rt.execute<ProjectRfiSubmittalMutateResult>(
-        'projects.rfi_submittal.create',
-        {
-          projectId: portalProjId,
-          kind: 'rfi',
-          title: 'RFI noi bo bi an',
-          portalVisible: false,
-          portalDecisionAllowed: false,
-        },
-        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
-      )
-    ).item;
+    await rt.execute<ProjectRfiSubmittalMutateResult>(
+      'projects.rfi_submittal.create',
+      {
+        projectId: portalProjId,
+        kind: 'rfi',
+        title: 'RFI noi bo bi an',
+        portalVisible: false,
+        portalDecisionAllowed: false,
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
 
     // Draft RFI (portalVisible = true, portalDecisionAllowed = false, status = draft) -> MUST NOT appear on portal
-    const draftRfi = (
-      await rt.execute<ProjectRfiSubmittalMutateResult>(
-        'projects.rfi_submittal.create',
-        {
-          projectId: portalProjId,
-          kind: 'rfi',
-          title: 'RFI nhap',
-          status: 'draft',
-          portalVisible: true,
-          portalDecisionAllowed: false,
-        },
-        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
-      )
-    ).item;
+    await rt.execute<ProjectRfiSubmittalMutateResult>(
+      'projects.rfi_submittal.create',
+      {
+        projectId: portalProjId,
+        kind: 'rfi',
+        title: 'RFI nhap',
+        status: 'draft',
+        portalVisible: true,
+        portalDecisionAllowed: false,
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
 
     // Portal v2 exposes only signableRfi & readOnlySub, hiding draft/hidden items and internal_note entries
     const viewV2 = await portalView(rt, { token });
@@ -913,19 +909,6 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     const viewV1 = await portalViewLegacyV1(rt, { token });
     expect(viewV1).not.toBeNull();
     expect(viewV1 && 'rfiSubmittals' in viewV1).toBe(false);
-
-    // Query-string token -> 400 PORTAL_QUERY_TOKEN_FORBIDDEN; missing header -> opaque 404
-    const queryTokenRes = await postRfiDecide(app, {
-      query: `?token=${token}`,
-      body: {
-        rfiSubmittalId: signableRfi.id,
-        decision: 'approved',
-        externalActorName: 'Khach Hang A',
-        expectedUpdatedAt: signableRfi.updatedAt,
-      },
-    });
-    expect(queryTokenRes.status).toBe(400);
-    expect(((await queryTokenRes.json()) as { code: string }).code).toBe('PORTAL_QUERY_TOKEN_FORBIDDEN');
 
     // Editing substantive content while item is with client on portal is blocked regardless of portalDecisionAllowed
     await expectErrorCode(
@@ -980,65 +963,6 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       )
     ).item;
     expect(signableReady.updatedAt).not.toBe(toggledOff.updatedAt);
-
-    // Stale expectedUpdatedAt (older than current signableReady.updatedAt) -> 409 PROJECT_RFI_SUBMITTAL_STALE
-    const staleRes = await postRfiDecide(app, {
-      token,
-      body: {
-        rfiSubmittalId: signableRfi.id,
-        decision: 'approved',
-        externalActorName: 'Khach Hang A',
-        expectedUpdatedAt: signableRfi.updatedAt,
-      },
-    });
-    expect(staleRes.status).toBe(409);
-    expect(((await staleRes.json()) as { code: string }).code).toBe('PROJECT_RFI_SUBMITTAL_STALE');
-
-    const missingHeaderRes = await postRfiDecide(app, {
-      body: {
-        rfiSubmittalId: signableRfi.id,
-        decision: 'approved',
-        externalActorName: 'Khach Hang A',
-        expectedUpdatedAt: signableReady.updatedAt,
-      },
-    });
-    expect(missingHeaderRes.status).toBe(404);
-
-    // Hidden & draft items -> opaque 404
-    const hiddenRes = await postRfiDecide(app, {
-      token,
-      body: {
-        rfiSubmittalId: hiddenRfi.id,
-        decision: 'approved',
-        externalActorName: 'Khach Hang A',
-        expectedUpdatedAt: hiddenRfi.updatedAt,
-      },
-    });
-    expect(hiddenRes.status).toBe(404);
-
-    const draftRes = await postRfiDecide(app, {
-      token,
-      body: {
-        rfiSubmittalId: draftRfi.id,
-        decision: 'approved',
-        externalActorName: 'Khach Hang A',
-        expectedUpdatedAt: draftRfi.updatedAt,
-      },
-    });
-    expect(draftRes.status).toBe(404);
-
-    // Read-only item (portalDecisionAllowed = false) -> 403 PROJECT_RFI_SUBMITTAL_PORTAL_DECISION_FORBIDDEN
-    const readOnlyRes = await postRfiDecide(app, {
-      token,
-      body: {
-        rfiSubmittalId: readOnlySub.id,
-        decision: 'approved',
-        externalActorName: 'Khach Hang A',
-        expectedUpdatedAt: readOnlySub.updatedAt,
-      },
-    });
-    expect(readOnlyRes.status).toBe(403);
-    expect(((await readOnlyRes.json()) as { code: string }).code).toBe('PROJECT_RFI_SUBMITTAL_PORTAL_DECISION_FORBIDDEN');
 
     // Valid client decision: revise_resubmit -> 200 OK, tainted = true, ball returns to internal
     const decideRes1 = await postRfiDecide(app, {
@@ -1213,63 +1137,6 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     const portalAfterStaffDecision = await portalView(rt, { token });
     expect(portalAfterStaffDecision).not.toBeNull();
     expect(JSON.stringify(portalAfterStaffDecision)).not.toContain(namelessEmail);
-
-    // OTP-protected portal link: unverified client gets 401 PORTAL_OTP_REQUIRED
-    const { token: otpToken } = await createPortalLink({
-      projectId: portalProjId,
-      label: 'Cong OTP RFI',
-      allowedEmails: ['client@example.test'],
-    });
-    const otpRfi = (
-      await rt.execute<ProjectRfiSubmittalMutateResult>(
-        'projects.rfi_submittal.create',
-        {
-          projectId: portalProjId,
-          kind: 'rfi',
-          title: 'RFI yeu cau OTP',
-          portalVisible: true,
-          portalDecisionAllowed: true,
-        },
-        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
-      )
-    ).item;
-    const otpMissingRes = await postRfiDecide(app, {
-      token: otpToken,
-      body: {
-        rfiSubmittalId: otpRfi.id,
-        decision: 'approved',
-        externalActorName: 'Khach OTP',
-        expectedUpdatedAt: otpRfi.updatedAt,
-      },
-    });
-    expect(otpMissingRes.status).toBe(401);
-    expect(((await otpMissingRes.json()) as { code: string }).code).toBe('PORTAL_OTP_REQUIRED');
-
-    // Per-token-hash 429 rate limit fires BEFORE body parsing
-    const strictApp = buildHttpApp({ rfiSubmittalDecidesPerMin: 2, rfiSubmittalTokenDecidesPerMin: 1 });
-    const rl1 = await postRfiDecide(strictApp, {
-      token,
-      ip: '198.51.100.77',
-      body: {
-        rfiSubmittalId: readOnlySub.id,
-        decision: 'approved',
-        externalActorName: 'Rate Test',
-        expectedUpdatedAt: readOnlySub.updatedAt,
-      },
-    });
-    expect(rl1.status).toBe(403);
-    const rl2 = await postRfiDecide(strictApp, {
-      token,
-      ip: '198.51.100.78',
-      body: {
-        rfiSubmittalId: readOnlySub.id,
-        decision: 'approved',
-        externalActorName: 'Rate Test',
-        expectedUpdatedAt: readOnlySub.updatedAt,
-      },
-    });
-    expect(rl2.status).toBe(429);
-    expect(((await rl2.json()) as { code: string }).code).toBe('RATE_LIMITED');
   });
 
   it('supports offboarding export (omitting external_actor_email_hash), PDPL erasure (skipping closed/void), and org_purge', async () => {

@@ -467,17 +467,18 @@ CREATE TABLE IF NOT EXISTS ludy_projects.project_rfi_submittal_entry (
   CONSTRAINT project_rfi_submittal_entry_rfi_fk
     FOREIGN KEY (org_id, project_id, rfi_submittal_id)
     REFERENCES ludy_projects.project_rfi_submittal (org_id, project_id, id)
-    ON DELETE RESTRICT
+    ON DELETE CASCADE
 );
 
 -- G3 covering btree composite FK index for both (org_id, project_id) and (org_id, project_id, rfi_submittal_id)
 CREATE INDEX IF NOT EXISTS project_rfi_submittal_entry_rfi_idx
   ON ludy_projects.project_rfi_submittal_entry (org_id, project_id, rfi_submittal_id, created_at ASC, id ASC);
 
-SELECT ludy_kernel.apply_tenant_rls('ludy_projects.project_rfi_submittal_entry');
+SELECT ludy_kernel.apply_tenant_rls('ludy_projects.project_rfi_submittal_entry', true);
 ALTER TABLE ludy_projects.project_rfi_submittal_entry FORCE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE ludy_projects.project_rfi_submittal_entry FROM PUBLIC;
+REVOKE UPDATE, DELETE ON TABLE ludy_projects.project_rfi_submittal_entry FROM ludy_tenant;
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
@@ -517,14 +518,20 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    IF pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
-       AND ludy_kernel.ctx_actor_type() = 'system'
-       AND ludy_kernel.ctx_org_id() = OLD.org_id
-       AND EXISTS (
-         SELECT 1
-         FROM ludy_kernel.tenant t
-         WHERE t.org_id = OLD.org_id
-           AND t.status = 'offboarding'
+    -- Allow genuine org_purge or RI ON DELETE CASCADE from deleting a mutable parent
+    -- (closed/void parents are blocked at depth 1 by project_rfi_submittal_immutable;
+    -- direct deletes on project_rfi_submittal_entry run at depth 1 and are refused).
+    IF pg_catalog.pg_trigger_depth() > 1
+       OR (
+         pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+         AND ludy_kernel.ctx_actor_type() = 'system'
+         AND ludy_kernel.ctx_org_id() = OLD.org_id
+         AND EXISTS (
+           SELECT 1
+           FROM ludy_kernel.tenant t
+           WHERE t.org_id = OLD.org_id
+             AND t.status = 'offboarding'
+         )
        )
     THEN
       RETURN OLD;
@@ -2842,12 +2849,12 @@ GRANT EXECUTE ON FUNCTION ludy_projects.portal_link_open_v2(text, text) TO ludy_
 
 -- ---------------------------------------------------------------------------
 -- 5. Restate ludy_kernel.org_purge(integer) verbatim from
---    20270610030000_ludy_social_flash_sales_restock_waitlist.sql adding
+--    20270610110000_ludy_email_customer_journeys.sql adding
 --    ludy_projects.project_rfi_submittal_entry and
 --    ludy_projects.project_rfi_submittal in FK-safe order ahead of
 --    project_drawings, project_milestone, project, and ludy_kernel.task.
 -- ---------------------------------------------------------------------------
--- migration-lint: cross-module #13145 org_purge restates the full cross-module table list from 20270610100000_ludy_kernel_member_coworker_attachment.sql adding ludy_projects.project_rfi_submittal_entry and ludy_projects.project_rfi_submittal ahead of project_drawings, project_milestone, project, and ludy_kernel.task
+-- migration-lint: cross-module #13145 org_purge restates the full cross-module table list from 20270610110000_ludy_email_customer_journeys.sql adding ludy_projects.project_rfi_submittal_entry and ludy_projects.project_rfi_submittal ahead of project_drawings, project_milestone, project, and ludy_kernel.task
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -2886,6 +2893,7 @@ DECLARE
     'ludy_email.provider_event_pending', 'ludy_email.provider_account_secret', 'ludy_email.provider_account',
     'ludy_email.webhook_delivery', 'ludy_email.webhook_endpoint',
     'ludy_email.api_daily_usage',
+    'ludy_email.journey_step_log', 'ludy_email.journey_enrollment', 'ludy_email.journey',
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',
     'ludy_email.signup_form', 'ludy_email.topic',
     'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',

@@ -1385,27 +1385,27 @@ export async function portalRfiSubmittalDecide(
         .digest('hex')
     : null;
 
-  const res = await runtime.orgless(async (db) =>
-    db.transaction().execute(async (trx) => {
-      await sql`
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlRfiSubmittalDecideRow | null }>`
+      WITH _cfg AS MATERIALIZED (
         SELECT pg_catalog.set_config(
           'ludy.portal_rfi_expected_updated_at',
           ${input.data.expectedUpdatedAt},
           true
-        )`.execute(trx);
-      const { rows } = await sql<{ result: SqlRfiSubmittalDecideRow | null }>`
-        SELECT ludy_projects.portal_rfi_submittal_decide(
-          ${tokenHash},
-          ${input.data.rfiSubmittalId}::uuid,
-          ${input.data.decision},
-          ${input.data.externalActorName},
-          ${input.data.note ?? null},
-          ${verified?.emailHash ?? null},
-          ${externalActorEmailHash}
-        ) AS result`.execute(trx);
-      return rows[0]?.result ?? null;
-    }),
-  );
+        )
+      )
+      SELECT ludy_projects.portal_rfi_submittal_decide(
+        ${tokenHash},
+        ${input.data.rfiSubmittalId}::uuid,
+        ${input.data.decision},
+        ${input.data.externalActorName},
+        ${input.data.note ?? null},
+        ${verified?.emailHash ?? null},
+        ${externalActorEmailHash}
+      ) AS result
+      FROM _cfg`.execute(db);
+    return rows[0]?.result ?? null;
+  });
 
   if (!res) return { status: 'not_found' };
   if (res.status === 'error') {

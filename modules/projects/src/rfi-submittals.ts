@@ -122,13 +122,12 @@ function isPgErrorCode(err: unknown, code: string): boolean {
   return Boolean(cause && typeof cause === 'object' && (cause as { code?: unknown }).code === code);
 }
 
-function nextMonotonicTimestamp(now: Date, previous: Date | string): Date {
-  const prevMs = new Date(toIso(previous)).getTime();
-  return new Date(Math.max(now.getTime(), prevMs + 1));
+function nextMonotonicTimestamp(now: Date, previous: Date): Date {
+  return new Date(Math.max(now.getTime(), previous.getTime() + 1));
 }
 
 function assertExpectedUpdatedAt(
-  actual: Date | string,
+  actual: Date,
   expected: string | undefined,
 ): void {
   if (expected === undefined) return;
@@ -326,14 +325,14 @@ interface RawRfiRow {
   portal_decision_allowed: boolean;
   decided_by_name: string | null;
   decided_by_user_id: string | null;
-  decided_at: Date | string | null;
+  decided_at: Date | null;
   closed_by: string | null;
-  closed_at: Date | string | null;
+  closed_at: Date | null;
   voided_by: string | null;
-  voided_at: Date | string | null;
+  voided_at: Date | null;
   created_by: string;
-  created_at: Date | string;
-  updated_at: Date | string;
+  created_at: Date;
+  updated_at: Date;
 }
 
 interface RawEntryRow {
@@ -349,7 +348,7 @@ interface RawEntryRow {
   tainted: boolean;
   actor_user_id: string | null;
   external_actor_name: string | null;
-  created_at: Date | string;
+  created_at: Date;
 }
 
 const RFI_SELECT_COLS = [
@@ -620,7 +619,7 @@ export const projectRfiSubmittalList = defineQuery({
   access: READERS,
   handler: async (ctx, input): Promise<ProjectRfiSubmittalListResult> => {
     const project = await loadRfiProject(ctx.trx, ctx.orgId, input.projectId, false);
-    const todayIso = utcDateIso(ctx.now);
+    const todayIso = utcDateIso(new Date());
 
     let q = ctx.trx
       .selectFrom('ludy_projects.project_rfi_submittal')
@@ -690,7 +689,7 @@ export const projectRfiSubmittalGet = defineQuery({
   access: READERS,
   handler: async (ctx, input): Promise<ProjectRfiSubmittalDetail> => {
     const project = await loadRfiProject(ctx.trx, ctx.orgId, input.projectId, false);
-    const todayIso = utcDateIso(ctx.now);
+    const todayIso = utcDateIso(new Date());
 
     const row = (await ctx.trx
       .selectFrom('ludy_projects.project_rfi_submittal')
@@ -817,17 +816,18 @@ export const projectRfiSubmittalCreate = defineCommand({
     let code = input.code;
     if (!code) {
       const prefix = input.kind === 'rfi' ? 'RFI' : 'SUB';
+      const existingCodes = await ctx.trx
+        .selectFrom('ludy_projects.project_rfi_submittal')
+        .select('code')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('code', 'ilike', `${prefix}-%`)
+        .execute();
+      const existingSet = new Set(existingCodes.map((r) => r.code.trim().toUpperCase()));
+
       let candidateNum = seqNo;
       let candidate = `${prefix}-${String(candidateNum).padStart(3, '0')}`;
-      for (let attempt = 0; attempt < 50; attempt += 1) {
-        const collision = await sql<{ found: number }>`
-          SELECT 1 AS found
-            FROM ludy_projects.project_rfi_submittal r
-           WHERE r.org_id = ${ctx.orgId}::uuid
-             AND r.project_id = ${project.id}::uuid
-             AND pg_catalog.upper(pg_catalog.btrim(r.code)) = ${candidate.toUpperCase()}
-           LIMIT 1`.execute(ctx.trx);
-        if (collision.rows.length === 0) break;
+      while (existingSet.has(candidate.toUpperCase())) {
         candidateNum += 1;
         candidate = `${prefix}-${String(candidateNum).padStart(3, '0')}`;
       }

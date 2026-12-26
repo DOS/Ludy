@@ -2321,6 +2321,29 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      async () => ({
+        output: {
+          recommendations: [
+            {
+              templateKey: 'abandoned_quote_48h',
+              priority: 'high',
+              reason: 'Nên bật mẫu nhắc báo giá sau 48 giờ để theo sát khách hàng đang cân nhắc.',
+              metricHint: 'Nhắc lại sau 48 giờ giúp giữ mạch trao đổi với khách hàng mới.',
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          subject: 'Chào mừng {{recipient_name}} đến với {{brand_name}}',
+          preheader: 'Cảm ơn anh chị đã đồng hành cùng {{brand_name}}',
+          heading: 'Chào mừng anh chị',
+          body: 'Cảm ơn anh chị đã quan tâm sản phẩm của {{brand_name}}. Anh chị có thể xem thêm các lựa chọn nổi bật phù hợp nhu cầu.',
+          znsPreviewText: null,
+        },
+        usage: zeroUsage,
+      }),
     ),
     conversation: new ConversationWriter(
       STUB_CONFIG,
