@@ -13,7 +13,8 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
-import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
+import { SignPacketTabs, isIntroDeckPacketDoc } from '../components/sign/sign-packet-tabs.tsx';
+import { SellerContactStrip } from '../components/sign/seller-contact-strip.tsx';
 import { SignCeremonyDepositCard } from '../components/sign/sign-ceremony-deposit-card.tsx';
 import { PublicInstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { CeremonyPricingTableField } from '../components/sign/ceremony-pricing-table-field.tsx';
@@ -1870,6 +1871,7 @@ export function SignCeremonyPage() {
                 }
               : {}),
             ...(wasInPerson ? { inPerson: true } : {}),
+            ...(!wasInPerson && viewState.sellerContact ? { sellerContact: viewState.sellerContact } : {}),
             ...(keepPortalToken && submitRes.deposit ? { deposit: submitRes.deposit } : {}),
             ...(hasInstallments && viewState.installments ? { installments: viewState.installments } : {}),
             ...(hasInstallments && viewState.installmentBank ? { installmentBank: viewState.installmentBank } : {}),
@@ -3582,6 +3584,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         onOpenFullTerms={() => setMobileTermsOpen(true)}
       />
 
+      {!isInPerson && viewState.sellerContact ? (
+        <SellerContactStrip contact={viewState.sellerContact} />
+      ) : null}
+
       {!isApproverCeremony ? (
         <div
           className="hidden sm:flex items-center justify-between gap-4 rounded-xl border border-border/80 bg-card/95 px-4 py-2.5 shadow-sm"
@@ -3905,28 +3911,55 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         />
       ) : null}
 
-      {packetDocuments.length > 1 ? (
-        <SignPacketTabs
-          idPrefix={packetPanelId}
-          panelId={packetPanelId}
-          items={packetDocuments.map((doc) => {
-            const docFields = visibleFields.filter((f) => (f.documentId ?? doc1Id ?? null) === (doc.id ?? null));
-            const requiredDocsFields = docFields.filter((f) => f.required);
-            const missingCount = docFields.filter((f) => !isFieldComplete(f, answers[f.id], logicEval)).length;
-            return {
-              key: doc.id ?? 'doc-1',
-              documentId: doc.id,
-              docIndex: doc.docIndex,
-              title: doc.title,
-              pageCount: doc.pageCount,
-              remainingRequiredCount: missingCount,
-              totalRequiredCount: requiredDocsFields.length,
-            };
-          })}
-          activeKey={activeDoc.id ?? 'doc-1'}
-          onSelect={(key) => selectDoc(key, 1)}
-        />
-      ) : null}
+      {(() => {
+        if (packetDocuments.length <= 1) return null;
+        const packetTabItems = packetDocuments.map((doc) => {
+          const docId = doc.id ?? null;
+          const allDocFieldsCount = viewState.fields.filter((f) => (f.documentId ?? doc1Id ?? null) === docId).length;
+          const docFields = visibleFields.filter((f) => (f.documentId ?? doc1Id ?? null) === docId);
+          const requiredDocsFields = docFields.filter((f) => f.required);
+          const missingCount = docFields.filter((f) => !isFieldComplete(f, answers[f.id], logicEval)).length;
+          const introDeck = isIntroDeckPacketDoc(doc) && allDocFieldsCount === 0;
+          return {
+            key: doc.id ?? 'doc-1',
+            documentId: doc.id,
+            docIndex: doc.docIndex,
+            title: doc.title,
+            pageCount: doc.pageCount,
+            remainingRequiredCount: missingCount,
+            totalRequiredCount: requiredDocsFields.length,
+            packetRole: introDeck
+              ? ('intro_deck' as const)
+              : doc.packetRole === 'appendix'
+                ? ('appendix' as const)
+                : ('contract' as const),
+            isReadOnly: introDeck,
+          };
+        });
+        const activeIsIntroDeck = packetTabItems.some(
+          (item) => item.key === (activeDoc.id ?? 'doc-1') && item.isReadOnly,
+        );
+        return (
+          <>
+            <SignPacketTabs
+              idPrefix={packetPanelId}
+              panelId={packetPanelId}
+              items={packetTabItems}
+              activeKey={activeDoc.id ?? 'doc-1'}
+              onSelect={(key) => selectDoc(key, 1)}
+            />
+            {activeIsIntroDeck ? (
+              <div
+                role="note"
+                className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                data-testid="sign-packet-intro-deck-notice"
+              >
+                {tPacket('introDeckNotice')}
+              </div>
+            ) : null}
+          </>
+        );
+      })()}
 
       <div
         ref={documentViewerRef}
@@ -5987,6 +6020,7 @@ export function SignCustomerStatusPortalCard({
         downloadDisabled={downloading !== null}
         downloadError={downloadError?.source === 'receipt' ? downloadError.message : null}
       />
+      {!view.inPerson && view.sellerContact ? <SellerContactStrip contact={view.sellerContact} /> : null}
     </div>
   );
 }
