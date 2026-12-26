@@ -484,11 +484,16 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(resolveMeetingMemoryLocale('en-US')).toBe('en');
 
     const latest = selectLatestLinkedMeetings(
-      [{ meetingId: MEETING_1, title: MEETING_1, startedAt: null }],
+      [
+        { meetingId: MEETING_3, title: 'Cuộc họp cũ', startedAt: '2026-12-10T02:00:00.000Z' },
+        { meetingId: MEETING_1, title: MEETING_1, startedAt: null },
+        { meetingId: MEETING_2, title: 'Cuộc họp mới', startedAt: '2026-12-20T02:00:00.000Z' },
+      ],
       3,
       'Cuộc họp',
     );
-    expect(latest[0]?.title).toBe('Cuộc họp');
+    expect(latest.map((m) => m.meetingId)).toEqual([MEETING_2, MEETING_3, MEETING_1]);
+    expect(latest[2]?.title).toBe('Cuộc họp');
 
     for (const locale of ['vi', 'en'] as const) {
       const copy = MEETING_MEMORY_COPY[locale];
@@ -505,6 +510,7 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
         copy.errorPartial,
         copy.truncatedNotice,
         copy.decisionsTruncatedNotice,
+        copy.openActionsTruncatedNotice,
         copy.emptyAll,
         ...Object.values(copy.emptyFilter),
         copy.footerMeetingsLabel,

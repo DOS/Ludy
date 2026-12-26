@@ -1000,9 +1000,11 @@ export function selectLatestLinkedMeetings(
     });
   }
 
-  // Keep server newest-first order when timestamps are null; sort dated entries newest-first.
+  // Strict weak order: dated meetings newest-first, undated meetings after in server order.
   valid.sort((a, b) => {
     if (a.ms !== null && b.ms !== null && a.ms !== b.ms) return b.ms - a.ms;
+    if (a.ms !== null && b.ms === null) return -1;
+    if (a.ms === null && b.ms !== null) return 1;
     return a.index - b.index;
   });
 
@@ -1088,11 +1090,11 @@ function sanitizeQuoteExcerptForSignal(
   }
 
   const end = Math.min(full.length, start + bodyBudget);
-  let slice = full.slice(start, end).trim();
+  let slice = sanitizeRollupText(full.slice(start, end));
   if (end < full.length && full.charCodeAt(end) !== 0x20) {
     const lastSpace = slice.lastIndexOf(' ');
     if (lastSpace > Math.floor(bodyBudget / 2)) {
-      const trimmedEnd = slice.slice(0, lastSpace).trim();
+      const trimmedEnd = sanitizeRollupText(slice.slice(0, lastSpace));
       if (matchHighlightSignals(trimmedEnd).includes(signal)) {
         slice = trimmedEnd;
       }

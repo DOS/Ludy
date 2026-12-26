@@ -3,7 +3,7 @@
 // Mounted inside CRM Deal Detail (Overview tab), Contact Detail (left rail), and Project Meetings Card.
 // 100% deterministic with AI off, fail-closed on role/module/error, zero wasted RPCs when 0 linked meetings,
 // strict (slug, orgId, kind, targetId) scope fencing, 1-click [mm:ss] audio jump, and >= 44px phone targets.
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocale } from 'use-intl';
@@ -170,17 +170,32 @@ export function MeetingMemoryTimelineCard({
   // Zero wasted secondary RPCs when target has 0 linked meetings.
   const secondaryEnabled = baseAllowed && linkedMeetings.length > 0;
 
+  const queryClient = useQueryClient();
+  const highlightReelInput = useMemo(
+    () => ({
+      targetKind: kind,
+      targetId: cleanTargetId,
+      limit: MEETING_MEMORY_REEL_LIMIT,
+    }),
+    [kind, cleanTargetId],
+  );
+
   const highlightReelQuery = useQuery({
     ...orpc.meetings.highlight.listReel.queryOptions({
-      input: {
-        targetKind: kind,
-        targetId: cleanTargetId,
-        limit: MEETING_MEMORY_REEL_LIMIT,
-      },
+      input: highlightReelInput,
     }),
     ...REEL_QUERY_POLICY,
     enabled: secondaryEnabled,
   });
+
+  // Parity with routes/meeting-reel.tsx: a failed refetch can mean revoked access or a redaction,
+  // so drop previously cached transcript quotes from QueryCache rather than only hiding them.
+  const reelFailed = highlightReelQuery.isError;
+  useEffect(() => {
+    if (!reelFailed) return;
+    const { queryKey } = orpc.meetings.highlight.listReel.queryOptions({ input: highlightReelInput });
+    queryClient.getQueryCache().find({ queryKey, exact: true })?.setState({ data: undefined });
+  }, [reelFailed, queryClient, highlightReelInput]);
 
   const openActionsInput =
     kind === 'party'
@@ -243,7 +258,7 @@ export function MeetingMemoryTimelineCard({
     }
   }, [baseAllowed, linksResolved, secondaryEnabled, scopeKey, meetingsSignature, decisionsEnabled]);
 
-  const hasReelData = highlightReelQuery.data !== undefined;
+  const hasReelData = highlightReelQuery.data !== undefined && !highlightReelQuery.isError;
   const hasOpenData = openActionsQuery.data !== undefined;
   const hasDecisionsData = decisionsEnabled && decisionsQuery.data !== undefined;
 
@@ -376,15 +391,15 @@ export function MeetingMemoryTimelineCard({
 
   const activeFilterLoading =
     activeFilter === 'open'
-      ? openActionsQuery.isLoading && !hasOpenData
+      ? openActionsQuery.isPending && !hasOpenData
       : activeFilter === 'pricing' || activeFilter === 'risk'
-        ? highlightReelQuery.isLoading && !hasReelData
+        ? highlightReelQuery.isPending && !hasReelData
         : activeFilter === 'decision'
-          ? (highlightReelQuery.isLoading && !hasReelData) ||
-            (decisionsEnabled && decisionsQuery.isLoading && !hasDecisionsData)
-          : (highlightReelQuery.isLoading && !hasReelData) ||
-            (openActionsQuery.isLoading && !hasOpenData) ||
-            (decisionsEnabled && decisionsQuery.isLoading && !hasDecisionsData);
+          ? (highlightReelQuery.isPending && !hasReelData) ||
+            (decisionsEnabled && decisionsQuery.isPending && !hasDecisionsData)
+          : (highlightReelQuery.isPending && !hasReelData) ||
+            (openActionsQuery.isPending && !hasOpenData) ||
+            (decisionsEnabled && decisionsQuery.isPending && !hasDecisionsData);
 
   const activeFilterQueryFailed =
     activeFilter === 'open'
@@ -581,10 +596,10 @@ export function MeetingMemoryTimelineCard({
                   <Link
                     to="/$slug/meetings/$id"
                     params={{ slug: cleanSlug, id: m.meetingId }}
-                    className={`min-w-0 truncate font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}
+                    className={`min-w-0 font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}
                     data-testid="meeting-memory-latest-meeting-link"
                   >
-                    {title}
+                    <span className="truncate">{title}</span>
                   </Link>
                   {dateLabel !== null && (
                     <span className="shrink-0 tabular-nums text-muted-foreground">{dateLabel}</span>

@@ -887,7 +887,6 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
           meetingId: MEETING_1,
           meetingTitle: 'Họp đàm phán hợp đồng Q4',
           heldAt: '2026-12-20T03:00:00.000Z',
-          seriesId: null,
           title: 'Gửi hợp đồng chỉnh sửa',
           who: 'Nguyễn Lan',
           whoUserId: USER_1,
@@ -896,12 +895,12 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
           whenDate: '2026-12-22',
           assigned: true,
           overdue: true,
-          taskId: null,
           taskStatus: null,
           taskHidden: false,
-          partyIds: [],
-          dealId: DEAL_1,
-          projectId: null,
+          flags: [],
+          clean: true,
+          links: [],
+          isRecorder: true,
         },
       ],
     });
@@ -916,44 +915,74 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     await domHarness.teardownScopedDom();
 
     // 8. Redaction/highlight-removal safety: remounting with unchanged linkedMeetings immediately
-    // refetches highlight.listReel (staleTime: 0, gcTime: 0) so redacted quotes never persist in cache.
+    // refetches highlight.listReel (staleTime: 0, gcTime: 0) so redacted quotes never persist in cache,
+    // and a failed refetch while mounted clears cached transcript quotes from DOM and QueryCache.
     state.queryClient.clear();
     resetMeetingMemorySignatureCache();
     seedDealFixtures();
-    let redacted = false;
+    let reelMode: 'visible' | 'redacted' | 'error' = 'visible';
     state.byTargetImpl = async () => [makeTargetMeeting(MEETING_1, 'Họp đàm phán', '2026-12-20T03:00:00.000Z')];
-    state.listReelImpl = async () => ({
-      truncated: false,
-      items: redacted
-        ? []
-        : [
-            {
-              highlightId: HL_PRICING,
-              meetingId: MEETING_1,
-              meetingTitle: 'Họp đàm phán',
-              meetingStartedAt: '2026-12-20T03:00:00.000Z',
-              startSeconds: 60,
-              endSeconds: 70,
-              clipEndSeconds: 75,
-              quote: 'Báo giá bí mật chưa che 500 triệu',
-              speakerLabel: 'Anh Bình',
-              captionSegments: [],
-              mine: true,
-              markedBy: null,
-              hasAudio: true,
-              hasVideo: false,
-              durationSeconds: 900,
-            },
-          ],
-    });
+    state.listReelImpl = async () => {
+      if (reelMode === 'error') throw new Error('access revoked');
+      return {
+        truncated: false,
+        items:
+          reelMode === 'redacted'
+            ? []
+            : [
+                {
+                  highlightId: HL_PRICING,
+                  meetingId: MEETING_1,
+                  meetingTitle: 'Họp đàm phán',
+                  meetingStartedAt: '2026-12-20T03:00:00.000Z',
+                  startSeconds: 60,
+                  endSeconds: 70,
+                  clipEndSeconds: 75,
+                  quote: 'Báo giá bí mật chưa che 500 triệu',
+                  speakerLabel: 'Anh Bình',
+                  captionSegments: [],
+                  mine: true,
+                  markedBy: null,
+                  hasAudio: true,
+                  hasVideo: false,
+                  durationSeconds: 900,
+                },
+              ],
+      };
+    };
     const beforeRedact = await mount(
       <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
     );
     expect(beforeRedact.container.textContent).toContain('Báo giá bí mật chưa che 500 triệu');
+
+    // Simulate failed refetch while mounted -> stale quote cleared from DOM and QueryCache.
+    reelMode = 'error';
+    await act(async () => {
+      await state.queryClient.invalidateQueries({
+        queryKey: operationKey(['meetings', 'highlight', 'listReel'], {
+          targetKind: 'deal',
+          targetId: DEAL_1,
+          limit: 15,
+        }),
+      });
+      await flush();
+    });
+    expect(beforeRedact.container.textContent).not.toContain('Báo giá bí mật chưa che 500 triệu');
+    const cachedReel = state.queryClient
+      .getQueryCache()
+      .find({
+        queryKey: operationKey(['meetings', 'highlight', 'listReel'], {
+          targetKind: 'deal',
+          targetId: DEAL_1,
+          limit: 15,
+        }),
+        exact: true,
+      })?.state.data;
+    expect(cachedReel).toBeUndefined();
     await domHarness.teardownScopedDom();
 
     // Simulate user jumping to [mm:ss], redacting/removing the highlight, and navigating back immediately.
-    redacted = true;
+    reelMode = 'redacted';
     const afterRedact = await mount(
       <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
     );
