@@ -15,7 +15,8 @@ export const emailJourneyMailTemplate: MailTemplate = {
     const nodeId = typeof input.payload.nodeId === 'string' ? input.payload.nodeId : undefined;
     const contactPointId = typeof input.payload.contactPointId === 'string' ? input.payload.contactPointId : undefined;
     const topicId = typeof input.payload.topicId === 'string' ? input.payload.topicId : undefined;
-    if (!journeyId || !nodeId || !contactPointId || !topicId) return null;
+    const contentHash = typeof input.payload.contentHash === 'string' ? input.payload.contentHash : undefined;
+    if (!journeyId || !nodeId || !contactPointId || !topicId || !contentHash) return null;
 
     const rendered = await input.query<CampaignRenderContextResult>('email.journey.render_context', {
       journeyId,
@@ -23,19 +24,21 @@ export const emailJourneyMailTemplate: MailTemplate = {
       nodeId,
       contactPointId,
       topicId,
+      contentHash,
       brandName: input.brand,
       publicUrl: input.publicUrl,
       unsubscribeUrl: input.unsubscribeUrl ?? null,
     });
     if (!rendered.sendable) return null;
 
+    const replyTo = rendered.replyTo ?? input.conversationAddress ?? undefined;
     return {
       subject: rendered.subject,
       text: rendered.text,
       html: rendered.html,
       fromName: rendered.fromName,
       fromAddress: rendered.fromAddress,
-      ...(rendered.replyTo ? { replyTo: rendered.replyTo } : {}),
+      ...(replyTo ? { replyTo } : {}),
       ...(rendered.listId ? { listId: rendered.listId } : {}),
       ...(rendered.feedbackId ? { feedbackId: rendered.feedbackId } : {}),
       ...(rendered.senderDomainId ? { senderDomainId: rendered.senderDomainId } : {}),

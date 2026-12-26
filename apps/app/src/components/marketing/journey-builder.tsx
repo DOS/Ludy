@@ -12,12 +12,15 @@ import { useTranslations } from 'use-intl';
 import {
   EMAIL_JOURNEY_CONDITION_FIELDS,
   EMAIL_JOURNEY_DEFAULT_MAX_STEPS,
+  EMAIL_JOURNEY_LIVE_CONDITION_FIELDS,
+  EMAIL_JOURNEY_LIVE_TRIGGER_KINDS,
   EMAIL_JOURNEY_MAX_NODES,
   EMAIL_JOURNEY_MAX_SENDS_24H,
   EMAIL_JOURNEY_MAX_STEPS_LIMIT,
   EMAIL_JOURNEY_MAX_WAIT_HOURS,
   EMAIL_JOURNEY_TEMPLATES,
   EMAIL_JOURNEY_TRIGGER_KINDS,
+  findUnsupportedLiveJourneyIssues,
   validateJourneyGraph,
   type EmailBlock,
   type EmailJourneyConditionField,
@@ -101,12 +104,15 @@ const NODE_BADGE_VARIANT: Record<JourneyNode['type'], 'outline' | 'secondary' | 
   exit: 'outline',
 };
 
+const LIVE_TRIGGER_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE_TRIGGER_KINDS);
+const LIVE_CONDITION_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE_CONDITION_FIELDS);
+
 const DEFAULT_DRY_RUN_SAMPLE: EmailJourneyDryRunSample = {
   emailSubscribed: true,
   emailSuppressed: false,
   znsOptedIn: true,
-  hasOpenQuote: true,
-  orderCount: 1,
+  hasOpenQuote: false,
+  orderCount: 0,
   daysInactive: 0,
   hasReplied: false,
   sendsLast24h: 0,
@@ -598,6 +604,11 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
     return validateJourneyGraph(activeDraft.graph, activeDraft.maxStepsPerEnrollment);
   }, [activeDraft]);
 
+  const liveIssues = useMemo(() => {
+    if (!activeDraft) return [];
+    return findUnsupportedLiveJourneyIssues(activeDraft.graph);
+  }, [activeDraft]);
+
   const statsByNode = useMemo(() => {
     const map = new Map<string, EmailJourneyNodeStat>();
     if (detailQuery.data && activeDraft?.id === detailQuery.data.id) {
@@ -812,7 +823,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
       toast(t('journeys.selectTopicFirst'), 'error');
       return;
     }
-    if (validation && !validation.valid) {
+    if ((validation && !validation.valid) || liveIssues.length > 0) {
       toast(t('journeys.fixGraphBeforeSave'), 'error');
       return;
     }
@@ -1070,7 +1081,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                 type="button"
                 size="sm"
                 className={TOUCH_BUTTON}
-                disabled={isBusy || (validation !== null && !validation.valid)}
+                disabled={isBusy || (validation !== null && !validation.valid) || liveIssues.length > 0}
                 data-testid="journey-save-button"
                 onClick={handleSave}
               >
@@ -1082,7 +1093,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   variant="secondary"
                   size="sm"
                   className={TOUCH_BUTTON}
-                  disabled={isBusy || hasUnsavedChanges}
+                  disabled={isBusy || hasUnsavedChanges || liveIssues.length > 0}
                   onClick={() => submitMutation.mutate({ idempotencyKey: makeUuid(), id: savedDetail.id })}
                 >
                   {t('journeys.submitForApproval')}
@@ -1096,7 +1107,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                     variant="default"
                     size="sm"
                     className={TOUCH_BUTTON}
-                    disabled={isBusy || hasUnsavedChanges}
+                    disabled={isBusy || hasUnsavedChanges || liveIssues.length > 0}
                     data-testid="journey-approve-button"
                     onClick={() =>
                       decideMutation.mutate({
@@ -1128,7 +1139,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   variant="secondary"
                   size="sm"
                   className={TOUCH_BUTTON}
-                  disabled={isBusy}
+                  disabled={isBusy || liveIssues.length > 0}
                   onClick={() => resumeMutation.mutate({ idempotencyKey: makeUuid(), id: savedDetail.id })}
                 >
                   {t('journeys.resumeButton')}
@@ -1170,8 +1181,8 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
             </ErrorText>
           )}
 
-          {/* Client-side DAG Validator Alert */}
-          {validation && !validation.valid && (
+          {/* Client-side DAG & Live Capability Validator Alert */}
+          {((validation && !validation.valid) || liveIssues.length > 0) && (
             <div
               role="alert"
               className="rounded-md border border-destructive bg-destructive/5 p-3 text-xs text-destructive"
@@ -1179,8 +1190,13 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
             >
               <div className="font-semibold">{t('journeys.validationErrorsTitle')}</div>
               <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                {validation.issues.map((issue, idx) => (
+                {(validation?.issues ?? []).map((issue, idx) => (
                   <li key={`${issue.code}-${idx}`}>{issue.message}</li>
+                ))}
+                {liveIssues.map((issue, idx) => (
+                  <li key={`live-${issue.code}-${issue.nodeId}-${idx}`}>
+                    {t(`journeys.liveIssues.${issue.code}`)}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -1258,12 +1274,18 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                         <NativeSelect
                           {...control}
                           value={addNodeType}
-                          onChange={(e) => setAddNodeType(e.target.value as Exclude<JourneyNode['type'], 'trigger'>)}
+                          onChange={(e) => {
+                            const next = e.target.value as Exclude<JourneyNode['type'], 'trigger'>;
+                            if (next === 'action_zns') return;
+                            setAddNodeType(next);
+                          }}
                         >
                           <NativeSelectOption value="wait">{t('journeys.nodeTypes.wait')}</NativeSelectOption>
                           <NativeSelectOption value="condition">{t('journeys.nodeTypes.condition')}</NativeSelectOption>
                           <NativeSelectOption value="action_email">{t('journeys.nodeTypes.action_email')}</NativeSelectOption>
-                          <NativeSelectOption value="action_zns">{t('journeys.nodeTypes.action_zns')}</NativeSelectOption>
+                          <NativeSelectOption value="action_zns" disabled>
+                            {t('journeys.nodeTypes.action_znsDisabled')}
+                          </NativeSelectOption>
                           <NativeSelectOption value="action_tag">{t('journeys.nodeTypes.action_tag')}</NativeSelectOption>
                           <NativeSelectOption value="action_crm_task">{t('journeys.nodeTypes.action_crm_task')}</NativeSelectOption>
                           <NativeSelectOption value="exit">{t('journeys.nodeTypes.exit')}</NativeSelectOption>
@@ -1485,19 +1507,24 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                         <NativeSelect
                           {...control}
                           value={selectedNode.triggerKind}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextKind = e.target.value as EmailJourneyTriggerKind;
+                            if (!LIVE_TRIGGER_SET.has(nextKind)) return;
                             updateSelectedNode((n) =>
-                              n.type === 'trigger'
-                                ? { ...n, triggerKind: e.target.value as EmailJourneyTriggerKind }
-                                : n,
-                            )
-                          }
+                              n.type === 'trigger' ? { ...n, triggerKind: nextKind } : n,
+                            );
+                          }}
                         >
-                          {EMAIL_JOURNEY_TRIGGER_KINDS.map((kind) => (
-                            <NativeSelectOption key={kind} value={kind}>
-                              {t(`journeys.triggers.${kind}`)}
-                            </NativeSelectOption>
-                          ))}
+                          {EMAIL_JOURNEY_TRIGGER_KINDS.map((kind) => {
+                            const supported = LIVE_TRIGGER_SET.has(kind);
+                            return (
+                              <NativeSelectOption key={kind} value={kind} disabled={!supported}>
+                                {supported
+                                  ? t(`journeys.triggers.${kind}`)
+                                  : t('journeys.notYetEnabledOption', { label: t(`journeys.triggers.${kind}`) })}
+                              </NativeSelectOption>
+                            );
+                          })}
                         </NativeSelect>
                       )}
                     </Field>
@@ -1536,29 +1563,28 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                             value={selectedNode.field}
                             onChange={(e) => {
                               const nextField = e.target.value as EmailJourneyConditionField;
+                              if (!LIVE_CONDITION_SET.has(nextField)) return;
                               updateSelectedNode((n) => {
                                 if (n.type !== 'condition') return n;
-                                const defaultThreshold =
-                                  nextField === 'days_inactive_gte'
-                                    ? 30
-                                    : nextField === 'order_count_gte'
-                                      ? 1
-                                      : undefined;
                                 return {
                                   ...n,
                                   field: nextField,
-                                  ...(defaultThreshold !== undefined && n.threshold === undefined
-                                    ? { threshold: defaultThreshold }
-                                    : {}),
                                 };
                               });
                             }}
                           >
-                            {EMAIL_JOURNEY_CONDITION_FIELDS.map((field) => (
-                              <NativeSelectOption key={field} value={field}>
-                                {t(`journeys.conditions.${field}`)}
-                              </NativeSelectOption>
-                            ))}
+                            {EMAIL_JOURNEY_CONDITION_FIELDS.map((field) => {
+                              const supported = LIVE_CONDITION_SET.has(field);
+                              return (
+                                <NativeSelectOption key={field} value={field} disabled={!supported}>
+                                  {supported
+                                    ? t(`journeys.conditions.${field}`)
+                                    : t('journeys.conditionNotLiveOption', {
+                                        label: t(`journeys.conditions.${field}`),
+                                      })}
+                                </NativeSelectOption>
+                              );
+                            })}
                           </NativeSelect>
                         )}
                       </Field>
@@ -1571,26 +1597,6 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                               onChange={(e) =>
                                 updateSelectedNode((n) =>
                                   n.type === 'condition' ? { ...n, tagValue: e.target.value } : n,
-                                )
-                              }
-                            />
-                          )}
-                        </Field>
-                      )}
-                      {(selectedNode.field === 'order_count_gte' || selectedNode.field === 'days_inactive_gte') && (
-                        <Field label={t('journeys.thresholdLabel')}>
-                          {(control) => (
-                            <Input
-                              {...control}
-                              type="number"
-                              min={0}
-                              max={10000}
-                              value={selectedNode.threshold ?? (selectedNode.field === 'days_inactive_gte' ? 30 : 1)}
-                              onChange={(e) =>
-                                updateSelectedNode((n) =>
-                                  n.type === 'condition'
-                                    ? { ...n, threshold: clampInt(e.target.value, 0, 10000, 0) }
-                                    : n,
                                 )
                               }
                             />
@@ -1663,38 +1669,15 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   )}
 
                   {selectedNode.type === 'action_zns' && (
-                    <>
-                      <Field label={t('journeys.znsTemplateCodeLabel')}>
-                        {(control) => (
-                          <Input
-                            {...control}
-                            value={selectedNode.templateCode}
-                            onChange={(e) =>
-                              updateSelectedNode((n) =>
-                                n.type === 'action_zns' ? { ...n, templateCode: e.target.value } : n,
-                              )
-                            }
-                          />
-                        )}
-                      </Field>
-                      <Field label={t('journeys.znsPreviewTextLabel')}>
-                        {(control) => (
-                          <Textarea
-                            {...control}
-                            rows={3}
-                            value={selectedNode.previewText}
-                            onChange={(e) =>
-                              updateSelectedNode((n) =>
-                                n.type === 'action_zns' ? { ...n, previewText: e.target.value } : n,
-                              )
-                            }
-                          />
-                        )}
-                      </Field>
-                    </>
+                    <div
+                      role="alert"
+                      className="rounded-md border border-destructive bg-destructive/5 p-3 text-xs text-destructive"
+                    >
+                      {t('journeys.znsDisabledNotice')}
+                    </div>
                   )}
 
-                  {(selectedNode.type === 'action_email' || selectedNode.type === 'action_zns') && (
+                  {selectedNode.type === 'action_email' && (
                     <div className="space-y-2 rounded-md border border-border bg-muted/20 p-3">
                       <Field label={t('journeys.uyDraftStepTitle')}>
                         {(control) => (
@@ -1716,7 +1699,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                         onClick={() => {
                           aiCopyTargetRef.current = { journeyId: activeDraft.id, nodeId: selectedNode.id };
                           aiCopyMutation.mutate({
-                            channel: selectedNode.type === 'action_zns' ? 'zns' : 'email',
+                            channel: 'email',
                             journeyName: activeDraft.name || 'Customer Journey',
                             stepLabel: selectedNode.label,
                             goal: aiCopyGoal.trim() || selectedNode.label,
@@ -1963,15 +1946,6 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
               </label>
               <label className="flex min-h-11 items-center gap-2 text-xs text-foreground">
                 <Checkbox
-                  checked={dryRunSample.hasOpenQuote}
-                  onCheckedChange={(checked) =>
-                    setDryRunSample((prev) => ({ ...prev, hasOpenQuote: Boolean(checked) }))
-                  }
-                />
-                <span>{t('journeys.sampleHasOpenQuote')}</span>
-              </label>
-              <label className="flex min-h-11 items-center gap-2 text-xs text-foreground">
-                <Checkbox
                   checked={dryRunSample.hasReplied}
                   onCheckedChange={(checked) =>
                     setDryRunSample((prev) => ({ ...prev, hasReplied: Boolean(checked) }))
@@ -1979,37 +1953,6 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                 />
                 <span>{t('journeys.sampleHasReplied')}</span>
               </label>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              <Field label={t('journeys.sampleOrdersLabel')}>
-                {(control) => (
-                  <Input
-                    {...control}
-                    type="number"
-                    min={0}
-                    max={1000}
-                    value={dryRunSample.orderCount}
-                    onChange={(e) =>
-                      setDryRunSample((prev) => ({ ...prev, orderCount: clampInt(e.target.value, 0, 1000, 0) }))
-                    }
-                  />
-                )}
-              </Field>
-              <Field label={t('journeys.sampleInactiveDaysLabel')}>
-                {(control) => (
-                  <Input
-                    {...control}
-                    type="number"
-                    min={0}
-                    max={3650}
-                    value={dryRunSample.daysInactive}
-                    onChange={(e) =>
-                      setDryRunSample((prev) => ({ ...prev, daysInactive: clampInt(e.target.value, 0, 3650, 0) }))
-                    }
-                  />
-                )}
-              </Field>
               <Field label={t('journeys.sampleVnHourLabel')}>
                 {(control) => (
                   <Input

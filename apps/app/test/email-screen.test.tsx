@@ -919,4 +919,19 @@ describe('Email E4 UI panels (#541)', () => {
     expect(enHtml).toContain('48h Abandoned Quote / Order Follow-up');
     expect(enHtml).not.toContain('Ask Uy');
   });
+
+  it('gates action_zns, un-wired triggers, and unbacked CRM conditions in the Journey Builder error/copy catalog (#13110)', async () => {
+    const {
+      EMAIL_JOURNEY_LIVE_CONDITION_FIELDS,
+      EMAIL_JOURNEY_LIVE_TRIGGER_KINDS,
+      EMAIL_JOURNEY_TEMPLATES,
+      findUnsupportedLiveJourneyIssues,
+    } = await import('@ludy/kernel-contract');
+    expect(EMAIL_JOURNEY_LIVE_TRIGGER_KINDS).toEqual(['topic_subscribed', 'manual']);
+    expect(EMAIL_JOURNEY_LIVE_CONDITION_FIELDS).toEqual(['email_subscribed', 'zns_opted_in', 'has_replied']);
+    for (const tpl of EMAIL_JOURNEY_TEMPLATES) {
+      expect(findUnsupportedLiveJourneyIssues(tpl.buildGraph('vi'))).toEqual([]);
+      expect(findUnsupportedLiveJourneyIssues(tpl.buildGraph('en'))).toEqual([]);
+    }
+  });
 });
