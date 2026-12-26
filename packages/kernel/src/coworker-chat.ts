@@ -24,7 +24,7 @@ const COWORKER_TABLES = {
   },
 } as const;
 
-export const PAID_COWORKER_KEYS: ReadonlySet<CoworkerKey> = new Set<CoworkerKey>(['finance', 'sales', 'marketing']);
+export const PAID_COWORKER_KEYS: ReadonlySet<OrgCoworkerKey> = new Set<OrgCoworkerKey>(['finance', 'sales', 'marketing']);
 
 export interface CoworkerBillingEntitlementItem {
   readonly key: string;

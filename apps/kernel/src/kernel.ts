@@ -1777,7 +1777,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           billing: httpBilling,
           billingSnapshot: resolved.billing.snapshot
             ? (orgId) => resolved.billing.snapshot!(orgId)
-            : SELF_HOST_BILLING_SNAPSHOT,
+            : async () => ({ kind: 'self_host' as const }),
           ...(config.BILLING_ENTITLEMENTS_URL &&
           config.BILLING_ENTITLEMENTS_KEY_ID &&
           config.BILLING_ENTITLEMENTS_SECRET
@@ -2047,7 +2047,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                 : SELF_HOST_BILLING_SNAPSHOT,
               billingCoworkerSnapshot: resolved.billing.snapshot
                 ? (orgId) => resolved.billing.snapshot!(orgId)
-                : SELF_HOST_BILLING_SNAPSHOT,
+                : async () => ({ kind: 'self_host' as const }),
               ...(config.BILLING_ENTITLEMENTS_URL ? { billingInvalidate: invalidateWorkerBillingOrg } : {}),
               billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
               ...(config.BILLING_USAGE_REPORT_URL && config.BILLING_ENTITLEMENTS_KEY_ID && config.BILLING_ENTITLEMENTS_SECRET
