@@ -293,7 +293,12 @@ export async function runRepMailboxSyncJob(
           replyToProviderMessageId: claimedMsg.replyToProviderMessageId,
         });
       } catch (error) {
-        const reason = error instanceof Error ? error.message.slice(0, 480) : 'Send failed';
+        // Definite provider HTTP rejection (DomainError) reports the rejection directly; ambiguous transport/timeout
+        // errors (where the provider may already have accepted the email) warn the rep to check Sent before resending.
+        const isDefiniteRejection = error instanceof DomainError;
+        const reason = isDefiniteRejection
+          ? error.message.slice(0, 480)
+          : 'Delivery status unknown after network or timeout error; check Sent folder before resending';
         await deps.runtime.execute(
           'crm.rep_mailbox.reply_mark',
           { messageId: reply.id, deliveryStatus: 'send_failed', sendError: reason },

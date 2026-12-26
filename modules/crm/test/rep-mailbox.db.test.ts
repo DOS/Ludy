@@ -324,13 +324,28 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
             bodyText: 'Purely internal outbound email must drop',
             sentAt: '2026-12-26T08:23:00.000Z',
           },
+          {
+            providerMessageId: 'msg-excluded-past-50-9',
+            threadId: 'thread-excluded-55',
+            direction: 'outbound',
+            fromEmail: consumerEmail('repa.sales'),
+            toEmails: [
+              consumerEmail('huong.buyer'),
+              ...Array.from({ length: 54 }, (_, i) => `extra${i}@client.example`),
+              'secret@blocked.example',
+            ],
+            subject: 'Excluded recipient at position 55',
+            bodyHtml: null,
+            bodyText: 'Must be dropped even though excluded email is past index 50',
+            sentAt: '2026-12-26T08:24:00.000Z',
+          },
         ],
       },
       { actor: systemActor, orgId },
     );
 
     expect(ingest.ingested).toBe(2);
-    expect(ingest.dropped).toBe(6);
+    expect(ingest.dropped).toBe(7);
     expect(ingest.queuedExtract).toBe(1);
 
     // Rep A sees the 2 sanitized messages in Contact and Deal timelines; Rep B sees 0 (private_to_rep).
@@ -379,6 +394,38 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
         { actor: asUser(repB), orgId },
       ),
     ).rejects.toBeInstanceOf(DomainError);
+
+    // Rep A cannot attach another contact's deal to a reply for this contact (DEAL_CONTACT_MISMATCH).
+    const { partyId: otherPartyId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Other Customer', email: consumerEmail('other.customer') },
+      { actor: asUser(owner), orgId },
+    );
+    const otherDeal = await api.execute<{ id: string }>(
+      'crm.deal.create',
+      {
+        title: 'Other Customer Deal',
+        partyId: otherPartyId,
+        stageId: firstStage.id,
+        value: '10000000',
+        currency: 'VND',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    await expect(
+      api.execute(
+        'crm.rep_mailbox.reply_send',
+        {
+          connectionId: conn.id,
+          contactId,
+          dealId: otherDeal.id,
+          toEmail: consumerEmail('huong.buyer'),
+          subject: 'Wrong deal',
+          bodyText: 'Should reject mismatched deal',
+        },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'DEAL_CONTACT_MISMATCH', status: 422 });
 
     // Rep A queues an explicit human reply containing plain-text '<' and '>' characters (preserved verbatim).
     const reply = await api.execute<RepMailboxMessageView>(

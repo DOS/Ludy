@@ -222,20 +222,91 @@ export function sanitizeHeaderValue(value: string): string {
   return value.replaceAll('\0', ' ').replace(/[\r\n]+/g, ' ').trim();
 }
 
-export function extractBareEmail(headerValue: string | null | undefined): string | null {
-  if (!headerValue) return null;
-  const bracketMatch = /<([^<>\s]+@[^<>\s]+)>/.exec(headerValue);
-  const candidate = (bracketMatch?.[1] ?? headerValue).trim().toLowerCase();
-  const tokenMatch = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.exec(candidate);
+/**
+ * Linear-time RFC 5322 quote & comment stripper: replaces quoted display names (`"..."`) and
+ * parenthesized comments (`(...)`) with spaces so spoofed angle-addresses inside display names
+ * (e.g. `"Client <ceo@customer.example>" <attacker@evil.example>`) are never mistaken for real mailboxes.
+ */
+function stripRfc5322QuotesAndComments(header: string): string {
+  let out = '';
+  let inQuote = false;
+  let commentDepth = 0;
+  for (let i = 0; i < header.length; i += 1) {
+    const ch = header[i]!;
+    if (inQuote) {
+      if (ch === '\\' && i + 1 < header.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        inQuote = false;
+        out += ' ';
+      }
+      continue;
+    }
+    if (commentDepth > 0) {
+      if (ch === '\\' && i + 1 < header.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === '(') commentDepth += 1;
+      else if (ch === ')') {
+        commentDepth -= 1;
+        if (commentDepth === 0) out += ' ';
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuote = true;
+      out += ' ';
+    } else if (ch === '(') {
+      commentDepth = 1;
+      out += ' ';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+const ADDR_SPEC_RE = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/i;
+
+function extractSingleMailbox(cleanedSegment: string): string | null {
+  const seg = cleanedSegment.trim();
+  if (!seg) return null;
+  // Take the FINAL angle-addr in the segment (RFC 5322 mailbox form `display-name <addr-spec>`).
+  let lastAngle: string | null = null;
+  const angleRe = /<([^<>\s]+@[^<>\s]+)>/g;
+  for (let m = angleRe.exec(seg); m !== null; m = angleRe.exec(seg)) {
+    lastAngle = m[1] ?? null;
+  }
+  const candidate = (lastAngle ?? seg).trim().toLowerCase();
+  const tokenMatch = ADDR_SPEC_RE.exec(candidate);
   if (!tokenMatch) return null;
   const normalized = tokenMatch[0].toLowerCase();
   return normalized.length >= 3 && normalized.length <= 254 ? normalized : null;
 }
 
+export function extractBareEmail(headerValue: string | null | undefined): string | null {
+  if (!headerValue) return null;
+  const stripped = stripRfc5322QuotesAndComments(headerValue);
+  const firstSegment = stripped.split(',')[0] ?? stripped;
+  return extractSingleMailbox(firstSegment);
+}
+
 export function extractEmailList(headerValue: string | null | undefined): string[] {
   if (!headerValue) return [];
-  const matches = headerValue.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi) ?? [];
-  return [...new Set(matches.map((m) => m.toLowerCase()).filter((m) => m.length >= 3 && m.length <= 254))].slice(0, 50);
+  const stripped = stripRfc5322QuotesAndComments(headerValue);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const segment of stripped.split(',')) {
+    const email = extractSingleMailbox(segment);
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    out.push(email);
+    if (out.length >= 200) break;
+  }
+  return out;
 }
 
 function decodeBase64UrlUtf8(raw: string | undefined): string {
@@ -439,12 +510,17 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
 
     let nextCursor = args.cursor;
 
-    if (args.cursor && /^\d{1,32}$/.test(args.cursor)) {
+    const historyCursorMatch = args.cursor ? /^(\d{1,32})(?::skip:(\d{1,6}))?$/.exec(args.cursor) : null;
+    if (historyCursorMatch) {
+      const startHistoryId = historyCursorMatch[1]!;
+      const initialSkip = historyCursorMatch[2] ? Number.parseInt(historyCursorMatch[2], 10) : 0;
       let pageToken: string | undefined;
       let lastProcessedHistoryId: string | null = null;
       let latestMailboxHistoryId: string | null = null;
+      let overflowCursor: string | null = null;
       let capped = false;
       let historyExpired = false;
+      let isFirstRecord = true;
 
       for (let page = 0; page < MAX_HISTORY_PAGES; page += 1) {
         const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
@@ -454,7 +530,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
           history?: Array<{ id?: string; messagesAdded?: Array<{ message?: { id?: string; labelIds?: string[] } }> }>;
         }>(
           'gmail',
-          `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${encodeURIComponent(args.cursor)}&historyTypes=messageAdded&maxResults=50${pageParam}`,
+          `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${encodeURIComponent(startHistoryId)}&historyTypes=messageAdded&maxResults=50${pageParam}`,
           { method: 'GET', headers: authHeader },
           this.requestFn,
           this.egressOverrides,
@@ -479,19 +555,28 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
             const id = added.message?.id;
             if (id && !seenIds.has(id) && !recordIds.includes(id)) recordIds.push(id);
           }
+
+          const skipOffset = isFirstRecord ? initialSkip : 0;
+          isFirstRecord = false;
+          const remainingIds = skipOffset > 0 ? recordIds.slice(skipOffset) : recordIds;
+
           // Stop BEFORE accepting a record that would exceed MAX_SYNC_MESSAGES so we never advance
-          // lastProcessedHistoryId past dropped overflow messages (always accept at least 1 record if empty).
-          if (orderedIds.length > 0 && orderedIds.length + recordIds.length > MAX_SYNC_MESSAGES) {
+          // lastProcessedHistoryId past dropped overflow messages.
+          if (orderedIds.length > 0 && orderedIds.length + remainingIds.length > MAX_SYNC_MESSAGES) {
             capped = true;
             break;
           }
-          const overflowedSingleRecord = orderedIds.length === 0 && recordIds.length > MAX_SYNC_MESSAGES;
-          for (const id of recordIds.slice(0, MAX_SYNC_MESSAGES)) {
+          if (orderedIds.length === 0 && remainingIds.length > MAX_SYNC_MESSAGES) {
+            for (const id of remainingIds.slice(0, MAX_SYNC_MESSAGES)) {
+              addMessageId(id);
+            }
+            // Persist exact skip offset within this large atomic history record so the next run continues cleanly.
+            overflowCursor = `${startHistoryId}:skip:${skipOffset + MAX_SYNC_MESSAGES}`;
+            capped = true;
+            break;
+          }
+          for (const id of remainingIds) {
             addMessageId(id);
-          }
-          if (overflowedSingleRecord) {
-            capped = true;
-            break;
           }
           if (h.id) lastProcessedHistoryId = h.id;
         }
@@ -509,9 +594,9 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         nextCursor = null;
       } else if (capped || pageToken) {
         // Never advance past unprocessed history records when capped or paginated beyond MAX_HISTORY_PAGES.
-        nextCursor = lastProcessedHistoryId ?? args.cursor;
+        nextCursor = overflowCursor ?? lastProcessedHistoryId ?? startHistoryId;
       } else {
-        nextCursor = latestMailboxHistoryId ?? lastProcessedHistoryId ?? args.cursor;
+        nextCursor = latestMailboxHistoryId ?? lastProcessedHistoryId ?? startHistoryId;
       }
     }
 
@@ -902,6 +987,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     type GraphMessageItem = {
       id?: string;
       conversationId?: string;
+      parentFolderId?: string;
       isDraft?: boolean;
       from?: { emailAddress?: { address?: string } };
       toRecipients?: Array<{ emailAddress?: { address?: string } }>;
@@ -919,13 +1005,42 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       '@odata.nextLink'?: string;
     };
 
+    const reqHeaders = {
+      authorization: `Bearer ${args.accessToken}`,
+      Prefer: 'outlook.body-content-type="text", IdType="ImmutableId"',
+    };
+
+    // Resolve Junk Email and Deleted Items folder IDs so Outlook skips spam/trash just like Gmail skips SPAM/TRASH.
+    const excludedFolderIds = new Set<string>();
+    for (const wellKnown of ['junkemail', 'deleteditems'] as const) {
+      try {
+        const folderRes = await providerJsonRequest<{ id?: string }>(
+          'outlook',
+          `https://graph.microsoft.com/v1.0/me/mailFolders/${wellKnown}?$select=id`,
+          { method: 'GET', headers: reqHeaders },
+          this.requestFn,
+          this.egressOverrides,
+        );
+        if (folderRes.status === 401) {
+          throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft 365 access token expired');
+        }
+        if (folderRes.status === 200 && folderRes.data?.id) {
+          excludedFolderIds.add(folderRes.data.id);
+        }
+      } catch (error) {
+        if (error instanceof DomainError && error.status === 401) throw error;
+      }
+    }
+
+    const FULL_SELECT =
+      'id,conversationId,parentFolderId,isDraft,from,toRecipients,ccRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
+    const COMPACT_SELECT =
+      'id,conversationId,parentFolderId,isDraft,from,toRecipients,ccRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
+
     const buildQueryUrl = (top: number, includeBody: boolean, filterIso: string | null): string => {
-      const fields = includeBody
-        ? 'id,conversationId,isDraft,from,toRecipients,ccRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime'
-        : 'id,conversationId,isDraft,from,toRecipients,ccRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
       const params = new URLSearchParams({
         $top: String(top),
-        $select: fields,
+        $select: includeBody ? FULL_SELECT : COMPACT_SELECT,
         $orderby: filterIso ? 'lastModifiedDateTime asc' : 'lastModifiedDateTime desc',
       });
       if (filterIso) {
@@ -934,15 +1049,10 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       return `https://graph.microsoft.com/v1.0/me/messages?${params.toString()}`;
     };
 
-    const rewriteUrlForRetry = (rawUrl: string, top: number, includeBody: boolean): string => {
+    const rewriteUrlSelect = (rawUrl: string, includeBody: boolean, top?: number): string => {
       const parsed = new URL(rawUrl);
-      parsed.searchParams.set('$top', String(top));
-      parsed.searchParams.set(
-        '$select',
-        includeBody
-          ? 'id,conversationId,isDraft,from,toRecipients,ccRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime'
-          : 'id,conversationId,isDraft,from,toRecipients,ccRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime',
-      );
+      if (top !== undefined) parsed.searchParams.set('$top', String(top));
+      parsed.searchParams.set('$select', includeBody ? FULL_SELECT : COMPACT_SELECT);
       return parsed.toString();
     };
 
@@ -950,12 +1060,12 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       url: string,
       fallbackTop?: number,
       allowLinkRejection = false,
-    ): Promise<{ rejectedLink: true; data: null } | { rejectedLink: false; data: GraphMessagesBody }> => {
-      const reqHeaders = {
-        authorization: `Bearer ${args.accessToken}`,
-        Prefer: 'outlook.body-content-type="text", IdType="ImmutableId"',
-      };
+    ): Promise<
+      | { rejectedLink: true; data: null; droppedBody: false }
+      | { rejectedLink: false; data: GraphMessagesBody; droppedBody: boolean }
+    > => {
       let res: { status: number; data: GraphMessagesBody | null };
+      let droppedBody = false;
       try {
         res = await providerJsonRequest<GraphMessagesBody>(
           'outlook',
@@ -967,20 +1077,22 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       } catch (error) {
         if (!isEgressSizeLimitError(error)) throw error;
         // One oversized Outlook page (> 1.5 MB) must never stall the cursor: retry with a smaller $top
-        // (preserving any $skiptoken on @odata.nextLink), and if still too large drop `body` from $select.
+        // (preserving any $skiptoken on @odata.nextLink), and if still too large drop `body` for the list
+        // call and hydrate per-message bodies individually so normal-sized emails never lose full text.
         try {
           res = await providerJsonRequest<GraphMessagesBody>(
             'outlook',
-            rewriteUrlForRetry(url, fallbackTop ?? 5, true),
+            rewriteUrlSelect(url, true, fallbackTop ?? 5),
             { method: 'GET', headers: reqHeaders },
             this.requestFn,
             this.egressOverrides,
           );
         } catch (retryErr) {
           if (!isEgressSizeLimitError(retryErr)) throw retryErr;
+          droppedBody = true;
           res = await providerJsonRequest<GraphMessagesBody>(
             'outlook',
-            rewriteUrlForRetry(url, fallbackTop ?? 5, false),
+            rewriteUrlSelect(url, false, fallbackTop ?? 5),
             { method: 'GET', headers: reqHeaders },
             this.requestFn,
             this.egressOverrides,
@@ -989,12 +1101,34 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       }
       if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft 365 access token expired');
       if (allowLinkRejection && (res.status === 400 || res.status === 404 || res.status === 410)) {
-        return { rejectedLink: true, data: null };
+        return { rejectedLink: true, data: null, droppedBody: false };
       }
       if (res.status < 200 || res.status >= 300 || !res.data) {
         throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Microsoft Graph sync failed (HTTP ${res.status})`);
       }
-      return { rejectedLink: false, data: res.data };
+      if (droppedBody && res.data.value) {
+        // Hydrate full body per message on this compact page; only an individually oversized message stays on bodyPreview.
+        for (const item of res.data.value) {
+          if (!item.id || item.isDraft === true || (item.parentFolderId && excludedFolderIds.has(item.parentFolderId))) {
+            continue;
+          }
+          try {
+            const detailRes = await providerJsonRequest<{ body?: { contentType?: string; content?: string } }>(
+              'outlook',
+              `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(item.id)}?$select=body`,
+              { method: 'GET', headers: reqHeaders },
+              this.requestFn,
+              this.egressOverrides,
+            );
+            if (detailRes.status === 200 && detailRes.data?.body) {
+              item.body = detailRes.data.body;
+            }
+          } catch (itemErr) {
+            if (!isEgressSizeLimitError(itemErr)) throw itemErr;
+          }
+        }
+      }
+      return { rejectedLink: false, data: res.data, droppedBody };
     };
 
     const collected: GraphMessageItem[] = [];
@@ -1031,7 +1165,8 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       let validatedNext: string | null = null;
       if (rawNext && rawNext.length <= 4096) {
         try {
-          validatedNext = assertAllowedMailboxUrl('outlook', rawNext).toString();
+          const parsedNext = assertAllowedMailboxUrl('outlook', rawNext).toString();
+          validatedNext = pageRes.droppedBody ? rewriteUrlSelect(parsedNext, true) : parsedNext;
         } catch {
           validatedNext = null;
         }
@@ -1064,6 +1199,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
         if (!latestCursor || modIso > latestCursor) latestCursor = modIso;
       }
       if (!m.id || m.isDraft === true) continue;
+      if (m.parentFolderId && excludedFolderIds.has(m.parentFolderId)) continue;
       const fromEmail = extractBareEmail(m.from?.emailAddress?.address);
       const toEmails = [
         ...new Set(
@@ -1071,7 +1207,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
             .map((r) => extractBareEmail(r.emailAddress?.address))
             .filter((e): e is string => e !== null),
         ),
-      ].slice(0, 50);
+      ].slice(0, 200);
       if (!fromEmail || toEmails.length === 0) continue;
 
       const direction: 'inbound' | 'outbound' = fromEmail === ownEmail ? 'outbound' : 'inbound';

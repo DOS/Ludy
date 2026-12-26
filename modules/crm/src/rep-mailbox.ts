@@ -1134,10 +1134,11 @@ export const repMailboxIngestBatch = defineCommand({
 
     for (const msg of input.messages) {
       const fromEmail = normalizeEmailAddress(msg.fromEmail);
-      const toEmails = [
+      // Evaluate privacy exclusions against the FULL normalized recipient list before truncating to 50 for storage.
+      const allToEmails = [
         ...new Set(msg.toEmails.map(normalizeEmailAddress).filter((e): e is string => e !== null)),
-      ].slice(0, 50);
-      if (!fromEmail || toEmails.length === 0) {
+      ];
+      if (!fromEmail || allToEmails.length === 0) {
         dropped += 1;
         continue;
       }
@@ -1146,7 +1147,7 @@ export const repMailboxIngestBatch = defineCommand({
         // Inbound: drop if sender is internal/excluded OR if any To/Cc recipient matches the explicit blocklist.
         if (
           isEmailExcludedByPrivacyFence(fromEmail, internalFence.emails, internalFence.customDomains, excludedEntries) ||
-          toEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries))
+          allToEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries))
         ) {
           dropped += 1;
           continue;
@@ -1155,11 +1156,11 @@ export const repMailboxIngestBatch = defineCommand({
       } else {
         // Outbound: drop if any recipient matches the explicit blocklist; ignore internal colleagues in To/Cc
         // so customer replies Cc'ing a manager still sync, and drop purely internal emails with no external recipient.
-        if (toEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries))) {
+        if (allToEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries))) {
           dropped += 1;
           continue;
         }
-        counterparties = toEmails.filter(
+        counterparties = allToEmails.filter(
           (addr) => !isEmailExcludedByPrivacyFence(addr, internalFence.emails, internalFence.customDomains, excludedEntries),
         );
         if (counterparties.length === 0) {
@@ -1168,7 +1169,7 @@ export const repMailboxIngestBatch = defineCommand({
         }
       }
       for (const addr of counterparties) candidateEmailSet.add(addr);
-      preparedMessages.push({ msg, fromEmail, toEmails, counterparties });
+      preparedMessages.push({ msg, fromEmail, toEmails: allToEmails.slice(0, 50), counterparties });
     }
 
     const candidateEmails = [...candidateEmailSet];
@@ -1394,23 +1395,26 @@ export const repMailboxReplySend = defineCommand({
       }
     }
     const contact = { id: canonicalContactId };
+    const clusterIds = await resolveCanonicalPartyClusterIds(ctx, contact.id);
+    const allowedContactIds = clusterIds.length > 0 ? clusterIds : [contact.id];
 
     let dealId: string | null = input.dealId ?? null;
     if (dealId !== null) {
       const deal = await ctx.trx
         .selectFrom('ludy_crm.deal')
-        .select('id')
+        .select(['id', 'party_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', dealId)
         .executeTakeFirst();
       if (!deal) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội bán hàng');
+      if (!allowedContactIds.includes(deal.party_id)) {
+        throw new DomainError('DEAL_CONTACT_MISMATCH', 422, 'Cơ hội bán hàng không thuộc liên hệ đang chọn');
+      }
     }
 
     let threadId = `ludy-thread-${ctx.now.getTime()}`;
     let replyToProviderMessageId: string | null = null;
     if (input.replyToMessageId) {
-      const clusterIds = await resolveCanonicalPartyClusterIds(ctx, contact.id);
-      const allowedContactIds = clusterIds.length > 0 ? clusterIds : [contact.id];
       const { rows: prevRows } = await sql<{
         thread_id: string;
         deal_id: string | null;

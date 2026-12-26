@@ -12,6 +12,7 @@ import {
   assertAllowedMailboxUrl,
   extractBareEmail,
   extractEmailList,
+  repMailboxConfigFromEnv,
   sanitizeHeaderValue,
   type RepMailboxRequestFn,
 } from '../src/rep-mailbox-adapters.ts';
@@ -522,7 +523,8 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
       cursor: '2026-12-26T09:00:00.000Z',
     });
     expect(inc.messages).toHaveLength(2);
-    expect(inc.messages[0]?.toEmails).toHaveLength(50);
+    // Adapter preserves full valid recipient list (up to 200) so CRM exclusion checks inspect beyond index 50.
+    expect(inc.messages[0]?.toEmails).toHaveLength(65);
     expect(inc.messages[0]?.toEmails.every((e) => e.length <= 254)).toBe(true);
     expect(inc.messages[1]?.providerMessageId).toBe('ms-p2');
   });
@@ -878,7 +880,208 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     });
     expect(recovered.messages).toHaveLength(1);
     expect(recovered.nextCursor).toBe('2026-12-26T14:10:00.000Z');
-    expect(fallbackCalls).toHaveLength(2);
-    expect(fallbackCalls[1]).toContain('lastModifiedDateTime+ge+2026-12-26T14%3A00%3A00.000Z');
+    expect(fallbackCalls.filter((u) => u.includes('/me/messages'))).toHaveLength(2);
+    expect(fallbackCalls.at(-1)).toContain('lastModifiedDateTime+ge+2026-12-26T14%3A00%3A00.000Z');
+  });
+
+  it('defeats RFC 5322 display-name spoofing, skips Outlook junk/deleted folders, hydrates reduced-page bodies, and pages >50 Gmail history record', async () => {
+    // 1. Spoofed display names & comments cannot hijack From or To/Cc addresses.
+    expect(extractBareEmail('"Client <ceo@customer.example>" <attacker@evil.example>')).toBe('attacker@evil.example');
+    expect(extractBareEmail('Client (ceo@customer.example) <attacker@evil.example>')).toBe('attacker@evil.example');
+    expect(extractBareEmail('"Rep <rep@company.example>" <spoof@evil.example>')).toBe('spoof@evil.example');
+    expect(
+      extractEmailList(
+        '"Fake <ceo@customer.example>, Inc." <real1@a.example>, (note <bad@b.example>) <real2@b.example>, plain@c.example',
+      ),
+    ).toEqual(['real1@a.example', 'real2@b.example', 'plain@c.example']);
+
+    // 2. Production config defaults sandboxAvailable to false unless explicitly opted in.
+    expect(repMailboxConfigFromEnv({ NODE_ENV: 'production' }).sandboxAvailable).toBe(false);
+
+    // 3. Outlook skips junkemail and deleteditems folders and hydrates per-message bodies after oversized fallback.
+    let listAttempts = 0;
+    const outlookReq: RepMailboxRequestFn = async (url) => {
+      if (url.includes('/mailFolders/junkemail')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ id: 'folder-junk' })),
+          truncated: false,
+        };
+      }
+      if (url.includes('/mailFolders/deleteditems')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ id: 'folder-trash' })),
+          truncated: false,
+        };
+      }
+      if (url.includes('/messages/ms-ok?$select=body')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ body: { contentType: 'text', content: 'Full hydrated body for normal message' } })),
+          truncated: false,
+        };
+      }
+      if (url.includes('/messages/ms-big?$select=body')) {
+        throw new Error('Response exceeded maxBytes limit');
+      }
+      if (url.includes('/me/messages?')) {
+        listAttempts += 1;
+        if (listAttempts <= 2) throw new Error('Response exceeded maxBytes limit');
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              value: [
+                {
+                  id: 'ms-junk',
+                  conversationId: 'c-junk',
+                  parentFolderId: 'folder-junk',
+                  isDraft: false,
+                  subject: 'Spam',
+                  lastModifiedDateTime: '2026-12-26T15:00:00Z',
+                  from: { emailAddress: { address: 'buyer@client.example' } },
+                  toRecipients: [{ emailAddress: { address: 'rep@company.example' } }],
+                  bodyPreview: 'Junk preview',
+                },
+                {
+                  id: 'ms-trash',
+                  conversationId: 'c-trash',
+                  parentFolderId: 'folder-trash',
+                  isDraft: false,
+                  subject: 'Deleted',
+                  lastModifiedDateTime: '2026-12-26T15:00:00Z',
+                  from: { emailAddress: { address: 'buyer@client.example' } },
+                  toRecipients: [{ emailAddress: { address: 'rep@company.example' } }],
+                  bodyPreview: 'Trash preview',
+                },
+                {
+                  id: 'ms-ok',
+                  conversationId: 'c-ok',
+                  parentFolderId: 'folder-inbox',
+                  isDraft: false,
+                  subject: 'Normal email',
+                  lastModifiedDateTime: '2026-12-26T15:01:00Z',
+                  from: { emailAddress: { address: 'buyer@client.example' } },
+                  toRecipients: [{ emailAddress: { address: 'rep@company.example' } }],
+                  bodyPreview: 'Short preview',
+                },
+                {
+                  id: 'ms-big',
+                  conversationId: 'c-big',
+                  parentFolderId: 'folder-inbox',
+                  isDraft: false,
+                  subject: 'Oversized email',
+                  lastModifiedDateTime: '2026-12-26T15:02:00Z',
+                  from: { emailAddress: { address: 'buyer@client.example' } },
+                  toRecipients: [{ emailAddress: { address: 'rep@company.example' } }],
+                  bodyPreview: 'Fallback preview for oversized message',
+                },
+              ],
+            }),
+          ),
+          truncated: false,
+        };
+      }
+      return {
+        url,
+        status: 404,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{}'),
+        truncated: false,
+      };
+    };
+
+    const outlook = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: outlookReq,
+    });
+    const synced = await outlook.syncDelta({
+      accessToken: 'ms-token',
+      mailboxEmail: 'rep@company.example',
+      cursor: null,
+    });
+    expect(synced.messages.map((m) => m.providerMessageId)).toEqual(['ms-ok', 'ms-big']);
+    expect(synced.messages[0]?.bodyText).toBe('Full hydrated body for normal message');
+    expect(synced.messages[1]?.bodyText).toBe('Fallback preview for oversized message');
+
+    // 4. Gmail single history record with 60 added messages advances via :skip:50 without infinite loop.
+    const bigHistory = Array.from({ length: 60 }, (_, idx) => ({
+      message: { id: `gm-bulk-${idx}`, labelIds: ['INBOX'] },
+    }));
+    const gmailReq: RepMailboxRequestFn = async (url) => {
+      if (url.includes('/history?')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              historyId: '999',
+              history: [{ id: '998', messagesAdded: bigHistory }],
+            }),
+          ),
+          truncated: false,
+        };
+      }
+      const match = /\/messages\/(gm-bulk-\d+)/.exec(url);
+      const id = match?.[1] ?? 'gm-bulk-0';
+      return {
+        url,
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(
+          JSON.stringify({
+            id,
+            threadId: `th-${id}`,
+            labelIds: ['INBOX'],
+            snippet: `Snippet ${id}`,
+            internalDate: String(Date.parse('2026-12-26T15:00:00.000Z')),
+            payload: {
+              headers: [
+                { name: 'From', value: 'buyer@client.example' },
+                { name: 'To', value: 'rep@sales.example' },
+                { name: 'Subject', value: `Bulk ${id}` },
+              ],
+            },
+          }),
+        ),
+        truncated: false,
+      };
+    };
+    const gmail = new GmailMailboxAdapter({
+      clientId: 'g-cid',
+      clientSecret: 'g-secret',
+      requestFn: gmailReq,
+    });
+    const batch1 = await gmail.syncDelta({ accessToken: 't', mailboxEmail: 'rep@sales.example', cursor: '900' });
+    expect(batch1.messages).toHaveLength(50);
+    expect(batch1.nextCursor).toBe('900:skip:50');
+
+    const batch2 = await gmail.syncDelta({
+      accessToken: 't',
+      mailboxEmail: 'rep@sales.example',
+      cursor: batch1.nextCursor,
+    });
+    expect(batch2.messages).toHaveLength(10);
+    expect(batch2.messages[0]?.providerMessageId).toBe('gm-bulk-50');
+    expect(batch2.nextCursor).toBe('999');
   });
 });
