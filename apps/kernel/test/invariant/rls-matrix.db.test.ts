@@ -307,6 +307,8 @@ const PENDING_TABLES = new Set<string>([
   // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #13114 (Vy chat attachments Slice 1a, Step 0): per-member Vy chat file & image attachments; sealed to owning member in user context only (own_member_coworker_attachment). Lands before its table.
+  'ludy_kernel.member_coworker_attachment',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
   // #12845 (Wave I1, Step 0 #12857 -> Step 1): ludy_kernel.conversation_comment_log, conversation_comment_opt_out, conversation_comment_rule, and conversation_comment_suggestion graduated to active RLS checks.
   // #12306 (Wave E4, Step 0 #12319 -> Step 1): ludy_kernel.conversation_faq_hit, ludy_kernel.conversation_faq_rule, and ludy_kernel.conversation_faq_suggestion graduated to active RLS checks.
@@ -547,6 +549,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.mail_suppression', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
   ['ludy_kernel.meeting_platform_connection', () => 'false'], // A member's own connection to a meeting platform (meetings integrations C1, #3173).
   ['ludy_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
+  ['ludy_kernel.member_coworker_attachment', () => 'false'], // A member's own Vy chat file and image attachments (#13114, Slice 1a Step 0); read and written by that member in a user context, never by an agent context.
   ['ludy_kernel.member_coworker_thread', () => 'false'], // A member's own external coworker chat threads (#5681); read and written by that member in a user context, never by an agent context.
   ['ludy_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
   ['ludy_kernel.member_nav_prefs', () => 'false'], // A member's own pinned AppRail sub-apps preference (#12196); read by that member in a user context, never by an agent context.
@@ -867,6 +870,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   // What Vy keeps about one member (ADR-0049 decision 3, stage A): the member's alone. The system context, an owner, an admin, another member and an org-chart agent read and write none; the cases are in member-vy-private.db.test.ts.
   // A member's own recordings a meeting platform offered (meetings integrations C1, #3173): the member's alone; the worker's system context reads and writes nothing (its writers are definers).
   ['ludy_kernel.meeting_platform_recording', 'false'],
+  // A member's own Vy chat file and image attachments (#13114, Slice 1a Step 0): the member alone, in a user context; worker system context and agents read and write nothing.
+  ['ludy_kernel.member_coworker_attachment', 'false'],
   // A member's own external coworker chat threads (#5681): the member alone, in a user context; worker system context and agents read and write nothing.
   ['ludy_kernel.member_coworker_thread', 'false'],
   ['ludy_kernel.member_vy_memory', 'false'],
@@ -9992,6 +9997,48 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'status = status' },
     noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member writes their own, through its command (conversations-inbox.db.test.ts tests it)',
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, status: 'available' } }),
+  },
+  // A member's own Vy chat file and image attachment (#13114, Slice 1a Step 0): sealed to that member by a restrictive own_member_coworker_attachment policy (user context only),
+  // with column-level UPDATE (attached_message_id, deleted_at) granted to ludy_tenant. Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.member_coworker_attachment': {
+    update: { set: 'attached_message_id = attached_message_id', blindSet: "attached_message_id = 'rls-blind-probe'" },
+    make: (o) => {
+      const threadId = randomUUID();
+      const sha = hex64();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.member_coworker_thread',
+            values: {
+              org_id: o.id,
+              id: threadId,
+              member_user_id: o.owner,
+              coworker_key: 'gm',
+              external_agent_id: 'ext-agent-1',
+              external_session_id: `ext-sess-${tag()}`,
+              title: 'RLS matrix attachment thread',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          thread_id: threadId,
+          member_user_id: o.owner,
+          coworker_key: 'gm',
+          storage_key: `coworker/${o.id}/${sha}`,
+          generation: '1',
+          sha256: sha,
+          filename: 'rls-matrix.pdf',
+          content_type: 'application/pdf',
+          size_bytes: 1024,
+          extraction_kind: 'pdf_pages_text',
+          extraction_status: 'ready',
+          extracted_text: 'RLS matrix extracted text',
+          expires_at: '2099-01-01T00:00:00Z',
+        },
+      };
+    },
   },
   // A member's own external coworker chat thread (#5681, step 0): sealed to that member by a restrictive member_only policy (user context only).
   'ludy_kernel.member_coworker_thread': {
