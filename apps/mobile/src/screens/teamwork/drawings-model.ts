@@ -2509,6 +2509,148 @@ export async function deleteDrawingOnServer(
   }
 }
 
+export type DrawingIfcPrecheckOutcome =
+  | { ok: true; action: 'proceed'; currentRevisionId: string | null }
+  | {
+      ok: true;
+      action: 'reconciled';
+      targetStatus: 'approved_ifc' | 'superseded';
+      currentRevisionId: string | null;
+    }
+  | {
+      ok: false;
+      kind: 'ifc_changed';
+      serverCurrentRevisionId: string | null;
+    }
+  | Extract<DrawingsActionOutcome<never>, { ok: false }>;
+
+/**
+ * Shared IFC-drift safety precheck used by both online approval confirmation and the offline
+ * queue flusher. Prevents a stale approval (opened offline/cached or queued before office
+ * approved a newer IFC) from silently superseding a newer official IFC revision.
+ */
+export async function verifyDrawingIfcBeforeApprove(
+  client: DrawingsClient,
+  input: {
+    projectId: string;
+    drawingId: string;
+    revisionId: string;
+    expectedCurrentRevisionId: string | null;
+  },
+  onKernelError?: (err: unknown) => void,
+): Promise<DrawingIfcPrecheckOutcome> {
+  const precheck = await getDrawingOnServer(
+    client,
+    { projectId: input.projectId, drawingId: input.drawingId },
+    onKernelError,
+  );
+  if (!precheck.ok) {
+    return precheck;
+  }
+  const serverCurrentId = precheck.value.drawing.currentRevision?.id ?? null;
+  const targetRev = precheck.value.revisions.find((r) => r.id === input.revisionId);
+  if (targetRev?.status === 'approved_ifc' || targetRev?.status === 'superseded') {
+    return {
+      ok: true,
+      action: 'reconciled',
+      targetStatus: targetRev.status,
+      currentRevisionId: serverCurrentId,
+    };
+  }
+  if (serverCurrentId !== input.expectedCurrentRevisionId) {
+    return {
+      ok: false,
+      kind: 'ifc_changed',
+      serverCurrentRevisionId: serverCurrentId,
+    };
+  }
+  return {
+    ok: true,
+    action: 'proceed',
+    currentRevisionId: serverCurrentId,
+  };
+}
+
+export type ApproveDrawingIfcWithPrecheckOutcome =
+  | { ok: true; value: { reconciled: boolean } }
+  | (Extract<DrawingsActionOutcome<never>, { ok: false }> & { sentAttempt: boolean });
+
+export async function approveDrawingIfcWithPrecheckOnServer(
+  client: DrawingsClient,
+  input: {
+    projectId: string;
+    drawingId: string;
+    revisionId: string;
+    reviewNote?: string;
+    expectedUpdatedAt?: string;
+    expectedCurrentRevisionId: string | null;
+    confirmed: boolean;
+    idempotencyKey: string;
+  },
+  onKernelError?: (err: unknown) => void,
+): Promise<ApproveDrawingIfcWithPrecheckOutcome> {
+  if (!input.confirmed) {
+    return {
+      ok: false,
+      kind: 'validation',
+      code: 'HUMAN_CONFIRMATION_REQUIRED',
+      message: null,
+      sentAttempt: false,
+    };
+  }
+  const precheck = await verifyDrawingIfcBeforeApprove(
+    client,
+    {
+      projectId: input.projectId,
+      drawingId: input.drawingId,
+      revisionId: input.revisionId,
+      expectedCurrentRevisionId: input.expectedCurrentRevisionId,
+    },
+    onKernelError,
+  );
+  if (!precheck.ok) {
+    if (precheck.kind === 'ifc_changed') {
+      return {
+        ok: false,
+        kind: 'conflict',
+        code: 'PROJECT_DRAWING_IFC_CHANGED',
+        message: null,
+        sentAttempt: false,
+      };
+    }
+    return { ...precheck, sentAttempt: false };
+  }
+  if (precheck.action === 'reconciled') {
+    if (precheck.targetStatus === 'approved_ifc') {
+      return { ok: true, value: { reconciled: true } };
+    }
+    return {
+      ok: false,
+      kind: 'conflict',
+      code: 'PROJECT_DRAWING_REVISION_ALREADY_SUPERSEDED',
+      message: null,
+      sentAttempt: false,
+    };
+  }
+  const outcome = await approveDrawingIfcOnServer(
+    client,
+    {
+      projectId: input.projectId,
+      drawingId: input.drawingId,
+      revisionId: input.revisionId,
+      reviewNote: input.reviewNote,
+      expectedUpdatedAt: input.expectedUpdatedAt,
+      confirmed: input.confirmed,
+      idempotencyKey: input.idempotencyKey,
+    },
+    onKernelError,
+  );
+  if (outcome.ok) {
+    return { ok: true, value: { reconciled: false } };
+  }
+  return { ...outcome, sentAttempt: true };
+}
+
 export async function approveDrawingIfcOnServer(
   client: DrawingsClient,
   input: {
@@ -3127,8 +3269,11 @@ export async function flushDrawingsQueue(deps: {
       if (!deps.forceRetry) {
         if (!isQueuedDrawingOpAutoRetryEligible(item, nowMs)) continue;
         if (item.nextRetryAt !== null && item.nextRetryAt > nowMs) continue;
-      } else if (item.outcomeUnknown && nowMs - item.createdAt > DRAWINGS_IDEMPOTENCY_WINDOW_MS) {
-        continue;
+      } else {
+        if (!item.retryable) continue;
+        if (item.outcomeUnknown && nowMs - item.createdAt > DRAWINGS_IDEMPOTENCY_WINDOW_MS) {
+          continue;
+        }
       }
 
       const outcome = await createDrawingOnServer(
@@ -3163,7 +3308,8 @@ export async function flushDrawingsQueue(deps: {
       }
 
       const nextAttempts = item.attempts + 1;
-      const retryable = isRetryableOutcome(outcome) && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
+      const retryable = isRetryableOutcome(outcome);
+      const canAutoRetry = retryable && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
       const delayMs = computeDrawingsRetryDelayMs(nextAttempts);
       failedCount += 1;
       const ok = await commitUpdate((fresh) => ({
@@ -3172,9 +3318,9 @@ export async function flushDrawingsQueue(deps: {
           d.localId === item.localId
             ? {
                 ...d,
-                status: retryable ? ('pending' as const) : ('failed' as const),
+                status: canAutoRetry ? ('pending' as const) : ('failed' as const),
                 attempts: nextAttempts,
-                nextRetryAt: retryable ? now() + delayMs : null,
+                nextRetryAt: canAutoRetry ? now() + delayMs : null,
                 lastErrorCode: outcome.code,
                 lastError: outcome.message,
                 retryable,
@@ -3210,6 +3356,8 @@ export async function flushDrawingsQueue(deps: {
         if (!deps.forceRetry) {
           if (!isQueuedDrawingRevisionAutoRetryEligible(item)) continue;
           if (item.nextRetryAt !== null && item.nextRetryAt > nowMs) continue;
+        } else if (!item.retryable) {
+          continue;
         }
 
         const outcome = await uploadSingleDrawingRevisionOnServer(
@@ -3279,7 +3427,8 @@ export async function flushDrawingsQueue(deps: {
         }
 
         const nextAttempts = item.attempts + 1;
-        const retryable = isRetryableOutcome(outcome) && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
+        const retryable = isRetryableOutcome(outcome);
+        const canAutoRetry = retryable && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
         const delayMs = computeDrawingsRetryDelayMs(nextAttempts);
         failedCount += 1;
         const ok = await commitUpdate((fresh) => ({
@@ -3288,9 +3437,9 @@ export async function flushDrawingsQueue(deps: {
             r.localId === item.localId
               ? {
                   ...r,
-                  status: retryable ? ('pending' as const) : ('failed' as const),
+                  status: canAutoRetry ? ('pending' as const) : ('failed' as const),
                   attempts: nextAttempts,
-                  nextRetryAt: retryable ? now() + delayMs : null,
+                  nextRetryAt: canAutoRetry ? now() + delayMs : null,
                   lastErrorCode: outcome.code,
                   lastError: outcome.message,
                   retryable,
@@ -3327,24 +3476,47 @@ export async function flushDrawingsQueue(deps: {
         if (!deps.forceRetry) {
           if (!isQueuedDrawingOpAutoRetryEligible(item, nowMs)) continue;
           if (item.nextRetryAt !== null && item.nextRetryAt > nowMs) continue;
-        } else if (item.outcomeUnknown && nowMs - item.createdAt > DRAWINGS_IDEMPOTENCY_WINDOW_MS) {
-          continue;
+        } else {
+          if (!item.retryable) continue;
+          if (item.outcomeUnknown && nowMs - item.createdAt > DRAWINGS_IDEMPOTENCY_WINDOW_MS) {
+            continue;
+          }
         }
 
-        // Safety precheck for every queued IFC approval (including outcomeUnknown retries):
-        // 1. If the target revision is already approved_ifc or superseded, the earlier send
-        //    landed or the action is moot: drop as reconciled without resending.
-        // 2. Otherwise, if the server's current IFC revision differs from expectedCurrentRevisionId,
-        //    fail with non-retryable PROJECT_DRAWING_IFC_CHANGED so a stale approval can never
-        //    silently supersede a newer office-approved IFC revision.
-        // 3. Otherwise, replay safely with the original idempotency key.
+        // Shared IFC-drift safety precheck for every queued IFC approval (including outcomeUnknown):
         if (item.kind === 'approve_ifc') {
-          const precheck = await getDrawingOnServer(
+          const precheck = await verifyDrawingIfcBeforeApprove(
             deps.client,
-            { projectId: item.projectId, drawingId: item.drawingId },
+            {
+              projectId: item.projectId,
+              drawingId: item.drawingId,
+              revisionId: item.revisionId,
+              expectedCurrentRevisionId: item.expectedCurrentRevisionId ?? null,
+            },
             deps.onKernelError,
           );
           if (!precheck.ok) {
+            if (precheck.kind === 'ifc_changed') {
+              failedCount += 1;
+              const ok = await commitUpdate((fresh) => ({
+                ...fresh,
+                actions: fresh.actions.map((a) =>
+                  a.localId === item.localId
+                    ? {
+                        ...a,
+                        status: 'failed' as const,
+                        attempts: a.attempts + 1,
+                        nextRetryAt: null,
+                        lastErrorCode: 'PROJECT_DRAWING_IFC_CHANGED',
+                        lastError: null,
+                        retryable: false,
+                      }
+                    : a,
+                ),
+              }));
+              if (!ok) break;
+              continue;
+            }
             if (precheck.kind === 'mfa' || precheck.kind === 'auth') {
               stoppedReason = precheck.kind;
               break;
@@ -3354,8 +3526,8 @@ export async function flushDrawingsQueue(deps: {
               break;
             }
             const nextAttempts = item.attempts + 1;
-            const retryable =
-              isRetryableOutcome(precheck) && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
+            const retryable = isRetryableOutcome(precheck);
+            const canAutoRetry = retryable && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
             const delayMs = computeDrawingsRetryDelayMs(nextAttempts);
             failedCount += 1;
             const ok = await commitUpdate((fresh) => ({
@@ -3364,9 +3536,9 @@ export async function flushDrawingsQueue(deps: {
                 a.localId === item.localId
                   ? {
                       ...a,
-                      status: retryable ? ('pending' as const) : ('failed' as const),
+                      status: canAutoRetry ? ('pending' as const) : ('failed' as const),
                       attempts: nextAttempts,
-                      nextRetryAt: retryable ? now() + delayMs : null,
+                      nextRetryAt: canAutoRetry ? now() + delayMs : null,
                       lastErrorCode: precheck.code,
                       lastError: precheck.message,
                       retryable,
@@ -3378,17 +3550,16 @@ export async function flushDrawingsQueue(deps: {
             continue;
           }
 
-          const targetRev = precheck.value.revisions.find((r) => r.id === item.revisionId);
-          if (targetRev?.status === 'approved_ifc' || targetRev?.status === 'superseded') {
+          if (precheck.action === 'reconciled') {
             syncedCount += 1;
-            const reconciledCurrentId = precheck.value.drawing.currentRevision?.id ?? null;
+            const reconciledCurrentId = precheck.currentRevisionId;
             const prevExpectedId = item.expectedCurrentRevisionId ?? null;
             const ok = await commitUpdate((fresh) => ({
               ...fresh,
               actions: fresh.actions
                 .filter((a) => a.localId !== item.localId)
                 .map((a) =>
-                  targetRev.status === 'approved_ifc' &&
+                  precheck.targetStatus === 'approved_ifc' &&
                   a.kind === 'approve_ifc' &&
                   a.projectId.toLowerCase() === item.projectId.toLowerCase() &&
                   a.drawingId.toLowerCase() === item.drawingId.toLowerCase() &&
@@ -3396,30 +3567,6 @@ export async function flushDrawingsQueue(deps: {
                     ? { ...a, expectedCurrentRevisionId: reconciledCurrentId }
                     : a,
                 ),
-            }));
-            if (!ok) break;
-            continue;
-          }
-
-          const serverCurrentId = precheck.value.drawing.currentRevision?.id ?? null;
-          const expectedCurrentId = item.expectedCurrentRevisionId ?? null;
-          if (serverCurrentId !== expectedCurrentId) {
-            failedCount += 1;
-            const ok = await commitUpdate((fresh) => ({
-              ...fresh,
-              actions: fresh.actions.map((a) =>
-                a.localId === item.localId
-                  ? {
-                      ...a,
-                      status: 'failed' as const,
-                      attempts: a.attempts + 1,
-                      nextRetryAt: null,
-                      lastErrorCode: 'PROJECT_DRAWING_IFC_CHANGED',
-                      lastError: null,
-                      retryable: false,
-                    }
-                  : a,
-              ),
             }));
             if (!ok) break;
             continue;
@@ -3483,7 +3630,8 @@ export async function flushDrawingsQueue(deps: {
         }
 
         const nextAttempts = item.attempts + 1;
-        const retryable = isRetryableOutcome(outcome) && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
+        const retryable = isRetryableOutcome(outcome);
+        const canAutoRetry = retryable && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
         const delayMs = computeDrawingsRetryDelayMs(nextAttempts);
         failedCount += 1;
         const ok = await commitUpdate((fresh) => ({
@@ -3492,9 +3640,9 @@ export async function flushDrawingsQueue(deps: {
             a.localId === item.localId
               ? {
                   ...a,
-                  status: retryable ? ('pending' as const) : ('failed' as const),
+                  status: canAutoRetry ? ('pending' as const) : ('failed' as const),
                   attempts: nextAttempts,
-                  nextRetryAt: retryable ? now() + delayMs : null,
+                  nextRetryAt: canAutoRetry ? now() + delayMs : null,
                   lastErrorCode: outcome.code,
                   lastError: outcome.message,
                   retryable,

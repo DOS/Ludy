@@ -52,7 +52,7 @@ import { createIdempotencyKey, type Locale, type RandomBytesPort } from '../appr
 import { DEFAULT_COWORKERS } from '../approvals/model.ts';
 import { DrawingsAdvisorCard } from './DrawingsAdvisorCard.tsx';
 import {
-  approveDrawingIfcOnServer,
+  approveDrawingIfcWithPrecheckOnServer,
   archiveDrawingOnServer,
   buildDrawingUpdatePayload,
   buildProjectDrawingWebUrl,
@@ -72,6 +72,7 @@ import {
   deleteDrawingRevisionOnServer,
   DRAWING_READINESS_FILTERS,
   DRAWING_STATUS_FILTERS,
+  DRAWINGS_LIST_LIMIT,
   drawingDisciplineLabelKey,
   drawingRevisionStatusLabelKey,
   drawingRevisionStatusTone,
@@ -110,6 +111,7 @@ import {
   type DrawingsActionOutcome,
   type DrawingsClient,
   type DrawingsQueueState,
+  type DrawingStatus,
   type DrawingStatusFilter,
   type DrawingView,
   type TeamworkDrawingsCache,
@@ -401,7 +403,12 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     drawingId: null,
     source: 'none',
   });
-  const lastServerSearchRef = useRef('');
+  const serverRegisterTruncatedRef = useRef(false);
+  const lastServerQueryRef = useRef<{
+    search: string;
+    status?: DrawingStatus;
+    discipline?: DrawingDiscipline;
+  } | null>(null);
   const onKernelErrorRef = useRef(onKernelError);
   onKernelErrorRef.current = onKernelError;
   const isScopeStillActiveRef = useRef(isScopeStillActive);
@@ -426,7 +433,8 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     listStateRef.current = { projectId: null, source: 'none' };
     setDetailSource('none');
     detailStateRef.current = { drawingId: null, source: 'none' };
-    lastServerSearchRef.current = '';
+    serverRegisterTruncatedRef.current = false;
+    lastServerQueryRef.current = null;
     queueAuthPausedRef.current = false;
     queueCooldownUntilRef.current = 0;
   }, [projectId]);
@@ -459,10 +467,16 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   }, []);
 
   const loadProjectList = useCallback(
-    async (opts?: { isRefresh?: boolean; search?: string }) => {
+    async (opts?: {
+      isRefresh?: boolean;
+      search?: string;
+      status?: DrawingStatus;
+      discipline?: DrawingDiscipline;
+    }) => {
       const seq = loadSeqRef.current + 1;
       loadSeqRef.current = seq;
       const trimmedSearch = opts?.search?.trim() ?? '';
+      const isFilteredServerQuery = Boolean(trimmedSearch || opts?.status || opts?.discipline);
       if (opts?.isRefresh) {
         setRefreshing(true);
       } else {
@@ -472,7 +486,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       const startEpoch = cache.epoch();
       if (
         queueScope &&
-        !trimmedSearch &&
+        !isFilteredServerQuery &&
         shouldApplyCachedProjectList(listStateRef.current, projectId)
       ) {
         const cached = await cache.loadProject(queueScope, projectId).catch(() => null);
@@ -494,14 +508,24 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
 
       const outcome = await listDrawingsOnServer(
         client,
-        { projectId, ...(trimmedSearch ? { search: trimmedSearch } : {}) },
+        {
+          projectId,
+          ...(trimmedSearch ? { search: trimmedSearch } : {}),
+          ...(opts?.status ? { status: opts.status } : {}),
+          ...(opts?.discipline ? { discipline: opts.discipline } : {}),
+        },
         reportKernelError,
       );
       if (loadSeqRef.current !== seq || !checkStillActive()) return;
 
       if (outcome.ok) {
-        const isTruncated =
-          !trimmedSearch && outcome.value.summary.totalDrawings > outcome.value.items.length;
+        if (!isFilteredServerQuery) {
+          serverRegisterTruncatedRef.current =
+            outcome.value.summary.totalDrawings > outcome.value.items.length;
+        }
+        const isTruncated = isFilteredServerQuery
+          ? outcome.value.items.length >= DRAWINGS_LIST_LIMIT
+          : outcome.value.summary.totalDrawings > outcome.value.items.length;
         const nextSnap: CachedProjectDrawingsSnapshot = {
           projectId,
           items: outcome.value.items,
@@ -514,7 +538,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         setSnapshot(nextSnap);
         setListSource('live');
         setNeedsMfa(false);
-        if (queueScope && !trimmedSearch) {
+        if (queueScope && !isFilteredServerQuery) {
           void cache.saveProject(queueScope, nextSnap, { expectedEpoch: startEpoch }).catch(() => undefined);
         }
       } else {
@@ -620,30 +644,61 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     void loadProjectList();
   }, [loadProjectList, refreshToken]);
 
-  // When a live register exceeds the 200-sheet page limit, run debounced server search
-  // so drawings beyond page 1 remain findable, and restore the base list when search clears.
+  // When a live register exceeds the 200-sheet page limit, run server-side search and
+  // status/discipline filtering so archived or beyond-page-1 drawings remain reachable,
+  // and restore the unfiltered base list when filters clear.
   useEffect(() => {
     if (isOfflineOrReadOnly || listSource !== 'live') return;
     const trimmed = searchText.trim();
-    const needsServerQuery =
-      (trimmed.length > 0 && Boolean(snapshot?.truncated)) ||
-      (trimmed.length === 0 && lastServerSearchRef.current.length > 0) ||
-      (trimmed.length > 0 &&
-        lastServerSearchRef.current.length > 0 &&
-        trimmed !== lastServerSearchRef.current);
-    if (!needsServerQuery) return;
+    const desiredDiscipline = disciplineFilter === 'all' ? undefined : disciplineFilter;
+    const wantServerFilter =
+      serverRegisterTruncatedRef.current &&
+      (trimmed.length > 0 || statusFilter !== 'active' || desiredDiscipline !== undefined);
+    const prev = lastServerQueryRef.current;
+
+    if (!wantServerFilter) {
+      if (!prev) return;
+      const timer = setTimeout(() => {
+        if (!checkStillActive()) return;
+        lastServerQueryRef.current = null;
+        void loadProjectList({ isRefresh: true });
+      }, prev.search.length > 0 ? 300 : 0);
+      return () => clearTimeout(timer);
+    }
+
+    const desiredQuery = {
+      search: trimmed,
+      status: statusFilter,
+      discipline: desiredDiscipline,
+    };
+    if (
+      prev &&
+      prev.search === desiredQuery.search &&
+      prev.status === desiredQuery.status &&
+      prev.discipline === desiredQuery.discipline
+    ) {
+      return;
+    }
+    const delayMs = prev?.search !== desiredQuery.search ? 300 : 0;
     const timer = setTimeout(() => {
       if (!checkStillActive()) return;
-      lastServerSearchRef.current = trimmed;
-      void loadProjectList({ isRefresh: true, search: trimmed });
-    }, 300);
+      lastServerQueryRef.current = desiredQuery;
+      void loadProjectList({
+        isRefresh: true,
+        search: desiredQuery.search || undefined,
+        status: desiredQuery.status,
+        discipline: desiredQuery.discipline,
+      });
+    }, delayMs);
     return () => clearTimeout(timer);
   }, [
     checkStillActive,
+    disciplineFilter,
     isOfflineOrReadOnly,
     listSource,
     loadProjectList,
     searchText,
+    statusFilter,
     snapshot?.truncated,
   ]);
 
@@ -1395,7 +1450,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       }
 
       const submissionKey = createIdempotencyKey(crypto);
-      const outcome = await approveDrawingIfcOnServer(
+      const outcome = await approveDrawingIfcWithPrecheckOnServer(
         client,
         {
           projectId,
@@ -1403,6 +1458,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           revisionId: revision.id,
           reviewNote: approveNote.trim() || undefined,
           expectedUpdatedAt: revision.updatedAt,
+          expectedCurrentRevisionId: drawing.currentRevision?.id ?? null,
           confirmed: true,
           idempotencyKey: submissionKey,
         },
@@ -1420,6 +1476,10 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         });
         await loadProjectList({ isRefresh: true });
         await loadDrawingDetail(drawing.id);
+      } else if (outcome.code === 'PROJECT_DRAWING_IFC_CHANGED') {
+        setApproveError(t('teamwork.drawings.error.ifcChanged'));
+        await loadDrawingDetail(drawing.id);
+        await loadProjectList({ isRefresh: true });
       } else if (outcome.kind === 'offline' && queueScope) {
         const res = await queue.enqueueAction(
           queueScope,
@@ -1434,7 +1494,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             expectedUpdatedAt: revision.updatedAt,
             expectedCurrentRevisionId: drawing.currentRevision?.id ?? null,
             idempotencyKey: submissionKey,
-            outcomeUnknown: true,
+            outcomeUnknown: outcome.sentAttempt,
           },
           crypto,
         );
@@ -2934,7 +2994,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             onRefresh={() =>
               void loadProjectList({
                 isRefresh: true,
-                search: lastServerSearchRef.current || undefined,
+                ...lastServerQueryRef.current,
               })
             }
             tintColor={palette.primary}
@@ -2949,7 +3009,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             onPress={() =>
               void loadProjectList({
                 isRefresh: true,
-                search: lastServerSearchRef.current || undefined,
+                ...lastServerQueryRef.current,
               })
             }
           />

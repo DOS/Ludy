@@ -10,6 +10,7 @@ import type { KeyValue } from '../src/auth/vault.ts';
 import { wipeLocalMobileData } from '../src/screens/account/model.ts';
 import {
   approveDrawingIfcOnServer,
+  approveDrawingIfcWithPrecheckOnServer,
   bindDrawingsSessionWipe,
   buildDrawingUpdatePayload,
   buildProjectDrawingWebUrl,
@@ -1604,6 +1605,160 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
     expect(approveSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('blocks online IFC confirmation opened on stale cached detail and prevents forceRetry from resending permanently failed approvals/uploads', async () => {
+    const revCId = '66666666-6666-4666-8666-666666666666';
+    const approveSpy = vi.fn(async () => ({
+      drawing: makeDrawing(),
+      revision: makeRevision({ id: REV_ID_2 }),
+      summary: makeSummary(),
+    }));
+
+    // 1. Modal opened offline/cached showing REV-A as current; office approves REV-C; user confirms REV-B online
+    const staleOnlineClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({
+          currentRevision: makeRevision({ id: revCId, revisionCode: 'REV-C', status: 'approved_ifc', isCurrent: true }),
+        }),
+        revisions: [
+          makeRevision({ id: revCId, revisionCode: 'REV-C', status: 'approved_ifc', isCurrent: true }),
+          makeRevision({ id: REV_ID_2, revisionCode: 'REV-B', status: 'in_review', isCurrent: false }),
+          makeRevision({ id: REV_ID_1, revisionCode: 'REV-A', status: 'superseded', isCurrent: false }),
+        ],
+        canManage: true,
+      })),
+      approveIfc: approveSpy,
+    });
+
+    const onlineBlocked = await approveDrawingIfcWithPrecheckOnServer(staleOnlineClient, {
+      projectId: PROJECT_ID,
+      drawingId: DRAWING_ID_1,
+      revisionId: REV_ID_2,
+      expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+      expectedCurrentRevisionId: REV_ID_1,
+      confirmed: true,
+      idempotencyKey: '99999999-9999-4999-8999-999999999997',
+    });
+    expect(onlineBlocked.ok).toBe(false);
+    if (!onlineBlocked.ok) {
+      expect(onlineBlocked.code).toBe('PROJECT_DRAWING_IFC_CHANGED');
+      expect(onlineBlocked.sentAttempt).toBe(false);
+    }
+    expect(approveSpy).not.toHaveBeenCalled();
+
+    // 2. forceRetry must skip permanently failed items (retryable: false) even if current later reverts to null,
+    //    while STILL retrying transient items that only exhausted DRAWINGS_QUEUE_MAX_ATTEMPTS.
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_2,
+        revisionCode: 'REV-B',
+        kind: 'approve_ifc',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: null,
+      },
+      crypto,
+      1000,
+    );
+    // First flush sees REV-C as current -> fails permanently with PROJECT_DRAWING_IFC_CHANGED (retryable: false)
+    const firstFlush = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: staleOnlineClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 2000,
+    });
+    expect(firstFlush.state.actions[0]?.lastErrorCode).toBe('PROJECT_DRAWING_IFC_CHANGED');
+    expect(firstFlush.state.actions[0]?.retryable).toBe(false);
+
+    // Even if office later supersedes REV-C so currentRevision is null again, forceRetry MUST NOT auto-resend it
+    const nullCurrentClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({ currentRevision: null }),
+        revisions: [
+          makeRevision({ id: REV_ID_2, revisionCode: 'REV-B', status: 'in_review', isCurrent: false }),
+        ],
+        canManage: true,
+      })),
+      approveIfc: approveSpy,
+    });
+    const secondFlush = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: nullCurrentClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 3000,
+    });
+    expect(secondFlush.syncedCount).toBe(0);
+    expect(approveSpy).not.toHaveBeenCalled();
+
+    // Transient 429 that exhausts attempts keeps retryable: true so forceRetry CAN retry it once recovered
+    await queue.wipe();
+    await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'A-500',
+        title: 'Exhausted transient item',
+        discipline: 'architectural',
+        sheetSize: 'A1',
+        scaleLabel: '1:100',
+        description: '',
+        portalVisible: false,
+      },
+      crypto,
+      4000,
+    );
+    const busyClient = makeClient({
+      create: vi.fn(async () => {
+        const err = new Error('Busy') as Error & { status: number };
+        err.status = 429;
+        throw err;
+      }),
+    });
+    let st = await queue.load(SCOPE_A);
+    for (let i = 0; i < DRAWINGS_QUEUE_MAX_ATTEMPTS; i += 1) {
+      const r = await flushDrawingsQueue({
+        queue,
+        scope: SCOPE_A,
+        client: busyClient,
+        getAccessToken: async () => 'tok',
+        forceRetry: true,
+        nowMs: () => 5000 + i * 1000,
+      });
+      st = r.state;
+    }
+    expect(st.drawings[0]?.status).toBe('failed');
+    expect(st.drawings[0]?.attempts).toBe(DRAWINGS_QUEUE_MAX_ATTEMPTS);
+    expect(st.drawings[0]?.retryable).toBe(true);
+
+    // Now server recovers: forceRetry succeeds without needing per-item reset
+    const createOkSpy = vi.fn(async () => ({
+      drawing: makeDrawing({ drawingNumber: 'A-500' }),
+      summary: makeSummary(),
+    }));
+    const recoveredFlush = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: makeClient({ create: createOkSpy }),
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 20_000,
+    });
+    expect(recoveredFlush.syncedCount).toBe(1);
+    expect(recoveredFlush.remainingCount).toBe(0);
+    expect(createOkSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects stale-epoch enqueueRevision after mid-flight org wipe', async () => {
     const kv = createMemoryKv();
     const queue = createTeamworkDrawingsQueue(kv);
@@ -1909,6 +2064,8 @@ describe('Click-only @Vy (gm) IFC Readiness Advisor & DESIGN.md 1.1 compliance',
     expect(sheetSrc).toContain('computeDrawingsFlushCooldownMs');
     expect(sheetSrc).toContain('shouldApplyCachedDrawingDetail');
     expect(sheetSrc).toContain('shouldApplyCachedProjectList');
+    expect(sheetSrc).toContain('approveDrawingIfcWithPrecheckOnServer');
+    expect(sheetSrc).toContain('DRAWINGS_LIST_LIMIT');
     expect(sheetSrc).toContain('onKernelErrorRef');
     expect(sheetSrc).toContain('expectedCurrentRevisionId');
     expect(sheetSrc).toContain('expectedEpoch: startEpoch');
