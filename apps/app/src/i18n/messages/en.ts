@@ -75090,6 +75090,7 @@ export const en = {
       netProfit: 'Operating profit',
       marginLabel: '{percent}% margin',
       manualMonthsHint: '{manual}/{total} mo custom',
+      partialTarget: 'Incomplete target',
       editTarget: 'Edit target',
       warningThresholdChip: 'Alert >= {percent}%',
       alertsTitle: '{count} deterministic variance alert(s)',

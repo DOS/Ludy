@@ -310,7 +310,7 @@ export function BudgetEditDialog({
           {save.error ? <ErrorText>{errorMessage(save.error)}</ErrorText> : null}
           {resetOne.error ? <ErrorText>{errorMessage(resetOne.error)}</ErrorText> : null}
           <DialogFooter className="flex flex-wrap items-center justify-between gap-2">
-            {row.source === 'manual' ? (
+            {!isTargetLine && row.source === 'manual' ? (
               <Button
                 type="button"
                 variant="outline"
@@ -422,9 +422,15 @@ export function BudgetRollupSummaryPanel({
           {isRev ? `< ${String(line.warningPct)}%` : `>= ${String(line.warningPct)}%`}
         </TableCell>
         <TableCell>
-          <Badge variant={rollupStatusVariant(line.status)} data-testid={`rollup-status-${line.category}`}>
-            {isRev ? t(`rollup.statusRevenue.${line.status}`) : t(`status.${line.status}`)}
-          </Badge>
+          {(line.kind === 'revenue' || line.kind === 'cogs') && line.monthsWithManual < line.monthsInPeriod ? (
+            <Badge variant="outline" data-testid={`rollup-status-${line.category}`}>
+              {line.monthsWithManual === 0 ? t('source.none') : t('rollup.partialTarget')}
+            </Badge>
+          ) : (
+            <Badge variant={rollupStatusVariant(line.status)} data-testid={`rollup-status-${line.category}`}>
+              {isRev ? t(`rollup.statusRevenue.${line.status}`) : t(`status.${line.status}`)}
+            </Badge>
+          )}
         </TableCell>
         {canEditTargets ? (
           <TableCell>
@@ -444,8 +450,8 @@ export function BudgetRollupSummaryPanel({
     );
   };
 
-  const grossVarNeg = isNegativeDecimal(rollup.summary.grossProfit.variance);
-  const netVarNeg = isNegativeDecimal(rollup.summary.netProfit.variance);
+  const grossVarNeg = rollup.summary.grossProfit.variance !== null && isNegativeDecimal(rollup.summary.grossProfit.variance);
+  const netVarNeg = rollup.summary.netProfit.variance !== null && isNegativeDecimal(rollup.summary.netProfit.variance);
   const opexVarNeg = isNegativeDecimal(rollup.summary.opexTotal.variance);
 
   return (
@@ -495,15 +501,23 @@ export function BudgetRollupSummaryPanel({
               {t('rollup.grossProfit')}
             </TableCell>
             <TableCell className="text-right">
-              <MoneyText>{f.money(rollup.summary.grossProfit.budget, currency)}</MoneyText>
+              {rollup.summary.grossProfit.budget === null ? (
+                <span className="font-mono text-xs text-muted-foreground">-</span>
+              ) : (
+                <MoneyText>{f.money(rollup.summary.grossProfit.budget, currency)}</MoneyText>
+              )}
             </TableCell>
             <TableCell className="text-right">
               <MoneyText>{f.money(rollup.summary.grossProfit.actual, currency)}</MoneyText>
             </TableCell>
             <TableCell className="text-right">
-              <MoneyText className={grossVarNeg ? 'text-destructive' : undefined}>
-                {f.money(rollup.summary.grossProfit.variance, currency)}
-              </MoneyText>
+              {rollup.summary.grossProfit.variance === null ? (
+                <span className="font-mono text-xs text-muted-foreground">-</span>
+              ) : (
+                <MoneyText className={grossVarNeg ? 'text-destructive' : undefined}>
+                  {f.money(rollup.summary.grossProfit.variance, currency)}
+                </MoneyText>
+              )}
             </TableCell>
             <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
               {rollup.summary.grossProfit.marginPct === null
@@ -547,15 +561,23 @@ export function BudgetRollupSummaryPanel({
               {t('rollup.netProfit')}
             </TableCell>
             <TableCell className="text-right">
-              <MoneyText>{f.money(rollup.summary.netProfit.budget, currency)}</MoneyText>
+              {rollup.summary.netProfit.budget === null ? (
+                <span className="font-mono text-xs text-muted-foreground">-</span>
+              ) : (
+                <MoneyText>{f.money(rollup.summary.netProfit.budget, currency)}</MoneyText>
+              )}
             </TableCell>
             <TableCell className="text-right">
               <MoneyText>{f.money(rollup.summary.netProfit.actual, currency)}</MoneyText>
             </TableCell>
             <TableCell className="text-right">
-              <MoneyText className={netVarNeg ? 'text-destructive' : undefined}>
-                {f.money(rollup.summary.netProfit.variance, currency)}
-              </MoneyText>
+              {rollup.summary.netProfit.variance === null ? (
+                <span className="font-mono text-xs text-muted-foreground">-</span>
+              ) : (
+                <MoneyText className={netVarNeg ? 'text-destructive' : undefined}>
+                  {f.money(rollup.summary.netProfit.variance, currency)}
+                </MoneyText>
+              )}
             </TableCell>
             <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
               {rollup.summary.netProfit.marginPct === null

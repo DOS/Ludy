@@ -263,6 +263,10 @@ describe('expense-budgets domain engine', () => {
     });
     expect(noTargets.summary.revenue.status).toBe('ok');
     expect(noTargets.summary.cogs.status).toBe('ok');
+    expect(noTargets.summary.grossProfit.budget).toBeNull();
+    expect(noTargets.summary.grossProfit.variance).toBeNull();
+    expect(noTargets.summary.netProfit.budget).toBeNull();
+    expect(noTargets.summary.netProfit.variance).toBeNull();
     expect(noTargets.alerts).toHaveLength(0);
 
     const partial = buildBudgetRollup({
@@ -284,7 +288,37 @@ describe('expense-budgets domain engine', () => {
     expect(partial.summary.revenue.status).toBe('ok');
     expect(partial.summary.cogs.monthsWithManual).toBe(1);
     expect(partial.summary.cogs.status).toBe('ok');
+    expect(partial.summary.grossProfit.budget).toBeNull();
+    expect(partial.summary.grossProfit.variance).toBeNull();
+    expect(partial.summary.netProfit.budget).toBeNull();
+    expect(partial.summary.netProfit.variance).toBeNull();
     expect(partial.alerts).toHaveLength(0);
+  });
+
+  it('emits warning alerts when custom warningPct is crossed and applies 10% grace to active pacing alerts', () => {
+    const books = [{ regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2025-01-01' }];
+    // Day 28 of 30: spend 75% against 70% threshold -> status 'warning' MUST emit an alert
+    const thresholdHit = buildBudgetRollup({
+      period: '2026-04',
+      today: '2026-04-28',
+      books,
+      booksStart: '2026-01-01',
+      manualEntries: [{ periodYm: '2026-04', category: 'ads', budgetAmount: '10000000', warningPct: 70 }],
+      monthlyLedger: [{ month: '2026-04', revenue: '0', cogs: '0', opexRows: [{ accountCode: '6421', net: '7500000' }] }],
+    });
+    expect(thresholdHit.opexCategories.find((c) => c.category === 'ads')!.status).toBe('warning');
+    expect(thresholdHit.alerts.some((a) => a.category === 'ads' && a.kind === 'pacing_at_risk')).toBe(true);
+
+    // Day 1 of 30 (< 10% elapsed): front-loaded rent at 50% of cap does NOT trigger noisy pacing_at_risk
+    const dayOne = buildBudgetRollup({
+      period: '2026-04',
+      today: '2026-04-01',
+      books,
+      booksStart: '2026-01-01',
+      manualEntries: [{ periodYm: '2026-04', category: 'rent', budgetAmount: '10000000', warningPct: 80 }],
+      monthlyLedger: [{ month: '2026-04', revenue: '0', cogs: '0', opexRows: [{ accountCode: '64227', net: '5000000' }] }],
+    });
+    expect(dayOne.alerts.some((a) => a.category === 'rent')).toBe(false);
   });
 
   it('builds quarterly rollup across Revenue, COGS, OpEx, Gross Profit, Net Profit, and alerts for VN & Global', () => {

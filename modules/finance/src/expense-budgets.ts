@@ -68,11 +68,13 @@ async function operatingMonthlyAmounts(
   entity: string,
   months: readonly string[],
   regime: ExpenseBudgetRegime,
+  cutoffDate?: string,
 ): Promise<MonthAmounts[]> {
   const prefixes = operatingExpensePrefixes(regime);
   const parts = months.map((month) => {
     const { from, to } = monthBounds(month);
-    return balances(ctx, entity, from, to, true, prefixes, undefined, regime).select(sql.lit(month).as('part'));
+    const effectiveTo = cutoffDate && month === cutoffDate.slice(0, 7) && to > cutoffDate ? cutoffDate : to;
+    return balances(ctx, entity, from, effectiveTo, true, prefixes, undefined, regime).select(sql.lit(month).as('part'));
   });
   const [first, ...rest] = parts;
   if (!first) return [];
@@ -189,7 +191,7 @@ export async function financeExpenseBudgetsGet(ctx: QueryContext, input: Finance
   const booksStart = first?.first ? String(first.first).slice(0, 10) : null;
   const { regime, months: defaultMonths } = usableDefaultMonths(input.month, today, books, booksStart);
   const monthsToRead = [...defaultMonths, input.month];
-  const monthlyAmounts = await operatingMonthlyAmounts(ctx, entity, monthsToRead, regime);
+  const monthlyAmounts = await operatingMonthlyAmounts(ctx, entity, monthsToRead, regime, today);
 
   const manualBudgets = new Map<ExpenseBudgetCategory, string>();
   const manualWarningPcts = new Map<ExpenseBudgetCategory, number>();

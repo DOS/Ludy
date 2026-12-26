@@ -75123,6 +75123,7 @@ export const vi = {
       netProfit: 'Lợi nhuận hoạt động',
       marginLabel: 'Biên {percent}%',
       manualMonthsHint: '{manual}/{total} tháng đặt tay',
+      partialTarget: 'Chưa đủ kỳ',
       editTarget: 'Sửa mục tiêu',
       warningThresholdChip: 'Cảnh báo >= {percent}%',
       alertsTitle: '{count} cảnh báo lệch ngân sách',

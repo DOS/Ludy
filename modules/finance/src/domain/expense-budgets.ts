@@ -571,18 +571,18 @@ export function evaluateRevenueStatus(
 }
 
 function profitBlock(
-  budget: DecimalValue,
+  budget: DecimalValue | null,
   actual: DecimalValue,
   actualRevenue: DecimalValue,
 ): BudgetRollupProfitBlock {
-  const variance = actual.minus(budget);
+  const variance = budget === null ? null : actual.minus(budget);
   const marginPct = actualRevenue.greaterThan(ZERO)
     ? actual.dividedBy(actualRevenue).times(HUNDRED).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1)
     : null;
   return {
-    budget: text(budget),
+    budget: budget === null ? null : text(budget),
     actual: text(actual),
-    variance: text(variance),
+    variance: variance === null ? null : text(variance),
     marginPct,
   };
 }
@@ -728,10 +728,25 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
       });
       return;
     }
+    if (line.status === 'warning') {
+      alerts.push({
+        category: line.category,
+        kind: 'pacing_at_risk',
+        severity: 'warning',
+        budget: line.budget,
+        actual: line.actual,
+        variance: line.variance,
+        percentUsed: line.percentUsed,
+        projectedPercent,
+        warningPct: line.warningPct,
+      });
+      return;
+    }
     if (
       resolved.periodState === 'active' &&
       resolved.elapsedDays !== null &&
       resolved.elapsedDays > 0 &&
+      resolved.elapsedDays * 10 >= resolved.totalDays &&
       budgetDec.greaterThan(ZERO) &&
       actualDec.times(resolved.totalDays).greaterThan(budgetDec.times(resolved.elapsedDays))
     ) {
@@ -932,9 +947,14 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
   });
 
   const opexTotalEval = evaluateBudgetStatus(opexActualTotal, opexBudgetTotal, EXPENSE_BUDGET_WARNING_PCT_DEFAULT);
-  const grossProfit = profitBlock(revBudget.minus(cogsBudget), revActual.minus(cogsActual), revActual);
+  const profitTargetsComplete = revFullCoverage && cogsFullCoverage;
+  const grossProfit = profitBlock(
+    profitTargetsComplete ? revBudget.minus(cogsBudget) : null,
+    revActual.minus(cogsActual),
+    revActual,
+  );
   const netProfit = profitBlock(
-    revBudget.minus(cogsBudget).minus(opexBudgetTotal),
+    profitTargetsComplete ? revBudget.minus(cogsBudget).minus(opexBudgetTotal) : null,
     revActual.minus(cogsActual).minus(opexActualTotal),
     revActual,
   );

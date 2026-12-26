@@ -201,9 +201,9 @@ export const zBudgetRollupAlert = z.object({
 export type BudgetRollupAlert = z.infer<typeof zBudgetRollupAlert>;
 
 export const zBudgetRollupProfitBlock = z.object({
-  budget: zRollupMoney,
+  budget: zRollupMoney.nullable(),
   actual: zRollupMoney,
-  variance: zRollupMoney,
+  variance: zRollupMoney.nullable(),
   marginPct: z.string().nullable(),
 });
 export type BudgetRollupProfitBlock = z.infer<typeof zBudgetRollupProfitBlock>;
