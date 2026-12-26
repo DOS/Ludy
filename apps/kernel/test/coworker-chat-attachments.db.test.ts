@@ -24,10 +24,12 @@ import {
   BlobNotFoundError,
   Runtime,
   contentGeneration,
+  defineQuery,
   sha256Hex,
   type BlobStore,
   type UserActor,
 } from '@ludy/kernel-runtime';
+import { z } from 'zod';
 import { memberMeter } from '../src/ai-meter.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { runCoworkerAttachmentExtractJob } from '../src/coworker-chat-attachments.ts';
@@ -220,8 +222,12 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
       );
     }
     if (url.endsWith(`/v1/apps/agents/${externalAgentId}/sessions/${externalSessionId}/messages`) && method === 'POST') {
-      const parsed = JSON.parse(body) as { text?: string };
-      if (typeof parsed.text === 'string') sentPrompts.push(parsed.text);
+      const parsed = JSON.parse(body) as { text?: string; content?: Array<{ type?: string; text?: string }> };
+      const text =
+        typeof parsed.text === 'string'
+          ? parsed.text
+          : parsed.content?.find((part) => part.type === 'text' && typeof part.text === 'string')?.text;
+      if (typeof text === 'string') sentPrompts.push(text);
       const encoder = new TextEncoder();
       const frames = [
         `event: agent.message\ndata: ${JSON.stringify({ type: 'agent.message', session_id: externalSessionId, message_id: 'msg-attach-1', role: 'assistant', text: 'Đã đọc tệp đính kèm', run_id: 'run-1', usage: { input_tokens: 80, output_tokens: 20 } })}\n\n`,
@@ -276,13 +282,22 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
       });
     }
 
+    const moduleStubs = ['finance', 'sign', 'crm', 'hr'].map((mod) =>
+      defineQuery({
+        name: `${mod}._test_enabled_stub`,
+        input: z.object({}),
+        access: ['owner', 'admin', 'member', 'viewer'],
+        handler: async () => ({ ok: true }),
+      }),
+    );
+
     runtime = new Runtime(db, {
       manifests: TEST_MANIFESTS,
       sessions: createSessionStatusSource('off'),
       stepUp: 'required',
     }).register({
       commands: kernelCommands,
-      queries: kernelQueries({ inboundDomain: null }),
+      queries: [...kernelQueries({ inboundDomain: null }), ...moduleStubs],
     });
 
     orgId = (await createOrg(runtime, asUser(accounts.owner.userId), 'Vy Attach Org')).orgId;

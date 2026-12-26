@@ -63449,6 +63449,16 @@ export const en = {
         },
       },
       coworker: {
+        attachment: {
+          create: 'Upload and save a Vy chat attachment',
+          delete: 'Delete a Vy chat attachment',
+          extract_complete: 'Record Vy chat attachment extraction result',
+          get: 'View a Vy chat attachment',
+          get_for_dispatch: 'Load a Vy chat attachment for workflow dispatch',
+          link: 'Link attachments to a Vy chat message turn',
+          list: 'List attachments in a Vy chat thread',
+          resolve_for_turn: 'Resolve attachments for a Vy chat message turn',
+        },
         chat: {
           preflight: 'Check entitlement, kill switches, and thread before chatting with an AI coworker',
         },

@@ -63482,6 +63482,16 @@ export const vi = {
         },
       },
       coworker: {
+        attachment: {
+          create: 'Tải lên và lưu tệp đính kèm trong cuộc trò chuyện với Vy',
+          delete: 'Xóa tệp đính kèm khỏi cuộc trò chuyện với Vy',
+          extract_complete: 'Ghi nhận kết quả trích xuất tệp đính kèm trong cuộc trò chuyện với Vy',
+          get: 'Xem thông tin một tệp đính kèm trong cuộc trò chuyện với Vy',
+          get_for_dispatch: 'Đọc thông tin tệp đính kèm để chuyển sang quy trình nghiệp vụ',
+          link: 'Gắn tệp đính kèm vào lượt hội thoại với Vy',
+          list: 'Xem danh sách tệp đính kèm trong cuộc trò chuyện với Vy',
+          resolve_for_turn: 'Đọc tệp đính kèm phục vụ lượt hội thoại với Vy',
+        },
         chat: {
           preflight: 'Kiểm tra quyền, công tắc khẩn cấp và phiên trước khi trò chuyện với đồng nghiệp AI',
         },

@@ -689,7 +689,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
       detail: {
         reason: 'Owner left, export downloaded',
         minDays: 30,
-        blobs: { deleted: 3, held: 0 },
+        blobs: { deleted: 4, held: 0 },
         counts: {
           deleted: expect.objectContaining({
             'ludy_kernel.conversation_attachment': 2,
@@ -897,8 +897,8 @@ suite('org purge on PostgreSQL (#1024)', () => {
     try {
       const { code, out } = await run(s.org.slug);
       expect(code).toBe(0);
-      // The org's customer image (CV5c) and its note attachment (#3561) are deleted, the held file's blob is not.
-      expect(out).toContain('blobs deleted 2, held 1 (under a retention hold, left in place)');
+      // The org's customer image (CV5c), note attachment (#3561), and Vy chat attachment (#13114) are deleted, the held file's blob is not.
+      expect(out).toContain('blobs deleted 3, held 1 (under a retention hold, left in place)');
     } finally {
       held = null;
     }
