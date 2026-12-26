@@ -2731,6 +2731,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.group_session_waitlist_offer');
     cover('crm.gift_card_expiry_reminder');
     cover('crm.gift_card_promo_copy');
+    cover('crm.affiliate_promo_kit');
+    cover('crm.affiliate_settlement_notice');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');

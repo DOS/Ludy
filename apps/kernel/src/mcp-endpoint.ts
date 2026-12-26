@@ -27,7 +27,7 @@ import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConvers
 import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, MCP_WRITE_SCOPE_IDS, MILESTONE_STATUSES, MONTH_CLOSE_ITEMS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpGiftCardsInput, zMcpGroupSessionsInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderMilestonesQuery, zMcpOrderReturnClaimsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailApiMessagesInput, zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailSequencesInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
-import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
+import { zMcpAffiliatesInput, zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
 import { MCP_MARKETPLACE_ORDER_LINES_MAX, zMcpCashForecastInput, zMcpInvoicesInput, zMcpMarketplaceOrderInput, zMcpMonthCloseInput, zMcpOpenBalancesInput, zMcpOverviewInput, zMcpPaymentReminderInput } from '@ludy/mod-finance';
 import { zMcpBrandContextInput, zMcpCampaignsInput, zMcpChangeRequestsInput, zMcpChannelsInput, zMcpDraftCreate, zMcpDraftRevise, zMcpMediaLibraryInput, zMcpMetricsSummaryInput, zMcpMetricsTotalsInput, zMcpLabelsInput, zMcpOccasionsInput, zMcpPostsInput, zMcpQueueSlotsInput, zMcpReviewQueueInput } from '@ludy/mod-social';
 import { zMcpRoadmapDemandSummaryInput, zMcpRoadmapIdeasInput, zMcpTriageSummaryInput } from '@ludy/mod-projects';
@@ -2873,6 +2873,71 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       annotations: READ_ONLY,
       read: run('crm.mcp.gift_cards'),
       rows: (value) => rowCount(value.cards),
+    },
+    {
+      name: 'ludy_crm_affiliates',
+      title: 'External CTV / KOC affiliate monthly statements',
+      description:
+        'Lists external CTV / KOC affiliate partner monthly commission statements (optional statementMonth YYYY-MM, status: active | paused, limit up to 50) with exact orderCount, clawbackCount, accruedVnd, clawbackVnd, netPayableVnd, settled flag, and hasAnomalyFlag. Zero partner PII (no names, emails, phones, payout refs, or free-text notes). Use after engage.affiliate_settlement_due wake events to inspect exact netPayableVnd and clawbacks before proposing a grounded settlement email via ludy_crm_affiliate_send_settlement_notice. Read only.',
+      module: 'crm',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          statementMonth: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' },
+          status: { enum: ['active', 'paused'] },
+          limit: { type: 'integer', minimum: 1, maximum: 50 },
+        },
+        additionalProperties: false,
+      },
+      argsSchema: zMcpAffiliatesInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          statementMonth: { type: 'string' },
+          partners: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                affiliatePartnerId: { type: 'string' },
+                partyId: { type: 'string' },
+                code: { type: 'string' },
+                status: { enum: ['active', 'paused'] },
+                rateKind: { enum: ['percent', 'fixed_vnd'] },
+                rateValue: { type: 'string' },
+                orderCount: { type: 'integer' },
+                clawbackCount: { type: 'integer' },
+                accruedVnd: { type: 'string' },
+                clawbackVnd: { type: 'string' },
+                netPayableVnd: { type: 'string' },
+                settled: { type: 'boolean' },
+                hasAnomalyFlag: { type: 'boolean' },
+              },
+              required: [
+                'affiliatePartnerId',
+                'partyId',
+                'code',
+                'status',
+                'rateKind',
+                'rateValue',
+                'orderCount',
+                'clawbackCount',
+                'accruedVnd',
+                'clawbackVnd',
+                'netPayableVnd',
+                'settled',
+                'hasAnomalyFlag',
+              ],
+            },
+          },
+          unsettledCount: { type: 'integer' },
+          tainted: { enum: [true] },
+        },
+        required: ['statementMonth', 'partners', 'unsettledCount', 'tainted'],
+      },
+      annotations: READ_ONLY,
+      read: run('crm.mcp.affiliates'),
+      rows: (value) => rowCount(value.partners),
     },
     {
       name: 'ludy_crm_feedback_list',

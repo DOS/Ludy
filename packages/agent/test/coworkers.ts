@@ -3165,6 +3165,32 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'crm.gift_card_promo_copy',
       ),
     ),
+    cleanCase('crm.affiliate_promo_kit.clean', 'crm.affiliate_promo_kit', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.affiliatePromoKitWords(
+              { locale: 'vi', hasTopPartners: true, hasSharePath: true, hasOfferFocus: false },
+              ['Studio Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.affiliate_promo_kit',
+      ),
+    ),
+    cleanCase('crm.affiliate_settlement_notice.clean', 'crm.affiliate_settlement_notice', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.affiliateSettlementWords(
+              { locale: 'vi', settled: false, hasClawbacks: false, hasAnomalyFlag: false },
+              ['Studio Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.affiliate_settlement_notice',
+      ),
+    ),
     cleanCase('crm.customer_portal_suggest.clean', 'crm.customer_portal_suggest', 'vi', (rt) =>
       runCleanChecked(
         () =>

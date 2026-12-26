@@ -46,6 +46,7 @@ import {
   extractReferralCodeFromUrl,
   extractUtmFromUrl,
   mergePublicUtm,
+  sanitizeAffiliateCode,
   sanitizePublicUtmPayload,
   sanitizeReferralCode,
   SIGN_PAGE_PATH,
@@ -9199,12 +9200,14 @@ export function createHttpApp(deps: HttpDeps) {
         const submitted = c.req.query('submitted') === '1';
         const referrerHost = extractReferrerHost(c.req.header('referer'));
         const referralCode = sanitizeReferralCode(c.req.query('ref'));
+        const affiliateCode = sanitizeAffiliateCode(c.req.query('ctv'));
         return c.html(
           renderLandingPage(slug, view, config.BRAND_NAME, {
             submitted,
             utms,
             referrerHost,
             referralCode,
+            affiliateCode,
             turnstileSiteKey: landingTurnstileSiteKey,
           }),
           200,
@@ -9478,6 +9481,12 @@ export function createHttpApp(deps: HttpDeps) {
             : typeof normalized.ref === 'string'
               ? normalized.ref
               : undefined;
+        const affiliateCode =
+          typeof normalized.affiliateCode === 'string'
+            ? normalized.affiliateCode
+            : typeof normalized.ctv === 'string'
+              ? normalized.ctv
+              : undefined;
         try {
           const preview = await landingPagePromoPreview(runtime, slug, {
             items: normalized.items,
@@ -9501,6 +9510,7 @@ export function createHttpApp(deps: HttpDeps) {
               utms: safeUtms,
               referrerHost,
               referralCode,
+              affiliateCode,
               turnstileSiteKey: landingTurnstileSiteKey,
             }),
             200,
@@ -9543,6 +9553,7 @@ export function createHttpApp(deps: HttpDeps) {
                     utms: safeUtms,
                     referrerHost,
                     referralCode,
+                    affiliateCode,
                   }, normalized)
               : null,
             message,
@@ -9642,6 +9653,19 @@ export function createHttpApp(deps: HttpDeps) {
             : typeof payloadObj.ref === 'string'
               ? payloadObj.ref
               : undefined;
+        const checkoutAffiliateCode =
+          typeof payloadObj.affiliateCode === 'string'
+            ? payloadObj.affiliateCode
+            : typeof payloadObj.ctv === 'string'
+              ? payloadObj.ctv
+              : sanitizeAffiliateCode(c.req.query('ctv')) ?? undefined;
+        if (
+          checkoutAffiliateCode &&
+          (typeof payloadObj.affiliateCode !== 'string' || !payloadObj.affiliateCode.trim()) &&
+          (typeof payloadObj.ctv !== 'string' || !payloadObj.ctv.trim())
+        ) {
+          payloadObj.affiliateCode = checkoutAffiliateCode;
+        }
         if (landingTurnstile) {
           const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
           const verified = typeof turnstileToken === 'string' && (await landingTurnstile(turnstileToken, ip));
@@ -9659,6 +9683,7 @@ export function createHttpApp(deps: HttpDeps) {
                       utms: safeUtms,
                       referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                       referralCode: checkoutReferralCode,
+                      affiliateCode: checkoutAffiliateCode,
                     }, payloadObj)
                 : null,
               message,
@@ -9742,6 +9767,7 @@ export function createHttpApp(deps: HttpDeps) {
                     utms: safeUtms,
                     referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                     referralCode: checkoutReferralCode,
+                    affiliateCode: checkoutAffiliateCode,
                   }, payloadObj)
               : null,
             message,
