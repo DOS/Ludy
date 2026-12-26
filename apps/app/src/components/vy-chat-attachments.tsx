@@ -170,14 +170,14 @@ function WorkflowRouteMenu({
         type="button"
         variant="ghost"
         size="xs"
-        disabled={isBusy}
+        loading={isBusy}
         aria-expanded={open}
         aria-label={t('workflowTriggerAria', { name: filename })}
         onClick={() => setOpen((prev) => !prev)}
         data-testid={`coworker-attachment-workflow-toggle-${attachmentId}`}
         className={cn('min-h-11 gap-1 px-2 text-xs', compact && 'text-foreground')}
       >
-        {isBusy ? <Spinner className="size-3.5" /> : <ProjectIcon name="cornerDownRight" className="size-3.5" />}
+        <ProjectIcon name="cornerDownRight" className="size-3.5" />
         <span>{t('workflowTrigger')}</span>
       </Button>
       {open && (
@@ -198,7 +198,7 @@ function WorkflowRouteMenu({
                     setOpen(false);
                     onNavigate?.();
                   }}
-                  title={t('workflowCrmHint')}
+                  aria-label={`${t(`workflowTargets.${target}`)} (${t('workflowCrmHint')})`}
                   data-testid={`coworker-attachment-dispatch-${attachmentId}-${target}`}
                   className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
@@ -297,10 +297,7 @@ export function VyAttachmentChipsStrip({
               )}
 
               <div className="min-w-0 flex-1">
-                <p
-                  title={item.filename}
-                  className="max-w-44 truncate font-medium text-foreground sm:max-w-56"
-                >
+                <p className="max-w-44 truncate font-medium text-foreground sm:max-w-56">
                   {item.filename}
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
@@ -326,7 +323,7 @@ export function VyAttachmentChipsStrip({
                   )}
                   {item.status === 'image_no_text' && (
                     <span
-                      title={t('statusImageNoTextHint', { name: selectedName })}
+                      aria-label={t('statusImageNoTextHint', { name: selectedName })}
                       className="inline-flex items-center gap-1 text-muted-foreground"
                     >
                       <NavIcon name="info" className="size-3" />
@@ -413,7 +410,7 @@ export function VyMessageAttachments({
           >
             <div className="flex min-w-0 items-center gap-1.5">
               <AttachmentKindIcon filename={att.filename} contentType={att.contentType} />
-              <span title={att.filename} className="max-w-44 truncate font-medium">
+              <span className="max-w-44 truncate font-medium">
                 {att.filename}
               </span>
               {att.sizeBytes > 0 && (
@@ -566,6 +563,7 @@ export function VyChatComposer({
   };
 
   const handleDrop = (event: DragEvent<HTMLElement>) => {
+    if (!hasFileDragData(event)) return;
     event.preventDefault();
     dragDepthRef.current = 0;
     setDragActive(false);
@@ -666,7 +664,6 @@ export function VyChatComposer({
             disabled={attachButtonDisabled}
             onClick={() => fileInputRef.current?.click()}
             aria-label={t('attachButton')}
-            title={t('attachHint', { max: String(VY_ATTACHMENT_MAX_PER_TURN) })}
             data-testid="coworker-chat-attach"
             className="size-11 min-h-11 min-w-11 shrink-0"
           >

@@ -6,6 +6,7 @@ import { apiUrl } from './api-base.ts';
 import { accessToken } from './auth.ts';
 import {
   stripFramedAttachmentEnvelope,
+  validateVyAttachmentFile,
   type CoworkerAttachmentDispatchResult,
   type CoworkerAttachmentExtractionStatus,
   type CoworkerAttachmentView,
@@ -563,9 +564,24 @@ export async function uploadCoworkerAttachment(
   const path = `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments`;
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
 
+  const filename = (opts.file.name || '').trim() || 'attachment';
+  let uploadPart: Blob = opts.file;
+  if (!opts.file.type) {
+    const validated = validateVyAttachmentFile(opts.file);
+    if (validated.ok) {
+      uploadPart =
+        typeof File === 'function'
+          ? new File([opts.file], filename, {
+              type: validated.contentType,
+              lastModified: opts.file.lastModified,
+            })
+          : new Blob([opts.file], { type: validated.contentType });
+    }
+  }
+
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const form = new FormData();
-    form.append('file', opts.file, opts.file.name || 'attachment');
+    form.append('file', uploadPart, filename);
     const baseHeaders = requestHeaders(await accessToken(), opts.orgSlug ?? null);
     const response = await fetchFn(apiUrl(path), {
       method: 'POST',

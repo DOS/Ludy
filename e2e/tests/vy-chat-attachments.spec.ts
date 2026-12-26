@@ -22,6 +22,7 @@ interface MockState {
   deletedIds: string[];
   dispatchedTargets: string[];
   sentBodies: Array<Record<string, unknown>>;
+  threads: Array<Record<string, unknown>>;
 }
 
 async function installVyAttachmentMocks(page: Page): Promise<MockState> {
@@ -30,6 +31,7 @@ async function installVyAttachmentMocks(page: Page): Promise<MockState> {
     deletedIds: [],
     dispatchedTargets: [],
     sentBodies: [],
+    threads: [],
   };
 
   await page.route('**/api/orgs/*/coworkers', async (route) => {
@@ -143,21 +145,21 @@ async function installVyAttachmentMocks(page: Page): Promise<MockState> {
     }
 
     if (method === 'POST') {
+      const thread = {
+        id: THREAD_ID,
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-e2e',
+        title: 'Tệp đính kèm',
+        archivedAt: null,
+        createdAt: '2026-12-26T10:00:00Z',
+        updatedAt: '2026-12-26T10:00:00Z',
+      };
+      if (state.threads.length === 0) state.threads.push(thread);
       await route.fulfill({
         status: 201,
         contentType: 'application/json',
-        body: JSON.stringify({
-          thread: {
-            id: THREAD_ID,
-            coworkerKey: 'gm',
-            externalAgentId: 'ext-gm',
-            externalSessionId: 'sess-e2e',
-            title: 'Tệp đính kèm',
-            archivedAt: null,
-            createdAt: '2026-12-26T10:00:00Z',
-            updatedAt: '2026-12-26T10:00:00Z',
-          },
-        }),
+        body: JSON.stringify({ thread }),
       });
       return;
     }
@@ -165,7 +167,7 @@ async function installVyAttachmentMocks(page: Page): Promise<MockState> {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ threads: [] }),
+      body: JSON.stringify({ threads: state.threads }),
     });
   });
 

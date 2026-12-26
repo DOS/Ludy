@@ -505,6 +505,23 @@ describe('Vy chat attachment HTTP client functions (#13114)', () => {
     });
     expect(retryAttempts).toBe(2);
     expect(retried.attachment.id).toBe(ATT_PNG_ID);
+
+    // When OS/browser leaves file.type empty, multipart upload populates the validated MIME type.
+    let uploadedMime = '';
+    const emptyMimeFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const part = form.get('file');
+      uploadedMime = part instanceof Blob ? part.type : '';
+      return new Response(JSON.stringify({ attachment: makeAttachmentView({ id: ATT_PDF_ID }) }), { status: 201 });
+    }) as typeof fetch;
+    await uploadCoworkerAttachment({
+      orgId: ORG_ID,
+      orgSlug: 'acme',
+      threadId: THREAD_ID,
+      file: makeFile('no-mime.pdf', '', 512),
+      fetchImpl: emptyMimeFetch,
+    });
+    expect(uploadedMime).toBe('application/pdf');
   });
 });
 
@@ -554,6 +571,7 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     const sentPayloads: Array<Record<string, unknown>> = [];
     const deletedIds: string[] = [];
     const dispatchedTargets: string[] = [];
+    const createdThreads: Array<Record<string, unknown>> = [];
     let uploadCounter = 0;
 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -563,24 +581,21 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
         return new Response(JSON.stringify({ enabled: true, coworkers: [GM_ENTITLEMENT] }), { status: 200 });
       }
       if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
-        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+        return new Response(JSON.stringify({ threads: createdThreads }), { status: 200 });
       }
       if (url.endsWith('/coworkers/gm/threads') && method === 'POST') {
-        return new Response(
-          JSON.stringify({
-            thread: {
-              id: THREAD_ID,
-              coworkerKey: 'gm',
-              externalAgentId: 'ext-gm',
-              externalSessionId: 'sess-1',
-              title: 'hoa-don-t12.pdf',
-              archivedAt: null,
-              createdAt: '2026-12-26T10:00:00Z',
-              updatedAt: '2026-12-26T10:00:00Z',
-            },
-          }),
-          { status: 201 },
-        );
+        const thread = {
+          id: THREAD_ID,
+          coworkerKey: 'gm',
+          externalAgentId: 'ext-gm',
+          externalSessionId: 'sess-1',
+          title: 'hoa-don-t12.pdf',
+          archivedAt: null,
+          createdAt: '2026-12-26T10:00:00Z',
+          updatedAt: '2026-12-26T10:00:00Z',
+        };
+        if (createdThreads.length === 0) createdThreads.push(thread);
+        return new Response(JSON.stringify({ thread }), { status: 201 });
       }
       if (url.endsWith(`/threads/${THREAD_ID}/attachments`) && method === 'GET') {
         return new Response(JSON.stringify({ attachments: [] }), { status: 200 });
@@ -704,15 +719,12 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     // Mixed text + image clipboard (e.g. Excel cells) must let native text paste win without uploading the PNG.
     const textarea = findByTestId(container, 'coworker-chat-input')!;
     const pastedPng = makeFile('bien-lai.png', 'image/png', 2048);
-    let mixedPastePrevented = false;
+    let mixedPasteNotPrevented = false;
     await act(async () => {
-      textarea.dispatchEvent({
+      mixedPasteNotPrevented = textarea.dispatchEvent({
         type: 'paste',
         bubbles: true,
         cancelable: true,
-        preventDefault: () => {
-          mixedPastePrevented = true;
-        },
         clipboardData: {
           getData: (type: string) => (type === 'text/plain' ? 'Cột A\tCột B' : ''),
           files: [pastedPng],
@@ -720,7 +732,7 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
         },
       });
     });
-    expect(mixedPastePrevented).toBe(false);
+    expect(mixedPasteNotPrevented).toBe(true);
     expect(findAll(container, (n) => n.attrs.has('data-attachment-status'))).toHaveLength(0);
 
     // Attach PNG image via image-only clipboard paste, verify preview thumbnail and object URL lifecycle, then send attachment-only message.
@@ -1083,6 +1095,7 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
 
   it('provides full composer attachment parity in VyDrawerBody, restores draft/chips on 429 send failure, and disables attach when Vy is unavailable', async () => {
     const sentPayloads: Array<Record<string, unknown>> = [];
+    const createdThreads: Array<Record<string, unknown>> = [];
     let relayEnabled = true;
     let failNextSend = true;
 
@@ -1093,24 +1106,21 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
         return new Response(JSON.stringify({ enabled: relayEnabled, coworkers: [GM_ENTITLEMENT] }), { status: 200 });
       }
       if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
-        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+        return new Response(JSON.stringify({ threads: createdThreads }), { status: 200 });
       }
       if (url.endsWith('/coworkers/gm/threads') && method === 'POST') {
-        return new Response(
-          JSON.stringify({
-            thread: {
-              id: THREAD_ID,
-              coworkerKey: 'gm',
-              externalAgentId: 'ext-gm',
-              externalSessionId: 'sess-drawer',
-              title: 'bao-gia.pdf',
-              archivedAt: null,
-              createdAt: '2026-12-26T10:00:00Z',
-              updatedAt: '2026-12-26T10:00:00Z',
-            },
-          }),
-          { status: 201 },
-        );
+        const thread = {
+          id: THREAD_ID,
+          coworkerKey: 'gm',
+          externalAgentId: 'ext-gm',
+          externalSessionId: 'sess-drawer',
+          title: 'bao-gia.pdf',
+          archivedAt: null,
+          createdAt: '2026-12-26T10:00:00Z',
+          updatedAt: '2026-12-26T10:00:00Z',
+        };
+        if (createdThreads.length === 0) createdThreads.push(thread);
+        return new Response(JSON.stringify({ thread }), { status: 201 });
       }
       if (url.endsWith(`/threads/${THREAD_ID}/attachments`) && method === 'POST') {
         return new Response(JSON.stringify({ attachment: makeAttachmentView({ filename: 'bao-gia.pdf' }) }), { status: 201 });
@@ -1232,24 +1242,21 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     await waitUntil(() => findByTestId(container, 'coworker-chat-attach')?.disabled === true, 'drawer attach disabled when Vy off');
 
     const drawerComposer = findByTestId(container, 'vy-drawer-composer-form')!;
-    let dragOverPrevented = false;
+    let dragOverNotPrevented = true;
     const disabledDataTransfer = {
       files: [makeFile('blocked.pdf', 'application/pdf', 512)],
       types: ['Files'],
       dropEffect: 'copy',
     };
     await act(async () => {
-      drawerComposer.dispatchEvent({
+      dragOverNotPrevented = drawerComposer.dispatchEvent({
         type: 'dragover',
         bubbles: true,
         cancelable: true,
-        preventDefault: () => {
-          dragOverPrevented = true;
-        },
         dataTransfer: disabledDataTransfer,
       });
     });
-    expect(dragOverPrevented).toBe(true);
+    expect(dragOverNotPrevented).toBe(false);
     expect(disabledDataTransfer.dropEffect).toBe('none');
     expect(findByTestId(container, 'coworker-chat-drop-overlay')).toBeUndefined();
   });

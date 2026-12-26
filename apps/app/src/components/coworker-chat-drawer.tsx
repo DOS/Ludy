@@ -242,6 +242,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const activeUploadCountRef = useRef(0);
   const previewUrlsRef = useRef<Map<string, string>>(new Map());
   const creatingThreadPromiseRef = useRef<Promise<string> | null>(null);
+  const threadCreateControllerRef = useRef<AbortController | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   activeThreadIdRef.current = activeThreadId;
   const pendingAttachmentsRef = useRef<PendingVyAttachment[]>([]);
@@ -272,6 +273,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       safeRevokePreviewUrl(url);
     }
     previewUrlsRef.current.clear();
+    threadCreateControllerRef.current?.abort();
+    threadCreateControllerRef.current = null;
     creatingThreadPromiseRef.current = null;
   }, []);
 
@@ -587,6 +590,13 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           setAttachmentErrorText(timeoutMsg);
           setAttachmentLiveAnnouncement(timeoutMsg);
         }
+        // Account for any new pending attachments that arrived while this poll request was in flight.
+        for (const item of pendingAttachmentsRef.current) {
+          if (item.status === 'pending' && item.serverId && !nextAttempts.has(item.serverId)) {
+            const existingAttempt = pollAttemptsByIdRef.current.get(item.serverId) ?? 0;
+            minRemainingAttempt = Math.min(minRemainingAttempt, existingAttempt);
+          }
+        }
         if (Number.isFinite(minRemainingAttempt)) {
           timer = globalThis.setTimeout(() => void tick(), nextAttachmentPollDelayMs(minRemainingAttempt));
         }
@@ -601,6 +611,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             pollAttemptsByIdRef.current.delete(item.serverId);
           } else {
             minRemainingAttempt = Math.min(minRemainingAttempt, itemAttempt);
+          }
+        }
+        for (const item of pendingAttachmentsRef.current) {
+          if (item.status === 'pending' && item.serverId && !nextAttempts.has(item.serverId)) {
+            const existingAttempt = pollAttemptsByIdRef.current.get(item.serverId) ?? 0;
+            minRemainingAttempt = Math.min(minRemainingAttempt, existingAttempt);
           }
         }
         if (timedOutIds.size > 0) {
@@ -756,15 +772,19 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   );
 
   const ensureThreadForAttachment = useCallback(
-    async (initialTitle: string, scopeVersion: number, signal: AbortSignal): Promise<string> => {
+    async (initialTitle: string, scopeVersion: number): Promise<string> => {
       if (activeThreadIdRef.current) return activeThreadIdRef.current;
       if (creatingThreadPromiseRef.current) return creatingThreadPromiseRef.current;
+      // Tie thread creation to a panel-scope controller rather than a single upload batch so concurrent
+      // attachment batches sharing this promise are never aborted by an unrelated batch's lifecycle.
+      const controller = new AbortController();
+      threadCreateControllerRef.current = controller;
       const promise = createThreadMutation
         .mutateAsync({
           title: initialTitle.slice(0, 80),
           orgId,
           coworkerKey: VY_COWORKER_KEY,
-          signal,
+          signal: controller.signal,
           scopeVersion,
         })
         .then((created) => {
@@ -772,6 +792,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           return created.thread.id;
         })
         .finally(() => {
+          if (threadCreateControllerRef.current === controller) {
+            threadCreateControllerRef.current = null;
+          }
           if (creatingThreadPromiseRef.current === promise) {
             creatingThreadPromiseRef.current = null;
           }
@@ -823,14 +846,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       ]);
 
       let threadId: string;
-      const threadController = new AbortController();
-      const threadControllerKey = `thread-${createIdempotencyKey()}`;
-      uploadControllersRef.current.set(threadControllerKey, threadController);
       try {
         threadId = await ensureThreadForAttachment(
           pendingItems[0]!.file.name || 'attachment',
           uploadScopeVersion,
-          threadController.signal,
         );
       } catch (err) {
         if (isAbortError(err) || scopeVersionRef.current !== uploadScopeVersion) return;
@@ -850,8 +869,6 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         }
         setPendingAttachments((prev) => prev.filter((item) => !failedIds.has(item.localId)));
         return;
-      } finally {
-        uploadControllersRef.current.delete(threadControllerKey);
       }
 
       if (scopeVersionRef.current !== uploadScopeVersion || activeScopeRef.current.orgId !== uploadOrgId) return;
@@ -1187,8 +1204,11 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       }
     } catch (err) {
       if (!isAbortError(err) && !controller.signal.aborted && scopeVersionRef.current === submitScopeVersion) {
+        const code = errorCodeOf(err);
+        const isPromotableStatus = code !== null && PROMOTABLE_STATUS_CODES.has(code);
         // If /messages failed before any stream event arrived, the kernel has not linked the attachments;
-        // restore chips and composer draft text so the user does not lose their uploads or message.
+        // restore chips (keeping existing preview URLs intact) and composer draft text on transient failures
+        // so the user does not lose their uploads or message.
         if (!receivedStreamEvent) {
           if (localMessageId !== null) {
             const dropId = localMessageId;
@@ -1199,18 +1219,13 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             }));
           }
           if (readyAttachments.length > 0) {
-            revokeSentPreviews();
-            const restored: PendingVyAttachment[] = readyAttachments.map((item) => ({
-              ...item,
-              previewUrl: null,
-            }));
             setPendingAttachments((prev) => {
               const existingIds = new Set(prev.map((item) => item.serverId).filter(Boolean));
-              const additions = restored.filter((item) => !existingIds.has(item.serverId));
+              const additions = readyAttachments.filter((item) => !existingIds.has(item.serverId));
               return [...additions, ...prev].slice(0, VY_ATTACHMENT_MAX_PER_TURN);
             });
           }
-          if (trimmed !== '') {
+          if (trimmed !== '' && !isPromotableStatus) {
             if (!overrideText) {
               setDraftText((prev) => (prev === '' ? trimmed : prev));
             } else {
@@ -1218,8 +1233,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             }
           }
         }
-        const code = errorCodeOf(err);
-        if (code && PROMOTABLE_STATUS_CODES.has(code)) {
+        if (isPromotableStatus) {
           setTurnErrorCode(code);
         } else {
           setActionError(err);

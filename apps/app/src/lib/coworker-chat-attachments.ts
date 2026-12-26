@@ -48,7 +48,6 @@ export type VyAttachmentKind = 'pdf' | 'xml' | 'word' | 'sheet' | 'image' | 'fil
 
 export const VY_ATTACHMENT_ACCEPT = '.pdf,.xml,.docx,.xlsx,.csv,.png,.jpg,.jpeg,.webp';
 export const VY_ATTACHMENT_MAX_PER_TURN = 3;
-export const VY_ATTACHMENT_MAX_PENDING_PER_THREAD = 10;
 export const VY_ATTACHMENT_USER_TEXT_MAX_BYTES = 10_240;
 export const VY_ATTACHMENT_POLL_INITIAL_MS = 1_000;
 export const VY_ATTACHMENT_POLL_MAX_MS = 5_000;
