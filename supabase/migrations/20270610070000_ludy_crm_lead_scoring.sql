@@ -53,8 +53,11 @@ CREATE TABLE IF NOT EXISTS ludy_crm.lead_score_snapshot (
   score_delta     integer NOT NULL DEFAULT 0 CHECK (score_delta BETWEEN -100 AND 100),
   tier            text NOT NULL DEFAULT 'cold' CHECK (tier IN ('hot', 'warm', 'cold')),
   top_factors     jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (
-    pg_catalog.jsonb_typeof(top_factors) = 'array'
-    AND pg_catalog.jsonb_array_length(top_factors) <= 10
+    CASE
+      WHEN pg_catalog.jsonb_typeof(top_factors) = 'array'
+        THEN pg_catalog.jsonb_array_length(top_factors) <= 10
+      ELSE false
+    END
   ),
   last_signal_at  timestamptz,
   computed_at     timestamptz NOT NULL DEFAULT now(),
@@ -94,8 +97,7 @@ BEGIN
   SELECT DISTINCT s.org_id
   FROM ludy_crm.lead_score_snapshot s
   JOIN ludy_kernel.tenant t ON t.org_id = s.org_id AND t.status = 'active'
-  WHERE s.score > 0
-    AND (p_after IS NULL OR s.org_id > p_after)
+  WHERE (p_after IS NULL OR s.org_id > p_after)
     AND ludy_kernel.org_app_on(s.org_id, 'crm')
   ORDER BY s.org_id ASC
   LIMIT LEAST(GREATEST(COALESCE(p_limit, 200), 1), 500);

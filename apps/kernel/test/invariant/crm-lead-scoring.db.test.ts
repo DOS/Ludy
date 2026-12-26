@@ -181,7 +181,7 @@ suite('CRM Lead Scoring Security & Tenancy Invariants (#13109)', () => {
     await appClient.connect();
     try {
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgA.orgId, orgA.owner);
+      await enterUser(appClient, orgA.owner, orgA.orgId);
       const ruleLeak = await appClient.query(
         'SELECT org_id FROM ludy_crm.lead_score_rule WHERE org_id = $1::uuid',
         [orgB.orgId],

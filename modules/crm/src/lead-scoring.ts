@@ -733,36 +733,51 @@ export const leadScoreQueueList = defineQuery({
     const limit = input.limit ?? LEAD_SCORE_QUEUE_LIMIT_DEFAULT;
     const offset = input.offset ?? 0;
 
-    // Check if org already has materialized snapshots.
+    // Check total active canonical parties and materialized snapshots in one query.
     const snapSummary = await sql<{
-      all_cnt: string;
+      active_cnt: string;
+      snap_cnt: string;
       hot_cnt: string;
       warm_cnt: string;
       cold_cnt: string;
       surging_cnt: string;
       last_computed_at: Date | string | null;
     }>`
-      SELECT COUNT(*)::text AS all_cnt,
-             COUNT(*) FILTER (WHERE s.tier = 'hot')::text AS hot_cnt,
-             COUNT(*) FILTER (WHERE s.tier = 'warm')::text AS warm_cnt,
-             COUNT(*) FILTER (WHERE s.tier = 'cold')::text AS cold_cnt,
-             COUNT(*) FILTER (WHERE s.score_delta >= ${LEAD_SCORE_SURGE_DELTA_MIN})::text AS surging_cnt,
+      SELECT COUNT(*)::text AS active_cnt,
+             COUNT(s.party_id)::text AS snap_cnt,
+             COUNT(*) FILTER (WHERE COALESCE(s.tier, 'cold') = 'hot')::text AS hot_cnt,
+             COUNT(*) FILTER (WHERE COALESCE(s.tier, 'cold') = 'warm')::text AS warm_cnt,
+             COUNT(*) FILTER (WHERE COALESCE(s.tier, 'cold') = 'cold')::text AS cold_cnt,
+             COUNT(*) FILTER (WHERE COALESCE(s.score_delta, 0) >= ${LEAD_SCORE_SURGE_DELTA_MIN})::text AS surging_cnt,
              MAX(s.computed_at) AS last_computed_at
-      FROM ludy_crm.lead_score_snapshot s
-      JOIN ludy_kernel.party p
-        ON p.org_id = s.org_id AND p.id = s.party_id
+      FROM ludy_kernel.party p
       LEFT JOIN ludy_crm.party_profile pp
         ON pp.org_id = p.org_id AND pp.party_id = p.id
-      WHERE s.org_id = ${ctx.orgId}::uuid
+      LEFT JOIN ludy_crm.lead_score_snapshot s
+        ON s.org_id = p.org_id AND s.party_id = p.id
+      WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.erased_at IS NULL
         AND p.duplicate_of IS NULL
         AND pp.archived_at IS NULL
     `.execute(ctx.trx);
 
     const summaryRow = snapSummary.rows[0];
-    const snapTotal = Number(summaryRow?.all_cnt ?? '0');
+    const activeTotal = Number(summaryRow?.active_cnt ?? '0');
+    const snapTotal = Number(summaryRow?.snap_cnt ?? '0');
 
-    if (snapTotal > 0) {
+    if (activeTotal === 0) {
+      return zLeadScoreQueueListResult.parse({
+        items: [],
+        counts: { all: 0, hot: 0, warm: 0, cold: 0, surging: 0 },
+        total: 0,
+        hasMore: false,
+        nextOffset: null,
+        lastComputedAt: null,
+      });
+    }
+
+    // Fast indexed path when every active canonical party has a materialized snapshot.
+    if (snapTotal > 0 && snapTotal >= activeTotal) {
       const searchPattern = search ? `%${search.replace(/[%_\\]/g, '\\$&')}%` : null;
       const whereTier = tierFilter === 'all' ? sql`TRUE` : sql`s.tier = ${tierFilter}`;
       const whereSurge = surgingOnly
@@ -864,7 +879,7 @@ export const leadScoreQueueList = defineQuery({
       return zLeadScoreQueueListResult.parse({
         items,
         counts: {
-          all: snapTotal,
+          all: activeTotal,
           hot: Number(summaryRow?.hot_cnt ?? '0'),
           warm: Number(summaryRow?.warm_cnt ?? '0'),
           cold: Number(summaryRow?.cold_cnt ?? '0'),
@@ -877,7 +892,126 @@ export const leadScoreQueueList = defineQuery({
       });
     }
 
-    // Zero-setup read-only live fallback for existing orgs that have not materialized snapshots yet.
+    // Large org with partial snapshots (> batch cap): LEFT JOIN snapshots onto all active canonical parties
+    // so un-snapshotted contacts are never hidden from search, pagination, or queue counts.
+    if (snapTotal > 0 && activeTotal > LEAD_SCORE_RECOMPUTE_BATCH_MAX) {
+      const searchPattern = search ? `%${search.replace(/[%_\\]/g, '\\$&')}%` : null;
+      const whereTier = tierFilter === 'all' ? sql`TRUE` : sql`COALESCE(s.tier, 'cold') = ${tierFilter}`;
+      const whereSurge = surgingOnly
+        ? sql`COALESCE(s.score_delta, 0) >= ${LEAD_SCORE_SURGE_DELTA_MIN}`
+        : sql`TRUE`;
+      const whereSearch = searchPattern
+        ? sql`(p.name ILIKE ${searchPattern} ESCAPE '\' OR COALESCE(p.email, '') ILIKE ${searchPattern} ESCAPE '\' OR COALESCE(p.phone, '') ILIKE ${searchPattern} ESCAPE '\')`
+        : sql`TRUE`;
+
+      const [pageRes, filteredCountRes] = await Promise.all([
+        sql<{
+          party_id: string;
+          party_name: string;
+          party_kind: string;
+          email: string | null;
+          phone: string | null;
+          score: number;
+          previous_score: number;
+          score_delta: number;
+          tier: LeadScoreTier;
+          top_factors: unknown;
+          last_signal_at: Date | string | null;
+          computed_at: Date | string | null;
+        }>`
+          SELECT p.id AS party_id,
+                 p.name AS party_name,
+                 p.kind AS party_kind,
+                 p.email,
+                 p.phone,
+                 COALESCE(s.score, 0) AS score,
+                 COALESCE(s.previous_score, 0) AS previous_score,
+                 COALESCE(s.score_delta, 0) AS score_delta,
+                 COALESCE(s.tier, 'cold') AS tier,
+                 COALESCE(s.top_factors, '[]'::jsonb) AS top_factors,
+                 s.last_signal_at,
+                 s.computed_at
+          FROM ludy_kernel.party p
+          LEFT JOIN ludy_crm.party_profile pp
+            ON pp.org_id = p.org_id AND pp.party_id = p.id
+          LEFT JOIN ludy_crm.lead_score_snapshot s
+            ON s.org_id = p.org_id AND s.party_id = p.id
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND p.erased_at IS NULL
+            AND p.duplicate_of IS NULL
+            AND pp.archived_at IS NULL
+            AND ${whereTier}
+            AND ${whereSurge}
+            AND ${whereSearch}
+          ORDER BY COALESCE(s.score, 0) DESC, s.last_signal_at DESC NULLS LAST, p.id ASC
+          LIMIT ${limit + 1}
+          OFFSET ${offset}
+        `.execute(ctx.trx),
+        sql<{ cnt: string }>`
+          SELECT COUNT(*)::text AS cnt
+          FROM ludy_kernel.party p
+          LEFT JOIN ludy_crm.party_profile pp
+            ON pp.org_id = p.org_id AND pp.party_id = p.id
+          LEFT JOIN ludy_crm.lead_score_snapshot s
+            ON s.org_id = p.org_id AND s.party_id = p.id
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND p.erased_at IS NULL
+            AND p.duplicate_of IS NULL
+            AND pp.archived_at IS NULL
+            AND ${whereTier}
+            AND ${whereSurge}
+            AND ${whereSearch}
+        `.execute(ctx.trx),
+      ]);
+
+      const hasMore = pageRes.rows.length > limit;
+      const pageRows = hasMore ? pageRes.rows.slice(0, limit) : pageRes.rows;
+      const extraCtx = await loadPartyDealAndConvContext(
+        ctx,
+        pageRows.map((r) => r.party_id),
+      );
+      const fallbackComputedAt = new Date().toISOString();
+
+      const items: HotLeadQueueItem[] = pageRows.map((r) => {
+        const extra = extraCtx.get(r.party_id);
+        return zHotLeadQueueItem.parse({
+          partyId: r.party_id,
+          partyName: r.party_name,
+          partyKind: r.party_kind === 'organization' ? 'organization' : 'person',
+          email: r.email,
+          phone: r.phone,
+          score: r.score,
+          previousScore: r.previous_score,
+          scoreDelta: r.score_delta,
+          tier: r.tier,
+          topFactors: parseTopFactors(r.top_factors),
+          lastSignalAt: toIso(r.last_signal_at),
+          computedAt: toIso(r.computed_at) ?? fallbackComputedAt,
+          openDealCount: extra?.openDealCount ?? 0,
+          latestDealId: extra?.latestDealId ?? null,
+          latestDealTitle: extra?.latestDealTitle ?? null,
+          latestConversationId: extra?.latestConversationId ?? null,
+        });
+      });
+
+      return zLeadScoreQueueListResult.parse({
+        items,
+        counts: {
+          all: activeTotal,
+          hot: Number(summaryRow?.hot_cnt ?? '0'),
+          warm: Number(summaryRow?.warm_cnt ?? '0'),
+          cold: Number(summaryRow?.cold_cnt ?? '0'),
+          surging: Number(summaryRow?.surging_cnt ?? '0'),
+        },
+        total: Number(filteredCountRes.rows[0]?.cnt ?? '0'),
+        hasMore,
+        nextOffset: hasMore ? offset + limit : null,
+        lastComputedAt: toIso(summaryRow?.last_computed_at),
+      });
+    }
+
+    // Zero-setup or partial-snapshot fallback (<= batch cap): preserve materialized snapshots where present
+    // and compute live deterministic scores for any un-snapshotted active parties so none vanish.
     const now = new Date();
     const { rules } = await loadEffectiveLeadScoreRules(ctx);
     const { rows: liveParties } = await sql<PartyBasicRow>`
@@ -900,16 +1034,78 @@ export const leadScoreQueueList = defineQuery({
         total: 0,
         hasMore: false,
         nextOffset: null,
-        lastComputedAt: null,
+        lastComputedAt: toIso(summaryRow?.last_computed_at),
       });
     }
 
-    const signalsByParty = await collectLeadSignalsForParties(
-      ctx,
-      liveParties.map((p) => p.id),
-    );
+    const existingSnaps = new Map<
+      string,
+      {
+        score: number;
+        previous_score: number;
+        score_delta: number;
+        tier: LeadScoreTier;
+        top_factors: unknown;
+        last_signal_at: Date | string | null;
+        computed_at: Date | string;
+      }
+    >();
+    if (snapTotal > 0) {
+      const snapRows = await ctx.trx
+        .selectFrom('ludy_crm.lead_score_snapshot')
+        .select([
+          'party_id',
+          'score',
+          'previous_score',
+          'score_delta',
+          'tier',
+          'top_factors',
+          'last_signal_at',
+          'computed_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where(
+          'party_id',
+          'in',
+          liveParties.map((p) => p.id),
+        )
+        .execute();
+      for (const row of snapRows) {
+        existingSnaps.set(row.party_id, {
+          score: row.score,
+          previous_score: row.previous_score,
+          score_delta: row.score_delta,
+          tier: row.tier as LeadScoreTier,
+          top_factors: row.top_factors,
+          last_signal_at: row.last_signal_at,
+          computed_at: row.computed_at,
+        });
+      }
+    }
 
+    const unsnapshottedIds = liveParties
+      .filter((p) => !existingSnaps.has(p.id))
+      .map((p) => p.id);
+    const signalsByParty =
+      unsnapshottedIds.length > 0
+        ? await collectLeadSignalsForParties(ctx, unsnapshottedIds)
+        : new Map<string, LeadScoreSignalEvent[]>();
+
+    const computedAtIso = now.toISOString();
     const computedAll = liveParties.map((p) => {
+      const existing = existingSnaps.get(p.id);
+      if (existing) {
+        return {
+          party: p,
+          score: existing.score,
+          previousScore: existing.previous_score,
+          scoreDelta: existing.score_delta,
+          tier: existing.tier,
+          topFactors: parseTopFactors(existing.top_factors),
+          lastSignalAt: existing.last_signal_at ? new Date(existing.last_signal_at) : null,
+          computedAt: toIso(existing.computed_at) ?? computedAtIso,
+        };
+      }
       const c = computeLeadScoreFromSignals(rules, signalsByParty.get(p.id) ?? [], now);
       return {
         party: p,
@@ -919,6 +1115,7 @@ export const leadScoreQueueList = defineQuery({
         tier: c.tier,
         topFactors: c.topFactors,
         lastSignalAt: c.lastSignalAt,
+        computedAt: computedAtIso,
       };
     });
 
@@ -954,7 +1151,6 @@ export const leadScoreQueueList = defineQuery({
       ctx,
       slice.map((x) => x.party.id),
     );
-    const computedAtIso = now.toISOString();
 
     const items: HotLeadQueueItem[] = slice.map((x) => {
       const extra = extraCtx.get(x.party.id);
@@ -970,7 +1166,7 @@ export const leadScoreQueueList = defineQuery({
         tier: x.tier,
         topFactors: x.topFactors,
         lastSignalAt: x.lastSignalAt ? x.lastSignalAt.toISOString() : null,
-        computedAt: computedAtIso,
+        computedAt: x.computedAt,
         openDealCount: extra?.openDealCount ?? 0,
         latestDealId: extra?.latestDealId ?? null,
         latestDealTitle: extra?.latestDealTitle ?? null,
@@ -984,7 +1180,7 @@ export const leadScoreQueueList = defineQuery({
       total: filtered.length,
       hasMore,
       nextOffset: hasMore ? offset + limit : null,
-      lastComputedAt: computedAtIso,
+      lastComputedAt: toIso(summaryRow?.last_computed_at) ?? computedAtIso,
     });
   },
 });
@@ -1283,13 +1479,20 @@ export const leadScoreCreateFollowupTask = defineCommand({
 
     let resolvedDealId: string | null = null;
     if (input.dealId) {
+      const clusterRows = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where((eb) => eb.or([eb('id', '=', party.id), eb('duplicate_of', '=', party.id)]))
+        .execute();
+      const clusterIds = new Set(clusterRows.map((row) => row.id));
       const deal = await ctx.trx
         .selectFrom('ludy_crm.deal')
         .select(['id', 'party_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.dealId)
         .executeTakeFirst();
-      if (!deal || deal.party_id !== party.id) {
+      if (!deal || !clusterIds.has(deal.party_id)) {
         throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội bán hàng này');
       }
       resolvedDealId = deal.id;
@@ -1310,7 +1513,7 @@ export const leadScoreCreateFollowupTask = defineCommand({
       targetType: 'crm.lead_score_snapshot',
       targetId: party.id,
       activityId: created.id,
-      hasDueOn: Boolean(input.dueOn),
+      hasDeal: Boolean(resolvedDealId),
     });
 
     return zLeadScoreCreateFollowupTaskResult.parse({

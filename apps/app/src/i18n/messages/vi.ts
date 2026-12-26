@@ -40018,6 +40018,7 @@ export const vi = {
       crm_lifecycle_message_suggest: 'Nhờ {sales} soạn lời chúc sinh nhật hoặc nhắc mua lại sản phẩm tiêu hao',
       crm_lifecycle_birthday_campaign_suggest: 'Nhờ {marketing} soạn bản nháp chiến dịch sinh nhật hàng tháng',
       crm_restock_waitlist_notice_draft: 'Nhờ {sales} soạn email báo hàng đã về cho khách trong danh sách chờ',
+      crm_lead_score_followup: 'Nhờ {sales} giải thích lý do khách nóng và soạn nháp tin nhắn chăm sóc chờ duyệt',
       crm_meeting_brief: 'Viết tóm tắt và vài điểm cần nêu trước cuộc hẹn gắn với một deal',
       crm_meeting_research: 'Nhờ {sales} tóm tắt và nêu điểm trao đổi trước cuộc họp (tùy chọn đọc trang chủ công ty)',
       crm_contact_profile_extract: 'Nhờ {sales} đọc chữ ký tin nhắn đến để gợi ý thông tin liên hệ còn thiếu',
@@ -56182,6 +56183,7 @@ export const vi = {
       EVENT_TYPE_TEAM_FORBIDDEN: 'Chỉ chủ sở hữu hoặc quản trị viên mới lập lịch hẹn theo nhóm',
       EVENT_TYPE_TEAM_INVALID: 'Lịch hẹn theo nhóm cần ít nhất một người cùng chủ trì, mỗi người một lần và không trùng người chủ trì chính; loại một người thì không có',
       DEAL_NOT_FOUND: 'Không tìm thấy deal này',
+      LEAD_SCORE_DUPLICATE_RULE: 'Mỗi loại tín hiệu chấm điểm chỉ được khai báo một lần.',
       ACTIVITY_NOT_FOUND: 'Không tìm thấy ghi nhận hoạt động này.',
       ACTIVITY_FORBIDDEN: 'Bạn chỉ có thể sửa hoặc xóa ghi nhận do chính mình tạo.',
       ACTIVITY_TITLE_INVALID: 'Tiêu đề hoạt động không được để trống.',
@@ -60838,6 +60840,22 @@ export const vi = {
         send_notice: 'Gửi email báo có hàng lại cho khách trong danh sách chờ',
         send_notice_approved: 'Gửi email báo có hàng lại cho khách chờ (do đồng nghiệp AI đề xuất, người duyệt)',
         wake_targets: 'Đọc danh sách quyền MCP công ty nhận thông báo khi sản phẩm có hàng lại (hệ thống)',
+      },
+      lead_scoring: {
+        rules: {
+          list: 'Xem danh sách quy tắc chấm điểm khách hàng tiềm năng',
+          save: 'Cập nhật trọng số và thời gian giảm điểm của quy tắc chấm điểm khách hàng',
+          reset: 'Khôi phục quy tắc chấm điểm khách hàng về mặc định SME Việt Nam',
+        },
+        recompute: 'Tính lại điểm khách hàng tiềm năng và cập nhật danh sách khách nóng',
+        queue: {
+          list: 'Xem danh sách ưu tiên khách nóng theo điểm và biến động gần đây',
+        },
+        party: {
+          get: 'Xem điểm chấm và các yếu tố tín hiệu của một khách hàng',
+        },
+        ai_source: 'Đọc dữ kiện tín hiệu chấm điểm và trạng thái công tắc AI để {sales} soạn nháp chăm sóc khách nóng',
+        create_followup_task: 'Tạo công việc chăm sóc tiếp theo cho khách hàng từ hàng đợi khách nóng',
       },
       mcp: {
         items_list: 'Đọc danh sách hàng hóa, giá bán và tồn kho cho AI',

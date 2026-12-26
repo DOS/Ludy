@@ -374,11 +374,27 @@ suite('CRM Lead Scoring Rules & Hot-Lead Priority Queue Product Flows (#13109)',
     expect(taskRes.dealId).toBe(dealId);
     expect(taskRes.activityId).toBeTruthy();
 
-    // 6. Nightly decay worker sweep picks up stale snapshots (>20h old) and recomputes them
+    // 6. Partial snapshot safety: even if only 1 party has a snapshot, queue.list still includes all active parties
+    await admin(async (c) => {
+      await c.query(
+        `DELETE FROM ludy_crm.lead_score_snapshot
+         WHERE org_id = $1::uuid AND party_id <> $2::uuid`,
+        [orgId, hotPartyId],
+      );
+    });
+    const partialQueue = await rt.query<LeadScoreQueueListResult>(
+      'crm.lead_scoring.queue.list',
+      {},
+      { actor: asUser(owner), orgId },
+    );
+    expect(partialQueue.counts.all).toBe(3);
+    expect(partialQueue.items.map((i) => i.partyId)).toEqual([hotPartyId, warmPartyId, coldPartyId]);
+
+    // 7. Nightly decay worker sweep picks up orgs even if all snapshots decayed to 0
     await admin(async (c) => {
       await c.query(
         `UPDATE ludy_crm.lead_score_snapshot
-         SET computed_at = now() - interval '25 hours'
+         SET score = 0, previous_score = 0, score_delta = 0, tier = 'cold', computed_at = now() - interval '25 hours'
          WHERE org_id = $1::uuid`,
         [orgId],
       );

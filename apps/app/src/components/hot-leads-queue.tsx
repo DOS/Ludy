@@ -35,7 +35,6 @@ import { Label } from '@ludy/ui/components/label';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatDate } from '../lib/format.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -63,7 +62,6 @@ export function HotLeadsQueue({
 }) {
   const t = useTranslations('leadScoring');
   const tCommon = useTranslations('common');
-  const coworkers = useCoworkerNames();
   const locale = useLocale();
   const localeCode = locale.startsWith('en') ? 'en' : 'vi';
 
@@ -80,6 +78,7 @@ export function HotLeadsQueue({
   const [rulesOpen, setRulesOpen] = useState(false);
   const [ruleDrafts, setRuleDrafts] = useState<RuleDraftRow[]>([]);
   const [rulesError, setRulesError] = useState<string | null>(null);
+  const rulesInitializedRef = useRef(false);
 
   // Dy follow-up brief + approval-gated draft & task modal state
   const [followupTarget, setFollowupTarget] = useState<HotLeadQueueItem | null>(null);
@@ -115,7 +114,12 @@ export function HotLeadsQueue({
   });
 
   useEffect(() => {
-    if (!rulesOpen || !rulesQuery.data) return;
+    if (!rulesOpen) {
+      rulesInitializedRef.current = false;
+      return;
+    }
+    if (!rulesQuery.data || rulesInitializedRef.current) return;
+    rulesInitializedRef.current = true;
     setRuleDrafts(
       rulesQuery.data.rules.map((r: LeadScoreRuleItem) => ({
         signalType: r.signalType,
@@ -276,6 +280,10 @@ export function HotLeadsQueue({
   const handleCopyDraft = async () => {
     const text = draftSubject.trim() ? `${draftSubject.trim()}\n\n${draftBody.trim()}` : draftBody.trim();
     if (!text) return;
+    if (!navigator.clipboard) {
+      toast(t('copyFailedToast'), 'error');
+      return;
+    }
     try {
       await navigator.clipboard.writeText(text);
       toast(t('copiedToast'), 'success');
@@ -529,7 +537,7 @@ export function HotLeadsQueue({
                           onClick={() => openFollowupModal(item)}
                           data-testid={`hot-lead-followup-btn-${item.partyId}`}
                         >
-                          {t('draftFollowupAction', { sales: coworkers.sales })}
+                          {t('draftFollowupAction')}
                         </Button>
                       )}
                       <Link
@@ -734,7 +742,7 @@ export function HotLeadsQueue({
             <DialogTitle>
               {followupTarget
                 ? t('followupDialogTitle', { name: followupTarget.partyName })
-                : t('draftFollowupAction', { sales: coworkers.sales })}
+                : t('draftFollowupAction')}
             </DialogTitle>
             <DialogDescription>{t('followupDialogDesc')}</DialogDescription>
           </DialogHeader>
@@ -749,7 +757,7 @@ export function HotLeadsQueue({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge variant={followupResult.tainted ? 'proposal' : 'outline'} data-testid="followup-ai-state">
                       {followupResult.ai === 'used'
-                        ? t('draftStateAi', { sales: coworkers.sales })
+                        ? t('draftStateAi')
                         : t('draftStateTemplate')}
                     </Badge>
                     <Badge variant="secondary">
@@ -783,7 +791,7 @@ export function HotLeadsQueue({
                   data-testid="followup-draft-body"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-muted-foreground">{t('approvalNotice', { sales: coworkers.sales })}</span>
+                  <span className="text-xs text-muted-foreground">{t('approvalNotice')}</span>
                   <Button
                     type="button"
                     size="sm"

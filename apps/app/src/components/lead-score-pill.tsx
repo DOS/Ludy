@@ -16,7 +16,6 @@ import { Card } from '@ludy/ui/components/card';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatDate } from '../lib/format.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -126,7 +125,6 @@ export function PartyLeadScoreCard({
 }) {
   const t = useTranslations('leadScoring');
   const tCommon = useTranslations('common');
-  const coworkers = useCoworkerNames();
   const locale = useLocale();
   const localeCode = locale.startsWith('en') ? 'en' : 'vi';
 
@@ -192,6 +190,10 @@ export function PartyLeadScoreCard({
 
   const handleCopyDraft = async () => {
     if (!draftBody.trim()) return;
+    if (!navigator.clipboard) {
+      toast(t('copyFailedToast'), 'error');
+      return;
+    }
     try {
       await navigator.clipboard.writeText(draftBody);
       toast(t('copiedToast'), 'success');
@@ -255,11 +257,11 @@ export function PartyLeadScoreCard({
               onClick={() => suggestMutation.mutate()}
               data-testid="party-lead-score-suggest-btn"
             >
-              {t('draftFollowupAction', { sales: coworkers.sales })}
+              {t('draftFollowupAction')}
             </Button>
             {draft && (
               <Badge variant={draft.tainted ? 'proposal' : 'outline'} data-testid="party-lead-score-ai-state">
-                {draft.ai === 'used' ? t('draftStateAi', { sales: coworkers.sales }) : t('draftStateTemplate')}
+                {draft.ai === 'used' ? t('draftStateAi') : t('draftStateTemplate')}
               </Badge>
             )}
           </div>
@@ -278,7 +280,7 @@ export function PartyLeadScoreCard({
                 data-testid="party-lead-score-draft-textarea"
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">{t('approvalNotice', { sales: coworkers.sales })}</span>
+                <span className="text-xs text-muted-foreground">{t('approvalNotice')}</span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     type="button"

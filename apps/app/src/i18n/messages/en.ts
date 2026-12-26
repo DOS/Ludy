@@ -39987,6 +39987,7 @@ export const en = {
       crm_lifecycle_message_suggest: 'Having {sales} draft a 1-to-1 birthday perk or consumable reorder message',
       crm_lifecycle_birthday_campaign_suggest: 'Having {marketing} draft a monthly birthday campaign',
       crm_restock_waitlist_notice_draft: 'Having {sales} draft a grounded back-in-stock email notice for restock waitlist contacts',
+      crm_lead_score_followup: 'Having {sales} explain why a lead is hot and draft an approval-gated follow-up message',
       crm_meeting_brief: 'Writing a summary and a few points to raise before a meeting linked to a deal',
       crm_meeting_research: 'Having {sales} summarize pre-meeting facts and optionally read the company homepage',
       crm_contact_profile_extract: 'Having {sales} read inbound message signatures to suggest missing contact details',
@@ -56149,6 +56150,7 @@ export const en = {
       EVENT_TYPE_TEAM_FORBIDDEN: 'Only owners and admins set up team event types.',
       EVENT_TYPE_TEAM_INVALID: 'A team event type needs at least one co-host, each named once and not the lead host; a single-host type has none.',
       DEAL_NOT_FOUND: 'This deal was not found.',
+      LEAD_SCORE_DUPLICATE_RULE: 'Each lead scoring signal type can only be configured once.',
       ACTIVITY_NOT_FOUND: 'This activity log entry was not found.',
       ACTIVITY_FORBIDDEN: 'You can only edit or delete activity logs you created.',
       ACTIVITY_TITLE_INVALID: 'Activity title cannot be empty.',
@@ -60805,6 +60807,22 @@ export const en = {
         send_notice: 'Send a back-in-stock email notice to a waiting customer on the restock waitlist',
         send_notice_approved: 'Send a back-in-stock email notice (proposed by an AI coworker, approved by a person)',
         wake_targets: 'Read active company MCP grants eligible for a catalog restocked wake (system)',
+      },
+      lead_scoring: {
+        rules: {
+          list: 'List lead scoring signal weights and recency decay rules',
+          save: 'Update lead scoring rule weights and recency decay windows',
+          reset: 'Reset lead scoring rules to Vietnamese SME defaults',
+        },
+        recompute: 'Recompute lead scores and refresh materialized hot-lead snapshots',
+        queue: {
+          list: 'List the prioritized hot-lead queue by score and recent surge',
+        },
+        party: {
+          get: 'Read lead score, tier, and top signal factors for a contact',
+        },
+        ai_source: 'Read lead score facts and AI kill-switch state to prepare {sales} hot-lead follow-up wording',
+        create_followup_task: 'Create a follow-up task for a contact from the hot-lead queue',
       },
       mcp: {
         items_list: 'Read items, prices and stock for AI',

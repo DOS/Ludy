@@ -6,12 +6,6 @@
 // autonomous action directives, or invented/known names) and composes exact grounded facts around them.
 // Deterministic VI and EN templates guarantee 100% AI-off parity when AI is off, kill-switched, capped,
 // busy, refused, or fails. Dy never sends outbound messages automatically and never acts as a chatbot.
-import type {
-  LeadScoreFactor,
-  LeadScoreFollowupAction,
-  LeadScoreSignalType,
-  LeadScoreTier,
-} from '@ludy/kernel-contract';
 import { inventsName, saysName } from './crm-followup.ts';
 import {
   hasAutonomousActionDirective,
@@ -22,6 +16,30 @@ import {
 import { reminderTextProblem } from './reminder.ts';
 
 export type LeadScoreWordingLocale = 'vi' | 'en';
+
+export type LeadScoreSignalType =
+  | 'inbox_reply'
+  | 'catalog_checkout'
+  | 'restock_waitlist'
+  | 'booking_scheduled'
+  | 'email_engagement'
+  | 'quote_viewed'
+  | 'quote_requested'
+  | 'repeat_paid_order'
+  | 'email_bounced';
+
+export type LeadScoreTier = 'hot' | 'warm' | 'cold';
+
+export type LeadScoreFollowupAction = 'message' | 'quote' | 'task';
+
+export interface LeadScoreFactor {
+  signalType: LeadScoreSignalType;
+  points: number;
+  rawPoints: number;
+  decayFactor: number;
+  count: number;
+  lastOccurredAt: string;
+}
 
 export interface LeadScoreFollowupWordsRequest {
   locale: LeadScoreWordingLocale;
@@ -222,6 +240,9 @@ function cleanLine(value: string | undefined): string {
   return (value ?? '').replace(/\r\n/g, '\n').replace(/\s*\n+\s*/g, ' ').trim();
 }
 
+const LEAD_SCORE_AUTONOMOUS_EN_RE =
+  /(?<![\p{L}\p{N}])(?<!not\s)(?<!never\s)(?<!no\s)(?:automatically\s+(?:send|sent|charge|charged|bill|billed|approve|approved|wire|wired|create|created|dispatch|dispatched)|auto[- ]?(?:send|charge|bill|dispatch))(?![\p{L}\p{N}])/iu;
+
 function checkPlainPiece(
   text: string,
   maxLen: number,
@@ -230,7 +251,12 @@ function checkPlainPiece(
 ): 'EMPTY' | 'FIGURES' | 'LINK' | 'NAME' | 'TOO_LONG' | 'TAINTED' | null {
   if (text === '') return 'EMPTY';
   if (Array.from(text).length > maxLen) return 'TOO_LONG';
-  if (hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text)) {
+  if (
+    hasStealthControls(text) ||
+    hasPromptMarkupLeak(text) ||
+    hasAutonomousActionDirective(text) ||
+    LEAD_SCORE_AUTONOMOUS_EN_RE.test(text)
+  ) {
     return 'TAINTED';
   }
   const problem = reminderTextProblem(text, '');
