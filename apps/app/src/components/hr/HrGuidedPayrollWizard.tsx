@@ -108,6 +108,21 @@ export function resolvePayrollGuidedSearch(search: string): HrGuidedPayrollSearc
   return { mode, step, runId };
 }
 
+export interface HrGuidedPayrollScopeSearchParams {
+  month: string | null;
+  legalEntityId: string | null;
+}
+
+export function resolvePayrollGuidedScopeSearch(search: string): HrGuidedPayrollScopeSearchParams {
+  const params = new URLSearchParams(search);
+  const rawMonth = params.get('month')?.trim() ?? '';
+  const rawEntity = params.get('legalEntityId')?.trim() ?? '';
+  return {
+    month: isPlausibleMonth(rawMonth) ? rawMonth : null,
+    legalEntityId: UUID_RE.test(rawEntity) ? rawEntity : null,
+  };
+}
+
 export function resolveDefaultPayrollMode(
   runs: ReadonlyArray<{ month: string; status: string }>,
   currentMonth: string,
@@ -333,6 +348,8 @@ export interface HrGuidedPayrollWizardProps {
   legalEntities?: ReadonlyArray<{ id: string; name: string }> | undefined;
   initialStep?: HrGuidedPayrollStep | null | undefined;
   initialRunId?: string | null | undefined;
+  initialMonth?: string | null | undefined;
+  initialLegalEntityId?: string | null | undefined;
   isGlobalOrg?: boolean | undefined;
   orgCurrency?: string | undefined;
   isOwnerOrAdmin?: boolean | undefined;
@@ -355,6 +372,8 @@ export function HrGuidedPayrollWizard({
   legalEntities = [],
   initialStep = null,
   initialRunId = null,
+  initialMonth = null,
+  initialLegalEntityId = null,
   isGlobalOrg = false,
   orgCurrency,
   isOwnerOrAdmin = false,
@@ -378,11 +397,16 @@ export function HrGuidedPayrollWizard({
 
   const [selectedRunId, setSelectedRunId] = useState<string | null>(initialRunId);
   const [selectedMonth, setSelectedMonth] = useState<string>(() =>
-    stateOverride?.month ?? vietnamToday().slice(0, 7),
+    stateOverride?.month ??
+    (initialMonth && isPlausibleMonth(initialMonth) ? initialMonth : vietnamToday().slice(0, 7)),
   );
   const [monthDraft, setMonthDraft] = useState<string | null>(null);
   const [selectedLegalEntityId, setSelectedLegalEntityId] = useState<string>(
-    () => stateOverride?.legalEntityId ?? legalEntities[0]?.id ?? '',
+    () =>
+      stateOverride?.legalEntityId ??
+      (initialLegalEntityId && UUID_RE.test(initialLegalEntityId)
+        ? initialLegalEntityId
+        : legalEntities[0]?.id ?? ''),
   );
   const scopeTokenRef = useRef(0);
   const [userStep, setUserStep] = useState<HrGuidedPayrollStep | null>(initialStep);

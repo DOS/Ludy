@@ -381,6 +381,27 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Free-text notes on a contact or target account profile that may name or hold contact details of a person (#9551)',
   },
+  // Customer Birthday Perks (#12846, Wave I2): optional birth month/day/year on ludy_crm.party_profile and birthday due_on on ludy_crm.lifecycle_reminder; cleared on PDPL erasure of the person contact.
+  'ludy_crm.party_profile.birth_month': {
+    kind: 'other',
+    handling: 'erase',
+    reason: 'Optional customer birth month recorded for birthday perks; cleared on PDPL erasure of the person contact (#12846)',
+  },
+  'ludy_crm.party_profile.birth_day': {
+    kind: 'other',
+    handling: 'erase',
+    reason: 'Optional customer birth day recorded for birthday perks; cleared on PDPL erasure of the person contact (#12846)',
+  },
+  'ludy_crm.party_profile.birth_year': {
+    kind: 'other',
+    handling: 'erase',
+    reason: 'Optional customer birth year recorded for birthday perks; cleared on PDPL erasure of the person contact (#12846)',
+  },
+  'ludy_crm.lifecycle_reminder.due_on': {
+    kind: 'other',
+    handling: 'erase',
+    reason: 'Birthday reminder due date on a customer lifecycle reminder row; cleared with cycle_key scrubbing on PDPL erasure of the person contact (#12846)',
+  },
   // Customer loyalty manual VIP override reason (#12391, Wave F5): free text cleared for erased person contacts and mention-redacted on free-text match.
   'ludy_crm.party_loyalty.manual_override_reason': {
     kind: 'free_text',
@@ -418,6 +439,32 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'keep_record',
     reason: 'Optional internal note on an append-only gift card balance ledger entry; immutable accounting/balance audit trail removed with the org (#12629)',
+  },
+  // External collaborator (CTV / KOC) affiliate partners and append-only VND commission ledger (#12847, Wave I3).
+  'ludy_crm.affiliate_partner.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional internal staff note on an affiliate partner record; cleared and partner paused on PDPL erasure of the person contact or redacted on free-text match (#12847)',
+  },
+  'ludy_crm.affiliate_partner.finance_handoff_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional finance handoff note on an affiliate partner record; cleared on PDPL erasure of the person contact or redacted on free-text match (#12847)',
+  },
+  'ludy_crm.affiliate_commission_ledger.note': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Optional internal note on an append-only affiliate commission ledger entry; immutable settlement audit trail removed with the org (#12847)',
+  },
+  'ludy_crm.affiliate_commission_ledger.finance_handoff_note': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Optional finance handoff note on an append-only affiliate commission ledger entry; immutable settlement audit trail removed with the org (#12847)',
+  },
+  'ludy_crm.affiliate_commission_ledger.payout_ref': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Payout reference recorded on an append-only affiliate commission settlement ledger entry; immutable settlement audit trail removed with the org (#12847)',
   },
   // Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4): customer comment, optional public display name, and internal recovery note are scrubbed, unpublished, and token-revoked on PDPL erasure and redacted on free-text match.
   'ludy_crm.customer_feedback.comment': {
@@ -512,6 +559,17 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'other',
     handling: 'hashed',
     reason: 'Org-scoped keyed hash of the Zalo follower external_user_id (ludy_kernel.mail_address_hash) so unfollows and stop requests stay excluded without holding raw follower identifiers',
+  },
+  // Facebook/Instagram comment-to-DM opt-outs (#12845): org-scoped keyed hash only, never raw external user IDs or names.
+  'ludy_kernel.conversation_comment_opt_out.external_user_id_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed hash of the Meta commenter external_user_id (ludy_kernel.mail_address_hash) so STOP requests and recipient-unavailable opt-outs stay excluded without holding raw user identifiers',
+  },
+  'ludy_kernel.conversation_setting.comment_auto_hide_phone_enabled': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Org-level boolean toggle enabling deterministic anti-sniping auto-hide on Facebook/Instagram comments containing Vietnamese phone numbers (#12845); holds no personal data',
   },
   // The title of the calendar event a booking holds is "<event type>: <visitor name>" (modules/crm/src/bookings.ts); the erasure puts the event type's title back when it clears the booking.
   'ludy_kernel.calendar_event.title': { kind: 'other', handling: 'erase', reason: "A booking's calendar event is titled with the event type and the visitor's name; the title goes back to the event type's alone when the booking's guest fields are cleared" },
@@ -5726,6 +5784,84 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // Customer Birthday Perks (#12846, Wave I2): find person-linked birthday fields on ludy_crm.party_profile and birthday reminder due_on on ludy_crm.lifecycle_reminder across canonical merge clusters.
+  const partyProfileBirthdays = await sql<{ id: string; birth_month: number | null; birth_day: number | null; birth_year: number | null; row: Record<string, unknown> }>`
+    SELECT pp.id,
+           pp.birth_month,
+           pp.birth_day,
+           pp.birth_year,
+           pg_catalog.jsonb_build_object(
+             'id', pp.id,
+             'party_id', pp.party_id,
+             'birth_month', pp.birth_month,
+             'birth_day', pp.birth_day,
+             'birth_year', pp.birth_year
+           ) AS row
+      FROM ludy_crm.party_profile pp
+      JOIN ludy_kernel.party lp ON lp.org_id = pp.org_id AND lp.id = pp.party_id
+     WHERE pp.org_id = ${orgId}::uuid
+       AND (pp.birth_month IS NOT NULL OR pp.birth_day IS NOT NULL OR pp.birth_year IS NOT NULL)
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = pp.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
+     ORDER BY pp.updated_at DESC, pp.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (partyProfileBirthdays.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of partyProfileBirthdays.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (r.birth_month !== null) {
+      const entry = PERSONAL_DATA_COLUMNS['ludy_crm.party_profile.birth_month'];
+      matches.push({ column: 'ludy_crm.party_profile.birth_month', handling: entry.handling, reason: entry.reason, rowId: r.id, row: r.row });
+    }
+    if (r.birth_day !== null) {
+      const entry = PERSONAL_DATA_COLUMNS['ludy_crm.party_profile.birth_day'];
+      matches.push({ column: 'ludy_crm.party_profile.birth_day', handling: entry.handling, reason: entry.reason, rowId: r.id, row: r.row });
+    }
+    if (r.birth_year !== null) {
+      const entry = PERSONAL_DATA_COLUMNS['ludy_crm.party_profile.birth_year'];
+      matches.push({ column: 'ludy_crm.party_profile.birth_year', handling: entry.handling, reason: entry.reason, rowId: r.id, row: r.row });
+    }
+  }
+  const birthdayReminderRows = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT lr.id,
+           pg_catalog.jsonb_build_object(
+             'id', lr.id,
+             'party_id', lr.party_id,
+             'kind', lr.kind,
+             'due_on', lr.due_on
+           ) AS row
+      FROM ludy_crm.lifecycle_reminder lr
+      JOIN ludy_kernel.party lp ON lp.org_id = lr.org_id AND lp.id = lr.party_id
+     WHERE lr.org_id = ${orgId}::uuid
+       AND lr.kind = 'birthday'
+       AND lr.due_on IS NOT NULL
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = lr.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
+     ORDER BY lr.updated_at DESC, lr.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (birthdayReminderRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  const birthdayDueOnEntry = PERSONAL_DATA_COLUMNS['ludy_crm.lifecycle_reminder.due_on'];
+  for (const r of birthdayReminderRows.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    matches.push({
+      column: 'ludy_crm.lifecycle_reminder.due_on',
+      handling: birthdayDueOnEntry.handling,
+      reason: birthdayDueOnEntry.reason,
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // Customer loyalty manual override reason (#12391, Wave F5): add person-linked manual_override_reason not already matched by the generic free-text scan above.
   const seenPartyLoyaltyReasonIds = new Set(
     matches.filter((m) => m.column === 'ludy_crm.party_loyalty.manual_override_reason' && m.rowId !== null).map((m) => m.rowId!),
@@ -5884,6 +6020,62 @@ async function findPersonalData(
         column: 'ludy_crm.gift_card.void_reason',
         handling: giftCardVoidReasonEntry.handling,
         reason: giftCardVoidReasonEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+  }
+  // External collaborator (CTV / KOC) affiliate partners (#12847, Wave I3): add person-linked note and finance_handoff_note not already matched by the generic free-text scan above.
+  const seenAffiliateNoteIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.affiliate_partner.note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const seenAffiliateHandoffIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.affiliate_partner.finance_handoff_note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const affiliateNoteEntry = PERSONAL_DATA_COLUMNS['ludy_crm.affiliate_partner.note'];
+  const affiliateHandoffEntry = PERSONAL_DATA_COLUMNS['ludy_crm.affiliate_partner.finance_handoff_note'];
+  const affiliatePartnerRows = await sql<{ id: string; has_note: boolean; has_handoff: boolean; row: Record<string, unknown> }>`
+    SELECT ap.id,
+           (ap.note IS NOT NULL) AS has_note,
+           (ap.finance_handoff_note IS NOT NULL) AS has_handoff,
+           pg_catalog.jsonb_build_object(
+             'id', ap.id,
+             'party_id', ap.party_id,
+             'code_norm', ap.code_norm,
+             'note', ap.note,
+             'finance_handoff_note', ap.finance_handoff_note
+           ) AS row
+      FROM ludy_crm.affiliate_partner ap
+      JOIN ludy_kernel.party lp ON lp.org_id = ap.org_id AND lp.id = ap.party_id
+     WHERE ap.org_id = ${orgId}::uuid
+       AND (ap.note IS NOT NULL OR ap.finance_handoff_note IS NOT NULL)
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = ap.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
+     ORDER BY ap.updated_at DESC, ap.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (affiliatePartnerRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of affiliatePartnerRows.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (r.has_note && !seenAffiliateNoteIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.affiliate_partner.note',
+        handling: affiliateNoteEntry.handling,
+        reason: affiliateNoteEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+    if (r.has_handoff && !seenAffiliateHandoffIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.affiliate_partner.finance_handoff_note',
+        handling: affiliateHandoffEntry.handling,
+        reason: affiliateHandoffEntry.reason,
         rowId: r.id,
         row: r.row,
       });
@@ -6540,6 +6732,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.gift_card.recipient_label',
   'ludy_crm.gift_card.note',
   'ludy_crm.gift_card.void_reason',
+  'ludy_crm.affiliate_partner.note',
+  'ludy_crm.affiliate_partner.finance_handoff_note',
   'ludy_crm.customer_feedback.comment',
   'ludy_crm.customer_feedback.display_name',
   'ludy_crm.customer_feedback.recovery_note',
@@ -7270,27 +7464,125 @@ export const personalDataErase = defineCommand({
       add('ludy_kernel.mail_message.subject', clearedWaitlistMails.filter((m) => m.had_subject).length);
       add('ludy_kernel.mail_message.to_address', clearedWaitlistMails.filter((m) => m.had_to_address).length);
     }
-    // CRM Target Account, Contact Lifecycle Stage notes & tags (#9551 Slice 2, #11198): clear notes and tags on erased person parties (free-text mention redaction runs inside !shortNumber below).
+    // CRM Target Account, Contact Lifecycle Stage notes, tags & birthday (#9551 Slice 2, #11198, #12846): clear notes, tags, and birthday on erased person parties across canonical merge cluster.
     if (linkedPartyIds.length > 0) {
-      const { rows: clearedPersonProfiles } = await sql<{ had_notes: boolean; had_tags: boolean }>`
+      const { rows: clearedPersonProfiles } = await sql<{
+        had_notes: boolean;
+        had_tags: boolean;
+        had_birth_month: boolean;
+        had_birth_day: boolean;
+        had_birth_year: boolean;
+      }>`
         UPDATE ludy_crm.party_profile pp
            SET target_notes = NULL,
                tags = '{}'::text[],
+               birth_month = NULL,
+               birth_day = NULL,
+               birth_year = NULL,
                updated_at = ${ctx.now}
           FROM ludy_crm.party_profile o
          WHERE o.org_id = pp.org_id
            AND o.id = pp.id
            AND pp.org_id = ${ctx.orgId}::uuid
-           AND (pp.target_notes IS NOT NULL OR pg_catalog.cardinality(pp.tags) > 0)
+           AND (
+             pp.target_notes IS NOT NULL
+             OR pg_catalog.cardinality(pp.tags) > 0
+             OR pp.birth_month IS NOT NULL
+             OR pp.birth_day IS NOT NULL
+             OR pp.birth_year IS NOT NULL
+           )
            AND pp.party_id IN (
              SELECT lp.id
                FROM ludy_kernel.party lp
-              WHERE lp.org_id = pp.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person'
+              WHERE lp.org_id = pp.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = pp.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
            )
          RETURNING (o.target_notes IS NOT NULL) AS had_notes,
-                   (pg_catalog.cardinality(o.tags) > 0) AS had_tags`.execute(ctx.trx);
+                   (pg_catalog.cardinality(o.tags) > 0) AS had_tags,
+                   (o.birth_month IS NOT NULL) AS had_birth_month,
+                   (o.birth_day IS NOT NULL) AS had_birth_day,
+                   (o.birth_year IS NOT NULL) AS had_birth_year`.execute(ctx.trx);
       add('ludy_crm.party_profile.target_notes', clearedPersonProfiles.filter((r) => r.had_notes).length);
       add('ludy_crm.party_profile.tags', clearedPersonProfiles.filter((r) => r.had_tags).length);
+      add('ludy_crm.party_profile.birth_month', clearedPersonProfiles.filter((r) => r.had_birth_month).length);
+      add('ludy_crm.party_profile.birth_day', clearedPersonProfiles.filter((r) => r.had_birth_day).length);
+      add('ludy_crm.party_profile.birth_year', clearedPersonProfiles.filter((r) => r.had_birth_year).length);
+      // Customer birthday lifecycle reminders (#12846, Wave I2): scrub birthday due_on and cycle_key across the erased person's canonical merge cluster.
+      const { rows: clearedBirthdayReminders } = await sql<{ id: string; had_due_on: boolean }>`
+        UPDATE ludy_crm.lifecycle_reminder lr
+           SET due_on = NULL,
+               cycle_key = 'erased:' || lr.id::text,
+               updated_at = ${ctx.now}
+          FROM ludy_crm.lifecycle_reminder o
+         WHERE o.org_id = lr.org_id
+           AND o.id = lr.id
+           AND lr.org_id = ${ctx.orgId}::uuid
+           AND lr.kind = 'birthday'
+           AND (lr.due_on IS NOT NULL OR lr.cycle_key NOT LIKE 'erased:%')
+           AND lr.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = lr.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = lr.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )
+         RETURNING lr.id, (o.due_on IS NOT NULL) AS had_due_on`.execute(ctx.trx);
+      add('ludy_crm.lifecycle_reminder.due_on', clearedBirthdayReminders.filter((r) => r.had_due_on).length);
+      // Scrub queued/sent 1-to-1 lifecycle reminder mail payload, subject, and recipient address across both birthday and reorder rows (#12846).
+      const { rows: allPartyLifecycleReminders } = await sql<{ id: string }>`
+        SELECT lr.id
+          FROM ludy_crm.lifecycle_reminder lr
+         WHERE lr.org_id = ${ctx.orgId}::uuid
+           AND lr.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = lr.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = lr.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )`.execute(ctx.trx);
+      if (allPartyLifecycleReminders.length > 0) {
+        const { rows: clearedLifecycleMails } = await sql<{
+          had_payload: boolean;
+          had_subject: boolean;
+          had_to_address: boolean;
+        }>`
+          UPDATE ludy_kernel.mail_message m
+             SET payload = NULL,
+                 subject = NULL,
+                 to_address = NULL
+            FROM ludy_kernel.mail_message o
+           WHERE o.org_id = m.org_id
+             AND o.id = m.id
+             AND m.org_id = ${ctx.orgId}::uuid
+             AND m.source = 'crm.lifecycle.send_reminder'
+             AND m.source_id = ANY(${allPartyLifecycleReminders.map((r) => r.id)}::uuid[])
+             AND (m.payload IS NOT NULL OR m.subject IS NOT NULL OR m.to_address IS NOT NULL)
+          RETURNING o.payload IS NOT NULL AS had_payload,
+                    o.subject IS NOT NULL AS had_subject,
+                    o.to_address IS NOT NULL AS had_to_address`.execute(ctx.trx);
+        add('ludy_kernel.mail_message.payload', clearedLifecycleMails.filter((m) => m.had_payload).length);
+        add('ludy_kernel.mail_message.subject', clearedLifecycleMails.filter((m) => m.had_subject).length);
+        add('ludy_kernel.mail_message.to_address', clearedLifecycleMails.filter((m) => m.had_to_address).length);
+      }
       // Customer loyalty manual override reason (#12391, Wave F5): clear free-text override reason across the erased person party's canonical merge cluster (keeper and merged duplicates).
       const { rows: clearedPartyLoyaltyReasons } = await sql<{ id: string }>`
         UPDATE ludy_crm.party_loyalty pl
@@ -7530,6 +7822,83 @@ export const personalDataErase = defineCommand({
         add('ludy_kernel.mail_message.payload', clearedRestockMails.filter((m) => m.had_payload).length);
         add('ludy_kernel.mail_message.subject', clearedRestockMails.filter((m) => m.had_subject).length);
         add('ludy_kernel.mail_message.to_address', clearedRestockMails.filter((m) => m.had_to_address).length);
+      }
+      // External collaborator (CTV / KOC) affiliate partners (#12847, Wave I3): clear note and finance_handoff_note, pause partner, and mark erased_at across the erased person party's canonical merge cluster.
+      const { rows: clearedAffiliatePartners } = await sql<{ had_note: boolean; had_handoff: boolean }>`
+        UPDATE ludy_crm.affiliate_partner ap
+           SET note = NULL,
+               finance_handoff_note = NULL,
+               status = 'paused',
+               erased_at = COALESCE(ap.erased_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+          FROM (
+            SELECT id, note, finance_handoff_note, status, erased_at
+              FROM ludy_crm.affiliate_partner
+             WHERE org_id = ${ctx.orgId}::uuid
+          ) o
+         WHERE ap.org_id = ${ctx.orgId}::uuid
+           AND ap.id = o.id
+           AND (o.note IS NOT NULL OR o.finance_handoff_note IS NOT NULL OR o.status <> 'paused' OR o.erased_at IS NULL)
+           AND ap.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = ap.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = ap.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )
+         RETURNING (o.note IS NOT NULL) AS had_note, (o.finance_handoff_note IS NOT NULL) AS had_handoff`.execute(ctx.trx);
+      add('ludy_crm.affiliate_partner.note', clearedAffiliatePartners.filter((r) => r.had_note).length);
+      add('ludy_crm.affiliate_partner.finance_handoff_note', clearedAffiliatePartners.filter((r) => r.had_handoff).length);
+      // Scrub queued/sent affiliate settlement notice mail payload, subject, and recipient address across the erased
+      // person party's canonical merge cluster (#12847); select all cluster partners so already-erased rows are covered.
+      const { rows: affiliatePartnerIds } = await sql<{ id: string }>`
+        SELECT ap.id
+          FROM ludy_crm.affiliate_partner ap
+         WHERE ap.org_id = ${ctx.orgId}::uuid
+           AND ap.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = ap.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = ap.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )`.execute(ctx.trx);
+      if (affiliatePartnerIds.length > 0) {
+        const { rows: clearedAffiliateMails } = await sql<{
+          had_payload: boolean;
+          had_subject: boolean;
+          had_to_address: boolean;
+        }>`
+          UPDATE ludy_kernel.mail_message m
+             SET payload = NULL,
+                 subject = NULL,
+                 to_address = NULL,
+                 status = CASE WHEN m.status = 'queued' THEN 'suppressed' ELSE m.status END,
+                 updated_at = ${ctx.now}
+            FROM ludy_kernel.mail_message o
+           WHERE o.org_id = m.org_id
+             AND o.id = m.id
+             AND m.org_id = ${ctx.orgId}::uuid
+             AND m.source = 'crm.affiliate.send_settlement_notice'
+             AND m.source_id = ANY(${affiliatePartnerIds.map((r) => r.id)}::uuid[])
+             AND (m.payload IS NOT NULL OR m.subject IS NOT NULL OR m.to_address IS NOT NULL OR m.status = 'queued')
+          RETURNING o.payload IS NOT NULL AS had_payload,
+                    o.subject IS NOT NULL AS had_subject,
+                    o.to_address IS NOT NULL AS had_to_address`.execute(ctx.trx);
+        add('ludy_kernel.mail_message.payload', clearedAffiliateMails.filter((m) => m.had_payload).length);
+        add('ludy_kernel.mail_message.subject', clearedAffiliateMails.filter((m) => m.had_subject).length);
+        add('ludy_kernel.mail_message.to_address', clearedAffiliateMails.filter((m) => m.had_to_address).length);
       }
       // CRM Custom Fields marked data_class = 'pii' (#12122): delete values belonging to erased person contacts or their deals.
       const { rows: deletedPiiCustomFieldValues } = await sql<{ id: string }>`
@@ -8575,7 +8944,7 @@ export const personalDataErase = defineCommand({
          RETURNING o.body_text IS NOT NULL AS body_text`.execute(ctx.trx);
       add('ludy_kernel.inbound_message.from_address', inbound.length);
       add('ludy_kernel.inbound_message.body_text', inbound.filter((m) => m.body_text).length);
-      // Scrub any remaining gift card / service pack reminder mails matched directly by recipient address (e.g. if party.email changed after sending; #12629, #12506).
+      // Scrub any remaining gift card / service pack / affiliate settlement / lifecycle reminder mails matched directly by recipient address (e.g. if party.email changed after sending; #12629, #12506, #12847, #12846).
       const { rows: clearedCrmReminderMailsByEmail } = await sql<{
         had_payload: boolean;
         had_subject: boolean;
@@ -8591,7 +8960,7 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = m.org_id
            AND o.id = m.id
            AND m.org_id = ${ctx.orgId}::uuid
-           AND m.source IN ('crm.gift_card.send_expiry_reminder', 'crm.service_pack.send_renewal', 'crm.restock_waitlist.send_notice')
+           AND m.source IN ('crm.gift_card.send_expiry_reminder', 'crm.service_pack.send_renewal', 'crm.affiliate.send_settlement_notice', 'crm.lifecycle.send_reminder', 'crm.restock_waitlist.send_notice')
            AND ${match('email', 'm.to_address') ?? never}
         RETURNING o.payload IS NOT NULL AS had_payload,
                   o.subject IS NOT NULL AS had_subject,
@@ -12709,6 +13078,39 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.gift_card.recipient_label', redactedGiftCards.filter((r) => r.recipient).length);
       add('ludy_crm.gift_card.note', redactedGiftCards.filter((r) => r.note).length);
       add('ludy_crm.gift_card.void_reason', redactedGiftCards.filter((r) => r.void_reason).length);
+
+      // External collaborator (CTV / KOC) affiliate partners (#12847, Wave I3): redact third-party free-text mentions in note and finance_handoff_note.
+      const affNotePred = freeTextMatch(probe, sql.ref('ap.note'));
+      const affHandoffPred = freeTextMatch(probe, sql.ref('ap.finance_handoff_note'));
+      const { rows: redactedAffiliatePartners } = await sql<{ note: boolean; handoff: boolean }>`
+        WITH matched AS (
+          SELECT ap.org_id,
+                 ap.id,
+                 (ap.note IS NOT NULL AND ${affNotePred}) AS note_matched,
+                 (ap.finance_handoff_note IS NOT NULL AND ${affHandoffPred}) AS handoff_matched
+            FROM ludy_crm.affiliate_partner ap
+           WHERE ap.org_id = ${ctx.orgId}::uuid
+             AND (
+               (ap.note IS NOT NULL AND ${affNotePred})
+               OR (ap.finance_handoff_note IS NOT NULL AND ${affHandoffPred})
+             )
+        )
+        UPDATE ludy_crm.affiliate_partner ap
+           SET note = CASE
+                 WHEN m.note_matched THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ap.note'), REDACTED_MARK)}, 500)), '')
+                 ELSE ap.note
+               END,
+               finance_handoff_note = CASE
+                 WHEN m.handoff_matched THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ap.finance_handoff_note'), REDACTED_MARK)}, 500)), '')
+                 ELSE ap.finance_handoff_note
+               END,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE ap.org_id = m.org_id
+           AND ap.id = m.id
+         RETURNING m.note_matched AS note, m.handoff_matched AS handoff`.execute(ctx.trx);
+      add('ludy_crm.affiliate_partner.note', redactedAffiliatePartners.filter((r) => r.note).length);
+      add('ludy_crm.affiliate_partner.finance_handoff_note', redactedAffiliatePartners.filter((r) => r.handoff).length);
 
       // Customer CSAT feedback (#12508, Wave G4): redact third-party free-text mentions in comment, display_name,
       // and recovery_note inside the ludy.pdpl_erase guard window when not a short number.

@@ -17,10 +17,10 @@ export const financeManifest = defineModule({
       ),
       bank_account_number: columns(['org_id', 'id', 'legal_entity_id', 'bank_code', 'created_by', 'created_at'], { bank_account: 'payment', account_number: 'payment' }),
       bank_account_rule: columns(['org_id', 'id', 'legal_entity_id', 'key_version', 'account_code', 'confirmed_by', 'confirmed_at', 'source_voucher_id', 'created_at'], { key_hash: 'pii' }),
-      bank_feed_account: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'cursor', 'last_synced_at', 'created_by', 'created_at', 'feed_from', 'last_pull_outcome', 'last_pull_outcome_at', 'last_pull_item'], { bank_account: 'payment', external_account_id: 'payment', account_number: 'payment' }),
+      bank_feed_account: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'cursor', 'last_synced_at', 'created_by', 'created_at', 'feed_from', 'last_pull_outcome', 'last_pull_outcome_at', 'last_pull_item', 'removed_line_ids'], { bank_account: 'payment', external_account_id: 'payment', account_number: 'payment' }),
       // The webhook hook key of a bank feed connection (#4203, Tingee S3): only the SHA-256 of the key in the address, the dates, generation/reject token (#4225), and the count of refused notices; definer-only.
       bank_feed_hook: columns(['org_id', 'id', 'channel_connection_id', 'key_sha256', 'generation', 'reject_token', 'created_at', 'rotated_at', 'last_seen_at', 'rejected_count', 'rejected_window_start', 'stopped_at']),
-      bank_feed_listed_account: columns(['org_id', 'id', 'channel_connection_id', 'listed_at'], { external_account_id: 'payment', display_name: 'pii', account_number: 'payment' }),
+      bank_feed_listed_account: columns(['org_id', 'id', 'channel_connection_id', 'listed_at', 'currency'], { external_account_id: 'payment', display_name: 'pii', account_number: 'payment' }),
       bank_feed_notice_pending: columns(['seq', 'provider', 'received_at'], { external_account_id: 'payment' }),
       // Fixed 17-row backlog counter for bank_feed_webhook_notice (#4225): slot 0 tracks cumulative inserts,
       // slots 1..16 track sharded deletes via SKIP LOCKED under statement triggers; definer-only.
@@ -131,7 +131,7 @@ export const financeManifest = defineModule({
       // Tingee payment collection and Virtual Accounts (VA) foundation (#9532) and live worker wiring (#12908):
       // collection intents, VA assignments, webhook event log, per-connection hook keys, and parked webhook notices.
       payment_collection_hook: columns(['org_id', 'id', 'channel_connection_id', 'key_sha256', 'generation', 'reject_token', 'created_at', 'rotated_at', 'last_seen_at', 'rejected_count', 'rejected_window_start', 'stopped_at']),
-      payment_collection_intent: columns(['org_id', 'id', 'provider', 'reference_kind', 'reference_id', 'party_id', 'amount', 'currency', 'status', 'provider_intent_id', 'payment_url', 'qr_data', 'bank_code', 'expires_at', 'paid_at', 'cancelled_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id', 'paid_amount', 'dispatch_status', 'dispatch_error'], { virtual_account_number: 'payment', description: 'pii' }),
+      payment_collection_intent: columns(['org_id', 'id', 'provider', 'reference_kind', 'reference_id', 'party_id', 'amount', 'currency', 'status', 'provider_intent_id', 'payment_url', 'qr_data', 'bank_code', 'expires_at', 'paid_at', 'cancelled_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id', 'paid_amount', 'dispatch_status', 'dispatch_error', 'channel_connection_id'], { virtual_account_number: 'payment', description: 'pii' }),
       payment_collection_webhook_event: columns(['org_id', 'id', 'provider', 'external_tx_id', 'intent_id', 'va_assignment_id', 'reference_id', 'amount', 'currency', 'paid_at', 'signature_sha512', 'processing_status', 'proposal_id', 'received_at', 'legal_entity_id'], { account_number: 'payment', raw_payload: 'pii' }),
       payment_collection_webhook_notice: columns(['org_id', 'id', 'hook_id', 'request_id', 'notice_timestamp', 'signature', 'received_at'], { body: 'pii' }),
       payment_reminder_log: columns(['org_id', 'id', 'legal_entity_id', 'party_id', 'channel', 'stage', 'notice_level', 'invoice_count', 'total', 'currency', 'memo', 'mail_message_id', 'external_message_id', 'status', 'sent_by', 'created_at']),
@@ -180,7 +180,7 @@ export const financeManifest = defineModule({
       tax_risk_explanation: columns(['org_id', 'id', 'legal_entity_id', 'period', 'finding_key', 'finding_code', 'version', 'supersedes_id', 'disposition', 'evidence_fingerprint', 'evidence_snapshot', 'attachment_file_id', 'recorded_by', 'created_at'], { explanation: 'pii' }),
       vat_return_filed: columns(['org_id', 'id', 'period', 'status', 'source', 'carried_in_amount', 'deductible_amount', 'carried_out_amount', 'marked_by', 'created_at', 'legal_entity_id']),
       vendor_account_rule: columns(['org_id', 'party_id', 'debit_account', 'confirmed_by', 'updated_at']),
-      virtual_account_assignment: columns(['org_id', 'id', 'provider', 'scope_kind', 'reference_id', 'party_id', 'bank_code', 'provider_va_id', 'expected_amount', 'currency', 'status', 'closed_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id', 'dispatch_status', 'dispatch_error'], { account_number: 'payment', account_name: 'pii' }),
+      virtual_account_assignment: columns(['org_id', 'id', 'provider', 'scope_kind', 'reference_id', 'party_id', 'bank_code', 'provider_va_id', 'expected_amount', 'currency', 'status', 'closed_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id', 'dispatch_status', 'dispatch_error', 'channel_connection_id'], { account_number: 'payment', account_name: 'pii' }),
     },
   },
   permissions: [

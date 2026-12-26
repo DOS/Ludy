@@ -80,6 +80,8 @@ const zQuantity = z.string().regex(/^\d{1,14}(\.\d{1,6})?$/, 'decimal string, at
 const zUnitPrice = z.string().regex(/^\d{1,16}(\.\d{1,8})?$/, 'decimal string, at most eight decimals');
 const zDiscount = z.string().regex(/^\d{1,3}(\.\d{1,2})?$/, 'decimal string, at most two decimals');
 const zText = z.string().trim().max(QUOTE_TEXT_MAX);
+// The discount threshold of the org's quotes (#11936): 0 to 100, at most two decimals.
+export const zQuoteDiscountThreshold = z.string().trim().regex(/^(?:100(?:\.0{1,2})?|\d{1,2}(?:\.\d{1,2})?)$/, 'percent from 0 to 100, at most two decimals');
 
 export const zQuoteLineInput = z
   .discriminatedUnion('kind', [
@@ -94,6 +96,8 @@ export const zQuoteLineInput = z
       vatRate: z.string().trim().min(1).max(QUOTE_VAT_RATE_INPUT_MAX),
       // A stock item of Kế toán, by id only (no cross-module key): optional, empty on a free-text line.
       stockItemId: zId.nullable().optional(),
+      // Optional CRM quote preset link for consumable reorder cadence tracking (#12846, Wave I2).
+      quotePresetId: zId.nullable().optional(),
       // Optional add-on line the customer may toggle on the public quote page (#9750). Mandatory lines are always selected.
       optional: z.boolean().optional(),
       selected: z.boolean().optional(),
@@ -147,6 +151,8 @@ export const zQuoteSettingSet = z.strictObject({
   phone: z.string().trim().max(QUOTE_PHONE_MAX).nullable().optional(),
   email: z.string().trim().max(254).nullable().optional(),
   bankNote: z.string().trim().max(QUOTE_BANK_NOTE_MAX).nullable().optional(),
+  // A member's quote discounted above this percent needs an owner's or an admin's approval before it is sent (#11936); null is off, left out keeps what is set.
+  discountApprovalThresholdPct: zQuoteDiscountThreshold.nullable().optional(),
 });
 // A person sends a draft, by a link they copy or by an email the system queues (to the given address, else the customer's); the version is the one they read.
 export const zQuoteSend = z.strictObject({
@@ -156,6 +162,13 @@ export const zQuoteSend = z.strictObject({
   to: z.string().trim().max(254).optional(),
 });
 export const zQuoteLinkRevoke = z.strictObject({ linkId: zId });
+// A member asks an owner or an admin to approve the discount of a draft above the org's threshold, and one of them approves it or turns it down (#11936). The version is the one the person
+// read: what is approved is the draft as it was saved then, and a later save asks again.
+export const zQuoteDiscountRequest = z.strictObject({ quoteId: zId, version: z.number().int().min(1) });
+export const zQuoteDiscountDecide = z.strictObject({ quoteId: zId, version: z.number().int().min(1), approve: z.boolean() });
+// Where a draft above the threshold stands: its discount, the threshold, and whether it still needs, waits for or has its approval.
+export const zQuoteDiscountApproval = z.strictObject({ percent: z.string(), thresholdPercent: z.string(), state: z.enum(['needed', 'requested', 'approved']) });
+export type QuoteDiscountApproval = z.infer<typeof zQuoteDiscountApproval>;
 
 export const zQuoteLine = z.strictObject({
   lineNo: z.number().int(),
@@ -169,6 +182,7 @@ export const zQuoteLine = z.strictObject({
   amount: z.string(),
   vatAmount: z.string(),
   stockItemId: z.string().nullable(),
+  quotePresetId: z.string().nullable().optional(),
   optional: z.boolean().optional(),
   selected: z.boolean().optional(),
   warrantyMonths: z.number().int().min(1).max(120).nullable().optional(),
@@ -258,6 +272,8 @@ export const zQuote = zQuoteSummary.extend({
   links: z.array(zQuoteLinkSummary),
   milestones: z.array(zQuotePaymentMilestone).optional(),
   milestoneSummary: zMilestoneSummary.nullable().optional(),
+  // Set only on a draft whose discount is above the org's threshold (#11936).
+  discountApproval: zQuoteDiscountApproval.nullable().optional(),
 });
 export type Quote = z.infer<typeof zQuote>;
 
@@ -288,6 +304,8 @@ export const zQuoteSetting = z.strictObject({
   bankNote: z.string().nullable(),
   // The kernel file of the letterhead's logo, or null; the image itself is read by the public page and the PDF, never from this id.
   logoFileId: z.string().nullable(),
+  // The discount percent above which a member's quote needs an approval (#11936), or null when off.
+  discountApprovalThresholdPct: z.string().nullable().optional(),
 });
 export type QuoteSetting = z.infer<typeof zQuoteSetting>;
 // An owner or admin puts an uploaded PNG or JPEG on the letterhead, or takes it off (#2814); each answers the setting as it now stands.
@@ -620,6 +638,7 @@ export const zQuotePresetCreate = z.strictObject({
   unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable().optional(),
   unitPrice: zUnitPrice,
   vatRate: z.string().trim().min(1).max(QUOTE_VAT_RATE_INPUT_MAX).optional(),
+  reorderCycleDays: z.number().int().min(1).max(730).nullable().optional(),
 });
 export type QuotePresetCreate = z.infer<typeof zQuotePresetCreate>;
 
@@ -630,6 +649,7 @@ export const zQuotePresetUpdate = z.strictObject({
   unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable(),
   unitPrice: zUnitPrice,
   vatRate: z.string().trim().min(1).max(QUOTE_VAT_RATE_INPUT_MAX),
+  reorderCycleDays: z.number().int().min(1).max(730).nullable().optional(),
 });
 export type QuotePresetUpdate = z.infer<typeof zQuotePresetUpdate>;
 
@@ -655,6 +675,7 @@ export const zQuotePreset = z.strictObject({
   unit: z.string().nullable(),
   unitPrice: z.string(),
   vatRate: z.string(),
+  reorderCycleDays: z.number().int().min(1).max(730).nullable(),
   active: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),

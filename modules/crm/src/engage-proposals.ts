@@ -10,6 +10,8 @@ import {
   zApprovedCall,
   zBookingTypeCreateProposal,
   zCrmCustomFieldFillProposal,
+  zId,
+  zLifecycleSendReminderInput,
   zQuoteAcceptProposal,
   zSalesOrderCreateDirectProposal,
   zSalesOrderSendPaymentLinkProposal,
@@ -32,6 +34,7 @@ import { salesOrderCancel, salesOrderConfirm, salesOrderDeliver } from './sales-
 import { servicePackSendRenewal } from './service-packs.ts';
 import { groupSessionSendWaitlistOffer } from './group-sessions.ts';
 import { giftCardSendExpiryReminder } from './gift-cards.ts';
+import { affiliateSendSettlementNotice } from './affiliates.ts';
 import { restockWaitlistSendNotice } from './restock-waitlist.ts';
 
 export const quoteSendApproved = defineCommand({
@@ -914,6 +917,70 @@ export const giftCardSendExpiryReminderApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for Dy sending a grounded CTV monthly commission settlement notice email (#12847, Wave I3):
+// Dy proposes via `ludy_crm_affiliate_send_settlement_notice`; an owner/admin approves in the Inbox before
+// `crm.affiliate.send_settlement_notice` runs as the approving human (enforcing RBAC, valid non-suppressed email,
+// non-empty statement, and expectedNetPayableVnd staleness guard when custom copy is provided).
+const zAffiliateSettlementNoticeProposalPayload = affiliateSendSettlementNotice.input.superRefine((payload, ctx) => {
+  if (payload.subject !== undefined || payload.body !== undefined) {
+    if (payload.expectedNetPayableVnd === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedNetPayableVnd'],
+        message: 'expectedNetPayableVnd is required when providing custom subject or body',
+      });
+    }
+    if (payload.expectedSettled === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedSettled'],
+        message: 'expectedSettled is required when providing custom subject or body',
+      });
+    }
+  }
+});
+
+export const affiliateSendSettlementNoticeApproved = defineCommand({
+  name: 'crm.affiliate.send_settlement_notice_approved',
+  input: zApprovedCall(zAffiliateSettlementNoticeProposalPayload),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.affiliate_settlement_notice_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.affiliate_partner', id: input.payload.affiliatePartnerId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.affiliate.send_settlement_notice', input.payload);
+    ctx.audit({ approved_command: 'crm.affiliate.send_settlement_notice' });
+    return sent;
+  },
+});
+
+// Proposal-only twin for Dy sending a grounded 1-to-1 birthday perk or consumable reorder reminder (#12846, Wave I2):
+// Runs only from an approved proposal as the approving human (enforcing active party, pinned subscribed contactPointId,
+// optional party-locked voucher, internal /p/<slug> checkout path, and fail-closed suppression checks).
+const zLifecycleSendReminderProposalPayload = zLifecycleSendReminderInput.extend({
+  contactPointId: zId,
+});
+
+export const lifecycleSendReminderApproved = defineCommand({
+  name: 'crm.lifecycle.send_reminder_approved',
+  input: zApprovedCall(zLifecycleSendReminderProposalPayload),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.lifecycle_reminder_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.lifecycle_reminder', id: input.payload.partyId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.lifecycle.send_reminder', input.payload);
+    ctx.audit({ approved_command: 'crm.lifecycle.send_reminder' });
+    return sent;
+  },
+});
+
 // Proposal-only twin for Dy sending a grounded back-in-stock notice to a waitlisted contact (#12849, Wave I5):
 // Dy proposes via `ludy_crm_restock_waitlist_send_notice`; a human approves in the Inbox before
 // `crm.restock_waitlist.send_notice` runs as the approving human (enforcing waiting status, in-stock item,
@@ -957,5 +1024,7 @@ export const crmEngageProposalCommands = [
   servicePackSendRenewalApproved,
   groupSessionSendWaitlistOfferApproved,
   giftCardSendExpiryReminderApproved,
+  affiliateSendSettlementNoticeApproved,
+  lifecycleSendReminderApproved,
   restockWaitlistSendNoticeApproved,
 ];

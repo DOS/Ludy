@@ -389,6 +389,12 @@ export type PositionStatus = (typeof POSITION_STATUSES)[number];
 
 export type PositionTable = Refine<G.KernelPositionTable, { status: Generated<PositionStatus> }>;
 
+// Currencies accepted by ludy_kernel.ai_overage_event (#12738 Slice 1B).
+export const BILLING_AI_CURRENCIES = ['VND', 'USD'] as const;
+export type BillingAiCurrency = (typeof BILLING_AI_CURRENCIES)[number];
+
+export type AiOverageEventTable = Refine<G.KernelAiOverageEventTable, { currency: BillingAiCurrency }>;
+
 export const AI_RUN_STATUSES = ['running', 'succeeded', 'failed', 'expired', 'cancelled'] as const;
 export type AiRunStatus = (typeof AI_RUN_STATUSES)[number];
 
@@ -2248,6 +2254,62 @@ export type CrmGiftCardLedgerTable = Refine<
     >;
   }
 >;
+// Customer Birthday Perks and Product Consumable Reorder Cadence (#12846, Wave I2).
+export const LIFECYCLE_REMINDER_KINDS = ['birthday', 'reorder'] as const;
+export const LIFECYCLE_ACTION_KINDS = [
+  'voucher_issued',
+  'sequence_enrolled',
+  'message_sent',
+  'snoozed',
+  'dismissed',
+] as const;
+export type CrmLifecycleReminderTable = Refine<
+  G.CrmLifecycleReminderTable,
+  {
+    kind: (typeof LIFECYCLE_REMINDER_KINDS)[number];
+    action_kind: (typeof LIFECYCLE_ACTION_KINDS)[number];
+  }
+>;
+// External Collaborator (CTV / KOC) Affiliate Tracking & Monthly Commissions (#12847, Wave I3).
+export const CRM_AFFILIATE_RATE_KINDS = ['percent', 'fixed_vnd'] as const;
+export const CRM_AFFILIATE_PARTNER_STATUSES = ['active', 'paused'] as const;
+export const CRM_AFFILIATE_LEDGER_ENTRY_KINDS = [
+  'accrual',
+  'clawback',
+  'clawback_reversal',
+  'carry_forward_out',
+  'carry_forward_in',
+  'settlement',
+] as const;
+export const CRM_AFFILIATE_CURRENCIES = ['VND'] as const;
+export type CrmAffiliatePartnerTable = Refine<
+  G.CrmAffiliatePartnerTable,
+  {
+    rate_kind: (typeof CRM_AFFILIATE_RATE_KINDS)[number];
+    status: Generated<(typeof CRM_AFFILIATE_PARTNER_STATUSES)[number]>;
+    currency: Generated<(typeof CRM_AFFILIATE_CURRENCIES)[number]>;
+  }
+>;
+export type CrmAffiliateCommissionLedgerTable = Refine<
+  G.CrmAffiliateCommissionLedgerTable,
+  {
+    entry_kind: ColumnType<
+      (typeof CRM_AFFILIATE_LEDGER_ENTRY_KINDS)[number],
+      (typeof CRM_AFFILIATE_LEDGER_ENTRY_KINDS)[number],
+      G.NotGranted
+    >;
+    rate_kind: ColumnType<
+      (typeof CRM_AFFILIATE_RATE_KINDS)[number] | null,
+      (typeof CRM_AFFILIATE_RATE_KINDS)[number] | null,
+      G.NotGranted
+    >;
+    currency: ColumnType<
+      (typeof CRM_AFFILIATE_CURRENCIES)[number],
+      (typeof CRM_AFFILIATE_CURRENCIES)[number] | undefined,
+      G.NotGranted
+    >;
+  }
+>;
 // Customer-group & loyalty-tier price lists and multi-line combo bundles (#12509, Wave G5).
 export const CRM_PRICE_LIST_STATUSES = ['active', 'archived'] as const;
 export const CRM_PRICE_LIST_ITEM_TARGET_KINDS = ['stock_item', 'quote_preset', 'description'] as const;
@@ -2396,7 +2458,48 @@ export const CONVERSATION_FAQ_TEMPLATE_KEYS = ['hours', 'address', 'shipping', '
 export const CONVERSATION_FAQ_SUGGESTION_COWORKERS = ['uy', 'dy'] as const;
 export const CONVERSATION_FAQ_SUGGESTION_SOURCES = ['deterministic', 'ai'] as const;
 export const CONVERSATION_FAQ_SUGGESTION_STATUSES = ['pending', 'approved', 'dismissed'] as const;
-export const MESSAGE_AUTO_REPLY_KINDS = ['away', 'faq'] as const;
+export const MESSAGE_AUTO_REPLY_KINDS = ['away', 'faq', 'comment_keyword'] as const;
+export const MESSAGE_AUTO_HIDDEN_REASONS = ['vn_phone'] as const;
+// Facebook/Instagram comment anti-sniping auto-hide and keyword comment-to-DM funnel (#12845, Wave I1).
+export const CONVERSATION_COMMENT_MATCH_MODES = ['contains', 'exact'] as const;
+export const CONVERSATION_COMMENT_LINK_KINDS = ['landing_page', 'bio_page', 'booking'] as const;
+export const CONVERSATION_COMMENT_ACTION_KINDS = ['auto_hide', 'private_reply'] as const;
+export const CONVERSATION_COMMENT_LOG_STATUSES = ['queued', 'done', 'skipped', 'failed'] as const;
+export const CONVERSATION_COMMENT_LEAD_STATUSES = ['pending', 'followed_up', 'dismissed'] as const;
+export const CONVERSATION_COMMENT_OPT_OUT_REASONS = ['stop_request', 'recipient_unavailable', 'manual'] as const;
+export const CONVERSATION_COMMENT_SUGGESTION_COWORKERS = ['dy'] as const;
+export const CONVERSATION_COMMENT_SUGGESTION_SOURCES = ['deterministic', 'ai'] as const;
+export const CONVERSATION_COMMENT_SUGGESTION_STATUSES = ['pending', 'approved', 'dismissed'] as const;
+export type ConversationCommentRuleTable = Refine<
+  G.KernelConversationCommentRuleTable,
+  {
+    match_mode: Generated<(typeof CONVERSATION_COMMENT_MATCH_MODES)[number]>;
+    link_kind: (typeof CONVERSATION_COMMENT_LINK_KINDS)[number] | null;
+  }
+>;
+export type ConversationCommentLogTable = Refine<
+  G.KernelConversationCommentLogTable,
+  {
+    action_kind: (typeof CONVERSATION_COMMENT_ACTION_KINDS)[number];
+    status: (typeof CONVERSATION_COMMENT_LOG_STATUSES)[number];
+    lead_follow_up_status: (typeof CONVERSATION_COMMENT_LEAD_STATUSES)[number] | null;
+  }
+>;
+export type ConversationCommentOptOutTable = Refine<
+  G.KernelConversationCommentOptOutTable,
+  {
+    reason: (typeof CONVERSATION_COMMENT_OPT_OUT_REASONS)[number];
+  }
+>;
+export type ConversationCommentSuggestionTable = Refine<
+  G.KernelConversationCommentSuggestionTable,
+  {
+    coworker: Generated<(typeof CONVERSATION_COMMENT_SUGGESTION_COWORKERS)[number]>;
+    source: Generated<(typeof CONVERSATION_COMMENT_SUGGESTION_SOURCES)[number]>;
+    match_mode: Generated<(typeof CONVERSATION_COMMENT_MATCH_MODES)[number]>;
+    status: Generated<(typeof CONVERSATION_COMMENT_SUGGESTION_STATUSES)[number]>;
+  }
+>;
 export type ConversationFaqRuleTable = Refine<
   G.KernelConversationFaqRuleTable,
   {
@@ -2458,6 +2561,7 @@ export type ConversationMessageTable = Refine<
     template_kind: ColumnType<(typeof MESSAGE_TEMPLATE_KINDS)[number] | null, (typeof MESSAGE_TEMPLATE_KINDS)[number] | null, G.NotGranted>;
     reply_assist_mode: ColumnType<(typeof REPLY_ASSIST_MODES)[number] | null, (typeof REPLY_ASSIST_MODES)[number] | null, G.NotGranted>;
     auto_reply_kind: ColumnType<(typeof MESSAGE_AUTO_REPLY_KINDS)[number] | null, (typeof MESSAGE_AUTO_REPLY_KINDS)[number] | null, G.NotGranted>;
+    auto_hidden_reason: (typeof MESSAGE_AUTO_HIDDEN_REASONS)[number] | null;
   }
 >;
 // A customer's media attachment of a message (#2357, #9833): pending while only the platform's address/ref is known,
@@ -5765,6 +5869,8 @@ type Refined = Tables<{
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
   'ludy_crm.activity_log': CrmActivityLogTable;
+  'ludy_crm.affiliate_commission_ledger': CrmAffiliateCommissionLedgerTable;
+  'ludy_crm.affiliate_partner': CrmAffiliatePartnerTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
@@ -5790,6 +5896,7 @@ type Refined = Tables<{
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;
   'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
+  'ludy_crm.lifecycle_reminder': CrmLifecycleReminderTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_return_claim': CrmOrderReturnClaimTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
@@ -6069,6 +6176,7 @@ type Refined = Tables<{
   'ludy_kernel.agent_template': AgentTemplateTable;
   'ludy_kernel.agent': AgentTable;
   'ludy_kernel.position': PositionTable;
+  'ludy_kernel.ai_overage_event': AiOverageEventTable;
   'ludy_kernel.ai_run': AiRunTable;
   'ludy_kernel.ai_step': AiStepTable;
   'ludy_kernel.task': TaskTable;
@@ -6080,6 +6188,10 @@ type Refined = Tables<{
   'ludy_kernel.conversation': ConversationTable;
   'ludy_kernel.conversation_message': ConversationMessageTable;
   'ludy_kernel.conversation_attachment': ConversationAttachmentTable;
+  'ludy_kernel.conversation_comment_log': ConversationCommentLogTable;
+  'ludy_kernel.conversation_comment_opt_out': ConversationCommentOptOutTable;
+  'ludy_kernel.conversation_comment_rule': ConversationCommentRuleTable;
+  'ludy_kernel.conversation_comment_suggestion': ConversationCommentSuggestionTable;
   'ludy_kernel.conversation_composing': ConversationComposingTable;
   'ludy_kernel.conversation_draft': ConversationDraftTable;
   'ludy_kernel.conversation_faq_hit': ConversationFaqHitTable;

@@ -67,6 +67,7 @@ export function ConnectWiseForm() {
     <form className="accounting-panel-reveal mt-4 space-y-3 rounded-md border p-3" onSubmit={submit} aria-label={t('wise.title')} noValidate data-testid="connect-wise-form">
       <p className="text-xs font-medium text-foreground">{t('wise.title')}</p>
       <p className="text-xs text-muted-foreground">{t('wise.intro')}</p>
+      <p className="text-xs text-muted-foreground">{t('reconcileHint')}</p>
       <div className="space-y-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={tokenId} className="text-xs font-normal text-muted-foreground">
@@ -139,6 +140,7 @@ export function ConnectStripeForm() {
     <form className="accounting-panel-reveal mt-4 space-y-3 rounded-md border p-3" onSubmit={submit} aria-label={t('stripe.title')} noValidate data-testid="connect-stripe-form">
       <p className="text-xs font-medium text-foreground">{t('stripe.title')}</p>
       <p className="text-xs text-muted-foreground">{t('stripe.intro')}</p>
+      <p className="text-xs text-muted-foreground">{t('reconcileHint')}</p>
       <div className="space-y-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={tokenId} className="text-xs font-normal text-muted-foreground">
@@ -244,6 +246,7 @@ export function ConnectPlaidForm() {
     <div className="accounting-panel-reveal mt-4 space-y-3 rounded-md border p-3" data-testid="connect-plaid-form">
       <p className="text-xs font-medium text-foreground">{t('plaid.title')}</p>
       <p className="text-xs text-muted-foreground">{t('plaid.intro')}</p>
+      <p className="text-xs text-muted-foreground">{t('reconcileHint')}</p>
       <div className="grid gap-2 sm:grid-cols-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={countryId} className="text-xs font-normal text-muted-foreground">
@@ -385,12 +388,13 @@ export function ConnectGocardlessForm({ orgSlug }: { orgSlug?: string | undefine
     <div className="accounting-panel-reveal mt-4 space-y-3 rounded-md border p-3" data-testid="connect-gocardless-form">
       <p className="text-xs font-medium text-foreground">{t('gocardless.title')}</p>
       <p className="text-xs text-muted-foreground">{t('gocardless.intro')}</p>
+      <p className="text-xs text-muted-foreground">{t('reconcileHint')}</p>
       <div className="grid gap-2 sm:grid-cols-2">
-        <div className="flex flex-col gap-1">
+        <div className="flex min-w-0 flex-col gap-1">
           <Label htmlFor={countryId} className="text-xs font-normal text-muted-foreground">
             {t('gocardless.countryLabel')}
           </Label>
-          <NativeSelect id={countryId} className="min-h-11 pointer-coarse:min-h-11" value={country} onChange={(e) => setCountry(e.target.value)}>
+          <NativeSelect id={countryId} className="min-h-11 w-full min-w-0 pointer-coarse:min-h-11" value={country} onChange={(e) => setCountry(e.target.value)}>
             {GOCARDLESS_COUNTRIES.map((c) => (
               <NativeSelectOption key={c.code} value={c.code}>
                 {c.label}
@@ -413,13 +417,13 @@ export function ConnectGocardlessForm({ orgSlug }: { orgSlug?: string | undefine
       {institutions.error && <ErrorText>{errorMessage(institutions.error)}</ErrorText>}
       {institutions.data && institutions.data.length > 0 && (
         <div className="space-y-2">
-          <div className="flex flex-col gap-1">
+          <div className="flex min-w-0 flex-col gap-1">
             <Label htmlFor={institutionSelectId} className="text-xs font-normal text-muted-foreground">
               {t('gocardless.bankLabel')}
             </Label>
             <NativeSelect
               id={institutionSelectId}
-              className="min-h-11 pointer-coarse:min-h-11"
+              className="min-h-11 w-full min-w-0 pointer-coarse:min-h-11"
               value={institutionId}
               onChange={(e) => setInstitutionId(e.target.value)}
             >

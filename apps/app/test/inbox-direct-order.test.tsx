@@ -111,6 +111,7 @@ vi.mock('../src/lib/api.ts', async () => {
             cancelReason: null,
             lines: [],
             deliveries: [],
+            deliveryTotals: [],
           };
           return created;
         }

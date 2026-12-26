@@ -332,8 +332,10 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 47 (#12506, Wave G2, graduated from Step 0 #12528): the proposal-only twin for Dy to propose sending a prepaid service package renewal reminder/offer (`crm.service_pack.send_renewal_approved`).
     // 48 (#12628, Wave H2, graduated from Step 0 #12646): the proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message (`crm.group_session.send_waitlist_offer_approved`).
     // 49 (#12629, Wave H3, graduated from Step 0 #12638): the proposal-only twin for Dy to propose sending a gift card or store credit expiry reminder (`crm.gift_card.send_expiry_reminder_approved`).
-    // 50 (#12849, Wave I5, graduated from Step 0 #12884): the proposal-only twin for Dy to propose sending a back-in-stock email notice to an opted-in restock waitlist contact (`crm.restock_waitlist.send_notice_approved`).
-    // 50/51/52 (#12847 Wave I3 Step 0 + #12846 Wave I2 Step 0): additive conditional pin for `crm.affiliate.send_settlement_notice_approved` and `crm.lifecycle.send_reminder_approved` (50 on current dev, +1 for each once its Step 1 lands, then pinned strictly).
+    // 50 (#12946): isolated Tingee supplier batch payout dispatch (`finance.disbursement_batch.approve_dispatch`).
+    // 51 (#12847, Wave I3, graduated from Step 0 #12853): the proposal-only twin for Dy to propose sending a monthly CTV / KOC affiliate commission settlement summary email (`crm.affiliate.send_settlement_notice_approved`).
+    // 52 (#12846, Wave I2, graduated from Step 0 #12856): the proposal-only twin for Dy to propose sending a grounded 1-to-1 birthday perk or consumable reorder reminder (`crm.lifecycle.send_reminder_approved`).
+    // 53 (#12849, Wave I5, graduated from Step 0 #12884): the proposal-only twin for Dy to propose sending a back-in-stock email notice to an opted-in restock waitlist contact (`crm.restock_waitlist.send_notice_approved`).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -358,15 +360,11 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.service_pack.send_renewal_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.group_session.send_waitlist_offer_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved')).toBe(true);
-    const hasAffiliateSettlementNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved');
-    const hasLifecycleReminderProposal = registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved');
-    const hasDisbursementBatchApproveProposal = registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch');
-    const expectedPolicyVersion =
-      50 +
-      Number(hasAffiliateSettlementNoticeProposal) +
-      Number(hasLifecycleReminderProposal) +
-      Number(hasDisbursementBatchApproveProposal);
+    const expectedPolicyVersion = 53;
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

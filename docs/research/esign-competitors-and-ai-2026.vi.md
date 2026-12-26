@@ -1,33 +1,40 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-# Đối sánh Ludy eSign với Top 4 Việt Nam & Top 7 Global (2026-12-25, v35)
+# Đối sánh Ludy eSign với Top 4 Việt Nam & Top 7 Global (2026-12-26, v36)
 
-Trạng thái: tài liệu đối sánh năng lực và **phân tích trung thực những điểm còn thiếu** cập nhật `2026-12-25` (Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Kế hoạch [#3319](https://github.com/DOS/Ludy/issues/3319), Issue [#12964](https://github.com/DOS/Ludy/issues/12964); bản tiếng Anh: [esign-competitors-and-ai-2026.md](esign-competitors-and-ai-2026.md); pháp lý VN: [esign-vietnam-legal-2026.md](esign-vietnam-legal-2026.md); lộ trình ưu tiên IAM Wave 52-55: [esign.vi.md](../plan/esign.vi.md#lộ-trình-ưu-tiên-wave-52-55-quản-trị-thỏa-thuận-thông-minh-sau-wave-51)). Thay thế bản `v34` (PR [#12925](https://github.com/DOS/Ludy/pull/12925), `78861565fc`) và `v33` (PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`), giữ nguyên định dạng 2 bảng đối sánh gọn rõ giữa **Top 4 Việt Nam** và **Top 7 Global** đồng thời ghi nhận Batch 99 (`v0.3.99`, `6d7eadac45`) LIVE trên Production và tiến độ Wave 51.
+Trạng thái: tài liệu đối sánh năng lực và **phân tích trung thực những điểm còn thiếu** cập nhật `2026-12-26` (Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Kế hoạch [#3319](https://github.com/DOS/Ludy/issues/3319), Issue [#12997](https://github.com/DOS/Ludy/issues/12997); bản tiếng Anh: [esign-competitors-and-ai-2026.md](esign-competitors-and-ai-2026.md); pháp lý VN: [esign-vietnam-legal-2026.md](esign-vietnam-legal-2026.md); lộ trình ưu tiên IAM Wave 52-55: [esign.vi.md](../plan/esign.vi.md#lộ-trình-ưu-tiên-wave-52-55-quản-trị-thỏa-thuận-thông-minh-sau-wave-51)). Thay thế bản `v35` (PR [#12971](https://github.com/DOS/Ludy/pull/12971), `3474c41c57`), `v34` (PR [#12925](https://github.com/DOS/Ludy/pull/12925), `78861565fc`) và `v33` (PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`), giữ nguyên định dạng 2 bảng đối sánh gọn rõ giữa **Top 4 Việt Nam** và **Top 7 Global** đồng thời ghi nhận Batch 99 (`v0.3.99`, `6d7eadac45`) LIVE trên Production, Wave 51 (6/6 đã merge) và Wave 52 Trụ cột 1 (6/6 đã merge `dev`, `ready-for-prod`).
 
 ---
 
-## 1. Vị thế thực tế của Ludy eSign (`2026-12-25`)
+## 1. Vị thế thực tế của Ludy eSign (`2026-12-26`)
 
 - **Đang chạy thật 100% LIVE trên Production (`v0.3.99` / Batch 99, `api.ludy.vn/version` `6d7eadac45`, SHA đầy đủ `6d7eadac45bd799fbfd81a464b51b4a3df2aebe0`, `/readyz` `ready: true`, `migrationsMissing: []`, `ludy.vn/esign` HTTP 200):** trọn bộ **Wave 1 đến Wave 50 (Slices `1-173`, gồm `#12779`-`#12783`, `#12809`-`#12814`, `#12858`-`#12863` và bảng đối sánh `v33` PR [#12885](https://github.com/DOS/Ludy/pull/12885))** cùng các hạng mục **Wave 51 LIVE**:
   - [#12913](https://github.com/DOS/Ludy/issues/12913) (PR [#12925](https://github.com/DOS/Ludy/pull/12925), `78861565fc`): Đồng bộ tài liệu Wave 50 `v34`
   - [#12915](https://github.com/DOS/Ludy/issues/12915) (PR [#12931](https://github.com/DOS/Ludy/pull/12931), `938d9d03cc`): Wave 51B Tự động lưu ô nhập trong phiên ký & thanh tiếp tục phiên an toàn
   - [#12918](https://github.com/DOS/Ludy/issues/12918) (PR [#12933](https://github.com/DOS/Ludy/pull/12933), `b8cd7dc478`): Wave 51E Bộ kiểm thử hồi quy liên tính năng Wave 50 & Hoàn thiện di động `375px`
   Đi kèm `48` bảng `ludy_sign.*` và `28` tính năng AI `Vy` có đồng hồ chi phí (tắt AI vẫn chạy 100%).
-- **Đã merge vào `dev` (`ready-for-prod`, chờ Batch 100):**
+- **Đã merge vào `dev` (`ready-for-prod`, chờ Batch 100) - Hoàn tất Wave 51 (6/6 đã merge):**
   - [#12914](https://github.com/DOS/Ludy/issues/12914) (PR [#12934](https://github.com/DOS/Ludy/pull/12934), `de95624a85`): Wave 51A Xem trước gói kế toán theo quý & tờ mục lục A4 in được
   - [#12916](https://github.com/DOS/Ludy/issues/12916) (PR [#12929](https://github.com/DOS/Ludy/pull/12929), `d8bb9766d9`): Wave 51C Thống kê lượt dùng kho mẫu & dải cảnh báo mẫu cũ
+  - [#12917](https://github.com/DOS/Ludy/issues/12917) (PR [#12937](https://github.com/DOS/Ludy/pull/12937), `dbda33749f`): Wave 51D Ngăn kéo lịch sử đối tác theo hồ sơ
   - PR [#12936](https://github.com/DOS/Ludy/pull/12936) (`dc202a6273`, Refs `#3318`): Lộ trình ưu tiên Quản trị thỏa thuận thông minh (IAM) Wave 52-55
-- **Đang chạy CI Wave 51 cuối:** [#12917](https://github.com/DOS/Ludy/issues/12917) (PR [#12937](https://github.com/DOS/Ludy/pull/12937)): Wave 51D Ngăn kéo lịch sử đối tác theo hồ sơ.
+- **Đã merge vào `dev` (`ready-for-prod`, chờ Batch 100) - Hoàn thành Wave 52 Trụ cột 1 (6/6 đã merge):**
+  - [#12960](https://github.com/DOS/Ludy/issues/12960) (PR [#12975](https://github.com/DOS/Ludy/pull/12975), `d1c78658a1`): Wave 52A MST đối tác có cấu trúc trên nghĩa vụ & Xác nhận hàng loạt nguyên tử
+  - [#12961](https://github.com/DOS/Ludy/issues/12961) (PR [#13000](https://github.com/DOS/Ludy/pull/13000), `0bd3818826`): Wave 52B Bảng duyệt hàng loạt 1 màn hình & Thanh chờ duyệt trên Radar gia hạn
+  - [#12962](https://github.com/DOS/Ludy/issues/12962) (PR [#12973](https://github.com/DOS/Ludy/pull/12973), `e3867070e0`): Wave 52C Đọc bản scan dấu đỏ Vision (`<= 3` PNG) & Ghép ảnh chụp thành PDF A4
+  - [#12963](https://github.com/DOS/Ludy/issues/12963) (PR [#12972](https://github.com/DOS/Ludy/pull/12972), `148edef285`): Wave 52D Nhập nhiều tệp từ Google Drive vào Kho lưu hàng loạt
+  - [#12964](https://github.com/DOS/Ludy/issues/12964) (PR [#12971](https://github.com/DOS/Ludy/pull/12971), `3474c41c57`): Wave 52E Đồng bộ tài liệu `v35`
+  - [#12965](https://github.com/DOS/Ludy/issues/12965) (PR [#12974](https://github.com/DOS/Ludy/pull/12974), `fc5d6e679c`): Wave 52F Bộ kiểm thử hồi quy liên tính năng Wave 51 & Hoàn thiện di động `375px`
 - **Mô hình ký 2 lớp cho nhân viên và doanh nghiệp SME:**
   1. **Lớp mặc định miễn phí (`0 đ`/ghế):** mỗi thành viên Ludy có sẵn chữ ký cá nhân Ludy eSign (chữ ký tay/ảnh, ký nháy 1 chạm, chức danh, phòng ban), niêm phong PDF bằng `SHA-256` + dấu thời gian + chứng thư kiểm toán đầy đủ (giá trị tương đương DocuSign/Documenso).
   2. **Lớp tùy chọn gắn chữ ký số công cộng VN (CA):** hỗ trợ cả CA tổ chức (`Slice 2c`) và CA cá nhân riêng từng thành viên (`Wave 43-CA`, `#12483`, `ludy_sign.member_ca_connection`), hiện đang chạy chế độ Sandbox LIVE và sẵn sàng bật thật khi hoàn tất hợp đồng đối tác CA và rà soát pháp lý ([#62](https://github.com/DOS/Ludy/issues/62)).
 
 ---
 
-## 2. Bảng 1: So sánh Ludy eSign với Top 4 Việt Nam (`2026-12-25`)
+## 2. Bảng 1: So sánh Ludy eSign với Top 4 Việt Nam (`2026-12-26`)
 
 Quy ước: **Có** = đã chạy thật (LIVE) hoặc đã merge vào `dev` (`ready-for-prod`) / đối thủ hỗ trợ sẵn; **Một phần** = chạy ở chế độ Sandbox, gói trả phí cao, hoặc chờ cổng đối tác `#62`; **Không** = chưa có hoặc chủ động giữ ở Icebox ([scope.md](../product/scope.md)).
 
-| Hạng mục so sánh | Ludy eSign (Batch 99 LIVE + Wave 51 `dev`) | MISA AMIS WeSign | FPT.eContract | VNPT eContract | Viettel vContract |
+| Hạng mục so sánh | Ludy eSign (Batch 99 LIVE + Waves 51-52 `dev`) | MISA AMIS WeSign | FPT.eContract | VNPT eContract | Viettel vContract |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1. Giá tham khảo (`2026`)** | **`0 đ`/ghế (`AGPL-3.0`)** | `~1-12,5M đ/năm` (gói `300-5.000` HĐ; kèm CA `~4,8-5M` năm đầu) | **Lite `0 đ`** (cơ bản) / Pro báo giá DN | Gói năm / báo giá DN (kèm VNPT-CA) | `~594k` (`100` HĐ) đến `21,6M đ` (`5.000` HĐ/năm) |
 | **2. Chữ ký điện tử cá nhân miễn phí chuẩn quốc tế (không cần mua CA)** | **Có** (niêm phong `SHA-256`, chức danh/phòng ban, ký nháy) | **Một phần** (thiên về gói ký số CA) | **Có** (bản Lite) | **Một phần** | **Một phần** |
@@ -47,7 +54,7 @@ Quy ước: **Có** = đã chạy thật (LIVE) hoặc đã merge vào `dev` (`r
 
 ---
 
-## 3. Bảng 2: So sánh Ludy eSign với Top 7 Global (`2026-12-25`)
+## 3. Bảng 2: So sánh Ludy eSign với Top 7 Global (`2026-12-26`)
 
 | Hạng mục so sánh | Ludy eSign | DocuSign (`+ IAM/Iris`) | PandaDoc | SignNow | Adobe Acrobat Sign | Dropbox Sign | eSign.com | Documenso / DocuSeal |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |

@@ -32,7 +32,17 @@ export function defaultBankFeeToleranceMin(bookCurrency = 'VND'): string {
   return '2';
 }
 
-export type BankFeeGatewayHint = 'vnpay' | 'momo' | 'zalopay' | 'napas' | 'vietqr' | 'card' | 'wire' | 'other';
+export type BankFeeGatewayHint =
+  | 'vnpay'
+  | 'momo'
+  | 'zalopay'
+  | 'napas'
+  | 'vietqr'
+  | 'stripe'
+  | 'wise'
+  | 'card'
+  | 'wire'
+  | 'other';
 
 const MAX_VND_AMOUNT = '999999999999999';
 
@@ -324,6 +334,10 @@ export function scoreFeeSettlementCandidate(input: FeeCandidateScoringInput): {
     .filter((w) => w.length >= 4 && !['cong', 'tnhh', 'co', 'phan', 'dich', 'thuong'].includes(w));
   const hasPartyName = partyTokens.some((token) => normDesc.includes(token));
 
+  const gatewayHint = detectBankFeeGatewayHint(input.bankDescription);
+  if (gatewayHint === 'stripe') reasons.push('stripe_fee_split');
+  else if (gatewayHint === 'wise') reasons.push('wise_fee_split');
+
   if (input.hasLdyTagMatch) reasons.push('ldy_tag_match');
   else if (hasInvoiceRef) reasons.push('invoice_number_match');
   if (hasTaxCode) reasons.push('tax_code_match');
@@ -338,11 +352,12 @@ export function scoreFeeSettlementCandidate(input: FeeCandidateScoringInput): {
   if (rate.lessThanOrEqualTo('0.5')) reasons.push('fee_under_0_5_pct');
   else if (rate.lessThanOrEqualTo('2')) reasons.push('fee_within_2_pct');
 
-  const hasStrongTextSignal = hasInvoiceRef || hasTaxCode;
+  const hasOpenBankingGatewaySignal = (gatewayHint === 'stripe' || gatewayHint === 'wise') && hasPartyName;
+  const hasStrongTextSignal = hasInvoiceRef || hasTaxCode || hasOpenBankingGatewaySignal;
   if (hasStrongTextSignal && input.candidateCountForLine === 1 && docMatches === 1) {
     return { confidence: 'high', reasons };
   }
-  if ((hasStrongTextSignal || hasPartyName) && input.candidateCountForLine <= 2) {
+  if ((hasStrongTextSignal || hasPartyName || gatewayHint === 'stripe' || gatewayHint === 'wise') && input.candidateCountForLine <= 2) {
     return { confidence: 'medium', reasons };
   }
   if (input.candidateCountForLine === 1 && docMatches === 1 && rate.lessThanOrEqualTo('0.5')) {
@@ -362,6 +377,8 @@ export function detectBankFeeGatewayHint(description: string): BankFeeGatewayHin
   if (/\bzalopay\b/.test(norm)) return 'zalopay';
   if (/\bvietqr\b/.test(norm)) return 'vietqr';
   if (/\bnapas\b/.test(norm)) return 'napas';
+  if (/\bstripe\b/.test(norm) || /\b(ch|pi|po|txn)_[a-z0-9]{6,}\b/i.test(description)) return 'stripe';
+  if (/\b(wise|transferwise)\b/.test(norm) || /\btw-[0-9]{6,}\b/i.test(description)) return 'wise';
   if (/\b(pos|visa|mastercard|card|the)\b/.test(norm)) return 'card';
   if (/\b(wire|swift|ck|chuyen khoan|ibft|phi ck|phi chuyen)\b/.test(norm)) return 'wire';
   return 'other';

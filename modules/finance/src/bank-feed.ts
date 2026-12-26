@@ -27,12 +27,16 @@ import { acquireAdvisoryXactLock, advisoryLockKey } from '@ludy/kernel';
 import { BANK_FEED_FIRST_PULL_DAYS, isBankFeedProviderId, vietnamToday, zBankFeedDisconnect, zBankFeedPullOutcome, zBankFeedHookSet, zBankFeedMap, zBankFeedRecordAccounts, zBankFeedRecordOutcome, zBankFeedRecordPull, zId, type BankFeedAccountView, type BankFeedConnectionView, type BankFeedHookCreated, type BankFeedHookStatus, type BankFeedListedAccount, type BankImportResult } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { feedAccountNumber, listedAccountNumber } from './account-number.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { bankFeedTurnedBad } from './domain/bank-feed-stop.ts';
 import { bankAccount, ingestFeedLines } from './bank.ts';
+import { bankLineStates, lockBankLines } from './bank-match.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+// Domestic VN and sandbox adapters always report VND; legacy listed rows with NULL currency default to VND only for these.
+const VND_ONLY_PROVIDERS: ReadonlySet<string> = new Set(['bank_sandbox', 'bank_tingee', 'bank_sepay']);
 
 // One answer for a mapping in another entity, whether the caller can read that mapping or row security hides it (#2079).
 const accountMapped = () => new DomainError('BANK_FEED_ACCOUNT_MAPPED', 409, 'Tài khoản này đã gắn với một pháp nhân khác; hãy gỡ liên kết trước');
@@ -77,12 +81,32 @@ export const bankFeedMap = defineCommand({
     // Only an account the connection reaches, as the worker listed it with the credential.
     const listed = await ctx.trx
       .selectFrom('ludy_finance.bank_feed_listed_account')
-      .select(['id', 'account_number'])
+      .select(['id', 'account_number', 'currency'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connection.id)
       .where('external_account_id', '=', input.externalAccountId)
       .executeTakeFirst();
     if (!listed) throw new DomainError('BANK_FEED_ACCOUNT_UNKNOWN', 422, 'Kết nối này không có tài khoản đó; hãy chọn một tài khoản trong danh sách');
+    // Currency safety (#12927): refuse mapping a balance whose ISO 4217 currency differs from the org's book currency
+    // (or whose currency is unknown on a multi-currency provider) so 100 USD can never be stored as 100 VND.
+    const bookCurrency = await orgBookCurrency(ctx);
+    const effectiveCurrency = listed.currency ?? (VND_ONLY_PROVIDERS.has(connection.provider) ? 'VND' : null);
+    if (effectiveCurrency === null) {
+      throw new DomainError(
+        'BANK_FEED_CURRENCY_UNKNOWN',
+        422,
+        `Không xác định được đồng tiền của tài khoản nguồn giao dịch; hãy đồng bộ lại danh sách tài khoản trước khi gắn với ${input.bankAccount}`,
+        { bookCurrency, bankAccount: input.bankAccount },
+      );
+    }
+    if (effectiveCurrency !== bookCurrency) {
+      throw new DomainError(
+        'BANK_FEED_CURRENCY_MISMATCH',
+        422,
+        `Tài khoản nguồn giao dịch dùng đồng tiền ${effectiveCurrency}, khác với đồng tiền ghi sổ ${bookCurrency} của tài khoản ${input.bankAccount}`,
+        { feedCurrency: effectiveCurrency, bookCurrency, bankAccount: input.bankAccount },
+      );
+    }
     // A number recorded on a bank account (#2183) is on that account alone: the feed account's digits, when they are one,
     // may not put it on another. The digits are taken as the statement path takes them (every non-digit dropped), so an id
     // such as SBX-7770001111 counts as the number 7770001111. The lock is the recording's own (bank-account-number.ts), so
@@ -285,12 +309,12 @@ export const bankFeedListed = defineQuery({
   handler: async (ctx, input): Promise<Array<BankFeedListedAccount & { listedAt: string }>> => {
     const rows = await ctx.trx
       .selectFrom('ludy_finance.bank_feed_listed_account')
-      .select(['external_account_id', 'display_name', 'listed_at'])
+      .select(['external_account_id', 'display_name', 'currency', 'listed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', input.connectionId)
       .orderBy('external_account_id')
       .execute();
-    return rows.map((r) => ({ externalAccountId: r.external_account_id, displayName: r.display_name, listedAt: new Date(r.listed_at).toISOString() }));
+    return rows.map((r) => ({ externalAccountId: r.external_account_id, displayName: r.display_name, currency: r.currency, listedAt: new Date(r.listed_at).toISOString() }));
   },
 });
 
@@ -351,11 +375,24 @@ export const bankFeedRecordAccounts = defineCommand({
     const ids = input.accounts.map((a) => a.externalAccountId);
     if (new Set(ids).size !== ids.length) throw new DomainError('BANK_FEED_INVALID', 422, 'Nguồn giao dịch ngân hàng gửi một tài khoản hai lần');
     for (const account of input.accounts) {
+      const currency = account.currency ?? null;
       await ctx.trx
         .insertInto('ludy_finance.bank_feed_listed_account')
-        .values({ org_id: ctx.orgId, channel_connection_id: connection.id, external_account_id: account.externalAccountId, display_name: account.displayName, account_number: listedAccountNumber(account.accountNumber) })
+        .values({
+          org_id: ctx.orgId,
+          channel_connection_id: connection.id,
+          external_account_id: account.externalAccountId,
+          display_name: account.displayName,
+          account_number: listedAccountNumber(account.accountNumber),
+          currency,
+        })
         .onConflict((oc) =>
-          oc.columns(['org_id', 'channel_connection_id', 'external_account_id']).doUpdateSet({ display_name: account.displayName, listed_at: ctx.now, account_number: listedAccountNumber(account.accountNumber) }),
+          oc.columns(['org_id', 'channel_connection_id', 'external_account_id']).doUpdateSet({
+            display_name: account.displayName,
+            listed_at: ctx.now,
+            account_number: listedAccountNumber(account.accountNumber),
+            currency,
+          }),
         )
         .execute();
     }
@@ -449,7 +486,7 @@ export const bankFeedRecordPull = defineCommand({
     const mapped = await ctx.trx
       .selectFrom('ludy_finance.bank_feed_account as a')
       .innerJoin('ludy_kernel.channel_connection as c', (j) => j.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.channel_connection_id'))
-      .select(['a.id', 'a.bank_account', 'a.legal_entity_id', 'a.cursor', 'a.feed_from', 'c.provider', 'c.status'])
+      .select(['a.id', 'a.bank_account', 'a.legal_entity_id', 'a.cursor', 'a.feed_from', 'a.removed_line_ids', 'c.provider', 'c.status'])
       .where('a.org_id', '=', ctx.orgId)
       .where('a.id', '=', input.feedAccountId)
       .forUpdate('a')
@@ -475,14 +512,70 @@ export const bankFeedRecordPull = defineCommand({
     const skippedBefore = input.lines.length - lines.length;
     const result =
       lines.length > 0 ? await ingestFeedLines(ctx, { bankAccount: mapped.bank_account, legalEntityId: mapped.legal_entity_id, source: mapped.provider, lines }) : null;
+
+    // Handle provider-removed transactions (e.g. Plaid /transactions/sync `removed`, #13072) BEFORE advancing cursor.
+    // ludy_finance.bank_line is append-only (make_append_only): strictly unmatched/unposted ('open') lines are dismissed
+    // by recording their IDs in bank_feed_account.removed_line_ids; already-matched or proposed lines stay untouched and
+    // are surfaced on the audit trail for human accountant review.
+    let nextRemovedLineIds: string[] | null = null;
+    const newlyDismissedIds: string[] = [];
+    const protectedRemovedRefs: string[] = [];
+    if (input.removedReferences && input.removedReferences.length > 0) {
+      const removedRefs = [...new Set(input.removedReferences)];
+      const existingRemoved = new Set(mapped.removed_line_ids);
+      let candidateQuery = ctx.trx
+        .selectFrom('ludy_finance.bank_line')
+        .select(['id', 'bank_ref'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', mapped.legal_entity_id)
+        .where('bank_ref', 'in', removedRefs);
+      // Plaid transaction_ids are globally unique per item/account; omit bank_account filter for bank_plaid so
+      // remapping a bank_feed_account to another bank_account still dismisses earlier lines (#13072).
+      if (mapped.provider !== 'bank_plaid') {
+        candidateQuery = candidateQuery.where('bank_account', '=', mapped.bank_account);
+      }
+      const candidates = await candidateQuery.execute();
+      const activeCandidates = candidates.filter((row) => !existingRemoved.has(row.id));
+      if (activeCandidates.length > 0) {
+        const candidateIds = activeCandidates.map((row) => row.id);
+        await lockBankLines(ctx, candidateIds);
+        const states = await bankLineStates(ctx, candidateIds);
+        for (const row of activeCandidates) {
+          const status = states.get(row.id)?.status ?? 'open';
+          if (status === 'open') {
+            newlyDismissedIds.push(row.id);
+          } else if (row.bank_ref) {
+            protectedRemovedRefs.push(row.bank_ref);
+          }
+        }
+        if (newlyDismissedIds.length > 0) {
+          nextRemovedLineIds = [...existingRemoved, ...newlyDismissedIds];
+        }
+      }
+    }
+
     await ctx.trx
       .updateTable('ludy_finance.bank_feed_account')
       // A stored page clears why an earlier one stopped, in the same transaction as its lines (#4244).
-      .set({ cursor: input.cursor, last_synced_at: ctx.now, last_pull_outcome: 'ok', last_pull_outcome_at: ctx.now, last_pull_item: null })
+      .set({
+        cursor: input.cursor,
+        last_synced_at: ctx.now,
+        last_pull_outcome: 'ok',
+        last_pull_outcome_at: ctx.now,
+        last_pull_item: null,
+        ...(nextRemovedLineIds !== null ? { removed_line_ids: nextRemovedLineIds } : {}),
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', mapped.id)
       .execute();
-    ctx.audit({ feedAccountId: mapped.id, ...(result ? {} : { lines: 0 }) });
+    ctx.audit({
+      feedAccountId: mapped.id,
+      ...(result ? {} : { lines: 0 }),
+      ...(newlyDismissedIds.length > 0 ? { removedLinesDismissed: newlyDismissedIds.length } : {}),
+      ...(protectedRemovedRefs.length > 0
+        ? { removedProtectedReferences: [...new Set(protectedRemovedRefs)].sort(), removedNeedsReview: true }
+        : {}),
+    });
     // The lines this link's cut-over day kept out are on the trail whether or not the rest was stored (#4218, #4226); the audit fields merge into this command's one row.
     if (skippedBefore > 0) ctx.audit({ feedFrom: cutover, skippedBeforeFeedFrom: skippedBefore });
     if (movedTo !== null) ctx.audit({ feedFromMovedTo: movedTo, feedFromWas: mapped.feed_from });

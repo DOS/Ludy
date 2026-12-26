@@ -256,8 +256,11 @@ export async function runPaymentCollectionDispatch(
 
   // kind === 'close_va'
   const va = target.va;
-  if (!va || va.provider !== 'tingee' || !va.providerVaId || !target.connectionId) {
+  if (!va || va.provider !== 'tingee' || !va.providerVaId) {
     return { ok: true };
+  }
+  if (!target.connectionId) {
+    return { ok: false, errorKind: 'no_connection' };
   }
   let sealed: SealedChannelCredential;
   try {

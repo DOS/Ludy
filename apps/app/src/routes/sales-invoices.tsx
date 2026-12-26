@@ -1682,7 +1682,15 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     setExportAnnouncement(null);
   }, [quickFilter, filterState, deferredFilterQuery, slug, entity.legalEntityId, loadedDrafts.length]);
   const sync = useMutation({ mutationFn: () => client.einvoice.series.sync({ legalEntityId: entity.legalEntityId ?? null, provider: 'sandbox' }), onSuccess: refresh });
-  const remove = useMutation({ mutationFn: (draftId: string) => client.einvoice.drafts.delete({ draftId }), onSuccess: refresh });
+  const remove = useMutation({
+    mutationFn: (draftId: string) => client.einvoice.drafts.delete({ draftId }),
+    onSuccess: async () => {
+      await Promise.all([
+        refresh(),
+        queryClient.invalidateQueries({ queryKey: orpc.financeRecurringInvoices.key() }),
+      ]);
+    },
+  });
   // The series of the entity on screen; an entity with none yet sees none (a series belongs to one entity).
   const series = (seriesQuery.data ?? []).filter((s) => entity.legalEntityId === undefined || s.legalEntityId === entity.legalEntityId);
   const defaultSeries = series.find((s) => s.isDefault) ?? series[0];

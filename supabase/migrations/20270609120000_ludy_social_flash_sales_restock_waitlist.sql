@@ -8,12 +8,13 @@
 --   3. Creates tenant table `ludy_crm.restock_waitlist` (`org_id`, `PRIMARY KEY (org_id, id)`,
 --      standard `apply_tenant_rls`, contact details strictly on `ludy_kernel.party` only; no cross-module FKs).
 --   4. Restates `ludy_social.landing_page_view(text)`, `ludy_social.landing_page_promo_preview(text, jsonb)`, and
---      `ludy_social.landing_page_checkout(text, jsonb, text)` with deterministic `FOR UPDATE` locking, atomic
+--      `ludy_social.landing_page_checkout(text, jsonb, text)` (carrying forward `#12847` affiliate attribution from
+--      `20270609150000_ludy_crm_affiliate_ctv_commissions.sql`) with deterministic `FOR UPDATE` locking, atomic
 --      `quantity_sold + qty <= quantity_cap` enforcement (SQLSTATE `P0004`), and time-boxed `flash_price_amount`
 --      pricing inside `[flash_starts_at, flash_ends_at]`.
 --   5. Creates `ludy_app`-only `SECURITY DEFINER` RPC `ludy_social.landing_page_restock_waitlist_join(text, jsonb)`
 --      enforcing `org_app_on(social)` and `org_app_on(crm)`, sold-out check, PDPL consent, and idempotent opaque output.
---   6. Restates `ludy_kernel.org_purge(integer)` verbatim from `20270608220000_ludy_social_marketing_campaigns.sql` adding
+--   6. Restates `ludy_kernel.org_purge(integer)` verbatim from `20270609210000_ludy_kernel_conversation_comment_automation.sql` adding
 --      `'ludy_crm.restock_waitlist'` ahead of `v_social` and `ludy_kernel.party`.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -600,7 +601,7 @@ GRANT EXECUTE ON FUNCTION ludy_social.landing_page_promo_preview(text, jsonb) TO
 -- ============================================================================
 -- 6. Restate ludy_social.landing_page_checkout(text, jsonb, text)
 -- ============================================================================
--- migration-lint: cross-module #12849 restate ludy_social.landing_page_checkout from 20270608110000 with deterministic FOR UPDATE catalog-item locking, atomic quantity_sold + qty <= quantity_cap enforcement (P0004), active flash_price_amount pricing, and catalog_item_id stored on sales_order_line
+-- migration-lint: cross-module #12849 restate ludy_social.landing_page_checkout carrying forward 20270609150000 affiliate attribution (#12847) and adding deterministic FOR UPDATE catalog-item locking, atomic quantity_sold + qty <= quantity_cap enforcement (P0004), active flash_price_amount pricing, and catalog_item_id stored on sales_order_line
 CREATE OR REPLACE FUNCTION ludy_social.landing_page_checkout(p_slug text, p_payload jsonb, p_token_sha256 text)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -623,6 +624,9 @@ DECLARE
   v_utm_term text;
   v_referrer_host text;
   v_referral_code text;
+  v_affiliate_code text;
+  v_affiliate_partner_id uuid := NULL;
+  v_affiliate_code_applied text := NULL;
   v_at_pos integer;
   v_items jsonb;
   v_item jsonb;
@@ -729,6 +733,7 @@ BEGIN
   v_utm_term := NULLIF(pg_catalog.btrim(COALESCE(p_payload ->> 'utmTerm', '')), '');
   v_referrer_host := NULLIF(pg_catalog.lower(pg_catalog.btrim(COALESCE(p_payload ->> 'referrerHost', ''))), '');
   v_referral_code := NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(p_payload ->> 'referralCode', ''))), '');
+  v_affiliate_code := NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(p_payload ->> 'affiliateCode', COALESCE(p_payload ->> 'ctv', '')))), '');
 
   -- Keep UTM/referrer/referral attribution strictly non-PII and non-enumerating.
   IF v_utm_source IS NOT NULL AND (pg_catalog.length(v_utm_source) > 80 OR v_utm_source !~ '^[A-Za-z0-9._:/+-]+$' OR v_utm_source ~ '[0-9]{7,}') THEN
@@ -751,6 +756,9 @@ BEGIN
   END IF;
   IF v_referral_code IS NOT NULL AND v_referral_code !~ '^[A-Z0-9_-]{4,32}$' THEN
     v_referral_code := NULL;
+  END IF;
+  IF v_affiliate_code IS NOT NULL AND v_affiliate_code !~ '^[A-Z0-9_-]{3,32}$' THEN
+    v_affiliate_code := NULL;
   END IF;
 
   v_at_pos := pg_catalog.strpos(v_email, '@');
@@ -996,7 +1004,7 @@ BEGIN
     IF NOT FOUND
        OR v_promo.status <> 'active'
        OR v_promo.restricted_party_id IS NOT NULL
-       OR (v_promo.starts_at IS NULL OR v_promo.starts_at <= v_now) IS NOT TRUE
+       OR (v_promo.starts_at IS NOT NULL AND v_promo.starts_at > v_now)
        OR (v_promo.expires_at IS NOT NULL AND v_promo.expires_at <= v_now)
        OR (v_promo.currency IS NOT NULL AND v_promo.currency <> v_currency)
        OR (v_promo.min_order_amount IS NOT NULL AND v_subtotal < v_promo.min_order_amount) THEN
@@ -1129,12 +1137,63 @@ BEGIN
     END IF;
   END IF;
 
+  -- Resolve optional single-level active affiliate collaborator code (strictly non-enumerating, anti-self-purchase, #12847).
+  IF v_affiliate_code IS NOT NULL THEN
+    SELECT ap.id, ap.code_norm
+    INTO v_affiliate_partner_id, v_affiliate_code_applied
+    FROM ludy_crm.affiliate_partner ap
+    JOIN ludy_kernel.party ap_p0
+      ON ap_p0.org_id = ap.org_id AND ap_p0.id = ap.party_id
+    JOIN ludy_kernel.party ap_p
+      ON ap_p.org_id = ap_p0.org_id AND ap_p.id = COALESCE(ap_p0.duplicate_of, ap_p0.id)
+    WHERE ap.org_id = v_page.org_id
+      AND ap.code_norm = v_affiliate_code
+      AND ap.status = 'active'
+      AND ap.erased_at IS NULL
+      AND ap_p.erased_at IS NULL
+      AND ap_p.id <> v_party_id
+      AND ap_p0.id <> v_party_id
+      AND NOT (
+        v_email <> ''
+        AND (
+          (ap_p.email IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(ap_p.email)) = v_email)
+          OR (ap_p0.email IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(ap_p0.email)) = v_email)
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.contact_point cp
+            WHERE cp.org_id = ap.org_id
+              AND cp.party_id IN (ap_p0.id, ap_p.id)
+              AND cp.kind = 'email'
+              AND cp.erased_at IS NULL
+              AND cp.value_norm = v_email
+          )
+        )
+      )
+      AND NOT (
+        v_phone_k IS NOT NULL
+        AND (
+          (ap_p.phone IS NOT NULL AND ludy_kernel.phone_key(ap_p.phone) = v_phone_k)
+          OR (ap_p0.phone IS NOT NULL AND ludy_kernel.phone_key(ap_p0.phone) = v_phone_k)
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.contact_point cp
+            WHERE cp.org_id = ap.org_id
+              AND cp.party_id IN (ap_p0.id, ap_p.id)
+              AND cp.kind = 'phone'
+              AND cp.erased_at IS NULL
+              AND cp.value_norm IS NOT NULL
+              AND ludy_kernel.phone_key(cp.value_norm) = v_phone_k
+          )
+        )
+      )
+    LIMIT 1;
+  END IF;
+
   -- Create ONLY a pending_confirmation sales_order (NEVER posts ledger, invoice, or stock).
   INSERT INTO ludy_crm.sales_order (
     org_id, id, quote_id, deal_id, party_id, issuer_entity_id,
     number, order_date, status, currency,
     buyer_name, buyer_tax_code, buyer_address, buyer_email,
     subtotal, vat_amount, promo_code_id, promo_code, promo_discount_amount, gift_card_id, gift_card_code, gift_card_applied_amount, total,
+    affiliate_partner_id, affiliate_code,
     payment_code, payment_status,
     accepted_via, conversation_id, source_channel, landing_page_id,
     created_by
@@ -1144,6 +1203,7 @@ BEGIN
     v_order_number, v_today, 'pending_confirmation', v_currency,
     v_buyer_name, NULL, NULLIF(v_shipping_address, ''), NULLIF(v_email, ''),
     v_subtotal, v_vat_amount, v_promo_code_id, v_promo_code_applied, v_promo_discount, v_gc_id, v_gc_code_applied, v_gc_applied, v_total,
+    v_affiliate_partner_id, v_affiliate_code_applied,
     v_payment_code, 'unpaid',
     NULL, NULL, 'landing_page', v_page.id,
     v_page.created_by
@@ -1524,7 +1584,7 @@ GRANT EXECUTE ON FUNCTION ludy_social.landing_page_restock_waitlist_join(text, j
 -- ============================================================================
 -- 8. Restate ludy_kernel.org_purge(integer) verbatim adding ludy_crm.restock_waitlist
 -- ============================================================================
--- migration-lint: cross-module #12849 org_purge restates the full cross-module table list from 20270608220000_ludy_social_marketing_campaigns.sql adding ludy_crm.restock_waitlist ahead of ludy_social.landing_page_catalog_item and ludy_kernel.party
+-- migration-lint: cross-module #12849 org_purge restates the full cross-module table list from 20270609210000_ludy_kernel_conversation_comment_automation.sql verbatim, adding ludy_crm.restock_waitlist ahead of ludy_social.landing_page_catalog_item and ludy_kernel.party
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1587,7 +1647,7 @@ DECLARE
     'ludy_meetings.sample_dismissal', 'ludy_meetings.tracker_alert', 'ludy_meetings.tracker_term', 'ludy_meetings.glossary_term', 'ludy_meetings.minutes_template', 'ludy_meetings.chat_post_body', 'ludy_meetings.chat_post', 'ludy_meetings.chat_channel_target', 'ludy_meetings.chat_channel', 'ludy_meetings.morning_brief_lines', 'ludy_meetings.morning_notice', 'ludy_meetings.weekly_notice', 'ludy_meetings.calendar_agenda', 'ludy_meetings.bot_session', 'ludy_meetings.capture_session', 'ludy_meetings.hook_delivery', 'ludy_meetings.member_hook', 'ludy_meetings.minutes_version', 'ludy_meetings.translation', 'ludy_meetings.meeting_brief_draft', 'ludy_meetings.meeting_note', 'ludy_meetings.media_key', 'ludy_meetings.minutes_hr_link', 'ludy_meetings.minutes_link', 'ludy_meetings.meeting_label', 'ludy_meetings.action_item', 'ludy_meetings.meeting_result', 'ludy_meetings.transcript_segment', 'ludy_meetings.live_line', 'ludy_meetings.live_chunk', 'ludy_meetings.audio_segment', 'ludy_meetings.meeting_video', 'ludy_meetings.meeting_reader', 'ludy_meetings.meeting',
     'ludy_kernel.zalo_broadcast', 'ludy_kernel.zalo_broadcast_opt_out', 'ludy_kernel.zalo_broadcast_config',
     'ludy_crm.dy_action_bundle', 'ludy_crm.pre_meeting_brief',
-    'ludy_kernel.saved_reply', 'ludy_kernel.web_chat_session', 'ludy_kernel.web_chat_widget', 'ludy_kernel.conversation_routing_cursor', 'ludy_kernel.conversation_routing_rule', 'ludy_kernel.conversation_setting', 'ludy_kernel.member_availability', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_draft', 'ludy_kernel.contact_share_consent', 'ludy_kernel.conversation_note', 'ludy_kernel.conversation_read', 'ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_faq_hit', 'ludy_kernel.conversation_faq_suggestion', 'ludy_kernel.conversation_message', 'ludy_kernel.conversation', 'ludy_kernel.conversation_faq_rule', 'ludy_kernel.conversation_identity', 'ludy_kernel.channel_access',
+    'ludy_kernel.saved_reply', 'ludy_kernel.web_chat_session', 'ludy_kernel.web_chat_widget', 'ludy_kernel.conversation_routing_cursor', 'ludy_kernel.conversation_routing_rule', 'ludy_kernel.conversation_setting', 'ludy_kernel.member_availability', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_draft', 'ludy_kernel.contact_share_consent', 'ludy_kernel.conversation_note', 'ludy_kernel.conversation_read', 'ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_comment_log', 'ludy_kernel.conversation_comment_opt_out', 'ludy_kernel.conversation_comment_suggestion', 'ludy_kernel.conversation_faq_hit', 'ludy_kernel.conversation_faq_suggestion', 'ludy_kernel.conversation_message', 'ludy_kernel.conversation', 'ludy_kernel.conversation_comment_rule', 'ludy_kernel.conversation_faq_rule', 'ludy_kernel.conversation_identity', 'ludy_kernel.channel_access',
     'ludy_finance.ad_invoice_posting', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
@@ -1615,9 +1675,9 @@ DECLARE
     'ludy_kernel.idempotency_key', 'ludy_kernel.extension_token', 'ludy_kernel.extension_auth_code', 'ludy_kernel.agent_wake_delivery', 'ludy_kernel.agent_wake_signal_seen', 'ludy_kernel.agent_grant_wake', 'ludy_kernel.agent_grant', 'ludy_kernel.partner_grant', 'ludy_kernel.oauth_state', 'ludy_kernel.outbox_pending', 'ludy_kernel.outbox_held',
     'ludy_kernel.proposal_policy', 'ludy_kernel.refusal_tally', 'ludy_kernel.tax_lookup_cache', 'ludy_kernel.tax_obligation_done',
     'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
-    'ludy_kernel.ai_step', 'ludy_kernel.coworker_provision_retry', 'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
-    'ludy_finance.intake_item', 'ludy_finance.intake_classification_rule', 'ludy_finance.intake_batch', 'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.export_template', 'ludy_finance.balance_confirmation_request', 'ludy_finance.document_request_item', 'ludy_finance.document_request', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.payment_collection_webhook_notice', 'ludy_finance.payment_collection_hook', 'ludy_finance.payment_collection_webhook_event', 'ludy_finance.payment_collection_intent', 'ludy_finance.virtual_account_assignment', 'ludy_finance.payment_reminder_log', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.restock_waitlist', 'ludy_crm.party_loyalty', 'ludy_crm.loyalty_tier', 'ludy_crm.party_profile', 'ludy_crm.price_list_item', 'ludy_crm.price_list', 'ludy_crm.item_bundle_line', 'ludy_crm.item_bundle', 'ludy_crm.sales_target', 'ludy_crm.rep_style_profile', 'ludy_crm.party_attention_seen', 'ludy_crm.party_whatsapp_consent', 'ludy_crm.whatsapp_template_send', 'ludy_crm.whatsapp_template', 'ludy_crm.whatsapp_template_config', 'ludy_crm.party_zns_consent', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.order_zns_template', 'ludy_crm.booking_zns_config', 'ludy_crm.group_session_registration', 'ludy_crm.group_session', 'ludy_crm.session_credit_ledger', 'ludy_crm.customer_service_pack', 'ludy_crm.service_pack_template', 'ludy_crm.customer_feedback', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
-    'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.referral_conversion', 'ludy_crm.customer_referral_code', 'ludy_crm.referral_program', 'ludy_crm.promo_redemption', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.order_return_claim', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.gift_card_ledger', 'ludy_crm.sales_order_payment_milestone', 'ludy_crm.customer_portal_link', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote_payment_milestone', 'ludy_crm.quote', 'ludy_crm.gift_card', 'ludy_crm.promo_code', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
+    'ludy_kernel.ai_overage_event', 'ludy_kernel.ai_step', 'ludy_kernel.coworker_provision_retry', 'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
+    'ludy_finance.intake_item', 'ludy_finance.intake_classification_rule', 'ludy_finance.intake_batch', 'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.export_template', 'ludy_finance.balance_confirmation_request', 'ludy_finance.document_request_item', 'ludy_finance.document_request', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.payment_collection_webhook_notice', 'ludy_finance.payment_collection_hook', 'ludy_finance.payment_collection_webhook_event', 'ludy_finance.payment_collection_intent', 'ludy_finance.virtual_account_assignment', 'ludy_finance.payment_reminder_log', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.restock_waitlist', 'ludy_crm.party_loyalty', 'ludy_crm.loyalty_tier', 'ludy_crm.lifecycle_reminder', 'ludy_crm.party_profile', 'ludy_crm.price_list_item', 'ludy_crm.price_list', 'ludy_crm.item_bundle_line', 'ludy_crm.item_bundle', 'ludy_crm.sales_target', 'ludy_crm.rep_style_profile', 'ludy_crm.party_attention_seen', 'ludy_crm.party_whatsapp_consent', 'ludy_crm.whatsapp_template_send', 'ludy_crm.whatsapp_template', 'ludy_crm.whatsapp_template_config', 'ludy_crm.party_zns_consent', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.order_zns_template', 'ludy_crm.booking_zns_config', 'ludy_crm.group_session_registration', 'ludy_crm.group_session', 'ludy_crm.session_credit_ledger', 'ludy_crm.customer_service_pack', 'ludy_crm.service_pack_template', 'ludy_crm.customer_feedback', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
+    'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.referral_conversion', 'ludy_crm.customer_referral_code', 'ludy_crm.referral_program', 'ludy_crm.promo_redemption', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.affiliate_commission_ledger', 'ludy_crm.order_return_claim', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.gift_card_ledger', 'ludy_crm.sales_order_payment_milestone', 'ludy_crm.customer_portal_link', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.affiliate_partner', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote_payment_milestone', 'ludy_crm.quote', 'ludy_crm.gift_card', 'ludy_crm.promo_code', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page',
     'ludy_social.campaign_qr_scan_daily', 'ludy_social.campaign_qr',

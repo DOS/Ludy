@@ -16,6 +16,7 @@ vi.mock('../src/lib/api.ts', () => ({
 
 import {
   computeRecurringTemplatePreview,
+  isValidRecurringPeriodMonth,
   recurringCurrencyMinorUnits,
 } from '../src/components/finance/recurring-invoices-panel.tsx';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
@@ -35,11 +36,24 @@ function flatKeys(obj: Record<string, unknown>, prefix = ''): string[] {
 }
 
 describe('RecurringInvoicesPanel (Wave 25-5)', () => {
-  it('computes deterministic decimal.js line totals across VND and Global ISO 4217 currencies', () => {
+  it('computes deterministic decimal.js line totals across VND and Global ISO 4217 currencies (including 4-minor-unit CLF)', () => {
     expect(recurringCurrencyMinorUnits('VND')).toBe(0);
     expect(recurringCurrencyMinorUnits('USD')).toBe(2);
     expect(recurringCurrencyMinorUnits('JPY')).toBe(0);
     expect(recurringCurrencyMinorUnits('KWD')).toBe(3);
+    expect(recurringCurrencyMinorUnits('CLF')).toBe(4);
+
+    const clf = computeRecurringTemplatePreview(
+      [{ description: 'Indexed lease', unit: 'mo', quantity: '2', unitPrice: '12.3456', vatRate: '19%' }],
+      'CLF',
+      true,
+    );
+    expect(clf).toEqual({
+      subtotal: '24.6912',
+      vatAmount: '4.6913',
+      total: '29.3825',
+      valid: true,
+    });
 
     const vnd = computeRecurringTemplatePreview(
       [
@@ -90,24 +104,73 @@ describe('RecurringInvoicesPanel (Wave 25-5)', () => {
     });
   });
 
-  it('maintains 1:1 en.ts and vi.ts i18n keys for salesInvoices.recurringPanel', () => {
+  it('validates controlled period month strings cleanly for empty and partial edits', () => {
+    expect(isValidRecurringPeriodMonth('2026-12')).toBe(true);
+    expect(isValidRecurringPeriodMonth('2027-01')).toBe(true);
+    expect(isValidRecurringPeriodMonth('')).toBe(false);
+    expect(isValidRecurringPeriodMonth('2026-')).toBe(false);
+    expect(isValidRecurringPeriodMonth('2026-00')).toBe(false);
+    expect(isValidRecurringPeriodMonth('2026-13')).toBe(false);
+  });
+
+  it('maintains 1:1 en.ts and vi.ts i18n keys across Wave 25-26 Accounting UI namespaces', () => {
     const enPanel = (enMessages.salesInvoices as Record<string, unknown>).recurringPanel as Record<string, unknown>;
     const viPanel = (viMessages.salesInvoices as Record<string, unknown>).recurringPanel as Record<string, unknown>;
     expect(enPanel).toBeDefined();
     expect(viPanel).toBeDefined();
     expect(flatKeys(viPanel)).toEqual(flatKeys(enPanel));
+
+    const enPeriodReview = (enMessages.financeMonthEndHub as Record<string, unknown>).periodReview as Record<string, unknown>;
+    const viPeriodReview = (viMessages.financeMonthEndHub as Record<string, unknown>).periodReview as Record<string, unknown>;
+    expect(flatKeys(viPeriodReview)).toEqual(flatKeys(enPeriodReview));
+
+    const enDisbursement = (enMessages.vendors as Record<string, unknown>).disbursement as Record<string, unknown>;
+    const viDisbursement = (viMessages.vendors as Record<string, unknown>).disbursement as Record<string, unknown>;
+    expect(flatKeys(viDisbursement)).toEqual(flatKeys(enDisbursement));
+
+    const enBridge = (enMessages.financeOverview as Record<string, unknown>).bridge as Record<string, unknown>;
+    const viBridge = (viMessages.financeOverview as Record<string, unknown>).bridge as Record<string, unknown>;
+    expect(flatKeys(viBridge)).toEqual(flatKeys(enBridge));
+
+    const enTingee = enMessages.tingeeCollection as Record<string, unknown>;
+    const viTingee = viMessages.tingeeCollection as Record<string, unknown>;
+    expect(flatKeys(viTingee)).toEqual(flatKeys(enTingee));
   });
 
-  it('enforces fail-closed orgMatchesSlug, [slug, legalEntityId] reset, and zero coworker chat buttons', () => {
+  it('uses searchable PartyCombobox, invalidates recurring invoices on draft deletion, and upholds Wave 25-26 Visual UX guardrails', () => {
     const panelPath = fileURLToPath(
       new URL('../src/components/finance/recurring-invoices-panel.tsx', import.meta.url),
     );
-    const source = readFileSync(panelPath, 'utf8');
-    expect(source).toContain('enabled: orgMatchesSlug');
-    expect(source).toContain('[slug, legalEntityId');
-    expect(source).toContain('min-h-11');
-    expect(source).toContain('tabular-nums');
-    expect(source).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/);
-    expect(source).not.toMatch(/An\s*Nh[âa]n/);
+    const panelSource = readFileSync(panelPath, 'utf8');
+    expect(panelSource).toContain('CURRENCY_MINOR_UNITS');
+    expect(panelSource).toContain('<PartyCombobox');
+    expect(panelSource).not.toContain('orpc.parties.customers');
+    expect(panelSource).toContain('enabled={orgMatchesSlug && formOpen}');
+    expect(panelSource).toContain('enabled: orgMatchesSlug');
+    expect(panelSource).toContain('[slug, legalEntityId');
+    expect(panelSource).toContain('setMonthInput');
+    expect(panelSource).toContain('min-h-11');
+    expect(panelSource).toContain('tabular-nums');
+    expect(panelSource).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/);
+    expect(panelSource).not.toMatch(/An\s*Nh[âa]n/);
+
+    const salesInvoicesPath = fileURLToPath(new URL('../src/routes/sales-invoices.tsx', import.meta.url));
+    const salesInvoicesSource = readFileSync(salesInvoicesPath, 'utf8');
+    expect(salesInvoicesSource).toContain('orpc.financeRecurringInvoices.key()');
+
+    const wave2526Files = [
+      '../src/components/finance/tingee-collection-card.tsx',
+      '../src/components/finance/virtual-account-panel.tsx',
+      '../src/components/finance/external-accountant-review-hub.tsx',
+      '../src/components/finance/global-bank-feed-forms.tsx',
+      '../src/components/supplier-disbursement-panel.tsx',
+      '../src/components/cash-vs-accrual-bridge.tsx',
+    ];
+    for (const relPath of wave2526Files) {
+      const source = readFileSync(fileURLToPath(new URL(relPath, import.meta.url)), 'utf8');
+      expect(source).toContain('min-w-0');
+      expect(source).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/);
+      expect(source).not.toMatch(/An\s*Nh[âa]n/);
+    }
   });
 });

@@ -101,6 +101,7 @@ import { createExtractClient } from '@ludy/extract-contract';
 import { MEETING_PLATFORM_VIDEO_MAX_BYTES, type ModuleManifest } from '@ludy/kernel-contract';
 import { assertRlsEnforced, assertSystemContextAccess, createDb, createPool, singleCell, type CellResolver, type Db } from '@ludy/db';
 import {
+  SELF_HOST_BILLING_SNAPSHOT,
   TaxLookupLimiter,
   buildKernelCommands,
   createEntitlementsReader,
@@ -284,7 +285,7 @@ export interface KernelAdapters {
   // The AI invoice reader; null runs without AI (e-invoice XML still works, PDF and images do not).
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
-  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftLandingFlashCopy' | 'draftCampaignQrCopy' | 'draftMarketingCampaignKit' | 'summarizeMarketingCampaignRoi' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
+  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftLandingFlashCopy' | 'draftCampaignQrCopy' | 'draftMarketingCampaignKit' | 'summarizeMarketingCampaignRoi' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
   // Drafts and rewrites Email campaigns, drip sequences, signup form copy, dynamic segment filters, and sequence funnel summaries (Email plan E9, #546, #8770, #8944, #8946, #10762); null runs without AI drafting.
   emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
@@ -295,7 +296,7 @@ export interface KernelAdapters {
   // Uy's campaign reply opt-out classifier (#9834); null uses deterministic keyword detection only.
   emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
   // Vy's reply drafts for the conversation core (CV8, #2310) and Dy's attachment summaries (#9833) through the same endpoint; null runs without AI.
-  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions'>>) | null;
+  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions'>>) | null;
   // Vy's daily brief on Home (#2383) through the same endpoint; null: Home shows the plain template.
   today?: Pick<TodayWriter, 'brief'> | null;
   // Vy's "Tuần này" on Home (#3257) through the same endpoint; null: Home shows the template built from the figures.
@@ -551,7 +552,9 @@ export function moduleDefinitions(
     kernel: () => {
       // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
       const homeLayoutEntitlementsReader = createEntitlementsReader((orgId) => billing.entitlements(orgId));
-      const billingSnapshot = billing.snapshot ? (orgId: string) => billing.snapshot!(orgId) : undefined;
+      const billingSnapshot = billing.snapshot
+        ? (orgId: string) => billing.snapshot!(orgId)
+        : SELF_HOST_BILLING_SNAPSHOT;
       return {
         commands: buildKernelCommands({
           orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
@@ -569,6 +572,7 @@ export function moduleDefinitions(
           },
           billingSnapshot,
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
+          publicOrigin: config.PUBLIC_URL,
         }),
         queries: kernelQueries({
           inboundDomain: config.INBOUND_DOMAIN ?? null,
@@ -580,6 +584,7 @@ export function moduleDefinitions(
             entitlementsReader: homeLayoutEntitlementsReader,
           },
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
+          billingSnapshot,
         }),
       };
     },
@@ -1741,7 +1746,13 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           // is left out so the route keeps its own fallback (createCredentialBroker(config)).
           ...(resolved.broker.id !== 'none' ? { broker: resolved.broker } : {}),
           aiEnabled: resolved.ai !== null,
-          aiMeter: (actor) => memberMeter(runtime, actor, { price: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK } }),
+          aiMeter: (actor) =>
+            memberMeter(runtime, actor, {
+              price: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK },
+              billingSnapshot: resolved.billing.snapshot
+                ? (orgId) => resolved.billing.snapshot!(orgId)
+                : SELF_HOST_BILLING_SNAPSHOT,
+            }),
           ...(resolved.writer ? { socialWriter: { ...socialDrafter(resolved.writer, config.AI_VISION === 'true' ? store : null), ...(resolved.today ? { brief: resolved.today.brief.bind(resolved.today) } : {}), ...(resolved.weekly ? { weekly: resolved.weekly.weekly.bind(resolved.weekly) } : {}) } } : {}),
           ...(resolved.scheduler ? { bookingReader: resolved.scheduler } : {}),
           ...(resolved.inboxReader ? { conversationReader: resolved.inboxReader } : {}),
@@ -1971,7 +1982,25 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             archive: { store: archiveStore, lagSeconds: config.ARCHIVE_LAG_SECONDS, restoreAlertDays: config.ARCHIVE_RESTORE_ALERT_DAYS },
             usageLimits: usageLimits(config),
             securityAlerts: alerts,
-            aiPrice: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK, audioPerMinute: config.AI_PRICE_AUDIO_PER_MIN, defaultMonthlyBudget: config.AI_DEFAULT_MONTHLY_BUDGET ?? null },
+            aiPrice: {
+              inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK,
+              outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK,
+              audioPerMinute: config.AI_PRICE_AUDIO_PER_MIN,
+              defaultMonthlyBudget: config.AI_DEFAULT_MONTHLY_BUDGET ?? null,
+              billingSnapshot: resolved.billing.snapshot
+                ? (orgId) => resolved.billing.snapshot!(orgId)
+                : SELF_HOST_BILLING_SNAPSHOT,
+              billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
+              ...(config.BILLING_USAGE_REPORT_URL && config.BILLING_ENTITLEMENTS_KEY_ID && config.BILLING_ENTITLEMENTS_SECRET
+                ? {
+                    billingUsageReport: {
+                      url: config.BILLING_USAGE_REPORT_URL,
+                      keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+                      secret: config.BILLING_ENTITLEMENTS_SECRET,
+                    },
+                  }
+                : {}),
+            },
             ...(transcribeEnabled(config) ? { meetingsTranscribe: { provider: { baseURL: config.TRANSCRIBE_BASE_URL as string, apiKey: resolveTranscribeApiKey(config), model: config.TRANSCRIBE_MODEL as string, mode: config.TRANSCRIBE_API_MODE }, measurer: mediaMeasurerFor(config.MEDIA_URL, config.MEDIA_CALL_TIMEOUT_MS) } } : {}),
             outboxLagPauseSeconds: config.OUTBOX_LAG_PAUSE_SECONDS,
             ...(vapid ? { push: { sender: createPushSender(vapid), brand: config.BRAND_NAME } } : {}),
@@ -2156,6 +2185,7 @@ export function socialDrafter(writer: NonNullable<KernelAdapters['writer']>, sto
     ...(writer.suggestLabels ? { suggestLabels: writer.suggestLabels.bind(writer) } : {}),
     ...(writer.analyzeInboxBottlenecks ? { analyzeInboxBottlenecks: writer.analyzeInboxBottlenecks.bind(writer) } : {}),
     ...(writer.mineFaqSuggestions ? { mineFaqSuggestions: writer.mineFaqSuggestions.bind(writer) } : {}),
+    ...(writer.mineCommentRuleSuggestions ? { mineCommentRuleSuggestions: writer.mineCommentRuleSuggestions.bind(writer) } : {}),
     ...(store && describe
       ? { describeStored: async (file, mime, language, maxChars) => describe({ image: await readVerified(store, file, file.sizeBytes), mime, language, maxChars: maxChars ?? null }) }
       : {}),

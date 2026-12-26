@@ -46,6 +46,8 @@ const TOOLS: Record<string, string> = {
   ludy_crm_service_pack_send_renewal: 'crm.service_pack.send_renewal_approved',
   ludy_crm_group_session_send_waitlist_offer: 'crm.group_session.send_waitlist_offer_approved',
   ludy_crm_gift_card_send_expiry_reminder: 'crm.gift_card.send_expiry_reminder_approved',
+  ludy_crm_affiliate_send_settlement_notice: 'crm.affiliate.send_settlement_notice_approved',
+  ludy_crm_lifecycle_send_reminder: 'crm.lifecycle.send_reminder_approved',
   ludy_crm_restock_waitlist_send_notice: 'crm.restock_waitlist.send_notice_approved',
   ludy_crm_custom_field_fill_propose: 'crm.custom_field.fill_approved',
   ludy_post_submit: 'social.post.submit_approved',
@@ -69,9 +71,9 @@ const ADS_TOOLS = Object.entries(TOOLS).filter(([, c]) => c.startsWith('ads.')).
 const names = (actor: UserActor) => listed(actor).map((t) => t.name).filter((n) => n in TOOLS);
 
 describe('the Engage proposal tools (#3863)', () => {
-  it('has one tool for each of the 44 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
+  it('has one tool for each of the 46 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
     expect(Object.values(TOOLS).sort()).toEqual(ENGAGE_PROPOSALS.map((p) => p.command).sort());
-    expect(Object.values(TOOLS)).toHaveLength(44);
+    expect(Object.values(TOOLS)).toHaveLength(46);
     for (const raised of ['ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend']) expect(Object.values(TOOLS).join(' ')).not.toContain(raised);
   });
 
@@ -86,7 +88,7 @@ describe('the Engage proposal tools (#3863)', () => {
 
   it('makes each a write descriptor under its twin\'s scope, with a strict argument schema, a module where the app can be switched off, and a description that says it only asks', () => {
     const all = listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((t) => t.name in TOOLS);
-    expect(all.length).toBe(44);
+    expect(all.length).toBe(46);
     for (const tool of all) {
       const twin = ENGAGE_PROPOSALS.find((p) => p.command === TOOLS[tool.name]);
       expect(tool.writeScope, tool.name).toBe(twin?.scope);
@@ -107,6 +109,7 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_crm_service_pack_send_renewal')).toBe('crm');
     expect(module('ludy_crm_group_session_send_waitlist_offer')).toBe('crm');
     expect(module('ludy_crm_gift_card_send_expiry_reminder')).toBe('crm');
+    expect(module('ludy_crm_lifecycle_send_reminder')).toBe('crm');
     expect(module('ludy_crm_restock_waitlist_send_notice')).toBe('crm');
     expect(module('ludy_quote_send')).toBe('crm');
     expect(module('ludy_quote_accept')).toBe('crm');
@@ -562,6 +565,91 @@ describe('the Gift Card expiry reminder proposal tool (#12629)', () => {
   it('is offered only to company grants with ludy.engage.write', () => {
     for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
       expect(listed(actor).some((t) => t.name === 'ludy_crm_gift_card_send_expiry_reminder')).toBe(false);
+    }
+  });
+});
+
+describe('the Affiliate monthly settlement notice proposal tool (#12847)', () => {
+  const affiliatePartnerId = '00000000-0000-4000-8000-000000000047';
+  const validArgs = {
+    affiliatePartnerId,
+    statementMonth: '2026-12',
+    subject: 'Bang doi soat hoa hong CTV thang 2026-12',
+    body: 'Chao anh/chi, ben em gui bang tong hop hoa hong CTV thang 2026-12 de doi soat a.',
+    expectedNetPayableVnd: '350000',
+    expectedSettled: false,
+    locale: 'vi' as const,
+  };
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_crm_affiliate_send_settlement_notice');
+
+  it('requires affiliatePartnerId + statementMonth, enforces strict schema, and hands crm.affiliate.send_settlement_notice_approved the payload', async () => {
+    expect(tool()).toBeDefined();
+    expect(tool()?.module).toBe('crm');
+    expect(tool()?.argsSchema.safeParse({ affiliatePartnerId, statementMonth: '2026-12' }).success).toBe(true);
+    expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
+    for (const bad of [
+      {},
+      { affiliatePartnerId: 'not-a-uuid', statementMonth: '2026-12' },
+      { affiliatePartnerId, statementMonth: '2026-13' },
+      { affiliatePartnerId, statementMonth: '2026-12', subject: '' },
+      { affiliatePartnerId, statementMonth: '2026-12', body: '' },
+      { affiliatePartnerId, statementMonth: '2026-12', subject: 'Custom', body: 'Custom body' },
+      { affiliatePartnerId, statementMonth: '2026-12', subject: 'Custom', body: 'Custom body', expectedNetPayableVnd: '350000' },
+      { affiliatePartnerId, statementMonth: '2026-12', extra: 'smuggled' },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await tool()?.read(validArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'crm.affiliate.send_settlement_notice_approved', input: { payload: validArgs } }]);
+  });
+
+  it('is offered only to company grants with ludy.engage.write', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_crm_affiliate_send_settlement_notice')).toBe(false);
+    }
+  });
+});
+
+describe('ludy_crm_lifecycle_send_reminder (#12846, Wave I2)', () => {
+  const partyId = '00000000-0000-4000-8000-000000000246';
+  const contactPointId = '00000000-0000-4000-8000-000000000247';
+  const validArgs = {
+    partyId,
+    contactPointId,
+    kind: 'birthday' as const,
+    cycleKey: 'bday:2027',
+    dueOn: '2027-06-12',
+    subject: 'Chuc mung sinh nhat',
+    body: 'Chuc anh/chi sinh nhat vui ve!',
+  };
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_crm_lifecycle_send_reminder');
+
+  it('requires partyId, contactPointId, kind, cycleKey, dueOn, enforces strict schema, and hands crm.lifecycle.send_reminder_approved the payload', async () => {
+    expect(tool()).toBeDefined();
+    expect(tool()?.module).toBe('crm');
+    expect(tool()?.argsSchema.safeParse({ partyId, contactPointId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' }).success).toBe(true);
+    expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
+    for (const bad of [
+      {},
+      { partyId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
+      { partyId: 'not-a-uuid', contactPointId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
+      { partyId, contactPointId: 'not-a-uuid', kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
+      { partyId, contactPointId, kind: 'unknown', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
+      { partyId, contactPointId, kind: 'birthday', cycleKey: '', dueOn: '2027-06-12' },
+      { partyId, contactPointId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: 'not-a-date' },
+      { ...validArgs, extra: 'smuggled' },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await tool()?.read(validArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'crm.lifecycle.send_reminder_approved', input: { payload: validArgs } }]);
+  });
+
+  it('is offered only to company grants with ludy.engage.write', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_crm_lifecycle_send_reminder')).toBe(false);
     }
   });
 });

@@ -228,11 +228,8 @@ const PENDING_TABLES = new Set<string>([
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card and append-only ludy_crm.gift_card_ledger graduated to active RLS checks.
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim graduated to active RLS checks.
   // #12627 (Wave H1, graduated from Step 0 #12639): ludy_crm.quote_payment_milestone and ludy_crm.sales_order_payment_milestone graduated to active RLS checks.
-  // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partners and append-only VND commission ledger. Land before their tables.
-  'ludy_crm.affiliate_commission_ledger',
-  'ludy_crm.affiliate_partner',
-  // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table.
-  'ludy_crm.lifecycle_reminder',
+  // #12847 (Wave I3, graduated from Step 0 #12853): ludy_crm.affiliate_partner and append-only ludy_crm.affiliate_commission_ledger graduated to active RLS checks.
+  // #12846 (Wave I2, graduated from Step 0 #12856): ludy_crm.lifecycle_reminder graduated to active RLS checks.
   // #12849 (Wave I5, graduated from Step 0 #12884): ludy_crm.restock_waitlist graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
@@ -293,16 +290,11 @@ const PENDING_TABLES = new Set<string>([
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
-  // #12738 (Slice 1B, Step 0): lock-serialized AI overage events awaiting idempotent batch reporting to the external billing service. Lands before its table.
-  'ludy_kernel.ai_overage_event',
+  // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
-  // #12845 (Wave I1, Step 0): org-scoped Facebook/Instagram comment anti-sniping auto-hide and keyword comment-to-DM funnel tables (user, system, or whole-org mcp_company read; owner/admin or system write). Land before their migration.
-  'ludy_kernel.conversation_comment_log',
-  'ludy_kernel.conversation_comment_opt_out',
-  'ludy_kernel.conversation_comment_rule',
-  'ludy_kernel.conversation_comment_suggestion',
+  // #12845 (Wave I1, Step 0 #12857 -> Step 1): ludy_kernel.conversation_comment_log, conversation_comment_opt_out, conversation_comment_rule, and conversation_comment_suggestion graduated to active RLS checks.
   // #12306 (Wave E4, Step 0 #12319 -> Step 1): ludy_kernel.conversation_faq_hit, ludy_kernel.conversation_faq_rule, and ludy_kernel.conversation_faq_suggestion graduated to active RLS checks.
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_session (MACHINERY) and ludy_kernel.web_chat_widget graduated to active RLS checks.
   // #12196 (Phase A2, Step 0 #12197 -> Step 1): ludy_kernel.member_nav_prefs graduated to active RLS checks.
@@ -346,10 +338,15 @@ const PENDING_TABLES = new Set<string>([
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
   // #12912 Step 0 (#12883) -> Slice 1 (Wave 43B): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to active RLS checks under user/system read + briefing_sealed_closed (plus #2604 project_visibility on checkouts and photos).
+  // #13006 (Projects Wave 44B Step 0): per-project drawing register and revision register under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed. Lands before their tables.
+  'ludy_projects.project_drawing_revisions',
+  'ludy_projects.project_drawings',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
   // #12482 Step 0 -> #12483 (eSign Wave 43-CA Step 1): ludy_sign.member_ca_connection graduated to active MACHINERY RLS checks.
+  // #13039 (eSign Wave 54A Slice 189 Step 0): persistent post-seal handoff state ledger; user or system context only, agent reads none. Lands before its migration.
+  'ludy_sign.envelope_post_seal_state',
   // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.envelope_change_request graduated to active RLS checks.
   // #11262 (eSign Wave 37 Step 0 -> 37A-2): opt-in external template catalog sources. Lands before its table.
   // #11262 Step 0 -> #11285 (eSign Wave 37C Slice 105): ludy_sign.signer_page_view graduated to active RLS checks.
@@ -636,6 +633,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_deliverable_proof', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-project visual deliverable proof headers, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_pin', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-revision visual proofing markup pins, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_revision', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-proof file revisions, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_drawing_revisions', () => 'false'], // Projects Wave 44B Step 0 (#13006); per-drawing revision register, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_drawings', () => 'false'], // Projects Wave 44B Step 0 (#13006); per-project drawing & document register, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_equipment_assets', () => 'false'], // Projects Wave 43B Step 0 (#12883); org-wide equipment, machinery & shared tool catalog, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_equipment_checkouts', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-project equipment check-out and return log, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_equipment_photos', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-checkout condition verification photos, read in user and system contexts only, agent contexts read none.
@@ -682,6 +681,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.envelope_folder', () => 'false'], // Envelope-to-folder assignment (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.envelope_installment', () => 'false'], // Multi-installment payment schedule row (#7829 Wave 4 Slice 30); user or system context only, agent reads none.
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
+  ['ludy_sign.envelope_post_seal_state', () => 'false'], // Persistent post-seal handoff state ledger (#13039 Wave 54A Slice 189 Step 0); user or system context only, agent reads none.
   ['ludy_sign.envelope_star', () => 'false'], // Per-member starred envelope state (#7358 / #7353 Slice 15a); read in a user context only, agent reads none.
   ['ludy_sign.folder', () => 'false'], // Per-org eSign folder (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
@@ -1121,6 +1121,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_deliverable_proof',
   'ludy_projects.project_deliverable_proof_pin',
   'ludy_projects.project_deliverable_proof_revision',
+  'ludy_projects.project_drawing_revisions',
+  'ludy_projects.project_drawings',
   'ludy_projects.project_equipment_checkouts',
   'ludy_projects.project_equipment_photos',
   'ludy_projects.project_expense',
@@ -1164,6 +1166,8 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_cash_advance_settlement',
   'ludy_projects.project_change_order',
   'ludy_projects.project_custom_field',
+  'ludy_projects.project_drawing_revisions',
+  'ludy_projects.project_drawings',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_handovers',
@@ -1229,6 +1233,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_deliverable_proof', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_pin', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_revision', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_drawing_revisions', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_drawings', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_equipment_checkouts', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_equipment_photos', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -2032,6 +2038,44 @@ const projectsDeliverableProofRevisionRow = (
     uploaded_by: o.owner,
   };
 };
+const projectsDrawingRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  drawing_number: `DWG-${tag().toUpperCase()}`,
+  title: `RLS matrix drawing ${tag()}`,
+  discipline: 'architectural',
+  sheet_size: 'A1',
+  scale_label: '1:100',
+  description: 'RLS matrix drawing sheet',
+  status: 'active',
+  portal_visible: 'false',
+  created_by: o.owner,
+});
+const projectsDrawingRevisionRow = (
+  o: { id: string; owner: string },
+  projectId: string,
+  drawingId: string,
+) => {
+  const id = randomUUID();
+  return {
+    org_id: o.id,
+    id,
+    project_id: projectId,
+    drawing_id: drawingId,
+    revision_code: `REV-${tag().toUpperCase()}`,
+    status: 'draft',
+    is_current: 'false',
+    storage_key: `projects/${o.id}/${id}`,
+    filename: 'drawing-rev-a.pdf',
+    mime_type: 'application/pdf',
+    byte_size: 2048,
+    sha256: hex64(),
+    change_summary: 'RLS matrix initial draft',
+    review_note: '',
+    created_by: o.owner,
+  };
+};
 const projectsEquipmentAssetRow = (o: { id: string; owner: string }) => ({
   org_id: o.id,
   id: randomUUID(),
@@ -2739,7 +2783,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'title = title' },
   },
-  // #12847 (Wave I3, Step 0): append-only external collaborator (CTV/KOC) commission ledger (accrual, clawback, settlement; NUMERIC(20,4), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  // #12847 (Wave I3, graduated from Step 0 #12853): append-only external collaborator (CTV/KOC) commission ledger (accrual, clawback, settlement; NUMERIC(20,4), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant).
   'ludy_crm.affiliate_commission_ledger': {
     make: (o) => {
       const partyId = randomUUID();
@@ -2778,7 +2822,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partner registration (single-level only, UNIQUE (org_id, party_id), UNIQUE (org_id, code_norm), NUMERIC(20,4) rate, apply_tenant_rls, REVOKE DELETE). Lands in PENDING_TABLES before its migration.
+  // #12847 (Wave I3, graduated from Step 0 #12853): external collaborator (CTV/KOC) affiliate partner registration (single-level only, UNIQUE (org_id, party_id), UNIQUE (org_id, code_norm), NUMERIC(20,4) rate, apply_tenant_rls, REVOKE DELETE).
   'ludy_crm.affiliate_partner': {
     make: (o) => {
       const partyId = randomUUID();
@@ -9183,7 +9227,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12845 (Wave I1, Step 0): idempotent per-(org_id, action_kind, comment_external_id) log for FB/IG comment phone auto-hide and keyword private-reply actions plus hidden-phone lead follow-up queue (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): idempotent per-(org_id, action_kind, comment_external_id) log for FB/IG comment phone auto-hide and keyword private-reply actions plus hidden-phone lead follow-up queue (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_log': {
     make: (o) => {
       const connection = channelConnectionRow(o);
@@ -9205,7 +9249,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12845 (Wave I1, Step 0): keyed-hash opt-out ledger for FB/IG comment-to-DM automation (no raw external user IDs; user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): keyed-hash opt-out ledger for FB/IG comment-to-DM automation (no raw external user IDs; user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_opt_out': {
     make: (o) => {
       const connection = channelConnectionRow(o);
@@ -9221,7 +9265,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12845 (Wave I1, Step 0): org-scoped deterministic owner-approved fixed keyword comment-to-DM rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): org-scoped deterministic owner-approved fixed keyword comment-to-DM rules (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_rule': {
     make: (o) => ({
       row: {
@@ -9238,7 +9282,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #12845 (Wave I1, Step 0): org-scoped tainted Dy weekly uncaptured high-intent comment rule suggestions awaiting owner/admin approval (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): org-scoped tainted Dy weekly uncaptured high-intent comment rule suggestions awaiting owner/admin approval (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_suggestion': {
     make: (o) => ({
       row: {
@@ -11872,6 +11916,32 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 44B Step 0 (#13006): per-drawing revision register under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_drawing_revisions': {
+    update: { set: 'change_summary = change_summary', blindSet: "change_summary = 'RLS matrix revision updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const drawing = projectsDrawingRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_drawings', values: drawing },
+        ],
+        row: projectsDrawingRevisionRow(o, project.id, drawing.id),
+      };
+    },
+  },
+  // Projects Wave 44B Step 0 (#13006): per-project drawing & document register under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_drawings': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix drawing updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsDrawingRow(o, project.id),
+      };
+    },
+  },
   // Projects Wave 43B Step 0 (#12883): org-wide equipment, machinery & shared tool catalog under user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
   'ludy_projects.project_equipment_assets': {
     update: { set: 'notes = notes', blindSet: "notes = 'RLS matrix equipment asset updated'" },
@@ -13132,6 +13202,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           doc_index: 1,
           page_number: 1,
           page_text: 'RLS matrix page text',
+        },
+      };
+    },
+  },
+  // eSign Wave 54A Slice 189 (#13039 Step 0): persistent post-seal handoff ledger row bound to an envelope; user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_sign.envelope_post_seal_state': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          envelope_id: envelope.id,
+          contract_direction: 'revenue',
+          ops_status: 'pending',
+          updated_by: o.owner,
         },
       };
     },
@@ -16192,8 +16278,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('server_url' in baseRow ? { server_url: `https://mcp-${tag()}.example.com/v1` } : {}),
               ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
               ...('cluster_key' in baseRow ? { cluster_key: `cluster-${tag()}` } : {}),
-              ...('comment_external_id' in baseRow ? { comment_external_id: `cmt-${tag()}` } : {}),
-              ...('external_user_id_hash' in baseRow ? { external_user_id_hash: hex64() } : {}),
               ...('seq_no' in baseRow
                 ? (() => {
                     const nextSeq = ++freshSeqNo;
@@ -16237,6 +16321,12 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 : {}),
               ...(table === 'ludy_projects.project_equipment_checkouts' && 'checkout_number' in baseRow
                 ? { checkout_number: `EQC-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_projects.project_drawings' && 'drawing_number' in baseRow
+                ? { drawing_number: `DWG-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_projects.project_drawing_revisions' && 'revision_code' in baseRow
+                ? { revision_code: `REV-${String(++freshSeqNo).padStart(3, '0')}` }
                 : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),

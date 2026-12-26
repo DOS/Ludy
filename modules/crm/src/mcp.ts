@@ -37,7 +37,7 @@ import { base as dealBase, loadStages, view as dealView } from './deals.ts';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
 import { loadLastSoldPrices } from './item-prices.ts';
-import { buyerOf, loadDeliveries as loadOrderDeliveries, loadLines as loadOrderLines, orderNotFound } from './sales-orders.ts';
+import { buyerOf, loadDeliveryTotals as loadOrderDeliveryTotals, loadLines as loadOrderLines, loadRecentDeliveries as loadOrderRecentDeliveries, orderNotFound } from './sales-orders.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -694,8 +694,11 @@ export const mcpSalesOrder = defineQuery({
       .where('o.id', '=', input.orderId)
       .executeTakeFirst();
     if (!row) throw orderNotFound();
-    const rawLines = await loadOrderLines(ctx, row.id);
-    const deliveries = await loadOrderDeliveries(ctx, row.id);
+    const [rawLines, deliveries, deliveryTotals] = await Promise.all([
+      loadOrderLines(ctx, row.id),
+      loadOrderRecentDeliveries(ctx, row.id),
+      loadOrderDeliveryTotals(ctx, row.id),
+    ]);
     const buyer = buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: row.buyer_tax_code, buyer_address: null, buyer_email: null });
     const partyRows = await sql<{ id: string; phone: string | null; erased_at: Date | string | null }>`
       SELECT p.id, p.phone, p.erased_at
@@ -727,13 +730,7 @@ export const mcpSalesOrder = defineQuery({
         createdAt: iso(s.created_at),
         settledAt: s.settled_at === null ? null : iso(s.settled_at),
       }));
-    const activeQtyByLine = new Map<number, ReturnType<typeof money>>();
-    for (const d of deliveries) {
-      if (d.reversed) continue;
-      const prev = activeQtyByLine.get(d.lineNo);
-      const qty = money(d.quantity);
-      activeQtyByLine.set(d.lineNo, prev ? prev.plus(qty) : qty);
-    }
+    const totalsByLine = new Map(deliveryTotals.map((t) => [t.lineNo, t]));
     const zero = money(0);
     const lines: McpSalesOrderLine[] = rawLines.map((l) => {
       if (l.kind !== 'item' || l.quantity === null) {
@@ -753,16 +750,15 @@ export const mcpSalesOrder = defineQuery({
         };
       }
       const ordered = money(l.quantity);
-      const delivered = activeQtyByLine.get(l.lineNo) ?? zero;
-      const remaining = ordered.minus(delivered);
+      const totals = totalsByLine.get(l.lineNo);
       return {
         lineNo: l.lineNo,
         kind: l.kind,
         description: plainLine(l.description, TEXT_MAX),
         unit: line(l.unit, 40),
         quantity: l.quantity,
-        deliveredQuantity: delivered.toFixed(),
-        remainingQuantity: (remaining.lessThan(0) ? zero : remaining).toFixed(),
+        deliveredQuantity: totals?.deliveredQuantity ?? '0',
+        remainingQuantity: totals?.remainingQuantity ?? (ordered.lessThan(0) ? zero : ordered).toFixed(),
         unitPrice: l.unitPrice,
         discountPercent: l.discountPercent,
         vatRate: l.vatRate,

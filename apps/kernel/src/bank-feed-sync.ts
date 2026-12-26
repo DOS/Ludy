@@ -196,38 +196,58 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
   );
   let pages = 0;
   let stored = 0;
+  let firstAccountError: unknown;
   for (const account of due) {
     let cursor = account.cursor;
     for (let page = 0; page < MAX_PAGES; page++) {
       const here = { feedAccountId: account.feedAccountId, fromCursor: cursor };
-      // A refused page is its account's; a refused credential, clock or saved connection is the connection's.
-      const refuse = async (error: unknown): Promise<never> => {
+      // A refused page or per-account upstream failure is recorded on this account without aborting the remaining balances
+      // of the same connection (#12927). A refused credential, clock or saved connection is connection-wide and stops immediately.
+      const handleFailure = async (error: unknown): Promise<'connection' | 'account'> => {
         const failure = classifyBankFeedFailure(error);
-        await report(failure, CONNECTION_WIDE.has(failure.kind) ? undefined : here);
-        throw error;
+        if (CONNECTION_WIDE.has(failure.kind)) {
+          await report(failure);
+          return 'connection';
+        }
+        await report(failure, here);
+        firstAccountError ??= error;
+        return 'account';
       };
       let pulled: Awaited<ReturnType<BankFeedProvider['pull']>>;
       try {
         pulled = await provider.pull(secret, account.externalAccountId, cursor);
       } catch (error) {
-        return refuse(error);
+        if ((await handleFailure(error)) === 'connection') throw error;
+        break;
       }
       // The count is checked before the page goes to the command, so this reason does not depend on an error's text.
-      if (pulled.transactions.length > BANK_FEED_MAX_LINES) {
+      if (pulled.transactions.length > BANK_FEED_MAX_LINES || (pulled.removedReferences?.length ?? 0) > BANK_FEED_MAX_LINES) {
         await report({ kind: 'too_many_lines' }, here);
-        throw new Error('bank feed: the page carries more lines than one pull may store');
+        firstAccountError ??= new Error('bank feed: the page carries more lines than one pull may store');
+        break;
       }
       let result: { counts?: { new: number; ambiguous: number; conflict: number } };
       try {
         result = await deps.runtime.execute<{ counts?: { new: number; ambiguous: number; conflict: number } }>(
           'finance.bank_feed.record_pull',
-          { feedAccountId: account.feedAccountId, fromCursor: cursor, lines: pulled.transactions, cursor: pulled.cursor },
+          {
+            feedAccountId: account.feedAccountId,
+            fromCursor: cursor,
+            lines: pulled.transactions,
+            ...(pulled.removedReferences && pulled.removedReferences.length > 0
+              ? { removedReferences: [...pulled.removedReferences] }
+              : {}),
+            cursor: pulled.cursor,
+          },
           options,
         );
       } catch (error) {
         // Only the runtime refusing the page's own lines is a refused page. A moved cursor (another sync was first), a closed
         // connection or a fault of ours (a lost database connection, a deadlock) says nothing about the bank: rethrown unrecorded.
-        if (error instanceof DomainError && REFUSED_PAGE.has(error.code)) return refuse(error);
+        if (error instanceof DomainError && REFUSED_PAGE.has(error.code)) {
+          if ((await handleFailure(error)) === 'connection') throw error;
+          break;
+        }
         throw error;
       }
       pages++;
@@ -275,5 +295,6 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
       }
     }
   }
+  if (firstAccountError !== undefined) throw firstAccountError;
   return { accounts: accounts.length, pages, stored };
 }

@@ -605,7 +605,16 @@ import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinance
 import { zCashCountWorksheet, zCashCountWorksheetInput } from './cash-count.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFinanceVoucherPrintPayloadInput, zFinanceVoucherPrintPayloadResult } from './finance-voucher-print.ts';
-import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
+import {
+  zDepreciationPreflightInput,
+  zDepreciationPreflightReport,
+  zFixedAsset,
+  zFixedAssetCreate,
+  zFixedAssetEnd,
+  zFixedAssetEndResult,
+  zFixedAssetOpeningCheck,
+  zUnregisteredAssets,
+} from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
 import {
@@ -742,6 +751,7 @@ import {
   zBankStatementImport,
   zBankStatementParsePdfInput,
   zBankStatementParsePdfResult,
+  zBankFeedCurrency,
   zBankUnlinkVoucherInput,
   zBankUnlinkVoucherResult,
   zStatementLines,
@@ -1047,6 +1057,83 @@ export const financeContractParts = {
     batchCancel: oc
       .input(z.strictObject({ batchId: zId, reason: z.string().trim().min(1).max(300) }))
       .output(z.object({ batchId: zId, status: z.literal('cancelled') })),
+    suggestBatch: oc
+      .input(z.strictObject({ legalEntityId: zId.optional() }).optional())
+      .output(
+        z.object({
+          legalEntityId: zId.nullable(),
+          asOfDate: z.string(),
+          maxBatchAmountVnd: z.string(),
+          maxDailyAmountVnd: z.string(),
+          dailySpentVnd: z.string(),
+          remainingDailyVnd: z.string(),
+          effectiveBatchCapVnd: z.string(),
+          suggested: z.array(
+            z.object({
+              paymentId: zId,
+              partyId: zId,
+              supplierName: z.string(),
+              purchaseDocumentId: zId,
+              invoiceNumber: z.string(),
+              invoiceDate: z.string(),
+              dueDate: z.string().nullable(),
+              daysUntilDue: z.number().int().nullable(),
+              urgency: z.enum(['overdue', 'due_soon', 'upcoming', 'no_due_date']),
+              amount: z.string(),
+              currency: z.string(),
+              bankName: z.string().nullable(),
+              last4: z.string().nullable(),
+            }),
+          ),
+          flagged: z.array(
+            z.object({
+              paymentId: zId,
+              partyId: zId,
+              supplierName: z.string(),
+              purchaseDocumentId: zId,
+              invoiceNumber: z.string(),
+              invoiceDate: z.string(),
+              dueDate: z.string().nullable(),
+              daysUntilDue: z.number().int().nullable(),
+              urgency: z.enum(['overdue', 'due_soon', 'upcoming', 'no_due_date']),
+              amount: z.string(),
+              currency: z.string(),
+              bankName: z.string().nullable(),
+              last4: z.string().nullable(),
+              reasons: z.array(
+                z.enum([
+                  'HOLD_24H',
+                  'CAP_EXCEEDED_BATCH',
+                  'CAP_EXCEEDED_DAILY',
+                  'DUPLICATE_INVOICE_RISK',
+                  'DUPLICATE_AMOUNT_RISK',
+                  'BANK_ACCOUNT_INACTIVE',
+                  'ALREADY_IN_DISBURSEMENT',
+                  'ALREADY_EXPORTED',
+                  'NON_VND_CURRENCY',
+                  'VOIDED_DOCUMENT',
+                  'AMOUNT_MISMATCH',
+                ]),
+              ),
+              payableAfter: z.string().nullable(),
+            }),
+          ),
+          summary: z.object({
+            totalCandidates: z.number().int(),
+            suggestedCount: z.number().int(),
+            suggestedTotalVnd: z.string(),
+            flaggedCount: z.number().int(),
+            flaggedTotalVnd: z.string(),
+            overdueSuggestedCount: z.number().int(),
+            dueSoonSuggestedCount: z.number().int(),
+            heldCount: z.number().int(),
+            capExceededCount: z.number().int(),
+            duplicateRiskCount: z.number().int(),
+            missingBankCount: z.number().int(),
+            alreadyInDisbursementCount: z.number().int(),
+          }),
+        }),
+      ),
   },
   paymentCollection: {
     createIntent: oc.input(zCreatePaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
@@ -1856,6 +1943,8 @@ export const financeContractParts = {
     // asset candidates and 10M-30M prepaid/CCDC candidates with optional metered PII-free Ly classification and
     // pre-built human-approved journal voucher reclassification drafts.
     capitalizationGuard: oc.input(zCapitalizationGuardInput.optional()).output(zCapitalizationGuardReport),
+    // Monthly schedule advisor & pre-flight anomaly summary for fixed assets (214/1510) and prepaid costs (242/1300) (#13048).
+    depreciationPreflight: oc.input(zDepreciationPreflightInput.optional()).output(zDepreciationPreflightReport),
   },
   // Fiscal year archive packages (#922), owners only: list them, and ask for one (R3: fresh MFA) for a year whose
   // months are all locked. The package is GET /api/finance-archive/<year>/manifest and /api/finance-archive/<year>/<sha256>
@@ -1988,7 +2077,7 @@ export const financeContractParts = {
     // The accounts a connection reaches, as the worker last listed them.
     listed: oc
       .input(z.object({ connectionId: zId }))
-      .output(z.array(z.object({ externalAccountId: z.string(), displayName: z.string(), listedAt: z.string() }))),
+      .output(z.array(z.object({ externalAccountId: z.string(), displayName: z.string(), currency: zBankFeedCurrency.nullable().optional(), listedAt: z.string() }))),
     // The webhook hook key of a connection whose provider signs notices with the customer's own secret (Tingee, #4203): makes the hook or replaces its key, and answers the key once (only its SHA-256 is kept; the old address stops at
     // once). No idempotency key: a replay would hand the secret out again. Owners and admins.
     hookSet: oc.input(zBankFeedHookSet).output(zBankFeedHookCreated),

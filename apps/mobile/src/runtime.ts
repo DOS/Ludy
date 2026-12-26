@@ -41,6 +41,12 @@ import {
   type MomentsSearchCache,
 } from './screens/meetings/moments-search-cache.ts';
 import {
+  bindScorecardCacheSessionWipe,
+  createScorecardOfflineCache,
+  registerScorecardOfflineCache,
+  type ScorecardOfflineCache,
+} from './screens/meetings/scorecard-offline-cache.ts';
+import {
   createMeetingRecordingQueueStore,
   type MeetingRecordingQueueStore,
 } from './screens/meetings/recording-queue.ts';
@@ -76,6 +82,12 @@ import {
   sharedPunchHandoverIdempotencyStore,
   type TeamworkPunchHandoverQueue,
 } from './screens/teamwork/punch-handover-model.ts';
+import {
+  bindEquipmentQueueSessionWipe,
+  createTeamworkEquipmentQueue,
+  sharedEquipmentIdempotencyStore,
+  type TeamworkEquipmentQueue,
+} from './screens/teamwork/equipment-model.ts';
 import {
   bindFieldOpsCacheSessionWipe,
   createTeamworkFieldOpsCache,
@@ -137,12 +149,20 @@ export const todayChecklistCache: TodayChecklistCache = createTodayChecklistCach
 registerTodayChecklistCache(todayChecklistCache);
 export const momentsSearchCache: MomentsSearchCache = createMomentsSearchCache(secureKeyValue);
 registerMomentsSearchCache(momentsSearchCache);
+export const scorecardOfflineCache: ScorecardOfflineCache = createScorecardOfflineCache(secureKeyValue);
+registerScorecardOfflineCache(scorecardOfflineCache);
 export const meetingsCache: MeetingsCache = {
   ...rawMeetingsCache,
   evictMeeting: async (params) => {
     await Promise.all([
       rawMeetingsCache.evictMeeting(params),
       momentsSearchCache.evictMeeting({
+        serverUrl: params.serverUrl,
+        orgSlug: params.orgSlug,
+        userId: params.userId,
+        meetingId: params.meetingId,
+      }),
+      scorecardOfflineCache.evictMeeting({
         serverUrl: params.serverUrl,
         orgSlug: params.orgSlug,
         userId: params.userId,
@@ -155,6 +175,7 @@ export const meetingsCache: MeetingsCache = {
       rawMeetingsCache.clearScope(params),
       todayChecklistCache.clearScope(params),
       momentsSearchCache.clearScope(params),
+      scorecardOfflineCache.clearScope(params),
     ]);
   },
   clear: async () => {
@@ -162,6 +183,7 @@ export const meetingsCache: MeetingsCache = {
       rawMeetingsCache.clear(),
       todayChecklistCache.clear(),
       momentsSearchCache.clear(),
+      scorecardOfflineCache.clear(),
     ]);
   },
 };
@@ -187,6 +209,8 @@ export const teamworkMaterialsQueue: TeamworkMaterialReceiptsQueue =
   createTeamworkMaterialReceiptsQueue(secureKeyValue);
 export const teamworkPunchHandoverQueue: TeamworkPunchHandoverQueue =
   createTeamworkPunchHandoverQueue(secureKeyValue);
+export const teamworkEquipmentQueue: TeamworkEquipmentQueue =
+  createTeamworkEquipmentQueue(secureKeyValue);
 export const teamworkPhotoQueue: TeamworkPhotoQueue = createTeamworkPhotoQueue(secureKeyValue);
 export const teamworkTimeQueue: TeamworkTimeQueue = createTeamworkTimeQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
@@ -265,6 +289,7 @@ bindProofsCacheSessionWipe(session, teamworkProofsCache, () => {
 
 bindTodayChecklistCacheSessionWipe(session, todayChecklistCache);
 bindMomentsSearchCacheSessionWipe(session, momentsSearchCache);
+bindScorecardCacheSessionWipe(session, scorecardOfflineCache);
 
 export const stepUp = createStepUpGate({
   localAuth: deviceLocalAuth,
@@ -385,6 +410,10 @@ bindMaterialReceiptsQueueSessionWipe(session, teamworkMaterialsQueue, () => {
 
 bindPunchHandoverQueueSessionWipe(session, teamworkPunchHandoverQueue, () => {
   sharedPunchHandoverIdempotencyStore.clearAll();
+});
+
+bindEquipmentQueueSessionWipe(session, teamworkEquipmentQueue, () => {
+  sharedEquipmentIdempotencyStore.clearAll();
 });
 
 // What the phone keeps of a recording once the queue is done with it: failed entries expire after 7 days, and a file no entry names goes after a grace period (#5867).

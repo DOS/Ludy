@@ -11,6 +11,7 @@ import {
   type CashForecastEnteredDirection,
   type CashForecastEnteredRecurrence,
   type CashForecastItemView,
+  type CashForecastSourceTag,
   type CashForecastTaxEstimateKind,
   type ExpenseBudgetCategory,
 } from '@ludy/kernel-contract';
@@ -72,10 +73,13 @@ export interface BaselineRunwayCsvLabels {
     outflows: string;
     currency: string;
     notes: string;
+    sourceTag?: string | undefined;
   };
   sections: {
     overview: string;
     checkpoints: string;
+    recurringAr?: string | undefined;
+    scheduledDisbursements?: string | undefined;
     recurringExpenses: string;
     payroll: string;
     taxEstimates: string;
@@ -93,10 +97,13 @@ export interface BaselineRunwayCsvLabels {
   rows: {
     openingCash: string;
     lowestBalance: string;
+    troughWarning?: string | undefined;
     cashDip30: string;
     overdueNotCounted: string;
     unlinkedNotCounted: string;
     checkpointHorizon: (days: BaselineRunwayCheckpointDay) => string;
+    recurringArItem?: ((period: string, frequency: string) => string) | undefined;
+    scheduledDisbursementItem?: ((status: string) => string) | undefined;
     payrollBaseline: string;
     payrollOccurrence: (period: string) => string;
     payrollAllDeduped: string;
@@ -111,9 +118,12 @@ export interface BaselineRunwayCsvLabels {
   notes: {
     asOfOpening: (date: string) => string;
     negativeLow: string;
+    troughWarningDetail?: ((balance: string, shortfall: string, driver: string) => string) | undefined;
     cashDipDetail: (balance: string, payroll: string, tax: string, total: string) => string;
     netChangeFromOpening: (delta: string) => string;
     checkpointShortHorizon: string;
+    recurringArAutoProjected?: string | undefined;
+    scheduledDisbursementAutoProjected?: string | undefined;
     recurringAutoProjected: string;
     payrollBaselineDetail: (period: string, day: number) => string;
     payrollAllDedupedDetail: (period: string, monthly: string) => string;
@@ -342,7 +352,8 @@ export function buildCashForecastBaselineCsv(input: BuildBaselineRunwayCsvInput)
   const currency = normalizeCashForecastCurrency(input.currency);
   const minorUnits = cashForecastCurrencyMinorUnits(currency);
 
-  const headerLine = [
+  const includeSourceTagColumn = Boolean(labels.headers.sourceTag);
+  const headerCells = [
     labels.headers.section,
     labels.headers.item,
     labels.headers.category,
@@ -354,9 +365,9 @@ export function buildCashForecastBaselineCsv(input: BuildBaselineRunwayCsvInput)
     labels.headers.outflows,
     labels.headers.currency,
     labels.headers.notes,
-  ]
-    .map(sanitizeCashForecastCsvCell)
-    .join(',');
+    ...(includeSourceTagColumn ? [labels.headers.sourceTag!] : []),
+  ];
+  const headerLine = headerCells.map(sanitizeCashForecastCsvCell).join(',');
 
   const lines: string[] = [headerLine];
 
@@ -371,22 +382,23 @@ export function buildCashForecastBaselineCsv(input: BuildBaselineRunwayCsvInput)
     inflows?: string;
     outflows?: string;
     notes?: string;
+    sourceTag?: CashForecastSourceTag;
   }): void => {
-    lines.push(
-      [
-        sanitizeCashForecastCsvCell(row.section),
-        sanitizeCashForecastCsvCell(row.item),
-        sanitizeCashForecastCsvCell(row.category ?? ''),
-        sanitizeCashForecastCsvCell(row.direction),
-        sanitizeCashForecastCsvCell(row.date ?? ''),
-        sanitizeCashForecastCsvCell(row.period ?? ''),
-        formatCashForecastCsvDecimalCell(row.amount, minorUnits),
-        formatCashForecastCsvDecimalCell(row.inflows, minorUnits),
-        formatCashForecastCsvDecimalCell(row.outflows, minorUnits),
-        sanitizeCashForecastCsvCell(currency),
-        sanitizeCashForecastCsvCell(row.notes ?? ''),
-      ].join(','),
-    );
+    const cells = [
+      sanitizeCashForecastCsvCell(row.section),
+      sanitizeCashForecastCsvCell(row.item),
+      sanitizeCashForecastCsvCell(row.category ?? ''),
+      sanitizeCashForecastCsvCell(row.direction),
+      sanitizeCashForecastCsvCell(row.date ?? ''),
+      sanitizeCashForecastCsvCell(row.period ?? ''),
+      formatCashForecastCsvDecimalCell(row.amount, minorUnits),
+      formatCashForecastCsvDecimalCell(row.inflows, minorUnits),
+      formatCashForecastCsvDecimalCell(row.outflows, minorUnits),
+      sanitizeCashForecastCsvCell(currency),
+      sanitizeCashForecastCsvCell(row.notes ?? ''),
+      ...(includeSourceTagColumn ? [sanitizeCashForecastCsvCell(row.sourceTag ?? 'open_ar_ap')] : []),
+    ];
+    lines.push(cells.join(','));
   };
 
   // 1. Overview: Opening cash, lowest balance, 30-day cash dip, uncounted receivables
@@ -410,6 +422,26 @@ export function buildCashForecastBaselineCsv(input: BuildBaselineRunwayCsvInput)
     amount: data.low.balance,
     notes: lowNegative ? labels.notes.negativeLow : '',
   });
+
+  if (data.troughWarning && data.troughWarning.severity !== 'healthy' && labels.rows.troughWarning) {
+    const tw = data.troughWarning;
+    pushRow({
+      section: labels.sections.overview,
+      item: labels.rows.troughWarning,
+      direction: tw.belowZero ? labels.directions.outflow : labels.directions.balance,
+      date: tw.date,
+      period: `${tw.dayIndex}d`,
+      amount: tw.belowZero ? tw.shortfall : tw.projectedBalance,
+      notes: labels.notes.troughWarningDetail
+        ? labels.notes.troughWarningDetail(
+            formatCashForecastDecimal(tw.projectedBalance, minorUnits),
+            formatCashForecastDecimal(tw.shortfall, minorUnits),
+            tw.primaryOutflowSource ?? 'open_ar_ap',
+          )
+        : '',
+      sourceTag: tw.primaryOutflowSource ?? 'open_ar_ap',
+    });
+  }
 
   if (data.cashDipAlert) {
     const dip = data.cashDipAlert;
@@ -466,6 +498,50 @@ export function buildCashForecastBaselineCsv(input: BuildBaselineRunwayCsvInput)
       outflows: cp.payments,
       notes: note,
     });
+  }
+
+  // 2b. Projected recurring customer invoice inflows (no templateId UUIDs, #13049)
+  const recurringArItems =
+    data.sourceToggles?.recurringAr === false ? [] : (data.recurringAr?.items ?? []);
+  if (recurringArItems.length > 0 && labels.sections.recurringAr) {
+    for (const recAr of recurringArItems) {
+      pushRow({
+        section: labels.sections.recurringAr,
+        item: labels.rows.recurringArItem
+          ? labels.rows.recurringArItem(recAr.period, recAr.frequency)
+          : `Recurring AR (${recAr.period})`,
+        category: recAr.frequency,
+        direction: labels.directions.inflow,
+        date: recAr.dueDate,
+        period: recAr.period,
+        amount: recAr.amount,
+        inflows: recAr.amount,
+        notes: labels.notes.recurringArAutoProjected ?? '',
+        sourceTag: 'recurring_ar',
+      });
+    }
+  }
+
+  // 2c. Scheduled Tingee supplier disbursement outflows (no batchId/itemId UUIDs, #13049)
+  const scheduledDisbItems =
+    data.sourceToggles?.scheduledDisbursements === false ? [] : (data.scheduledDisbursements?.items ?? []);
+  if (scheduledDisbItems.length > 0 && labels.sections.scheduledDisbursements) {
+    for (const disb of scheduledDisbItems) {
+      pushRow({
+        section: labels.sections.scheduledDisbursements,
+        item: labels.rows.scheduledDisbursementItem
+          ? labels.rows.scheduledDisbursementItem(disb.status)
+          : `Scheduled disbursement (${disb.status})`,
+        category: disb.status,
+        direction: labels.directions.outflow,
+        date: disb.scheduledDate,
+        period: disb.scheduledDate.slice(0, 7),
+        amount: disb.amount,
+        outflows: disb.amount,
+        notes: labels.notes.scheduledDisbursementAutoProjected ?? '',
+        sourceTag: 'scheduled_disbursement',
+      });
+    }
   }
 
   // 3. Auto-projected recurring fixed expenses (no templateId UUIDs)
@@ -569,6 +645,7 @@ export function buildCashForecastBaselineCsv(input: BuildBaselineRunwayCsvInput)
       direction: labels.directions.inflow,
       amount: summary.inflowTotal,
       notes: labels.notes.enteredSummaryCount(summary.inflowCount),
+      sourceTag: 'manual',
     });
     pushRow({
       section: labels.sections.enteredItems,
@@ -576,6 +653,7 @@ export function buildCashForecastBaselineCsv(input: BuildBaselineRunwayCsvInput)
       direction: labels.directions.outflow,
       amount: summary.outflowTotal,
       notes: labels.notes.enteredSummaryCount(summary.outflowCount),
+      sourceTag: 'manual',
     });
     pushRow({
       section: labels.sections.enteredItems,
@@ -583,6 +661,7 @@ export function buildCashForecastBaselineCsv(input: BuildBaselineRunwayCsvInput)
       direction: labels.directions.net,
       amount: summary.netTotal,
       notes: labels.notes.enteredSummaryCount(summary.totalCount),
+      sourceTag: 'manual',
     });
 
     for (const item of enteredItems) {
@@ -595,6 +674,7 @@ export function buildCashForecastBaselineCsv(input: BuildBaselineRunwayCsvInput)
         period: labels.enteredRecurrenceLabel(item.recurrence),
         amount: item.amount,
         notes: labels.notes.enteredItemSchedule(item.firstDate, item.endDate, item.nextDate),
+        sourceTag: 'manual',
       });
     }
   }

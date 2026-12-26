@@ -15,6 +15,7 @@ export { zMcpMonthCloseInput } from './mcp-month-close.ts';
 export { zMcpOpenBalancesInput } from './mcp-open-balances.ts';
 export { zMcpPaymentReminderInput } from './mcp-payment-reminder.ts';
 import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
+export { evaluateDepreciationPreflight } from './depreciation-live.ts';
 import { financeFixedAssetCapitalizationGuardQuery } from './capitalization-guard-query.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
@@ -290,6 +291,19 @@ export {
   lockOrgDisbursementCap,
   vietnamToday,
 } from './disbursement.ts';
+export {
+  DISBURSEMENT_ANOMALY_CODES,
+  DISBURSEMENT_URGENCY_LEVELS,
+  suggestDisbursementBatch,
+  type DisbursementAdvisorInput,
+  type DisbursementAdvisorSummary,
+  type DisbursementAnomalyCode,
+  type DisbursementBatchSuggestion,
+  type DisbursementCandidate,
+  type DisbursementUrgency,
+  type FlaggedDisbursementItem,
+  type SuggestedDisbursementItem,
+} from './domain/disbursement-advisor.ts';
 import { supplierPaymentPayableQueries } from './supplier-payment-payable.ts';
 import { supplierPaymentBankFileCommands, supplierPaymentBankFileQueries } from './supplier-payment-bank-file.ts';
 import {
@@ -603,6 +617,7 @@ export * from './domain/bank-statement.ts';
 export * from './domain/pdf-bank-statement-parser.ts';
 export * from './domain/gnt-receipt-parser.ts';
 export * from './domain/bank-match.ts';
+export * from './domain/open-banking-match.ts';
 export * from './domain/tax-risk-audit.ts';
 export * from './domain/tax-filing-receipt.ts';
 export {

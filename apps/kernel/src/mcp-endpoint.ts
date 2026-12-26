@@ -24,10 +24,10 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, MCP_WRITE_SCOPE_IDS, MILESTONE_STATUSES, MONTH_CLOSE_ITEMS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpGiftCardsInput, zMcpGroupSessionsInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderMilestonesQuery, zMcpOrderReturnClaimsInput, zMcpRepStyleGetInput, zMcpRestockWaitlistInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, LIFECYCLE_REMINDER_KINDS, MCP_WRITE_SCOPE_IDS, MILESTONE_STATUSES, MONTH_CLOSE_ITEMS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpGiftCardsInput, zMcpGroupSessionsInput, zMcpLifecycleDueInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderMilestonesQuery, zMcpOrderReturnClaimsInput, zMcpRepStyleGetInput, zMcpRestockWaitlistInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailApiMessagesInput, zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailSequencesInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
-import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
+import { zMcpAffiliatesInput, zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
 import { MCP_MARKETPLACE_ORDER_LINES_MAX, zMcpCashForecastInput, zMcpInvoicesInput, zMcpMarketplaceOrderInput, zMcpMonthCloseInput, zMcpOpenBalancesInput, zMcpOverviewInput, zMcpPaymentReminderInput } from '@ludy/mod-finance';
 import { zMcpBrandContextInput, zMcpCampaignsInput, zMcpChangeRequestsInput, zMcpChannelsInput, zMcpDraftCreate, zMcpDraftRevise, zMcpMediaLibraryInput, zMcpMetricsSummaryInput, zMcpMetricsTotalsInput, zMcpLabelsInput, zMcpOccasionsInput, zMcpPostsInput, zMcpQueueSlotsInput, zMcpReviewQueueInput } from '@ludy/mod-social';
 import { zMcpRoadmapDemandSummaryInput, zMcpRoadmapIdeasInput, zMcpTriageSummaryInput } from '@ludy/mod-projects';
@@ -2875,6 +2875,130 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       rows: (value) => rowCount(value.cards),
     },
     {
+      name: 'ludy_crm_affiliates',
+      title: 'External CTV / KOC affiliate monthly statements',
+      description:
+        'Lists external CTV / KOC affiliate partner monthly commission statements (optional statementMonth YYYY-MM, status: active | paused, limit up to 50) with exact orderCount, clawbackCount, accruedVnd, clawbackVnd, netPayableVnd, settled flag, and hasAnomalyFlag. Zero partner PII (no names, emails, phones, payout refs, or free-text notes). Use after engage.affiliate_settlement_due wake events to inspect exact netPayableVnd and clawbacks before proposing a grounded settlement email via ludy_crm_affiliate_send_settlement_notice. Read only.',
+      module: 'crm',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          statementMonth: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' },
+          status: { enum: ['active', 'paused'] },
+          limit: { type: 'integer', minimum: 1, maximum: 50 },
+        },
+        additionalProperties: false,
+      },
+      argsSchema: zMcpAffiliatesInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          statementMonth: { type: 'string' },
+          partners: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                affiliatePartnerId: { type: 'string' },
+                partyId: { type: 'string' },
+                code: { type: 'string' },
+                status: { enum: ['active', 'paused'] },
+                rateKind: { enum: ['percent', 'fixed_vnd'] },
+                rateValue: { type: 'string' },
+                orderCount: { type: 'integer' },
+                clawbackCount: { type: 'integer' },
+                accruedVnd: { type: 'string' },
+                clawbackVnd: { type: 'string' },
+                netPayableVnd: { type: 'string' },
+                settled: { type: 'boolean' },
+                hasAnomalyFlag: { type: 'boolean' },
+              },
+              required: [
+                'affiliatePartnerId',
+                'partyId',
+                'code',
+                'status',
+                'rateKind',
+                'rateValue',
+                'orderCount',
+                'clawbackCount',
+                'accruedVnd',
+                'clawbackVnd',
+                'netPayableVnd',
+                'settled',
+                'hasAnomalyFlag',
+              ],
+            },
+          },
+          unsettledCount: { type: 'integer' },
+          tainted: { enum: [true] },
+        },
+        required: ['statementMonth', 'partners', 'unsettledCount', 'tainted'],
+      },
+      annotations: READ_ONLY,
+      read: run('crm.mcp.affiliates'),
+      rows: (value) => rowCount(value.partners),
+    },
+    {
+      name: 'ludy_crm_lifecycle_due',
+      title: 'Customer birthday perks and consumable reorder due queue',
+      description:
+        'Lists opted-in contacts with upcoming birthdays (7-day window) or due consumable product reorders (last confirmed paid order + reorder_cycle_days elapsed within the 60-day lookback, excluding opted-out, suppressed, erased, archived, snoozed, and already-reordered contacts) with strictly zero customer PII (returns partyId, contactPointId, kind, Vietnam dueOn date, daysDelta, cycleKey, quotePresetId, reorderCycleDays, sourceOrderId, and hasEmail; checkoutSlugs is empty in MCP company scope; never returns names, emails, phones, or notes). Use after engage.customer_lifecycle_due wakes before proposing a human-approved 1-to-1 care or reorder reminder via ludy_crm_lifecycle_send_reminder (passing the pinned contactPointId). Read only.',
+      module: 'crm',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: { enum: ['all', ...LIFECYCLE_REMINDER_KINDS] },
+          limit: { type: 'integer', minimum: 1, maximum: 50 },
+        },
+        additionalProperties: false,
+      },
+      argsSchema: zMcpLifecycleDueInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          tainted: { enum: [true] },
+          birthdayCount: { type: 'integer' },
+          reorderCount: { type: 'integer' },
+          checkoutSlugs: { type: 'array', items: { type: 'string' } },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                partyId: { type: 'string' },
+                contactPointId: { type: 'string' },
+                kind: { enum: [...LIFECYCLE_REMINDER_KINDS] },
+                dueOn: { type: 'string' },
+                daysDelta: { type: 'integer' },
+                cycleKey: { type: 'string' },
+                quotePresetId: NS,
+                reorderCycleDays: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+                sourceOrderId: NS,
+                hasEmail: { type: 'boolean' },
+              },
+              required: [
+                'partyId',
+                'contactPointId',
+                'kind',
+                'dueOn',
+                'daysDelta',
+                'cycleKey',
+                'quotePresetId',
+                'reorderCycleDays',
+                'sourceOrderId',
+                'hasEmail',
+              ],
+            },
+          },
+        },
+        required: ['tainted', 'birthdayCount', 'reorderCount', 'checkoutSlugs', 'items'],
+      },
+      annotations: READ_ONLY,
+      read: run('crm.mcp.lifecycle_due'),
+      rows: (value) => rowCount(value.items),
+    },
+    {
       name: 'ludy_crm_restock_waitlist',
       title: 'Mini-catalog restock waitlist',
       description:
@@ -3733,6 +3857,76 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
             annotations: READ_ONLY,
             read: run('kernel.mcp.zalo_audience'),
             rows: (value) => Math.max(1, rowCount(value.accounts)),
+          },
+          {
+            name: 'ludy_comment_automation',
+            title: 'Comment anti-sniping and keyword comment-to-DM overview',
+            description:
+              'Returns org-level Facebook/Instagram comment anti-sniping and keyword comment-to-DM settings, rule metadata (id, name, matchMode, keywordCount, channels, linkKind, enabled, approved), 7-day aggregate counts (autoHidden7d, privateReplies7d, pendingPhoneLeads, pendingSuggestions, optOutCount), and pending hidden-phone lead IDs (logId, conversationId, detectedAt). Strictly ZERO PII: never returns raw phone numbers, commenter names, external user IDs, or raw comment bodies. Read only; company grant with ludy.read.',
+            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+            argsSchema: z.strictObject({}),
+            outputSchema: {
+              type: 'object',
+              properties: {
+                tainted: { enum: [true] },
+                settings: {
+                  type: 'object',
+                  properties: {
+                    autoHidePhoneEnabled: { type: 'boolean' },
+                    autoDmEnabled: { type: 'boolean' },
+                    cooldownHours: { type: 'integer' },
+                    miningLastWeek: NS,
+                  },
+                  required: ['autoHidePhoneEnabled', 'autoDmEnabled', 'cooldownHours', 'miningLastWeek'],
+                },
+                counts: {
+                  type: 'object',
+                  properties: {
+                    activeRules: { type: 'integer' },
+                    totalRules: { type: 'integer' },
+                    autoHidden7d: { type: 'integer' },
+                    privateReplies7d: { type: 'integer' },
+                    pendingPhoneLeads: { type: 'integer' },
+                    pendingSuggestions: { type: 'integer' },
+                    optOutCount: { type: 'integer' },
+                  },
+                  required: ['activeRules', 'totalRules', 'autoHidden7d', 'privateReplies7d', 'pendingPhoneLeads', 'pendingSuggestions', 'optOutCount'],
+                },
+                rules: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      id: { type: 'string' },
+                      name: { type: 'string' },
+                      matchMode: { enum: ['contains', 'exact'] },
+                      keywordCount: { type: 'integer' },
+                      channels: { type: 'array', items: { enum: ['facebook_page', 'instagram'] } },
+                      linkKind: NS,
+                      enabled: { type: 'boolean' },
+                      approved: { type: 'boolean' },
+                    },
+                    required: ['id', 'name', 'matchMode', 'keywordCount', 'channels', 'linkKind', 'enabled', 'approved'],
+                  },
+                },
+                pendingPhoneLeads: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      logId: { type: 'string' },
+                      conversationId: { type: 'string' },
+                      detectedAt: { type: 'string' },
+                    },
+                    required: ['logId', 'conversationId', 'detectedAt'],
+                  },
+                },
+              },
+              required: ['tainted', 'settings', 'counts', 'rules', 'pendingPhoneLeads'],
+            },
+            annotations: READ_ONLY,
+            read: run('kernel.mcp.comment_automation'),
+            rows: (value) => Math.max(1, rowCount(value.rules) + rowCount(value.pendingPhoneLeads)),
           },
           {
             name: 'ludy_saved_replies',

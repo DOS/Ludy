@@ -5,6 +5,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { SIGN_READERS,
   SIGN_WRITERS,
+  assertQuoteDiscountApproved,
   assertSignSourceFileConfidentiality,
   assertValidEnvelopeExpiry,
   parseFieldCondition,
@@ -851,6 +852,7 @@ const envelopeCreateRevision = defineCommand({
 
     const childSourceKind = parent.source_kind;
     const childSourceId = parent.source_id;
+    if (childSourceKind === 'crm_quote' && childSourceId) await assertQuoteDiscountApproved(ctx, childSourceId, userId);
     assertCanCreateEnvelopeForSource(ctx, childSourceKind);
     await assertCanUseProjectAcceptanceSource(ctx, childSourceKind, childSourceId);
 

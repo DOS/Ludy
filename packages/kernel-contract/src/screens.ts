@@ -205,6 +205,7 @@ const CRM_SCREENS = {
     { path: 'orders', app: 'crm', find: 'salesOrders' },
     { path: 'orders/returns', app: 'crm', find: 'orderReturns' },
     { path: 'gift-cards', app: 'crm', find: 'giftCards' },
+    { path: 'affiliates', app: 'crm', find: 'affiliates' },
     { path: 'feedback', app: 'crm', find: 'feedback' },
     { path: 'contacts' },
     { path: 'contacts/$contactId', app: 'crm' },

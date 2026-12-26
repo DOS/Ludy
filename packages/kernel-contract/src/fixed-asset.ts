@@ -120,3 +120,113 @@ export const zFixedAssetOpeningCheck = z.object({
   open: z.number().int().nonnegative(),
 });
 export type FixedAssetOpeningCheck = z.infer<typeof zFixedAssetOpeningCheck>;
+
+// Monthly prepaid expense (242 / 1300) and fixed asset depreciation (214 / 1510 / 1610) pre-flight advisor (#13048).
+// Strictly read-only and proposal-only: computes exact decimal.js NBV roll-forwards and deterministic anomaly flags
+// (100% functional with AI off); human approval via Inbox is still required before any journal entry posts.
+export const DEPRECIATION_PREFLIGHT_ANOMALY_CODES = [
+  'missing_useful_life',
+  'already_fully_amortized',
+  'unposted_prior_month_gap',
+  'mid_month_disposal_proration',
+] as const;
+export const zDepreciationPreflightAnomalyCode = z.enum(DEPRECIATION_PREFLIGHT_ANOMALY_CODES);
+export type DepreciationPreflightAnomalyCode = z.infer<typeof zDepreciationPreflightAnomalyCode>;
+
+export const DEPRECIATION_PREFLIGHT_ANOMALY_SEVERITIES = ['blocking', 'warning', 'info'] as const;
+export const zDepreciationPreflightAnomalySeverity = z.enum(DEPRECIATION_PREFLIGHT_ANOMALY_SEVERITIES);
+export type DepreciationPreflightAnomalySeverity = z.infer<typeof zDepreciationPreflightAnomalySeverity>;
+
+export const DEPRECIATION_PREFLIGHT_ITEM_STATUSES = [
+  'due',
+  'posted',
+  'fully_amortized',
+  'held_back',
+  'not_due',
+] as const;
+export const zDepreciationPreflightItemStatus = z.enum(DEPRECIATION_PREFLIGHT_ITEM_STATUSES);
+export type DepreciationPreflightItemStatus = z.infer<typeof zDepreciationPreflightItemStatus>;
+
+export const zDepreciationPreflightInput = z.object({
+  month: zMonth.optional(),
+  legalEntityId: zId.optional(),
+});
+export type DepreciationPreflightInput = z.infer<typeof zDepreciationPreflightInput>;
+
+export const zDepreciationPreflightAnomaly = z.object({
+  code: zDepreciationPreflightAnomalyCode,
+  severity: zDepreciationPreflightAnomalySeverity,
+  assetId: zId,
+  assetName: z.string(),
+  kind: zFixedAssetKind,
+  account: z.string(),
+  missingMonths: z.array(zMonth).max(600).optional(),
+});
+export type DepreciationPreflightAnomaly = z.infer<typeof zDepreciationPreflightAnomaly>;
+
+export const zDepreciationPreflightItem = z.object({
+  assetId: zId,
+  kind: zFixedAssetKind,
+  name: z.string(),
+  assetAccount: z.string(),
+  accumulatedAccount: z.string().nullable(),
+  expenseAccount: z.string(),
+  startMonth: zMonth,
+  lastMonth: zMonth,
+  months: z.number().int(),
+  endedMonth: zMonth.nullable(),
+  cost: zMoney,
+  openingAccumulated: zMoney,
+  openingNbv: zMoney,
+  monthlyCharge: zMoney,
+  alreadyPostedThisMonth: z.boolean(),
+  postedThisMonthAmount: zMoney,
+  closingAccumulated: zMoney,
+  closingNbv: zMoney,
+  status: zDepreciationPreflightItemStatus,
+  anomalyCodes: z.array(zDepreciationPreflightAnomalyCode),
+});
+export type DepreciationPreflightItem = z.infer<typeof zDepreciationPreflightItem>;
+
+export const zDepreciationPreflightKindSummary = z.object({
+  assetCount: z.number().int().nonnegative(),
+  dueCount: z.number().int().nonnegative(),
+  postedCount: z.number().int().nonnegative(),
+  fullyAmortizedCount: z.number().int().nonnegative(),
+  totalCost: zMoney,
+  openingAccumulated: zMoney,
+  openingNbv: zMoney,
+  dueMonthlyCharge: zMoney,
+  postedThisMonthTotal: zMoney,
+  closingAccumulated: zMoney,
+  closingNbv: zMoney,
+});
+export type DepreciationPreflightKindSummary = z.infer<typeof zDepreciationPreflightKindSummary>;
+
+export const zDepreciationPreflightReport = z.object({
+  month: zMonth,
+  legalEntityId: zId,
+  regime: z.string(),
+  currency: z.string().min(3).max(8),
+  periodLocked: z.boolean(),
+  lockedThrough: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  totalCost: zMoney,
+  openingAccumulated: zMoney,
+  openingNbv: zMoney,
+  dueMonthlyCharge: zMoney,
+  postedThisMonthTotal: zMoney,
+  closingAccumulated: zMoney,
+  closingNbv: zMoney,
+  dueCount: z.number().int().nonnegative(),
+  postedCount: z.number().int().nonnegative(),
+  fullyAmortizedCount: z.number().int().nonnegative(),
+  heldBackCount: z.number().int().nonnegative(),
+  fixedAssets: zDepreciationPreflightKindSummary,
+  prepaidCosts: zDepreciationPreflightKindSummary,
+  anomalies: z.array(zDepreciationPreflightAnomaly).max(20000),
+  items: z.array(zDepreciationPreflightItem).max(5000),
+  canPrepareProposal: z.boolean(),
+  requiresHumanApproval: z.literal(true),
+  deterministicOnly: z.literal(true),
+});
+export type DepreciationPreflightReport = z.infer<typeof zDepreciationPreflightReport>;

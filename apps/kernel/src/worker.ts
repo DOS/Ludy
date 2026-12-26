@@ -6,7 +6,7 @@ import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
+import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
@@ -24,6 +24,7 @@ import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, LISTENING_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { runChannelAvatarSyncJob } from './channel-avatar-sync.ts';
 import { sweepConversationFaqMining } from './inbox-faq-mining.ts';
+import { sweepConversationCommentMining } from './inbox-comment-mining.ts';
 import { sweepFeeds } from './feeds.ts';
 import { sweepSocialListening } from './social-listening-worker.ts';
 import { SECURITY_SWEEP_MS, sweepSecuritySignals, type SecurityThresholds } from './security-signals.ts';
@@ -90,6 +91,11 @@ import { ExportSealer } from './export-seal.ts';
 import { AVAILABLE_MODULES } from './config.ts';
 import { JOB_SCHEMA, QUEUES, SOCIAL_PUBLISH_QUEUES, socialPublishQueue } from './jobs-schema.ts';
 import { systemMeter } from './ai-meter.ts';
+import {
+  BILLING_OVERAGE_SWEEP_MS,
+  sweepBillingOverageReports,
+  type BillingOverageReportConfig,
+} from './billing-overage-worker.ts';
 import { jobGroup, jobKey, systemJobKey } from './job-keys.ts';
 import { runLinkPreviewJob } from './link-preview.ts';
 import { runPushJob, type PushSender } from './web-push.ts';
@@ -1106,8 +1112,8 @@ export interface WorkerDeps {
   meetingsImportExtractor?: MediaAudioExtractor | null;
   // crove-media's own MEDIA_MAX_INPUT_BYTES (config.MEDIA_MAX_INPUT_BYTES): bounds the parts of a joined platform recording (#3175).
   meetingsImportMediaInputBytes?: number;
-  // Vy's reply drafts (CV8, #2310), Dy's attachment summaries (#9833), and Uy/Dy weekly FAQ mining (#12306); null runs without AI.
-  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions'>>) | null;
+  // Vy's reply drafts (CV8, #2310), Dy's attachment summaries (#9833), Uy/Dy weekly FAQ mining (#12306), and Dy weekly comment rule mining (#12845); null runs without AI.
+  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions'>>) | null;
   // Org provisioning (#7278): makes an org's default Vy at the agent gateway and ends a disabled one; null or the no-op port runs without it (the sweep is not scheduled).
   agentProvisioning?: AgentProvisioningPort | null;
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
@@ -1257,7 +1263,18 @@ export interface WorkerDeps {
   // The AI model's price per million input and output tokens, in the unit of the ai_cost limit. Unset: AI costs 0. Its
   // defaultMonthlyBudget (AI_DEFAULT_MONTHLY_BUDGET, #2382) is the monthly AI budget an org with none of its own gets;
   // unset: none.
-  aiPrice?: { inputPerMTok: string; outputPerMTok: string; audioPerMinute?: string; defaultMonthlyBudget?: string | null };
+  aiPrice?: {
+    inputPerMTok: string;
+    outputPerMTok: string;
+    audioPerMinute?: string;
+    defaultMonthlyBudget?: string | null;
+    // Server-side Billing snapshot port for AiMeter commercial cap and overage recording (#12738 Slice 1B).
+    billingSnapshot?: BillingSnapshotPort | undefined;
+    // True when BILLING_ENTITLEMENTS_URL is configured (hosted commercial mode); skips deployment-default seeding sweep.
+    billingCommercial?: boolean | undefined;
+    // Optional signed HTTP overage batch reporter config (active ONLY when BILLING_USAGE_REPORT_URL is set).
+    billingUsageReport?: BillingOverageReportConfig | undefined;
+  };
   // Transcription of a meeting as the recorder's own Vy (#2578, M4b): the provider's endpoint. Unset: no job is queued or worked (the module works with it off).
   meetingsTranscribe?: { provider: MeetingsTranscribeDeps['provider']; measurer: MeetingsTranscribeDeps['measurer'] };
   // Back-pressure (#894): above this outbox lag the agent, bulk mail, archive and retention queues stop fetching
@@ -1550,7 +1567,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   if (finance) console.log(`[extract] up to ${extractWorkers(deps.extract)} extract job(s) at once`);
   // The AI budget meter of the worker's own model calls (#2382): an extraction counts against its org as the system.
   const defaultAiBudget = deps.aiPrice?.defaultMonthlyBudget ?? null;
-  const aiMeter = systemMeter(deps.runtime, { price: deps.aiPrice, defaultMonthlyBudget: defaultAiBudget });
+  const billingSnapshot = deps.aiPrice?.billingSnapshot;
+  const billingCommercial = deps.aiPrice?.billingCommercial;
+  const aiMeter = systemMeter(deps.runtime, {
+    price: deps.aiPrice,
+    defaultMonthlyBudget: defaultAiBudget,
+    billingSnapshot,
+  });
   // Run with the agent sweep: gives an org with no budget the deployment's default, and tells the owners and admins once
   // when a budget crossed its warning percentage or 100%. Documents waiting for the budget need no sweep: their own read
   // is asked again every few minutes (extractAndPropose). Each step is best effort and never stops the other.
@@ -1564,11 +1587,24 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.error(`[ai-budget] sweep: ${what} failed`, error instanceof Error ? error.message : error);
       }
     };
-    if (defaultAiBudget) {
+    if (defaultAiBudget && !billingCommercial) {
       await attempt('gave the default budget to', async () => {
         const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_kernel.ai_budget_seed_due(${AI_BUDGET_SWEEP_LIMIT}::int)`.execute(deps.workerDb);
         for (const row of rows) await deps.runtime.execute('kernel.ai.budget.ensure_default', { monthlyLimit: defaultAiBudget }, { actor: system, orgId: row.org_id });
         return rows.length;
+      });
+    } else if (billingCommercial && billingSnapshot) {
+      await attempt('disarmed legacy deployment defaults for', async () => {
+        const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_kernel.ai_budget_default_armed_orgs(${AI_BUDGET_SWEEP_LIMIT}::int)`.execute(deps.workerDb);
+        let disarmed = 0;
+        for (const row of rows) {
+          const snap = await billingSnapshot(row.org_id).catch(() => ({ kind: 'unavailable' as const }));
+          if (snap.kind === 'fresh') {
+            await deps.runtime.execute('kernel.ai.budget.ensure_default', { monthlyLimit: defaultAiBudget ?? '0' }, { actor: system, orgId: row.org_id });
+            disarmed += 1;
+          }
+        }
+        return disarmed;
       });
     }
     await attempt('told owners of', async () => {
@@ -2675,6 +2711,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       provider: deps.meetingsTranscribe.provider,
       measurer: deps.meetingsTranscribe.measurer,
       price: { inputPerMTok: deps.aiPrice?.inputPerMTok ?? '0', outputPerMTok: deps.aiPrice?.outputPerMTok ?? '0', audioPerMinute: deps.aiPrice?.audioPerMinute ?? '0' },
+      billingSnapshot,
     };
     await boss.work<MeetingsTranscribeJob>(QUEUES.meetingsTranscribe, { batchSize: 1 }, async ([job]) => {
       // The audio is opened through a kernel command, which no gate refuses: an org whose Meetings is off (ADR-0053) must not have it sent to a provider.
@@ -3231,6 +3268,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         workerDb: deps.workerDb,
         writer: briefWriter,
         price: deps.aiPrice ? { inputPerMTok: deps.aiPrice.inputPerMTok, outputPerMTok: deps.aiPrice.outputPerMTok } : undefined,
+        billingSnapshot,
       });
       if (done.prepared + done.failures > 0) console.log(`[meetings-brief-daily] prepared ${done.prepared}, failures ${done.failures}`);
       // The lines this sweep writes expire after 36 hours: delete the expired ones here too, a few batches a pass (#5788), so an expiry is not left to the nightly run.
@@ -4721,6 +4759,28 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     expireInSeconds: 1800,
   });
 
+  // Weekly Dy uncaptured comment-to-DM rule suggestion sweep (#12845, Wave I1): runs every Monday at 07:00 Asia/Ho_Chi_Minh.
+  // Works 100% deterministically when AI is unconfigured/off, and uses ConversationWriter (`provider:ai`) when configured.
+  await background.add(QUEUES.conversationCommentMine, () =>
+    boss.work<null>(QUEUES.conversationCommentMine, { batchSize: 1 }, async () => {
+      const res = await sweepConversationCommentMining({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        miner: draftWriter?.mineCommentRuleSuggestions ? (req) => draftWriter.mineCommentRuleSuggestions!(req) : null,
+        meter: aiMeter,
+        budget: draftBudget,
+      });
+      if (res.suggestionsCreated > 0) {
+        console.log(`[inbox-comment-mining] scanned ${res.orgsScanned} org(s), proposed ${res.suggestionsCreated} comment rule suggestion(s)`);
+      }
+    }),
+  );
+  await boss.schedule(QUEUES.conversationCommentMine, '0 7 * * 1', null, {
+    tz: RETENTION_TZ,
+    missed: 'once',
+    expireInSeconds: 1800,
+  });
+
   // The AI coworker's campaign drafts (ads W1b, #2295): the model reads a member's brief and a system command records the draft. Only where an AI endpoint is
   // configured; elsewhere a request is settled as none by the relay below.
   const adsWriter = deps.adsCampaignWriter;
@@ -5371,6 +5431,32 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
   const securityTimer = setInterval(() => void securitySweep(), SECURITY_SWEEP_MS);
   void securitySweep();
+
+  // Signed idempotent AI overage batch reporter (#12738 Slice 1B): active ONLY when BILLING_USAGE_REPORT_URL is set.
+  let reportingOverage = false;
+  const billingOverageConfig = deps.aiPrice?.billingUsageReport;
+  const billingOverageSweep = async () => {
+    if (!billingOverageConfig || reportingOverage) return;
+    reportingOverage = true;
+    try {
+      const done = await sweepBillingOverageReports({
+        workerDb: deps.workerDb,
+        runtime: deps.runtime,
+        config: billingOverageConfig,
+      });
+      if (done.eventsReported > 0) {
+        console.log(`[billing-overage] reported ${done.eventsReported} event(s) across ${done.orgsProcessed} org(s)`);
+      }
+    } catch (error) {
+      console.error('[billing-overage] sweep error', error instanceof Error ? error.name : 'unknown');
+    } finally {
+      reportingOverage = false;
+    }
+  };
+  const billingOverageTimer = billingOverageConfig
+    ? setInterval(() => void billingOverageSweep(), BILLING_OVERAGE_SWEEP_MS)
+    : null;
+  if (billingOverageTimer) void billingOverageSweep();
 
   // Missing-invoice reminders (#669): every 15 minutes, the orgs whose monthly reminder is due.
   let remindingInvoices = false;
@@ -8008,6 +8094,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (nativePushTimer) clearInterval(nativePushTimer);
     clearInterval(mcpEngageReadsNoticeTimer);
     clearInterval(securityTimer);
+    if (billingOverageTimer) clearInterval(billingOverageTimer);
     if (closingTimer) clearInterval(closingTimer);
     if (documentRequestReminderTimer) clearInterval(documentRequestReminderTimer);
     if (reportTimer) clearInterval(reportTimer);

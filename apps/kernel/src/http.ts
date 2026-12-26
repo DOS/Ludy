@@ -46,6 +46,7 @@ import {
   extractReferralCodeFromUrl,
   extractUtmFromUrl,
   mergePublicUtm,
+  sanitizeAffiliateCode,
   sanitizePublicUtmPayload,
   sanitizeReferralCode,
   SIGN_PAGE_PATH,
@@ -803,6 +804,8 @@ import {
 import { STATUS_PAGE_CSP, readStatusFile, renderStatusPage, statusView, type ProbeStatus } from './status-page.ts';
 import { AUTH_MAIL_TEMPLATE_CSP, AUTH_MAIL_TEMPLATE_ROUTE, renderAuthMailTemplate } from './auth-mail-templates.ts';
 import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
+import { decodeAvatarDataUrl, fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
+import { OAuthPendingSelectionStore } from './oauth-pending-selection.ts';
 import { opsAlert } from './ops-alert.ts';
 import { campaignQrTarget, CAMPAIGN_QR_HITS_PER_MINUTE } from './campaign-qr-link.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
@@ -1979,10 +1982,13 @@ export function createHttpApp(deps: HttpDeps) {
     const broker = deps.broker ?? deps.channels?.broker;
     return broker && broker.id !== 'none' ? broker : createCredentialBroker(config);
   })();
+  // The account selections of multi-account OAuth grants (#9012), shared by the RPC calls that make and use them and by the route below that shows their pictures (#12694).
+  const oauthPendingSelections = deps.channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(deps.channels?.connectClock ? { now: deps.channels.connectClock } : {});
+  const rpcChannels = deps.channels ? { ...deps.channels, oauthPendingSelections } : undefined;
   const rpc = createRpcHandler(
     runtime,
     deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined,
-    deps.channels,
+    rpcChannels,
     deps.socialWriter,
     deps.taxLookup,
     drafts,
@@ -9108,6 +9114,7 @@ export function createHttpApp(deps: HttpDeps) {
         const waitlistSubmitted = c.req.query('waitlist') === '1';
         const referrerHost = extractReferrerHost(c.req.header('referer'));
         const referralCode = sanitizeReferralCode(c.req.query('ref'));
+        const affiliateCode = sanitizeAffiliateCode(c.req.query('ctv'));
         return c.html(
           renderLandingPage(slug, view, config.BRAND_NAME, {
             submitted,
@@ -9115,6 +9122,7 @@ export function createHttpApp(deps: HttpDeps) {
             utms,
             referrerHost,
             referralCode,
+            affiliateCode,
             turnstileSiteKey: landingTurnstileSiteKey,
           }),
           200,
@@ -9388,6 +9396,12 @@ export function createHttpApp(deps: HttpDeps) {
             : typeof normalized.ref === 'string'
               ? normalized.ref
               : undefined;
+        const affiliateCode =
+          typeof normalized.affiliateCode === 'string'
+            ? normalized.affiliateCode
+            : typeof normalized.ctv === 'string'
+              ? normalized.ctv
+              : undefined;
         try {
           const preview = await landingPagePromoPreview(runtime, slug, {
             items: normalized.items,
@@ -9411,6 +9425,7 @@ export function createHttpApp(deps: HttpDeps) {
               utms: safeUtms,
               referrerHost,
               referralCode,
+              affiliateCode,
               turnstileSiteKey: landingTurnstileSiteKey,
             }),
             200,
@@ -9453,6 +9468,7 @@ export function createHttpApp(deps: HttpDeps) {
                     utms: safeUtms,
                     referrerHost,
                     referralCode,
+                    affiliateCode,
                   }, normalized)
               : null,
             message,
@@ -9552,6 +9568,19 @@ export function createHttpApp(deps: HttpDeps) {
             : typeof payloadObj.ref === 'string'
               ? payloadObj.ref
               : undefined;
+        const checkoutAffiliateCode =
+          typeof payloadObj.affiliateCode === 'string'
+            ? payloadObj.affiliateCode
+            : typeof payloadObj.ctv === 'string'
+              ? payloadObj.ctv
+              : sanitizeAffiliateCode(c.req.query('ctv')) ?? undefined;
+        if (
+          checkoutAffiliateCode &&
+          (typeof payloadObj.affiliateCode !== 'string' || !payloadObj.affiliateCode.trim()) &&
+          (typeof payloadObj.ctv !== 'string' || !payloadObj.ctv.trim())
+        ) {
+          payloadObj.affiliateCode = checkoutAffiliateCode;
+        }
         if (landingTurnstile) {
           const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
           const verified = typeof turnstileToken === 'string' && (await landingTurnstile(turnstileToken, ip));
@@ -9569,6 +9598,7 @@ export function createHttpApp(deps: HttpDeps) {
                       utms: safeUtms,
                       referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                       referralCode: checkoutReferralCode,
+                      affiliateCode: checkoutAffiliateCode,
                     }, payloadObj)
                 : null,
               message,
@@ -9652,6 +9682,7 @@ export function createHttpApp(deps: HttpDeps) {
                     utms: safeUtms,
                     referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                     referralCode: checkoutReferralCode,
+                    affiliateCode: checkoutAffiliateCode,
                   }, payloadObj)
               : null,
             message,
@@ -11609,6 +11640,39 @@ export function createHttpApp(deps: HttpDeps) {
       }
       const bytes = await readVerified(store, ref);
       return new Response(body(bytes), { headers: responseHeaders });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // The picture of an account waiting to be picked after a multi-account OAuth grant (#12694), for the member who made the grant, in its
+  // org, while the selection is open. The browser never gets the platform's address (img-src allows no other host): the server downloads
+  // the picture through the guarded avatar fetcher and answers verified raster bytes. Every other case is the same 404.
+  app.get('/api/channels/oauth-selections/:selectionId/accounts/:externalAccountId/avatar', async (c) => {
+    try {
+      const user = c.get('user');
+      const { orgId, role } = await resolveMembership(runtime, user, readOrgHeader(c));
+      if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được kênh');
+      // Enforce org-scoped session revocation (ADR-0028 §4) before reading in-memory selection state.
+      await runtime.query(STREAM_CHECK_QUERY, {}, { actor: actorOf(user), orgId });
+      const selectionId = c.req.param('selectionId');
+      const dataUrl = UUID_TEXT.test(selectionId)
+        ? await oauthPendingSelections.avatar(
+            { selectionId: selectionId.toLowerCase(), orgId, userId: user.userId, externalAccountId: c.req.param('externalAccountId') },
+            deps.channels?.fetchChannelAvatar ?? fetchChannelAvatarDataUrl,
+          )
+        : null;
+      const picture = dataUrl === null ? null : decodeAvatarDataUrl(dataUrl);
+      if (!picture) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy ảnh đại diện');
+      return new Response(body(picture.bytes), {
+        headers: {
+          'content-type': picture.contentType,
+          'cache-control': 'private, max-age=300',
+          vary: 'Origin, Authorization, X-Ludy-Org',
+          'content-security-policy': "default-src 'none'; sandbox",
+          'x-content-type-options': 'nosniff',
+        },
+      });
     } catch (error) {
       return problem(c, error);
     }

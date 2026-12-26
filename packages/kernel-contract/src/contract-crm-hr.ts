@@ -1,6 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import {
+  zAffiliateAttributeOrderInput,
+  zAffiliateAttributeOrderResult,
+  zAffiliateMonthlyStatementInput,
+  zAffiliateMonthlyStatementResult,
+  zAffiliatePartnerDetail,
+  zAffiliatePartnerGetInput,
+  zAffiliatePartnerListInput,
+  zAffiliatePartnerListResult,
+  zAffiliatePartnerRegisterInput,
+  zAffiliatePartnerSetStatusInput,
+  zAffiliatePartnerUpdateInput,
+  zAffiliatePartnerView,
+  zAffiliatePromoKitDraftInput,
+  zAffiliatePromoKitDraftResult,
+  zAffiliateSendSettlementNoticeInput,
+  zAffiliateSendSettlementNoticeResult,
+  zAffiliateSettleMonthInput,
+  zAffiliateSettleMonthResult,
+  zAffiliateSettlementDraftInput,
+  zAffiliateSettlementDraftResult,
+  zAffiliateStatementCsvInput,
+  zAffiliateStatementCsvResult,
+} from './crm-affiliates.ts';
+import {
   zRestockWaitlistCancelInput,
   zRestockWaitlistCancelResult,
   zRestockWaitlistDraftNoticeInput,
@@ -418,6 +442,22 @@ import {
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
 import {
+  zLifecycleDueListInput,
+  zLifecycleDueListResult,
+  zLifecycleEnrollSequenceInput,
+  zLifecycleEnrollSequenceResult,
+  zLifecycleIssueVoucherInput,
+  zLifecycleIssueVoucherResult,
+  zLifecycleSendReminderInput,
+  zLifecycleSendReminderResult,
+  zLifecycleSnoozeInput,
+  zLifecycleSnoozeResult,
+  zLifecycleSuggestBirthdayCampaignInput,
+  zLifecycleSuggestBirthdayCampaignResult,
+  zLifecycleSuggestMessageInput,
+  zLifecycleSuggestMessageResult,
+} from './crm-lifecycle.ts';
+import {
   zLoyaltyCampaignSuggestInput,
   zLoyaltyCampaignSuggestOutput,
   zLoyaltyMessageSuggestInput,
@@ -608,6 +648,8 @@ import {
   zQuoteLinkRevoked,
   zQuoteListQuery,
   zQuotePage,
+  zQuoteDiscountDecide,
+  zQuoteDiscountRequest,
   zQuoteRef,
   zQuoteSave,
   zQuoteSend,
@@ -1971,6 +2013,9 @@ export const crmContract = {
     removePromo: oc.input(zQuoteRemovePromo).output(zQuote),
     deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
     send: oc.input(zQuoteSend).output(zQuoteSent),
+    // The approval of a discount above the org's threshold (#11936): a member asks, an owner or an admin decides.
+    requestDiscountApproval: oc.input(zQuoteDiscountRequest).output(zQuote),
+    decideDiscount: oc.input(zQuoteDiscountDecide).output(zQuote),
     createLink: oc.input(zQuoteRef).output(zQuoteLinkCreated),
     revokeLink: oc.input(zQuoteLinkRevoke).output(zQuoteLinkRevoked),
     liveLinks: oc.input(z.strictObject({})).output(z.array(zQuoteLinkLive)),
@@ -2109,6 +2154,31 @@ export const crmContract = {
     draftExpiryReminder: oc.input(zGiftCardExpiryDraftInput).output(zGiftCardExpiryDraftResult),
     sendExpiryReminder: oc.input(zGiftCardSendExpiryReminderInput).output(zGiftCardSendExpiryReminderResult),
     draftPromoCopy: oc.input(zGiftCardPromoDraftInput).output(zGiftCardPromoDraftResult),
+  },
+  // Customer Birthday Perks and Product Consumable Reorder Cadence (#12846, Wave I2).
+  lifecycle: {
+    dueList: oc.input(zLifecycleDueListInput).output(zLifecycleDueListResult),
+    issueVoucher: oc.input(zLifecycleIssueVoucherInput).output(zLifecycleIssueVoucherResult),
+    enrollSequence: oc.input(zLifecycleEnrollSequenceInput).output(zLifecycleEnrollSequenceResult),
+    snooze: oc.input(zLifecycleSnoozeInput).output(zLifecycleSnoozeResult),
+    sendReminder: oc.input(zLifecycleSendReminderInput).output(zLifecycleSendReminderResult),
+    suggestMessage: oc.input(zLifecycleSuggestMessageInput).output(zLifecycleSuggestMessageResult),
+    suggestBirthdayCampaign: oc.input(zLifecycleSuggestBirthdayCampaignInput).output(zLifecycleSuggestBirthdayCampaignResult),
+  },
+  // External Collaborator (CTV / KOC) Affiliate Tracking Links & Monthly Commission Statements (#12847, Wave I3).
+  affiliates: {
+    partnerList: oc.input(zAffiliatePartnerListInput).output(zAffiliatePartnerListResult),
+    partnerGet: oc.input(zAffiliatePartnerGetInput).output(zAffiliatePartnerDetail),
+    partnerRegister: oc.input(zAffiliatePartnerRegisterInput).output(zAffiliatePartnerView),
+    partnerUpdate: oc.input(zAffiliatePartnerUpdateInput).output(zAffiliatePartnerView),
+    partnerSetStatus: oc.input(zAffiliatePartnerSetStatusInput).output(zAffiliatePartnerView),
+    attributeOrder: oc.input(zAffiliateAttributeOrderInput).output(zAffiliateAttributeOrderResult),
+    monthlyStatement: oc.input(zAffiliateMonthlyStatementInput).output(zAffiliateMonthlyStatementResult),
+    settleMonth: oc.input(zAffiliateSettleMonthInput).output(zAffiliateSettleMonthResult),
+    statementCsv: oc.input(zAffiliateStatementCsvInput).output(zAffiliateStatementCsvResult),
+    draftPromoKit: oc.input(zAffiliatePromoKitDraftInput).output(zAffiliatePromoKitDraftResult),
+    draftSettlementNotice: oc.input(zAffiliateSettlementDraftInput).output(zAffiliateSettlementDraftResult),
+    sendSettlementNotice: oc.input(zAffiliateSendSettlementNoticeInput).output(zAffiliateSendSettlementNoticeResult),
   },
   // Restock waitlist for sold-out mini-catalog items (#12849, Wave I5).
   restockWaitlist: {

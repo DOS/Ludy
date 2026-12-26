@@ -24,7 +24,7 @@ import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
-import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, stripeBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
@@ -32,6 +32,7 @@ import { listeningHookKeyHash } from './social-listening-webhook.ts';
 import { runSocialListeningAiTriage } from './social-listening-ai.ts';
 import { runInboxWorkloadDigestAi } from './inbox-routing-ai.ts';
 import { runConversationFaqMiningForOrg } from './inbox-faq-mining.ts';
+import { runConversationCommentMiningForOrg } from './inbox-comment-mining.ts';
 import { getRuntimeExtractClient, runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
@@ -58,6 +59,7 @@ import {
   assertSignCaProviderAllowed,
   buildDeterministicSealExplanation,
   buildDeterministicStarterVariables,
+  classifyVietnamTaxStatus,
   getVnSmeStarterTemplate,
   neutralizeContractInputText,
   normalizeCatalogBaseUrl,
@@ -67,7 +69,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignCounterpartyMstLookupResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -168,6 +170,8 @@ import {
   type InboxBottleneckDigestInput,
   type InboxFaqMiningCheckResult,
   type InboxFaqMiningInput,
+  type InboxCommentMiningCheckResult,
+  type InboxCommentMiningInput,
   type SocialWriter,
   type WriterChannel,
 } from '@ludy/agent';
@@ -534,6 +538,11 @@ import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
+import {
+  lifecycleAi,
+  suggestLifecycleBirthdayCampaignForOrg,
+  suggestLifecycleMessageForParty,
+} from './lifecycle-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
 import { crmCustomFieldsAi, suggestCrmCustomFieldsWithDy } from './crm-custom-fields-ai.ts';
 import type { AttributionBriefSourceOutput, CrmCustomFieldSuggestSource, PromoAiStatusResult } from '@ludy/mod-crm';
@@ -702,6 +711,7 @@ import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booki
 import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
 import { draftGroupSessionPromo, draftGroupSessionWaitlistOffer, groupSessionAi } from './group-session-ai.ts';
 import { draftGiftCardExpiryReminder, draftGiftCardPromoCopy, giftCardAi } from './gift-card-ai.ts';
+import { affiliateAi, draftAffiliatePromoKit, draftAffiliateSettlementNotice } from './affiliate-ai.ts';
 import { draftRestockWaitlistNotice, restockWaitlistAi } from './restock-waitlist-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
@@ -1038,6 +1048,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     analyzeInboxBottlenecks?: (input: InboxBottleneckDigestInput) => Promise<InboxBottleneckDigestCheckResult>;
     // Uy/Dy weekly repeated-question FAQ mining refiner (#12306, Wave E4).
     mineFaqSuggestions?: (input: InboxFaqMiningInput) => Promise<InboxFaqMiningCheckResult>;
+    // Dy weekly uncaptured comment-to-DM rule suggestion refiner (#12845, Wave I1).
+    mineCommentRuleSuggestions?: (input: InboxCommentMiningInput) => Promise<InboxCommentMiningCheckResult>;
     // Uy's campaign landing page copy draft (#12123), through the same endpoint and budget meter.
     draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
     // Uy's grounded offer & FAQ copy draft for landing page mini-catalog (#12504, Wave G1).
@@ -1506,7 +1518,7 @@ async function connectSocialEntries(
   connector: OAuthConnector,
   orgId: string,
   actor: UserActor,
-  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount; avatarUrl?: string }[],
+  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount; avatarUrl?: string; avatarDataUrl?: string }[],
   avatarSync?: { enabled: boolean; fetch: (url: string) => Promise<string | null> },
 ): Promise<{ connections: { connectionId: string; displayName: string; reconnected: boolean }[]; failed: { displayName: string; code: string }[] }> {
   const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
@@ -1523,9 +1535,10 @@ async function connectSocialEntries(
           console.warn('[channels] OAuth webhook subscribe failed', err instanceof Error ? err.name : typeof err);
         }
       }
-      if (avatarSync?.enabled && entry.avatarUrl && connections.length < 10) {
+      // A picture the account picker already loaded is stored as it is (#12694); only a missing one is downloaded, for the first ten.
+      if (avatarSync?.enabled && (entry.avatarDataUrl || (entry.avatarUrl && connections.length < 10))) {
         try {
-          const avatarDataUrl = await avatarSync.fetch(entry.avatarUrl);
+          const avatarDataUrl = entry.avatarDataUrl ?? (entry.avatarUrl ? await avatarSync.fetch(entry.avatarUrl) : null);
           if (avatarDataUrl) {
             await runtime.execute(
               'social.channel.set_avatar',
@@ -2407,6 +2420,36 @@ export function createRpcHandler(
             : {}),
           ...(conversationReader.giftCardPromoWords
             ? { giftCardPromoWords: conversationReader.giftCardPromoWords.bind(conversationReader) }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const affiliateCoworker = affiliateAi(
+    conversationReader?.affiliatePromoKitWords || conversationReader?.affiliateSettlementWords
+      ? {
+          ...(conversationReader.affiliatePromoKitWords
+            ? { affiliatePromoKitWords: conversationReader.affiliatePromoKitWords.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.affiliateSettlementWords
+            ? { affiliateSettlementWords: conversationReader.affiliateSettlementWords.bind(conversationReader) }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const lifecycleCoworker = lifecycleAi(
+    conversationReader?.lifecycleMessageWords || conversationReader?.lifecycleBirthdayCampaignWords
+      ? {
+          ...(conversationReader.lifecycleMessageWords
+            ? { lifecycleMessageWords: conversationReader.lifecycleMessageWords.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.lifecycleBirthdayCampaignWords
+            ? {
+                lifecycleBirthdayCampaignWords: conversationReader.lifecycleBirthdayCampaignWords.bind(
+                  conversationReader,
+                ),
+              }
             : {}),
         }
       : null,
@@ -6973,6 +7016,55 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => draftGiftCardPromoCopy(runtime, giftCardCoworker, orgId, actor, input)),
         ),
       },
+      affiliates: {
+        partnerList: os.crm.affiliates.partnerList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.partner_list', input, { actor, orgId })),
+        ),
+        partnerGet: os.crm.affiliates.partnerGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.partner_get', input, { actor, orgId })),
+        ),
+        partnerRegister: os.crm.affiliates.partnerRegister.handler(crmCommand('crm.affiliate.partner_register')),
+        partnerUpdate: os.crm.affiliates.partnerUpdate.handler(crmCommand('crm.affiliate.partner_update')),
+        partnerSetStatus: os.crm.affiliates.partnerSetStatus.handler(crmCommand('crm.affiliate.partner_set_status')),
+        attributeOrder: os.crm.affiliates.attributeOrder.handler(crmCommand('crm.affiliate.attribute_order')),
+        monthlyStatement: os.crm.affiliates.monthlyStatement.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.monthly_statement', input, { actor, orgId })),
+        ),
+        settleMonth: os.crm.affiliates.settleMonth.handler(crmCommand('crm.affiliate.settle_month')),
+        statementCsv: os.crm.affiliates.statementCsv.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.statement_csv', input, { actor, orgId })),
+        ),
+        draftPromoKit: os.crm.affiliates.draftPromoKit.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftAffiliatePromoKit(runtime, affiliateCoworker, orgId, actor, input)),
+        ),
+        draftSettlementNotice: os.crm.affiliates.draftSettlementNotice.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            draftAffiliateSettlementNotice(runtime, affiliateCoworker, orgId, actor, input),
+          ),
+        ),
+        sendSettlementNotice: os.crm.affiliates.sendSettlementNotice.handler(
+          crmCommand('crm.affiliate.send_settlement_notice'),
+        ),
+      },
+      lifecycle: {
+        dueList: os.crm.lifecycle.dueList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.lifecycle.due_list', input, { actor, orgId })),
+        ),
+        issueVoucher: os.crm.lifecycle.issueVoucher.handler(crmCommand('crm.lifecycle.issue_voucher')),
+        enrollSequence: os.crm.lifecycle.enrollSequence.handler(crmCommand('crm.lifecycle.enroll_sequence')),
+        snooze: os.crm.lifecycle.snooze.handler(crmCommand('crm.lifecycle.snooze')),
+        sendReminder: os.crm.lifecycle.sendReminder.handler(crmCommand('crm.lifecycle.send_reminder')),
+        suggestMessage: os.crm.lifecycle.suggestMessage.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            suggestLifecycleMessageForParty(runtime, lifecycleCoworker, orgId, actor, input),
+          ),
+        ),
+        suggestBirthdayCampaign: os.crm.lifecycle.suggestBirthdayCampaign.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            suggestLifecycleBirthdayCampaignForOrg(runtime, lifecycleCoworker, orgId, actor, input),
+          ),
+        ),
+      },
       restockWaitlist: {
         list: os.crm.restockWaitlist.list.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.restock_waitlist.list', input, { actor, orgId })),
@@ -7167,6 +7259,8 @@ export function createRpcHandler(
         decline: os.crm.quotes.decline.handler(crmCommand('crm.quote.decline')),
         confirmPayment: os.crm.quotes.confirmPayment.handler(crmCommand('crm.quote.confirm_payment')),
         dismissPaymentProposal: os.crm.quotes.dismissPaymentProposal.handler(crmCommand('crm.quote.dismiss_payment_proposal')),
+        requestDiscountApproval: os.crm.quotes.requestDiscountApproval.handler(crmCommand('crm.quote.request_discount_approval')),
+        decideDiscount: os.crm.quotes.decideDiscount.handler(crmCommand('crm.quote.decide_discount')),
         syncPaymentMatches: os.crm.quotes.syncPaymentMatches.handler(crmCommand('crm.quote.sync_payment_matches')),
         setSetting: os.crm.quotes.setSetting.handler(crmCommand('crm.quote_setting.set')),
         setLogo: os.crm.quotes.setLogo.handler(crmCommand('crm.quote_setting.logo_set')),
@@ -9860,6 +9954,7 @@ export function createRpcHandler(
                 alreadyConnected: existingIds.has(a.externalAccountId),
                 ...(a.hasPaymentMethod !== undefined ? { hasPaymentMethod: a.hasPaymentMethod } : {}),
                 ...(a.billingWarning ? { billingWarning: a.billingWarning } : {}),
+                ...(a.avatarUrl ? { hasAvatar: true } : {}),
               })),
               connections: [],
               failed: skippedNotReadReady,
@@ -9916,6 +10011,7 @@ export function createRpcHandler(
               ...(pending.placeId ? { placeId: pending.placeId } : {}),
             }),
             ...(pending.avatarUrl ? { avatarUrl: pending.avatarUrl } : {}),
+            ...(pending.avatarDataUrl ? { avatarDataUrl: pending.avatarDataUrl } : {}),
           }));
           const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries, {
             enabled: social,
@@ -10825,6 +10921,34 @@ export function createRpcHandler(
       ),
       approveFaqSuggestion: os.conversations.approveFaqSuggestion.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_suggestion_approve', input, { actor, orgId }))),
       dismissFaqSuggestion: os.conversations.dismissFaqSuggestion.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_suggestion_dismiss', input, { actor, orgId }))),
+      commentSettings: os.conversations.commentSettings.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_settings', {}, { actor, orgId }))),
+      setCommentSettings: os.conversations.setCommentSettings.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_settings_set', input, { actor, orgId }))),
+      commentRules: os.conversations.commentRules.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_rules', {}, { actor, orgId }))),
+      createCommentRule: os.conversations.createCommentRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_rule_create', input, { actor, orgId }))),
+      updateCommentRule: os.conversations.updateCommentRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_rule_update', input, { actor, orgId }))),
+      approveCommentRule: os.conversations.approveCommentRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_rule_approve', input, { actor, orgId }))),
+      deleteCommentRule: os.conversations.deleteCommentRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_rule_delete', input, { actor, orgId }))),
+      commentLinkTargets: os.conversations.commentLinkTargets.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_link_targets', {}, { actor, orgId }))),
+      testCommentMatch: os.conversations.testCommentMatch.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_test_match', input, { actor, orgId }))),
+      commentLogs: os.conversations.commentLogs.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_logs', input, { actor, orgId }))),
+      decideCommentLead: os.conversations.decideCommentLead.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_lead_decide', input, { actor, orgId }))),
+      commentOptOuts: os.conversations.commentOptOuts.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_opt_outs', {}, { actor, orgId }))),
+      removeCommentOptOut: os.conversations.removeCommentOptOut.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_opt_out_remove', input, { actor, orgId }))),
+      commentSuggestions: os.conversations.commentSuggestions.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_suggestions', {}, { actor, orgId }))),
+      mineCommentSuggestions: os.conversations.mineCommentSuggestions.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          runConversationCommentMiningForOrg({
+            runtime,
+            orgId,
+            actor,
+            days: input.days ?? 14,
+            miner: socialWriter?.mineCommentRuleSuggestions ?? null,
+            budget: drafts,
+          }),
+        ),
+      ),
+      approveCommentSuggestion: os.conversations.approveCommentSuggestion.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_suggestion_approve', input, { actor, orgId }))),
+      dismissCommentSuggestion: os.conversations.dismissCommentSuggestion.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_suggestion_dismiss', input, { actor, orgId }))),
       sandboxComment: os.conversations.sandboxComment.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           if (!channels?.sandbox) throw new DomainError('CHANNEL_PROVIDER_DISABLED', 404, 'Kênh thử nghiệm (sandbox) chưa được bật');
@@ -12354,6 +12478,9 @@ export function createRpcHandler(
       batchCancel: os.disbursement.batchCancel.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.cancel', input, { actor, orgId })),
       ),
+      suggestBatch: os.disbursement.suggestBatch.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.suggest_batch', input ?? {}, { actor, orgId })),
+      ),
     },
     paymentCollection: {
       createIntent: os.paymentCollection.createIntent.handler(({ context, input }) =>
@@ -13722,6 +13849,11 @@ export function createRpcHandler(
           );
         }),
       ),
+      depreciationPreflight: os.fixedAssets.depreciationPreflight.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query('finance.fixed_assets.depreciation_preflight', input ?? {}, { actor, orgId }),
+        ),
+      ),
     },
     bookEntities: {
       list: os.bookEntities.list.handler(({ context }) =>
@@ -14135,6 +14267,12 @@ export function createRpcHandler(
           });
           const wiseProfileId = listed[0]?.externalAccountId.split(':')[0] ?? '';
           if (!wiseProfileId) throw new DomainError('BANK_FEED_WISE_NO_ACCOUNT', 422, 'Mã API Wise này chưa có số dư tiền tệ nào đang hoạt động');
+          // Probe one statement window at connect time so SCA-locked tokens fail fast (#12927).
+          if (provider.check) {
+            await provider.check(secret).catch((error: unknown) => {
+              throw globalBankFeedConnectError('Wise Business', error);
+            });
+          }
           const externalAccountId = `wise-${wiseProfileId}`;
           const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
           const command: ChannelConnectInput = {
@@ -14163,15 +14301,23 @@ export function createRpcHandler(
           const own = globalBankConnectsPerOrg.take(orgId);
           const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
           if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
-          const provider = hosted.bank_stripe as BankFeedProvider;
-          const secret = JSON.stringify({ apiToken: input.apiToken });
+          const provider = hosted.bank_stripe as ReturnType<typeof stripeBankFeed>;
+          const probeSecret = JSON.stringify({ apiToken: input.apiToken });
+          let stripeAccountId: string;
+          try {
+            stripeAccountId = await provider.accountId(probeSecret);
+          } catch (error) {
+            throw globalBankFeedConnectError('Stripe', error);
+          }
+          const secret = JSON.stringify({ apiToken: input.apiToken, accountId: stripeAccountId });
           try {
             await (provider.check ? provider.check(secret) : provider.accounts(secret));
           } catch (error) {
             throw globalBankFeedConnectError('Stripe', error);
           }
           const stripeMode = input.apiToken.startsWith('rk_live_') ? 'live' : 'test';
-          const externalAccountId = `stripe-${stripeMode}-${createHash('sha256').update(input.apiToken).digest('hex').slice(0, 16)}`;
+          // Key the connection by the Stripe account id (and live/test mode) rather than key hash (#12927).
+          const externalAccountId = `stripe-${stripeMode}-${stripeAccountId}`;
           const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
           const command: ChannelConnectInput = {
             provider: provider.id,
@@ -20958,6 +21104,137 @@ export function createRpcHandler(
               titleOverride: input.titleOverride,
               idempotencyKey: input.idempotencyKey,
             });
+          }),
+        ),
+      },
+      counterparty: {
+        lookup_mst: os.sign.counterparty.lookup_mst.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            const adapter = getPartyTaxLookupAdapter(runtime);
+            const provider = adapter?.provider ?? offTaxLookupProvider;
+            const limiter = adapter?.limiter ?? defaultTaxLookupLimiter;
+
+            // 1. Short read tx: enforces org_app_on('sign'), PDPL 12-digit CCCD guard,
+            // first-party crm.party + confirmed ludy_sign history, and fresh tax_lookup_cache.
+            const local = await runtime.query<SignCounterpartyMstLookupResult>(
+              'sign.counterparty.lookup_mst',
+              { taxCode: input.taxCode, deploymentExternalEnabled: provider.id !== 'off' },
+              { actor, orgId },
+            );
+
+            if (
+              local.found ||
+              local.source === 'tax_cache' ||
+              !local.externalLookupAvailable ||
+              local.externalLookupNote !== null
+            ) {
+              return local;
+            }
+
+            // 2. External HTTPS lookup outside any PostgreSQL transaction.
+            const backoff = limiter.isBackedOff();
+            if (backoff.backedOff) {
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: 'unavailable',
+              };
+            }
+
+            const acquired = limiter.tryAcquire(orgId, actor.userId);
+            if (!acquired.ok) {
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: acquired.scope === 'backoff' ? 'unavailable' : 'rate_limited',
+              };
+            }
+
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), TAX_LOOKUP_TIMEOUT_MS);
+            let answer: TaxLookupResult;
+            try {
+              answer = await provider.lookup(local.normalizedTaxCode, controller.signal);
+            } catch (error) {
+              if (error instanceof DomainError) throw error;
+              if (error instanceof TaxLookupUpstreamError && error.kind === 'rate_limited') {
+                limiter.triggerBackoff(
+                  error.retryAfterSeconds !== undefined ? error.retryAfterSeconds * 1000 : undefined,
+                );
+              }
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: 'unavailable',
+              };
+            } finally {
+              clearTimeout(timer);
+            }
+
+            const household = isHouseholdTaxLookupResult(answer);
+            const orgPercent = Math.round((acquired.orgDailyCount / acquired.orgDailyLimit) * 100);
+            const effectivePercent = Math.max(orgPercent, answer.quotaUsedPercent ?? 0);
+            const quotaWarning = effectivePercent >= TAX_LOOKUP_QUOTA_WARN_PERCENT;
+            if (quotaWarning && limiter.shouldEmitQuotaWarning(orgId)) {
+              adapter?.onQuotaWarning?.({ orgId, provider: provider.id, usedPercent: effectivePercent });
+            }
+
+            // 3. Short write + metadata-only audit tx via kernel.party.tax_lookup.
+            const recorded = await runtime.execute<PartyTaxLookupResult>(
+              'kernel.party.tax_lookup',
+              {
+                mode: 'miss',
+                taxCode: local.normalizedTaxCode,
+                provider: provider.id,
+                found: answer.found,
+                name: answer.name,
+                address: answer.address,
+                statusText: answer.statusText,
+                source: answer.source,
+                household,
+                quotaWarning,
+              },
+              { actor, orgId },
+            );
+
+            if (recorded.household) {
+              return {
+                ...local,
+                found: false,
+                source: 'none',
+                externalLookupAttempted: true,
+                externalLookupNote: 'household_skipped',
+              };
+            }
+
+            const fetchedAt = new Date().toISOString();
+            if (!recorded.found || !recorded.name) {
+              return {
+                ...local,
+                found: false,
+                source: 'tax_registry',
+                externalLookupAttempted: true,
+                externalLookupNote: null,
+                fetchedAt,
+              };
+            }
+
+            const classified = classifyVietnamTaxStatus(recorded.statusText);
+            return {
+              found: true,
+              normalizedTaxCode: local.normalizedTaxCode,
+              codeKind: local.codeKind,
+              source: 'tax_registry',
+              legalName: recorded.name,
+              address: recorded.address,
+              taxStatus: classified.taxStatus,
+              taxStatusText: recorded.statusText,
+              inactiveWarning: classified.inactiveWarning,
+              externalLookupAvailable: true,
+              externalLookupAttempted: true,
+              externalLookupNote: null,
+              fetchedAt,
+            };
           }),
         ),
       },

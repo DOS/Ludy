@@ -539,6 +539,14 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_social_marketing_campaigns.sql',
       // #12946 (Wave 26-1 Tingee supplier batch payout): org_purge restates the full table list adding the 6 ludy_finance.disbursement_* tables ahead of supplier_payment, preserving the meetings translation policy intact.
       'ludy_finance_supplier_disbursement.sql',
+      // #12738 (Slice 1B open-core AiMeter commercial overage): org_purge restates the full table list adding ludy_kernel.ai_overage_event in v_kernel_first ahead of ludy_kernel.ai_step, preserving the meetings translation policy intact.
+      'ludy_kernel_billing_ai_overage.sql',
+      // #12847 (Wave I3 external CTV / KOC affiliate tracking links & monthly commission statements): org_purge restates the full table list adding ludy_crm.affiliate_commission_ledger and ludy_crm.affiliate_partner ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
+      'ludy_crm_affiliate_ctv_commissions.sql',
+      // #12846 (Wave I2 customer birthday perks and product consumable reorder cadence): org_purge restates the full table list adding ludy_crm.lifecycle_reminder ahead of ludy_crm.party_profile, preserving the meetings translation policy intact.
+      'ludy_crm_birthday_reorder_cadence.sql',
+      // #12845 (Wave I1 comment anti-sniping auto-hide & keyword comment-to-DM funnel): org_purge restates the full table list adding ludy_kernel.conversation_comment_log, conversation_comment_suggestion, conversation_comment_opt_out, and conversation_comment_rule ahead of conversation_message/conversation_identity/conversation, preserving the meetings translation policy intact.
+      'ludy_kernel_conversation_comment_automation.sql',
       // #12849 (Wave I5 flash sales & restock waitlist): org_purge restates the full table list adding ludy_crm.restock_waitlist ahead of landing_page_catalog_item and party, preserving the meetings translation policy intact.
       'ludy_social_flash_sales_restock_waitlist.sql',
     ]);

@@ -82,6 +82,11 @@ export const EXPORT_TABLES = {
   'kernel.conversation_routing_rule': { from: 'ludy_kernel.conversation_routing_rule', omit: [] },
   'kernel.conversation_faq_rule': { from: 'ludy_kernel.conversation_faq_rule', omit: [] },
   'kernel.conversation_faq_suggestion': { from: 'ludy_kernel.conversation_faq_suggestion', omit: [] },
+  // Comment anti-sniping & keyword comment-to-DM automation (#12845): rules, action ledger, Dy suggestions, and keyed-hash opt-outs (omitting deployment-keyed external_user_id_hash).
+  'kernel.conversation_comment_rule': { from: 'ludy_kernel.conversation_comment_rule', omit: [] },
+  'kernel.conversation_comment_log': { from: 'ludy_kernel.conversation_comment_log', omit: [] },
+  'kernel.conversation_comment_opt_out': { from: 'ludy_kernel.conversation_comment_opt_out', omit: ['external_user_id_hash'] },
+  'kernel.conversation_comment_suggestion': { from: 'ludy_kernel.conversation_comment_suggestion', omit: [] },
   // Cached platform avatar thumbnails (avatar_data_url, #11991) are omitted from org offboarding exports.
   'kernel.conversation_identity': { from: 'ludy_kernel.conversation_identity', omit: ['avatar_data_url'] },
   'kernel.conversation': { from: 'ludy_kernel.conversation', omit: [] },
@@ -287,6 +292,10 @@ export const EXPORT_TABLES = {
   // Digital gift cards, store credit wallets, and append-only ledger (#12629, Wave H3); token_sha256 is a public credential hash and stays out.
   'crm.gift_card': { from: 'ludy_crm.gift_card', omit: ['token_sha256'] },
   'crm.gift_card_ledger': { from: 'ludy_crm.gift_card_ledger', omit: [] },
+  // External collaborator (CTV / KOC) affiliate partners and append-only VND commission ledger (#12847, Wave I3).
+  'crm.affiliate_partner': { from: 'ludy_crm.affiliate_partner', omit: [] },
+  'crm.affiliate_commission_ledger': { from: 'ludy_crm.affiliate_commission_ledger', omit: [] },
+  'crm.lifecycle_reminder': { from: 'ludy_crm.lifecycle_reminder', omit: [] },
   // Opted-in restock waitlist entries for sold-out mini-catalog items (#12849, Wave I5): non-PII party links and consent timestamps.
   'crm.restock_waitlist': { from: 'ludy_crm.restock_waitlist', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },

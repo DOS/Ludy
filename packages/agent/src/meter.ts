@@ -59,6 +59,8 @@ export const AI_FEATURES = {
   'conversation.draft': 'conversation',
   // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.
   'conversation.faq_mining': 'conversation',
+  // Dy weekly/on-demand uncaptured high-intent comment rule suggestions (#12845, Wave I1): PII-scrubbed, phone-redacted comment clusters only, zero DB writes, tainted proposals require explicit owner/admin approval.
+  'conversation.comment_rule_suggest': 'conversation',
   // Dy's voice-note transcription and PDF/Office file summary for customer inbox attachments (#9833).
   'conversation.attachment_transcribe': 'conversation',
   'conversation.attachment_summary': 'conversation',
@@ -223,6 +225,10 @@ export const AI_FEATURES = {
   'crm.gift_card_expiry_reminder': 'crm',
   // Uy's seasonal Vietnamese digital gift-card promotional copy draft (Wave H3, #12629): told only closed occasion/locale enums (zero digits, prices, links, or PII); preset VND denominations are composed by code with deterministic AI-off fallback.
   'crm.gift_card_promo_copy': 'crm',
+  // Uy's monthly CTV / KOC affiliate promo-kit copy draft (Wave I3, #12847): told only closed locale/boolean flags (zero digits, codes, rates, links, or PII); deterministic AI-off fallback.
+  'crm.affiliate_promo_kit': 'crm',
+  // Dy's monthly CTV / KOC affiliate commission statement email lead-in and closing (Wave I3, #12847): told only closed locale/status flags (zero digits, codes, amounts, links, or PII); deterministic AI-off fallback.
+  'crm.affiliate_settlement_notice': 'crm',
   // Dy's inbox reply wording suggesting a customer's active self-service portal hub link (Wave F3, #12389): told only locale and inquiry topic categories (zero PII, messages, numbers, or URLs), with deterministic AI-off fallback.
   'crm.customer_portal_suggest': 'crm',
   // Dy's grounded R2 apology & recovery reply draft for low 1-3 star CSAT feedback (#12508, Wave G4): fenced untrusted comment, forbids inventing refunds/discounts/links, deterministic VI/EN AI-off fallback, human approves before sending.
@@ -242,6 +248,10 @@ export const AI_FEATURES = {
   'crm.referral_message_suggest': 'crm',
   // Uy's VIP referral-invite campaign draft wording (#12507, Wave G3): subject, preheader, lead-in, and closing only, told zero PII, codes, figures, or links; 100% deterministic AI-off fallback.
   'crm.referral_campaign_suggest': 'crm',
+  // Dy's 1-to-1 customer birthday perk / consumable reorder reminder wording (#12846, Wave I2): lead-in and closing only, told zero PII, voucher codes, product names, or links; 100% deterministic AI-off fallback.
+  'crm.lifecycle_message_suggest': 'crm',
+  // Uy's monthly "Sinh nhat thang N" Email / Zalo OA draft campaign wording (#12846, Wave I2): subject, preview, lead-in, CTA, and closing only, told zero PII, voucher codes, figures, or links; 100% deterministic AI-off fallback.
+  'crm.lifecycle_birthday_campaign_suggest': 'crm',
   // The sales coworker's brief before a booking linked to a deal (#3115): a short summary and 2 to 3 points to raise, written from the deal, its latest sent quote and the customer's latest words that the member may read. Every figure, date and name in it must be one of the facts' own, or the brief is refused and the person reads the facts list alone; nothing is stored or sent.
   'crm.meeting_brief': 'crm',
   // Dy's pre-meeting brief from PM1 contact facts and optionally the company's public homepage (#4992, PM2): a short summary, 2 to 3 points to raise, and up to 2 verbatim website quotes. Refused whole when ungrounded or carrying links, handles or invented names/figures; nothing from the page is stored beyond what the draft quotes.

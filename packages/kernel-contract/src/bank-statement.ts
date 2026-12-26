@@ -200,6 +200,7 @@ export type BankAccountNumberView = z.infer<typeof zBankAccountNumberView>;
 // so a transaction that comes again, from the feed or in a file, is stored once. The worker sends it
 // (finance.bank.ingest, a system command); people never do.
 export const BANK_FEED_MAX_LINES = 5000;
+export const zBankFeedCurrency = z.string().regex(/^[A-Z]{3}$/);
 export const zBankFeedLine = z.object({
   date: zLocalDate,
   description: z.string().max(1000),
@@ -207,6 +208,8 @@ export const zBankFeedLine = z.object({
   amount: zMoney,
   balance: zMoney.nullable(),
   reference: z.string().trim().min(1).max(100),
+  // ISO 4217 3-letter uppercase currency code when reported by the provider (#12927).
+  currency: zBankFeedCurrency.optional(),
 });
 export type BankFeedLine = z.infer<typeof zBankFeedLine>;
 export const zBankFeedIngest = z.strictObject({
@@ -374,6 +377,32 @@ export const zBankUnlinkVoucherResult = z.object({
 });
 export type BankUnlinkVoucherResult = z.infer<typeof zBankUnlinkVoucherResult>;
 
+export const OPEN_BANKING_MATCH_RULES = [
+  'tingee_va_intent',
+  'invoice_ref_exact',
+  'gateway_fee_split',
+  'counterparty_amount_window',
+] as const;
+export const zOpenBankingMatchRule = z.enum(OPEN_BANKING_MATCH_RULES);
+export type OpenBankingMatchRule = z.infer<typeof zOpenBankingMatchRule>;
+
+export const OPEN_BANKING_PROVIDERS = ['wise', 'stripe', 'plaid', 'gocardless', 'tingee'] as const;
+export const zOpenBankingProvider = z.enum(OPEN_BANKING_PROVIDERS);
+export type OpenBankingProvider = z.infer<typeof zOpenBankingProvider>;
+
+// Deterministic Open Banking / Tingee VA reconciliation proposal hint (#13002, Wave 27-3).
+// Strictly proposal-only: never auto-posts or bypasses human approval.
+export const zOpenBankingMatchHint = z.object({
+  rule: zOpenBankingMatchRule,
+  provider: zOpenBankingProvider.nullable(),
+  confidence: zConfidenceTier,
+  score: zConfidenceScore,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  intentId: zId.optional(),
+  daysApart: z.number().int().nonnegative().optional(),
+});
+export type OpenBankingMatchHint = z.infer<typeof zOpenBankingMatchHint>;
+
 // The báo Có or báo Nợ a statement line makes (finance.bank.line_voucher), for the voucher form: the line, the voucher's
 // fixed fields (type, date, bank account and amount follow the line) and the party suggested, if one stands out.
 // voucher is null when the line cannot make one: an amount with fractions of a dong.
@@ -403,6 +432,8 @@ export const zBankLineVoucher = z.object({
   confidenceTier: zConfidenceTier.optional(),
   confidenceScore: zConfidenceScore.optional(),
   confidenceReasons: z.array(zConfidenceReasonCode).optional(),
+  // Deterministic Open Banking & Tingee VA reconciliation proposal hint (#13002).
+  openBankingHint: zOpenBankingMatchHint.optional(),
 });
 export type BankLineVoucher = z.infer<typeof zBankLineVoucher>;
 
@@ -699,7 +730,13 @@ export type BankFeedConnectionView = z.infer<typeof zBankFeedConnectionView>;
 // The accounts a bank feed connection reaches, as the worker listed them with its credential (#2044 part 2b).
 export const BANK_FEED_MAX_ACCOUNTS = 50;
 // accountNumber: left out when the external id is the account's number (the test feed, Tingee); a string when the provider names accounts by an opaque id (SePay) and reports the number apart (digits only: record_accounts keeps it when it is 1 to 32 digits and stores anything else as '', so the id's digits are never read).
-export const zBankFeedListedAccount = z.object({ externalAccountId: z.string().trim().min(1).max(200), displayName: z.string().trim().min(1).max(200), accountNumber: z.string().trim().max(64).optional() });
+export const zBankFeedListedAccount = z.object({
+  externalAccountId: z.string().trim().min(1).max(200),
+  displayName: z.string().trim().min(1).max(200),
+  accountNumber: z.string().trim().max(64).optional(),
+  // ISO 4217 3-letter uppercase currency code of the account when reported by the provider (#12927).
+  currency: zBankFeedCurrency.nullable().optional(),
+});
 export type BankFeedListedAccount = z.infer<typeof zBankFeedListedAccount>;
 export const zBankFeedRecordAccounts = z.strictObject({ connectionId: zId, accounts: z.array(zBankFeedListedAccount).max(BANK_FEED_MAX_ACCOUNTS) });
 // One page a pull brought for a mapped account: the cursor it was pulled from (null for the first), and where the next
@@ -709,6 +746,7 @@ export const zBankFeedRecordPull = z.strictObject({
   feedAccountId: zId,
   fromCursor: z.string().min(1).max(500).nullable(),
   lines: z.array(zBankFeedLine).max(BANK_FEED_MAX_LINES),
+  removedReferences: z.array(z.string().trim().min(1).max(100)).max(BANK_FEED_MAX_LINES).optional(),
   cursor: z.string().min(1).max(500),
 });
 export type BankFeedRecordPull = z.infer<typeof zBankFeedRecordPull>;
