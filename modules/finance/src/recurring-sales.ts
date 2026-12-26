@@ -63,6 +63,7 @@ import {
   advanceRunDate,
   billingPeriodForDate,
   billingPeriodMatchesCadence,
+  cadenceMonths,
   clampDate,
   computeRecurringSalesLines,
   nextRunOnOrAfter,
@@ -584,8 +585,8 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
         (before.next_run_on === null || before.last_run_on < before.next_run_on)
       ) {
         const last = parseLocalDate(before.last_run_on);
-        const afterLastMonth = addMonthsClamped(last.year, last.month, 1, 1);
-        if (afterLastMonth > anchorFloor) anchorFloor = afterLastMonth;
+        const afterLastPeriod = addMonthsClamped(last.year, last.month, cadenceMonths(before.cadence), 1);
+        if (afterLastPeriod > anchorFloor) anchorFloor = afterLastPeriod;
       }
       nextRunOn = nextRunOnOrAfter(input.startDate, input.dayOfMonth, input.cadence, anchorFloor, endDate);
       if (before.cadence !== input.cadence && nextRunOn !== null) {
@@ -899,13 +900,34 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
 
     await lockSchedulePeriod(ctx, schedule.id, billingPeriod);
 
-    const existing = (await ctx.trx
+    let existing = (await ctx.trx
       .selectFrom('ludy_finance.recurring_sales_invoice_run')
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('schedule_id', '=', schedule.id)
       .where('billing_period', '=', billingPeriod)
       .executeTakeFirst()) as unknown as RunRow | undefined;
+
+    // Cross-cadence overlap guard: if the schedule's cadence was changed after an earlier run (e.g. monthly '2029-03'
+    // switched to quarterly '2029-Q1'), check generated runs whose run_date falls in the same new billingPeriod.
+    if (!existing) {
+      const priorRuns = (await ctx.trx
+        .selectFrom('ludy_finance.recurring_sales_invoice_run')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('schedule_id', '=', schedule.id)
+        .where('status', '=', 'generated')
+        .where((eb) =>
+          eb.or([eb('einvoice_draft_id', 'is not', null), eb('payment_collection_intent_id', 'is not', null)]),
+        )
+        .orderBy('run_date', 'desc')
+        .orderBy('id', 'desc')
+        .execute()) as unknown as RunRow[];
+      const overlapping = priorRuns.find((r) => billingPeriodForDate(r.run_date, schedule.cadence) === billingPeriod);
+      if (overlapping) {
+        existing = overlapping;
+      }
+    }
 
     if (existing && existing.status === 'generated' && existing.einvoice_draft_id !== null) {
       const { nextRunOn, nextStatus, advanced } = computeNextScheduleState(schedule, billingPeriod);

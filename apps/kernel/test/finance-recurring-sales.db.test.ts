@@ -480,9 +480,9 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     const customerId = randomUUID();
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email, created_by)
-         VALUES ($1, $2, 'company', 'Công ty TNHH Thống Nhất', '0312345678', 'billing@example.com', $3)`,
-        [o.orgId, customerId, o.owner],
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email)
+         VALUES ($1, $2, 'organization', 'Công ty TNHH Thống Nhất', '0312345678', 'billing@example.com')`,
+        [o.orgId, customerId],
       );
     });
 
@@ -582,9 +582,9 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
 
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email, created_by)
-         VALUES ($1, $2, 'company', 'Công ty Kế Thừa', '0398765432', 'ketoan@example.com', $3)`,
-        [o.orgId, customerId, o.owner],
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email)
+         VALUES ($1, $2, 'organization', 'Công ty Kế Thừa', '0398765432', 'ketoan@example.com')`,
+        [o.orgId, customerId],
       );
       await c.query(
         `INSERT INTO ludy_finance.recurring_invoice_template
@@ -674,9 +674,9 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
 
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email, created_by)
-         VALUES ($1, $2, 'company', 'Global & Quarterly Co', '0399887766', 'ap@example.com', $3)`,
-        [o.orgId, customerId, o.owner],
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email)
+         VALUES ($1, $2, 'organization', 'Global & Quarterly Co', '0399887766', 'ap@example.com')`,
+        [o.orgId, customerId],
       );
       // 1. Quarterly legacy template created in November (must anchor to quarter-start month Jan/Apr/Jul/Oct).
       await c.query(
@@ -881,5 +881,28 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
       { actor: asUser(o.owner), orgId: o.orgId },
     );
     expect(editedAfterPreGen.nextRunOn).toBe('2029-01-01');
+
+    // Switching cadence (monthly -> quarterly) must still prevent double-drafting an already-billed period (2029-03 -> 2029-Q1).
+    await rt.execute<RecurringSalesInvoice>(
+      'finance.recurring_sales_invoice.update',
+      {
+        id: quarterlyFuture.id,
+        legalEntityId: o.entity,
+        name: 'Lịch chuyển ngược sang hàng quý',
+        cadence: 'quarterly',
+        dayOfMonth: 1,
+        startDate: '2029-01-01',
+        buyer: { kind: 'business', partyId: customerId, name: 'Global & Quarterly Co' },
+        lines: [{ description: 'Phí quý', quantity: '1', unitPrice: '3000000', vatRate: '10%' }],
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const overlapCheck = await rt.execute<RecurringSalesInvoiceRunResult>(
+      'finance.recurring_sales_invoice.run_period',
+      { id: quarterlyFuture.id, billingPeriod: '2029-Q1', runDate: '2029-01-01' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(overlapCheck.created).toBe(false);
+    expect(overlapCheck.einvoiceDraftId).toBe(preGen.created[0]?.einvoiceDraftId);
   });
 });
