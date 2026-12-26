@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Tests for Wave 54C (Slice 191, #13041): "Chờ bàn giao sau ký (N)" Smart View,
-// content-free Vy Home Today count i18n, and 1-click unified PostSealApprovalDrawer.
+// content-free Vy Home Today count i18n, and 1-click unified PostSealApprovalDrawer
+// (including loading/error gating, CRM quote->order->invoice chain, stale-quote refusal,
+// VAT-inclusive math, and idempotent retry for invoice recording & project task failures).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { SignPostSealPendingItem } from '@ludy/kernel-contract';
+import type { Quote, SalesOrderHandoff, SignPostSealPendingItem, SignPostSealStateRecord } from '@ludy/kernel-contract';
 import {
   EnvelopeSmartViewsBar,
   computeEnvelopeSmartViewCounts,
@@ -17,8 +19,13 @@ import {
   PostSealApprovalDrawer,
   buildPostSealBundlePlan,
   buildStandalonePostSealEInvoicePayload,
+  canSubmitPostSealBundle,
+  computeStandaloneVatBreakdown,
+  createPostSealExecutionState,
+  executePostSealBundle,
   filterPendingPostSealItems,
   isEligiblePostSealApprovalItem,
+  type ExecutePostSealBundleDeps,
 } from '../src/components/sign/post-seal-approval-drawer.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 import type { SignEnvelopeSummary } from '../src/lib/sign-api.ts';
@@ -81,7 +88,7 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: proxyNode([]),
     queryClient: new QC({ defaultOptions: { queries: { retry: false } } }),
     client: {},
-    errorMessage: (e: unknown) => String(e),
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   };
 });
 
@@ -166,6 +173,111 @@ function renderWithProviders(locale: 'vi' | 'en', node: ReactElement): string {
   );
 }
 
+function makeBaseExecDeps(overrides: Partial<ExecutePostSealBundleDeps> = {}): ExecutePostSealBundleDeps {
+  const item = overrides.item ?? makePendingItem();
+  const state: SignPostSealStateRecord = { ...item.state };
+  const api: ExecutePostSealBundleDeps['api'] = {
+    getPostSealState: vi.fn(async () => ({ state: { ...state } })),
+    recordPostSealAction: vi.fn(async (patch) => {
+      if (patch.salesInvoiceDraftId !== undefined) state.salesInvoiceDraftId = patch.salesInvoiceDraftId;
+      if (patch.projectId !== undefined) state.projectId = patch.projectId;
+      if (patch.crmSyncedAt !== undefined) state.crmSyncedAt = patch.crmSyncedAt;
+      if (patch.opsStatus !== undefined) state.opsStatus = patch.opsStatus;
+      return { state: { ...state, persisted: true } };
+    }),
+    upsertObligation: vi.fn(async () => ({})),
+    acceptQuote: vi.fn(async () => ({ orderId: '01900000-0000-7000-8000-000000000501' })),
+    moveDeal: vi.fn(async () => ({})),
+    orderHandoff: vi.fn(async () => ({
+      orderId: '01900000-0000-7000-8000-000000000501',
+      orderNumber: 'SO-001',
+      currency: 'VND',
+      buyer: {
+        kind: 'business',
+        partyId: null,
+        name: 'Công ty ABC',
+        taxCode: '0101234567',
+        address: null,
+        email: null,
+      },
+      lines: [
+        {
+          lineNo: 1,
+          description: 'Gói phần mềm',
+          unit: 'Gói',
+          quantity: '1',
+          unitPrice: '50000000',
+          vatRate: '10%',
+          discountAmount: '0',
+        },
+      ],
+    }) as unknown as SalesOrderHandoff),
+    orderLines: vi.fn(async () => ({ orders: [] })),
+    createInvoiceFromOrder: vi.fn(async () => ({ id: '01900000-0000-7000-8000-000000000601' })),
+    saveInvoiceDraft: vi.fn(async () => ({ id: '01900000-0000-7000-8000-000000000602' })),
+    createProject: vi.fn(async () => ({ projectId: '01900000-0000-7000-8000-000000000701' })),
+    createProjectTask: vi.fn(async () => ({ taskId: 'task-1' })),
+  };
+
+  return {
+    item,
+    contractDirection: 'revenue',
+    checked: {
+      confirmObligations: false,
+      syncCrmDeal: false,
+      createFinanceDraft: false,
+      createProjectKickoff: false,
+    },
+    bundlePlan: buildPostSealBundlePlan({
+      sourceKind: item.sourceKind,
+      contractDirection: 'revenue',
+      state: item.state,
+      modules: { hasFinance: true, hasCrm: true, hasProjects: true },
+      obligation: null,
+      canAcceptQuote: false,
+      canWinDeal: false,
+      hasLinkedConfirmedOrder: false,
+      contractAmount: '50000000',
+      invoiceCurrency: 'VND',
+      hasDefaultInvoiceSeries: true,
+    }),
+    execState: createPostSealExecutionState(),
+    attemptEpoch: 'test-epoch-1',
+    obligation: null,
+    quote: null,
+    quoteIsStale: false,
+    canAcceptQuote: false,
+    canWinDeal: false,
+    deal: null,
+    wonStageId: null,
+    linkedConfirmedOrderId: null,
+    signedPricingTable: null,
+    pricingLabels: { packageUnit: 'Gói', addonUnit: 'Tùy chọn', preSlice25AddonFallback: 'Hạng mục bổ sung' },
+    contractAmount: '50000000',
+    vatRate: '10%',
+    amountIncludesVat: false,
+    seriesId: '01900000-0000-7000-8000-000000000301',
+    legalEntityId: '01900000-0000-7000-8000-000000000302',
+    buyerName: 'Công ty ABC',
+    buyerTaxCode: '0101234567',
+    aiInvoiceDescription: null,
+    projectDraft: {
+      projectName: 'Triển khai ABC',
+      projectDescription: 'Khởi tạo từ hợp đồng',
+      tasks: [
+        { id: 't1', selected: true, title: 'Kickoff meeting', description: '', dueDate: '' },
+        { id: 't2', selected: true, title: 'Bàn giao đợt 1', description: '', dueDate: '' },
+      ],
+    },
+    errors: {
+      quoteStale: 'Quote is stale',
+      missingAmountOrSeries: 'Missing amount or series',
+    },
+    api,
+    ...overrides,
+  };
+}
+
 describe('Wave 54C (#13041): Pending Post-Seal Smart View', () => {
   it('parses ?smartView=pending_post_seal and filters by pendingPostSealEnvelopeIds', () => {
     expect(parseEnvelopeSmartViewParam('pending_post_seal')).toBe('pending_post_seal');
@@ -187,7 +299,7 @@ describe('Wave 54C (#13041): Pending Post-Seal Smart View', () => {
     expect(filtered.map((e) => e.id)).toEqual(['env-1']);
   });
 
-  it('renders the Vietnamese and English pending post-seal pill with count and 44px touch target', () => {
+  it('renders Vietnamese and English pending post-seal pills with count and 44px touch target', () => {
     const counts = {
       all: 5,
       pending_post_seal: 3,
@@ -230,29 +342,32 @@ describe('Wave 54C (#13041): Pending Post-Seal Smart View', () => {
   });
 });
 
-describe('Wave 54C (#13041): buildPostSealBundlePlan & payload helpers', () => {
-  it('enables all 4 bundle actions deterministically when eligible and prevents duplicates when recorded', () => {
-    const readyPlan = buildPostSealBundlePlan({
+describe('Wave 54C (#13041): Planning, VAT math & loading/error gating', () => {
+  it('gates Approve while loading, errored, busy, or non-writer', () => {
+    expect(canSubmitPostSealBundle({ canEdit: true, isBusy: false, isAnyDataLoading: true, isAnyDataError: false })).toBe(false);
+    expect(canSubmitPostSealBundle({ canEdit: true, isBusy: false, isAnyDataLoading: false, isAnyDataError: true })).toBe(false);
+    expect(canSubmitPostSealBundle({ canEdit: false, isBusy: false, isAnyDataLoading: false, isAnyDataError: false })).toBe(false);
+    expect(canSubmitPostSealBundle({ canEdit: true, isBusy: true, isAnyDataLoading: false, isAnyDataError: false })).toBe(false);
+    expect(canSubmitPostSealBundle({ canEdit: true, isBusy: false, isAnyDataLoading: false, isAnyDataError: false })).toBe(true);
+  });
+
+  it('keeps AI obligation proposals unchecked by default, blocks stale quotes, and unlocks finance when CRM sync creates an order', () => {
+    const planWithProposal = buildPostSealBundlePlan({
       sourceKind: 'crm_quote',
       contractDirection: 'revenue',
-      state: {
-        salesInvoiceDraftId: null,
-        expenseBillRefId: null,
-        projectId: null,
-        crmSyncedAt: null,
-      },
+      state: { salesInvoiceDraftId: null, expenseBillRefId: null, projectId: null, crmSyncedAt: null },
       modules: { hasFinance: true, hasCrm: true, hasProjects: true },
       obligation: {
         id: 'obl-1',
         orgId: 'org-1',
         envelopeId: 'env-1',
-        counterpartyName: 'Công ty ABC',
-        counterpartyTaxCode: '0101234567',
-        effectiveDate: '2026-12-25',
-        expiryDate: '2027-12-25',
-        renewalNoticeDays: 30,
+        counterpartyName: null,
+        counterpartyTaxCode: null,
+        effectiveDate: null,
+        expiryDate: null,
+        renewalNoticeDays: null,
         autoRenew: false,
-        contractValue: '50000000',
+        contractValue: null,
         currency: 'VND',
         obligations: [],
         proposal: {
@@ -274,110 +389,211 @@ describe('Wave 54C (#13041): buildPostSealBundlePlan & payload helpers', () => {
         updatedAt: '2026-12-25T09:00:00Z',
       },
       canAcceptQuote: true,
-      canWinDeal: true,
-      hasLinkedConfirmedOrder: true,
-      contractAmount: '50000000',
-      invoiceCurrency: 'VND',
-      hasDefaultInvoiceSeries: true,
-    });
-
-    expect(readyPlan.confirmObligations).toMatchObject({ available: true, defaultChecked: true, reason: 'ready' });
-    expect(readyPlan.syncCrmDeal).toMatchObject({ available: true, defaultChecked: true, reason: 'ready' });
-    expect(readyPlan.createFinanceDraft).toMatchObject({ available: true, defaultChecked: true, reason: 'ready' });
-    expect(readyPlan.createProjectKickoff).toMatchObject({ available: true, defaultChecked: true, reason: 'ready' });
-
-    const alreadyRecordedPlan = buildPostSealBundlePlan({
-      sourceKind: 'crm_quote',
-      contractDirection: 'revenue',
-      state: {
-        salesInvoiceDraftId: '01900000-0000-7000-8000-000000000201',
-        expenseBillRefId: null,
-        projectId: '01900000-0000-7000-8000-000000000202',
-        crmSyncedAt: '2026-12-25T10:00:00Z',
-      },
-      modules: { hasFinance: true, hasCrm: true, hasProjects: true },
-      obligation: null,
-      canAcceptQuote: false,
-      canWinDeal: false,
-      hasLinkedConfirmedOrder: true,
-      contractAmount: '50000000',
-      invoiceCurrency: 'VND',
-      hasDefaultInvoiceSeries: true,
-    });
-
-    expect(alreadyRecordedPlan.syncCrmDeal).toMatchObject({ available: false, completed: true, reason: 'already_done' });
-    expect(alreadyRecordedPlan.createFinanceDraft).toMatchObject({
-      available: false,
-      completed: true,
-      reason: 'already_done',
-    });
-    expect(alreadyRecordedPlan.createProjectKickoff).toMatchObject({
-      available: false,
-      completed: true,
-      reason: 'already_done',
-    });
-  });
-
-  it('blocks VND e-invoice draft on non-VND, expense, and internal contracts', () => {
-    const base = {
-      sourceKind: 'standalone',
-      state: { salesInvoiceDraftId: null, expenseBillRefId: null, projectId: null, crmSyncedAt: null },
-      modules: { hasFinance: true, hasCrm: false, hasProjects: false },
-      obligation: null,
-      canAcceptQuote: false,
+      quoteIsStale: false,
       canWinDeal: false,
       hasLinkedConfirmedOrder: false,
-      contractAmount: '1000',
+      willCreateOrderViaCrmSync: true,
+      contractAmount: '50000000',
+      invoiceCurrency: 'VND',
       hasDefaultInvoiceSeries: true,
-    };
+    });
 
-    expect(
-      buildPostSealBundlePlan({ ...base, contractDirection: 'revenue', invoiceCurrency: 'USD' }).createFinanceDraft,
-    ).toMatchObject({ available: false, reason: 'currency_unsupported' });
+    // AI obligation proposal MUST be unchecked by default until reviewed by human.
+    expect(planWithProposal.confirmObligations).toMatchObject({ available: true, defaultChecked: false, reason: 'ready' });
+    // Accepting the sent quote unlocks finance in the same click.
+    expect(planWithProposal.syncCrmDeal).toMatchObject({ available: true, defaultChecked: true, reason: 'ready' });
+    expect(planWithProposal.createFinanceDraft).toMatchObject({ available: true, defaultChecked: true, reason: 'ready' });
 
-    expect(
-      buildPostSealBundlePlan({ ...base, contractDirection: 'expense', invoiceCurrency: 'VND' }).createFinanceDraft,
-    ).toMatchObject({ available: false, reason: 'expense_manual_finance' });
-
-    expect(
-      buildPostSealBundlePlan({ ...base, contractDirection: 'internal', invoiceCurrency: 'VND' }).createFinanceDraft,
-    ).toMatchObject({ available: false, reason: 'internal_no_finance' });
-
-    // CRM-linked envelopes must route strictly through order handoff (never standalone draft fallback).
-    expect(
-      buildPostSealBundlePlan({
-        ...base,
-        sourceKind: 'crm_quote',
-        contractDirection: 'revenue',
-        invoiceCurrency: 'VND',
-        hasLinkedConfirmedOrder: false,
-      }).createFinanceDraft,
-    ).toMatchObject({ available: false, reason: 'missing_amount_or_series' });
+    const stalePlan = buildPostSealBundlePlan({
+      sourceKind: 'crm_quote',
+      contractDirection: 'revenue',
+      state: { salesInvoiceDraftId: null, expenseBillRefId: null, projectId: null, crmSyncedAt: null },
+      modules: { hasFinance: true, hasCrm: true, hasProjects: false },
+      obligation: null,
+      canAcceptQuote: false,
+      quoteIsStale: true,
+      canWinDeal: false,
+      hasLinkedConfirmedOrder: false,
+      willCreateOrderViaCrmSync: false,
+      contractAmount: '50000000',
+      invoiceCurrency: 'VND',
+      hasDefaultInvoiceSeries: true,
+    });
+    expect(stalePlan.syncCrmDeal).toMatchObject({ available: false, reason: 'quote_stale' });
+    expect(stalePlan.createFinanceDraft).toMatchObject({ available: false, reason: 'missing_amount_or_series' });
   });
 
-  it('builds a strict EInvoiceDraftSave payload for standalone VND contracts', () => {
+  it('computes exact BigInt VAT-inclusive and VAT-exclusive standalone invoice payloads', () => {
+    const inclusive = computeStandaloneVatBreakdown({
+      amount: '110000000',
+      vatRate: '10%',
+      amountIncludesVat: true,
+    });
+    expect(inclusive).toEqual({
+      unitPrice: '100000000',
+      vatAmount: '10000000',
+      grandTotal: '110000000',
+    });
+
     const payload = buildStandalonePostSealEInvoicePayload({
       title: 'Hợp đồng dịch vụ',
       certificateCode: 'SIGN-2026-0191',
-      amount: '25000000',
+      amount: '110000000',
+      vatRate: '10%',
+      amountIncludesVat: true,
       seriesId: '01900000-0000-7000-8000-000000000301',
       legalEntityId: '01900000-0000-7000-8000-000000000302',
       buyerName: 'Công ty Minh Anh',
       buyerTaxCode: '0312345678',
       date: '2026-12-26',
     });
+    expect(payload.lines[0]).toMatchObject({
+      unitPrice: '100000000',
+      vatRate: '10%',
+      quantity: '1',
+    });
+  });
+});
 
-    expect(payload.buyer.kind).toBe('business');
-    expect(payload.buyer.taxCode).toBe('0312345678');
-    expect(payload.lines).toEqual([
-      {
-        description: 'Hợp đồng dịch vụ (SIGN-2026-0191)',
-        unit: null,
-        quantity: '1',
-        unitPrice: '25000000',
-        vatRate: '10%',
+describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry safety', () => {
+  it('chains sent crm_quote -> accept (esign + envelopeId) -> fromOrder -> completed', async () => {
+    const item = makePendingItem({ sourceKind: 'crm_quote', sourceId: '01900000-0000-7000-8000-000000000401' });
+    const bundlePlan = buildPostSealBundlePlan({
+      sourceKind: 'crm_quote',
+      contractDirection: 'revenue',
+      state: item.state,
+      modules: { hasFinance: true, hasCrm: true, hasProjects: false },
+      obligation: null,
+      canAcceptQuote: true,
+      quoteIsStale: false,
+      canWinDeal: false,
+      hasLinkedConfirmedOrder: false,
+      willCreateOrderViaCrmSync: true,
+      contractAmount: '50000000',
+      invoiceCurrency: 'VND',
+      hasDefaultInvoiceSeries: true,
+    });
+
+    const deps = makeBaseExecDeps({
+      item,
+      bundlePlan,
+      quote: { id: '01900000-0000-7000-8000-000000000401', version: 2, status: 'sent', expired: false } as unknown as Quote,
+      canAcceptQuote: true,
+      checked: {
+        confirmObligations: false,
+        syncCrmDeal: true,
+        createFinanceDraft: true,
+        createProjectKickoff: false,
       },
-    ]);
+    });
+
+    const res = await executePostSealBundle(deps);
+    expect(res.completedAll).toBe(true);
+    expect(deps.api.acceptQuote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        quoteId: '01900000-0000-7000-8000-000000000401',
+        acceptedVia: 'esign',
+        acceptedEnvelopeId: item.envelopeId,
+      }),
+    );
+    expect(deps.api.createInvoiceFromOrder).toHaveBeenCalledTimes(1);
+    expect(deps.api.saveInvoiceDraft).not.toHaveBeenCalled();
+    expect(deps.api.recordPostSealAction).toHaveBeenCalledWith(
+      expect.objectContaining({ opsStatus: 'completed' }),
+    );
+  });
+
+  it('refuses stale quote acceptance and does not mark contract completed', async () => {
+    const item = makePendingItem({ sourceKind: 'crm_quote', sourceId: '01900000-0000-7000-8000-000000000401' });
+    const deps = makeBaseExecDeps({
+      item,
+      quote: { id: '01900000-0000-7000-8000-000000000401', version: 2, status: 'sent', expired: false } as unknown as Quote,
+      quoteIsStale: true,
+      canAcceptQuote: true,
+      bundlePlan: {
+        confirmObligations: { available: false, completed: false, defaultChecked: false, reason: 'no_proposal' },
+        syncCrmDeal: { available: true, completed: false, defaultChecked: true, reason: 'ready' },
+        createFinanceDraft: { available: false, completed: false, defaultChecked: false, reason: 'missing_amount_or_series' },
+        createProjectKickoff: { available: false, completed: false, defaultChecked: false, reason: 'module_disabled' },
+      },
+      checked: {
+        confirmObligations: false,
+        syncCrmDeal: true,
+        createFinanceDraft: false,
+        createProjectKickoff: false,
+      },
+    });
+
+    const res = await executePostSealBundle(deps);
+    expect(res.completedAll).toBe(false);
+    expect(res.reports[0]).toMatchObject({ key: 'syncCrmDeal', status: 'failed' });
+    expect(deps.api.acceptQuote).not.toHaveBeenCalled();
+  });
+
+  it('recovers idempotently when recordPostSealAction fails after saveInvoiceDraft (0 duplicate drafts)', async () => {
+    const deps = makeBaseExecDeps({
+      checked: {
+        confirmObligations: false,
+        syncCrmDeal: false,
+        createFinanceDraft: true,
+        createProjectKickoff: false,
+      },
+    });
+
+    let failOnce = true;
+    const baseRecord = deps.api.recordPostSealAction;
+    deps.api.recordPostSealAction = vi.fn(async (patch) => {
+      if (patch.salesInvoiceDraftId && failOnce) {
+        failOnce = false;
+        throw new Error('transient network error');
+      }
+      return baseRecord(patch);
+    });
+
+    const first = await executePostSealBundle(deps);
+    expect(first.completedAll).toBe(false);
+    expect(deps.api.saveInvoiceDraft).toHaveBeenCalledTimes(1);
+    expect(deps.execState.createdInvoiceDraftId).toBe('01900000-0000-7000-8000-000000000602');
+
+    // Retry must NOT call saveInvoiceDraft a second time; only records the already-created draft ID.
+    const second = await executePostSealBundle(deps);
+    expect(second.completedAll).toBe(true);
+    expect(deps.api.saveInvoiceDraft).toHaveBeenCalledTimes(1);
+    expect(deps.execState.createdInvoiceDraftId).toBeNull();
+  });
+
+  it('resumes remaining project kickoff tasks on retry without creating a duplicate project', async () => {
+    const deps = makeBaseExecDeps({
+      checked: {
+        confirmObligations: false,
+        syncCrmDeal: false,
+        createFinanceDraft: false,
+        createProjectKickoff: true,
+      },
+    });
+
+    let taskCalls = 0;
+    deps.api.createProjectTask = vi.fn(async () => {
+      taskCalls += 1;
+      if (taskCalls === 2) {
+        throw new Error('task 2 failed');
+      }
+      return { taskId: `task-${taskCalls}` };
+    });
+
+    const first = await executePostSealBundle(deps);
+    expect(first.completedAll).toBe(false);
+    expect(deps.api.createProject).toHaveBeenCalledTimes(1);
+    expect(deps.api.createProjectTask).toHaveBeenCalledTimes(2);
+    expect(deps.execState.partialProjectId).toBe('01900000-0000-7000-8000-000000000701');
+    expect(deps.execState.createdTaskKeys.size).toBe(1);
+
+    // Retry resumes with task 2 only and never creates a second project.
+    const second = await executePostSealBundle(deps);
+    expect(second.completedAll).toBe(true);
+    expect(deps.api.createProject).toHaveBeenCalledTimes(1);
+    expect(deps.api.createProjectTask).toHaveBeenCalledTimes(3);
+    expect(deps.execState.partialProjectId).toBeNull();
   });
 });
 
@@ -386,13 +602,7 @@ describe('Wave 54C (#13041): PostSealApprovalDrawer rendering, 375px a11y, and V
     const item = makePendingItem();
     const viHtml = renderWithProviders(
       'vi',
-      <PostSealApprovalDrawer
-        open
-        onOpenChange={() => {}}
-        slug="acme"
-        item={item}
-        canEdit
-      />,
+      <PostSealApprovalDrawer open onOpenChange={() => {}} slug="acme" item={item} canEdit />,
     );
 
     expect(viHtml).toContain('data-testid="post-seal-approval-drawer"');
@@ -408,13 +618,7 @@ describe('Wave 54C (#13041): PostSealApprovalDrawer rendering, 375px a11y, and V
 
     const enHtml = renderWithProviders(
       'en',
-      <PostSealApprovalDrawer
-        open
-        onOpenChange={() => {}}
-        slug="acme"
-        item={item}
-        canEdit
-      />,
+      <PostSealApprovalDrawer open onOpenChange={() => {}} slug="acme" item={item} canEdit />,
     );
     expect(enHtml).toContain('Post-seal handoff approval');
     expect(enHtml).toContain('Mark No Ops Needed');

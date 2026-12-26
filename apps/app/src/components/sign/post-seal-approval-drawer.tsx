@@ -15,17 +15,20 @@ import {
   type EInvoiceDraftSave,
   type Quote,
   type SalesOrder,
+  type SalesOrderHandoff,
   type SalesOrderSummary,
   type SignPostSealContractDirection,
   type SignPostSealDraftResult,
   type SignPostSealPendingItem,
   type SignPostSealStateRecord,
+  type SignPricingTableComputed,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import {
   Sheet,
   SheetBody,
@@ -38,6 +41,7 @@ import {
 import { useFormat } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { fromUnits, toUnits } from '../../lib/decimal.ts';
 import { ApiError } from '../../lib/errors.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
 import { invoiceInput } from '../../lib/order-handoff.ts';
@@ -47,16 +51,23 @@ import {
   type SignEnvelopeObligationRecordContract,
   type SignKycAttachmentSlotContract,
 } from '../../lib/sign-api.ts';
+import type { SignEnvelopeStatus } from '../../lib/sign-fields.ts';
+import {
+  buildPricingTableEInvoiceDraftSaveInput,
+  extractSignedPricingTable,
+} from '../../lib/sign-pricing-invoice.ts';
 import {
   applyVyProjectKickoffSuggestion,
   buildDeterministicProjectKickoffDraft,
   buildProjectCreatePayload,
   buildProjectTaskCreatePayloads,
+  type SignProjectKickoffDraft,
 } from '../../lib/sign-project-kickoff.ts';
 import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { useLegalEntity } from '../entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { isDraftSignEnvelopeStale } from '../quote-sign-handoff.tsx';
 import { ErrorText } from '../ui.tsx';
 import {
   findWonPipelineStage,
@@ -72,6 +83,8 @@ export type PostSealBundleActionKey =
   | 'createFinanceDraft'
   | 'createProjectKickoff';
 
+export type StandaloneVatRateOption = '0%' | '5%' | '8%' | '10%' | 'KCT';
+
 export interface PostSealBundleActionState {
   readonly available: boolean;
   readonly completed: boolean;
@@ -79,9 +92,11 @@ export interface PostSealBundleActionState {
   readonly reason:
     | 'ready'
     | 'already_done'
+    | 'partial_resume'
     | 'module_disabled'
     | 'not_applicable'
     | 'no_proposal'
+    | 'quote_stale'
     | 'missing_amount_or_series'
     | 'currency_unsupported'
     | 'expense_manual_finance'
@@ -95,6 +110,22 @@ export interface PostSealBundlePlan {
   readonly createProjectKickoff: PostSealBundleActionState;
 }
 
+export interface PostSealBundleExecutionState {
+  createdInvoiceDraftId: string | null;
+  orderInvoiceAttempt: {
+    key: string;
+    input: { handoff: SalesOrderHandoff; lineNos?: number[] };
+  } | null;
+  partialProjectId: string | null;
+  createdTaskKeys: Set<string>;
+}
+
+export interface StepRunReport {
+  readonly key: PostSealBundleActionKey;
+  readonly status: 'succeeded' | 'failed';
+  readonly message?: string | undefined;
+}
+
 export interface PostSealApprovalDrawerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -102,6 +133,15 @@ export interface PostSealApprovalDrawerProps {
   readonly item: SignPostSealPendingItem | null;
   readonly canEdit: boolean;
   readonly onCompleted?: ((envelopeId: string, status: 'completed' | 'skipped') => void) | undefined;
+}
+
+export function createPostSealExecutionState(): PostSealBundleExecutionState {
+  return {
+    createdInvoiceDraftId: null,
+    orderInvoiceAttempt: null,
+    partialProjectId: null,
+    createdTaskKeys: new Set<string>(),
+  };
 }
 
 function normalizeQueueSearch(value: string | null | undefined): string {
@@ -143,8 +183,61 @@ export function filterPendingPostSealItems(
 }
 
 /**
+ * Exact BigInt VAT breakdown for standalone VND contracts when no signed pricing table exists.
+ * Never uses JS floating-point arithmetic.
+ */
+export function computeStandaloneVatBreakdown(input: {
+  amount: string;
+  vatRate: StandaloneVatRateOption;
+  amountIncludesVat: boolean;
+}): { unitPrice: string; vatAmount: string; grandTotal: string } {
+  const pct =
+    input.vatRate === '10%'
+      ? 10n
+      : input.vatRate === '8%'
+        ? 8n
+        : input.vatRate === '5%'
+          ? 5n
+          : 0n;
+  const amountUnits = toUnits(input.amount.trim());
+  if (pct === 0n) {
+    const formatted = fromUnits(amountUnits);
+    return { unitPrice: formatted, vatAmount: '0', grandTotal: formatted };
+  }
+  if (input.amountIncludesVat) {
+    const divisor = 100n + pct;
+    const preVatUnits = (amountUnits * 100n * 2n + divisor) / (2n * divisor);
+    const vatUnits = amountUnits - preVatUnits;
+    return {
+      unitPrice: fromUnits(preVatUnits),
+      vatAmount: fromUnits(vatUnits),
+      grandTotal: fromUnits(amountUnits),
+    };
+  }
+  const vatUnits = (amountUnits * pct * 2n + 100n) / (2n * 100n);
+  return {
+    unitPrice: fromUnits(amountUnits),
+    vatAmount: fromUnits(vatUnits),
+    grandTotal: fromUnits(amountUnits + vatUnits),
+  };
+}
+
+/**
+ * Gate preventing Approve from running before all enabled queries succeed or while state is placeholder data.
+ */
+export function canSubmitPostSealBundle(input: {
+  canEdit: boolean;
+  isBusy: boolean;
+  isAnyDataLoading: boolean;
+  isAnyDataError: boolean;
+}): boolean {
+  return input.canEdit && !input.isBusy && !input.isAnyDataLoading && !input.isAnyDataError;
+}
+
+/**
  * Pure deterministic planner for the 4 unified bundle actions inside PostSealApprovalDrawer.
- * Works identically with AI on or off and prevents duplicate creation when IDs are already persisted.
+ * Works identically with AI on or off, respects stale-quote guards, prevents duplicate creation
+ * when IDs are persisted, and supports resuming partial project kickoff tasks.
  */
 export function buildPostSealBundlePlan(input: {
   sourceKind: string;
@@ -160,11 +253,18 @@ export function buildPostSealBundlePlan(input: {
   };
   obligation: SignEnvelopeObligationRecordContract | null;
   canAcceptQuote: boolean;
+  quoteIsStale?: boolean | undefined;
   canWinDeal: boolean;
   hasLinkedConfirmedOrder: boolean;
+  willCreateOrderViaCrmSync?: boolean | undefined;
+  hasSignedPricingTable?: boolean | undefined;
   contractAmount: string | null;
+  pendingProposalAmount?: string | null | undefined;
+  pendingProposalCurrency?: string | null | undefined;
+  willConfirmObligations?: boolean | undefined;
   invoiceCurrency: string | null;
   hasDefaultInvoiceSeries: boolean;
+  hasPendingProjectTasks?: boolean | undefined;
 }): PostSealBundlePlan {
   const isCrmLinked = input.sourceKind === 'crm_quote' || input.sourceKind === 'crm_order';
 
@@ -177,10 +277,11 @@ export function buildPostSealBundlePlan(input: {
       reason: 'already_done',
     };
   } else if (input.obligation?.status === 'proposed' && input.obligation.proposal) {
+    // Unchecked by default so a human reviews the visible AI-extracted fields and source quotes first.
     confirmObligations = {
       available: true,
       completed: false,
-      defaultChecked: true,
+      defaultChecked: false,
       reason: 'ready',
     };
   } else {
@@ -214,6 +315,13 @@ export function buildPostSealBundlePlan(input: {
       defaultChecked: false,
       reason: 'already_done',
     };
+  } else if (input.quoteIsStale && !input.canWinDeal) {
+    syncCrmDeal = {
+      available: false,
+      completed: false,
+      defaultChecked: false,
+      reason: 'quote_stale',
+    };
   } else if (input.canAcceptQuote || input.canWinDeal) {
     syncCrmDeal = {
       available: true,
@@ -229,6 +337,14 @@ export function buildPostSealBundlePlan(input: {
       reason: 'not_applicable',
     };
   }
+
+  const effectiveStandaloneAmount =
+    input.contractAmount ??
+    (input.willConfirmObligations &&
+    (input.pendingProposalCurrency ?? 'VND').toUpperCase() === 'VND' &&
+    isPositiveMoneyAmount(input.pendingProposalAmount)
+      ? input.pendingProposalAmount ?? null
+      : null);
 
   let createFinanceDraft: PostSealBundleActionState;
   if (!input.modules.hasFinance) {
@@ -277,8 +393,9 @@ export function buildPostSealBundlePlan(input: {
     };
   } else if (
     isCrmLinked
-      ? input.hasLinkedConfirmedOrder
-      : isPositiveMoneyAmount(input.contractAmount) && input.hasDefaultInvoiceSeries
+      ? input.hasLinkedConfirmedOrder || Boolean(input.willCreateOrderViaCrmSync && input.canAcceptQuote && !input.quoteIsStale)
+      : Boolean(input.hasSignedPricingTable && input.hasDefaultInvoiceSeries) ||
+        (isPositiveMoneyAmount(effectiveStandaloneAmount) && input.hasDefaultInvoiceSeries)
   ) {
     createFinanceDraft = {
       available: true,
@@ -302,6 +419,13 @@ export function buildPostSealBundlePlan(input: {
       completed: false,
       defaultChecked: false,
       reason: 'module_disabled',
+    };
+  } else if (input.hasPendingProjectTasks) {
+    createProjectKickoff = {
+      available: true,
+      completed: false,
+      defaultChecked: true,
+      reason: 'partial_resume',
     };
   } else if (input.state.projectId) {
     createProjectKickoff = {
@@ -329,13 +453,15 @@ export function buildPostSealBundlePlan(input: {
 
 /**
  * Builds a strict EInvoiceDraftSave payload for standalone VND revenue contracts
- * when approved inside the 1-click Post-Seal Approval Drawer.
+ * using exact BigInt VAT breakdown.
  */
 export function buildStandalonePostSealEInvoicePayload(input: {
   title: string;
   certificateCode?: string | null | undefined;
   descriptionOverride?: string | null | undefined;
   amount: string;
+  vatRate: StandaloneVatRateOption;
+  amountIncludesVat: boolean;
   seriesId: string | null;
   legalEntityId: string | null;
   buyerName: string | null;
@@ -347,6 +473,11 @@ export function buildStandalonePostSealEInvoicePayload(input: {
   const baseDescription =
     input.descriptionOverride?.trim() ||
     (input.certificateCode ? `${input.title} (${input.certificateCode})` : input.title);
+  const breakdown = computeStandaloneVatBreakdown({
+    amount: input.amount,
+    vatRate: input.vatRate,
+    amountIncludesVat: input.amountIncludesVat,
+  });
 
   return {
     draftId: null,
@@ -369,11 +500,330 @@ export function buildStandalonePostSealEInvoicePayload(input: {
         description: baseDescription.slice(0, 500),
         unit: null,
         quantity: '1',
-        unitPrice: input.amount.trim(),
-        vatRate: '10%',
+        unitPrice: breakdown.unitPrice,
+        vatRate: input.vatRate,
       },
     ],
   };
+}
+
+export interface ExecutePostSealBundleDeps {
+  item: SignPostSealPendingItem;
+  contractDirection: SignPostSealContractDirection;
+  checked: Record<PostSealBundleActionKey, boolean>;
+  bundlePlan: PostSealBundlePlan;
+  execState: PostSealBundleExecutionState;
+  attemptEpoch: string;
+  obligation: SignEnvelopeObligationRecordContract | null;
+  quote: Quote | null;
+  quoteIsStale: boolean;
+  canAcceptQuote: boolean;
+  canWinDeal: boolean;
+  deal: Deal | null;
+  wonStageId: string | null;
+  linkedConfirmedOrderId: string | null;
+  signedPricingTable: SignPricingTableComputed | null;
+  pricingLabels: { packageUnit: string; addonUnit: string; preSlice25AddonFallback: string };
+  contractAmount: string | null;
+  vatRate: StandaloneVatRateOption;
+  amountIncludesVat: boolean;
+  seriesId: string | null;
+  legalEntityId: string | null;
+  buyerName: string | null;
+  buyerTaxCode: string | null;
+  aiInvoiceDescription: string | null;
+  projectDraft: SignProjectKickoffDraft | null;
+  errors: {
+    quoteStale: string;
+    missingAmountOrSeries: string;
+  };
+  api: {
+    getPostSealState: (envelopeId: string) => Promise<{ state: SignPostSealStateRecord }>;
+    recordPostSealAction: (input: {
+      envelopeId: string;
+      contractDirection?: SignPostSealContractDirection;
+      salesInvoiceDraftId?: string | null;
+      expenseBillRefId?: string | null;
+      projectId?: string | null;
+      crmSyncedAt?: string | null;
+      opsStatus?: 'pending' | 'completed' | 'skipped';
+    }) => Promise<{ state: SignPostSealStateRecord }>;
+    upsertObligation: (input: {
+      envelopeId: string;
+      counterpartyName?: string | null;
+      counterpartyTaxCode?: string | null;
+      effectiveDate?: string | null;
+      expiryDate?: string | null;
+      renewalNoticeDays?: number | null;
+      autoRenew: boolean;
+      contractValue?: string | null;
+      currency: string;
+      obligations: Array<{
+        title: string;
+        dueDate?: string | null;
+        status?: 'pending' | 'completed';
+        pageNumber?: number | null;
+        quoteExcerpt?: string | null;
+        proposedByAi?: boolean;
+      }>;
+    }) => Promise<unknown>;
+    acceptQuote: (input: {
+      quoteId: string;
+      version: number;
+      acceptedOn: string;
+      acceptedVia: 'esign';
+      acceptedEnvelopeId: string;
+    }) => Promise<{ orderId: string | null }>;
+    moveDeal: (input: { dealId: string; version: number; stageId: string }) => Promise<unknown>;
+    orderHandoff: (input: { orderId: string }) => Promise<SalesOrderHandoff>;
+    orderLines: (input: { orderIds: string[] }) => Promise<{
+      orders: Array<{ orderId: string; lines: Array<{ lineNo: number }> }>;
+    } | null>;
+    createInvoiceFromOrder: (input: {
+      handoff: SalesOrderHandoff;
+      lineNos?: number[];
+      idempotencyKey: string;
+    }) => Promise<{ id: string }>;
+    saveInvoiceDraft: (input: EInvoiceDraftSave) => Promise<{ id: string }>;
+    createProject: (input: ReturnType<typeof buildProjectCreatePayload>) => Promise<{ projectId: string }>;
+    createProjectTask: (input: ReturnType<typeof buildProjectTaskCreatePayloads>[number]) => Promise<unknown>;
+  };
+}
+
+/**
+ * Executes the checked post-seal bundle with fresh server-state pre-check, idempotent retry
+ * for invoice drafts & order handoff, resumable project kickoff tasks, and strict CRM order routing.
+ */
+export async function executePostSealBundle(
+  deps: ExecutePostSealBundleDeps,
+): Promise<{ reports: StepRunReport[]; completedAll: boolean }> {
+  const { item, contractDirection, checked, bundlePlan, execState, api } = deps;
+  if (!isEligiblePostSealApprovalItem(item)) {
+    throw new Error('Envelope is not eligible for post-seal handoff');
+  }
+
+  const freshStateRes = await api.getPostSealState(item.envelopeId);
+  const freshState = freshStateRes.state;
+
+  const isCrmLinked = item.sourceKind === 'crm_quote' || item.sourceKind === 'crm_order';
+  const reports: StepRunReport[] = [];
+  let currentConfirmedOrderId = deps.linkedConfirmedOrderId;
+  let effectiveStandaloneAmount = deps.contractAmount;
+
+  if (checked.confirmObligations && bundlePlan.confirmObligations.available && deps.obligation?.proposal) {
+    try {
+      const prop = deps.obligation.proposal;
+      await api.upsertObligation({
+        envelopeId: item.envelopeId,
+        counterpartyName: prop.counterpartyName ?? null,
+        counterpartyTaxCode: prop.counterpartyTaxCode ?? null,
+        effectiveDate: prop.effectiveDate ?? null,
+        expiryDate: prop.expiryDate ?? null,
+        renewalNoticeDays: prop.renewalNoticeDays ?? null,
+        autoRenew: Boolean(prop.autoRenew),
+        contractValue: prop.contractValue ?? null,
+        currency: prop.currency || 'VND',
+        obligations: prop.obligations.map((o) => ({
+          title: o.title,
+          dueDate: o.dueDate ?? null,
+          status: 'pending' as const,
+          pageNumber: o.pageNumber ?? null,
+          quoteExcerpt: o.quoteExcerpt ?? null,
+          proposedByAi: true,
+        })),
+      });
+      if (
+        !effectiveStandaloneAmount &&
+        (prop.currency || 'VND').toUpperCase() === 'VND' &&
+        isPositiveMoneyAmount(prop.contractValue)
+      ) {
+        effectiveStandaloneAmount = prop.contractValue ?? null;
+      }
+      reports.push({ key: 'confirmObligations', status: 'succeeded' });
+    } catch (err) {
+      reports.push({ key: 'confirmObligations', status: 'failed', message: errorMessage(err) });
+    }
+  }
+
+  if (checked.syncCrmDeal && bundlePlan.syncCrmDeal.available && !freshState.crmSyncedAt) {
+    try {
+      if (deps.quoteIsStale && deps.quote && deps.quote.status === 'sent') {
+        throw new ApiError('SIGN_ENVELOPE_STALE', 409, deps.errors.quoteStale);
+      }
+      if (deps.canAcceptQuote && deps.quote) {
+        const accepted = await api.acceptQuote({
+          quoteId: deps.quote.id,
+          version: deps.quote.version,
+          acceptedOn: vietnamToday(),
+          acceptedVia: 'esign',
+          acceptedEnvelopeId: item.envelopeId,
+        });
+        if (accepted.orderId) {
+          currentConfirmedOrderId = accepted.orderId;
+        }
+      }
+      if (deps.canWinDeal && deps.deal && deps.wonStageId) {
+        await api.moveDeal({
+          dealId: deps.deal.id,
+          version: deps.deal.version,
+          stageId: deps.wonStageId,
+        });
+      }
+      await api.recordPostSealAction({
+        envelopeId: item.envelopeId,
+        contractDirection,
+        crmSyncedAt: new Date().toISOString(),
+      });
+      reports.push({ key: 'syncCrmDeal', status: 'succeeded' });
+    } catch (err) {
+      reports.push({ key: 'syncCrmDeal', status: 'failed', message: errorMessage(err) });
+    }
+  }
+
+  if (checked.createFinanceDraft && bundlePlan.createFinanceDraft.available) {
+    if (freshState.salesInvoiceDraftId) {
+      execState.createdInvoiceDraftId = null;
+      execState.orderInvoiceAttempt = null;
+      reports.push({ key: 'createFinanceDraft', status: 'succeeded' });
+    } else {
+      try {
+        let draftId = execState.createdInvoiceDraftId;
+        if (!draftId) {
+          if (isCrmLinked) {
+            if (!currentConfirmedOrderId) {
+              throw new ApiError('ORDER_NOTHING_TO_INVOICE', 409, deps.errors.missingAmountOrSeries);
+            }
+            if (!execState.orderInvoiceAttempt) {
+              const handoff = await api.orderHandoff({ orderId: currentConfirmedOrderId });
+              const freshLines = await api.orderLines({ orderIds: [currentConfirmedOrderId] }).catch(() => null);
+              const heldNow = new Set(
+                (freshLines?.orders.find((o) => o.orderId === currentConfirmedOrderId)?.lines ?? []).map(
+                  (l) => l.lineNo,
+                ),
+              );
+              const built = invoiceInput(handoff, heldNow);
+              if (built === null) {
+                throw new ApiError(
+                  heldNow.size > 0 ? 'ORDER_LINE_ALREADY_INVOICED' : 'ORDER_NOTHING_TO_INVOICE',
+                  409,
+                  null,
+                );
+              }
+              execState.orderInvoiceAttempt = {
+                key: crypto.randomUUID(),
+                input: built,
+              };
+            }
+            const draft = await api.createInvoiceFromOrder({
+              ...execState.orderInvoiceAttempt.input,
+              idempotencyKey: execState.orderInvoiceAttempt.key,
+            });
+            draftId = draft.id;
+            execState.createdInvoiceDraftId = draftId;
+          } else if (contractDirection === 'revenue' && deps.signedPricingTable) {
+            const payload = buildPricingTableEInvoiceDraftSaveInput({
+              computed: deps.signedPricingTable,
+              seriesId: deps.seriesId,
+              legalEntityId: deps.legalEntityId,
+              buyerName: deps.buyerName,
+              buyerTaxCode: deps.buyerTaxCode,
+              draftId: null,
+              labels: deps.pricingLabels,
+            });
+            const draft = await api.saveInvoiceDraft(payload);
+            draftId = draft.id;
+            execState.createdInvoiceDraftId = draftId;
+          } else if (
+            contractDirection === 'revenue' &&
+            effectiveStandaloneAmount &&
+            isPositiveMoneyAmount(effectiveStandaloneAmount)
+          ) {
+            const payload = buildStandalonePostSealEInvoicePayload({
+              title: item.title,
+              certificateCode: item.certificateCode,
+              descriptionOverride: deps.aiInvoiceDescription,
+              amount: effectiveStandaloneAmount,
+              vatRate: deps.vatRate,
+              amountIncludesVat: deps.amountIncludesVat,
+              seriesId: deps.seriesId,
+              legalEntityId: deps.legalEntityId,
+              buyerName: deps.buyerName,
+              buyerTaxCode: deps.buyerTaxCode,
+            });
+            const draft = await api.saveInvoiceDraft(payload);
+            draftId = draft.id;
+            execState.createdInvoiceDraftId = draftId;
+          }
+        }
+        if (!draftId) {
+          throw new Error(deps.errors.missingAmountOrSeries);
+        }
+        await api.recordPostSealAction({
+          envelopeId: item.envelopeId,
+          contractDirection,
+          salesInvoiceDraftId: draftId,
+        });
+        execState.createdInvoiceDraftId = null;
+        execState.orderInvoiceAttempt = null;
+        reports.push({ key: 'createFinanceDraft', status: 'succeeded' });
+      } catch (err) {
+        reports.push({ key: 'createFinanceDraft', status: 'failed', message: errorMessage(err) });
+      }
+    }
+  }
+
+  if (checked.createProjectKickoff && bundlePlan.createProjectKickoff.available && deps.projectDraft) {
+    try {
+      const nonce = deps.attemptEpoch || `drawer:${item.envelopeId}`;
+      let projectId = execState.partialProjectId ?? freshState.projectId;
+      if (!projectId) {
+        const projectPayload = buildProjectCreatePayload({
+          envelopeId: item.envelopeId,
+          attemptNonce: nonce,
+          projectName: deps.projectDraft.projectName,
+          projectDescription: deps.projectDraft.projectDescription,
+        });
+        const created = await api.createProject(projectPayload);
+        projectId = created.projectId;
+        execState.partialProjectId = projectId;
+        await api.recordPostSealAction({
+          envelopeId: item.envelopeId,
+          contractDirection,
+          projectId,
+        });
+      }
+      const taskPayloads = buildProjectTaskCreatePayloads({
+        envelopeId: item.envelopeId,
+        attemptNonce: nonce,
+        projectId,
+        tasks: deps.projectDraft.tasks,
+      });
+      for (const taskPayload of taskPayloads) {
+        if (execState.createdTaskKeys.has(taskPayload.idempotencyKey)) {
+          continue;
+        }
+        await api.createProjectTask(taskPayload);
+        execState.createdTaskKeys.add(taskPayload.idempotencyKey);
+      }
+      execState.partialProjectId = null;
+      execState.createdTaskKeys.clear();
+      reports.push({ key: 'createProjectKickoff', status: 'succeeded' });
+    } catch (err) {
+      reports.push({ key: 'createProjectKickoff', status: 'failed', message: errorMessage(err) });
+    }
+  }
+
+  const failed = reports.filter((r) => r.status === 'failed');
+  const hasUnfinishedPartialWork =
+    execState.partialProjectId !== null || execState.createdInvoiceDraftId !== null;
+  if (failed.length === 0 && !hasUnfinishedPartialWork) {
+    await api.recordPostSealAction({
+      envelopeId: item.envelopeId,
+      contractDirection,
+      opsStatus: 'completed',
+    });
+  }
+  return { reports, completedAll: failed.length === 0 && !hasUnfinishedPartialWork };
 }
 
 function safeInstalledModules(): string[] {
@@ -402,12 +852,6 @@ async function invalidatePostSealQueries(envelopeId: string): Promise<void> {
   await Promise.all(tasks);
 }
 
-interface StepRunReport {
-  readonly key: PostSealBundleActionKey;
-  readonly status: 'succeeded' | 'failed';
-  readonly message?: string | undefined;
-}
-
 export function PostSealApprovalDrawer({
   open,
   onOpenChange,
@@ -417,6 +861,7 @@ export function PostSealApprovalDrawer({
   onCompleted,
 }: PostSealApprovalDrawerProps) {
   const t = useTranslations('sign.postSealApprovalDrawer');
+  const tBridge = useTranslations('sign.postSealBridge');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const gmName = COWORKER_ROSTER.gm;
@@ -437,6 +882,8 @@ export function PostSealApprovalDrawer({
 
   const [directionOverride, setDirectionOverride] = useState<SignPostSealContractDirection | null>(null);
   const [aiDraft, setAiDraft] = useState<SignPostSealDraftResult | null>(null);
+  const [standaloneVatRate, setStandaloneVatRate] = useState<StandaloneVatRateOption>('10%');
+  const [amountIncludesVat, setAmountIncludesVat] = useState(false);
   const [checkedMap, setCheckedMap] = useState<Record<PostSealBundleActionKey, boolean>>({
     confirmObligations: false,
     syncCrmDeal: false,
@@ -446,16 +893,22 @@ export function PostSealApprovalDrawer({
   const [userTouchedKeys, setUserTouchedKeys] = useState<ReadonlySet<PostSealBundleActionKey>>(() => new Set());
   const [stepReports, setStepReports] = useState<readonly StepRunReport[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [hasPendingProjectTasks, setHasPendingProjectTasks] = useState(false);
   const attemptEpochRef = useRef<string>('');
+  const execStateRef = useRef<PostSealBundleExecutionState>(createPostSealExecutionState());
 
   useEffect(() => {
     if (!eligible || !item) return;
     setDirectionOverride(null);
     setAiDraft(null);
+    setStandaloneVatRate('10%');
+    setAmountIncludesVat(false);
     setUserTouchedKeys(new Set());
     setStepReports([]);
     setSubmitError(null);
+    setHasPendingProjectTasks(false);
     attemptEpochRef.current = `drawer:${item.envelopeId}:${Date.now()}`;
+    execStateRef.current = createPostSealExecutionState();
   }, [eligible, item?.envelopeId]);
 
   const postSealStateQuery = useQuery({
@@ -463,6 +916,13 @@ export function PostSealApprovalDrawer({
     queryFn: () => signApi.getPostSealState(envelopeId),
     enabled: eligible && Boolean(envelopeId),
     placeholderData: item ? { state: item.state } : undefined,
+    retry: false,
+  });
+
+  const envelopeDetailQuery = useQuery({
+    queryKey: ['sign', 'envelope-detail-post-seal', envelopeId],
+    queryFn: () => signApi.getEnvelope(envelopeId),
+    enabled: eligible && Boolean(envelopeId),
     retry: false,
   });
 
@@ -480,54 +940,101 @@ export function PostSealApprovalDrawer({
     retry: false,
   });
 
+  const quoteQueryEnabled = Boolean(eligible && hasCrm && item?.sourceKind === 'crm_quote' && item?.sourceId);
   const quoteQuery = useQuery({
     ...orpc.crm.quotes.get.queryOptions({ input: { quoteId: item?.sourceId ?? '' } }),
-    enabled: eligible && hasCrm && item?.sourceKind === 'crm_quote' && Boolean(item?.sourceId),
+    enabled: quoteQueryEnabled,
     retry: false,
   });
 
+  const directOrderQueryEnabled = Boolean(eligible && hasCrm && item?.sourceKind === 'crm_order' && item?.sourceId);
   const directOrderQuery = useQuery({
     ...orpc.crm.salesOrders.get.queryOptions({ input: { orderId: item?.sourceId ?? '' } }),
-    enabled: eligible && hasCrm && item?.sourceKind === 'crm_order' && Boolean(item?.sourceId),
+    enabled: directOrderQueryEnabled,
     retry: false,
   });
 
   const dealId = quoteQuery.data?.dealId ?? directOrderQuery.data?.dealId ?? null;
+  const dealQueryEnabled = Boolean(eligible && hasCrm && dealId);
 
   const dealQuery = useQuery({
     ...orpc.crm.deals.get.queryOptions({ input: { dealId: dealId ?? '' } }),
-    enabled: eligible && hasCrm && Boolean(dealId),
+    enabled: dealQueryEnabled,
     retry: false,
   });
 
   const stagesQuery = useQuery({
     ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
-    enabled: eligible && hasCrm && Boolean(dealId),
+    enabled: dealQueryEnabled,
     retry: false,
   });
 
+  const dealOrdersQueryEnabled = Boolean(
+    eligible && hasCrm && item?.sourceKind === 'crm_quote' && dealId && quoteQuery.data?.status === 'accepted',
+  );
   const dealOrdersQuery = useQuery({
     ...orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId: dealId ?? '' } }),
-    enabled:
-      eligible &&
-      hasCrm &&
-      item?.sourceKind === 'crm_quote' &&
-      Boolean(dealId) &&
-      quoteQuery.data?.status === 'accepted',
+    enabled: dealOrdersQueryEnabled,
     retry: false,
   });
 
+  const seriesQueryEnabled = Boolean(eligible && hasFinance);
   const seriesQuery = useQuery({
     ...orpc.einvoice.series.list.queryOptions(),
-    enabled: eligible && hasFinance,
+    enabled: seriesQueryEnabled,
     retry: false,
   });
+
+  const isAnyDataLoading = Boolean(
+    postSealStateQuery.isPending ||
+      postSealStateQuery.isPlaceholderData ||
+      envelopeDetailQuery.isPending ||
+      obligationQuery.isPending ||
+      kycQuery.isPending ||
+      (quoteQueryEnabled && quoteQuery.isPending) ||
+      (directOrderQueryEnabled && directOrderQuery.isPending) ||
+      (dealQueryEnabled && (dealQuery.isPending || stagesQuery.isPending)) ||
+      (dealOrdersQueryEnabled && dealOrdersQuery.isPending) ||
+      (seriesQueryEnabled && seriesQuery.isPending),
+  );
+
+  const isAnyDataError = Boolean(
+    postSealStateQuery.isError ||
+      envelopeDetailQuery.isError ||
+      obligationQuery.isError ||
+      kycQuery.isError ||
+      (quoteQueryEnabled && quoteQuery.isError) ||
+      (directOrderQueryEnabled && directOrderQuery.isError) ||
+      (dealQueryEnabled && (dealQuery.isError || stagesQuery.isError)) ||
+      (dealOrdersQueryEnabled && dealOrdersQuery.isError) ||
+      (seriesQueryEnabled && seriesQuery.isError),
+  );
+
+  const refetchAllQueries = () => {
+    void postSealStateQuery.refetch();
+    void envelopeDetailQuery.refetch();
+    void obligationQuery.refetch();
+    void kycQuery.refetch();
+    if (quoteQueryEnabled) void quoteQuery.refetch();
+    if (directOrderQueryEnabled) void directOrderQuery.refetch();
+    if (dealQueryEnabled) {
+      void dealQuery.refetch();
+      void stagesQuery.refetch();
+    }
+    if (dealOrdersQueryEnabled) void dealOrdersQuery.refetch();
+    if (seriesQueryEnabled) void seriesQuery.refetch();
+  };
 
   const liveState: SignPostSealStateRecord | null = postSealStateQuery.data?.state ?? item?.state ?? null;
   const contractDirection: SignPostSealContractDirection = isCrmLinked
     ? 'revenue'
     : (directionOverride ?? liveState?.contractDirection ?? 'revenue');
 
+  const envelopeDetail = envelopeDetailQuery.data ?? null;
+  const signedPricingTable = useMemo(
+    () => extractSignedPricingTable(envelopeDetail?.fields),
+    [envelopeDetail?.fields],
+  );
   const obligation: SignEnvelopeObligationRecordContract | null = obligationQuery.data?.obligation ?? null;
   const kycItems: readonly SignKycAttachmentSlotContract[] = kycQuery.data?.items ?? [];
   const quote: Quote | null = quoteQuery.data ?? null;
@@ -535,6 +1042,16 @@ export function PostSealApprovalDrawer({
   const deal: Deal | null = dealQuery.data ?? null;
   const wonStage = findWonPipelineStage(
     stagesQuery.data ? stagesForPipeline(stagesQuery.data, deal?.pipelineId) : undefined,
+  );
+
+  const quoteIsStale = Boolean(
+    quote &&
+      envelopeDetail &&
+      isDraftSignEnvelopeStale(quote, {
+        status: envelopeDetail.status as SignEnvelopeStatus,
+        createdAt: envelopeDetail.createdAt,
+        ...(envelopeDetail.sourceSha256 !== undefined ? { sourceSha256: envelopeDetail.sourceSha256 } : {}),
+      }),
   );
 
   const linkedOrderSummary: SalesOrderSummary | null = useMemo(() => {
@@ -557,7 +1074,7 @@ export function PostSealApprovalDrawer({
     obligation,
     quote,
     order: effectiveOrder,
-    pricingTable: null,
+    pricingTable: signedPricingTable,
   });
   const contractAmount = contractDisplay?.amount ?? null;
   const contractCurrency = contractDisplay?.currency ?? 'VND';
@@ -566,7 +1083,7 @@ export function PostSealApprovalDrawer({
     order: effectiveOrder,
     quote,
     obligation,
-    pricingTable: null,
+    pricingTable: signedPricingTable,
   });
 
   const filteredSeries = useMemo(() => {
@@ -579,8 +1096,15 @@ export function PostSealApprovalDrawer({
     [filteredSeries],
   );
 
-  const canAcceptQuote = Boolean(hasCrm && canEdit && quote && quote.status === 'sent' && !quote.expired);
+  const canAcceptQuote = Boolean(hasCrm && canEdit && quote && quote.status === 'sent' && !quote.expired && !quoteIsStale);
   const canWinDeal = Boolean(hasCrm && canEdit && deal && deal.stageKind === 'open' && wonStage);
+
+  const willCreateOrderViaCrmSync = Boolean(
+    canAcceptQuote && (!userTouchedKeys.has('syncCrmDeal') || checkedMap.syncCrmDeal),
+  );
+  const willConfirmObligations = Boolean(
+    obligation?.status === 'proposed' && obligation.proposal && checkedMap.confirmObligations,
+  );
 
   const bundlePlan = useMemo(
     () =>
@@ -596,11 +1120,18 @@ export function PostSealApprovalDrawer({
         modules: { hasFinance, hasCrm, hasProjects },
         obligation,
         canAcceptQuote,
+        quoteIsStale,
         canWinDeal,
         hasLinkedConfirmedOrder: Boolean(linkedConfirmedOrderId),
+        willCreateOrderViaCrmSync,
+        hasSignedPricingTable: Boolean(signedPricingTable),
         contractAmount,
+        pendingProposalAmount: obligation?.proposal?.contractValue ?? null,
+        pendingProposalCurrency: obligation?.proposal?.currency ?? null,
+        willConfirmObligations,
         invoiceCurrency,
         hasDefaultInvoiceSeries: Boolean(defaultSeries),
+        hasPendingProjectTasks,
       }),
     [
       item?.sourceKind,
@@ -611,11 +1142,16 @@ export function PostSealApprovalDrawer({
       hasProjects,
       obligation,
       canAcceptQuote,
+      quoteIsStale,
       canWinDeal,
       linkedConfirmedOrderId,
+      willCreateOrderViaCrmSync,
+      signedPricingTable,
       contractAmount,
+      willConfirmObligations,
       invoiceCurrency,
       defaultSeries,
+      hasPendingProjectTasks,
     ],
   );
 
@@ -645,16 +1181,36 @@ export function PostSealApprovalDrawer({
         title: item.title,
         certificateCode: item.certificateCode,
         completedAt: item.completedAt,
-        createdAt: item.completedAt ?? new Date().toISOString(),
+        createdAt: envelopeDetail?.createdAt ?? item.completedAt ?? new Date().toISOString(),
       },
       buyerName,
       obligation,
-      pricingTable: null,
+      pricingTable: signedPricingTable,
       depositDueDays: null,
       locale,
     });
     return aiDraft?.projectKickoff ? applyVyProjectKickoffSuggestion(base, aiDraft.projectKickoff) : base;
-  }, [item, buyerName, obligation, locale, aiDraft]);
+  }, [item, envelopeDetail?.createdAt, buyerName, obligation, signedPricingTable, locale, aiDraft]);
+
+  const standaloneAmountForPreview =
+    contractAmount ??
+    (willConfirmObligations &&
+    (obligation?.proposal?.currency ?? 'VND').toUpperCase() === 'VND' &&
+    isPositiveMoneyAmount(obligation?.proposal?.contractValue)
+      ? obligation?.proposal?.contractValue ?? null
+      : null);
+
+  const standaloneVatPreview = useMemo(() => {
+    if (isCrmLinked || signedPricingTable || contractDirection !== 'revenue' || !standaloneAmountForPreview) {
+      return null;
+    }
+    if (!isPositiveMoneyAmount(standaloneAmountForPreview)) return null;
+    return computeStandaloneVatBreakdown({
+      amount: standaloneAmountForPreview,
+      vatRate: standaloneVatRate,
+      amountIncludesVat,
+    });
+  }, [isCrmLinked, signedPricingTable, contractDirection, standaloneAmountForPreview, standaloneVatRate, amountIncludesVat]);
 
   const vyDraftMutation = useMutation({
     mutationFn: () => signApi.draftPostSealSummary(envelopeId, locale),
@@ -676,171 +1232,69 @@ export function PostSealApprovalDrawer({
         throw new Error('Envelope is not eligible for post-seal handoff');
       }
       setSubmitError(null);
-      const reports: StepRunReport[] = [];
-      let currentConfirmedOrderId = linkedConfirmedOrderId;
-
-      if (checkedMap.confirmObligations && bundlePlan.confirmObligations.available && obligation?.proposal) {
-        try {
-          const prop = obligation.proposal;
-          await signApi.upsertObligation({
-            envelopeId: item.envelopeId,
-            counterpartyName: prop.counterpartyName ?? null,
-            counterpartyTaxCode: prop.counterpartyTaxCode ?? null,
-            effectiveDate: prop.effectiveDate ?? null,
-            expiryDate: prop.expiryDate ?? null,
-            renewalNoticeDays: prop.renewalNoticeDays ?? null,
-            autoRenew: Boolean(prop.autoRenew),
-            contractValue: prop.contractValue ?? null,
-            currency: prop.currency || 'VND',
-            obligations: prop.obligations.map((o) => ({
-              title: o.title,
-              dueDate: o.dueDate ?? null,
-              status: 'pending' as const,
-              pageNumber: o.pageNumber ?? null,
-              quoteExcerpt: o.quoteExcerpt ?? null,
-              proposedByAi: true,
-            })),
-          });
-          reports.push({ key: 'confirmObligations', status: 'succeeded' });
-        } catch (err) {
-          reports.push({ key: 'confirmObligations', status: 'failed', message: errorMessage(err) });
-        }
-      }
-
-      if (checkedMap.syncCrmDeal && bundlePlan.syncCrmDeal.available) {
-        try {
-          if (canAcceptQuote && quote) {
-            const accepted = await client.crm.quotes.accept({
-              quoteId: quote.id,
-              version: quote.version,
-              acceptedOn: vietnamToday(),
-            });
-            if (accepted.orderId) {
-              currentConfirmedOrderId = accepted.orderId;
-            }
-            void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
-            void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
-          }
-          if (canWinDeal && deal && wonStage) {
-            await client.crm.deals.move({
-              dealId: deal.id,
-              version: deal.version,
-              stageId: wonStage.id,
-            });
-            void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.key() });
-          }
-          await signApi.recordPostSealAction({
-            envelopeId: item.envelopeId,
-            contractDirection,
-            crmSyncedAt: new Date().toISOString(),
-          });
-          reports.push({ key: 'syncCrmDeal', status: 'succeeded' });
-        } catch (err) {
-          reports.push({ key: 'syncCrmDeal', status: 'failed', message: errorMessage(err) });
-        }
-      }
-
-      if (checkedMap.createFinanceDraft && bundlePlan.createFinanceDraft.available) {
-        try {
-          let createdDraftId: string | null = null;
-          if (isCrmLinked) {
-            if (!currentConfirmedOrderId) {
-              throw new ApiError('ORDER_NOTHING_TO_INVOICE', 409, t('reasons.missingAmountOrSeries'));
-            }
-            const handoff = await client.crm.salesOrders.handoff({ orderId: currentConfirmedOrderId });
-            const fresh = await client.einvoice.drafts
-              .orderLines({ orderIds: [currentConfirmedOrderId] })
-              .catch(() => null);
-            const heldNow = new Set(
-              (fresh?.orders.find((o) => o.orderId === currentConfirmedOrderId)?.lines ?? []).map((l) => l.lineNo),
-            );
-            const input = invoiceInput(handoff, heldNow);
-            if (input === null) {
-              throw new ApiError(
-                heldNow.size > 0 ? 'ORDER_LINE_ALREADY_INVOICED' : 'ORDER_NOTHING_TO_INVOICE',
-                409,
-                null,
-              );
-            }
-            const draft = await client.einvoice.drafts.fromOrder({
-              ...input,
-              idempotencyKey: crypto.randomUUID(),
-            });
-            createdDraftId = draft.id;
-          } else if (contractDirection === 'revenue' && contractAmount && isPositiveMoneyAmount(contractAmount)) {
-            const payload = buildStandalonePostSealEInvoicePayload({
-              title: item.title,
-              certificateCode: item.certificateCode,
-              descriptionOverride: aiDraft?.invoiceDescription ?? null,
-              amount: contractAmount,
-              seriesId: defaultSeries?.id ?? null,
-              legalEntityId: entityId ?? null,
-              buyerName,
-              buyerTaxCode,
-            });
-            const draft = await client.einvoice.drafts.save(payload);
-            createdDraftId = draft.id;
-          }
-          if (!createdDraftId) {
-            throw new Error(t('reasons.missingAmountOrSeries'));
-          }
-          await signApi.recordPostSealAction({
-            envelopeId: item.envelopeId,
-            contractDirection,
-            salesInvoiceDraftId: createdDraftId,
-          });
-          void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
-          reports.push({ key: 'createFinanceDraft', status: 'succeeded' });
-        } catch (err) {
-          reports.push({ key: 'createFinanceDraft', status: 'failed', message: errorMessage(err) });
-        }
-      }
-
-      if (checkedMap.createProjectKickoff && bundlePlan.createProjectKickoff.available && projectDraftPreview) {
-        try {
-          const nonce = attemptEpochRef.current || `drawer:${item.envelopeId}`;
-          const projectPayload = buildProjectCreatePayload({
-            envelopeId: item.envelopeId,
-            attemptNonce: nonce,
-            projectName: projectDraftPreview.projectName,
-            projectDescription: projectDraftPreview.projectDescription,
-          });
-          const created = await client.projects.create(projectPayload);
-          await signApi.recordPostSealAction({
-            envelopeId: item.envelopeId,
-            contractDirection,
-            projectId: created.projectId,
-          });
-          const taskPayloads = buildProjectTaskCreatePayloads({
-            envelopeId: item.envelopeId,
-            attemptNonce: nonce,
-            projectId: created.projectId,
-            tasks: projectDraftPreview.tasks,
-          });
-          for (const taskPayload of taskPayloads) {
-            await client.projects.createTask(taskPayload);
-          }
-          void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
-          reports.push({ key: 'createProjectKickoff', status: 'succeeded' });
-        } catch (err) {
-          reports.push({ key: 'createProjectKickoff', status: 'failed', message: errorMessage(err) });
-        }
-      }
-
-      const failed = reports.filter((r) => r.status === 'failed');
-      if (failed.length === 0) {
-        await signApi.recordPostSealAction({
-          envelopeId: item.envelopeId,
-          contractDirection,
-          opsStatus: 'completed',
-        });
-      }
-      return { reports, completedAll: failed.length === 0 };
+      return executePostSealBundle({
+        item,
+        contractDirection,
+        checked: checkedMap,
+        bundlePlan,
+        execState: execStateRef.current,
+        attemptEpoch: attemptEpochRef.current,
+        obligation,
+        quote,
+        quoteIsStale,
+        canAcceptQuote,
+        canWinDeal,
+        deal,
+        wonStageId: wonStage?.id ?? null,
+        linkedConfirmedOrderId,
+        signedPricingTable,
+        pricingLabels: {
+          packageUnit: tBridge('pricingPackageUnit'),
+          addonUnit: tBridge('pricingAddonUnit'),
+          preSlice25AddonFallback: tBridge('pricingLegacyAddonFallback'),
+        },
+        contractAmount,
+        vatRate: standaloneVatRate,
+        amountIncludesVat,
+        seriesId: defaultSeries?.id ?? null,
+        legalEntityId: entityId ?? null,
+        buyerName,
+        buyerTaxCode,
+        aiInvoiceDescription: aiDraft?.invoiceDescription ?? null,
+        projectDraft: projectDraftPreview,
+        errors: {
+          quoteStale: t('reasons.quoteStale'),
+          missingAmountOrSeries: t('reasons.missingAmountOrSeries'),
+        },
+        api: {
+          getPostSealState: (id) => signApi.getPostSealState(id),
+          recordPostSealAction: (input) => signApi.recordPostSealAction(input),
+          upsertObligation: (input) => signApi.upsertObligation(input),
+          acceptQuote: (input) => client.crm.quotes.accept(input),
+          moveDeal: (input) => client.crm.deals.move(input),
+          orderHandoff: (input) => client.crm.salesOrders.handoff(input),
+          orderLines: (input) => client.einvoice.drafts.orderLines(input),
+          createInvoiceFromOrder: (input) => client.einvoice.drafts.fromOrder(input),
+          saveInvoiceDraft: (input) => client.einvoice.drafts.save(input),
+          createProject: (input) => client.projects.create(input),
+          createProjectTask: (input) => client.projects.createTask(input),
+        },
+      });
     },
     onSuccess: async (res) => {
       if (!item) return;
       setStepReports(res.reports);
+      setHasPendingProjectTasks(execStateRef.current.partialProjectId !== null);
       await invalidatePostSealQueries(item.envelopeId);
+      try {
+        void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+      } catch {
+        // Test mocks may omit keys
+      }
       if (res.completedAll) {
         toast(t('approveSuccessToast'), 'success');
         onCompleted?.(item.envelopeId, 'completed');
@@ -896,6 +1350,12 @@ export function PostSealApprovalDrawer({
   ).filter((key) => checkedMap[key] && bundlePlan[key].available).length;
 
   const isBusy = approveBundleMutation.isPending || dismissMutation.isPending;
+  const approveEnabled = canSubmitPostSealBundle({
+    canEdit,
+    isBusy,
+    isAnyDataLoading,
+    isAnyDataError,
+  });
 
   if (!item || !isEligiblePostSealApprovalItem(item)) {
     return null;
@@ -906,6 +1366,7 @@ export function PostSealApprovalDrawer({
     action: PostSealBundleActionState,
   ): string => {
     if (action.completed) return t(`steps.${key}.alreadyDone`);
+    if (action.reason === 'partial_resume') return t('steps.createProjectKickoff.resumePartial');
     if (action.available) {
       if (key === 'createProjectKickoff' && projectDraftPreview) {
         const taskCount = projectDraftPreview.tasks.filter((task) => task.selected).length;
@@ -914,15 +1375,28 @@ export function PostSealApprovalDrawer({
           count: String(taskCount),
         });
       }
-      if (key === 'createFinanceDraft' && contractAmount) {
-        return t('steps.createFinanceDraft.readyPreview', {
-          amount: f.money(contractAmount, contractCurrency),
-        });
+      if (key === 'createFinanceDraft') {
+        if (signedPricingTable) {
+          return t('steps.createFinanceDraft.readyPreview', {
+            amount: f.money(signedPricingTable.grandTotal, signedPricingTable.currency),
+          });
+        }
+        if (standaloneVatPreview) {
+          return t('steps.createFinanceDraft.readyPreview', {
+            amount: f.money(standaloneVatPreview.grandTotal, contractCurrency),
+          });
+        }
+        if (contractAmount) {
+          return t('steps.createFinanceDraft.readyPreview', {
+            amount: f.money(contractAmount, contractCurrency),
+          });
+        }
       }
       return t(`steps.${key}.ready`);
     }
     if (action.reason === 'module_disabled') return t('reasons.moduleDisabled');
     if (action.reason === 'no_proposal') return t('reasons.noObligationProposal');
+    if (action.reason === 'quote_stale') return t('reasons.quoteStale');
     if (action.reason === 'currency_unsupported') return t('reasons.currencyUnsupported');
     if (action.reason === 'missing_amount_or_series') return t('reasons.missingAmountOrSeries');
     if (action.reason === 'expense_manual_finance') return t('reasons.expenseManualFinance');
@@ -936,6 +1410,8 @@ export function PostSealApprovalDrawer({
     'createFinanceDraft',
     'createProjectKickoff',
   ];
+
+  const proposal = obligation?.status === 'proposed' ? obligation.proposal : null;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -964,6 +1440,24 @@ export function PostSealApprovalDrawer({
         </SheetHeader>
 
         <SheetBody className="space-y-4">
+          {isAnyDataError ? (
+            <Alert variant="destructive" data-testid="post-seal-drawer-load-error">
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span>{t('dataLoadError')}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={refetchAllQueries}
+                  data-testid="post-seal-drawer-retry-load-btn"
+                >
+                  {t('queueRetryButton')}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           <div className="rounded-md border border-border bg-muted/20 p-3 text-xs space-y-1.5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <span className="text-muted-foreground">{t('summaryCounterparty')}</span>
@@ -1076,12 +1570,12 @@ export function PostSealApprovalDrawer({
                     <Checkbox
                       id={checkboxId}
                       checked={isChecked}
-                      disabled={!canEdit || !action.available || isBusy}
+                      disabled={!canEdit || !action.available || isBusy || isAnyDataLoading}
                       onCheckedChange={(val) => toggleAction(key, val === true)}
                       data-testid={`post-seal-drawer-check-${key}`}
                     />
                   </span>
-                  <div className="min-w-0 flex-1 space-y-1 pt-2">
+                  <div className="min-w-0 flex-1 space-y-1.5 pt-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Label
                         htmlFor={checkboxId}
@@ -1106,6 +1600,97 @@ export function PostSealApprovalDrawer({
                     <p className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                       {renderReasonText(key, action)}
                     </p>
+
+                    {key === 'confirmObligations' && proposal ? (
+                      <ProposalSurface
+                        proposed={proposal.proposedByAi}
+                        className="space-y-1 p-2 text-xs"
+                        data-testid="post-seal-drawer-obligation-proposal-preview"
+                      >
+                        <p className="font-medium text-foreground">{t('proposalReviewTitle')}</p>
+                        {proposal.counterpartyName ? (
+                          <p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+                            {t('proposalCounterparty', { value: proposal.counterpartyName })}
+                          </p>
+                        ) : null}
+                        {proposal.contractValue ? (
+                          <p className="tabular-nums text-muted-foreground">
+                            {t('proposalValue', {
+                              value: f.money(proposal.contractValue, proposal.currency || 'VND'),
+                            })}
+                          </p>
+                        ) : null}
+                        {proposal.effectiveDate || proposal.expiryDate ? (
+                          <p className="tabular-nums text-muted-foreground">
+                            {t('proposalDates', {
+                              effective: proposal.effectiveDate ?? '-',
+                              expiry: proposal.expiryDate ?? '-',
+                            })}
+                          </p>
+                        ) : null}
+                        {proposal.obligations.length > 0 ? (
+                          <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
+                            {proposal.obligations.slice(0, 3).map((ob, idx) => (
+                              <li key={`${ob.title}-${idx}`} className="min-w-0 [overflow-wrap:anywhere]">
+                                <span className="text-foreground">{ob.title}</span>
+                                {ob.dueDate ? ` (${ob.dueDate})` : ''}
+                                {ob.quoteExcerpt ? ` - "${ob.quoteExcerpt}"` : ''}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </ProposalSurface>
+                    ) : null}
+
+                    {key === 'createFinanceDraft' &&
+                    action.available &&
+                    checkedMap.createFinanceDraft &&
+                    standaloneVatPreview ? (
+                      <div
+                        className="space-y-2 rounded-md border border-border bg-muted/20 p-2.5 text-xs"
+                        data-testid="post-seal-drawer-vat-controls"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Label htmlFor={`${idPrefix}-vat-rate`} className="text-xs text-muted-foreground">
+                            {t('vatRateLabel')}
+                          </Label>
+                          <NativeSelect
+                            id={`${idPrefix}-vat-rate`}
+                            size="sm"
+                            value={standaloneVatRate}
+                            disabled={!canEdit || isBusy}
+                            onChange={(e) => setStandaloneVatRate(e.target.value as StandaloneVatRateOption)}
+                            data-testid="post-seal-drawer-vat-select"
+                          >
+                            <NativeSelectOption value="10%">10%</NativeSelectOption>
+                            <NativeSelectOption value="8%">8%</NativeSelectOption>
+                            <NativeSelectOption value="5%">5%</NativeSelectOption>
+                            <NativeSelectOption value="0%">0%</NativeSelectOption>
+                            <NativeSelectOption value="KCT">{t('vatExemptOption')}</NativeSelectOption>
+                          </NativeSelect>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Checkbox
+                            id={`${idPrefix}-vat-inclusive`}
+                            checked={amountIncludesVat}
+                            disabled={!canEdit || isBusy}
+                            onCheckedChange={(val) => setAmountIncludesVat(val === true)}
+                            data-testid="post-seal-drawer-vat-inclusive"
+                          />
+                          <Label htmlFor={`${idPrefix}-vat-inclusive`} className="cursor-pointer text-xs text-foreground">
+                            {t('vatInclusiveLabel')}
+                          </Label>
+                        </div>
+                        <p className="tabular-nums text-muted-foreground" data-testid="post-seal-drawer-vat-summary">
+                          {t('vatBreakdownSummary', {
+                            subtotal: f.money(standaloneVatPreview.unitPrice, contractCurrency),
+                            vat: f.money(standaloneVatPreview.vatAmount, contractCurrency),
+                            total: f.money(standaloneVatPreview.grandTotal, contractCurrency),
+                          })}
+                        </p>
+                      </div>
+                    ) : null}
+
                     {report?.status === 'failed' && report.message ? (
                       <ErrorText>{report.message}</ErrorText>
                     ) : null}
@@ -1160,14 +1745,16 @@ export function PostSealApprovalDrawer({
           <Button
             type="button"
             className="min-h-11 w-full sm:w-auto"
-            disabled={!canEdit || isBusy}
+            disabled={!approveEnabled}
             loading={approveBundleMutation.isPending}
             onClick={() => approveBundleMutation.mutate()}
             data-testid="post-seal-drawer-approve-btn"
           >
-            {selectedCount > 0
-              ? t('approveBundleButton', { count: String(selectedCount) })
-              : t('markCompletedButton')}
+            {isAnyDataLoading
+              ? t('loadingDataButton')
+              : selectedCount > 0
+                ? t('approveBundleButton', { count: String(selectedCount) })
+                : t('markCompletedButton')}
           </Button>
         </SheetFooter>
       </SheetContent>
