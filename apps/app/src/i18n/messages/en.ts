@@ -60628,11 +60628,18 @@ export const en = {
         approve_dispatch: 'Approve and queue disbursement batch',
         cancel: 'Cancel disbursement batch',
         mark_submitting: 'Mark disbursement batch as submitting',
+        requeue_due: 'Requeue due carry-over disbursement batch',
+      },
+      disbursement_item: {
+        claim_for_submit: 'Claim disbursement item before submission',
+        resolve_ambiguous: 'Manually resolve ambiguous disbursement item',
       },
       disbursement: {
         sweep_stale_submitting: 'Sweep stale submitting disbursement items',
         reconcile_status: 'Reconcile disbursement item status',
         touch_polled: 'Record disbursement polling timestamp',
+        disconnect_tingee: 'Disconnect Tingee disbursement channel',
+        connection_get: 'View Tingee disbursement connection',
         hook_set: 'Set or rotate disbursement webhook key',
         hook: 'View disbursement webhook status',
         active_connection: 'Read active disbursement connection',

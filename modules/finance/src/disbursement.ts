@@ -1204,8 +1204,8 @@ export const disbursementItemClaimForSubmit = defineCommand({
 export const disbursementBatchRequeueDue = defineCommand({
   name: 'finance.disbursement_batch.requeue_due',
   input: z.strictObject({ batchId: zUuid }),
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: SYSTEM_ONLY,
   handler: async (ctx, input) => {
     const { rows } = await sql<{ id: string; provider: DisbursementProviderDb; ready: boolean }>`
@@ -1936,7 +1936,8 @@ export const disbursementItemResolveAmbiguous = defineCommand({
       itemId: item.id,
       resolution: input.resolution,
       previousProviderCode: item.provider_code,
-      reason: input.reason,
+      hasReason: true,
+      reasonLength: input.reason.length,
       hasVoucherProposal: Boolean(voucherProposalId),
     });
 

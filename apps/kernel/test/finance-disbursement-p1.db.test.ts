@@ -929,7 +929,7 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       rt.execute(
         'finance.disbursement_item.resolve_ambiguous',
         { itemId: itemFailedId, resolution: 'failed', reason: 'Checked bank statement' },
-        { orgId: org.orgId, actor: { type: 'user', userId: owner, mfaAt: 1 }, idempotencyKey: randomUUID() },
+        { orgId: org.orgId, actor: { ...asUser(owner), mfaAt: 1 }, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
 
@@ -1229,13 +1229,6 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     const adminUser = await seedIdentity('p2-gates234-admin');
     const org = await createOrg(rt, asUser(owner), `Gates234 Org ${randomUUID().slice(0, 6)}`);
 
-    await admin((c) =>
-      c.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`,
-        [org.orgId, adminUser],
-      ),
-    );
-
     // Gate 2: carry-over queued batch (ready vs still held) returned by disbursement_due_queued_batches.
     const { paymentId: duePayId } = await seedSupplierAndDoc(org.orgId, owner, {
       bankName: 'Vietcombank',
@@ -1410,6 +1403,21 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
     );
 
+    const { paymentId: tingeeInFlightPay } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '200000',
+    });
+    const { batchId: tingeeInFlightBatch } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_tingee', [
+      tingeeInFlightPay,
+    ]);
+
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`,
+        [org.orgId, adminUser],
+      ),
+    );
+
     const rawPolicyUpdate = defineCommand({
       name: 'finance.test_disbursement_limit_raw_update',
       input: z.strictObject({ maxBatch: z.string() }),
@@ -1432,12 +1440,13 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       stepUp: 'required' as const,
     }).register({ commands: [rawPolicyUpdate], queries: [] });
 
-    const adminRes = (await probeRt.execute(
-      'finance.test_disbursement_limit_raw_update',
-      { maxBatch: '10000000' },
-      { orgId: org.orgId, actor: asUser(adminUser), idempotencyKey: randomUUID() },
-    )) as { updated: number };
-    expect(adminRes.updated).toBe(0);
+    await expect(
+      probeRt.execute(
+        'finance.test_disbursement_limit_raw_update',
+        { maxBatch: '10000000' },
+        { orgId: org.orgId, actor: asUser(adminUser), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     const ownerRes = (await probeRt.execute(
       'finance.test_disbursement_limit_raw_update',
@@ -1459,17 +1468,10 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       rt.execute(
         'finance.disbursement.disconnect_tingee',
         { connectionId },
-        { orgId: org.orgId, actor: { type: 'user', userId: owner, mfaAt: 1 }, idempotencyKey: randomUUID() },
+        { orgId: org.orgId, actor: { ...asUser(owner), mfaAt: 1 }, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
 
-    const { paymentId: tingeeInFlightPay } = await seedSupplierAndDoc(org.orgId, owner, {
-      bankName: 'Vietcombank',
-      amountVnd: '200000',
-    });
-    const { batchId: tingeeInFlightBatch } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_tingee', [
-      tingeeInFlightPay,
-    ]);
     await admin((c) =>
       c.query(
         `UPDATE ludy_finance.disbursement_batch_item SET status = 'submitted' WHERE org_id = $1 AND batch_id = $2`,

@@ -205,6 +205,7 @@ export const financeManifest = defineModule({
     { type: 'finance.channel_order_line', table: 'channel_order_line', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.customer_collection', table: 'customer_collection', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.disbursement_batch', table: 'disbursement_batch', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.disbursement_batch_item', table: 'disbursement_batch_item', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.document_request', table: 'document_request', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_connection', table: 'einvoice_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_draft', table: 'einvoice_draft', legalEntityScoped: true, audit: 'command' },

@@ -153,23 +153,7 @@ GRANT EXECUTE ON FUNCTION ludy_finance.disbursement_hook_put_notice(uuid, text, 
 DROP POLICY IF EXISTS disbursement_limit_policy_owner_update ON ludy_finance.disbursement_limit_policy;
 CREATE POLICY disbursement_limit_policy_owner_update ON ludy_finance.disbursement_limit_policy
   AS RESTRICTIVE FOR UPDATE TO ludy_tenant
-  USING (
-    (
-      (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-      AND (SELECT ludy_kernel.ctx_user_id()) IS NULL
-      AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
-    )
-    OR (
-      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
-      AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
-      AND EXISTS (
-        SELECT 1 FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = disbursement_limit_policy.org_id
-          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-          AND m.role = 'owner'
-      )
-    )
-  )
+  USING (true)
   WITH CHECK (
     (
       (SELECT ludy_kernel.ctx_actor_type()) = 'system'
