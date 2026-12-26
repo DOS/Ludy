@@ -2203,6 +2203,9 @@ describe('isDepositPercentGroundedInQuote and Vy depositPercent extraction (#131
     expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% giá trị hợp đồng (tương đương 6.000.000 VND)')).toBe(true);
     expect(isDepositPercentGroundedInQuote(30, 'Deposit: 30 % within 5 days')).toBe(true);
     expect(isDepositPercentGroundedInQuote(30, '30% deposit within 5 days')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% và thanh toán 70% còn lại')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(70, 'Đặt cọc 30% và thanh toán 70% còn lại')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% chưa VAT')).toBe(true);
     expect(isDepositPercentGroundedInQuote(8, 'Đặt cọc 6.000.000 VND, phạt vi phạm 8%')).toBe(false);
     expect(isDepositPercentGroundedInQuote(8, 'Đặt cọc 6.000.000 VND và phạt vi phạm 8%')).toBe(false);
     expect(isDepositPercentGroundedInQuote(10, 'Đặt cọc 30% giá trị (VAT 10%)')).toBe(false);

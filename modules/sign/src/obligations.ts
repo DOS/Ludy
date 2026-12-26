@@ -491,6 +491,12 @@ function parseStoredProposal(raw: unknown): SignObligationProposalContract | nul
     }
   }
 
+  const depositParsed =
+    rec.depositProposal && typeof rec.depositProposal === 'object'
+      ? zSignDepositProposal.safeParse(rec.depositProposal)
+      : null;
+  const depositProposal = depositParsed?.success ? depositParsed.data : undefined;
+
   return {
     counterpartyName,
     counterpartyTaxCode,
@@ -502,6 +508,7 @@ function parseStoredProposal(raw: unknown): SignObligationProposalContract | nul
     currency,
     citations,
     obligations,
+    ...(depositProposal ? { depositProposal } : {}),
     proposedByAi: true,
   };
 }
@@ -841,9 +848,9 @@ const OBLIGATION_DEPOSIT_CLAUSE_SPLIT_RE = /[;。\n]|,(?!\d)|(?<!\d)\.(?!\d)/u;
 const OBLIGATION_DEPOSIT_TERM_RE =
   /(?<![\p{L}\p{N}])(?:đặt\s+cọc|tạm\s+ứng|cọc|dat\s+coc|tam\s+ung|coc|advance\s+payment|deposit)(?![\p{L}\p{N}])/giu;
 const OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE =
-  /(?<![\p{L}\p{N}])(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|penalty|penalties|interest|tax|discount|fine|late\s+fee)(?![\p{L}\p{N}])/giu;
+  /(?<![\p{L}\p{N}])(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|thanh\s+toán|còn\s+lại|quyết\s+toán|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|thanh\s+toan|con\s+lai|quyet\s+toan|penalty|penalties|interest|tax|discount|fine|late\s+fee|remaining|balance|final\s+payment|payment)(?![\p{L}\p{N}])/giu;
 const OBLIGATION_IMMEDIATE_NON_DEPOSIT_AFTER_RE =
-  /^\s*(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|penalty|penalties|interest|tax|discount|fine|late\s+fee)(?![\p{L}\p{N}])/iu;
+  /^\s*(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|thanh\s+toán|còn\s+lại|quyết\s+toán|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|thanh\s+toan|con\s+lai|quyet\s+toan|penalty|penalties|interest|tax|discount|fine|late\s+fee|remaining|balance|final\s+payment|payment)(?![\p{L}\p{N}])/iu;
 
 function isDepositPercentGroundedInObligationQuote(percent: number, normalizedQuote: string): boolean {
   for (const clause of normalizedQuote.split(OBLIGATION_DEPOSIT_CLAUSE_SPLIT_RE)) {
