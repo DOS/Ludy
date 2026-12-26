@@ -283,38 +283,61 @@ async function hydrateDrawingsBatch(
   if (rows.length === 0) return [];
   const drawingIds = rows.map((r) => r.id);
 
-  const revisions = (await trx
-    .selectFrom('ludy_projects.project_drawing_revisions')
-    .select(REVISION_SELECT_COLS)
-    .where('org_id', '=', orgId)
-    .where('project_id', '=', projectId)
-    .where('drawing_id', 'in', drawingIds)
-    .orderBy('created_at', 'desc')
-    .orderBy('id', 'desc')
-    .execute()) as RawRevisionRow[];
+  // Bounded batch queries: grouped counts, current IFC rows (<= 1 per drawing),
+  // and latest revision per drawing via DISTINCT ON (<= 1 per drawing).
+  const [countRows, currentRows, latestRows] = await Promise.all([
+    trx
+      .selectFrom('ludy_projects.project_drawing_revisions')
+      .select(['drawing_id', sql<number>`pg_catalog.count(*)::integer`.as('cnt')])
+      .where('org_id', '=', orgId)
+      .where('project_id', '=', projectId)
+      .where('drawing_id', 'in', drawingIds)
+      .groupBy('drawing_id')
+      .execute(),
+    trx
+      .selectFrom('ludy_projects.project_drawing_revisions')
+      .select(REVISION_SELECT_COLS)
+      .where('org_id', '=', orgId)
+      .where('project_id', '=', projectId)
+      .where('drawing_id', 'in', drawingIds)
+      .where('is_current', '=', true)
+      .where('status', '=', 'approved_ifc')
+      .execute() as Promise<RawRevisionRow[]>,
+    trx
+      .selectFrom('ludy_projects.project_drawing_revisions')
+      .distinctOn('drawing_id')
+      .select(REVISION_SELECT_COLS)
+      .where('org_id', '=', orgId)
+      .where('project_id', '=', projectId)
+      .where('drawing_id', 'in', drawingIds)
+      .orderBy('drawing_id', 'asc')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .execute() as Promise<RawRevisionRow[]>,
+  ]);
 
   const userIds = new Set<string>();
   for (const d of rows) userIds.add(d.created_by);
-  for (const r of revisions) {
+  for (const r of currentRows) {
+    userIds.add(r.created_by);
+    if (r.approved_by) userIds.add(r.approved_by);
+  }
+  for (const r of latestRows) {
     userIds.add(r.created_by);
     if (r.approved_by) userIds.add(r.approved_by);
   }
   const profiles = await memberProfilesMap(trx, [...userIds]);
 
-  const byDrawing = new Map<string, RawRevisionRow[]>();
-  for (const rev of revisions) {
-    const bucket = byDrawing.get(rev.drawing_id);
-    if (bucket) {
-      bucket.push(rev);
-    } else {
-      byDrawing.set(rev.drawing_id, [rev]);
-    }
-  }
+  const countsByDrawing = new Map<string, number>();
+  for (const c of countRows) countsByDrawing.set(c.drawing_id, Number(c.cnt));
+  const currentByDrawing = new Map<string, RawRevisionRow>();
+  for (const r of currentRows) currentByDrawing.set(r.drawing_id, r);
+  const latestByDrawing = new Map<string, RawRevisionRow>();
+  for (const r of latestRows) latestByDrawing.set(r.drawing_id, r);
 
   return rows.map((row) => {
-    const revs = byDrawing.get(row.id) ?? [];
-    const currentRow = revs.find((r) => r.is_current && r.status === 'approved_ifc') ?? null;
-    const latestRow = revs[0] ?? null;
+    const currentRow = currentByDrawing.get(row.id) ?? null;
+    const latestRow = latestByDrawing.get(row.id) ?? null;
     const createdByProfile = profiles.get(row.created_by) ?? null;
     return {
       id: row.id,
@@ -327,7 +350,7 @@ async function hydrateDrawingsBatch(
       description: row.description,
       status: row.status,
       portalVisible: row.portal_visible,
-      revisionCount: revs.length,
+      revisionCount: countsByDrawing.get(row.id) ?? 0,
       currentRevision: currentRow ? hydrateRevision(currentRow, profiles) : null,
       latestRevision: latestRow ? hydrateRevision(latestRow, profiles) : null,
       createdBy: row.created_by,
@@ -859,11 +882,14 @@ export const projectDrawingArchive = defineCommand({
       status: updated.status,
       portalVisible: updated.portal_visible,
     });
-    await ctx.emit('projects.drawing.archived', {
-      projectId: project.id,
-      drawingId: updated.id,
-      status: updated.status,
-    });
+    await ctx.emit(
+      updated.status === 'archived' ? 'projects.drawing.archived' : 'projects.drawing.restored',
+      {
+        projectId: project.id,
+        drawingId: updated.id,
+        status: updated.status,
+      },
+    );
 
     return { drawing: drawing!, summary };
   },
@@ -1354,7 +1380,6 @@ export const projectDrawingRevisionSupersede = defineCommand({
       revisionId: supersededRow.id,
       revisionCode: supersededRow.revision_code,
       previousStatus: existing.status,
-      reason: auditValue(REVISION_COLS, 'review_note', input.reason ?? ''),
     });
     await ctx.emit('projects.drawing_revision.superseded', {
       projectId: project.id,

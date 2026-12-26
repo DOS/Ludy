@@ -914,21 +914,23 @@ export async function portalDeliverableDownload(
       ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
       : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
 
-  const isDrawingRevision = 'drawingRevisionId' in input.data;
+  const data = input.data;
+  const isDrawingRevision = 'drawingRevisionId' in data;
   const res = await runtime.orgless(async (db) => {
-    const { rows } = isDrawingRevision
-      ? await sql<{ result: SqlDeliverableDownloadRow }>`
-          SELECT ludy_projects.portal_drawing_revision_file(
-            ${tokenHash},
-            ${input.data.drawingRevisionId}::uuid,
-            ${verified?.emailHash ?? null}
-          ) AS result`.execute(db)
-      : await sql<{ result: SqlDeliverableDownloadRow }>`
-          SELECT ludy_projects.portal_deliverable_download(
-            ${tokenHash},
-            ${input.data.attachmentId}::uuid,
-            ${verified?.emailHash ?? null}
-          ) AS result`.execute(db);
+    const { rows } =
+      'drawingRevisionId' in data
+        ? await sql<{ result: SqlDeliverableDownloadRow }>`
+            SELECT ludy_projects.portal_drawing_revision_file(
+              ${tokenHash},
+              ${data.drawingRevisionId}::uuid,
+              ${verified?.emailHash ?? null}
+            ) AS result`.execute(db)
+        : await sql<{ result: SqlDeliverableDownloadRow }>`
+            SELECT ludy_projects.portal_deliverable_download(
+              ${tokenHash},
+              ${data.attachmentId}::uuid,
+              ${verified?.emailHash ?? null}
+            ) AS result`.execute(db);
     return rows[0]?.result ?? null;
   });
 

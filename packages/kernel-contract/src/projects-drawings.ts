@@ -18,7 +18,6 @@ export const PROJECT_DRAWING_REVISION_CODE_MAX = 32;
 export const PROJECT_DRAWING_REVISION_FILENAME_MAX = 255;
 export const PROJECT_DRAWING_REVISION_CHANGE_SUMMARY_MAX = 4000;
 export const PROJECT_DRAWING_REVISION_REVIEW_NOTE_MAX = 4000;
-export const PROJECT_DRAWING_REVISION_SUPERSEDE_REASON_MAX = 500;
 export const PROJECT_DRAWING_REVISION_MAX_BYTES = 25 * 1024 * 1024;
 export const PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING = 100;
 
@@ -526,12 +525,6 @@ export const zProjectDrawingRevisionSupersedeInput = z.strictObject({
   projectId: zId,
   drawingId: zId,
   revisionId: zId,
-  reason: z
-    .string()
-    .trim()
-    .max(PROJECT_DRAWING_REVISION_SUPERSEDE_REASON_MAX)
-    .refine(noNul, 'NUL is not allowed')
-    .optional(),
   expectedUpdatedAt: zExpectedUpdatedAt.optional(),
 });
 export type ProjectDrawingRevisionSupersedeInput = z.infer<
