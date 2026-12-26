@@ -67,7 +67,7 @@ import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { useLegalEntity } from '../entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
-import { isDraftSignEnvelopeStale } from '../quote-sign-handoff.tsx';
+import { defaultSignedAcceptDate, isDraftSignEnvelopeStale } from '../quote-sign-handoff.tsx';
 import { ErrorText } from '../ui.tsx';
 import {
   findWonPipelineStage,
@@ -782,10 +782,14 @@ export async function executePostSealBundle(
         throw new ApiError('SIGN_ENVELOPE_STALE', 409, deps.errors.quoteStale);
       }
       if (deps.canAcceptQuote && deps.quote) {
+        const acceptedOn = defaultSignedAcceptDate(deps.quote, {
+          completedAt: item.completedAt,
+          updatedAt: item.state.updatedAt ?? item.completedAt ?? new Date().toISOString(),
+        });
         const accepted = await api.acceptQuote({
           quoteId: deps.quote.id,
           version: deps.quote.version,
-          acceptedOn: vietnamToday(),
+          acceptedOn,
           acceptedVia: 'esign',
           acceptedEnvelopeId: item.envelopeId,
         });
@@ -819,7 +823,7 @@ export async function executePostSealBundle(
     } else {
       try {
         let draftId = execState.createdInvoiceDraftId;
-        let skippedOrderLines: number[] = [];
+        let skippedOrderLines: number[] = execState.orderInvoiceAttempt?.skippedLines ?? [];
         if (isCrmLinked) {
           if (!draftId) {
             if (!currentConfirmedOrderId) {

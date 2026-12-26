@@ -206,12 +206,13 @@ function makeBaseExecDeps(overrides: Partial<ExecutePostSealBundleDeps> = {}): E
       lines: [
         {
           lineNo: 1,
+          kind: 'item',
           description: 'Gói phần mềm',
           unit: 'Gói',
           quantity: '1',
           unitPrice: '50000000',
           vatRate: '10%',
-          discountAmount: '0',
+          discountPercent: '0',
         },
       ],
     }) as unknown as SalesOrderHandoff),
@@ -492,7 +493,13 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     const deps = makeBaseExecDeps({
       item,
       bundlePlan,
-      quote: { id: '01900000-0000-7000-8000-000000000401', version: 2, status: 'sent', expired: false } as unknown as Quote,
+      quote: {
+        id: '01900000-0000-7000-8000-000000000401',
+        version: 2,
+        status: 'sent',
+        expired: false,
+        sentAt: '2026-12-24T08:00:00.000Z',
+      } as unknown as Quote,
       canAcceptQuote: true,
       checked: {
         confirmObligations: false,
@@ -507,6 +514,7 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     expect(deps.api.acceptQuote).toHaveBeenCalledWith(
       expect.objectContaining({
         quoteId: '01900000-0000-7000-8000-000000000401',
+        acceptedOn: '2026-12-25',
         acceptedVia: 'esign',
         acceptedEnvelopeId: item.envelopeId,
       }),
@@ -522,7 +530,13 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     const item = makePendingItem({ sourceKind: 'crm_quote', sourceId: '01900000-0000-7000-8000-000000000401' });
     const deps = makeBaseExecDeps({
       item,
-      quote: { id: '01900000-0000-7000-8000-000000000401', version: 2, status: 'sent', expired: false } as unknown as Quote,
+      quote: {
+        id: '01900000-0000-7000-8000-000000000401',
+        version: 2,
+        status: 'sent',
+        expired: false,
+        sentAt: '2026-12-24T08:00:00.000Z',
+      } as unknown as Quote,
       quoteIsStale: true,
       canAcceptQuote: true,
       bundlePlan: {
@@ -913,10 +927,22 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
       currency: 'VND',
       buyer: { kind: 'business', partyId: null, name: 'ABC', taxCode: '0101234567', address: null, email: null },
       lines: [
-        { lineNo: 1, description: 'Line 1', unit: 'Gói', quantity: '1', unitPrice: '30000000', vatRate: '10%', discountAmount: '0' },
-        { lineNo: 2, description: 'Line 2', unit: 'Gói', quantity: '1', unitPrice: '20000000', vatRate: '10%', discountAmount: '1000000' },
+        { lineNo: 1, kind: 'item', description: 'Line 1', unit: 'Gói', quantity: '1', unitPrice: '30000000', vatRate: '10%', discountPercent: '0' },
+        { lineNo: 2, kind: 'item', description: 'Line 2', unit: 'Gói', quantity: '1', unitPrice: '20000000', vatRate: '10%', discountPercent: '5' },
       ],
     }) as unknown as SalesOrderHandoff);
+    let failMixedRecordOnce = true;
+    const baseMixedRecord = mixedDeps.api.recordPostSealAction;
+    mixedDeps.api.recordPostSealAction = vi.fn(async (patch) => {
+      if (patch.salesInvoiceDraftId && failMixedRecordOnce) {
+        failMixedRecordOnce = false;
+        throw new Error('transient record error');
+      }
+      return baseMixedRecord(patch);
+    });
+    const mixedFirst = await executePostSealBundle(mixedDeps);
+    expect(mixedFirst.completedAll).toBe(false);
+    // Retry after recordPostSealAction failure must still surface skippedLines: [2] and hold opsStatus pending.
     const mixedRes = await executePostSealBundle(mixedDeps);
     expect(mixedRes.completedAll).toBe(false);
     expect(mixedRes.reports[0]).toMatchObject({
