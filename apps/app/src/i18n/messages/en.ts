@@ -77309,6 +77309,7 @@ export const en = {
       nextRun: 'Next: {date}',
       noNextRun: 'No upcoming run',
       lastRun: 'Last: {date}',
+      paymentLinkBadge: 'Payment link attached',
     },
     cadence: {
       monthly: 'Monthly',
@@ -77343,6 +77344,8 @@ export const en = {
       delete: 'Delete',
       scopedLabel: '{action}: {target}',
       viewGeneratedDraft: 'Open invoice draft',
+      generateMonthLabel: 'Generate drafts for month',
+      generateForMonth: 'Generate for month',
     },
     form: {
       createTitle: 'Create recurring invoice schedule',
@@ -77357,6 +77360,8 @@ export const en = {
       endDateLabel: 'End date (optional)',
       seriesLabel: 'Invoice series',
       seriesDefaultOption: 'Use default series',
+      attachPaymentLinkLabel: 'Attach pending payment link draft (VND)',
+      attachPaymentLinkHint: 'Creates a pending payment-collection intent alongside each generated draft; a person still approves before issuing.',
       sectionBuyer: 'Buyer details',
       pickCustomerLabel: 'Quick-pick existing customer',
       pickCustomerPlaceholder: 'Enter manually or select a customer...',
@@ -77432,6 +77437,7 @@ export const en = {
       deleted: 'Recurring schedule deleted.',
       runCreated: 'Generated unissued invoice draft for period {period}.',
       runAlreadyExists: 'An invoice draft already exists for period {period}.',
+      generateForMonthSummary: 'Month {month}: created {created} drafts ({skipped} skipped, {failed} failed).',
       exportFailed: 'Could not export CSV. Please try again.',
     },
     empty: {

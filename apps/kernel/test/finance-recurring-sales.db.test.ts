@@ -9,6 +9,7 @@
 // - Ly PII-free brief (explainRecurringSalesBrief) AI-off fallback & mocked AI path.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -19,6 +20,7 @@ import type {
   EInvoiceDraft,
   RecurringSalesInvoice,
   RecurringSalesInvoiceDetail,
+  RecurringSalesInvoiceGenerateForMonthResult,
   RecurringSalesInvoiceList,
   RecurringSalesInvoiceRunResult,
   RecurringSalesInvoiceSummary,
@@ -471,5 +473,192 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
       { line_no: 2, description: 'Dòng 2', source_kind: null },
       { line_no: 3, description: 'Dòng 3', source_kind: null },
     ]);
+  });
+
+  it('unifies attachPaymentLink and generate_for_month with strict one-draft-per-period idempotency across manual and scheduled runs (#13038)', async () => {
+    const o = await makeOrg();
+    const customerId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email, created_by)
+         VALUES ($1, $2, 'company', 'Công ty TNHH Thống Nhất', '0312345678', 'billing@example.com', $3)`,
+        [o.orgId, customerId, o.owner],
+      );
+    });
+
+    const schedule = await rt.execute<RecurringSalesInvoice>(
+      'finance.recurring_sales_invoice.create',
+      {
+        legalEntityId: o.entity,
+        name: 'Gói dịch vụ hợp nhất hàng tháng',
+        cadence: 'monthly',
+        dayOfMonth: 15,
+        startDate: '2026-01-01',
+        attachPaymentLink: true,
+        buyer: {
+          kind: 'business',
+          partyId: customerId,
+          taxCode: '0312345678',
+          name: 'Công ty TNHH Thống Nhất',
+          email: 'billing@example.com',
+        },
+        lines: [{ description: 'Phí dịch vụ định kỳ', quantity: '1', unitPrice: '6000000', vatRate: '10%' }],
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(schedule.attachPaymentLink).toBe(true);
+
+    // 1. Manual chosen-month generation creates exactly one UNISSUED draft + one pending payment-collection intent.
+    const monthRun1 = await rt.execute<RecurringSalesInvoiceGenerateForMonthResult>(
+      'finance.recurring_sales_invoice.generate_for_month',
+      { legalEntityId: o.entity, month: '2026-10', scheduleIds: [schedule.id] },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(monthRun1.created).toHaveLength(1);
+    expect(monthRun1.skipped).toHaveLength(0);
+    expect(monthRun1.failed).toHaveLength(0);
+    expect(monthRun1.created[0]?.billingPeriod).toBe('2026-10');
+    expect(monthRun1.created[0]?.total).toBe('6600000');
+    expect(monthRun1.created[0]?.paymentCollectionIntentId).toBeTruthy();
+
+    // Verify the linked payment-collection intent is pending and the draft remains UNISSUED ('draft').
+    const [draftState, intentRow] = await admin(async (c) => {
+      const d = await c.query<{ state: string }>(
+        'SELECT state FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2',
+        [o.orgId, monthRun1.created[0]?.einvoiceDraftId],
+      );
+      const pi = await c.query<{ status: string; amount: string; reference_id: string }>(
+        'SELECT status, amount::text AS amount, reference_id FROM ludy_finance.payment_collection_intent WHERE org_id = $1 AND id = $2',
+        [o.orgId, monthRun1.created[0]?.paymentCollectionIntentId],
+      );
+      return [d.rows[0]?.state, pi.rows[0]];
+    });
+    expect(draftState).toBe('draft');
+    expect(intentRow?.status).toBe('pending');
+    expect(intentRow?.reference_id).toBe(monthRun1.created[0]?.einvoiceDraftId);
+
+    // 2. Re-running generate_for_month for the same month is strictly idempotent (skipped as already_generated).
+    const monthRun2 = await rt.execute<RecurringSalesInvoiceGenerateForMonthResult>(
+      'finance.recurring_sales_invoice.generate_for_month',
+      { legalEntityId: o.entity, month: '2026-10', scheduleIds: [schedule.id] },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(monthRun2.created).toHaveLength(0);
+    expect(monthRun2.skipped).toEqual([
+      {
+        scheduleId: schedule.id,
+        billingPeriod: '2026-10',
+        reason: 'already_generated',
+        einvoiceDraftId: monthRun1.created[0]?.einvoiceDraftId,
+      },
+    ]);
+
+    // 3. Running run_period (or 07:00 scheduled sweep) for the exact same period never creates a second draft.
+    const manualDirect = await rt.execute<RecurringSalesInvoiceRunResult>(
+      'finance.recurring_sales_invoice.run_period',
+      { id: schedule.id, billingPeriod: '2026-10', runDate: '2026-10-15' },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(manualDirect.created).toBe(false);
+    expect(manualDirect.einvoiceDraftId).toBe(monthRun1.created[0]?.einvoiceDraftId);
+    expect(manualDirect.paymentCollectionIntentId).toBe(monthRun1.created[0]?.paymentCollectionIntentId);
+
+    const draftCount = await admin(async (c) => {
+      const res = await c.query<{ n: string }>(
+        'SELECT count(*)::text AS n FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND buyer_party_id = $2',
+        [o.orgId, customerId],
+      );
+      return Number(res.rows[0]?.n ?? 0);
+    });
+    expect(draftCount).toBe(1);
+  });
+
+  it('carries over legacy recurring_invoice_template and generation history idempotently into canonical list, totals, and Ly brief (#13038)', async () => {
+    const o = await makeOrg();
+    const customerId = randomUUID();
+    const legacyTemplateId = randomUUID();
+    const legacyDraftId = randomUUID();
+    const legacyGenId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email, created_by)
+         VALUES ($1, $2, 'company', 'Công ty Kế Thừa', '0398765432', 'ketoan@example.com', $3)`,
+        [o.orgId, customerId, o.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_invoice_template
+         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
+         VALUES ($1, $2, $3, $4, 'Gói bảo trì cũ cần chuyển đổi', 'monthly', 10, 'VND', $5::jsonb, true, true, $6)`,
+        [
+          o.orgId,
+          legacyTemplateId,
+          o.entity,
+          customerId,
+          JSON.stringify([{ description: 'Phí bảo trì', quantity: '1', unitPrice: '4000000', vatRate: '10%' }]),
+          o.owner,
+        ],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.einvoice_draft
+         (org_id, id, legal_entity_id, invoice_date, currency, buyer_kind, buyer_party_id, buyer_name, subtotal, vat_amount, total, created_by)
+         VALUES ($1, $2, $3, '2026-08-10', 'VND', 'business', $4, 'Công ty Kế Thừa', 4000000, 400000, 4400000, $5)`,
+        [o.orgId, legacyDraftId, o.entity, customerId, o.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_invoice_generation
+         (org_id, id, legal_entity_id, template_id, period_ym, einvoice_draft_id, created_by)
+         VALUES ($1, $2, $3, $4, '2026-08', $5, $6)`,
+        [o.orgId, legacyGenId, o.entity, legacyTemplateId, legacyDraftId, o.owner],
+      );
+
+      // Re-run the forward unification migration SQL twice to prove 100% idempotency and zero data loss.
+      const migrationSql = readFileSync(
+        fileURLToPath(new URL('../../../supabase/migrations/20270610010000_ludy_finance_unify_recurring_sales_invoices.sql', import.meta.url)),
+        'utf8',
+      );
+      await c.query(migrationSql);
+      await c.query(migrationSql);
+    });
+
+    // Carried-over row appears in canonical list, summary totals, and Ly's billing brief.
+    const list = await rt.query<RecurringSalesInvoiceList>(
+      'finance.recurring_sales_invoice.list',
+      { legalEntityId: o.entity },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const carried = list.items.find((item) => item.id === legacyTemplateId);
+    expect(carried).toBeDefined();
+    expect(carried?.name).toBe('Gói bảo trì cũ cần chuyển đổi');
+    expect(carried?.attachPaymentLink).toBe(true);
+    expect(carried?.total).toBe('4400000');
+
+    const summary = await rt.query<RecurringSalesInvoiceSummary>(
+      'finance.recurring_sales_invoice.summary',
+      { legalEntityId: o.entity, horizonDays: 31 },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(summary.activeScheduleCount).toBe(1);
+    expect(summary.unissuedDraftCount).toBe(1);
+    expect(summary.unissuedDraftTotal).toBe('4400000');
+
+    const brief = await explainRecurringSalesBrief(
+      recurringSalesBriefAi({ budget: new DraftBudget(0) }),
+      o.orgId,
+      o.owner,
+      summary,
+      'vi',
+    );
+    expect(brief.fallbackText).toContain('1');
+
+    // Already-generated 2026-08 history carried over -> generate_for_month for 2026-08 skips it instead of double-drafting.
+    const rerun = await rt.execute<RecurringSalesInvoiceGenerateForMonthResult>(
+      'finance.recurring_sales_invoice.generate_for_month',
+      { legalEntityId: o.entity, month: '2026-08', scheduleIds: [legacyTemplateId] },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(rerun.created).toHaveLength(0);
+    expect(rerun.skipped[0]?.reason).toBe('already_generated');
+    expect(rerun.skipped[0]?.einvoiceDraftId).toBe(legacyDraftId);
   });
 });

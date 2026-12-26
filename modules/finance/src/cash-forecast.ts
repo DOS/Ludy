@@ -8,7 +8,7 @@
 // purchase invoices (newest first) and CASH_FORECAST_PAYMENTS_MAX approved payments; the sales invoices are all those of the customers read (loadCustomers has no row limit on them, so they are bounded by the customer bound).
 // Beyond a bound the forecast is partial and says so (`truncated`). An invoice dated after day 0 is not laid under the balance of day 0.
 import { sql } from 'kysely';
-import type { ExpenseBudgetCategory, MemberRole, RecurringInvoiceFrequency } from '@ludy/db';
+import type { ExpenseBudgetCategory, MemberRole, RecurringSalesInvoiceCadence } from '@ludy/db';
 import {
   CASH_FORECAST_DAYS,
   CASH_FORECAST_DOCUMENTS_MAX,
@@ -17,7 +17,7 @@ import {
   CASH_FORECAST_PAYMENTS_MAX,
   CIT_RATE_FIRST_YEAR,
   RECURRING_EXPENSE_TEMPLATES_MAX,
-  RECURRING_INVOICE_TEMPLATES_MAX,
+  RECURRING_SALES_INVOICES_MAX,
   VIETNAM_TIME_ZONE,
   isGlobalPack,
   isInternationalRegime,
@@ -247,32 +247,34 @@ async function approvedPayments(
   }));
 }
 
-// Active recurring customer invoice templates of this entity (#13049), without their label or party name (PII-free, #5333).
+// Active recurring sales invoice schedules of this entity (#13049, unified #13038), without name or buyer PII (#5333).
 async function loadActiveRecurringInvoiceTemplates(
   ctx: QueryContext,
   entity: string,
   international: boolean,
 ): Promise<{ templates: RecurringInvoiceScheduleInput[]; truncated: boolean }> {
   const rows = await ctx.trx
-    .selectFrom('ludy_finance.recurring_invoice_template')
-    .select(['id', 'frequency', 'day_of_month', 'currency', 'lines_json'])
+    .selectFrom('ludy_finance.recurring_sales_invoice')
+    .select(['id', 'cadence', 'day_of_month', 'start_date', 'end_date', 'currency', 'lines'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entity)
-    .where('active', '=', true)
+    .where('status', '=', 'active')
     .orderBy('day_of_month', 'asc')
     .orderBy('id', 'asc')
-    .limit(RECURRING_INVOICE_TEMPLATES_MAX + 1)
+    .limit(RECURRING_SALES_INVOICES_MAX + 1)
     .execute();
-  const isTruncated = rows.length > RECURRING_INVOICE_TEMPLATES_MAX;
+  const isTruncated = rows.length > RECURRING_SALES_INVOICES_MAX;
   const templates: RecurringInvoiceScheduleInput[] = [];
-  for (const row of rows.slice(0, RECURRING_INVOICE_TEMPLATES_MAX)) {
-    const storedLines = parseStoredRecurringInvoiceLines(row.lines_json);
+  for (const row of rows.slice(0, RECURRING_SALES_INVOICES_MAX)) {
+    const storedLines = parseStoredRecurringInvoiceLines(row.lines);
     const calc = computeRecurringInvoiceLines(storedLines, row.currency, { international });
     if (calc.error !== null) continue;
     templates.push({
       id: row.id,
-      frequency: row.frequency as RecurringInvoiceFrequency,
+      frequency: row.cadence as RecurringSalesInvoiceCadence,
       dayOfMonth: Number(row.day_of_month),
+      startDate: row.start_date,
+      endDate: row.end_date,
       currency: row.currency,
       total: calc.computed.total,
     });
@@ -280,8 +282,8 @@ async function loadActiveRecurringInvoiceTemplates(
   return { templates, truncated: isTruncated };
 }
 
-// Existing recurring_invoice_generation rows for the entity and horizon months (#13049) so already-billed/drafted
-// months are strictly excluded from recurring AR projections (zero double-counting with AR 131).
+// Existing recurring_sales_invoice_run rows for the entity and horizon periods (#13049, unified #13038) so already-billed/drafted
+// periods are strictly excluded from recurring AR projections (zero double-counting with AR 131).
 async function loadRecurringInvoiceGenerations(
   ctx: QueryContext,
   entity: string,
@@ -292,21 +294,30 @@ async function loadRecurringInvoiceGenerations(
     return { generatedTemplatePeriods: new Set<string>(), truncated: false };
   }
   const templateIds = templates.map((t) => t.id);
-  const { rows } = await sql<{ template_id: string; period_ym: string }>`
-    SELECT g.template_id, g.period_ym
-    FROM ludy_finance.recurring_invoice_generation g
-    WHERE g.org_id = ${ctx.orgId}::uuid
-      AND g.legal_entity_id = ${entity}::uuid
-      AND g.template_id = ANY(${templateIds}::uuid[])
-      AND g.period_ym = ANY(${[...months]}::text[])
-      AND g.einvoice_draft_id IS NOT NULL
-    ORDER BY g.period_ym ASC, g.template_id ASC
+  const periods = new Set<string>(months);
+  for (const ym of months) {
+    const yyyy = ym.slice(0, 4);
+    const m = Number(ym.slice(5, 7));
+    const q = Math.floor((m - 1) / 3) + 1;
+    periods.add(`${yyyy}-Q${q}`);
+    periods.add(yyyy);
+  }
+  const { rows } = await sql<{ schedule_id: string; billing_period: string }>`
+    SELECT r.schedule_id, r.billing_period
+    FROM ludy_finance.recurring_sales_invoice_run r
+    WHERE r.org_id = ${ctx.orgId}::uuid
+      AND r.legal_entity_id = ${entity}::uuid
+      AND r.schedule_id = ANY(${templateIds}::uuid[])
+      AND r.billing_period = ANY(${[...periods]}::text[])
+      AND r.status = 'generated'
+      AND r.einvoice_draft_id IS NOT NULL
+    ORDER BY r.billing_period ASC, r.schedule_id ASC
     LIMIT ${DEDUP_ROWS_MAX + 1}
   `.execute(ctx.trx);
   const hitLimit = rows.length > DEDUP_ROWS_MAX;
   const generatedTemplatePeriods = new Set<string>();
   for (const row of rows.slice(0, DEDUP_ROWS_MAX)) {
-    generatedTemplatePeriods.add(`${row.template_id}:${row.period_ym}`);
+    generatedTemplatePeriods.add(`${row.schedule_id}:${row.billing_period}`);
   }
   return { generatedTemplatePeriods, truncated: hitLimit };
 }

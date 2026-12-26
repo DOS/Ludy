@@ -172,16 +172,18 @@ test('Waves 25-26 Accounting screens pass 1440px & 375px layout, touch-target, a
       )),
     );
 
-    // 3. Sales Invoices: Recurring Customer Invoices panel
+    // 3. Sales Invoices -> Unified Recurring Sales Invoices screen (#13038)
     await targetPage.goto(`/${slug}/sales-invoices`);
-    await expect(targetPage.getByTestId('recurring-invoices-panel')).toBeVisible();
-    await targetPage.getByTestId('recurring-invoices-new').click();
-    await expect(targetPage.getByTestId('recurring-invoices-form')).toBeVisible();
+    await expect(targetPage.getByTestId('invoice-recurring-link')).toBeVisible();
+    await targetPage.getByTestId('invoice-recurring-link').click();
+    await expect(targetPage.getByTestId('recurring-sales-new')).toBeVisible();
+    await targetPage.getByTestId('recurring-sales-new').click();
+    await expect(targetPage.getByTestId('recurring-sales-form-sheet')).toBeVisible();
     allIssues.push(
       ...(await assertScreenHealth(
         targetPage,
-        `${label} /sales-invoices`,
-        ['recurring-invoices-new', 'recurring-invoices-generate-all', 'recurring-invoice-save'],
+        `${label} /sales-invoices/recurring`,
+        ['recurring-sales-new', 'recurring-sales-form-submit'],
         isMobile,
       )),
     );

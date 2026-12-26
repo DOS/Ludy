@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure domain logic for 90-day cash flow forecast source projections (Wave 28-3; Refs #13049):
-// - Projects upcoming 90-day inflows from active recurring_invoice_template schedules, clamping calendar days
-//   and strictly deduplicating against recurring_invoice_generation so already-billed months are never double-counted.
+// - Projects upcoming 90-day inflows from active recurring_sales_invoice schedules, clamping calendar days
+//   and strictly deduplicating against recurring_sales_invoice_run so already-billed periods are never double-counted.
 // - Projects upcoming 90-day outflows from queued/approved disbursement_batch_item rows.
 // - Computes the 90-day low-cash trough warning date, severity, and primary outflow source tag.
 // - Generates formula-safe RFC 4180 CRLF CSV rows with explicit source tags (manual, recurring_ar, scheduled_disbursement, open_ar_ap).
@@ -17,12 +17,13 @@ import {
   type CashForecastScheduledDisbursementSummary,
   type CashForecastSourceTag,
   type CashForecastTroughWarning,
-  type RecurringInvoiceFrequency,
+  type RecurringSalesInvoiceCadence,
 } from '@ludy/kernel-contract';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 import { addDays, daysBetween } from './payment-reminder.ts';
 import { clampDayToMonth, isDueInPeriod } from './recurring-invoices.ts';
+import { billingPeriodForDate } from './recurring-sales.ts';
 
 const ZERO = new Decimal(0);
 const LOW_CASH_BUFFER_RATIO = new Decimal('0.2');
@@ -39,15 +40,17 @@ const LEADING_WHITESPACE_AND_INVISIBLE_RE =
 
 export interface RecurringInvoiceScheduleInput {
   id: string;
-  frequency: RecurringInvoiceFrequency;
+  frequency: RecurringSalesInvoiceCadence;
   dayOfMonth: number;
+  startDate?: string | null;
+  endDate?: string | null;
   currency: string;
-  /** Precomputed decimal string total (subtotal + vatAmount) from recurring-invoices domain logic. */
+  /** Precomputed decimal string total (subtotal + vatAmount) from recurring-sales domain logic. */
   total: string;
 }
 
 export interface RecurringInvoiceDedupInput {
-  /** Set of `${templateId}:${periodYm}` keys already recorded in recurring_invoice_generation with a draft/invoice. */
+  /** Set of `${scheduleId}:${billingPeriod}` (or `${scheduleId}:${periodYm}`) keys already recorded in recurring_sales_invoice_run with a draft/invoice. */
   generatedTemplatePeriods: ReadonlySet<string>;
 }
 
@@ -127,11 +130,22 @@ export function projectRecurringInvoiceInflows(
     if (!amount.isFinite() || amount.lessThanOrEqualTo(0)) continue;
 
     for (const period of months) {
-      if (!isDueInPeriod(period, tpl.frequency)) continue;
+      if (tpl.frequency === 'yearly') {
+        const expectedMonth = tpl.startDate ? Number(tpl.startDate.slice(5, 7)) : 1;
+        if (Number(period.slice(5, 7)) !== expectedMonth) continue;
+      } else if (!isDueInPeriod(period, tpl.frequency)) {
+        continue;
+      }
       const dueDate = clampDayToMonth(period, tpl.dayOfMonth);
       if (dueDate < today || dueDate > last) continue;
+      if (tpl.startDate && dueDate < tpl.startDate) continue;
+      if (tpl.endDate && dueDate > tpl.endDate) continue;
 
-      if (dedup.generatedTemplatePeriods.has(`${tpl.id}:${period}`)) {
+      const canonicalPeriod = billingPeriodForDate(dueDate, tpl.frequency);
+      if (
+        dedup.generatedTemplatePeriods.has(`${tpl.id}:${period}`) ||
+        dedup.generatedTemplatePeriods.has(`${tpl.id}:${canonicalPeriod}`)
+      ) {
         excludedGeneratedCount += 1;
         continue;
       }

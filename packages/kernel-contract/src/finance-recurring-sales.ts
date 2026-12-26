@@ -91,6 +91,7 @@ export const zRecurringSalesInvoiceCreateInput = z.strictObject({
   buyer: zRecurringSalesBuyerInput,
   lines: z.array(zRecurringSalesLineInput).min(1).max(RECURRING_SALES_LINES_MAX),
   note: z.string().trim().max(500).nullable().optional().default(null),
+  attachPaymentLink: z.boolean().optional().default(false),
 });
 export type RecurringSalesInvoiceCreateInput = z.infer<typeof zRecurringSalesInvoiceCreateInput>;
 
@@ -107,6 +108,7 @@ export const zRecurringSalesInvoiceUpdateInput = z.strictObject({
   buyer: zRecurringSalesBuyerInput,
   lines: z.array(zRecurringSalesLineInput).min(1).max(RECURRING_SALES_LINES_MAX),
   note: z.string().trim().max(500).nullable().optional().default(null),
+  attachPaymentLink: z.boolean().optional().default(false),
 });
 export type RecurringSalesInvoiceUpdateInput = z.infer<typeof zRecurringSalesInvoiceUpdateInput>;
 
@@ -141,6 +143,7 @@ export const zRecurringSalesInvoiceRun = z.object({
   status: zRecurringSalesInvoiceRunStatus,
   einvoiceDraftId: zId.nullable(),
   einvoiceDraftState: z.string().nullable(),
+  paymentCollectionIntentId: zId.nullable().optional().default(null),
   errorCode: z.string().nullable(),
   createdAt: z.string(),
 });
@@ -165,6 +168,7 @@ export const zRecurringSalesInvoice = z.object({
   vatAmount: z.string(),
   total: z.string(),
   note: z.string().nullable(),
+  attachPaymentLink: z.boolean().optional().default(false),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -198,10 +202,63 @@ export const zRecurringSalesInvoiceRunResult = z.object({
   run: zRecurringSalesInvoiceRun,
   created: z.boolean(),
   einvoiceDraftId: zId.nullable(),
+  paymentCollectionIntentId: zId.nullable().optional().default(null),
   nextRunOn: zLocalDate.nullable(),
   scheduleStatus: zRecurringSalesInvoiceStatus,
 });
 export type RecurringSalesInvoiceRunResult = z.infer<typeof zRecurringSalesInvoiceRunResult>;
+
+export const zRecurringSalesInvoiceMonthYm = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/, 'YYYY-MM period');
+
+export const zRecurringSalesInvoiceGenerateForMonthInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  month: zRecurringSalesInvoiceMonthYm,
+  scheduleIds: z.array(zId).min(1).max(RECURRING_SALES_INVOICES_MAX).optional(),
+});
+export type RecurringSalesInvoiceGenerateForMonthInput = z.infer<typeof zRecurringSalesInvoiceGenerateForMonthInput>;
+
+export const zRecurringSalesInvoiceGenerateForMonthCreatedItem = z.object({
+  scheduleId: zId,
+  billingPeriod: z.string(),
+  einvoiceDraftId: zId,
+  paymentCollectionIntentId: zId.nullable(),
+  runDate: zLocalDate,
+  total: z.string(),
+  currency: z.string(),
+});
+export type RecurringSalesInvoiceGenerateForMonthCreatedItem = z.infer<
+  typeof zRecurringSalesInvoiceGenerateForMonthCreatedItem
+>;
+
+export const zRecurringSalesInvoiceGenerateForMonthSkippedItem = z.object({
+  scheduleId: zId,
+  billingPeriod: z.string().nullable(),
+  reason: z.enum(['already_generated', 'inactive', 'not_due_in_period', 'out_of_range']),
+  einvoiceDraftId: zId.nullable(),
+});
+export type RecurringSalesInvoiceGenerateForMonthSkippedItem = z.infer<
+  typeof zRecurringSalesInvoiceGenerateForMonthSkippedItem
+>;
+
+export const zRecurringSalesInvoiceGenerateForMonthFailedItem = z.object({
+  scheduleId: zId,
+  code: z.string(),
+  message: z.string(),
+});
+export type RecurringSalesInvoiceGenerateForMonthFailedItem = z.infer<
+  typeof zRecurringSalesInvoiceGenerateForMonthFailedItem
+>;
+
+export const zRecurringSalesInvoiceGenerateForMonthResult = z.object({
+  legalEntityId: zId,
+  month: zRecurringSalesInvoiceMonthYm,
+  created: z.array(zRecurringSalesInvoiceGenerateForMonthCreatedItem),
+  skipped: z.array(zRecurringSalesInvoiceGenerateForMonthSkippedItem),
+  failed: z.array(zRecurringSalesInvoiceGenerateForMonthFailedItem),
+});
+export type RecurringSalesInvoiceGenerateForMonthResult = z.infer<
+  typeof zRecurringSalesInvoiceGenerateForMonthResult
+>;
 
 export const zRecurringSalesInvoiceSummaryInput = z.object({
   legalEntityId: zId.optional(),

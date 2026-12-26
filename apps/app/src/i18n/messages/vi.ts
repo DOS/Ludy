@@ -77315,6 +77315,7 @@ export const vi = {
       nextRun: 'Kế tiếp: {date}',
       noNextRun: 'Không còn kỳ chạy tới',
       lastRun: 'Gần nhất: {date}',
+      paymentLinkBadge: 'Đính kèm link thu tiền',
     },
     cadence: {
       monthly: 'Hàng tháng',
@@ -77349,6 +77350,8 @@ export const vi = {
       delete: 'Xóa',
       scopedLabel: '{action}: {target}',
       viewGeneratedDraft: 'Mở bản nháp hóa đơn',
+      generateMonthLabel: 'Tạo nháp cho tháng',
+      generateForMonth: 'Tạo nháp tháng đã chọn',
     },
     form: {
       createTitle: 'Tạo lịch hóa đơn định kỳ',
@@ -77363,6 +77366,8 @@ export const vi = {
       endDateLabel: 'Ngày kết thúc (tùy chọn)',
       seriesLabel: 'Ký hiệu hóa đơn',
       seriesDefaultOption: 'Dùng ký hiệu mặc định',
+      attachPaymentLinkLabel: 'Tự động đính kèm nháp link thanh toán thu tiền (VND)',
+      attachPaymentLinkHint: 'Khi tạo bản nháp hóa đơn, hệ thống tạo thêm yêu cầu thu tiền ở trạng thái chờ duyệt; người dùng vẫn phải duyệt trước khi phát hành.',
       sectionBuyer: 'Thông tin người mua',
       pickCustomerLabel: 'Chọn nhanh từ danh sách khách hàng',
       pickCustomerPlaceholder: 'Tự nhập hoặc chọn khách hàng...',
@@ -77438,6 +77443,7 @@ export const vi = {
       deleted: 'Đã xóa lịch định kỳ.',
       runCreated: 'Đã tạo bản nháp hóa đơn cho kỳ {period}.',
       runAlreadyExists: 'Kỳ {period} đã có bản nháp hóa đơn từ trước.',
+      generateForMonthSummary: 'Tháng {month}: đã tạo {created} bản nháp (bỏ qua {skipped}, lỗi {failed}).',
       exportFailed: 'Không thể xuất tệp CSV. Vui lòng thử lại.',
     },
     empty: {
