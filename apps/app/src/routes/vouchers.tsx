@@ -1121,7 +1121,7 @@ export function VoucherFormPanel({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="min-h-11 pointer-coarse:min-h-11 md:min-h-7"
+                        className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-7"
                         aria-pressed={optOutActive}
                         data-testid={`voucher-line-${i + 1}-cost-object-optout`}
                         onClick={() =>

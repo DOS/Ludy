@@ -76144,7 +76144,7 @@ export const en = {
       code_required: 'Enter a cost code or choose "No cost tag".',
       code_too_long: 'Cost code must be 64 characters or fewer.',
       control_chars: 'Cost code cannot contain control characters.',
-      reserved_code: 'UNASSIGNED and OTHER_ASSIGNED are reserved system codes.',
+      reserved_code: 'This code is reserved by the system. Please choose another code.',
     },
   },
   fct: {

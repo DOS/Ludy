@@ -23,9 +23,17 @@ interface ActiveProjectOption {
   readonly name: string;
 }
 
+function safeProjectsInstalled(): boolean {
+  try {
+    return installedModules().includes('projects');
+  } catch {
+    return false;
+  }
+}
+
 export function useOptionalActiveProjects(enabled: boolean): readonly ActiveProjectOption[] {
   useModulesVersion();
-  const projectsEnabled = enabled && installedModules().includes('projects');
+  const projectsEnabled = enabled && safeProjectsInstalled();
   const query = useQuery({
     ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'], limit: 100 } }),
     enabled: projectsEnabled,
@@ -181,7 +189,7 @@ export function CostObjectTagInput({
               disabled={disabled}
               aria-invalid={Boolean(resolvedError) || undefined}
               aria-describedby={resolvedError ? errId : undefined}
-              className="w-full min-h-11 font-mono uppercase md:min-h-8 pointer-coarse:min-h-11"
+              className="w-full min-h-11 font-mono md:min-h-8 pointer-coarse:min-h-11"
               data-testid={`${testIdPrefix}-code`}
               onChange={(e) => {
                 const nextRaw = e.target.value;

@@ -76177,7 +76177,7 @@ export const vi = {
       code_required: 'Hãy nhập mã đối tượng hoặc chọn "Không gắn mã".',
       code_too_long: 'Mã đối tượng tối đa 64 ký tự.',
       control_chars: 'Mã đối tượng không được chứa ký tự điều khiển.',
-      reserved_code: 'UNASSIGNED và OTHER_ASSIGNED là mã hệ thống, không được dùng.',
+      reserved_code: 'Mã này đã được hệ thống sử dụng. Vui lòng chọn mã khác.',
     },
   },
   fct: {
