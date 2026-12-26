@@ -528,6 +528,19 @@ interface PartyDealConvContext {
   latestConversationId: string | null;
 }
 
+/**
+ * Returns true only when the caller can read every conversation kind across all channels in the org
+ * (system worker, owner/admin, or a member/viewer with direct.read and zero channel_access restrictions).
+ * When false, queries MUST NOT read shared org-wide lead_score_snapshot rows because their score, tier,
+ * top_factors, and last_signal_at may incorporate inbox_reply or email_engagement signals from hidden channels.
+ */
+async function callerHasFullConversationAccess(ctx: Reader): Promise<boolean> {
+  const { rows } = await sql<{ ok: boolean }>`
+    SELECT COALESCE(ludy_kernel.conversation_access('direct', NULL::uuid, false), false) AS ok
+  `.execute(ctx.trx);
+  return Boolean(rows[0]?.ok);
+}
+
 async function loadPartyDealAndConvContext(
   ctx: Reader,
   partyIds: readonly string[],
@@ -543,36 +556,53 @@ async function loadPartyDealAndConvContext(
     });
   }
 
+  // Expand to canonical + merged-duplicate cluster members, matching collectLeadSignalsForParties.
+  const { rows: clusterRows } = await sql<{ id: string }>`
+    SELECT p.id
+    FROM ludy_kernel.party p
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.erased_at IS NULL
+      AND (p.id = ANY(${partyIds}::uuid[]) OR p.duplicate_of = ANY(${partyIds}::uuid[]))
+  `.execute(ctx.trx);
+
+  const memberSet = new Set<string>(partyIds);
+  for (const r of clusterRows) memberSet.add(r.id);
+  const allMemberIds = Array.from(memberSet);
+
   const [dealsRes, convsRes] = await Promise.all([
-    sql<{ party_id: string; open_cnt: string; latest_deal_id: string | null; latest_deal_title: string | null }>`
-      SELECT d.party_id,
+    sql<{ canonical_id: string; open_cnt: string; latest_deal_id: string | null; latest_deal_title: string | null }>`
+      SELECT COALESCE(p.duplicate_of, p.id) AS canonical_id,
              COUNT(*) FILTER (WHERE d.closed_at IS NULL)::text AS open_cnt,
              (ARRAY_AGG(d.id ORDER BY (d.closed_at IS NOT NULL) ASC, d.updated_at DESC))[1] AS latest_deal_id,
              (ARRAY_AGG(d.title ORDER BY (d.closed_at IS NOT NULL) ASC, d.updated_at DESC))[1] AS latest_deal_title
       FROM ludy_crm.deal d
+      JOIN ludy_kernel.party p
+        ON p.org_id = d.org_id AND p.id = d.party_id
       WHERE d.org_id = ${ctx.orgId}::uuid
-        AND d.party_id = ANY(${partyIds}::uuid[])
-      GROUP BY d.party_id
+        AND d.party_id = ANY(${allMemberIds}::uuid[])
+      GROUP BY COALESCE(p.duplicate_of, p.id)
     `.execute(ctx.trx),
-    sql<{ party_id: string; latest_conv_id: string | null }>`
-      SELECT c.party_id,
+    sql<{ canonical_id: string; latest_conv_id: string | null }>`
+      SELECT COALESCE(p.duplicate_of, p.id) AS canonical_id,
              (ARRAY_AGG(c.id ORDER BY COALESCE(c.last_message_at, c.opened_at) DESC))[1] AS latest_conv_id
       FROM ludy_kernel.conversation c
+      JOIN ludy_kernel.party p
+        ON p.org_id = c.org_id AND p.id = c.party_id
       WHERE c.org_id = ${ctx.orgId}::uuid
-        AND c.party_id = ANY(${partyIds}::uuid[])
-      GROUP BY c.party_id
+        AND c.party_id = ANY(${allMemberIds}::uuid[])
+      GROUP BY COALESCE(p.duplicate_of, p.id)
     `.execute(ctx.trx),
   ]);
 
   for (const row of dealsRes.rows) {
-    const entry = out.get(row.party_id);
+    const entry = out.get(row.canonical_id);
     if (!entry) continue;
     entry.openDealCount = Number(row.open_cnt) || 0;
     entry.latestDealId = row.latest_deal_id;
     entry.latestDealTitle = row.latest_deal_title;
   }
   for (const row of convsRes.rows) {
-    const entry = out.get(row.party_id);
+    const entry = out.get(row.canonical_id);
     if (!entry) continue;
     entry.latestConversationId = row.latest_conv_id;
   }
@@ -738,37 +768,69 @@ export const leadScoreQueueList = defineQuery({
     const limit = input.limit ?? LEAD_SCORE_QUEUE_LIMIT_DEFAULT;
     const offset = input.offset ?? 0;
 
-    // Check total active canonical parties and materialized snapshots in one query.
-    const snapSummary = await sql<{
-      active_cnt: string;
-      snap_cnt: string;
-      hot_cnt: string;
-      warm_cnt: string;
-      cold_cnt: string;
-      surging_cnt: string;
-      last_computed_at: Date | string | null;
-    }>`
-      SELECT COUNT(*)::text AS active_cnt,
-             COUNT(s.party_id)::text AS snap_cnt,
-             COUNT(*) FILTER (WHERE COALESCE(s.tier, 'cold') = 'hot')::text AS hot_cnt,
-             COUNT(*) FILTER (WHERE COALESCE(s.tier, 'cold') = 'warm')::text AS warm_cnt,
-             COUNT(*) FILTER (WHERE COALESCE(s.tier, 'cold') = 'cold')::text AS cold_cnt,
-             COUNT(*) FILTER (WHERE COALESCE(s.score_delta, 0) >= ${LEAD_SCORE_SURGE_DELTA_MIN})::text AS surging_cnt,
-             MAX(s.computed_at) AS last_computed_at
-      FROM ludy_kernel.party p
-      LEFT JOIN ludy_crm.party_profile pp
-        ON pp.org_id = p.org_id AND pp.party_id = p.id
-      LEFT JOIN ludy_crm.lead_score_snapshot s
-        ON s.org_id = p.org_id AND s.party_id = p.id
-      WHERE p.org_id = ${ctx.orgId}::uuid
-        AND p.erased_at IS NULL
-        AND p.duplicate_of IS NULL
-        AND pp.archived_at IS NULL
-    `.execute(ctx.trx);
+    // Channel-restricted callers (missing direct.read or scoped via channel_access) must NEVER read
+    // shared org-wide lead_score_snapshot rows, because snapshots include inbox/email signals from all channels.
+    const fullConvAccess = await callerHasFullConversationAccess(ctx);
 
-    const summaryRow = snapSummary.rows[0];
-    const activeTotal = Number(summaryRow?.active_cnt ?? '0');
-    const snapTotal = Number(summaryRow?.snap_cnt ?? '0');
+    let activeTotal = 0;
+    let snapTotal = 0;
+    let summaryRow:
+      | {
+          active_cnt: string;
+          snap_cnt: string;
+          hot_cnt: string;
+          warm_cnt: string;
+          cold_cnt: string;
+          surging_cnt: string;
+          last_computed_at: Date | string | null;
+        }
+      | undefined;
+
+    if (fullConvAccess) {
+      // Check total active canonical parties and materialized snapshots in one query.
+      const snapSummary = await sql<{
+        active_cnt: string;
+        snap_cnt: string;
+        hot_cnt: string;
+        warm_cnt: string;
+        cold_cnt: string;
+        surging_cnt: string;
+        last_computed_at: Date | string | null;
+      }>`
+        SELECT COUNT(*)::text AS active_cnt,
+               COUNT(s.party_id)::text AS snap_cnt,
+               COUNT(*) FILTER (WHERE COALESCE(s.tier, 'cold') = 'hot')::text AS hot_cnt,
+               COUNT(*) FILTER (WHERE COALESCE(s.tier, 'cold') = 'warm')::text AS warm_cnt,
+               COUNT(*) FILTER (WHERE COALESCE(s.tier, 'cold') = 'cold')::text AS cold_cnt,
+               COUNT(*) FILTER (WHERE COALESCE(s.score_delta, 0) >= ${LEAD_SCORE_SURGE_DELTA_MIN})::text AS surging_cnt,
+               MAX(s.computed_at) AS last_computed_at
+        FROM ludy_kernel.party p
+        LEFT JOIN ludy_crm.party_profile pp
+          ON pp.org_id = p.org_id AND pp.party_id = p.id
+        LEFT JOIN ludy_crm.lead_score_snapshot s
+          ON s.org_id = p.org_id AND s.party_id = p.id
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND p.erased_at IS NULL
+          AND p.duplicate_of IS NULL
+          AND pp.archived_at IS NULL
+      `.execute(ctx.trx);
+
+      summaryRow = snapSummary.rows[0];
+      activeTotal = Number(summaryRow?.active_cnt ?? '0');
+      snapTotal = Number(summaryRow?.snap_cnt ?? '0');
+    } else {
+      const countRes = await sql<{ active_cnt: string }>`
+        SELECT COUNT(*)::text AS active_cnt
+        FROM ludy_kernel.party p
+        LEFT JOIN ludy_crm.party_profile pp
+          ON pp.org_id = p.org_id AND pp.party_id = p.id
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND p.erased_at IS NULL
+          AND p.duplicate_of IS NULL
+          AND pp.archived_at IS NULL
+      `.execute(ctx.trx);
+      activeTotal = Number(countRes.rows[0]?.active_cnt ?? '0');
+    }
 
     if (activeTotal === 0) {
       return zLeadScoreQueueListResult.parse({
@@ -781,8 +843,8 @@ export const leadScoreQueueList = defineQuery({
       });
     }
 
-    // Fast indexed path when every active canonical party has a materialized snapshot.
-    if (snapTotal > 0 && snapTotal >= activeTotal) {
+    // Fast indexed path when caller has full conversation visibility and every active canonical party has a snapshot.
+    if (fullConvAccess && snapTotal > 0 && snapTotal >= activeTotal) {
       const searchPattern = search ? `%${search.replace(/[!%_]/g, '!$&')}%` : null;
       const whereTier = tierFilter === 'all' ? sql`TRUE` : sql`s.tier = ${tierFilter}`;
       const whereSurge = surgingOnly
@@ -897,9 +959,10 @@ export const leadScoreQueueList = defineQuery({
       });
     }
 
-    // Large org (> batch cap, whether un-snapshotted or partially snapshotted): LEFT JOIN snapshots onto all
-    // active canonical parties so contacts beyond the batch cap are never hidden from search, pagination, or counts.
-    if (activeTotal > LEAD_SCORE_RECOMPUTE_BATCH_MAX) {
+    // Large org (> batch cap, whether un-snapshotted or partially snapshotted) for callers with full
+    // conversation visibility: LEFT JOIN snapshots onto all active canonical parties so contacts beyond
+    // the batch cap are never hidden from search, pagination, or counts.
+    if (fullConvAccess && activeTotal > LEAD_SCORE_RECOMPUTE_BATCH_MAX) {
       const searchPattern = search ? `%${search.replace(/[!%_]/g, '!$&')}%` : null;
       const whereTier = tierFilter === 'all' ? sql`TRUE` : sql`COALESCE(s.tier, 'cold') = ${tierFilter}`;
       const whereSurge = surgingOnly
@@ -1015,10 +1078,18 @@ export const leadScoreQueueList = defineQuery({
       });
     }
 
-    // Zero-setup or partial-snapshot fallback (<= batch cap): preserve materialized snapshots where present
-    // and compute live deterministic scores for any un-snapshotted active parties so none vanish.
+    // Zero-setup, partial-snapshot, or channel-restricted live path:
+    // - Full-access callers preserve materialized snapshots where present and compute live for un-snapshotted parties.
+    // - Channel-restricted callers skip shared snapshots entirely and compute every score strictly under caller RLS.
     const now = new Date();
     const { rules } = await loadEffectiveLeadScoreRules(ctx);
+    const liveSearchPattern =
+      !fullConvAccess && activeTotal > LEAD_SCORE_RECOMPUTE_BATCH_MAX && search
+        ? `%${search.replace(/[!%_]/g, '!$&')}%`
+        : null;
+    const whereLiveSearch = liveSearchPattern
+      ? sql`AND (p.name ILIKE ${liveSearchPattern} ESCAPE '!' OR COALESCE(p.email, '') ILIKE ${liveSearchPattern} ESCAPE '!' OR COALESCE(p.phone, '') ILIKE ${liveSearchPattern} ESCAPE '!')`
+      : sql``;
     const { rows: liveParties } = await sql<PartyBasicRow>`
       SELECT p.id, p.name, p.kind, p.email, p.phone
       FROM ludy_kernel.party p
@@ -1028,6 +1099,7 @@ export const leadScoreQueueList = defineQuery({
         AND p.erased_at IS NULL
         AND p.duplicate_of IS NULL
         AND pp.archived_at IS NULL
+        ${whereLiveSearch}
       ORDER BY p.updated_at DESC, p.id ASC
       LIMIT ${LEAD_SCORE_RECOMPUTE_BATCH_MAX}
     `.execute(ctx.trx);
@@ -1055,7 +1127,7 @@ export const leadScoreQueueList = defineQuery({
         computed_at: Date | string;
       }
     >();
-    if (snapTotal > 0) {
+    if (fullConvAccess && snapTotal > 0) {
       const snapRows = await ctx.trx
         .selectFrom('ludy_crm.lead_score_snapshot')
         .select([
@@ -1195,22 +1267,28 @@ export const leadScorePartyGet = defineQuery({
   input: zLeadScorePartyGetInput,
   access: ALL,
   handler: async (ctx, input): Promise<LeadScorePartyGetResult> => {
-    const party = await loadCanonicalActiveParty(ctx, input.partyId);
-    const snap = await ctx.trx
-      .selectFrom('ludy_crm.lead_score_snapshot')
-      .select([
-        'party_id',
-        'score',
-        'previous_score',
-        'score_delta',
-        'tier',
-        'top_factors',
-        'last_signal_at',
-        'computed_at',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('party_id', '=', party.id)
-      .executeTakeFirst();
+    const [party, fullConvAccess] = await Promise.all([
+      loadCanonicalActiveParty(ctx, input.partyId),
+      callerHasFullConversationAccess(ctx),
+    ]);
+
+    const snap = fullConvAccess
+      ? await ctx.trx
+          .selectFrom('ludy_crm.lead_score_snapshot')
+          .select([
+            'party_id',
+            'score',
+            'previous_score',
+            'score_delta',
+            'tier',
+            'top_factors',
+            'last_signal_at',
+            'computed_at',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('party_id', '=', party.id)
+          .executeTakeFirst()
+      : undefined;
 
     if (snap) {
       return zLeadScorePartyGetResult.parse({
@@ -1271,7 +1349,7 @@ export const leadScoreAiSource = defineQuery({
   input: zLeadScoreSuggestFollowupInput,
   access: STAFF,
   handler: async (ctx, input): Promise<LeadScoreAiSource> => {
-    const [aiBlocked, tenant, party] = await Promise.all([
+    const [aiBlocked, tenant, party, fullConvAccess] = await Promise.all([
       isCrmAiBlocked(ctx),
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
@@ -1279,18 +1357,21 @@ export const leadScoreAiSource = defineQuery({
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirst(),
       loadCanonicalActiveParty(ctx, input.partyId),
+      callerHasFullConversationAccess(ctx),
     ]);
 
     const locale: 'vi' | 'en' =
       input.locale ?? (tenant?.localization_pack === 'global' ? 'en' : 'vi');
 
     const [snap, extraCtx] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_crm.lead_score_snapshot')
-        .select(['score', 'previous_score', 'score_delta', 'tier', 'top_factors'])
-        .where('org_id', '=', ctx.orgId)
-        .where('party_id', '=', party.id)
-        .executeTakeFirst(),
+      fullConvAccess
+        ? ctx.trx
+            .selectFrom('ludy_crm.lead_score_snapshot')
+            .select(['score', 'previous_score', 'score_delta', 'tier', 'top_factors'])
+            .where('org_id', '=', ctx.orgId)
+            .where('party_id', '=', party.id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
       loadPartyDealAndConvContext(ctx, [party.id]),
     ]);
 

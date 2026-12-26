@@ -422,4 +422,134 @@ suite('CRM Lead Scoring Security & Tenancy Invariants (#13109)', () => {
     );
     expect(remaining.rows[0]).toEqual({ rules: '0', snaps: '0' });
   });
+
+  it('preserves channel scope on materialized snapshots, folds merged-duplicate deal/conv context, and discovers unsnapshotted orgs in lead_score_decay_orgs', async () => {
+    const org = await seedOrg('channel-scope');
+    const hiddenLeadId = randomUUID();
+    const dupPartyId = randomUUID();
+    const connId = randomUUID();
+    const identityId = randomUUID();
+    const hiddenConvId = randomUUID();
+    const dupConvId = randomUUID();
+    const dupDealId = randomUUID();
+
+    // Seed:
+    // 1. hiddenLeadId with ONLY a private 'direct' inbound message (no quote).
+    // 2. dupPartyId marked duplicate_of org.partyId, holding a deal and a conversation.
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+         VALUES ($1::uuid, $2::uuid, 'person', 'HiddenChannelLead', 'hidden@example.test'),
+                ($1::uuid, $3::uuid, 'person', 'MergedDupLead', 'dup@example.test')`,
+        [org.orgId, hiddenLeadId, dupPartyId],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.party SET duplicate_of = $3::uuid WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [org.orgId, dupPartyId, org.partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1::uuid, $2::uuid, 'facebook_page', $3, 'Hidden FB Page', 'active', $4::uuid)`,
+        [org.orgId, connId, `fb-${randomUUID().slice(0, 8)}`, org.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+         VALUES ($1::uuid, $2::uuid, 'facebook_page', $3, 'Hidden Contact', $4::uuid)`,
+        [org.orgId, identityId, `psid-${randomUUID().slice(0, 8)}`, hiddenLeadId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, status, last_seq, last_message_at, last_inbound_at)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'direct', $4, $5::uuid, $6::uuid, 'person', 'new', 1, now(), now()),
+                ($1::uuid, $7::uuid, $3::uuid, 'comment_thread', $8, $5::uuid, $9::uuid, 'person', 'new', 1, now(), now())`,
+        [
+          org.orgId,
+          hiddenConvId,
+          connId,
+          `dm-${randomUUID().slice(0, 8)}`,
+          identityId,
+          hiddenLeadId,
+          dupConvId,
+          `cmt-${randomUUID().slice(0, 8)}`,
+          dupPartyId,
+        ],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, author_kind, body, sent_at, tainted)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'direct', 1, 'in', 'contact', 'Xin bao gia VIP', now(), true)`,
+        [org.orgId, randomUUID(), hiddenConvId, connId],
+      );
+      const stage = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1::uuid AND kind = 'open' ORDER BY position ASC LIMIT 1`,
+        [org.orgId],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, stage_id, title, amount, currency, sort_key, created_by, updated_at)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'Merged Cluster Deal', 12000000, 'VND', '00002', $5::uuid, now() + interval '1 minute')`,
+        [org.orgId, dupDealId, dupPartyId, stage.rows[0]!.id, org.owner],
+      );
+    });
+
+    // 1. Before any recompute (0 snapshots), worker-only lead_score_decay_orgs MUST still discover this org.
+    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
+    await workerClient.connect();
+    try {
+      const discovered = await workerClient.query<{ org_id: string }>(
+        'SELECT org_id FROM ludy_crm.lead_score_decay_orgs(NULL::uuid, 500)',
+      );
+      expect(discovered.rows.map((r) => r.org_id)).toContain(org.orgId);
+    } finally {
+      await workerClient.end();
+    }
+
+    // 2. Owner materializes org-wide snapshots (hiddenLeadId gets inbox_reply score from direct conversation).
+    await rt.execute('crm.lead_scoring.recompute', {}, { actor: asUser(org.owner), orgId: org.orgId });
+
+    const ownerParty = await rt.query<{ score: number; topFactors: Array<{ signalType: string }> }>(
+      'crm.lead_scoring.party.get',
+      { partyId: hiddenLeadId },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(ownerParty.score).toBe(25);
+    expect(ownerParty.topFactors.map((f) => f.signalType)).toContain('inbox_reply');
+
+    // Owner queue also folds merged duplicate's open deal + latest conversation onto canonical org.partyId.
+    const ownerQueue = await rt.query<LeadScoreQueueListResult>(
+      'crm.lead_scoring.queue.list',
+      {},
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const keeperItem = ownerQueue.items.find((i) => i.partyId === org.partyId);
+    expect(keeperItem?.openDealCount).toBe(2);
+    expect(keeperItem?.latestDealId).toBe(dupDealId);
+    expect(keeperItem?.latestDealTitle).toBe('Merged Cluster Deal');
+    expect(keeperItem?.latestConversationId).toBe(dupConvId);
+
+    // 3. Member WITHOUT kernel.conversation.direct.read MUST NOT see hiddenLeadId's materialized direct-message score.
+    const memberParty = await rt.query<{ score: number; topFactors: unknown[]; lastSignalAt: string | null }>(
+      'crm.lead_scoring.party.get',
+      { partyId: hiddenLeadId },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    expect(memberParty.score).toBe(0);
+    expect(memberParty.topFactors).toEqual([]);
+    expect(memberParty.lastSignalAt).toBeNull();
+
+    const memberQueue = await rt.query<LeadScoreQueueListResult>(
+      'crm.lead_scoring.queue.list',
+      {},
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    const memberHiddenItem = memberQueue.items.find((i) => i.partyId === hiddenLeadId);
+    expect(memberHiddenItem?.score).toBe(0);
+    expect(memberHiddenItem?.topFactors).toEqual([]);
+    expect(memberHiddenItem?.lastSignalAt).toBeNull();
+
+    const memberAiSource = await rt.query<{ score: number; topFactors: unknown[] }>(
+      'crm.lead_scoring.ai_source',
+      { partyId: hiddenLeadId },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    expect(memberAiSource.score).toBe(0);
+    expect(memberAiSource.topFactors).toEqual([]);
+  });
 });

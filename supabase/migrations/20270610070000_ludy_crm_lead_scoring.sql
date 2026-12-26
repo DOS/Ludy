@@ -83,7 +83,7 @@ REVOKE ALL ON ludy_crm.lead_score_snapshot FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ludy_crm.lead_score_snapshot TO ludy_tenant;
 
 -- ============================================================================
--- 3. Worker-only definer: active CRM orgs with lead score snapshots for decay sweep
+-- 3. Worker-only definer: active CRM orgs with lead score snapshots or active contacts for auto-scoring/decay sweep
 -- ============================================================================
 CREATE OR REPLACE FUNCTION ludy_crm.lead_score_decay_orgs(p_after uuid DEFAULT NULL, p_limit integer DEFAULT 200)
 RETURNS TABLE (org_id uuid)
@@ -94,12 +94,29 @@ BEGIN
     RAISE EXCEPTION 'CRM_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
-  SELECT DISTINCT s.org_id
-  FROM ludy_crm.lead_score_snapshot s
-  JOIN ludy_kernel.tenant t ON t.org_id = s.org_id AND t.status = 'active'
-  WHERE (p_after IS NULL OR s.org_id > p_after)
-    AND ludy_kernel.org_app_on(s.org_id, 'crm')
-  ORDER BY s.org_id ASC
+  SELECT t.org_id
+  FROM ludy_kernel.tenant t
+  WHERE t.status = 'active'
+    AND (p_after IS NULL OR t.org_id > p_after)
+    AND ludy_kernel.org_app_on(t.org_id, 'crm')
+    AND (
+      EXISTS (
+        SELECT 1
+        FROM ludy_crm.lead_score_snapshot s
+        WHERE s.org_id = t.org_id
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM ludy_kernel.party p
+        LEFT JOIN ludy_crm.party_profile pp
+          ON pp.org_id = p.org_id AND pp.party_id = p.id
+        WHERE p.org_id = t.org_id
+          AND p.erased_at IS NULL
+          AND p.duplicate_of IS NULL
+          AND pp.archived_at IS NULL
+      )
+    )
+  ORDER BY t.org_id ASC
   LIMIT LEAST(GREATEST(COALESCE(p_limit, 200), 1), 500);
 END $$;
 
