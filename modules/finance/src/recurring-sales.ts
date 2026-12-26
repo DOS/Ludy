@@ -64,7 +64,7 @@ import {
   billingPeriodMatchesCadence,
   clampDate,
   computeRecurringSalesLines,
-  firstRunDate,
+  nextRunOnOrAfter,
   parseStoredRecurringSalesLines,
 } from './domain/recurring-sales.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -476,8 +476,7 @@ export const financeRecurringSalesInvoiceCreateCommand = defineCommand({
     }
 
     const today = await databaseToday(ctx.trx);
-    const effectiveStart = input.startDate >= today ? input.startDate : today;
-    const nextRunOn = firstRunDate(effectiveStart, input.dayOfMonth, input.cadence, endDate);
+    const nextRunOn = nextRunOnOrAfter(input.startDate, input.dayOfMonth, input.cadence, today, endDate);
     const status: RecurringSalesInvoiceStatus = nextRunOn === null ? 'ended' : 'active';
 
     const inserted = (await ctx.trx
@@ -572,14 +571,13 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
     if (scheduleChanged && before.status !== 'ended') {
       const today = await databaseToday(ctx.trx);
       const floor = input.startDate >= today ? input.startDate : today;
-      if (before.next_run_on !== null && before.next_run_on >= floor) {
-        // Re-anchor inside the same billing month as before.next_run_on without skipping or rewinding before floor.
-        const monthStart = `${before.next_run_on.slice(0, 7)}-01`;
-        const anchorStart = monthStart >= floor ? monthStart : floor;
-        nextRunOn = firstRunDate(anchorStart, input.dayOfMonth, input.cadence, endDate);
-      } else {
-        nextRunOn = firstRunDate(floor, input.dayOfMonth, input.cadence, endDate);
-      }
+      const anchorFloor =
+        before.next_run_on !== null && before.next_run_on >= floor
+          ? `${before.next_run_on.slice(0, 7)}-01` >= floor
+            ? `${before.next_run_on.slice(0, 7)}-01`
+            : floor
+          : floor;
+      nextRunOn = nextRunOnOrAfter(input.startDate, input.dayOfMonth, input.cadence, anchorFloor, endDate);
       if (nextRunOn === null && before.status === 'active') {
         nextStatus = 'ended';
       }
@@ -652,8 +650,7 @@ export const financeRecurringSalesInvoiceSetStatusCommand = defineCommand({
     if (input.status === 'active') {
       const today = await databaseToday(ctx.trx);
       if (nextRunOn === null || nextRunOn < today) {
-        const effectiveStart = before.start_date >= today ? before.start_date : today;
-        const candidate = firstRunDate(effectiveStart, before.day_of_month, before.cadence, before.end_date);
+        const candidate = nextRunOnOrAfter(before.start_date, before.day_of_month, before.cadence, today, before.end_date);
         if (candidate === null) {
           throw new DomainError(
             'RECURRING_SALES_NO_FUTURE_RUN',
@@ -1299,7 +1296,16 @@ export const financeRecurringSalesInvoiceGenerateForMonthCommand = defineCommand
         if (error instanceof DomainError) {
           failed.push({ scheduleId: schedule.id, code: error.code, message: error.message });
         } else {
-          throw error;
+          const pgCode = (error as { code?: string } | null)?.code;
+          if (pgCode === '23514' || pgCode === '23503' || pgCode === '23502' || pgCode === '22P02' || pgCode === '22003') {
+            failed.push({
+              scheduleId: schedule.id,
+              code: `DRAFT_PG_${pgCode}`,
+              message: 'Không thể tạo hóa đơn nháp do dữ liệu lịch định kỳ không hợp lệ',
+            });
+          } else {
+            throw error;
+          }
         }
       }
     }

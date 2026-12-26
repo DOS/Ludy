@@ -122,6 +122,38 @@ export function advanceRunDate(
   return next;
 }
 
+/**
+ * Computes the first scheduled run date >= floorDate while strictly preserving the cadence phase
+ * anchored on startDate (e.g. a quarterly schedule starting 2026-01-01 always stays in Jan/Apr/Jul/Oct,
+ * and a yearly schedule starting 2026-03-01 always stays in March).
+ */
+export function nextRunOnOrAfter(
+  startDate: string,
+  dayOfMonth: number,
+  cadence: RecurringSalesInvoiceCadence,
+  floorDate: string,
+  endDate: string | null,
+): string | null {
+  let candidate = firstRunDate(startDate, dayOfMonth, cadence, endDate);
+  if (candidate === null) return null;
+  if (candidate >= floorDate) return candidate;
+  const step = cadenceMonths(cadence);
+  const startParts = parseLocalDate(candidate);
+  const floorParts = parseLocalDate(floorDate);
+  const monthDiff = (floorParts.year - startParts.year) * 12 + (floorParts.month - startParts.month);
+  const jumps = Math.max(0, Math.floor(monthDiff / step));
+  if (jumps > 0) {
+    candidate = addMonthsClamped(startParts.year, startParts.month, jumps * step, dayOfMonth);
+  }
+  while (candidate < floorDate) {
+    const next = advanceRunDate(candidate, dayOfMonth, cadence, endDate);
+    if (next === null) return null;
+    candidate = next;
+  }
+  if (endDate !== null && candidate > endDate) return null;
+  return candidate;
+}
+
 /** Normalizes lines for storage and computes deterministic book-currency totals rounded to the currency's minor units. */
 export function computeRecurringSalesLines(
   lines: readonly RecurringSalesLineInput[],

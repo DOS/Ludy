@@ -793,5 +793,21 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
       return res.rows[0]?.status;
     });
     expect(oldPendingStatus).toBe('cancelled');
+
+    // Yearly schedule created with a past startDate (March) keeps nextRunOn anchored in March.
+    const yearly = await rt.execute<RecurringSalesInvoice>(
+      'finance.recurring_sales_invoice.create',
+      {
+        legalEntityId: o.entity,
+        name: 'Phí tên miền hàng năm',
+        cadence: 'yearly',
+        dayOfMonth: 10,
+        startDate: '2025-03-01',
+        buyer: { kind: 'business', partyId: customerId, name: 'Global & Quarterly Co' },
+        lines: [{ description: 'Phí năm', quantity: '1', unitPrice: '1000000', vatRate: '10%' }],
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(yearly.nextRunOn?.slice(5, 7)).toBe('03');
   });
 });

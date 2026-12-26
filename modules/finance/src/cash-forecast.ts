@@ -305,12 +305,14 @@ async function loadRecurringInvoiceGenerations(
   const { rows } = await sql<{ schedule_id: string; billing_period: string }>`
     SELECT r.schedule_id, r.billing_period
     FROM ludy_finance.recurring_sales_invoice_run r
+    LEFT JOIN ludy_finance.payment_collection_intent pi
+      ON pi.org_id = r.org_id AND pi.id = r.payment_collection_intent_id
     WHERE r.org_id = ${ctx.orgId}::uuid
       AND r.legal_entity_id = ${entity}::uuid
       AND r.schedule_id = ANY(${templateIds}::uuid[])
       AND r.billing_period = ANY(${[...periods]}::text[])
       AND r.status = 'generated'
-      AND r.einvoice_draft_id IS NOT NULL
+      AND (r.einvoice_draft_id IS NOT NULL OR pi.status IN ('paid', 'partial'))
     ORDER BY r.billing_period ASC, r.schedule_id ASC
     LIMIT ${DEDUP_ROWS_MAX + 1}
   `.execute(ctx.trx);

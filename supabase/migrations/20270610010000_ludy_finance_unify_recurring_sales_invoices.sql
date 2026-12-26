@@ -103,21 +103,24 @@ BEGIN
           )
         )::date
       ELSE
-        LEAST(
-          (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
-          COALESCE(
-            (
-              SELECT MIN(COALESCE(d.invoice_date, (g.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date))
-                FROM ludy_finance.recurring_invoice_generation g
-                LEFT JOIN ludy_finance.einvoice_draft d
-                  ON d.org_id = g.org_id AND d.id = g.einvoice_draft_id
-               WHERE g.org_id = t.org_id
-                 AND g.template_id = t.id
-                 AND (g.einvoice_draft_id IS NOT NULL OR g.payment_collection_intent_id IS NOT NULL)
-            ),
-            (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+        pg_catalog.date_trunc(
+          'month',
+          LEAST(
+            (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+            COALESCE(
+              (
+                SELECT MIN(COALESCE(d.invoice_date, (g.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date))
+                  FROM ludy_finance.recurring_invoice_generation g
+                  LEFT JOIN ludy_finance.einvoice_draft d
+                    ON d.org_id = g.org_id AND d.id = g.einvoice_draft_id
+                 WHERE g.org_id = t.org_id
+                   AND g.template_id = t.id
+                   AND (g.einvoice_draft_id IS NOT NULL OR g.payment_collection_intent_id IS NOT NULL)
+              ),
+              (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+            )
           )
-        )
+        )::date
     END,
     NULL,
     CASE
@@ -179,8 +182,8 @@ BEGIN
       WHEN p.tax_code IS NOT NULL AND pg_catalog.char_length(p.tax_code) BETWEEN 1 AND 20 THEN p.tax_code
       ELSE NULL
     END,
-    p.name,
-    p.address,
+    NULLIF(pg_catalog.left(pg_catalog.btrim(p.name), 400), ''),
+    NULLIF(pg_catalog.left(pg_catalog.btrim(p.address), 500), ''),
     CASE
       WHEN p.email IS NOT NULL AND pg_catalog.char_length(p.email) BETWEEN 3 AND 254 THEN p.email
       ELSE NULL
