@@ -459,27 +459,30 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
     );
 
     const readyTemplateId = randomUUID();
+    const sampleLinesJson = JSON.stringify([
+      { description: 'Phí dịch vụ định kỳ', quantity: '1', unitPrice: '1000000', vatRate: '0' },
+    ]);
     await admin(async (c) => {
       // Active recurring invoice template on o.entity for cUpcoming.
       await c.query(
         `INSERT INTO ludy_finance.recurring_invoice_template
          (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
-         VALUES ($1, $2, $3, $4, 'Phí bảo trì hàng tháng', 'monthly', 5, 'VND', '[]'::jsonb, true, true, $5)`,
-        [o.orgId, readyTemplateId, o.entity, cUpcoming, o.owner],
+         VALUES ($1, $2, $3, $4, 'Phí bảo trì hàng tháng', 'monthly', 5, 'VND', $5::jsonb, true, true, $6)`,
+        [o.orgId, readyTemplateId, o.entity, cUpcoming, sampleLinesJson, o.owner],
       );
       // Inactive template on o.entity for cOver7 (must be excluded).
       await c.query(
         `INSERT INTO ludy_finance.recurring_invoice_template
          (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
-         VALUES ($1, $2, $3, $4, 'Mẫu tạm dừng', 'monthly', 10, 'VND', '[]'::jsonb, false, false, $5)`,
-        [o.orgId, randomUUID(), o.entity, cOver7, o.owner],
+         VALUES ($1, $2, $3, $4, 'Mẫu tạm dừng', 'monthly', 10, 'VND', $5::jsonb, false, false, $6)`,
+        [o.orgId, randomUUID(), o.entity, cOver7, sampleLinesJson, o.owner],
       );
       // Active template on branchId for cOver30 (different legal_entity_id -> must NOT leak into o.entity).
       await c.query(
         `INSERT INTO ludy_finance.recurring_invoice_template
          (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
-         VALUES ($1, $2, $3, $4, 'Mẫu chi nhánh 2', 'monthly', 15, 'VND', '[]'::jsonb, true, true, $5)`,
-        [o.orgId, randomUUID(), branchId, cOver30, o.owner],
+         VALUES ($1, $2, $3, $4, 'Mẫu chi nhánh 2', 'monthly', 15, 'VND', $5::jsonb, true, true, $6)`,
+        [o.orgId, randomUUID(), branchId, cOver30, sampleLinesJson, o.owner],
       );
 
       // Ready Tingee VA + ready Tingee payment link for cUpcoming.
