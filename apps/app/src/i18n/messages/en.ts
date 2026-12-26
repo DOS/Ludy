@@ -32306,6 +32306,7 @@ export const en = {
         condition: 'Condition',
         action_email: 'Email',
         action_zns: 'Zalo ZNS',
+        action_znsDisabled: 'Zalo ZNS (not yet enabled)',
         action_tag: 'Tag',
         action_crm_task: 'CRM Task',
         exit: 'Exit',
@@ -32356,6 +32357,18 @@ export const en = {
       aiCopyAppliedToast: '{marketing} draft applied. Review carefully before approving.',
       selectTopicFirst: 'Select a consent topic before saving.',
       fixGraphBeforeSave: 'Fix graph validation issues before saving.',
+      notYetEnabledOption: '{label} (not yet enabled)',
+      conditionNotLiveOption: '{label} (live data not yet enabled)',
+      znsDisabledNotice:
+        'Automated Zalo ZNS delivery is not yet enabled for journeys. Remove this step or replace it with an Email or CRM Task step.',
+      liveIssues: {
+        JOURNEY_ZNS_NOT_ENABLED:
+          'This journey contains a Zalo ZNS step that is not yet enabled; replace it with an Email or CRM Task step.',
+        JOURNEY_TRIGGER_UNSUPPORTED:
+          'The selected trigger is not yet wired for automatic enrollment; switch to Subscribed to topic or Manual enrollment.',
+        JOURNEY_CONDITION_UNSUPPORTED:
+          'The selected condition is not yet backed by live data; use Email subscribed, Zalo ZNS, or Contact replied.',
+      },
     },
     sequences: {
       title: 'Automated sequences (Drip)',
@@ -58831,6 +58844,7 @@ export const en = {
       JOURNEY_APPROVAL_HUMAN_ONLY: 'Only a human owner or admin can approve and activate customer journeys.',
       JOURNEY_APPROVAL_REQUIRED: 'Fresh R2 human approval is required before activating or resuming this journey.',
       JOURNEY_ARCHIVED: 'Archived customer journeys cannot be edited.',
+      JOURNEY_CONDITION_UNSUPPORTED: 'This condition is not yet backed by live data. Use email subscription, Zalo ZNS opt-in, or contact reply instead.',
       JOURNEY_CONTENT_CHANGED: 'Journey changed after review; reload and approve the latest version.',
       JOURNEY_GRAPH_INVALID: 'The journey flow graph is invalid. Check for cycles, unreachable steps, or missing branches.',
       JOURNEY_LINT_ERROR: 'Fix content issues in the journey email steps before saving or submitting.',
@@ -58839,6 +58853,8 @@ export const en = {
       JOURNEY_NOT_FOUND: 'This customer journey was not found.',
       JOURNEY_NOT_PAUSED: 'This customer journey is not currently paused.',
       JOURNEY_NOT_PENDING: 'This customer journey is not awaiting approval.',
+      JOURNEY_TRIGGER_UNSUPPORTED: 'This trigger is not yet enabled for live journeys. Choose Subscribed to topic or Manual enrollment.',
+      JOURNEY_ZNS_NOT_ENABLED: 'Zalo ZNS delivery is not yet enabled in customer journeys. Use an Email or CRM Task step instead.',
       'AMOUNT_TOO_SMALL': 'Amount too small',
       'AMOUNT_TOO_LARGE': 'Amount too large',
       CONTACT_NOT_FOUND: 'One or more selected email contacts do not exist or were erased.',

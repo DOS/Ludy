@@ -15,8 +15,11 @@ import {
 } from '@ludy/kernel';
 import {
   EMAIL_JOURNEY_DEFAULT_MAX_STEPS,
+  EMAIL_JOURNEY_LIVE_CONDITION_FIELDS,
+  EMAIL_JOURNEY_LIVE_TRIGGER_KINDS,
   EMAIL_JOURNEY_TEMPLATES,
   EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
+  findUnsupportedLiveJourneyIssues,
   lintEmailCampaignContent,
   tableWrite,
   validateJourneyGraph,
@@ -95,6 +98,22 @@ const RECENT_ENROLLMENTS_LIMIT = 50;
 const MAX_INLINE_STEPS_PER_TICK = 5;
 const DEFER_DOMAIN_MS = 15 * 60_000;
 const DEFER_CAP_MS = 60 * 60_000;
+const LIVE_TRIGGER_KIND_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE_TRIGGER_KINDS);
+const LIVE_CONDITION_FIELD_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE_CONDITION_FIELDS);
+
+function assertJourneyLiveCapabilitiesSupported(graph: JourneyGraph): void {
+  const issues = findUnsupportedLiveJourneyIssues(graph);
+  if (issues.length === 0) return;
+  const first = issues[0]!;
+  switch (first.code) {
+    case 'JOURNEY_ZNS_NOT_ENABLED':
+      throw new DomainError('JOURNEY_ZNS_NOT_ENABLED', 422, first.message);
+    case 'JOURNEY_TRIGGER_UNSUPPORTED':
+      throw new DomainError('JOURNEY_TRIGGER_UNSUPPORTED', 422, first.message);
+    case 'JOURNEY_CONDITION_UNSUPPORTED':
+      throw new DomainError('JOURNEY_CONDITION_UNSUPPORTED', 422, first.message);
+  }
+}
 
 function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy' | 'memberBriefing'>>(
   ctx: T,
@@ -560,10 +579,10 @@ async function resolveContactLiveProfile(
       emailSubscribed,
       emailSuppressed: Boolean(activeSup),
       znsOptedIn,
-      hasOpenQuote: typeof snapObj.hasOpenQuote === 'boolean' ? snapObj.hasOpenQuote : false,
-      orderCount: typeof snapObj.orderCount === 'number' && Number.isFinite(snapObj.orderCount) ? Math.max(0, Math.floor(snapObj.orderCount)) : 0,
-      daysInactive: typeof snapObj.daysInactive === 'number' && Number.isFinite(snapObj.daysInactive) ? Math.max(0, Math.floor(snapObj.daysInactive)) : 0,
-      hasReplied: hasReplied || (typeof snapObj.hasReplied === 'boolean' ? snapObj.hasReplied : false),
+      hasOpenQuote: false,
+      orderCount: 0,
+      daysInactive: 0,
+      hasReplied,
       sendsLast24h: Number(freqRows[0]?.cnt ?? '0'),
       tags: snapTags,
       simulatedVietnamHour: 10,
@@ -724,6 +743,7 @@ export const emailJourneyDryRun = defineQuery({
         emailSubscribed: live.profile.emailSubscribed,
         emailSuppressed: live.profile.emailSuppressed,
         znsOptedIn: live.profile.znsOptedIn,
+        hasReplied: input.sample?.hasReplied ?? false,
         sendsLast24h: live.profile.sendsLast24h,
       };
     }
@@ -801,6 +821,7 @@ export const emailJourneyRenderContext = defineQuery({
     nodeId: z.string().trim().min(1).max(64),
     contactPointId: zId,
     topicId: zId,
+    contentHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     brandName: z.string().default('Ludy'),
     publicUrl: z.string().trim().min(1).max(340).optional(),
     unsubscribeUrl: z.string().nullable().default(null),
@@ -846,6 +867,8 @@ export const emailJourneyRenderContext = defineQuery({
       journey.status !== 'active' ||
       !journey.approved_content_hash ||
       journey.approved_content_hash !== journey.content_hash ||
+      !input.contentHash ||
+      input.contentHash !== journey.content_hash ||
       journey.topic_archived_at !== null ||
       journey.topic_id !== input.topicId
     ) {
@@ -992,6 +1015,7 @@ export const emailJourneyCreate = defineCommand({
     }
     await ensureActiveTopic(ctx, input.topicId);
     const { graph } = parseGraphOrThrow(input.graph, input.maxStepsPerEnrollment);
+    assertJourneyLiveCapabilitiesSupported(graph);
     const triggerKind = extractTriggerKindFromGraph(graph);
     const contentHash = computeJourneyContentHash({
       topicId: input.topicId,
@@ -1101,6 +1125,7 @@ export const emailJourneyUpdate = defineCommand({
 
     await ensureActiveTopic(ctx, input.topicId);
     const { graph } = parseGraphOrThrow(input.graph, input.maxStepsPerEnrollment);
+    assertJourneyLiveCapabilitiesSupported(graph);
     const triggerKind = extractTriggerKindFromGraph(graph);
     const contentHash = computeJourneyContentHash({
       topicId: input.topicId,
@@ -1183,6 +1208,7 @@ export const emailJourneySubmit = defineCommand({
     }
 
     const { graph } = parseGraphOrThrow(existing.graph, existing.max_steps_per_enrollment);
+    assertJourneyLiveCapabilitiesSupported(graph);
     const setting = await readMarketingSetting(ctx);
     assertJourneyEmailNodesLintClean(graph, setting.qcLabelEnabled);
 
@@ -1258,6 +1284,7 @@ export const emailJourneyDecide = defineCommand({
     } else {
       await ensureActiveTopic(ctx, existing.topic_id);
       const { graph } = parseGraphOrThrow(existing.graph, existing.max_steps_per_enrollment);
+      assertJourneyLiveCapabilitiesSupported(graph);
       const setting = await readMarketingSetting(ctx);
       assertJourneyEmailNodesLintClean(graph, setting.qcLabelEnabled);
 
@@ -1327,7 +1354,7 @@ export const emailJourneyResume = defineCommand({
     if (!isHumanUser(ctx)) throw new DomainError('JOURNEY_APPROVAL_HUMAN_ONLY', 403, 'Human admin required');
     const existing = await ctx.trx
       .selectFrom('ludy_email.journey')
-      .select(['id', 'status', 'content_hash', 'approved_content_hash'])
+      .select(['id', 'status', 'graph', 'max_steps_per_enrollment', 'content_hash', 'approved_content_hash'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .forUpdate()
@@ -1339,6 +1366,8 @@ export const emailJourneyResume = defineCommand({
     if (!existing.approved_content_hash || existing.approved_content_hash !== existing.content_hash) {
       throw new DomainError('JOURNEY_APPROVAL_REQUIRED', 409, 'Journey requires fresh approval before resuming');
     }
+    const { graph } = parseGraphOrThrow(existing.graph, existing.max_steps_per_enrollment);
+    assertJourneyLiveCapabilitiesSupported(graph);
     await ctx.trx
       .updateTable('ludy_email.journey')
       .set({ status: 'active', updated_by: ctx.actor.userId, updated_at: ctx.now })
@@ -1432,6 +1461,8 @@ export const emailJourneyEnroll = defineCommand({
     if (journey.status !== 'active' || !journey.approved_content_hash || journey.approved_content_hash !== journey.content_hash) {
       throw new DomainError('JOURNEY_NOT_ACTIVE', 409, 'Only active, approved journeys can enroll contacts');
     }
+    const graph = parseStoredGraph(journey.graph);
+    assertJourneyLiveCapabilitiesSupported(graph);
 
     const live = await resolveContactLiveProfile(ctx, {
       contactPointId: input.contactPointId,
@@ -1499,7 +1530,6 @@ export const emailJourneyEnroll = defineCommand({
       };
     }
 
-    const graph = parseStoredGraph(journey.graph);
     const inserted = await ctx.trx
       .insertInto('ludy_email.journey_enrollment')
       .values({
@@ -1677,7 +1707,7 @@ export const emailJourneyStopEnrollment = defineCommand({
 // Bounded Worker Step Executor (`email.journey.dispatch_enrollment`)
 // ---------------------------------------------------------------------------
 export interface EmailJourneyDispatchResult {
-  action: 'noop' | 'progressed' | 'waiting' | 'deferred' | 'completed' | 'exited' | 'skipped_inactive';
+  action: 'noop' | 'progressed' | 'waiting' | 'deferred' | 'completed' | 'exited' | 'failed' | 'skipped_inactive';
   stepsProcessed: number;
   exitReason?: EmailJourneyExitReason | null;
 }
@@ -1850,7 +1880,7 @@ export const emailJourneyDispatchEnrollment = defineCommand({
     };
 
     const finishEnrollment = async (
-      status: 'completed' | 'exited' | 'paused',
+      status: 'completed' | 'exited' | 'paused' | 'failed',
       exitReason: EmailJourneyExitReason | null,
       currentNodeId: string,
       stepCount: number,
@@ -1938,6 +1968,26 @@ export const emailJourneyDispatchEnrollment = defineCommand({
       if (node.type === 'trigger') {
         stepCount += 1;
         stepsProcessed += 1;
+        if (!LIVE_TRIGGER_KIND_SET.has(node.triggerKind)) {
+          await logStep({
+            nodeId: node.id,
+            nodeType: node.type,
+            stepIndex: stepCount,
+            outcome: 'failed',
+            nextNodeId: null,
+            detail: { triggerKind: node.triggerKind, reason: 'trigger_unsupported' },
+          });
+          await finishEnrollment('failed', null, node.id, stepCount, snapshot);
+          ctx.audit({
+            journeyId: journey.id,
+            enrollmentId: enrollment.id,
+            outcome: 'failed',
+            reason: 'trigger_unsupported',
+            nodeId: node.id,
+            triggerKind: node.triggerKind,
+          });
+          return { action: 'failed', stepsProcessed };
+        }
         const next = findNextEdge(graph.edges, node.id, 'next');
         await logStep({ nodeId: node.id, nodeType: node.type, stepIndex: stepCount, outcome: 'entered', nextNodeId: next?.to ?? null });
         if (!next) {
@@ -1980,6 +2030,26 @@ export const emailJourneyDispatchEnrollment = defineCommand({
       if (node.type === 'condition') {
         stepCount += 1;
         stepsProcessed += 1;
+        if (!LIVE_CONDITION_FIELD_SET.has(node.field)) {
+          await logStep({
+            nodeId: node.id,
+            nodeType: node.type,
+            stepIndex: stepCount,
+            outcome: 'failed',
+            nextNodeId: null,
+            detail: { field: node.field, reason: 'condition_not_backed' },
+          });
+          await finishEnrollment('failed', null, node.id, stepCount, snapshot);
+          ctx.audit({
+            journeyId: journey.id,
+            enrollmentId: enrollment.id,
+            outcome: 'failed',
+            reason: 'condition_not_backed',
+            nodeId: node.id,
+            field: node.field,
+          });
+          return { action: 'failed', stepsProcessed };
+        }
         const matched = evaluateJourneyCondition(node, live.profile);
         const branch = matched ? 'yes' : 'no';
         const next = findNextEdge(graph.edges, node.id, branch);
@@ -2186,6 +2256,7 @@ export const emailJourneyDispatchEnrollment = defineCommand({
               nodeId: node.id,
               contactPointId: enrollment.contact_point_id,
               topicId: journey.topic_id,
+              contentHash: journey.content_hash,
             },
           },
         ]);
@@ -2216,95 +2287,25 @@ export const emailJourneyDispatchEnrollment = defineCommand({
       }
 
       if (node.type === 'action_zns') {
-        const next = findNextEdge(graph.edges, node.id, 'next');
-        if (!live.profile.znsOptedIn) {
-          stepCount += 1;
-          stepsProcessed += 1;
-          await logStep({
-            nodeId: node.id,
-            nodeType: node.type,
-            stepIndex: stepCount,
-            outcome: 'skipped_consent',
-            nextNodeId: next?.to ?? null,
-            detail: { channel: 'zns', reason: 'zns_no_consent' },
-          });
-          if (!next) {
-            await finishEnrollment('completed', 'completed_exit_node', node.id, stepCount, snapshot);
-            return { action: 'completed', stepsProcessed };
-          }
-          currentNodeId = next.to;
-          continue;
-        }
-
-        if (journey.quiet_hours_enabled && isVietnamQuietHour(ctx.now, journey.quiet_start_hour, journey.quiet_end_hour)) {
-          const wakeAt = nextActiveWindowAfterQuietHours(ctx.now, journey.quiet_start_hour, journey.quiet_end_hour);
-          await logStep({
-            nodeId: node.id,
-            nodeType: node.type,
-            stepIndex: Math.min(100, Math.max(1, stepCount + 1)),
-            outcome: 'deferred_quiet_hours',
-            nextNodeId: node.id,
-            detail: { channel: 'zns', wakeAt: wakeAt.toISOString() },
-          });
-          await ctx.trx
-            .updateTable('ludy_email.journey_enrollment')
-            .set({
-              current_node_id: node.id,
-              status: 'active',
-              next_run_at: wakeAt,
-              step_count: stepCount,
-              context_snapshot: JSON.stringify(snapshot),
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', enrollment.id)
-            .execute();
-          return { action: 'deferred', stepsProcessed };
-        }
-
-        if (sendsCount24h >= effectiveMaxSends) {
-          stepCount += 1;
-          stepsProcessed += 1;
-          await logStep({
-            nodeId: node.id,
-            nodeType: node.type,
-            stepIndex: stepCount,
-            outcome: 'skipped_freq_cap',
-            nextNodeId: next?.to ?? null,
-            detail: { channel: 'zns', sendsCount24h, cap: effectiveMaxSends },
-          });
-          if (!next) {
-            await finishEnrollment('completed', 'completed_exit_node', node.id, stepCount, snapshot);
-            return { action: 'completed', stepsProcessed };
-          }
-          currentNodeId = next.to;
-          continue;
-        }
-
-        sendsCount24h += 1;
         stepCount += 1;
         stepsProcessed += 1;
-        await ctx.emit('email.journey.zns_requested', {
-          journeyId: journey.id,
-          enrollmentId: enrollment.id,
-          nodeId: node.id,
-          partyId: live.partyId,
-          templateCode: node.templateCode,
-        });
         await logStep({
           nodeId: node.id,
           nodeType: node.type,
           stepIndex: stepCount,
-          outcome: 'executed',
-          nextNodeId: next?.to ?? null,
-          detail: { channel: 'zns', templateCode: node.templateCode },
+          outcome: 'failed',
+          nextNodeId: null,
+          detail: { channel: 'zns', reason: 'zns_not_enabled' },
         });
-        if (!next) {
-          await finishEnrollment('completed', 'completed_exit_node', node.id, stepCount, snapshot);
-          return { action: 'completed', stepsProcessed };
-        }
-        currentNodeId = next.to;
-        continue;
+        await finishEnrollment('failed', null, node.id, stepCount, snapshot);
+        ctx.audit({
+          journeyId: journey.id,
+          enrollmentId: enrollment.id,
+          outcome: 'failed',
+          reason: 'zns_not_enabled',
+          nodeId: node.id,
+        });
+        return { action: 'failed', stepsProcessed };
       }
 
       if (node.type === 'action_tag') {

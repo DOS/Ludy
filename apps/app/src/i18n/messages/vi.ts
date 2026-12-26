@@ -32335,6 +32335,7 @@ export const vi = {
         condition: 'Điều kiện',
         action_email: 'Email',
         action_zns: 'Zalo ZNS',
+        action_znsDisabled: 'Zalo ZNS (chưa hỗ trợ gửi tự động)',
         action_tag: 'Gắn thẻ',
         action_crm_task: 'Việc CRM',
         exit: 'Kết thúc',
@@ -32385,6 +32386,18 @@ export const vi = {
       aiCopyAppliedToast: 'Đã áp dụng bản nháp từ {marketing}. Hãy kiểm tra kỹ trước khi duyệt.',
       selectTopicFirst: 'Hãy chọn chủ đề đồng ý nhận tin trước khi lưu.',
       fixGraphBeforeSave: 'Hãy sửa các lỗi sơ đồ trước khi lưu.',
+      notYetEnabledOption: '{label} (chưa hỗ trợ tự động)',
+      conditionNotLiveOption: '{label} (chưa có dữ liệu trực tiếp)',
+      znsDisabledNotice:
+        'Bước gửi Zalo ZNS tự động chưa được bật trong kịch bản chăm sóc. Hãy xóa bước này hoặc thay bằng bước gửi Email hay tạo việc CRM.',
+      liveIssues: {
+        JOURNEY_ZNS_NOT_ENABLED:
+          'Kịch bản chứa bước Zalo ZNS chưa được bật; hãy thay bằng bước gửi Email hoặc tạo việc CRM.',
+        JOURNEY_TRIGGER_UNSUPPORTED:
+          'Sự kiện kích hoạt đã chọn chưa hỗ trợ chạy tự động; hãy đổi sang Đăng ký chủ đề hoặc Thêm thủ công.',
+        JOURNEY_CONDITION_UNSUPPORTED:
+          'Điều kiện rẽ nhánh đã chọn chưa có dữ liệu trực tiếp; hãy dùng Đăng ký email, Zalo ZNS hoặc Đã phản hồi.',
+      },
     },
     sequences: {
       title: 'Chuỗi email tự động (Drip)',
@@ -58866,6 +58879,7 @@ export const vi = {
       JOURNEY_APPROVAL_HUMAN_ONLY: 'Chỉ chủ sở hữu hoặc quản trị viên (con người) mới được phê duyệt kích hoạt kịch bản chăm sóc',
       JOURNEY_APPROVAL_REQUIRED: 'Kịch bản chăm sóc cần được phê duyệt R2 cho phiên bản hiện tại trước khi chạy',
       JOURNEY_ARCHIVED: 'Không thể chỉnh sửa kịch bản chăm sóc đã lưu trữ',
+      JOURNEY_CONDITION_UNSUPPORTED: 'Điều kiện này chưa hỗ trợ dữ liệu trực tiếp. Hãy dùng đăng ký email, Zalo ZNS hoặc phản hồi',
       JOURNEY_CONTENT_CHANGED: 'Nội dung kịch bản đã thay đổi sau khi mở xem; hãy tải lại trước khi duyệt',
       JOURNEY_GRAPH_INVALID: 'Sơ đồ kịch bản không hợp lệ. Hãy kiểm tra vòng lặp, bước bị cô lập hoặc nhánh còn thiếu',
       JOURNEY_LINT_ERROR: 'Hãy sửa lỗi nội dung trong các bước email của kịch bản trước khi lưu hoặc gửi duyệt',
@@ -58874,6 +58888,8 @@ export const vi = {
       JOURNEY_NOT_FOUND: 'Không tìm thấy kịch bản chăm sóc này',
       JOURNEY_NOT_PAUSED: 'Kịch bản chăm sóc hiện không ở trạng thái tạm dừng',
       JOURNEY_NOT_PENDING: 'Kịch bản chăm sóc hiện không ở trạng thái chờ duyệt',
+      JOURNEY_TRIGGER_UNSUPPORTED: 'Sự kiện kích hoạt này chưa hỗ trợ tự động. Hãy chọn Đăng ký chủ đề hoặc Thêm thủ công',
+      JOURNEY_ZNS_NOT_ENABLED: 'Kịch bản chăm sóc hiện chưa hỗ trợ gửi Zalo ZNS tự động. Hãy dùng bước gửi Email hoặc tạo việc CRM',
       CONTACT_NOT_FOUND: 'Một hoặc nhiều liên hệ email được chọn không tồn tại hoặc đã bị xóa',
       CONTACT_NOT_SUBSCRIBED: 'Liên hệ cần đang đăng ký nhận chủ đề của chuỗi trước khi tham gia',
       MARKETING_DOMAIN_REQUIRED: 'Hãy xác minh đầy đủ bản ghi xác thực cho tên miền gửi thư trước khi gửi chiến dịch tiếp thị',
