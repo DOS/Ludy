@@ -402,4 +402,34 @@ describe('expense-budgets domain engine', () => {
     expect(out.summary.netProfit.variance).toBeNull();
     expect(out.alerts).toHaveLength(0);
   });
+
+  it('excludes balance-sheet WIP accounts (154/1220) from operating profit and handles 154 -> 632 transfers across periods', () => {
+    const books = [{ regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2025-01-01' }];
+    // Period 1: open WIP Dr 154 / Cr 331 for 100M must NOT reduce operating profit
+    const period1 = buildBudgetRollup({
+      period: '2026-04',
+      today: '2026-05-10',
+      books,
+      booksStart: '2025-10-01',
+      manualEntries: [],
+      monthlyLedger: [
+        { month: '2026-04', revenue: '200000000', cogs: '0', opexRows: [{ accountCode: '1541', net: '100000000' }, { accountCode: '6422', net: '20000000' }] },
+      ],
+    });
+    expect(period1.summary.opexTotal.actual).toBe('120000000'); // OpEx cap still tracks 154 + 6422
+    expect(period1.summary.netProfit.actual).toBe('180000000'); // Operating profit = 200M - 0 - 20M (excludes 154!)
+
+    // Period 2: WIP transferred to COGS (Dr 632 / Cr 154 for 100M) -> COGS +100M, 154 -100M, operating profit drops by 100M
+    const period2 = buildBudgetRollup({
+      period: '2026-05',
+      today: '2026-06-10',
+      books,
+      booksStart: '2025-10-01',
+      manualEntries: [],
+      monthlyLedger: [
+        { month: '2026-05', revenue: '200000000', cogs: '100000000', opexRows: [{ accountCode: '1541', net: '-100000000' }, { accountCode: '6422', net: '20000000' }] },
+      ],
+    });
+    expect(period2.summary.netProfit.actual).toBe('80000000'); // 200M - 100M - 20M = 80M
+  });
 });

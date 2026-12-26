@@ -153,20 +153,22 @@ export function buildBudgetVyPrompt(input: {
   lang: 'vi' | 'en';
   alertsCount: number;
   criticalCount: number;
+  summaryFacts?: string | undefined;
 }): string {
-  const { period, granularity, lang, alertsCount, criticalCount } = input;
+  const { period, granularity, lang, alertsCount, criticalCount, summaryFacts } = input;
+  const factsSuffix = summaryFacts ? ` (${summaryFacts})` : '';
   if (lang === 'en') {
     const scope = granularity === 'year' ? `YTD ${period}` : granularity === 'quarter' ? `quarter ${period}` : `month ${period}`;
     if (alertsCount === 0) {
-      return `Analyze Budget vs Actual (Revenue, COGS, OpEx, Operating profit) for ${scope}.`;
+      return `Analyze Budget vs Actual (Revenue, COGS, OpEx, Operating profit) for ${scope}${factsSuffix}.`;
     }
-    return `Analyze Budget vs Actual for ${scope} focusing on ${String(alertsCount)} flagged variance alert(s) (${String(criticalCount)} critical) and suggest concrete actions.`;
+    return `Analyze Budget vs Actual for ${scope}${factsSuffix} focusing on ${String(alertsCount)} flagged variance alert(s) (${String(criticalCount)} critical) and suggest concrete actions.`;
   }
   const scope = granularity === 'year' ? `lũy kế năm ${period}` : granularity === 'quarter' ? `quý ${period}` : `tháng ${period}`;
   if (alertsCount === 0) {
-    return `Phân tích Ngân sách & Thực chi (Doanh thu, Giá vốn, Chi phí, Lợi nhuận hoạt động) cho ${scope}.`;
+    return `Phân tích Ngân sách & Thực chi (Doanh thu, Giá vốn, Chi phí, Lợi nhuận hoạt động) cho ${scope}${factsSuffix}.`;
   }
-  return `Phân tích Ngân sách & Thực chi ${scope}, tập trung vào ${String(alertsCount)} cảnh báo lệch (${String(criticalCount)} nghiêm trọng) và đề xuất hướng xử lý.`;
+  return `Phân tích Ngân sách & Thực chi ${scope}${factsSuffix}, tập trung vào ${String(alertsCount)} cảnh báo lệch (${String(criticalCount)} nghiêm trọng) và đề xuất hướng xử lý.`;
 }
 
 export interface BudgetRollupCsvHeaders {
@@ -221,6 +223,10 @@ export function buildBudgetRollupCsv(input: BuildBudgetRollupCsvInput): string {
   const lines: string[] = [headerCells.map(escapeBudgetCsvTextCell).join(',')];
 
   const pushLine = (line: BudgetRollupLine) => {
+    const lineIncomplete =
+      line.kind === 'opex'
+        ? (line.coveredMonths ?? line.monthsInPeriod) < line.monthsInPeriod
+        : line.monthsWithManual < line.monthsInPeriod;
     lines.push(
       [
         escapeBudgetCsvTextCell(rollup.period),
@@ -234,7 +240,7 @@ export function buildBudgetRollupCsv(input: BuildBudgetRollupCsvInput): string {
         escapeBudgetCsvDecimalCell(line.variance),
         escapeBudgetCsvDecimalCell(line.percentUsed),
         escapeBudgetCsvDecimalCell(String(line.warningPct)),
-        escapeBudgetCsvTextCell(budgetStatusToCsvCode(line.status)),
+        escapeBudgetCsvTextCell(lineIncomplete ? '' : budgetStatusToCsvCode(line.status)),
       ].join(','),
     );
   };
@@ -260,6 +266,9 @@ export function buildBudgetRollupCsv(input: BuildBudgetRollupCsvInput): string {
   for (const row of rollup.opexCategories) {
     pushLine(row);
   }
+  const allOpexComplete = rollup.opexCategories.every(
+    (row) => (row.coveredMonths ?? row.monthsInPeriod) >= row.monthsInPeriod,
+  );
   lines.push(
     [
       escapeBudgetCsvTextCell(rollup.period),
@@ -273,7 +282,7 @@ export function buildBudgetRollupCsv(input: BuildBudgetRollupCsvInput): string {
       escapeBudgetCsvDecimalCell(rollup.summary.opexTotal.variance),
       escapeBudgetCsvDecimalCell(rollup.summary.opexTotal.percentUsed),
       escapeBudgetCsvDecimalCell(String(EXPENSE_BUDGET_WARNING_PCT_DEFAULT)),
-      escapeBudgetCsvTextCell(budgetStatusToCsvCode(rollup.summary.opexTotal.status)),
+      escapeBudgetCsvTextCell(allOpexComplete ? budgetStatusToCsvCode(rollup.summary.opexTotal.status) : ''),
     ].join(','),
   );
   lines.push(

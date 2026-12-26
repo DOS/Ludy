@@ -571,9 +571,15 @@ export function BudgetRollupSummaryPanel({
               {`>= ${String(EXPENSE_BUDGET_WARNING_PCT_DEFAULT)}%`}
             </TableCell>
             <TableCell>
-              <Badge variant={rollupStatusVariant(rollup.summary.opexTotal.status)}>
-                {t(`status.${rollup.summary.opexTotal.status}`)}
-              </Badge>
+              {rollup.opexCategories.some((row) => (row.coveredMonths ?? row.monthsInPeriod) < row.monthsInPeriod) ? (
+                <Badge variant="outline" data-testid="rollup-status-opex-total">
+                  {t('rollup.partialTarget')}
+                </Badge>
+              ) : (
+                <Badge variant={rollupStatusVariant(rollup.summary.opexTotal.status)} data-testid="rollup-status-opex-total">
+                  {t(`status.${rollup.summary.opexTotal.status}`)}
+                </Badge>
+              )}
             </TableCell>
             {canEditTargets ? <TableCell /> : null}
           </TableRow>

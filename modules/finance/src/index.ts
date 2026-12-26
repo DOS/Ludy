@@ -198,6 +198,7 @@ export {
   evaluateRevenueStatus,
   isCogsAccount,
   isOperatingExpenseAccount,
+  isPnlOperatingExpenseAccount,
   isRevenueAccount,
   resolveBudgetRollupPeriod,
   revenueAccountPrefixes,

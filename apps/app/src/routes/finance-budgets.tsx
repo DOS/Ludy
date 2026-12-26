@@ -967,6 +967,9 @@ export function FinanceBudgetsPage() {
     if (!orgMatchesSlug) return;
     const alertsCount = rollupData?.alerts.length ?? 0;
     const criticalCount = rollupData?.alerts.filter((a) => a.severity === 'critical').length ?? 0;
+    const summaryFacts = rollupData
+      ? `${rollupData.currency}: rev ${rollupData.summary.revenue.actual}/${rollupData.summary.revenue.budget}, cogs ${rollupData.summary.cogs.actual}/${rollupData.summary.cogs.budget}, opex ${rollupData.summary.opexTotal.actual}/${rollupData.summary.opexTotal.budget}, op_profit ${rollupData.summary.netProfit.actual}${rollupData.alerts.length > 0 ? `; alerts: ${rollupData.alerts.slice(0, 5).map((a) => `${a.category}:${a.kind}`).join(', ')}` : ''}`
+      : undefined;
     dispatchOpenVyDrawer({
       prompt: buildBudgetVyPrompt({
         period: activePeriod,
@@ -974,6 +977,7 @@ export function FinanceBudgetsPage() {
         lang,
         alertsCount,
         criticalCount,
+        summaryFacts,
       }),
     });
   };

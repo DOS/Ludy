@@ -52,6 +52,15 @@ export function operatingExpensePrefixes(regime: ExpenseBudgetRegime = 'tt133'):
   return VN_OPERATING_EXPENSE_PREFIXES;
 }
 
+/** Whether an account code is a P&L operating expense account (excludes WIP inventory 154/1220). */
+export function isPnlOperatingExpenseAccount(code: string, regime: ExpenseBudgetRegime = 'tt133'): boolean {
+  if (!isOperatingExpenseAccount(code, regime)) return false;
+  if (isInternationalRegime(regime)) {
+    return !code.startsWith(accountFor(regime, 'inventory_wip'));
+  }
+  return !code.startsWith('154');
+}
+
 /** Whether an account code is an operating expense account tracked by monthly budgets (641/642/154 for VN; 6100/6200/6300/1220 for Global). */
 export function isOperatingExpenseAccount(code: string, regime: ExpenseBudgetRegime = 'tt133'): boolean {
   return operatingExpensePrefixes(regime).some((prefix) => code.startsWith(prefix));
@@ -662,18 +671,25 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
   }
 
   // Index ledger amounts by month (using each month's own regime for OpEx classification).
+  // Track P&L-only OpEx (excluding balance-sheet WIP inventory 154 / 1220) separately for operating profit.
   const ledgerByMonth = new Map<string, RollupMonthLedgerAmounts>();
   const opexByMonth = new Map<string, Map<ExpenseBudgetCategory, DecimalValue>>();
+  const pnlOpexByMonth = new Map<string, Map<ExpenseBudgetCategory, DecimalValue>>();
   for (const row of input.monthlyLedger) {
     ledgerByMonth.set(row.month, row);
     const mBooks = accountingBooksOnDate(input.books, monthBounds(row.month).to);
     const sums = new Map<ExpenseBudgetCategory, DecimalValue>();
+    const pnlSums = new Map<ExpenseBudgetCategory, DecimalValue>();
     for (const op of row.opexRows) {
       if (!isOperatingExpenseAccount(op.accountCode, mBooks.regime)) continue;
       const cat = classifyExpenseAccount(op.accountCode, mBooks.regime, { orgRules: input.orgRules });
       sums.set(cat, (sums.get(cat) ?? ZERO).plus(op.net));
+      if (isPnlOperatingExpenseAccount(op.accountCode, mBooks.regime)) {
+        pnlSums.set(cat, (pnlSums.get(cat) ?? ZERO).plus(op.net));
+      }
     }
     opexByMonth.set(row.month, sums);
+    pnlOpexByMonth.set(row.month, pnlSums);
   }
 
   // Multi-month warning threshold policy: the latest manual month's warning_pct in the period applies.
@@ -897,11 +913,15 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
 
   let opexBudgetTotal = ZERO;
   let opexActualTotal = ZERO;
+  let pnlOpexBudgetTotal = ZERO;
+  let pnlOpexActualTotal = ZERO;
   let allOpexFullyCovered = true;
 
   const opexCategories: BudgetRollupLine[] = EXPENSE_BUDGET_CATEGORIES.map((category) => {
     let catBudget = ZERO;
     let catActual = ZERO;
+    let catPnlBudget = ZERO;
+    let catPnlActual = ZERO;
     let manualMonths = 0;
     let coveredMonths = 0;
     let usedDefault = false;
@@ -909,10 +929,12 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     for (const m of resolved.months) {
       const actualM = opexByMonth.get(m)?.get(category) ?? ZERO;
       catActual = catActual.plus(actualM);
+      catPnlActual = catPnlActual.plus(pnlOpexByMonth.get(m)?.get(category) ?? ZERO);
 
       const manual = manualByKey.get(`${m}:${category}`);
       if (manual) {
         catBudget = catBudget.plus(manual.budgetAmount);
+        catPnlBudget = catPnlBudget.plus(manual.budgetAmount);
         manualMonths += 1;
         coveredMonths += 1;
       } else {
@@ -921,6 +943,9 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
           const sum = dMonths.reduce((acc, dm) => acc.plus(opexByMonth.get(dm)?.get(category) ?? ZERO), ZERO);
           const avg = sum.dividedBy(dMonths.length).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
           if (avg.greaterThan(ZERO)) catBudget = catBudget.plus(avg);
+          const pnlSum = dMonths.reduce((acc, dm) => acc.plus(pnlOpexByMonth.get(dm)?.get(category) ?? ZERO), ZERO);
+          const pnlAvg = pnlSum.dividedBy(dMonths.length).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+          if (pnlAvg.greaterThan(ZERO)) catPnlBudget = catPnlBudget.plus(pnlAvg);
           usedDefault = true;
           coveredMonths += 1;
         }
@@ -939,6 +964,8 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
         };
     opexBudgetTotal = opexBudgetTotal.plus(catBudget);
     opexActualTotal = opexActualTotal.plus(catActual);
+    pnlOpexBudgetTotal = pnlOpexBudgetTotal.plus(catPnlBudget);
+    pnlOpexActualTotal = pnlOpexActualTotal.plus(catPnlActual);
 
     const line: BudgetRollupLine = {
       category,
@@ -976,8 +1003,8 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     revActual,
   );
   const netProfit = profitBlock(
-    netTargetsComplete ? revBudget.minus(cogsBudget).minus(opexBudgetTotal) : null,
-    revActual.minus(cogsActual).minus(opexActualTotal),
+    netTargetsComplete ? revBudget.minus(cogsBudget).minus(pnlOpexBudgetTotal) : null,
+    revActual.minus(cogsActual).minus(pnlOpexActualTotal),
     revActual,
   );
 
