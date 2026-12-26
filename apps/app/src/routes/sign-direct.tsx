@@ -165,10 +165,56 @@ export type DirectStartValidationErrorKey =
   | 'intakeRequiredError'
   | 'intakeMaxLengthError'
   | 'intakeTaxCodeError'
+  | 'intakeCccdError'
   | 'intakeEmailError'
   | 'intakePhoneError'
   | 'intakeNumberError'
-  | 'intakeDateError';
+  | 'intakeDateError'
+  | 'intakeDropdownError'
+  | 'intakeCheckboxError';
+
+/** Evaluate single-level showWhen conditional visibility for an intake field. */
+export function isDirectIntakeFieldVisible(
+  field: SignDirectIntakeField,
+  intakeValues?: Readonly<Record<string, string>> | undefined,
+  schemaByKey?: ReadonlyMap<string, SignDirectIntakeField> | undefined,
+): boolean {
+  if (!field.showWhen) return true;
+  const controllerKey = field.showWhen.key;
+  const expected = field.showWhen.equals.trim();
+  const rawVal =
+    intakeValues && Object.hasOwn(intakeValues, controllerKey) ? intakeValues[controllerKey] : '';
+  let actual = (typeof rawVal === 'string' ? rawVal : '').trim();
+  if (!actual && schemaByKey?.get(controllerKey)?.type === 'checkbox') {
+    actual = 'false';
+  }
+  return actual === expected;
+}
+
+export interface DirectIntakeSectionGroup {
+  section: string | null;
+  fields: SignDirectIntakeField[];
+}
+
+/** Group visible intake fields by optional section header while preserving first-seen order. */
+export function groupDirectIntakeSections(
+  fields: readonly SignDirectIntakeField[],
+): DirectIntakeSectionGroup[] {
+  const groups: DirectIntakeSectionGroup[] = [];
+  const indexByKey = new Map<string, number>();
+  for (const field of fields) {
+    const cleanSection = field.section?.trim() ? field.section.trim() : null;
+    const mapKey = cleanSection === null ? '__default__' : `sec:${cleanSection}`;
+    const existingIdx = indexByKey.get(mapKey);
+    if (existingIdx !== undefined) {
+      groups[existingIdx]!.fields.push(field);
+    } else {
+      indexByKey.set(mapKey, groups.length);
+      groups.push({ section: cleanSection, fields: [field] });
+    }
+  }
+  return groups;
+}
 
 export function validateDirectStartForm(input: {
   name: string;
@@ -209,28 +255,57 @@ export function validateDirectStartForm(input: {
 
   let normalizedIntakeValues: Record<string, string> | undefined;
   const intakeKeys = new Set<string>();
+  const hiddenIntakeKeys = new Set<string>();
   const mergeVarSet = new Set<string>(input.mergeVariables ?? []);
   if (input.intakeSchema && input.intakeSchema.length > 0) {
     const rawIntakeValues = input.intakeValues;
+    const schemaByKey = new Map<string, SignDirectIntakeField>(
+      input.intakeSchema.map((f) => [f.key, f]),
+    );
     const out = Object.create(null) as Record<string, string>;
     for (const field of input.intakeSchema) {
       intakeKeys.add(field.key);
+      // Strictly ignore/strip hidden conditional fields so stale values never leak into envelopes.
+      if (!isDirectIntakeFieldVisible(field, rawIntakeValues, schemaByKey)) {
+        hiddenIntakeKeys.add(field.key);
+        continue;
+      }
       const rawVal =
         rawIntakeValues && Object.hasOwn(rawIntakeValues, field.key) ? rawIntakeValues[field.key] : '';
       const val = (typeof rawVal === 'string' ? rawVal : '').trim();
       const maxLen = field.maxLength ?? 200;
       const effectivelyRequired = field.required || mergeVarSet.has(field.key);
+      if (field.type === 'checkbox') {
+        if (val && val !== 'true' && val !== 'false') {
+          return { ok: false, errorKey: 'intakeCheckboxError', errorFieldKey: field.key };
+        }
+        if (effectivelyRequired && val !== 'true') {
+          return { ok: false, errorKey: 'intakeRequiredError', errorFieldKey: field.key };
+        }
+        if (val) {
+          Object.defineProperty(out, field.key, {
+            value: val,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        continue;
+      }
       if (!val) {
         if (effectivelyRequired) {
           return { ok: false, errorKey: 'intakeRequiredError', errorFieldKey: field.key };
         }
         continue;
       }
-      if (val.length > maxLen) {
+      if (field.type !== 'dropdown' && val.length > maxLen) {
         return { ok: false, errorKey: 'intakeMaxLengthError', errorFieldKey: field.key };
       }
       if (field.type === 'tax_code' && !DIRECT_TAX_CODE_VAL_RE.test(val)) {
         return { ok: false, errorKey: 'intakeTaxCodeError', errorFieldKey: field.key };
+      }
+      if (field.type === 'cccd' && !DIRECT_CCCD_VAL_RE.test(val)) {
+        return { ok: false, errorKey: 'intakeCccdError', errorFieldKey: field.key };
       }
       if (field.type === 'email' && (val.length > 254 || !SIMPLE_EMAIL_PATTERN.test(val))) {
         return { ok: false, errorKey: 'intakeEmailError', errorFieldKey: field.key };
@@ -243,6 +318,12 @@ export function validateDirectStartForm(input: {
       }
       if (field.type === 'date' && !isValidCalendarDate(val)) {
         return { ok: false, errorKey: 'intakeDateError', errorFieldKey: field.key };
+      }
+      if (
+        field.type === 'dropdown' &&
+        !(field.options ?? []).some((opt) => opt.trim() === val)
+      ) {
+        return { ok: false, errorKey: 'intakeDropdownError', errorFieldKey: field.key };
       }
       Object.defineProperty(out, field.key, {
         value: val,
@@ -258,6 +339,10 @@ export function validateDirectStartForm(input: {
     const rawMergeValues = input.mergeValues;
     const normalizedMergeValues = Object.create(null) as Record<string, string>;
     for (const key of input.mergeVariables) {
+      if (hiddenIntakeKeys.has(key)) {
+        // Hidden conditional intake variable: omit from client payload; SQL fills '' server-side.
+        continue;
+      }
       const fromMerge =
         rawMergeValues && Object.hasOwn(rawMergeValues, key) ? rawMergeValues[key] : undefined;
       const fromIntake =
@@ -289,6 +374,9 @@ export function validateDirectStartForm(input: {
     const rawFieldValues = input.fieldValues;
     const normalizedFieldValues: SignDirectFieldValues = {};
     for (const field of input.formFields) {
+      if (field.fieldKey && hiddenIntakeKeys.has(field.fieldKey)) {
+        continue;
+      }
       const entry =
         rawFieldValues && Object.hasOwn(rawFieldValues, field.id) ? rawFieldValues[field.id] : undefined;
       if (field.fieldType === 'checkbox') {
@@ -570,6 +658,18 @@ export function SignDirectReadyView({
   const isApprover = viewState.signerRole === 'approver';
   const emailLocked = Boolean(viewState.otpVerified && viewState.verifiedEmail);
   const intakeSchema = useMemo(() => viewState.intakeSchema ?? [], [viewState.intakeSchema]);
+  const intakeSchemaByKey = useMemo(
+    () => new Map<string, SignDirectIntakeField>(intakeSchema.map((f) => [f.key, f])),
+    [intakeSchema],
+  );
+  const visibleIntakeFields = useMemo(
+    () => intakeSchema.filter((field) => isDirectIntakeFieldVisible(field, intakeValues, intakeSchemaByKey)),
+    [intakeSchema, intakeValues, intakeSchemaByKey],
+  );
+  const groupedIntakeSections = useMemo(
+    () => groupDirectIntakeSections(visibleIntakeFields),
+    [visibleIntakeFields],
+  );
   const intakeKeySet = useMemo(() => new Set(intakeSchema.map((f) => f.key)), [intakeSchema]);
   const mergeVarSet = useMemo(() => new Set(viewState.mergeVariables ?? []), [viewState.mergeVariables]);
   const mergeVars = useMemo(
@@ -632,11 +732,19 @@ export function SignDirectReadyView({
       navAnswers['direct-recipient-email'] = { valueText: effectiveEmailValue };
     }
 
-    intakeSchema.forEach((field) => {
+    visibleIntakeFields.forEach((field) => {
       const inputId = `direct-intake-${field.key}`;
       const effectivelyRequired = field.required || mergeVarSet.has(field.key);
       const mappedType =
-        field.type === 'date' ? 'date' : field.type === 'number' ? 'number' : 'text';
+        field.type === 'date'
+          ? 'date'
+          : field.type === 'number'
+            ? 'number'
+            : field.type === 'checkbox'
+              ? 'checkbox'
+              : field.type === 'dropdown'
+                ? 'dropdown'
+                : 'text';
       const item: PublicSignNavField = {
         id: inputId,
         fieldType: mappedType,
@@ -645,12 +753,16 @@ export function SignDirectReadyView({
         yNorm: (seq += 1),
         xNorm: 0,
         label: field.label,
+        ...(field.type === 'dropdown' && field.options ? { options: field.options } : {}),
       };
       navFields.push(item);
       blockingFields.push(item);
       const currentVal =
         intakeValues && Object.hasOwn(intakeValues, field.key) ? (intakeValues[field.key] ?? '') : '';
-      navAnswers[inputId] = { valueText: currentVal };
+      navAnswers[inputId] =
+        field.type === 'checkbox'
+          ? { valueChecked: currentVal === 'true' }
+          : { valueText: currentVal };
     });
 
     mergeVars.forEach((varKey) => {
@@ -703,7 +815,7 @@ export function SignDirectReadyView({
     name,
     viewState.emailRequired,
     effectiveEmailValue,
-    intakeSchema,
+    visibleIntakeFields,
     mergeVarSet,
     intakeValues,
     mergeVars,
@@ -976,7 +1088,7 @@ export function SignDirectReadyView({
                 </div>
               ) : null}
 
-              {intakeSchema.length > 0 ? (
+              {groupedIntakeSections.length > 0 ? (
                 <div
                   className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5"
                   data-testid="direct-intake-form-section"
@@ -985,82 +1097,210 @@ export function SignDirectReadyView({
                     <p className="text-sm font-medium text-foreground">{t('intakeHeading')}</p>
                     <p className="text-xs text-muted-foreground">{t('intakeHint')}</p>
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {intakeSchema.map((field) => {
-                      const inputId = `direct-intake-${field.key}`;
-                      const errId = `${inputId}-error`;
-                      const currentVal =
-                        intakeValues && Object.hasOwn(intakeValues, field.key) ? (intakeValues[field.key] ?? '') : '';
-                      const isInvalid = Boolean(startError && intakeFieldErrorKey === field.key);
-                      const hintCode =
-                        !isInvalid && (touchedFields[`intake:${field.key}`] || currentVal.trim().length > 0)
-                          ? validateDirectFieldHint(
-                              field.type === 'tax_code' ? 'tax_code' : field.type === 'phone' ? 'phone' : field.key,
-                              currentVal,
-                            )
-                          : null;
-                      const inputType =
-                        field.type === 'email'
-                          ? 'email'
-                          : field.type === 'phone'
-                            ? 'tel'
-                            : field.type === 'date'
-                              ? 'date'
-                              : 'text';
-                      const inputMode =
-                        field.type === 'email'
-                          ? 'email'
-                          : field.type === 'phone'
-                            ? 'tel'
-                            : field.type === 'number'
-                              ? 'decimal'
-                              : undefined;
+                  <div className="space-y-3">
+                    {groupedIntakeSections.map((group, groupIdx) => {
+                      const sectionFields = (
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          {group.fields.map((field) => {
+                            const inputId = `direct-intake-${field.key}`;
+                            const errId = `${inputId}-error`;
+                            const currentVal =
+                              intakeValues && Object.hasOwn(intakeValues, field.key)
+                                ? (intakeValues[field.key] ?? '')
+                                : '';
+                            const isInvalid = Boolean(startError && intakeFieldErrorKey === field.key);
+                            const effectivelyRequired = field.required || mergeVarSet.has(field.key);
+
+                            if (field.type === 'checkbox') {
+                              return (
+                                <div
+                                  key={field.key}
+                                  className={cn(
+                                    'space-y-1 rounded-md sm:col-span-2',
+                                    highlightedFieldId === inputId ? 'ring-2 ring-primary ring-offset-2' : undefined,
+                                  )}
+                                >
+                                  <div className="flex min-h-11 items-center gap-2.5 rounded-md border border-border bg-background px-3 py-2">
+                                    <Checkbox
+                                      id={inputId}
+                                      checked={currentVal === 'true'}
+                                      aria-required={effectivelyRequired || undefined}
+                                      aria-invalid={isInvalid || undefined}
+                                      aria-describedby={isInvalid ? errId : undefined}
+                                      onCheckedChange={(checked) => {
+                                        markFieldTouched(`intake:${field.key}`);
+                                        onIntakeValueChange?.(field.key, checked === true ? 'true' : 'false');
+                                      }}
+                                      data-testid={`direct-intake-input-${field.key}`}
+                                    />
+                                    <Label htmlFor={inputId} className="cursor-pointer text-sm font-normal">
+                                      {field.label}
+                                      {effectivelyRequired ? (
+                                        <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+                                      ) : null}
+                                    </Label>
+                                  </div>
+                                  {isInvalid ? (
+                                    <p id={errId} className="text-xs text-destructive" role="alert">
+                                      {startError}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              );
+                            }
+
+                            if (field.type === 'dropdown') {
+                              const opts = field.options ?? [];
+                              return (
+                                <div
+                                  key={field.key}
+                                  className={cn(
+                                    'space-y-1.5 rounded-md',
+                                    highlightedFieldId === inputId ? 'ring-2 ring-primary ring-offset-2' : undefined,
+                                  )}
+                                >
+                                  <Label htmlFor={inputId}>
+                                    {field.label}
+                                    {effectivelyRequired ? (
+                                      <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+                                    ) : null}
+                                  </Label>
+                                  <NativeSelect
+                                    id={inputId}
+                                    value={currentVal}
+                                    aria-required={effectivelyRequired || undefined}
+                                    aria-invalid={isInvalid || undefined}
+                                    aria-describedby={isInvalid ? errId : undefined}
+                                    onBlur={() => markFieldTouched(`intake:${field.key}`)}
+                                    onChange={(e) => {
+                                      markFieldTouched(`intake:${field.key}`);
+                                      onIntakeValueChange?.(field.key, e.target.value);
+                                    }}
+                                    className="min-h-11 w-full [&_select]:min-h-11"
+                                    data-testid={`direct-intake-input-${field.key}`}
+                                  >
+                                    <option value="">{t('intakeSelectPlaceholder')}</option>
+                                    {opts.map((opt) => (
+                                      <option key={opt} value={opt}>
+                                        {opt}
+                                      </option>
+                                    ))}
+                                  </NativeSelect>
+                                  {isInvalid ? (
+                                    <p id={errId} className="text-xs text-destructive" role="alert">
+                                      {startError}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              );
+                            }
+
+                            const hintCode =
+                              !isInvalid && (touchedFields[`intake:${field.key}`] || currentVal.trim().length > 0)
+                                ? validateDirectFieldHint(
+                                    field.type === 'tax_code'
+                                      ? 'tax_code'
+                                      : field.type === 'cccd'
+                                        ? 'cccd'
+                                        : field.type === 'phone'
+                                          ? 'phone'
+                                          : field.key,
+                                    currentVal,
+                                  )
+                                : null;
+                            const inputType =
+                              field.type === 'email'
+                                ? 'email'
+                                : field.type === 'phone'
+                                  ? 'tel'
+                                  : field.type === 'date'
+                                    ? 'date'
+                                    : 'text';
+                            const inputMode =
+                              field.type === 'email'
+                                ? 'email'
+                                : field.type === 'phone'
+                                  ? 'tel'
+                                  : field.type === 'number'
+                                    ? 'decimal'
+                                    : field.type === 'cccd' || field.type === 'tax_code'
+                                      ? 'numeric'
+                                      : undefined;
+                            const isIdentifierField =
+                              field.type === 'cccd' || field.type === 'tax_code' || field.type === 'email';
+                            return (
+                              <div
+                                key={field.key}
+                                className={cn(
+                                  'space-y-1.5 rounded-md',
+                                  field.type === 'address' ? 'sm:col-span-2' : undefined,
+                                  highlightedFieldId === inputId ? 'ring-2 ring-primary ring-offset-2' : undefined,
+                                )}
+                              >
+                                <Label htmlFor={inputId}>
+                                  {field.label}
+                                  {effectivelyRequired ? (
+                                    <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+                                  ) : null}
+                                </Label>
+                                <Input
+                                  id={inputId}
+                                  type={inputType}
+                                  inputMode={inputMode}
+                                  autoCorrect={isIdentifierField ? 'off' : undefined}
+                                  autoCapitalize={isIdentifierField ? 'none' : undefined}
+                                  spellCheck={isIdentifierField ? false : undefined}
+                                  maxLength={field.maxLength ?? 200}
+                                  placeholder={field.placeholder ?? undefined}
+                                  value={currentVal}
+                                  aria-required={effectivelyRequired || undefined}
+                                  aria-invalid={isInvalid || undefined}
+                                  aria-describedby={isInvalid ? errId : undefined}
+                                  onBlur={() => markFieldTouched(`intake:${field.key}`)}
+                                  onChange={(e) => {
+                                    markFieldTouched(`intake:${field.key}`);
+                                    onIntakeValueChange?.(field.key, e.target.value);
+                                  }}
+                                  className="min-h-11"
+                                  data-testid={`direct-intake-input-${field.key}`}
+                                />
+                                {isInvalid ? (
+                                  <p id={errId} className="text-xs text-destructive" role="alert">
+                                    {startError}
+                                  </p>
+                                ) : hintCode ? (
+                                  <p
+                                    className="text-xs text-warning"
+                                    role="status"
+                                    data-testid={`direct-intake-hint-${field.key}`}
+                                  >
+                                    {t(`fieldHints.${hintCode}`)}
+                                  </p>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+
+                      if (group.section) {
+                        return (
+                          <fieldset
+                            key={`sec-${group.section}-${groupIdx}`}
+                            className="space-y-2.5 rounded-lg border border-border bg-card p-3"
+                            data-testid="direct-intake-section-card"
+                          >
+                            <legend className="px-1 text-xs font-semibold text-foreground">
+                              {group.section}
+                            </legend>
+                            {sectionFields}
+                          </fieldset>
+                        );
+                      }
+
                       return (
-                        <div
-                          key={field.key}
-                          className={cn(
-                            'space-y-1.5 rounded-md',
-                            field.type === 'address' ? 'sm:col-span-2' : undefined,
-                            highlightedFieldId === inputId ? 'ring-2 ring-primary ring-offset-2' : undefined,
-                          )}
-                        >
-                          <Label htmlFor={inputId}>
-                            {field.label}
-                            {field.required || mergeVarSet.has(field.key) ? (
-                              <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
-                            ) : null}
-                          </Label>
-                          <Input
-                            id={inputId}
-                            type={inputType}
-                            inputMode={inputMode}
-                            maxLength={field.maxLength ?? 200}
-                            placeholder={field.placeholder ?? undefined}
-                            value={currentVal}
-                            aria-required={field.required || mergeVarSet.has(field.key) || undefined}
-                            aria-invalid={isInvalid || undefined}
-                            aria-describedby={isInvalid ? errId : undefined}
-                            onBlur={() => markFieldTouched(`intake:${field.key}`)}
-                            onChange={(e) => {
-                              markFieldTouched(`intake:${field.key}`);
-                              onIntakeValueChange?.(field.key, e.target.value);
-                            }}
-                            className="min-h-11"
-                            data-testid={`direct-intake-input-${field.key}`}
-                          />
-                          {isInvalid ? (
-                            <p id={errId} className="text-xs text-destructive" role="alert">
-                              {startError}
-                            </p>
-                          ) : hintCode ? (
-                            <p
-                              className="text-xs text-warning"
-                              role="status"
-                              data-testid={`direct-intake-hint-${field.key}`}
-                            >
-                              {t(`fieldHints.${hintCode}`)}
-                            </p>
-                          ) : null}
+                        <div key={`default-sec-${groupIdx}`} data-testid="direct-intake-section-default">
+                          {sectionFields}
                         </div>
                       );
                     })}
