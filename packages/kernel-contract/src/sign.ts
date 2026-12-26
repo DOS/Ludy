@@ -2376,6 +2376,7 @@ export const zSignEnvelopeDetail = z.strictObject({
     detectedTags: z.array(zSignDetectedTag).default([]),
     shareSummaryWithSigners: z.boolean().default(false),
     sharedSummary: zSignSharedSummary.nullable().default(null),
+    sellerContact: zSignSellerContact.nullable().optional(),
     sealedFileId: zId.nullable(),
     sealedSha256: z.string().nullable(),
     sealStatus: zSignSealStatus.nullable(),
@@ -2664,6 +2665,7 @@ export type ZSignEnvelopeUpdateInputShape = {
     autoRemindBeforeExpiry?: boolean | undefined;
     allowDelegation?: boolean | undefined;
     expiresAt?: string | null | undefined;
+    sellerContact?: SignSellerContact | null | undefined;
     idempotencyKey?: string | undefined;
   };
 export const zSignEnvelopeUpdateInput: z.ZodType<ZSignEnvelopeUpdateInputShape, ZSignEnvelopeUpdateInputShape> = z.strictObject({
@@ -2676,6 +2678,7 @@ export const zSignEnvelopeUpdateInput: z.ZodType<ZSignEnvelopeUpdateInputShape, 
   autoRemindBeforeExpiry: z.boolean().optional(),
   allowDelegation: z.boolean().optional(),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  sellerContact: zSignSellerContact.nullable().optional(),
   idempotencyKey: zId.optional(),
 });
 export type ZSignEnvelopeUpdateResultShape = {

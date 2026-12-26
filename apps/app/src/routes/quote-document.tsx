@@ -203,7 +203,10 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const activeResponseAt = responded?.respondedAt ?? doc?.customerResponseAt ?? null;
   const hasCustomerResponse = activeResponseAction !== null && doc?.status !== 'accepted';
   const signBridge = doc?.status === 'accepted' ? (doc.signBridge ?? null) : null;
-  const signBridgeUrl = signBridge ? resolveSafeQuoteSignBridgeUrl(signBridge.directSignPath) : null;
+  const signBridgeUrl =
+    signBridge && signBridge.status !== 'completed'
+      ? resolveSafeQuoteSignBridgeUrl(signBridge.directSignPath)
+      : null;
   const canSelfAccept = Boolean(doc && doc.status === 'sent' && !doc.expired && doc.canSelfAccept !== false && !confirmed && !hasCustomerResponse);
   const canRespond = Boolean(
     canSelfAccept &&

@@ -2068,26 +2068,6 @@ const envelopeSend = defineCommand({
       .forShare()
       .execute();
 
-    const introDocs = await ctx.trx
-      .selectFrom('ludy_sign.envelope_document')
-      .select(['id', 'doc_index'])
-      .where('org_id', '=', ctx.orgId)
-      .where('envelope_id', '=', row.id)
-      .where('packet_role', '=', 'intro_deck')
-      .forShare()
-      .execute();
-    if (introDocs.length > 0) {
-      const introDocIds = new Set(introDocs.map((d) => d.id));
-      const doc1IsIntro = introDocs.some((d) => d.doc_index === 1);
-      if (fields.some((f) => (f.document_id !== null ? introDocIds.has(f.document_id) : doc1IsIntro))) {
-        throw new DomainError(
-          'SIGN_INVALID_FIELD',
-          422,
-          'Read-only intro deck documents cannot hold signer fields',
-        );
-      }
-    }
-
     return sendDraftEnvelope(ctx, { envelope: row, signers, fields, userId });
   },
 });
@@ -3354,6 +3334,7 @@ const envelopeDuplicate = defineCommand({
       'generation',
       'source_sha256',
       'inspect_status',
+      'packet_role',
       'created_at',
       'updated_at',
     ]),
@@ -3532,6 +3513,7 @@ const envelopeDuplicate = defineCommand({
             storageKey: d.storage_key,
             generation: d.generation,
             sourceSha256: d.source_sha256,
+            packetRole: d.packet_role,
           }))
         : [
             {
@@ -3542,6 +3524,7 @@ const envelopeDuplicate = defineCommand({
               storageKey: primaryFile.storage_key,
               generation: primaryFile.generation,
               sourceSha256: primaryFile.sha256,
+              packetRole: 'contract',
             },
           ];
 
@@ -3557,6 +3540,7 @@ const envelopeDuplicate = defineCommand({
           storage_key: d.storageKey,
           generation: d.generation,
           source_sha256: d.sourceSha256,
+          packet_role: d.packetRole,
           inspect_status: 'pending' as const,
           created_at: ctx.now,
           updated_at: ctx.now,

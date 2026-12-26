@@ -115,12 +115,13 @@ BEGIN
     END IF;
   END IF;
 
-  IF pg_catalog.jsonb_typeof(p_raw -> 'zaloUrl') = 'string' THEN
+  IF pg_catalog.jsonb_typeof(p_raw -> 'zaloUrl') = 'string'
+     AND NULLIF(pg_catalog.btrim(p_raw ->> 'zaloUrl'), '') IS NOT NULL THEN
     v_raw_zalo := pg_catalog.left(NULLIF(pg_catalog.btrim(p_raw ->> 'zaloUrl'), ''), 120);
     IF v_raw_zalo IS NOT NULL AND v_raw_zalo !~ '[[:cntrl:]]' THEN
-      IF v_raw_zalo ~ '^https://zalo\.me/[A-Za-z0-9._-]{3,64}$'
+      IF pg_catalog.lower(v_raw_zalo) ~ '^https://zalo\.me/[a-z0-9._-]{3,64}$'
          AND pg_catalog.strpos(v_raw_zalo, '..') = 0 THEN
-        v_zalo_url := v_raw_zalo;
+        v_zalo_url := 'https://zalo.me/' || pg_catalog.substr(v_raw_zalo, 17);
       ELSIF v_raw_zalo ~ '^\+?[0-9 .()-]+$' THEN
         v_raw_zalo := pg_catalog.regexp_replace(v_raw_zalo, '[^0-9+]', '', 'g');
         v_raw_zalo := pg_catalog.regexp_replace(v_raw_zalo, '^\+84', '0');
@@ -287,7 +288,7 @@ BEGIN
   v_in_person := v_tok.in_person_host_user_id IS NOT NULL;
   v_otp_verified := ludy_sign.public_otp_verified_at_for_token(v_lookup.org_id, v_signer.id, v_tok.id) IS NOT NULL;
 
-  IF v_env.source_kind NOT IN ('hr_contract', 'meeting_minutes') AND v_env.seller_contact_json IS NOT NULL THEN
+  IF NOT v_in_person AND v_env.source_kind NOT IN ('hr_contract', 'meeting_minutes') AND v_env.seller_contact_json IS NOT NULL THEN
     v_seller_contact := ludy_sign.sanitize_seller_contact_json(v_env.seller_contact_json);
   END IF;
 
@@ -842,34 +843,32 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-  v_org_slug text;
   v_env record;
-  v_direct_sign_path text := NULL;
 BEGIN
   IF p_org_id IS NULL OR p_quote_id IS NULL THEN
     RETURN NULL;
   END IF;
 
-  SELECT t.slug
-  INTO v_org_slug
-  FROM ludy_kernel.tenant t
-  WHERE t.org_id = p_org_id
-    AND t.status = 'active'
-    AND ludy_kernel.org_app_on(t.org_id, 'sign');
-
-  IF NOT FOUND THEN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM ludy_kernel.tenant t
+    WHERE t.org_id = p_org_id
+      AND t.status = 'active'
+      AND ludy_kernel.org_app_on(t.org_id, 'sign')
+  ) THEN
     RETURN NULL;
   END IF;
 
   -- Strictly commercial crm_quote envelopes only (inherently excludes hr_contract and meeting_minutes).
-  SELECT e.id, e.title, e.status, e.direct_link_id
+  -- Completed envelopes remain visible even after the original signing deadline passes.
+  SELECT e.id, e.title, e.status
   INTO v_env
   FROM ludy_sign.envelope e
   WHERE e.org_id = p_org_id
     AND e.source_kind = 'crm_quote'
     AND e.source_id = p_quote_id
     AND e.status IN ('sent', 'in_progress', 'completed')
-    AND (e.expires_at IS NULL OR e.expires_at > pg_catalog.now())
+    AND (e.status = 'completed' OR e.expires_at IS NULL OR e.expires_at > pg_catalog.now())
   ORDER BY (e.status IN ('sent', 'in_progress')) DESC, e.updated_at DESC, e.id DESC
   LIMIT 1;
 
@@ -877,41 +876,18 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  -- Only emit a clickable path when an active, enabled, non-revoked, non-expired public hub link exists.
-  -- NEVER emit a raw bearer signer token (/-/sign#<token>).
-  IF v_env.direct_link_id IS NOT NULL
-     AND v_org_slug IS NOT NULL
-     AND v_org_slug ~ '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
-     AND EXISTS (
-       SELECT 1
-       FROM ludy_sign.template_direct_link tdl
-       JOIN ludy_sign.template tpl
-         ON tpl.org_id = tdl.org_id
-        AND tpl.id = tdl.template_id
-        AND tpl.archived_at IS NULL
-        AND tpl.status = 'active'
-        AND tpl.inspect_status = 'passed'
-       WHERE tdl.org_id = p_org_id
-         AND tdl.id = v_env.direct_link_id
-         AND tdl.enabled = true
-         AND tdl.revoked_at IS NULL
-         AND tdl.listed_on_public_hub = true
-         AND (tdl.expires_at IS NULL OR tdl.expires_at > pg_catalog.now())
-         AND (tdl.max_uses IS NULL OR tdl.uses_count < tdl.max_uses)
-     ) THEN
-    v_direct_sign_path := '/-/sign/p/' || v_org_slug;
-  END IF;
-
+  -- NEVER emit a raw bearer signer token (/-/sign#<token>) on /-/quote.
+  -- Envelopes created with source_kind = 'crm_quote' always use personal signer links (direct_link_id is NULL),
+  -- so directSignPath is always NULL and /-/quote displays a safe status banner directing the buyer to their personal link.
   RETURN pg_catalog.jsonb_build_object(
     'envelopeTitle', pg_catalog.left(v_env.title, 300),
     'status', v_env.status,
-    'directSignPath', v_direct_sign_path
+    'directSignPath', NULL
   );
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_sign.public_quote_sign_bridge(uuid, uuid)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-GRANT EXECUTE ON FUNCTION ludy_sign.public_quote_sign_bridge(uuid, uuid) TO ludy_app;
 
 -- migration-lint: cross-module #13136 read ludy_crm.quote_link and ludy_crm.quote strictly to verify accepted quote status and resolve quote_id without modifying ludy_crm.quote_link_view
 CREATE OR REPLACE FUNCTION ludy_sign.public_quote_sign_bridge_for_token(

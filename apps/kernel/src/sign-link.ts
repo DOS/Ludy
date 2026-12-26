@@ -551,10 +551,12 @@ export async function runSignView(
           };
         })
       : undefined;
-    const sellerContact = sanitizeSignSellerContact(
-      (view as { sellerContact?: unknown }).sellerContact,
-      branding?.displayName || view.orgName,
-    );
+    const sellerContact = inPerson
+      ? null
+      : sanitizeSignSellerContact(
+          (view as { sellerContact?: unknown }).sellerContact,
+          branding?.displayName || view.orgName,
+        );
     return {
       status: 'ok',
       view: {
@@ -617,10 +619,12 @@ export async function runSignView(
     const completedAt = typeof rawCompleted.completedAt === 'string' ? rawCompleted.completedAt : null;
     const hasSealedPdf = rawCompleted.hasSealedPdf === true;
     const hasCertificate = rawCompleted.hasCertificate === true;
-    const sellerContact = sanitizeSignSellerContact(
-      rawCompleted.sellerContact,
-      branding?.displayName || (typeof rawCompleted.orgName === 'string' ? rawCompleted.orgName : null),
-    );
+    const sellerContact = inPerson
+      ? null
+      : sanitizeSignSellerContact(
+          rawCompleted.sellerContact,
+          branding?.displayName || (typeof rawCompleted.orgName === 'string' ? rawCompleted.orgName : null),
+        );
     return {
       status: 'ok',
       view: {

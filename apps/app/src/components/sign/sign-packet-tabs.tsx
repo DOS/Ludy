@@ -116,6 +116,7 @@ export function SignPacketTabs({
             {isIntroReadOnly ? (
               <Badge
                 variant="outline"
+                aria-hidden="true"
                 className="shrink-0"
                 data-testid={`sign-packet-tab-intro-badge-${item.docIndex}`}
               >
