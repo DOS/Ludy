@@ -128,8 +128,22 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(pool);
 
+    const kernelBillingSnapshot = async (orgId: string) => {
+      const res = await billingSnapshot(orgId);
+      if (res.kind === 'fresh' || res.kind === 'stale') {
+        return {
+          kind: res.kind,
+          snapshot: {
+            ...res.snapshot,
+            quotas: { seats: { hard: null }, ...res.snapshot.quotas },
+          },
+        };
+      }
+      return res;
+    };
+
     const commands = [
-      ...buildKernelCommands({ billingSnapshot }),
+      ...buildKernelCommands({ billingSnapshot: kernelBillingSnapshot }),
       ...buildEmailCommands({ billingSnapshot }),
       ...buildSignCommands({ billingSnapshot }),
     ];
@@ -171,8 +185,8 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
-         VALUES ($1, $2, $3, 'v1', 'a.pdf', 'application/pdf', 900, 'upload', $4),
-                ($1, $5, $6, 'v1', 'old.pdf', 'application/pdf', 5000, 'upload', $4)`,
+         VALUES ($1, $2, $3, 'content:' || $2, 'a.pdf', 'application/pdf', 900, 'upload', $4),
+                ($1, $5, $6, 'content:' || $5, 'old.pdf', 'application/pdf', 5000, 'upload', $4)`,
         [orgId, activeHash, fileKey(orgId, activeHash), owner.id, purgedHash, fileKey(orgId, purgedHash)],
       );
       await c.query(
@@ -230,7 +244,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
       const meetingHash = sha256(`meeting-audio-${orgId}`);
       await c.query(
         `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
-         VALUES ($1, $2, $3, 'v1', 'm.webm', 'audio/webm', 1000, 'meeting_audio', $4)`,
+         VALUES ($1, $2, $3, 'content:' || $2, 'm.webm', 'audio/webm', 1000, 'meeting_audio', $4)`,
         [orgId, meetingHash, fileKey(orgId, meetingHash), owner.id],
       );
     });
@@ -364,7 +378,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     const fileId = await admin(async (c) => {
       const { rows } = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
-         VALUES ($1, $2, $3, 'v1', 'contract.pdf', 'application/pdf', 1024, 'sign_document', $4)
+         VALUES ($1, $2, $3, 'content:' || $2, 'contract.pdf', 'application/pdf', 1024, 'sign_document', $4)
          RETURNING id`,
         [orgId, pdfHash, fileKey(orgId, pdfHash), owner.id],
       );
@@ -443,7 +457,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
         await c.query(`SELECT pg_catalog.set_config('ludy_billing.esign_quota_public', '1', true)`);
         await c.query(
           `INSERT INTO ludy_sign.envelope (org_id, title, status, source_file_id, source_storage_key, source_generation, source_sha256, sent_at)
-           VALUES ($1, 'Public Edge', 'sent', $2, $3, 'v1', $4, pg_catalog.now())`,
+           VALUES ($1, 'Public Edge', 'sent', $2, $3, 'content:' || $4, $4, pg_catalog.now())`,
           [orgId, fileId, fileKey(orgId, pdfHash), pdfHash],
         );
         await c.query('COMMIT');
