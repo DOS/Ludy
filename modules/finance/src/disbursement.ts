@@ -406,12 +406,18 @@ async function lockAndVerifyPaymentsForDisbursement(
            EXISTS (
              SELECT 1 FROM ludy_finance.disbursement_batch_item i
              WHERE i.org_id = p.org_id AND i.supplier_payment_id = p.id
-               AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+               AND (
+                 i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                 OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+               )
            ) AS in_disbursement,
            EXISTS (
              SELECT 1 FROM ludy_finance.disbursement_batch_item i
              WHERE i.org_id = p.org_id AND i.purchase_document_id = p.purchase_document_id
-               AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+               AND (
+                 i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                 OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+               )
            ) AS doc_in_disbursement,
            coalesce(
              '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
@@ -915,8 +921,14 @@ export const disbursementBatchMarkSubmitting = defineCommand({
   access: SYSTEM_ONLY,
   handler: async (ctx, input) => {
     await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
-    const { rows: batchRows } = await sql<{ id: string; status: string; created_at: Date | string; hold_ready: boolean }>`
-      SELECT b.id, b.status, b.created_at, (b.hold_until IS NULL OR b.hold_until <= pg_catalog.now()) AS hold_ready
+    const { rows: batchRows } = await sql<{
+      id: string;
+      provider: DisbursementProviderDb;
+      status: string;
+      created_at: Date | string;
+      hold_ready: boolean;
+    }>`
+      SELECT b.id, b.provider, b.status, b.created_at, (b.hold_until IS NULL OR b.hold_until <= pg_catalog.now()) AS hold_ready
       FROM ludy_finance.disbursement_batch b
       WHERE b.org_id = ${ctx.orgId}::uuid AND b.id = ${input.batchId}::uuid
       FOR UPDATE
@@ -924,6 +936,39 @@ export const disbursementBatchMarkSubmitting = defineCommand({
     const batch = batchRows[0];
     if (!batch || batch.status !== 'queued') return { ready: false as const, reason: 'NOT_QUEUED' };
     if (!batch.hold_ready) return { ready: false as const, reason: 'HELD' };
+
+    // Re-verify active Tingee connection under lockOrgDisbursementCap so disconnect_tingee cannot race mark_submitting.
+    if (batch.provider === 'disbursement_tingee') {
+      const activeConn = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', '=', 'disbursement_tingee')
+        .where('status', '=', 'active')
+        .executeTakeFirst();
+      if (!activeConn) {
+        await ctx.trx
+          .updateTable('ludy_finance.disbursement_batch_item')
+          .set({ status: 'failed', provider_code: 'NO_ACTIVE_CONNECTION', updated_at: sql`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('batch_id', '=', batch.id)
+          .where('status', '=', 'queued')
+          .execute();
+        const allAfter = await ctx.trx
+          .selectFrom('ludy_finance.disbursement_batch_item')
+          .select('status')
+          .where('org_id', '=', ctx.orgId)
+          .where('batch_id', '=', batch.id)
+          .execute();
+        await ctx.trx
+          .updateTable('ludy_finance.disbursement_batch')
+          .set({ status: computeBatchStatus(allAfter.map((r) => r.status)), updated_at: sql`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', batch.id)
+          .execute();
+        return { ready: false as const, reason: 'NO_ACTIVE_CONNECTION' };
+      }
+    }
 
     const items = await ctx.trx
       .selectFrom('ludy_finance.disbursement_batch_item')
@@ -966,7 +1011,21 @@ export const disbursementBatchMarkSubmitting = defineCommand({
     const anyHeld = items.some((i) => guardById.get(i.supplier_payment_id)?.payable_ready === false);
     if (anyHeld) return { ready: false as const, reason: 'HELD' };
 
+    const { rows: dupRows } = await sql<{ id: string }>`
+      SELECT i.id
+      FROM ludy_finance.disbursement_batch_item i
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND i.batch_id <> ${batch.id}::uuid
+        AND i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+        AND (
+          i.supplier_payment_id = ANY(${paymentIds}::uuid[])
+          OR i.purchase_document_id = ANY(${[...new Set(items.map((x) => x.purchase_document_id))]}::uuid[])
+        )
+      LIMIT 1
+    `.execute(ctx.trx);
+
     const anyInvalid =
+      dupRows.length > 0 ||
       items.some((i) => {
         const g = guardById.get(i.supplier_payment_id);
         if (!g) return true;
@@ -1024,6 +1083,9 @@ export const disbursementBatchMarkSubmitting = defineCommand({
         )
     `.execute(ctx.trx);
     const batchTotal = items.reduce((acc, i) => acc.plus(money(i.amount)), money('0'));
+    if (batchTotal.gt(money(policy.maxBatchAmountVnd))) {
+      return { ready: false as const, reason: 'BATCH_CAP_EXCEEDED' };
+    }
     const projectedDaily = money(otherRows[0]?.total ?? '0').plus(batchTotal);
     if (projectedDaily.gt(money(policy.maxDailyAmountVnd))) {
       return { ready: false as const, reason: 'DAILY_CAP_EXCEEDED' };
@@ -1293,48 +1355,83 @@ export const disbursementReconcileStatus = defineCommand({
         : input.status;
     let effectiveProviderCode = amountMismatch ? 'AMOUNT_MISMATCH' : (input.providerCode ?? item.provider_code ?? null);
 
-    // P1 guard: if an item was manually resolved as failed and the invoice/payment was already placed
-    // in a new live batch, a late succeeded/in-flight webhook MUST NOT throw on the live partial unique
-    // indexes and lose the double-payout evidence when the notice sweep runs. Keep failed + durable code.
+    // P0/P1 guard: if an item was manually resolved as failed and the invoice/payment was already placed
+    // in a new live batch, lock conflicting live items:
+    // - If every conflicting item is still queued (unsent), fail/cancel those queued items so the second
+    //   payout is NEVER sent, then let this original item proceed through normal reconciliation + voucher proposal.
+    // - If any conflicting item was already sent, preserve durable LATE_*_DUPLICATE evidence without throwing.
     if (item.status === 'failed' && effectiveStatus !== 'failed') {
-      const { rows: conflictRows } = await sql<{ id: string }>`
-        SELECT i.id
+      const { rows: conflictRows } = await sql<{ id: string; batch_id: string; status: DisbursementItemStatus }>`
+        SELECT i.id, i.batch_id, i.status
         FROM ludy_finance.disbursement_batch_item i
         WHERE i.org_id = ${ctx.orgId}::uuid
           AND i.id <> ${item.id}::uuid
           AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
           AND (i.supplier_payment_id = ${item.supplier_payment_id}::uuid OR i.purchase_document_id = ${item.purchase_document_id}::uuid)
-        LIMIT 1
+        FOR UPDATE OF i
       `.execute(ctx.trx);
       if (conflictRows.length > 0) {
-        const dupCode = effectiveStatus === 'succeeded' ? 'LATE_SUCCESS_DUPLICATE' : 'LATE_IN_FLIGHT_DUPLICATE';
-        await ctx.trx
-          .updateTable('ludy_finance.disbursement_batch_item')
-          .set({
-            provider_tx_id: input.providerTxId ?? input.externalTxId ?? item.provider_tx_id ?? null,
-            provider_code: dupCode,
-            updated_at: sql`pg_catalog.now()`,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', item.id)
-          .execute();
-        if (input.externalTxId) {
+        const allQueued = conflictRows.every((r) => r.status === 'queued');
+        if (allQueued) {
+          const conflictIds = conflictRows.map((r) => r.id);
           await ctx.trx
-            .updateTable('ludy_finance.disbursement_webhook_event')
-            .set({ processing_status: 'failed', proposal_id: null })
+            .updateTable('ludy_finance.disbursement_batch_item')
+            .set({
+              status: 'failed',
+              provider_code: 'SUPERSEDED_BY_LATE_SUCCESS',
+              updated_at: sql`pg_catalog.now()`,
+            })
             .where('org_id', '=', ctx.orgId)
-            .where('provider', '=', input.provider)
-            .where('external_tx_id', '=', input.externalTxId)
+            .where('id', 'in', conflictIds)
             .execute();
+          for (const conflictBatchId of new Set(conflictRows.map((r) => r.batch_id))) {
+            const batchItems = await ctx.trx
+              .selectFrom('ludy_finance.disbursement_batch_item')
+              .select('status')
+              .where('org_id', '=', ctx.orgId)
+              .where('batch_id', '=', conflictBatchId)
+              .execute();
+            await ctx.trx
+              .updateTable('ludy_finance.disbursement_batch')
+              .set({ status: computeBatchStatus(batchItems.map((r) => r.status)), updated_at: sql`pg_catalog.now()` })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', conflictBatchId)
+              .execute();
+          }
+        } else {
+          const dupCode = amountMismatch
+            ? 'LATE_MISMATCH_DUPLICATE'
+            : effectiveStatus === 'succeeded'
+              ? 'LATE_SUCCESS_DUPLICATE'
+              : 'LATE_IN_FLIGHT_DUPLICATE';
+          await ctx.trx
+            .updateTable('ludy_finance.disbursement_batch_item')
+            .set({
+              provider_tx_id: input.providerTxId ?? input.externalTxId ?? item.provider_tx_id ?? null,
+              provider_code: dupCode,
+              updated_at: sql`pg_catalog.now()`,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', item.id)
+            .execute();
+          if (input.externalTxId) {
+            await ctx.trx
+              .updateTable('ludy_finance.disbursement_webhook_event')
+              .set({ processing_status: 'failed', proposal_id: null })
+              .where('org_id', '=', ctx.orgId)
+              .where('provider', '=', input.provider)
+              .where('external_tx_id', '=', input.externalTxId)
+              .execute();
+          }
+          ctx.audit({
+            batchId: item.batch_id,
+            itemId: item.id,
+            status: 'failed',
+            lateDuplicateDetected: true,
+            providerCode: dupCode,
+          });
+          return { duplicate: false, found: true, status: 'failed' as const, voucherProposalId: null };
         }
-        ctx.audit({
-          batchId: item.batch_id,
-          itemId: item.id,
-          status: 'failed',
-          lateDuplicateDetected: true,
-          providerCode: dupCode,
-        });
-        return { duplicate: false, found: true, status: 'failed' as const, voucherProposalId: null };
       }
     }
 
@@ -1667,6 +1764,53 @@ export const disbursementItemResolveAmbiguous = defineCommand({
 
 const zDisbursementHookSet = z.strictObject({
   connectionId: zUuid,
+});
+
+export const disbursementDisconnectTingee = defineCommand({
+  name: 'finance.disbursement.disconnect_tingee',
+  input: zDisbursementHookSet,
+  risk: 'R3',
+  sideEffect: 'internal',
+  access: OWNERS,
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới ngắt kết nối kênh chi hộ Tingee');
+    }
+    if (!hasFreshMfa(ctx.actor)) {
+      throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để ngắt kết nối chi hộ Tingee');
+    }
+    // Serialize with mark_submitting so a batch cannot enter submitting while disconnecting.
+    await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
+    const conn = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId.toLowerCase())
+      .forUpdate()
+      .executeTakeFirst();
+    if (!conn || conn.provider !== 'disbursement_tingee' || conn.status !== 'active') {
+      throw new DomainError('DISBURSEMENT_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối chi hộ Tingee');
+    }
+    const { rows: inFlightRows } = await sql<{ n: string }>`
+      SELECT pg_catalog.count(*)::text AS n
+      FROM ludy_finance.disbursement_batch_item i
+      INNER JOIN ludy_finance.disbursement_batch b
+        ON b.org_id = i.org_id AND b.id = i.batch_id
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND b.provider = 'disbursement_tingee'
+        AND i.status IN ('submitting', 'submitted', 'ambiguous')
+    `.execute(ctx.trx);
+    if (Number(inFlightRows[0]?.n ?? '0') > 0) {
+      throw new DomainError(
+        'DISBURSEMENT_IN_FLIGHT',
+        409,
+        'Đang có khoản chi hộ Tingee đang xử lý hoặc chờ đối soát; hãy hoàn tất hoặc xử lý đối soát trước khi ngắt kết nối',
+      );
+    }
+    await ctx.run('kernel.channel.disconnect', { connectionId: conn.id });
+    ctx.audit({ connectionId: conn.id });
+    return { connectionId: conn.id, status: 'revoked' as const };
+  },
 });
 
 export const disbursementHookSet = defineCommand({
@@ -2015,6 +2159,7 @@ export const disbursementCommands = [
   disbursementReconcileStatus,
   disbursementItemResolveAmbiguous,
   disbursementTouchPolled,
+  disbursementDisconnectTingee,
   disbursementHookSet,
 ];
 

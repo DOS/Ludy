@@ -9573,6 +9573,23 @@ export function createRpcHandler(
       disconnect: os.channels.disconnect.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
+          // Route disbursement_tingee disconnects through the atomic owner-only, fresh-MFA, in-flight-checked command.
+          if (runtime.installed('finance')) {
+            const disbConn = await runtime
+              .query<{ connectionId: string } | null>(
+                'finance.disbursement.connection_get',
+                { connectionId: rest.connectionId },
+                { actor, orgId },
+              )
+              .catch(() => null);
+            if (disbConn) {
+              return runtime.execute<{ connectionId: string; status: 'revoked' }>(
+                'finance.disbursement.disconnect_tingee',
+                { connectionId: rest.connectionId },
+                { actor, orgId, idempotencyKey },
+              );
+            }
+          }
           const done = await runtime.execute<{ connectionId: string; status: 'revoked' }>('kernel.channel.disconnect', rest, { actor, orgId, idempotencyKey });
           await pruneBankFeedListedBestEffort(runtime, { actor, orgId }, done.connectionId);
           return done;
@@ -12501,32 +12518,13 @@ export function createRpcHandler(
         }),
       ),
       disconnectTingee: os.disbursement.disconnectTingee.handler(({ context, input }) =>
-        inFinance(context, async (orgId, actor) => {
-          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
-          if (role !== 'owner') {
-            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới ngắt kết nối kênh chi hộ Tingee');
-          }
-          if (!hasFreshMfa(actor)) {
-            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để ngắt kết nối chi hộ Tingee');
-          }
-          const existing = await runtime.query<{ connectionId: string; inFlightCount: number } | null>(
-            'finance.disbursement.connection_get',
-            { connectionId: input.connectionId },
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<{ connectionId: string; status: 'revoked' }>(
+            'finance.disbursement.disconnect_tingee',
+            input,
             { actor, orgId },
-          );
-          if (!existing) {
-            throw new DomainError('DISBURSEMENT_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối chi hộ Tingee');
-          }
-          if (existing.inFlightCount > 0) {
-            throw new DomainError(
-              'DISBURSEMENT_IN_FLIGHT',
-              409,
-              'Đang có khoản chi hộ Tingee đang xử lý hoặc chờ đối soát; hãy hoàn tất hoặc xử lý đối soát trước khi ngắt kết nối',
-            );
-          }
-          await runtime.execute('kernel.channel.disconnect', { connectionId: existing.connectionId }, { actor, orgId });
-          return { connectionId: existing.connectionId, status: 'revoked' as const };
-        }),
+          ),
+        ),
       ),
       suggestBatch: os.disbursement.suggestBatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.suggest_batch', input ?? {}, { actor, orgId })),

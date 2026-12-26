@@ -19,7 +19,7 @@ import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-resea
 import type { ExtractClient } from '@ludy/extract-contract';
 import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isLiveTingeeDisbursementEnabled, isMisaChannelProvider, isSandboxDisbursementEnabled, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
 import { resolveCanonicalVnBankCode } from '@ludy/l10n-vn';
-import type { PaymentDisbursementProvider } from '@ludy/payment-disbursement';
+import { assertDisbursementItem, type PaymentDisbursementProvider } from '@ludy/payment-disbursement';
 import { DISBURSEMENT_HOOK_CLAIM_LIMIT, type DisbursementHookClaimedNotice } from './payment-disbursement-webhook.ts';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, LISTENING_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
@@ -1241,16 +1241,6 @@ export async function runDisbursementDispatch(
     resolvedBankCodes.set(item.id, bankCode);
   }
 
-  // Transition items queued -> submitting via Runtime.execute() under dispatch-time daily cap lock BEFORE any outbound HTTP call.
-  const mark = await deps.runtime.execute<{ ready: boolean; reason?: string }>(
-    'finance.disbursement_batch.mark_submitting',
-    { batchId },
-    { actor: DISBURSEMENT_SYSTEM, orgId },
-  );
-  if (!mark.ready) return;
-
-  // Dispatch items one by one and reconcile each item immediately after its HTTP call so a slow
-  // multi-item batch can never outlive the 2-minute submitting sweep while unsent items remain unpersisted.
   const dispatchItems = ctxData.items.map((item) => {
     const opened = openedByItem.get(item.id)!;
     return {
@@ -1264,6 +1254,26 @@ export async function runDisbursementDispatch(
     };
   });
 
+  // Validate every item shape BEFORE mark_submitting so a single invalid item never causes partial dispatch.
+  try {
+    for (const item of dispatchItems) {
+      assertDisbursementItem(item);
+    }
+  } catch {
+    await failAllQueued('PRE_DISPATCH_GUARD');
+    return;
+  }
+
+  // Transition items queued -> submitting via Runtime.execute() under dispatch-time daily cap lock BEFORE any outbound HTTP call.
+  const mark = await deps.runtime.execute<{ ready: boolean; reason?: string }>(
+    'finance.disbursement_batch.mark_submitting',
+    { batchId },
+    { actor: DISBURSEMENT_SYSTEM, orgId },
+  );
+  if (!mark.ready) return;
+
+  // Dispatch items one by one and reconcile each item immediately after its HTTP call so a slow
+  // multi-item batch can never outlive the 2-minute submitting sweep while unsent items remain unpersisted.
   const FATAL_BATCH_CODES = new Set(['90', '91', '92', '97']);
   for (let idx = 0; idx < dispatchItems.length; idx++) {
     const single = dispatchItems[idx]!;
