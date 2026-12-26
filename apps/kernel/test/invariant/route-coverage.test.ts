@@ -348,6 +348,8 @@ const PUBLIC: Record<string, string> = {
 const PENDING: Record<string, string> = {
   '/api/internal/billing/invalidate':
     'optional signed internal billing cache-invalidation route (#12738, Slice 1D Step 0): returns opaque 404 when BILLING_ENTITLEMENTS_URL is unset (default self-host); when enabled, enforces per-IP rate limit, 4 KB body cap, active/previous kid HMAC-SHA256 signature verification, +-300s replay window, and canonical UUID orgId before emitting PG NOTIFY ludy_billing_invalidate',
+  '/api/projects/portal/rfi-submittal/decide':
+    'Projects Wave 45B Step 0 (#13133): Client Portal RFI & Submittal sign-off decision endpoint (POST JSON with portal capability token, rate limit before body cap, publicPageAllowed org_app_on(projects) + entitlement -> opaque 404, OTP check when allowed_emails is configured, and tainted portal_decision entry recorded via ludy_projects.portal_rfi_submittal_decide)',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

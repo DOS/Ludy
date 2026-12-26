@@ -84,6 +84,41 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card_link_view graduated to CHECKED below.
   // #12908 (Wave 25-1, graduated from Step 0b #12942): ludy_finance.payment_collection_hook_lookup and payment_collection_hook_put_notice graduated to CHECKED below.
   // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_lookup and disbursement_hook_put_notice graduated to CHECKED below.
+  // #13133 (Projects Wave 45B Step 0): Client Portal RFI & Submittal sign-off decision RPC; Batch 101 graduates into CHECKED below.
+  {
+    fn: 'ludy_projects.portal_rfi_submittal_decide(text,uuid,text,text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13133 (Projects Wave 45B Step 0: Client Portal RFI & Submittal sign-off decision RPC; Batch 101 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
+  // #13136 (eSign Wave 55C Step 0): read-only quote-to-sign bridge definer and its internal helper; Batch 101 graduates into CHECKED below.
+  {
+    fn: 'ludy_sign.public_quote_sign_bridge(uuid,uuid)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'sql_helper',
+    secdef: true,
+    appExecutable: false,
+    reason: '#13136 (eSign Wave 55C Step 0: internal quote-to-sign bridge helper, revoked from ludy_app; Batch 101 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_sign.public_quote_sign_bridge_for_token(uuid,text)',
+    app: 'sign',
+    mode: 'delegate',
+    delegate: 'ludy_sign.public_quote_sign_bridge(uuid,uuid)',
+    entitlement: 'public_page_gate',
+    callerFile: 'quote-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13136 (eSign Wave 55C Step 0: read-only quote-to-sign bridge token wrapper for accepted quotes, ZERO bearer tokens; Batch 101 graduates to CHECKED)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -164,6 +199,26 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[]) graduated to EXEMPT below.
   // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_{set,status} graduated to EXEMPT below.
   // #12738 (Slice 1C, graduated from Step 0 #12989): ludy_kernel.invite_org_id(uuid,text,boolean) graduated to EXEMPT below.
+  [
+    'ludy_kernel.org_active_storage_bytes()',
+    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053); sealed-context STABLE read-only sum of active tenant blob bytes via ctx_org_id() for RLS-independent commercial storage quota checks (#12738)',
+    { reason: '#12738 (Slice 1E RLS-independent org_active_storage_bytes definer, Batch 101 promotion pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone)',
+    'sealed-context STABLE read-only count of monthly sent and preparing direct-link eSign envelopes via ctx_org_id() only; never returns rows or PII and only runs inside Runtime-entitled sign.* commands for RLS-independent commercial eSign quota checks (#12738)',
+    { reason: '#12738 (Slice 1E RLS-independent org_monthly_sent_envelopes definer, Batch 101 promotion pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_ads.conversion_destination_secret_put(uuid,text,bytea)',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, active tenant, and destination belonging to ctx_org_id); stores CredentialBroker-sealed API token envelope for outbound Ad Conversions API destinations (#13108)',
+    { reason: '#13108 (Wave J1 outbound Ad Conversions API sealed secret write definer, Batch 101 promotion pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_ads.conversion_destination_secret_drop(uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, and active tenant); deletes CredentialBroker-sealed API token envelope for an outbound Ad Conversions API destination (#13108)',
+    { reason: '#13108 (Wave J1 outbound Ad Conversions API sealed secret drop definer, Batch 101 promotion pending)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -1595,6 +1650,19 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
       }
 
       if (entry.entitlement === 'public_page_gate') {
+        if (entry.fn === 'ludy_sign.public_quote_sign_bridge_for_token(uuid,text)') {
+          for (const block of fnBlocks) {
+            expect(
+              block.body,
+              `${entry.callerFile}:${block.name} must gate ${qualName} via publicPageAllowed/publicPageAllowedOrg for crm quote_link`,
+            ).toMatch(/publicPageAllowed(?:Org)?\s*\([^)]*module:\s*'crm'[^)]*kind:\s*'quote_link'/);
+            expect(
+              block.body,
+              `${entry.callerFile}:${block.name} must enforce runtime.appEntitled(..., 'sign') for ${qualName}`,
+            ).toMatch(/runtime\.appEntitled\s*\([^,]+,\s*'sign'\s*\)/);
+          }
+          continue;
+        }
         const gateRe =
           entry.callerFile === 'public-page-gate.ts'
             ? /runtime\.appEntitled\s*\(\s*orgId\s*,\s*spec\.module\s*\)/

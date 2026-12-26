@@ -670,7 +670,14 @@ suite('coworker chat relay security invariants (#5682)', () => {
       expect(cmd.risk).toBe('R1');
       expect(cmd.sideEffect).toBe('internal');
       const tables = (cmd.writes ?? []).map((w) => w.table);
-      expect(tables.every((t) => t === 'ludy_kernel.org_coworker_entitlement' || t === 'ludy_kernel.member_coworker_thread')).toBe(true);
+      expect(
+        tables.every(
+          (t) =>
+            t === 'ludy_kernel.org_coworker_entitlement' ||
+            t === 'ludy_kernel.member_coworker_thread' ||
+            t === 'ludy_kernel.member_coworker_attachment',
+        ),
+      ).toBe(true);
     }
 
     const ledgerOrProposalAudits = await sqlAdmin(
