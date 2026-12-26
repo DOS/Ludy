@@ -25,6 +25,7 @@ import {
   executePostSealBundle,
   filterPendingPostSealItems,
   isEligiblePostSealApprovalItem,
+  isPostSealQuoteStale,
   type ExecutePostSealBundleDeps,
 } from '../src/components/sign/post-seal-approval-drawer.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -588,12 +589,47 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     expect(deps.execState.partialProjectId).toBe('01900000-0000-7000-8000-000000000701');
     expect(deps.execState.createdTaskKeys.size).toBe(1);
 
-    // Retry resumes with task 2 only and never creates a second project.
+    // Retry resumes with task 2 only using the frozen projectDraft even if deps.projectDraft changes.
+    deps.projectDraft = {
+      projectName: 'Rebuilt Project Name',
+      projectDescription: 'Changed after refetch',
+      tasks: [
+        { id: 't-new-1', selected: true, title: 'Brand new task 1', description: '', dueDate: '' },
+        { id: 't-new-2', selected: true, title: 'Brand new task 2', description: '', dueDate: '' },
+      ],
+    };
     const second = await executePostSealBundle(deps);
     expect(second.completedAll).toBe(true);
     expect(deps.api.createProject).toHaveBeenCalledTimes(1);
     expect(deps.api.createProjectTask).toHaveBeenCalledTimes(3);
     expect(deps.execState.partialProjectId).toBeNull();
+    expect(deps.execState.frozenProjectDraft).toBeNull();
+  });
+
+  it('derives stale-quote status from nested SignEnvelopeDetail.envelope', () => {
+    const staleQuote = {
+      id: 'q-1',
+      status: 'sent',
+      updatedAt: '2026-12-26T10:00:00.000Z',
+    } as unknown as Quote;
+    expect(
+      isPostSealQuoteStale(staleQuote, {
+        envelope: {
+          status: 'completed',
+          createdAt: '2026-12-25T08:00:00.000Z',
+          sourceSha256: 'abc123',
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isPostSealQuoteStale(staleQuote, {
+        envelope: {
+          status: 'completed',
+          createdAt: '2026-12-26T12:00:00.000Z',
+          sourceSha256: 'abc123',
+        },
+      }),
+    ).toBe(false);
   });
 
   it('re-records projectId on retry if recordPostSealAction failed right after createProject, and skips tasks on cross-tab race', async () => {

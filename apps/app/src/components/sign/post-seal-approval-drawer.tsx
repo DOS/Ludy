@@ -117,6 +117,7 @@ export interface PostSealBundleExecutionState {
     input: { handoff: SalesOrderHandoff; lineNos?: number[] };
   } | null;
   partialProjectId: string | null;
+  frozenProjectDraft: SignProjectKickoffDraft | null;
   createdTaskKeys: Set<string>;
 }
 
@@ -140,8 +141,25 @@ export function createPostSealExecutionState(): PostSealBundleExecutionState {
     createdInvoiceDraftId: null,
     orderInvoiceAttempt: null,
     partialProjectId: null,
+    frozenProjectDraft: null,
     createdTaskKeys: new Set<string>(),
   };
+}
+
+/**
+ * Computes stale-quote status from the nested `envelope` object of a SignEnvelopeDetail response.
+ */
+export function isPostSealQuoteStale(
+  quote: Quote | null,
+  detail: { envelope?: { status: string; createdAt: string; sourceSha256?: string | null | undefined } | null } | null | undefined,
+): boolean {
+  const env = detail?.envelope ?? null;
+  if (!quote || !env) return false;
+  return isDraftSignEnvelopeStale(quote, {
+    status: env.status as SignEnvelopeStatus,
+    createdAt: env.createdAt,
+    ...(env.sourceSha256 !== undefined ? { sourceSha256: env.sourceSha256 } : {}),
+  });
 }
 
 function normalizeQueueSearch(value: string | null | undefined): string {
@@ -315,7 +333,7 @@ export function buildPostSealBundlePlan(input: {
       defaultChecked: false,
       reason: 'already_done',
     };
-  } else if (input.quoteIsStale && !input.canWinDeal) {
+  } else if (input.quoteIsStale) {
     syncCrmDeal = {
       available: false,
       completed: false,
@@ -609,6 +627,8 @@ export async function executePostSealBundle(
   const reports: StepRunReport[] = [];
   let currentConfirmedOrderId = deps.linkedConfirmedOrderId;
   let effectiveStandaloneAmount = deps.contractAmount;
+  let effectiveBuyerName = deps.buyerName;
+  let effectiveBuyerTaxCode = deps.buyerTaxCode;
 
   if (checked.confirmObligations && bundlePlan.confirmObligations.available && deps.obligation?.proposal) {
     try {
@@ -638,6 +658,12 @@ export async function executePostSealBundle(
         isPositiveMoneyAmount(prop.contractValue)
       ) {
         effectiveStandaloneAmount = prop.contractValue ?? null;
+      }
+      if (!effectiveBuyerName && prop.counterpartyName?.trim()) {
+        effectiveBuyerName = prop.counterpartyName.trim();
+      }
+      if (!effectiveBuyerTaxCode && prop.counterpartyTaxCode?.trim()) {
+        effectiveBuyerTaxCode = prop.counterpartyTaxCode.trim();
       }
       reports.push({ key: 'confirmObligations', status: 'succeeded' });
     } catch (err) {
@@ -738,8 +764,8 @@ export async function executePostSealBundle(
               computed: deps.signedPricingTable,
               seriesId: deps.seriesId,
               legalEntityId: deps.legalEntityId,
-              buyerName: deps.buyerName,
-              buyerTaxCode: deps.buyerTaxCode,
+              buyerName: effectiveBuyerName,
+              buyerTaxCode: effectiveBuyerTaxCode,
               draftId: null,
               labels: deps.pricingLabels,
             });
@@ -760,8 +786,8 @@ export async function executePostSealBundle(
               amountIncludesVat: deps.amountIncludesVat,
               seriesId: deps.seriesId,
               legalEntityId: deps.legalEntityId,
-              buyerName: deps.buyerName,
-              buyerTaxCode: deps.buyerTaxCode,
+              buyerName: effectiveBuyerName,
+              buyerTaxCode: effectiveBuyerTaxCode,
             });
             const draft = await api.saveInvoiceDraft(payload);
             draftId = draft.id;
@@ -785,20 +811,24 @@ export async function executePostSealBundle(
     }
   }
 
-  if (checked.createProjectKickoff && bundlePlan.createProjectKickoff.available && deps.projectDraft) {
+  if (checked.createProjectKickoff && bundlePlan.createProjectKickoff.available && (execState.frozenProjectDraft ?? deps.projectDraft)) {
     if (freshState.projectId && execState.partialProjectId !== freshState.projectId) {
       // Another tab or user already created and recorded a project for this envelope; never add duplicate tasks.
       reports.push({ key: 'createProjectKickoff', status: 'succeeded' });
     } else {
       try {
         const nonce = deps.attemptEpoch || `drawer:${item.envelopeId}`;
+        const activeProjectDraft = execState.frozenProjectDraft ?? deps.projectDraft!;
+        if (!execState.frozenProjectDraft) {
+          execState.frozenProjectDraft = activeProjectDraft;
+        }
         let projectId = execState.partialProjectId;
         if (!projectId) {
           const projectPayload = buildProjectCreatePayload({
             envelopeId: item.envelopeId,
             attemptNonce: nonce,
-            projectName: deps.projectDraft.projectName,
-            projectDescription: deps.projectDraft.projectDescription,
+            projectName: activeProjectDraft.projectName,
+            projectDescription: activeProjectDraft.projectDescription,
           });
           const created = await api.createProject(projectPayload);
           projectId = created.projectId;
@@ -815,7 +845,7 @@ export async function executePostSealBundle(
           envelopeId: item.envelopeId,
           attemptNonce: nonce,
           projectId,
-          tasks: deps.projectDraft.tasks,
+          tasks: activeProjectDraft.tasks,
         });
         for (const taskPayload of taskPayloads) {
           if (execState.createdTaskKeys.has(taskPayload.idempotencyKey)) {
@@ -825,6 +855,7 @@ export async function executePostSealBundle(
           execState.createdTaskKeys.add(taskPayload.idempotencyKey);
         }
         execState.partialProjectId = null;
+        execState.frozenProjectDraft = null;
         execState.createdTaskKeys.clear();
         reports.push({ key: 'createProjectKickoff', status: 'succeeded' });
       } catch (err) {
@@ -1068,10 +1099,10 @@ export function PostSealApprovalDrawer({
     ? 'revenue'
     : (directionOverride ?? liveState?.contractDirection ?? 'revenue');
 
-  const envelopeDetail = envelopeDetailQuery.data ?? null;
+  const envelopeDetail = envelopeDetailQuery.data?.envelope ?? null;
   const signedPricingTable = useMemo(
-    () => extractSignedPricingTable(envelopeDetail?.fields),
-    [envelopeDetail?.fields],
+    () => extractSignedPricingTable(envelopeDetailQuery.data?.fields),
+    [envelopeDetailQuery.data?.fields],
   );
   const obligation: SignEnvelopeObligationRecordContract | null = obligationQuery.data?.obligation ?? null;
   const kycItems: readonly SignKycAttachmentSlotContract[] = kycQuery.data?.items ?? [];
@@ -1082,15 +1113,7 @@ export function PostSealApprovalDrawer({
     stagesQuery.data ? stagesForPipeline(stagesQuery.data, deal?.pipelineId) : undefined,
   );
 
-  const quoteIsStale = Boolean(
-    quote &&
-      envelopeDetail &&
-      isDraftSignEnvelopeStale(quote, {
-        status: envelopeDetail.status as SignEnvelopeStatus,
-        createdAt: envelopeDetail.createdAt,
-        ...(envelopeDetail.sourceSha256 !== undefined ? { sourceSha256: envelopeDetail.sourceSha256 } : {}),
-      }),
-  );
+  const quoteIsStale = isPostSealQuoteStale(quote, envelopeDetailQuery.data);
 
   const linkedOrderSummary: SalesOrderSummary | null = useMemo(() => {
     if (directOrderQuery.data) return directOrderQuery.data;
