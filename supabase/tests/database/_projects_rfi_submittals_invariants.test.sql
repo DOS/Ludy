@@ -52,18 +52,27 @@ DECLARE
   v_rfi_void uuid := '00000000-0000-7000-8000-00000045b015'::uuid;
   v_rfi_closed uuid := '00000000-0000-7000-8000-00000045b016'::uuid;
   v_rfi_b uuid := '00000000-0000-7000-8000-00000045b017'::uuid;
+  v_rfi_draft_dec uuid := '00000000-0000-7000-8000-00000045b018'::uuid;
+  v_unmasked_draft_inserted boolean := false;
   v_entry_priv uuid := '00000000-0000-7000-8000-00000045b020'::uuid;
   v_entry_pub uuid := '00000000-0000-7000-8000-00000045b021'::uuid;
   v_entry_internal uuid := '00000000-0000-7000-8000-00000045b022'::uuid;
   v_entry_hidden uuid := '00000000-0000-7000-8000-00000045b023'::uuid;
   v_portal_link_id uuid := '00000000-0000-7000-8000-00000045b030'::uuid;
   v_otp_link_id uuid := '00000000-0000-7000-8000-00000045b031'::uuid;
+  v_revoked_link_id uuid := '00000000-0000-7000-8000-00000045b032'::uuid;
+  v_expired_link_id uuid := '00000000-0000-7000-8000-00000045b033'::uuid;
   v_portal_hash text := pg_catalog.repeat('e', 64);
   v_otp_hash text := pg_catalog.repeat('9', 64);
+  v_revoked_hash text := pg_catalog.repeat('b', 64);
+  v_expired_hash text := pg_catalog.repeat('d', 64);
   v_email_hash text := pg_catalog.repeat('c', 64);
   v_wrong_email_hash text := pg_catalog.repeat('f', 64);
   v_allowed_email text := 'w45b-client@example.test';
   v_allowed_email_hash text;
+  v_hdr_snap_before text;
+  v_hdr_snap_after text;
+  v_first_decided_at timestamptz;
   v_cnt bigint;
   v_cnt_hdr bigint;
   v_cnt_ent bigint;
@@ -123,13 +132,13 @@ BEGIN
     (v_org_a, v_dwg_priv, v_proj_priv, 'W45B-DWG-PRIV', 'Priv Dwg', 'structural', 'active', false, v_user_a),
     (v_org_b, v_dwg_b, v_proj_b, 'W45B-DWG-B', 'Org B Dwg', 'structural', 'active', false, v_user_b);
 
-  INSERT INTO ludy_projects.project_milestone (org_id, id, project_id, name, created_by)
+  INSERT INTO ludy_projects.project_milestone (org_id, id, project_id, name, sort_key, created_by)
   VALUES
-    (v_org_a, v_ms_priv, v_proj_priv, 'Priv MS', v_user_a),
-    (v_org_b, v_ms_b, v_proj_b, 'Org B MS', v_user_b);
+    (v_org_a, v_ms_priv, v_proj_priv, 'Priv MS', 'a0', v_user_a),
+    (v_org_b, v_ms_b, v_proj_b, 'Org B MS', 'a0', v_user_b);
 
-  INSERT INTO ludy_kernel.task (org_id, id, title, status, created_by)
-  VALUES (v_org_b, v_task_b, 'Org B Task', 'open', v_user_b);
+  INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, created_by_id, status)
+  VALUES (v_org_b, v_task_b, 'Org B Task', 'human', 'user', v_user_b, 'todo');
 
   -- Seed baseline RFI/Submittal rows across private project, portal project, and Org B
   EXECUTE $sql$
@@ -232,6 +241,17 @@ BEGIN
         org_id, project_id, seq_no, code, kind, title, description, discipline,
         ball_in_court, status, portal_visible, portal_decision_allowed, created_by
       ) VALUES ($1, $2, 97, 'RFI-BAD-7', 'submittal', 'Closed Decision', 'Desc', 'structural', 'closed', 'closed', true, true, $3)
+    $sql$ USING v_org_a, v_proj_portal, v_user_a;
+    v_header_checks_ok := false;
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+
+  BEGIN
+    EXECUTE $sql$
+      INSERT INTO ludy_projects.project_rfi_submittal (
+        org_id, project_id, seq_no, code, kind, title, description, discipline,
+        ball_in_court, status, portal_visible, portal_decision_allowed, created_by
+      ) VALUES ($1, $2, 101, 'RFI-BAD-7B', 'submittal', 'Void Decision', 'Desc', 'structural', 'closed', 'void', true, true, $3)
     $sql$ USING v_org_a, v_proj_portal, v_user_a;
     v_header_checks_ok := false;
   EXCEPTION WHEN check_violation THEN NULL;
@@ -776,6 +796,35 @@ BEGIN
   INSERT INTO ludy_projects.portal_link (org_id, id, project_id, label, token_hash, allowed_emails, expires_at, created_by)
   VALUES (v_org_a, v_otp_link_id, v_proj_portal, 'W45B OTP Portal Link', v_otp_hash, ARRAY[v_allowed_email], pg_catalog.now() + interval '7 days', v_user_a);
 
+  INSERT INTO ludy_projects.portal_link (org_id, id, project_id, label, token_hash, expires_at, revoked_at, created_by)
+  VALUES (v_org_a, v_revoked_link_id, v_proj_portal, 'W45B Revoked Portal Link', v_revoked_hash, pg_catalog.now() + interval '7 days', pg_catalog.now() - interval '1 hour', v_user_a);
+
+  INSERT INTO ludy_projects.portal_link (org_id, id, project_id, label, token_hash, expires_at, created_by)
+  VALUES (v_org_a, v_expired_link_id, v_proj_portal, 'W45B Expired Portal Link', v_expired_hash, pg_catalog.now() - interval '1 hour', v_user_a);
+
+  -- Unmasked draft gate probe: either DB CHECK forbids draft + portal_decision_allowed = true (23514),
+  -- or it inserts and portal_rfi_submittal_decide must reject it below without mutations.
+  BEGIN
+    EXECUTE $sql$
+      INSERT INTO ludy_projects.project_rfi_submittal (
+        org_id, id, project_id, seq_no, code, kind, title, description, discipline,
+        ball_in_court, status, portal_visible, portal_decision_allowed, created_by
+      ) VALUES ($1, $2, $3, 7, 'RFI-PORTAL-DRAFT-DEC', 'rfi', 'Unmasked Draft', 'INTERNAL_SECRET_DRAFT_DEC', 'mep', 'client', 'draft', true, true, $4)
+    $sql$ USING v_org_a, v_rfi_draft_dec, v_proj_portal, v_user_a;
+    v_unmasked_draft_inserted := true;
+  EXCEPTION WHEN check_violation THEN
+    v_unmasked_draft_inserted := false;
+  END;
+
+  EXECUTE $sql$
+    SELECT pg_catalog.string_agg(
+             id::text || '|' || status || '|' || ball_in_court || '|' || COALESCE(decided_by_name, '<null>') || '|' || COALESCE(decided_at::text, '<null>'),
+             ',' ORDER BY id
+           )
+      FROM ludy_projects.project_rfi_submittal
+     WHERE org_id IN ($1, $2)
+  $sql$ INTO v_hdr_snap_before USING v_org_a, v_org_b;
+
   BEGIN
     SET LOCAL ROLE ludy_app;
     SELECT page INTO v_portal_page
@@ -795,6 +844,8 @@ BEGIN
       AND pg_catalog.strpos(v_portal_text, v_rfi_hidden::text) = 0
       AND pg_catalog.strpos(v_portal_text, 'RFI-PORTAL-DRAFT') = 0
       AND pg_catalog.strpos(v_portal_text, v_rfi_draft::text) = 0
+      AND pg_catalog.strpos(v_portal_text, 'RFI-PORTAL-DRAFT-DEC') = 0
+      AND pg_catalog.strpos(v_portal_text, v_rfi_draft_dec::text) = 0
       AND pg_catalog.strpos(v_portal_text, 'RFI-PORTAL-VOID') = 0
       AND pg_catalog.strpos(v_portal_text, v_rfi_void::text) = 0
       AND pg_catalog.strpos(v_portal_text, 'RFI-PRIV-001') = 0
@@ -814,7 +865,7 @@ BEGIN
       INTO v_decide_out USING v_portal_hash, v_rfi_readonly, 'approved', 'Client Rep', 'Try decide', NULL::text, NULL::text;
     IF v_decide_out IS NOT NULL AND COALESCE(v_decide_out ->> 'status', '') <> 'error' THEN v_ok := false; END IF;
 
-    -- Must reject portal_visible = false, draft, void, closed, sibling project, cross-org
+    -- Must reject portal_visible = false, draft, unmasked draft, void, closed, sibling project, cross-org, invalid decision, revoked/expired links
     EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
       INTO v_decide_out USING v_portal_hash, v_rfi_hidden, 'approved', 'Client Rep', 'Try hidden', NULL::text, NULL::text;
     IF v_decide_out IS NOT NULL AND COALESCE(v_decide_out ->> 'status', '') <> 'error' THEN v_ok := false; END IF;
@@ -822,6 +873,12 @@ BEGIN
     EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
       INTO v_decide_out USING v_portal_hash, v_rfi_draft, 'approved', 'Client Rep', 'Try draft', NULL::text, NULL::text;
     IF v_decide_out IS NOT NULL AND COALESCE(v_decide_out ->> 'status', '') <> 'error' THEN v_ok := false; END IF;
+
+    IF v_unmasked_draft_inserted THEN
+      EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
+        INTO v_decide_out USING v_portal_hash, v_rfi_draft_dec, 'approved', 'Client Rep', 'Try unmasked draft', NULL::text, NULL::text;
+      IF v_decide_out IS NOT NULL AND COALESCE(v_decide_out ->> 'status', '') <> 'error' THEN v_ok := false; END IF;
+    END IF;
 
     EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
       INTO v_decide_out USING v_portal_hash, v_rfi_void, 'approved', 'Client Rep', 'Try void', NULL::text, NULL::text;
@@ -839,6 +896,18 @@ BEGIN
       INTO v_decide_out USING v_portal_hash, v_rfi_b, 'approved', 'Client Rep', 'Try org b', NULL::text, NULL::text;
     IF v_decide_out IS NOT NULL AND COALESCE(v_decide_out ->> 'status', '') <> 'error' THEN v_ok := false; END IF;
 
+    EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
+      INTO v_decide_out USING v_portal_hash, v_rfi_decide, 'force_close', 'Client Rep', 'Invalid decision', NULL::text, NULL::text;
+    IF v_decide_out IS NOT NULL AND COALESCE(v_decide_out ->> 'status', '') <> 'error' THEN v_ok := false; END IF;
+
+    EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
+      INTO v_decide_out USING v_revoked_hash, v_rfi_decide, 'approved', 'Client Rep', 'Revoked link', NULL::text, NULL::text;
+    IF v_decide_out IS NOT NULL AND COALESCE(v_decide_out ->> 'status', '') <> 'error' THEN v_ok := false; END IF;
+
+    EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
+      INTO v_decide_out USING v_expired_hash, v_rfi_decide, 'approved', 'Client Rep', 'Expired link', NULL::text, NULL::text;
+    IF v_decide_out IS NOT NULL AND COALESCE(v_decide_out ->> 'status', '') <> 'error' THEN v_ok := false; END IF;
+
     -- Must reject missing or wrong OTP hash when allowed_emails is configured
     EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
       INTO v_decide_out USING v_otp_hash, v_rfi_decide, 'approved', 'Client Rep', 'No OTP', NULL::text, NULL::text;
@@ -848,56 +917,90 @@ BEGIN
       INTO v_decide_out USING v_otp_hash, v_rfi_decide, 'approved', 'Client Rep', 'Wrong OTP', v_wrong_email_hash, v_wrong_email_hash;
     IF v_decide_out IS NOT NULL AND COALESCE(v_decide_out ->> 'status', '') <> 'error' THEN v_ok := false; END IF;
 
+    -- Confirm ZERO header mutations and ZERO portal_decision entries before running positive control
+    RESET ROLE;
+    EXECUTE $sql$
+      SELECT pg_catalog.string_agg(
+               id::text || '|' || status || '|' || ball_in_court || '|' || COALESCE(decided_by_name, '<null>') || '|' || COALESCE(decided_at::text, '<null>'),
+               ',' ORDER BY id
+             )
+        FROM ludy_projects.project_rfi_submittal
+       WHERE org_id IN ($1, $2)
+    $sql$ INTO v_hdr_snap_after USING v_org_a, v_org_b;
+    IF v_hdr_snap_after IS DISTINCT FROM v_hdr_snap_before THEN v_ok := false; END IF;
+
+    EXECUTE $sql$
+      SELECT pg_catalog.count(*)::bigint
+        FROM ludy_projects.project_rfi_submittal_entry
+       WHERE org_id IN ($1, $2) AND entry_kind = 'portal_decision'
+    $sql$ INTO v_cnt USING v_org_a, v_org_b;
+    IF v_cnt <> 0 THEN v_ok := false; END IF;
+
     -- Positive control: eligible item with verified OTP succeeds
+    SET LOCAL ROLE ludy_app;
     EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
       INTO v_decide_out USING v_otp_hash, v_rfi_decide, 'approved_with_comments', 'Tran Minh Client', 'Approved with trim note', v_allowed_email_hash, v_allowed_email_hash;
     IF v_decide_out IS NULL OR COALESCE(v_decide_out ->> 'status', '') = 'error' THEN v_ok := false; END IF;
+
+    RESET ROLE;
+    EXECUTE $sql$
+      SELECT pg_catalog.count(*)::bigint
+        FROM ludy_projects.project_rfi_submittal_entry
+       WHERE org_id = $1
+         AND rfi_submittal_id = $2
+         AND entry_kind = 'portal_decision'
+         AND decision = 'approved_with_comments'
+         AND portal_visible = true
+         AND tainted = true
+         AND external_actor_name = 'Tran Minh Client'
+    $sql$ INTO v_cnt USING v_org_a, v_rfi_decide;
+    IF v_cnt <> 1 THEN v_ok := false; END IF;
+
+    EXECUTE $sql$
+      SELECT decided_at
+        FROM ludy_projects.project_rfi_submittal
+       WHERE org_id = $1
+         AND id = $2
+         AND status = 'approved_with_comments'
+         AND ball_in_court = 'internal'
+         AND decided_by_name = 'Tran Minh Client'
+         AND decided_at IS NOT NULL
+    $sql$ INTO v_first_decided_at USING v_org_a, v_rfi_decide;
+    IF v_first_decided_at IS NULL THEN v_ok := false; END IF;
+
+    -- Replay protection: second call on already-decided item with valid OTP must be rejected without modifying header or adding a second entry
+    SET LOCAL ROLE ludy_app;
+    EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
+      INTO v_decide_out USING v_otp_hash, v_rfi_decide, 'rejected', 'Replay Attacker', 'Flipping decision', v_allowed_email_hash, v_allowed_email_hash;
+    IF v_decide_out IS NOT NULL AND COALESCE(v_decide_out ->> 'status', '') <> 'error' THEN v_ok := false; END IF;
+
+    RESET ROLE;
+    EXECUTE $sql$
+      SELECT pg_catalog.count(*)::bigint
+        FROM ludy_projects.project_rfi_submittal
+       WHERE org_id = $1
+         AND id = $2
+         AND status = 'approved_with_comments'
+         AND ball_in_court = 'internal'
+         AND decided_by_name = 'Tran Minh Client'
+         AND decided_at = $3
+    $sql$ INTO v_cnt USING v_org_a, v_rfi_decide, v_first_decided_at;
+    IF v_cnt <> 1 THEN v_ok := false; END IF;
+
+    EXECUTE $sql$
+      SELECT pg_catalog.count(*)::bigint
+        FROM ludy_projects.project_rfi_submittal_entry
+       WHERE org_id = $1
+         AND rfi_submittal_id = $2
+         AND entry_kind = 'portal_decision'
+    $sql$ INTO v_cnt USING v_org_a, v_rfi_decide;
+    IF v_cnt <> 1 THEN v_ok := false; END IF;
 
     v_portal_decide_ok := v_ok;
     RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'probe_rollback';
   EXCEPTION WHEN SQLSTATE 'P0001' THEN
     IF SQLERRM <> 'probe_rollback' THEN RAISE; END IF;
   END;
-
-  -- Verify no portal_decision row was leaked and run live post-decision row assertion in isolated sub-block
-  IF v_portal_decide_ok THEN
-    BEGIN
-      BEGIN
-        SET LOCAL ROLE ludy_app;
-        EXECUTE 'SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, $4, $5, $6, $7)'
-          INTO v_decide_out USING v_otp_hash, v_rfi_decide, 'approved_with_comments', 'Tran Minh Client', 'Approved with trim note', v_allowed_email_hash, v_allowed_email_hash;
-      END;
-      RESET ROLE;
-      EXECUTE $sql$
-        SELECT pg_catalog.count(*)::bigint
-          FROM ludy_projects.project_rfi_submittal_entry
-         WHERE org_id = $1
-           AND rfi_submittal_id = $2
-           AND entry_kind = 'portal_decision'
-           AND decision = 'approved_with_comments'
-           AND portal_visible = true
-           AND tainted = true
-           AND external_actor_name = 'Tran Minh Client'
-      $sql$ INTO v_cnt USING v_org_a, v_rfi_decide;
-      IF v_cnt <> 1 THEN v_portal_decide_ok := false; END IF;
-
-      EXECUTE $sql$
-        SELECT pg_catalog.count(*)::bigint
-          FROM ludy_projects.project_rfi_submittal
-         WHERE org_id = $1
-           AND id = $2
-           AND status = 'approved_with_comments'
-           AND ball_in_court = 'internal'
-           AND decided_by_name = 'Tran Minh Client'
-           AND decided_at IS NOT NULL
-      $sql$ INTO v_cnt USING v_org_a, v_rfi_decide;
-      IF v_cnt <> 1 THEN v_portal_decide_ok := false; END IF;
-
-      RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'probe_rollback';
-    EXCEPTION WHEN SQLSTATE 'P0001' THEN
-      IF SQLERRM <> 'probe_rollback' THEN RAISE; END IF;
-    END;
-  END IF;
 
   PERFORM pg_catalog.set_config('test.w45b_header_checks_ok', v_header_checks_ok::text, true);
   PERFORM pg_catalog.set_config('test.w45b_entry_checks_ok', v_entry_checks_ok::text, true);
@@ -1451,10 +1554,17 @@ SELECT ok(
         pg_catalog.pg_get_functiondef('ludy_kernel.org_purge(integer)'::pg_catalog.regprocedure),
         '''ludy_projects.project'''
       )
+      AND pg_catalog.strpos(
+        pg_catalog.pg_get_functiondef('ludy_kernel.org_purge(integer)'::pg_catalog.regprocedure),
+        '''ludy_projects.project_rfi_submittal'''
+      ) < pg_catalog.strpos(
+        pg_catalog.pg_get_functiondef('ludy_kernel.org_purge(integer)'::pg_catalog.regprocedure),
+        '''ludy_kernel.task'''
+      )
     ) END,
     false
   ),
-  'P4.1: ludy_kernel.org_purge deletes project_rfi_submittal_entry ahead of project_rfi_submittal and both ahead of project_drawings, project_milestone, and project'
+  'P4.1: ludy_kernel.org_purge deletes project_rfi_submittal_entry ahead of project_rfi_submittal and both ahead of project_drawings, project_milestone, project, and ludy_kernel.task'
 );
 
 -- ---------------------------------------------------------------------------
@@ -1545,7 +1655,7 @@ SELECT ok(
     ELSE COALESCE(pg_catalog.current_setting('test.w45b_portal_decide_ok', true), 'false') = 'true' END,
     false
   ),
-  'P6.2: portal_rfi_submittal_decide rejects portal_decision_allowed=false, hidden/draft/void/closed/cross-project/cross-org items, and unverified OTP while recording a tainted portal_decision entry on eligible sign-off'
+  'P6.2: portal_rfi_submittal_decide rejects portal_decision_allowed=false, hidden/draft/void/closed/cross-project/cross-org items, revoked/expired links, unverified OTP, and replay on already-decided items with zero mutations while recording a single tainted portal_decision entry on eligible sign-off'
 );
 
 SELECT * FROM finish();

@@ -2138,12 +2138,10 @@ const projectsRfiSubmittalRow = (o: { id: string; owner: string }, projectId: st
   title: `RLS matrix RFI ${tag()}`,
   description: 'RLS matrix RFI question',
   discipline: 'architectural',
-  spec_section: '',
   ball_in_court: 'internal',
   status: 'open',
   portal_visible: 'false',
   portal_decision_allowed: 'false',
-  tainted: 'false',
   created_by: o.owner,
 });
 const projectsRfiSubmittalEntryRow = (

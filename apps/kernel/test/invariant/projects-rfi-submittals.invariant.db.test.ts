@@ -120,7 +120,6 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
   let adminUser: Person;
   let projOwner: Person;
   let member: Person;
-  let viewer: Person;
   let outsider: Person;
   let otherOrgOwner: Person;
 
@@ -262,7 +261,6 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
     adminUser = await createPerson('admin');
     projOwner = await createPerson('proj-owner');
     member = await createPerson('member');
-    viewer = await createPerson('viewer');
     outsider = await createPerson('outsider');
     otherOrgOwner = await createPerson('other-owner');
 
@@ -272,7 +270,6 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
     await inviteAndJoin(orgId, owner, adminUser, 'admin');
     await inviteAndJoin(orgId, owner, projOwner, 'member');
     await inviteAndJoin(orgId, owner, member, 'member');
-    await inviteAndJoin(orgId, owner, viewer, 'viewer');
     await inviteAndJoin(orgId, owner, outsider, 'member');
 
     privateProjectId = (
@@ -283,7 +280,6 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
       })
     ).projectId;
     await exec(orgId, owner, 'projects.member.add', { projectId: privateProjectId, userId: member.id });
-    await exec(orgId, owner, 'projects.member.add', { projectId: privateProjectId, userId: viewer.id });
 
     orgProjectId = (
       await exec<{ projectId: string }>(orgId, owner, 'projects.project.create', {
@@ -715,7 +711,8 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
         ['non-positive seq_no', 0, 'RFI-BAD-7', 'rfi', 'Zero seq', 'architectural', 'internal', 'open', false, false],
         ['portal_decision_allowed without portal_visible', 908, 'RFI-BAD-8', 'submittal', 'Decision hidden', 'structural', 'client', 'open', false, true],
         ['closed with portal_decision_allowed = true', 909, 'RFI-BAD-9', 'submittal', 'Closed decision', 'structural', 'closed', 'closed', true, true],
-        ['void without ball_in_court = closed', 910, 'RFI-BAD-10', 'rfi', 'Void open ball', 'mep', 'client', 'void', false, false],
+        ['void with portal_decision_allowed = true', 910, 'RFI-BAD-10', 'submittal', 'Void decision', 'structural', 'closed', 'void', true, true],
+        ['void without ball_in_court = closed', 911, 'RFI-BAD-11', 'rfi', 'Void open ball', 'mep', 'client', 'void', false, false],
       ] as const) {
         await expect(
           c.query(
@@ -820,15 +817,15 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
         [otherOrgId, otherOrgDrawingId, otherOrgProjectId, otherOrgOwner.id, orgId, privateDrawingId, privateProjectId, owner.id],
       );
       await c.query(
-        `INSERT INTO ludy_projects.project_milestone (org_id, id, project_id, name, created_by)
+        `INSERT INTO ludy_projects.project_milestone (org_id, id, project_id, name, sort_key, created_by)
          VALUES
-           ($1, $2, $3, 'Org B Milestone', $4),
-           ($5, $6, $7, 'Priv Milestone', $8)`,
+           ($1, $2, $3, 'Org B Milestone', 'a0', $4),
+           ($5, $6, $7, 'Priv Milestone', 'a0', $8)`,
         [otherOrgId, otherOrgMilestoneId, otherOrgProjectId, otherOrgOwner.id, orgId, privateMilestoneId, privateProjectId, owner.id],
       );
       await c.query(
-        `INSERT INTO ludy_kernel.task (org_id, id, title, status, created_by)
-         VALUES ($1, $2, 'Org B Task', 'open', $3)`,
+        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, created_by_id, status)
+         VALUES ($1, $2, 'Org B Task', 'human', 'user', $3, 'todo')`,
         [otherOrgId, otherOrgTaskId, otherOrgOwner.id],
       );
 
@@ -1109,6 +1106,8 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
     const closedSubId = randomUUID();
     const voidRfiId = randomUUID();
     const drawingId = randomUUID();
+    const milestoneId = randomUUID();
+    const taskId = randomUUID();
     const dayMs = 24 * 60 * 60 * 1000;
 
     await admin(async (c) => {
@@ -1119,14 +1118,24 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
         [purgeOrgId, drawingId, purgeProj.projectId, purgeOwner.id],
       );
       await c.query(
+        `INSERT INTO ludy_projects.project_milestone (org_id, id, project_id, name, sort_key, created_by)
+         VALUES ($1, $2, $3, 'Purge Linked Milestone', 'a0', $4)`,
+        [purgeOrgId, milestoneId, purgeProj.projectId, purgeOwner.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, created_by_id, status)
+         VALUES ($1, $2, 'Purge Linked Task', 'human', 'user', $3, 'todo')`,
+        [purgeOrgId, taskId, purgeOwner.id],
+      );
+      await c.query(
         `INSERT INTO ludy_projects.project_rfi_submittal
            (org_id, id, project_id, seq_no, code, kind, title, description, discipline,
-            ball_in_court, status, portal_visible, portal_decision_allowed, drawing_id, created_by)
+            ball_in_court, status, portal_visible, portal_decision_allowed, drawing_id, milestone_id, task_id, created_by)
          VALUES
-           ($1, $2, $3, 1, 'RFI-001', 'rfi', 'Open Purge RFI', 'Open item', 'structural', 'client', 'open', true, false, $4, $5),
-           ($1, $6, $3, 2, 'SUB-001', 'submittal', 'Closed Purge Submittal', 'Closed item', 'interior', 'closed', 'closed', true, false, $4, $5),
-           ($1, $7, $3, 3, 'RFI-002', 'rfi', 'Void Purge RFI', 'Void item', 'mep', 'closed', 'void', false, false, NULL, $5)`,
-        [purgeOrgId, openRfiId, purgeProj.projectId, drawingId, purgeOwner.id, closedSubId, voidRfiId],
+           ($1, $2, $3, 1, 'RFI-001', 'rfi', 'Open Purge RFI', 'Open item', 'structural', 'client', 'open', true, false, $4, $5, $6, $7),
+           ($1, $8, $3, 2, 'SUB-001', 'submittal', 'Closed Purge Submittal', 'Closed item', 'interior', 'closed', 'closed', true, false, $4, NULL, NULL, $7),
+           ($1, $9, $3, 3, 'RFI-002', 'rfi', 'Void Purge RFI', 'Void item', 'mep', 'closed', 'void', false, false, NULL, NULL, NULL, $7)`,
+        [purgeOrgId, openRfiId, purgeProj.projectId, drawingId, milestoneId, taskId, purgeOwner.id, closedSubId, voidRfiId],
       );
       await c.query(
         `INSERT INTO ludy_projects.project_rfi_submittal_entry
@@ -1428,6 +1437,12 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
     const tokenHash = 'e'.repeat(64);
     const otpTokenHash = '9'.repeat(64);
     const allowedEmail = 'client-approver@example.test';
+    const revokedPortalLinkId = randomUUID();
+    const expiredPortalLinkId = randomUUID();
+    const revokedTokenHash = 'b'.repeat(64);
+    const expiredTokenHash = 'd'.repeat(64);
+    const rfiUnmaskedDraftId = randomUUID();
+    let unmaskedDraftInserted = false;
     let allowedEmailHash = '';
 
     await admin(async (c) => {
@@ -1444,6 +1459,16 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
          VALUES ($1, $2, $3, 'Wave 45B OTP RFI Portal', $4, ARRAY[$5::text], now() + interval '7 days', $6)`,
         [orgId, otpPortalLinkId, portalProjectId, otpTokenHash, allowedEmail, owner.id],
       );
+      await c.query(
+        `INSERT INTO ludy_projects.portal_link (org_id, id, project_id, label, token_hash, expires_at, revoked_at, created_by)
+         VALUES ($1, $2, $3, 'Wave 45B Revoked RFI Portal', $4, now() + interval '7 days', now() - interval '1 hour', $5)`,
+        [orgId, revokedPortalLinkId, portalProjectId, revokedTokenHash, owner.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_projects.portal_link (org_id, id, project_id, label, token_hash, expires_at, created_by)
+         VALUES ($1, $2, $3, 'Wave 45B Expired RFI Portal', $4, now() - interval '1 hour', $5)`,
+        [orgId, expiredPortalLinkId, portalProjectId, expiredTokenHash, owner.id],
+      );
 
       await c.query(
         `INSERT INTO ludy_projects.project_rfi_submittal
@@ -1457,7 +1482,7 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
            ($1, $8, $3, 5, 'RFI-PORTAL-VOID', 'rfi', 'Voided Portal RFI', 'INTERNAL_SECRET_VOID_RFI', 'civil', 'closed', 'void', true, false, $4),
            ($1, $9, $3, 6, 'SUB-PORTAL-CLOSED', 'submittal', 'Closed Portal Submittal', 'Already finalized', 'interior', 'closed', 'closed', true, false, $4),
            ($1, $10, $11, 7, 'RFI-SIBLING-PROJ', 'rfi', 'Sibling Project RFI', 'INTERNAL_SECRET_SIBLING', 'structural', 'client', 'open', true, true, $4),
-           ($12, $13, $14, 1, 'RFI-ORGB-PORTAL', 'rfi', 'Org B Portal RFI', 'INTERNAL_SECRET_ORGB', 'structural', 'client', 'open', true, true, $15)`,
+           ($12, $13, $14, 20, 'RFI-ORGB-PORTAL', 'rfi', 'Org B Portal RFI', 'INTERNAL_SECRET_ORGB', 'structural', 'client', 'open', true, true, $15)`,
         [
           orgId,
           rfiDecidableId,
@@ -1476,6 +1501,21 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
           otherOrgOwner.id,
         ],
       );
+
+      // Unmasked draft gate probe: either DB CHECK forbids draft + portal_decision_allowed = true (23514)
+      // OR the row inserts and portal_rfi_submittal_decide must reject it explicitly below.
+      try {
+        await c.query(
+          `INSERT INTO ludy_projects.project_rfi_submittal
+             (org_id, id, project_id, seq_no, code, kind, title, description, discipline,
+              ball_in_court, status, portal_visible, portal_decision_allowed, created_by)
+           VALUES ($1, $2, $3, 8, 'RFI-PORTAL-DRAFT-DEC', 'rfi', 'Unmasked Draft RFI', 'INTERNAL_SECRET_DRAFT_DEC', 'mep', 'client', 'draft', true, true, $4)`,
+          [orgId, rfiUnmaskedDraftId, portalProjectId, owner.id],
+        );
+        unmaskedDraftInserted = true;
+      } catch (err) {
+        expect((err as { code?: string }).code, 'draft + portal_decision_allowed=true may only fail with 23514').toBe('23514');
+      }
 
       await c.query(
         `INSERT INTO ludy_projects.project_rfi_submittal_entry
@@ -1516,6 +1556,8 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
       rfiHiddenId,
       'RFI-PORTAL-DRAFT',
       rfiDraftId,
+      'RFI-PORTAL-DRAFT-DEC',
+      rfiUnmaskedDraftId,
       'RFI-PORTAL-VOID',
       rfiVoidId,
       'RFI-SIBLING-PROJ',
@@ -1530,20 +1572,60 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
       expect(fullPageJson, `portal payload must NOT leak ${forbidden}`).not.toContain(forbidden);
     }
 
-    // 2. portal_rfi_submittal_decide rejects ineligible targets with ZERO DB writes
+    const targetedIds = [
+      rfiDecidableId,
+      rfiReadOnlyId,
+      rfiHiddenId,
+      rfiDraftId,
+      rfiVoidId,
+      rfiClosedId,
+      rfiSiblingId,
+      rfiOtherOrgId,
+      ...(unmaskedDraftInserted ? [rfiUnmaskedDraftId] : []),
+    ];
+
+    type HeaderSnap = {
+      id: string;
+      status: string;
+      ball_in_court: string;
+      decided_by_name: string | null;
+      decided_at: string | null;
+    };
+    const snapshotHeaders = async (): Promise<HeaderSnap[]> =>
+      admin(async (c) => {
+        const { rows } = await c.query<HeaderSnap>(
+          `SELECT id, status, ball_in_court, decided_by_name, decided_at::text AS decided_at
+             FROM ludy_projects.project_rfi_submittal
+            WHERE id = ANY($1::uuid[])
+            ORDER BY id`,
+          [targetedIds],
+        );
+        return rows;
+      });
+
+    const beforeRejectSnapshot = await snapshotHeaders();
+
+    // 2. portal_rfi_submittal_decide rejects ineligible targets, revoked/expired links, and bad OTP with ZERO DB writes
     await withRole(appUrl, async (c) => {
-      for (const [label, tok, targetId, decision, otpHash] of [
+      const rejectionCases: Array<readonly [string, string, string, string, string | null]> = [
         ['portal_decision_allowed = false', tokenHash, rfiReadOnlyId, 'approved', null],
         ['portal_visible = false', tokenHash, rfiHiddenId, 'approved', null],
         ['draft item', tokenHash, rfiDraftId, 'approved', null],
+        ...(unmaskedDraftInserted
+          ? [['unmasked draft item (portal_decision_allowed = true)', tokenHash, rfiUnmaskedDraftId, 'approved', null] as const]
+          : []),
         ['void item', tokenHash, rfiVoidId, 'approved', null],
         ['closed item', tokenHash, rfiClosedId, 'approved', null],
         ['sibling project item', tokenHash, rfiSiblingId, 'approved', null],
         ['cross-org item', tokenHash, rfiOtherOrgId, 'approved', null],
         ['invalid decision value', tokenHash, rfiDecidableId, 'force_close', null],
+        ['revoked portal link', revokedTokenHash, rfiDecidableId, 'approved', null],
+        ['expired portal link', expiredTokenHash, rfiDecidableId, 'approved', null],
         ['missing OTP on allowed_emails portal link', otpTokenHash, rfiDecidableId, 'approved', null],
         ['wrong OTP hash on allowed_emails portal link', otpTokenHash, rfiDecidableId, 'approved', ALT_EMAIL_HASH],
-      ] as const) {
+      ];
+
+      for (const [label, tok, targetId, decision, otpHash] of rejectionCases) {
         const res = await c.query<{ out: Record<string, unknown> | null }>(
           `SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, $3, 'Client Reviewer', 'Decision note', $4, $4) AS out`,
           [tok, targetId, decision, otpHash],
@@ -1554,13 +1636,14 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
       }
     });
 
-    // Confirm zero portal_decision entries were written by any rejected call
+    // Confirm zero header mutations AND zero portal_decision entries were written by any rejected call
+    expect(await snapshotHeaders(), 'rejected portal_rfi_submittal_decide calls must not mutate any header').toEqual(beforeRejectSnapshot);
     await admin(async (c) => {
       const { rows } = await c.query<{ n: string }>(
         `SELECT count(*)::text AS n
            FROM ludy_projects.project_rfi_submittal_entry
-          WHERE org_id = $1 AND entry_kind = 'portal_decision'`,
-        [orgId],
+          WHERE org_id IN ($1, $2) AND entry_kind = 'portal_decision'`,
+        [orgId, otherOrgId],
       );
       expect(Number(rows[0]?.n ?? -1), 'rejected portal decisions must leave 0 portal_decision entries').toBe(0);
     });
@@ -1576,14 +1659,15 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
     expect(okDecision, 'eligible OTP-verified portal_rfi_submittal_decide must succeed').not.toBeNull();
     expect(okDecision?.status).not.toBe('error');
 
+    let firstDecidedAt = '';
     await admin(async (c) => {
       const { rows: hdr } = await c.query<{
         status: string;
         ball_in_court: string;
         decided_by_name: string | null;
-        decided_at: Date | null;
+        decided_at: string | null;
       }>(
-        `SELECT status, ball_in_court, decided_by_name, decided_at
+        `SELECT status, ball_in_court, decided_by_name, decided_at::text AS decided_at
            FROM ludy_projects.project_rfi_submittal
           WHERE org_id = $1 AND id = $2`,
         [orgId, rfiDecidableId],
@@ -1592,6 +1676,7 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
       expect(hdr[0]?.ball_in_court).toBe('internal');
       expect(hdr[0]?.decided_by_name).toBe('Tran Minh Client');
       expect(hdr[0]?.decided_at).not.toBeNull();
+      firstDecidedAt = hdr[0]?.decided_at ?? '';
 
       const { rows: entries } = await c.query<{
         entry_kind: string;
@@ -1614,6 +1699,46 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
           external_actor_name: 'Tran Minh Client',
         },
       ]);
+    });
+
+    // 4. Replay protection: a second portal_rfi_submittal_decide on an already-decided item (ball back to internal)
+    // must be rejected without flipping status, overwriting decided_by_name / decided_at, or appending a second entry.
+    const replayDecision = await withRole(appUrl, async (c) => {
+      const res = await c.query<{ out: Record<string, unknown> | null }>(
+        `SELECT ludy_projects.portal_rfi_submittal_decide($1, $2, 'rejected', 'Replay Attacker', 'Flipping decision', $3, $3) AS out`,
+        [otpTokenHash, rfiDecidableId, allowedEmailHash],
+      );
+      return res.rows[0]?.out;
+    });
+    const replayRejected = replayDecision === null || replayDecision.status === 'error';
+    expect(replayRejected, 'replayed portal_rfi_submittal_decide on an already-decided item must be rejected').toBe(true);
+
+    await admin(async (c) => {
+      const { rows: hdrAfterReplay } = await c.query<{
+        status: string;
+        ball_in_court: string;
+        decided_by_name: string | null;
+        decided_at: string | null;
+      }>(
+        `SELECT status, ball_in_court, decided_by_name, decided_at::text AS decided_at
+           FROM ludy_projects.project_rfi_submittal
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, rfiDecidableId],
+      );
+      expect(hdrAfterReplay[0]).toEqual({
+        status: 'approved_with_comments',
+        ball_in_court: 'internal',
+        decided_by_name: 'Tran Minh Client',
+        decided_at: firstDecidedAt,
+      });
+
+      const { rows: entryCount } = await c.query<{ n: string }>(
+        `SELECT count(*)::text AS n
+           FROM ludy_projects.project_rfi_submittal_entry
+          WHERE org_id = $1 AND rfi_submittal_id = $2 AND entry_kind = 'portal_decision'`,
+        [orgId, rfiDecidableId],
+      );
+      expect(Number(entryCount[0]?.n ?? -1), 'replayed portal decision must leave exactly 1 portal_decision entry').toBe(1);
     });
   });
 });
