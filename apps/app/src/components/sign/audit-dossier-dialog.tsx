@@ -40,7 +40,6 @@ import {
   type SignDossierFilterInput,
 } from '../../lib/sign-api.ts';
 import type { SignEnvelopeStatus } from '../../lib/sign-fields.ts';
-import { DEFAULT_COWORKER_NAMES } from '../../lib/coworker-names.ts';
 import { toast } from '../../lib/toast.ts';
 import {
   computeTaxAuditFilterCounts,
@@ -421,7 +420,7 @@ export function AuditDossierDialog({
           {canUseVy && includeConfidential ? (
             <Alert data-testid="sign-audit-dossier-confidential-ai-note">
               <AlertDescription className="text-xs [overflow-wrap:anywhere]">
-                {t('taxMatrix.confidentialExcludedFromVy', { gm: DEFAULT_COWORKER_NAMES.gm })}
+                {t('taxMatrix.confidentialExcludedFromVy')}
               </AlertDescription>
             </Alert>
           ) : null}

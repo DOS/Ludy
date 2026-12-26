@@ -892,7 +892,6 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
     await setRolePasswords(adminUrl, {
       ludy_app: 'pw_app_test',
       ludy_worker: 'pw_worker_test',
-      ludy_auth: 'pw_auth_test',
     });
 
     adminPool = createPool({ connectionString: adminUrl, max: 4 });

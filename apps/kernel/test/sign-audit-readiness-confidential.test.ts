@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SignAuditReadinessRequest } from '@ludy/agent';
 import type { SignDossierReadinessResult } from '@ludy/kernel-contract';
+import type { Runtime } from '@ludy/kernel-runtime';
 import { analyzeSignAuditReadiness, type SignAi } from '../src/sign-ai.ts';
 
 const COMMERCIAL_ID = '01900000-0000-7000-8000-000000009101';
@@ -82,7 +83,7 @@ describe('analyzeSignAuditReadiness confidential exclusion (#13134)', () => {
       runtime: {
         query: vi.fn(async (name: string) =>
           name === 'sign.drafter.ai_source' ? { aiStopped: false } : readiness,
-        ),
+        ) as unknown as Pick<Runtime, 'query'>['query'],
       },
       orgId: '01900000-0000-7000-8000-000000000001',
       actor: { type: 'user', userId: '01900000-0000-7000-8000-000000000002', aal: 'aal1' },
@@ -118,7 +119,7 @@ describe('analyzeSignAuditReadiness confidential exclusion (#13134)', () => {
       runtime: {
         query: vi.fn(async (name: string) =>
           name === 'sign.drafter.ai_source' ? { aiStopped: false } : readiness,
-        ),
+        ) as unknown as Pick<Runtime, 'query'>['query'],
       },
       orgId: '01900000-0000-7000-8000-000000000001',
       actor: { type: 'user', userId: '01900000-0000-7000-8000-000000000002', aal: 'aal1' },
