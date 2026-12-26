@@ -15,6 +15,7 @@ import {
   type HrDepartmentView,
   type HrOpeningView,
   type HrPreboardingInviteCreated,
+  type HrRecruitingCandidateDetail360Preboarding,
   type HrRecruitingCandidateDetail360Result,
 } from '@ludy/kernel-contract';
 import { checkCandidateTransition } from '@ludy/l10n-vn';
@@ -48,6 +49,19 @@ import { applyOptimisticQueueRow, useMountedRef } from './hr-optimistic-queue.ts
 
 export const CANDIDATE_PEEK_TABS = ['all', 'overview', 'interviews', 'offer', 'hire'] as const;
 export type CandidatePeekTab = (typeof CANDIDATE_PEEK_TABS)[number];
+
+export function isSelfOnboardingInviteActive(
+  invite: Pick<HrRecruitingCandidateDetail360Preboarding, 'status' | 'expiresAt'> | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!invite) return false;
+  if (invite.status === 'submitted' || invite.status === 'approved') return true;
+  if (invite.status === 'pending') {
+    const expiresMs = Date.parse(invite.expiresAt);
+    return Number.isFinite(expiresMs) && expiresMs > nowMs;
+  }
+  return false;
+}
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const SENSITIVE_QUERY_OPTS = {
@@ -479,11 +493,14 @@ export function HrCandidatePeekSheet({
         (detail360.preboarding.status === 'submitted' || detail360.preboarding.status === 'approved')),
   );
   const existingSelfOnboardingInvite = detail360?.selfOnboardingInvite ?? null;
+  const activeSelfOnboardingInvite = isSelfOnboardingInviteActive(existingSelfOnboardingInvite)
+    ? existingSelfOnboardingInvite
+    : null;
   const showSelfOnboardingOffer =
     Boolean(hiredEmployeeId) &&
     (activeCandidate?.stage === 'hired' || scopedHiredResult !== null);
   const canCreateSelfOnboardingLink =
-    showSelfOnboardingOffer && !hasSyncedPreboarding && !existingSelfOnboardingInvite;
+    showSelfOnboardingOffer && !hasSyncedPreboarding && !activeSelfOnboardingInvite;
 
   const fullSelfOnboardingUrl = scopedSelfOnboardingLink
     ? `${typeof window !== 'undefined' ? (window.location?.origin ?? '') : ''}${scopedSelfOnboardingLink.path}`
@@ -559,7 +576,7 @@ export function HrCandidatePeekSheet({
           <ErrorText>{errorMessage(candidateError ?? detail360Query.error)}</ErrorText>
         </div>
       ) : !activeCandidate ? null : (
-        <div className="space-y-4">
+        <div key={activeCandidate.id} className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
               role="tablist"
@@ -884,10 +901,10 @@ export function HrCandidatePeekSheet({
                       <Badge variant="success" data-testid="hr-candidate-self-onboarding-synced">
                         {tp('selfOnboarding.syncedBadge')}
                       </Badge>
-                    ) : existingSelfOnboardingInvite ? (
+                    ) : activeSelfOnboardingInvite ? (
                       <Badge variant="brand" data-testid="hr-candidate-self-onboarding-active">
                         {tp('selfOnboarding.activeInviteBadge', {
-                          status: t(`hireHandover.preboardingStatuses.${existingSelfOnboardingInvite.status}`),
+                          status: t(`hireHandover.preboardingStatuses.${activeSelfOnboardingInvite.status}`),
                         })}
                       </Badge>
                     ) : null}

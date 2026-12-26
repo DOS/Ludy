@@ -2238,7 +2238,7 @@ export function HrRecruitingContent() {
   const [cvDraftProposal, setCvDraftProposal] = useState<HrCvExtractDraft | null>(null);
   const [cvDraftSeq, setCvDraftSeq] = useState(0);
   const [addingCandidate, setAddingCandidate] = useState(false);
-  const [pinnedCandidateId, setPinnedCandidateId] = useState<string | null>(initialUrlState.candidateId);
+  const [activeCandidateId, setActiveCandidateId] = useState<string | null>(initialUrlState.candidateId);
   const [boardCards, setBoardCards] = useState<readonly HrRecruitingPipelineCard[]>([]);
   const pipelineContainerRef = useRef<HTMLDivElement>(null);
 
@@ -2324,53 +2324,91 @@ export function HrRecruitingContent() {
   const visibleOpenings = showClosed ? openings : openings.filter((o) => o.status === 'open');
   const candidates = flattenCandidatePages(candidatesQuery.data?.pages);
 
-  const peekItems = view === 'board' && boardCards.length > 0
+  const peekItems = view === 'board' && isManager
     ? boardCards.map((card) => ({ id: card.candidateId }))
     : candidates.map((c) => ({ id: c.id }));
+
+  const peekInList = activeCandidateId !== null && peekItems.some((item) => item.id === activeCandidateId);
+  const peekResetKey = `${view}:${selectedOpeningId}:${selectedStage}:${focus}`;
 
   const peek = useListPeekNav({
     items: peekItems,
     getId: (item) => item.id,
     containerRef: pipelineContainerRef,
-    enabled: peekItems.length > 0 && pinnedCandidateId === null,
-    resetKey: `${view}:${selectedOpeningId}:${selectedStage}:${focus}`,
+    enabled: peekItems.length > 0 && (activeCandidateId === null || peekInList),
+    resetKey: peekResetKey,
   });
 
-  const openCandidateId = pinnedCandidateId ?? (peek.open ? peek.selectedId : null);
-  const peekOpen = peek.open || pinnedCandidateId !== null;
+  const prevPeekRef = useRef<{ open: boolean; selectedId: string | null }>({
+    open: peek.open,
+    selectedId: peek.selectedId,
+  });
+  useEffect(() => {
+    const prev = prevPeekRef.current;
+    prevPeekRef.current = { open: peek.open, selectedId: peek.selectedId };
+    if (peek.open && peek.selectedId && (!prev.open || peek.selectedId !== prev.selectedId)) {
+      setActiveCandidateId(peek.selectedId);
+    }
+  }, [peek.open, peek.selectedId]);
+
+  const prevPeekResetKeyRef = useRef(peekResetKey);
+  useEffect(() => {
+    if (prevPeekResetKeyRef.current === peekResetKey) return;
+    prevPeekResetKeyRef.current = peekResetKey;
+    setActiveCandidateId(null);
+  }, [peekResetKey]);
+
+  const lastSyncedCandidateRef = useRef<string | null>(initialUrlState.candidateId);
+  useEffect(() => {
+    if (lastSyncedCandidateRef.current === activeCandidateId) return;
+    lastSyncedCandidateRef.current = activeCandidateId;
+    syncRecruitingUrlParams({ candidateId: activeCandidateId });
+  }, [activeCandidateId]);
+
+  const openCandidateId = activeCandidateId;
+  const peekOpen = activeCandidateId !== null;
+  const activePeek = peek.open && peek.selectedId === activeCandidateId ? peek : undefined;
 
   const openCandidateSheet = (candidateId: string, trigger?: HTMLElement | null) => {
+    setActiveCandidateId(candidateId);
     const inPeekList = peekItems.some((item) => item.id === candidateId);
     if (inPeekList) {
-      setPinnedCandidateId(null);
       peek.openPeek(candidateId, trigger);
-    } else {
+    } else if (peek.open) {
       peek.closePeek();
-      setPinnedCandidateId(candidateId);
     }
-    syncRecruitingUrlParams({ candidateId });
   };
 
   const closeCandidateSheet = () => {
-    setPinnedCandidateId(null);
-    peek.closePeek();
-    syncRecruitingUrlParams({ candidateId: null });
+    setActiveCandidateId(null);
+    if (peek.open || peek.selectedId !== null) {
+      peek.closePeek();
+    }
   };
 
   const handleViewChange = (nextView: RecruitingPipelineView) => {
-    startTransition(() => setView(nextView));
+    startTransition(() => {
+      setView(nextView);
+      if (nextView === 'board') {
+        setSelectedSource('');
+        setSelectedSourceChannel('');
+      }
+    });
     syncRecruitingUrlParams({ view: nextView });
   };
 
   const handleFocusChange = (nextFocus: RecruitingPipelineFocusMode) => {
     startTransition(() => {
       setFocus(nextFocus);
-      if (nextFocus !== 'all' && view !== 'board') {
-        setView('board');
+      if (nextFocus !== 'all') {
+        if (view !== 'board') setView('board');
+        if (selectedStage !== '') setSelectedStage('');
+        setSelectedSource('');
+        setSelectedSourceChannel('');
       }
     });
     syncRecruitingUrlParams({
-      ...(nextFocus !== 'all' ? { view: 'board' } : {}),
+      ...(nextFocus !== 'all' ? { view: 'board', stage: '' } : {}),
       focus: nextFocus,
     });
   };
@@ -2861,7 +2899,7 @@ export function HrRecruitingContent() {
         owner={owner}
         isGlobalOrg={isGlobalOrg}
         localToday={localToday}
-        peek={pinnedCandidateId === null ? peek : undefined}
+        peek={activePeek}
         onClose={closeCandidateSheet}
         renderEditForm={({ candidate, onClose }) => (
           <CandidateForm candidate={candidate} openings={openings} embedded onClose={onClose} />

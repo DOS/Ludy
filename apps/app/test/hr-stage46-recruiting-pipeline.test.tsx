@@ -43,6 +43,7 @@ const testState = vi.hoisted(() => ({
   boardResult: null as HrRecruitingPipelineBoardResult | null,
   aiStatusResult: null as HrRecruitingPipelineAiStatusResult | null,
   detail360ById: new Map<string, HrRecruitingCandidateDetail360Result>(),
+  candidatesList: [] as HrCandidateView[],
 }));
 
 vi.mock('@ludy/ui/components/sheet', async () => {
@@ -122,6 +123,43 @@ vi.mock('../src/lib/api.ts', async () => {
           return (opts?: { input?: unknown }) => {
             const joined = path.join('.');
             const queryKey = opts?.input !== undefined ? [...path, opts.input] : path;
+            if (joined === 'org.get') {
+              return {
+                queryKey,
+                queryFn: async () => ({
+                  role: 'owner',
+                  slug: 'demo-org',
+                  localizationPack: 'vn',
+                  timezone: 'Asia/Ho_Chi_Minh',
+                  baseCurrency: 'VND',
+                }),
+              };
+            }
+            if (joined === 'legalEntities.list') {
+              return { queryKey, queryFn: async () => ENTITIES };
+            }
+            if (joined === 'hr.departments.list') {
+              return { queryKey, queryFn: async () => DEPARTMENTS };
+            }
+            if (joined === 'hr.recruiting.openings.list') {
+              return { queryKey, queryFn: async () => [makeOpening()] };
+            }
+            if (joined === 'hr.recruiting.candidates.get') {
+              const candId = (opts?.input as { candidateId?: string } | undefined)?.candidateId ?? '';
+              return {
+                queryKey,
+                queryFn: async () =>
+                  testState.detail360ById.get(candId)?.candidate ??
+                  testState.candidatesList.find((c) => c.id === candId) ??
+                  null,
+              };
+            }
+            if (joined === 'hr.preboarding.list') {
+              return { queryKey, queryFn: async () => [] };
+            }
+            if (joined === 'hr.recruiting.followUpQueue.list') {
+              return { queryKey, queryFn: async () => ({ items: [], adminChannelConfigured: false }) };
+            }
             if (joined === 'hr.recruiting.pipeline.board') {
               return {
                 queryKey,
@@ -175,6 +213,21 @@ vi.mock('../src/lib/api.ts', async () => {
             };
           };
         }
+        if (prop === 'infiniteOptions') {
+          return (opts: {
+            input: (pageParam: string | undefined) => unknown;
+            initialPageParam: string | undefined;
+            getNextPageParam: (lastPage: HrCandidateView[], allPages: HrCandidateView[][]) => string | undefined;
+          }) => {
+            const joined = path.join('.');
+            return {
+              queryKey: [...path, 'infinite', opts.input(opts.initialPageParam)],
+              initialPageParam: opts.initialPageParam,
+              queryFn: async () => (joined === 'hr.recruiting.candidates.list' ? testState.candidatesList : []),
+              getNextPageParam: opts.getNextPageParam,
+            };
+          };
+        }
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
@@ -212,11 +265,15 @@ const {
   nextForwardStage,
   resolveRecruitingPipelineUrlState,
 } = await import('../src/components/hr/hr-recruiting-pipeline-board.tsx');
-const { HrCandidatePeekSheet } = await import('../src/components/hr/hr-candidate-peek-sheet.tsx');
+const { HrCandidatePeekSheet, isSelfOnboardingInviteActive } = await import(
+  '../src/components/hr/hr-candidate-peek-sheet.tsx'
+);
 const { HrHireHandoverPanel } = await import('../src/components/hr-hire-handover-panel.tsx');
 const { EngageInvitePanel } = await import('../src/components/hr-recruiting-stage5d.tsx');
 const { CandidateCvAndConsentSummary, JobOffersPanel } = await import('../src/components/hr-recruiting-stage7f.tsx');
-const { HireCandidatePanel, OpeningForm, buildHireDefaults } = await import('../src/routes/hr-recruiting.tsx');
+const { HireCandidatePanel, HrRecruitingContent, OpeningForm, buildHireDefaults } = await import(
+  '../src/routes/hr-recruiting.tsx'
+);
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -644,6 +701,7 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
     testState.boardResult = makeBoard();
     testState.aiStatusResult = makeAiStatus();
     testState.detail360ById.clear();
+    testState.candidatesList = [];
   });
 
   afterEach(() => {
@@ -1032,6 +1090,393 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
         root.render(renderSheet({ open: true, candidateId: CAND_1_ID, candidate: cand1 }));
       });
       expect(container.textContent).not.toContain('secret-stage41-token-xyz-1234567890');
+    } finally {
+      await dom.teardownScopedDom();
+    }
+  });
+
+  it('resets nested offer form state when stepping from Candidate A to Candidate B', async () => {
+    const dom = createScopedDomHarness();
+    try {
+      const body = dom.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(container as unknown as Element);
+      dom.setMountedRoot(root);
+
+      const candA = makeCandidate({ id: CAND_1_ID, displayName: 'Candidate A', stage: 'interview' });
+      const candB = makeCandidate({ id: CAND_2_ID, displayName: 'Candidate B', stage: 'offer' });
+      testState.detail360ById.set(CAND_1_ID, makeDetail360(candA));
+      testState.detail360ById.set(CAND_2_ID, makeDetail360(candB));
+
+      const renderSheet = (cand: HrCandidateView) => (
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <HrCandidatePeekSheet
+              open={true}
+              candidateId={cand.id}
+              candidate={cand}
+              openings={[makeOpening()]}
+              departments={DEPARTMENTS}
+              owner={true}
+              isGlobalOrg={false}
+              localToday="2026-12-20"
+              onClose={() => undefined}
+            />
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(renderSheet(candA));
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-offer-new"]') !== null,
+        'Offer new button rendered for Candidate A',
+      );
+
+      // Open offer draft form on Candidate A
+      const newOfferBtn = container.querySelector('[data-testid="hr-offer-new"]')!;
+      await act(async () => {
+        clickNode(newOfferBtn);
+      });
+      expect(container.querySelector('[data-testid="hr-offer-form"]')).not.toBeNull();
+
+      // Step to Candidate B -> nested offer form MUST reset/close cleanly
+      await act(async () => {
+        root.render(renderSheet(candB));
+      });
+      expect(container.querySelector('[data-testid="hr-offer-form"]')).toBeNull();
+    } finally {
+      await dom.teardownScopedDom();
+    }
+  });
+
+  it('allows re-creating a self-onboarding link when the prior invite is revoked, rejected, or expired', async () => {
+    const nowMs = Date.parse('2026-12-26T08:00:00.000Z');
+    expect(isSelfOnboardingInviteActive(null, nowMs)).toBe(false);
+    expect(
+      isSelfOnboardingInviteActive({ status: 'pending', expiresAt: '2026-12-27T08:00:00.000Z' }, nowMs),
+    ).toBe(true);
+    expect(
+      isSelfOnboardingInviteActive({ status: 'pending', expiresAt: '2026-12-25T08:00:00.000Z' }, nowMs),
+    ).toBe(false);
+    expect(
+      isSelfOnboardingInviteActive({ status: 'revoked', expiresAt: '2026-12-27T08:00:00.000Z' }, nowMs),
+    ).toBe(false);
+    expect(
+      isSelfOnboardingInviteActive({ status: 'rejected', expiresAt: '2026-12-27T08:00:00.000Z' }, nowMs),
+    ).toBe(false);
+    expect(
+      isSelfOnboardingInviteActive({ status: 'submitted', expiresAt: '2026-12-20T08:00:00.000Z' }, nowMs),
+    ).toBe(true);
+    expect(
+      isSelfOnboardingInviteActive({ status: 'approved', expiresAt: '2026-12-20T08:00:00.000Z' }, nowMs),
+    ).toBe(true);
+
+    const dom = createScopedDomHarness();
+    try {
+      const body = dom.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(container as unknown as Element);
+      dom.setMountedRoot(root);
+
+      const candRevoked = makeCandidate({
+        id: CAND_1_ID,
+        displayName: 'Revoked Invite Hire',
+        stage: 'hired',
+        hiredEmployeeId: EMP_1_ID,
+        hiredAt: NOW_ISO,
+      });
+      const candExpired = makeCandidate({
+        id: CAND_2_ID,
+        displayName: 'Expired Invite Hire',
+        stage: 'hired',
+        hiredEmployeeId: EMP_1_ID,
+        hiredAt: NOW_ISO,
+      });
+
+      testState.detail360ById.set(CAND_1_ID, {
+        ...makeDetail360(candRevoked),
+        selfOnboardingInvite: {
+          inviteId: '00000000-0000-7000-8000-000000004691',
+          inviteKind: 'employee_self_onboarding',
+          status: 'revoked',
+          linkedEmployeeId: EMP_1_ID,
+          expectedStartDate: null,
+          expiresAt: '2099-01-01T00:00:00.000Z',
+          submittedAt: null,
+          reviewedAt: null,
+          pdplConsented: false,
+          bankCode: null,
+          hasNationalId: false,
+          hasTaxCode: false,
+          hasBankAccount: false,
+          hasInsuranceNumber: false,
+          dependentsCount: 0,
+        },
+      });
+      testState.detail360ById.set(CAND_2_ID, {
+        ...makeDetail360(candExpired),
+        selfOnboardingInvite: {
+          inviteId: '00000000-0000-7000-8000-000000004692',
+          inviteKind: 'employee_self_onboarding',
+          status: 'pending',
+          linkedEmployeeId: EMP_1_ID,
+          expectedStartDate: null,
+          expiresAt: '2020-01-01T00:00:00.000Z',
+          submittedAt: null,
+          reviewedAt: null,
+          pdplConsented: false,
+          bankCode: null,
+          hasNationalId: false,
+          hasTaxCode: false,
+          hasBankAccount: false,
+          hasInsuranceNumber: false,
+          dependentsCount: 0,
+        },
+      });
+
+      setActiveLocale('en');
+      // 1. Revoked invite -> no active badge, create button available
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrCandidatePeekSheet
+                open={true}
+                candidateId={CAND_1_ID}
+                candidate={candRevoked}
+                openings={[makeOpening()]}
+                departments={DEPARTMENTS}
+                owner={true}
+                onClose={() => undefined}
+              />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-candidate-self-onboarding-create"]') !== null,
+        'Self-onboarding create button rendered for revoked invite',
+      );
+      expect(container.querySelector('[data-testid="hr-candidate-self-onboarding-active"]')).toBeNull();
+
+      // 2. Expired pending invite -> no active badge, create button available
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrCandidatePeekSheet
+                open={true}
+                candidateId={CAND_2_ID}
+                candidate={candExpired}
+                openings={[makeOpening()]}
+                departments={DEPARTMENTS}
+                owner={true}
+                onClose={() => undefined}
+              />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-candidate-self-onboarding-create"]') !== null,
+        'Self-onboarding create button rendered for expired pending invite',
+      );
+      expect(container.querySelector('[data-testid="hr-candidate-self-onboarding-active"]')).toBeNull();
+    } finally {
+      await dom.teardownScopedDom();
+    }
+  });
+
+  it('keeps Candidate 360 PeekSheet open and preserves copy-once link when refetch drops candidate from filtered board, syncs URL on Prev/Next, and clears stage filter on focus switch', async () => {
+    const dom = createScopedDomHarness();
+    try {
+      const body = dom.installScopedDom();
+      const loc = {
+        origin: 'http://localhost:5173',
+        pathname: '/demo-org/hr/recruiting',
+        search: '?view=board&stage=offer',
+        hash: '',
+      };
+      vi.stubGlobal('location', loc);
+      vi.stubGlobal('history', {
+        state: null,
+        replaceState: (_state: unknown, _title: string, url: string) => {
+          const qIdx = url.indexOf('?');
+          loc.search = qIdx >= 0 ? url.slice(qIdx) : '';
+        },
+      });
+
+      const cand1 = makeCandidate({
+        id: CAND_1_ID,
+        displayName: 'Hired Missing One',
+        stage: 'hired',
+        hiredEmployeeId: EMP_1_ID,
+        hiredAt: NOW_ISO,
+      });
+      const cand2 = makeCandidate({
+        id: CAND_2_ID,
+        displayName: 'Hired Missing Two',
+        stage: 'hired',
+        hiredEmployeeId: '00000000-0000-7000-8000-000000004629',
+        hiredAt: NOW_ISO,
+      });
+      testState.candidatesList = [cand1, cand2];
+      testState.detail360ById.set(CAND_1_ID, makeDetail360(cand1));
+      testState.detail360ById.set(CAND_2_ID, makeDetail360(cand2));
+
+      const card1: HrRecruitingPipelineBoardResult['columns'][number]['cards'][number] = {
+        candidateId: CAND_1_ID,
+        legalEntityId: LE_ID,
+        openingId: OPENING_ID,
+        openingTitle: 'Senior Product Engineer',
+        departmentId: DEPT_ID,
+        departmentName: 'Engineering',
+        displayName: 'Hired Missing One',
+        stage: 'hired',
+        source: 'direct',
+        sourceChannel: null,
+        hasCv: false,
+        yearsExperience: 4,
+        expectedWage: '5000',
+        agreedWage: '5000',
+        plannedStartOn: null,
+        appliedAt: NOW_ISO,
+        stageEnteredAt: NOW_ISO,
+        dwellDays: 1,
+        slaBreached: false,
+        scorecardCount: 0,
+        avgScore: null,
+        latestRecommendation: null,
+        scorecardOverdue: false,
+        upcomingInterviewAt: null,
+        interviewerName: null,
+        latestOffer: null,
+        preboardingStatus: null,
+        hasSubmittedPreboarding: false,
+        hasSelfOnboardingInvite: false,
+        hiredEmployeeId: EMP_1_ID,
+        hiredAt: NOW_ISO,
+        missingOnboarding: true,
+        erasedAt: null,
+        updatedAt: NOW_ISO,
+      };
+      const card2 = {
+        ...card1,
+        candidateId: CAND_2_ID,
+        displayName: 'Hired Missing Two',
+        hiredEmployeeId: '00000000-0000-7000-8000-000000004629',
+      };
+
+      const buildMissingBoard = (cards: typeof card1[]) =>
+        makeBoard({
+          focus: 'missing_onboarding',
+          columns: [
+            { stage: 'applied', count: 0, slaBreachedCount: 0, cards: [] },
+            { stage: 'screening', count: 0, slaBreachedCount: 0, cards: [] },
+            { stage: 'interview', count: 0, slaBreachedCount: 0, cards: [] },
+            { stage: 'offer', count: 0, slaBreachedCount: 0, cards: [] },
+            { stage: 'hired', count: cards.length, slaBreachedCount: 0, cards },
+            { stage: 'rejected', count: 0, slaBreachedCount: 0, cards: [] },
+          ],
+        });
+
+      testState.boardResult = buildMissingBoard([card1, card2]);
+
+      testState.preboardingCreateSpy.mockImplementation(async () => {
+        // Simulate server removing card1 from focus=missing_onboarding on refetch while card2 remains!
+        testState.boardResult = buildMissingBoard([card2]);
+        return {
+          inviteId: '00000000-0000-7000-8000-000000004698',
+          token: 'secret-route-level-token-999888777',
+          path: '/-/preboard#secret-route-level-token-999888777',
+          expiresAt: '2026-12-27T08:00:00.000Z',
+          status: 'pending',
+        } satisfies HrPreboardingInviteCreated;
+      });
+
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(container as unknown as Element);
+      dom.setMountedRoot(root);
+
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrRecruitingContent />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-pipeline-stage-highlight"]') !== null,
+        'Initial ?stage=offer highlight banner rendered',
+      );
+
+      // 1. Switching focus from ?stage=offer to missing_onboarding clears stage filter & banner
+      const missingFocusBtn = container.querySelector('[data-testid="hr-pipeline-focus-missing_onboarding"]')!;
+      await act(async () => {
+        clickNode(missingFocusBtn);
+      });
+      await waitUntil(
+        () => container.querySelector(`[data-testid="hr-kanban-open-${CAND_1_ID}"]`) !== null,
+        'Missing onboarding board cards rendered after clearing stage filter',
+      );
+      expect(container.querySelector('[data-testid="hr-pipeline-stage-highlight"]')).toBeNull();
+      expect(loc.search).not.toContain('stage=offer');
+
+      // 2. Open Candidate 1 -> URL syncs ?candidateId=CAND_1_ID
+      const openCard1 = container.querySelector(`[data-testid="hr-kanban-open-${CAND_1_ID}"]`)!;
+      await act(async () => {
+        clickNode(openCard1);
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-candidate-detail"]') !== null,
+        'Route-level Candidate 360 PeekSheet opened',
+      );
+      expect(loc.search).toContain(`candidateId=${CAND_1_ID}`);
+
+      // 3. Step Next -> URL updates to ?candidateId=CAND_2_ID, then Prev back to CAND_1_ID
+      const nextBtn = container.querySelector('[data-testid="peek-next-btn"]')!;
+      await act(async () => {
+        clickNode(nextBtn);
+      });
+      await waitUntil(() => loc.search.includes(`candidateId=${CAND_2_ID}`), 'URL synced to CAND_2_ID on Next');
+      const prevBtn = container.querySelector('[data-testid="peek-prev-btn"]')!;
+      await act(async () => {
+        clickNode(prevBtn);
+      });
+      await waitUntil(() => loc.search.includes(`candidateId=${CAND_1_ID}`), 'URL synced back to CAND_1_ID on Prev');
+
+      // 4. Create self-onboarding link -> board refetch drops CAND_1_ID while CAND_2_ID stays,
+      //    yet PeekSheet MUST stay open and keep the copy-once link visible!
+      const createBtn = container.querySelector('[data-testid="hr-candidate-self-onboarding-create"]')!;
+      await act(async () => {
+        clickNode(createBtn);
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-candidate-self-onboarding-link"]') !== null,
+        'Copy-once self-onboarding link rendered in route-level PeekSheet',
+      );
+      // Wait for the board refetch dropping CAND_1_ID to finish
+      await waitUntil(
+        () => container.querySelector(`[data-testid="hr-kanban-card-${CAND_1_ID}"]`) === null,
+        'Board refetch removed CAND_1_ID from missing_onboarding column',
+      );
+      expect(container.querySelector('[data-testid="hr-candidate-detail"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="hr-candidate-self-onboarding-link"]')?.textContent).toContain(
+        '/-/preboard#secret-route-level-token-999888777',
+      );
     } finally {
       await dom.teardownScopedDom();
     }
