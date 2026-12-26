@@ -3025,6 +3025,10 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
       makeDrawing({
         id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
         drawingNumber: `F-${idx + 1}`,
+        title: `Sheet ${idx + 1}`,
+        description: '',
+        currentRevision: null,
+        latestRevision: null,
         updatedAt: '2026-12-19T08:00:00.000Z',
       }),
     );
