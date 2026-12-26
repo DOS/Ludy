@@ -329,6 +329,9 @@ export const messengerChannelCreate = defineCommand({
 
     if (!input.objectType) {
       const normalizedName = input.name.trim().replace(/\s+/g, ' ').toLowerCase();
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_messenger.channel_name:${ctx.orgId}:${normalizedName}`}, 0))`.execute(
+        ctx.trx,
+      );
       const duplicate = await ctx.trx
         .selectFrom('ludy_messenger.channel')
         .select('id')

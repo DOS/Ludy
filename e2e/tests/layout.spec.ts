@@ -139,14 +139,17 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(desktopSidebar).toHaveCount(0);
 
   // Opening Create Channel <Dialog> produces 0px horizontal shift on #root and the topbar notification button.
-  const rootWidthBefore = await page.evaluate(() => document.getElementById('root')?.getBoundingClientRect().width ?? 0);
-  const notifXBefore = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
+  const measureShellGeometry = () =>
+    page.evaluate(() => ({
+      rootWidth: document.getElementById('root')?.getBoundingClientRect().width ?? 0,
+      notifX: Math.round(document.querySelector('[data-testid="topbar-notifications-link"]')?.getBoundingClientRect().x ?? -1),
+    }));
+  const beforeDialog = await measureShellGeometry();
   await page.getByTestId('messenger-create-channel-btn').click();
   await expect(page.getByTestId('messenger-create-channel-dialog')).toBeVisible();
-  const rootWidthOpen = await page.evaluate(() => document.getElementById('root')?.getBoundingClientRect().width ?? 0);
-  const notifXOpen = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
-  expect(Math.abs(rootWidthOpen - rootWidthBefore)).toBeLessThanOrEqual(0.5);
-  expect(notifXOpen).toBe(notifXBefore);
+  const duringDialog = await measureShellGeometry();
+  expect(Math.abs(duringDialog.rootWidth - beforeDialog.rootWidth)).toBeLessThanOrEqual(0.5);
+  expect(duringDialog.notifX).toBe(beforeDialog.notifX);
 
   // Modern channel naming: natural names ("BD", "Kế toán"), case-insensitive duplicate rejection, accent-insensitive search.
   await page.getByTestId('messenger-create-channel-name').fill('BD');

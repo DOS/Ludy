@@ -91,8 +91,9 @@ export function partitionChannels(channels: readonly MessengerChannelView[], que
   for (const channel of channels) {
     if (needle.length > 0) {
       const matchesName = normalizeChannelSearchText(channel.name).includes(needle);
-      const matchesSlug = channel.slug ? normalizeChannelSearchText(channel.slug).includes(needle) : false;
-      const matchesDesc = normalizeChannelSearchText(channel.description).includes(needle);
+      const matchesSlug = typeof channel.slug === 'string' ? normalizeChannelSearchText(channel.slug).includes(needle) : false;
+      const matchesDesc =
+        typeof channel.description === 'string' ? normalizeChannelSearchText(channel.description).includes(needle) : false;
       if (!matchesName && !matchesSlug && !matchesDesc) continue;
     }
     if (channel.kind === 'dm') {

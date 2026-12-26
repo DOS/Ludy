@@ -504,7 +504,7 @@ export function MessengerPage() {
   const canCreateTask = canParticipate && projectsEnabled;
   const canSaveNote = canParticipate && notesEnabled;
   const canPackageThread = canParticipate && projectsEnabled;
-  const canManageWebhooks = (role === 'owner' || role === 'admin') && activeChannel !== null && activeChannel.kind !== 'dm';
+  const canManageWebhooks = Boolean((role === 'owner' || role === 'admin') && activeChannel && activeChannel.kind !== 'dm');
   const hasChannelMenuActions = canPackageThread || canSaveNote || canManageWebhooks;
   const canSend = canParticipate && activeChannel !== null && activeChannel.archivedAt === null;
   const hasObjectFilter = Boolean(search.objectType && search.objectId);
