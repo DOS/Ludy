@@ -635,6 +635,9 @@ export const zOAuthSelectionCandidate = z.object({
   alreadyConnected: z.boolean(),
   hasPaymentMethod: z.boolean().optional(),
   billingWarning: z.enum(OAUTH_CANDIDATE_BILLING_WARNINGS).optional(),
+  // The platform gave a picture for this account: the picker loads it from the same-origin selection avatar route (#12694). The
+  // platform's own address never leaves the server.
+  hasAvatar: z.boolean().optional(),
 });
 export type OAuthSelectionCandidate = z.infer<typeof zOAuthSelectionCandidate>;
 
@@ -1191,6 +1194,8 @@ export const zEngageProposalAbout = z.object({
     'giftCard',
     'giftCardBalance',
     'giftCardExpiresAt',
+    'affiliatePartner',
+    'statementMonth',
     'lifecycleKind',
     'dueOn',
     'product',
@@ -1198,6 +1203,7 @@ export const zEngageProposalAbout = z.object({
     'checkoutPath',
     'citationState',
     'recipientMismatch',
+    'requiresDiscountApproval',
     'conversationMoved',
     'targetComment',
     'packPosts',

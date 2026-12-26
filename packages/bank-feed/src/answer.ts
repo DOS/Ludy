@@ -7,6 +7,8 @@ import type { Fetch } from './index.ts';
 export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isControl = (ch: string): boolean => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f;
 export const cleanText = (text: unknown): string => (typeof text === 'string' ? [...text].map((ch) => (isControl(ch) ? ' ' : ch)).join('').trim() : '');
+export const isPrintableAscii = (value: unknown, maxLen = 300): value is string =>
+  typeof value === 'string' && value.length >= 1 && value.length <= maxLen && /^[\x21-\x7e]+$/.test(value);
 
 // The `apiToken` of a sealed secret {"apiToken": "..."}, or null when it is malformed. It goes into a header, so it is printable ASCII.
 export function readApiToken(secret: string): string | null {
@@ -17,11 +19,11 @@ export function readApiToken(secret: string): string | null {
     return null;
   }
   const token = isRecord(value) ? value.apiToken : undefined;
-  return typeof token === 'string' && /^[\x21-\x7e]{1,300}$/.test(token) ? token : null;
+  return isPrintableAscii(token) ? token : null;
 }
 
 // The text of an answer, or null past `maxBytes` (a declared length too large is refused before reading). The body is released, not left to hold the connection.
-async function readText(response: Response, maxBytes: number): Promise<string | null> {
+export async function readText(response: Response, maxBytes: number): Promise<string | null> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
@@ -45,7 +47,7 @@ async function readText(response: Response, maxBytes: number): Promise<string | 
 }
 
 export interface GetOptions {
-  name: 'wise' | 'stripe';
+  name: 'wise' | 'stripe' | 'plaid' | 'gocardless';
   fetch: Fetch;
   url: string;
   headers: Readonly<Record<string, string>>;

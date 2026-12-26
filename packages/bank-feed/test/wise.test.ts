@@ -100,12 +100,40 @@ describe('the credential and the hosts', () => {
 });
 
 describe('accounts', () => {
-  it('lists each balance of each live profile once, with ids kept exact and no account number', async () => {
+  it('lists each balance of each live profile once, with ids kept exact, ISO currency, and no account number', async () => {
     expect(await setup().adapter.accounts(SECRET)).toEqual([
-      { externalAccountId: '101:202:USD', displayName: 'Wise USD - An Co', accountNumber: '' },
-      { externalAccountId: '101:203:EUR', displayName: 'Wise EUR - An Co', accountNumber: '' },
-      { externalAccountId: '9007199254740993:404:JPY', displayName: 'Wise JPY - Lan', accountNumber: '' },
+      { externalAccountId: '101:202:USD', displayName: 'Wise USD - An Co', accountNumber: '', currency: 'USD' },
+      { externalAccountId: '101:203:EUR', displayName: 'Wise EUR - An Co', accountNumber: '', currency: 'EUR' },
+      { externalAccountId: '9007199254740993:404:JPY', displayName: 'Wise JPY - Lan', accountNumber: '', currency: 'JPY' },
     ]);
+  });
+});
+
+describe('check (SCA connect probe, #12927)', () => {
+  it('probes one short statement window on the first active balance and succeeds when readable', async () => {
+    const { adapter, calls } = setup();
+    await adapter.check?.(SECRET);
+    expect(calls.map((c) => c.url.pathname)).toEqual([
+      '/2026Q4/profiles',
+      '/2026Q4/profiles/101/balances',
+      '/2026Q4/profiles/101/balance-statements/202/statement.json',
+    ]);
+    const statementQuery = Object.fromEntries((calls[2] as { url: URL }).url.searchParams);
+    expect(statementQuery).toMatchObject({ currency: 'USD', type: 'COMPACT', intervalEnd: NOW });
+  });
+
+  it('fails fast with credentials when statement access is closed by SCA (HTTP 403)', async () => {
+    const { adapter } = setup([], {
+      answer: (url) => (url.pathname.endsWith('/statement.json') ? new Response('{}', { status: 403 }) : undefined),
+    });
+    expect((await failure(() => adapter.check?.(SECRET))).kind).toBe('credentials');
+  });
+
+  it('fails with upstream when the statement probe returns an unexpected shape', async () => {
+    const { adapter } = setup([], {
+      answer: (url) => (url.pathname.endsWith('/statement.json') ? new Response('{}', { status: 200 }) : undefined),
+    });
+    expect((await failure(() => adapter.check?.(SECRET))).kind).toBe('upstream');
   });
 });
 
@@ -119,8 +147,8 @@ describe('pull', () => {
     const pull = await adapter.pull(SECRET, ACCOUNT, null);
     expect(pull).toEqual({
       transactions: [
-        { date: '2026-11-01', description: 'Received  money - INV 7', amount: '1234567890123456.1', balance: '1234567890123456.1', reference: 'A' },
-        { date: '2026-11-02', description: 'Sent money - INV 7', amount: '-0.3', balance: '1234567890123455.8', reference: 'B' },
+        { date: '2026-11-01', description: 'Received  money - INV 7', amount: '1234567890123456.1', balance: '1234567890123456.1', reference: 'A', currency: 'USD' },
+        { date: '2026-11-02', description: 'Sent money - INV 7', amount: '-0.3', balance: '1234567890123455.8', reference: 'B', currency: 'USD' },
       ],
       cursor: '2026-11-18T03:00:00.000Z',
       more: false,

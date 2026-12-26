@@ -351,7 +351,9 @@ suite('the company of a person and the accounting (#2438)', () => {
       // Digital gift cards, prepaid store credit wallets, and append-only balance ledger (#12629, Wave H3) reference the canonical customer party without reading party.kind in SQL.
       'ludy_crm.gift_card.party_id',
       'ludy_crm.gift_card_ledger.party_id',
-      // Customer birthday perks and consumable product reorder reminder dedupe rows (#12846, Wave I2) reference the canonical customer party (ON DELETE CASCADE) without reading party.kind in SQL.
+      // External CTV / KOC affiliate collaborator registrations (#12847, Wave I3) reference the canonical party without reading party.kind in SQL.
+      'ludy_crm.affiliate_partner.party_id',
+      // Customer birthday perks and consumable product reorder reminder dedupe rows (#12846, Wave I2) reference the canonical customer party (ON DELETE RESTRICT) without reading party.kind in SQL.
       'ludy_crm.lifecycle_reminder.party_id',
     ];
     const { rows } = await admin((c) =>

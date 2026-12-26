@@ -53,6 +53,10 @@ const MACHINERY = new Set([
   // (deleted on claim and by 10-minute sweep): reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
   'ludy_finance.payment_collection_hook',
   'ludy_finance.payment_collection_webhook_notice',
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): supplier batch payout webhook hook key (only the SHA-256 of 128 random bits, never the key) and transient signed notices waiting for worker
+  // HMAC-SHA512 verification (deleted on claim and by 10-minute sweep): reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
+  'ludy_finance.disbursement_webhook_hook',
+  'ludy_finance.disbursement_webhook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'ludy_ads.ad_token_seal',
   // #9548: definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants.
@@ -224,10 +228,10 @@ const PENDING_TABLES = new Set<string>([
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card and append-only ludy_crm.gift_card_ledger graduated to active RLS checks.
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim graduated to active RLS checks.
   // #12627 (Wave H1, graduated from Step 0 #12639): ludy_crm.quote_payment_milestone and ludy_crm.sales_order_payment_milestone graduated to active RLS checks.
-  // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partners and append-only VND commission ledger. Land before their tables.
-  'ludy_crm.affiliate_commission_ledger',
-  'ludy_crm.affiliate_partner',
+  // #12847 (Wave I3, graduated from Step 0 #12853): ludy_crm.affiliate_partner and append-only ludy_crm.affiliate_commission_ledger graduated to active RLS checks.
   // #12846 (Wave I2, graduated from Step 0 #12856): ludy_crm.lifecycle_reminder graduated to active RLS checks.
+  // #12849 (Wave I5, Step 0): opted-in contacts waiting for a sold-out mini-catalog item. Lands before its table.
+  'ludy_crm.restock_waitlist',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -239,6 +243,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_{batch,batch_item,limit_policy,webhook_event,webhook_hook,webhook_notice} graduated to active RLS checks.
   // #10370 (External Email API v1.1 Slice 3, graduated from Step 0 #10573): ludy_email.webhook_delivery and ludy_email.webhook_endpoint graduated to active MACHINERY RLS checks.
   // #9888 (Wave 5B-1, Step 0 #9895 -> Slice 1): ludy_finance.balance_confirmation_request graduated to active RLS checks.
   // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
@@ -258,13 +263,9 @@ const PENDING_TABLES = new Set<string>([
   // #10102 (Wave 5C-B1, Step 0 #10109 -> Slice 1; Refs #10099): ludy_finance.employee_advance, ludy_finance.expense_claim, and ludy_finance.expense_claim_line graduated to active RLS checks.
   // #10100 (Wave 5C-A1, Step 1; Refs #10099): ludy_finance.recurring_sales_invoice and ludy_finance.recurring_sales_invoice_run graduated to active RLS checks in Step 1.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_finance.partner_access_audit graduated to active APPEND_ONLY RLS checks.
-  // #12907 (Wave 25-0 Step 0): pre-registered Wave 25-1 (#12908 Tingee live payment collection hooks & notices), Wave 25-5 (#12904 recurring customer invoices), and Wave 25-6 (#12905 external accountant period review hub). Land before their tables.
-  'ludy_finance.payment_collection_hook',
-  'ludy_finance.payment_collection_webhook_notice',
-  'ludy_finance.period_review_query',
-  'ludy_finance.period_review_signoff',
-  'ludy_finance.recurring_invoice_generation',
-  'ludy_finance.recurring_invoice_template',
+  // #12904 (Wave 25-5): ludy_finance.recurring_invoice_template and ludy_finance.recurring_invoice_generation graduated to active RLS checks.
+  // #12905 (Wave 25-6): ludy_finance.period_review_query and ludy_finance.period_review_signoff graduated to active RLS checks.
+  // #12908 (Wave 25-1, graduated from Step 0 #12907): ludy_finance.payment_collection_hook and ludy_finance.payment_collection_webhook_notice graduated to active MACHINERY checks.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -290,6 +291,7 @@ const PENDING_TABLES = new Set<string>([
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
+  // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
@@ -340,10 +342,10 @@ const PENDING_TABLES = new Set<string>([
   // #12415 Step 0 (#12380) -> Slice 1 (Wave 40B): ludy_projects.project_subcontract and project_subcontract_cert graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
-  // #12883 (Projects Wave 43B Step 0): org-wide project equipment catalog, project equipment check-out/return log, and condition verification photos. Land before their tables.
-  'ludy_projects.project_equipment_assets',
-  'ludy_projects.project_equipment_checkouts',
-  'ludy_projects.project_equipment_photos',
+  // #12912 Step 0 (#12883) -> Slice 1 (Wave 43B): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to active RLS checks under user/system read + briefing_sealed_closed (plus #2604 project_visibility on checkouts and photos).
+  // #13006 (Projects Wave 44B Step 0): per-project drawing register and revision register under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed. Lands before their tables.
+  'ludy_projects.project_drawing_revisions',
+  'ludy_projects.project_drawings',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -363,9 +365,7 @@ const PENDING_TABLES = new Set<string>([
   // #12123 (Wave D3, Step 0): one-page campaign landing pages (/p/<slug>) and PII-free submission consent/attribution linkage. Land before their tables.
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_catalog_item graduated to active RLS checks.
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr and ludy_social.campaign_qr_scan_daily graduated to active RLS checks.
-  // #12848 (Wave I4, Step 0): unified multi-channel marketing campaign workspace and org-scoped asset links. Land before their tables.
-  'ludy_social.marketing_campaign',
-  'ludy_social.marketing_campaign_item',
+  // #12848 (Wave I4, graduated from Step 0 #12854): ludy_social.marketing_campaign and ludy_social.marketing_campaign_item graduated to active RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -636,6 +636,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_deliverable_proof', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-project visual deliverable proof headers, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_pin', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-revision visual proofing markup pins, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_revision', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-proof file revisions, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_drawing_revisions', () => 'false'], // Projects Wave 44B Step 0 (#13006); per-drawing revision register, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_drawings', () => 'false'], // Projects Wave 44B Step 0 (#13006); per-project drawing & document register, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_equipment_assets', () => 'false'], // Projects Wave 43B Step 0 (#12883); org-wide equipment, machinery & shared tool catalog, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_equipment_checkouts', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-project equipment check-out and return log, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_equipment_photos', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-checkout condition verification photos, read in user and system contexts only, agent contexts read none.
@@ -1121,6 +1123,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_deliverable_proof',
   'ludy_projects.project_deliverable_proof_pin',
   'ludy_projects.project_deliverable_proof_revision',
+  'ludy_projects.project_drawing_revisions',
+  'ludy_projects.project_drawings',
   'ludy_projects.project_equipment_checkouts',
   'ludy_projects.project_equipment_photos',
   'ludy_projects.project_expense',
@@ -1164,6 +1168,8 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_cash_advance_settlement',
   'ludy_projects.project_change_order',
   'ludy_projects.project_custom_field',
+  'ludy_projects.project_drawing_revisions',
+  'ludy_projects.project_drawings',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_handovers',
@@ -1229,6 +1235,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_deliverable_proof', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_pin', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_revision', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_drawing_revisions', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_drawings', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_equipment_checkouts', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_equipment_photos', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -2032,6 +2040,44 @@ const projectsDeliverableProofRevisionRow = (
     uploaded_by: o.owner,
   };
 };
+const projectsDrawingRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  drawing_number: `DWG-${tag().toUpperCase()}`,
+  title: `RLS matrix drawing ${tag()}`,
+  discipline: 'architectural',
+  sheet_size: 'A1',
+  scale_label: '1:100',
+  description: 'RLS matrix drawing sheet',
+  status: 'active',
+  portal_visible: 'false',
+  created_by: o.owner,
+});
+const projectsDrawingRevisionRow = (
+  o: { id: string; owner: string },
+  projectId: string,
+  drawingId: string,
+) => {
+  const id = randomUUID();
+  return {
+    org_id: o.id,
+    id,
+    project_id: projectId,
+    drawing_id: drawingId,
+    revision_code: `REV-${tag().toUpperCase()}`,
+    status: 'draft',
+    is_current: 'false',
+    storage_key: `projects/${o.id}/${id}`,
+    filename: 'drawing-rev-a.pdf',
+    mime_type: 'application/pdf',
+    byte_size: 2048,
+    sha256: hex64(),
+    change_summary: 'RLS matrix initial draft',
+    review_note: '',
+    created_by: o.owner,
+  };
+};
 const projectsEquipmentAssetRow = (o: { id: string; owner: string }) => ({
   org_id: o.id,
   id: randomUUID(),
@@ -2739,7 +2785,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'title = title' },
   },
-  // #12847 (Wave I3, Step 0): append-only external collaborator (CTV/KOC) commission ledger (accrual, clawback, settlement; NUMERIC(20,4), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  // #12847 (Wave I3, graduated from Step 0 #12853): append-only external collaborator (CTV/KOC) commission ledger (accrual, clawback, settlement; NUMERIC(20,4), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant).
   'ludy_crm.affiliate_commission_ledger': {
     make: (o) => {
       const partyId = randomUUID();
@@ -2778,7 +2824,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partner registration (single-level only, UNIQUE (org_id, party_id), UNIQUE (org_id, code_norm), NUMERIC(20,4) rate, apply_tenant_rls, REVOKE DELETE). Lands in PENDING_TABLES before its migration.
+  // #12847 (Wave I3, graduated from Step 0 #12853): external collaborator (CTV/KOC) affiliate partner registration (single-level only, UNIQUE (org_id, party_id), UNIQUE (org_id, code_norm), NUMERIC(20,4) rate, apply_tenant_rls, REVOKE DELETE).
   'ludy_crm.affiliate_partner': {
     make: (o) => {
       const partyId = randomUUID();
@@ -4044,6 +4090,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'salutation = salutation' },
+  },
+  // #12849 (Wave I5, Step 0): one opted-in contact waiting for a sold-out mini-catalog item (org_id, PRIMARY KEY (org_id, id), composite FKs, contact details only on the linked
+  // party, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.restock_waitlist': {
+    make: (o) => {
+      const page = socialLandingPageRow(o);
+      const item = randomUUID();
+      const party = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: party, name: 'RLS restock waitlist party' } },
+          { table: 'ludy_social.landing_page', values: page },
+          {
+            table: 'ludy_social.landing_page_catalog_item',
+            values: { org_id: o.id, id: item, page_id: page.id, source_kind: 'custom', display_title: 'RLS restock item', unit_price: '100000', created_by: o.owner },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, catalog_item_id: item, party_id: party, status: 'waiting', consent_version: 'v1-draft-pending-62' },
+      };
+    },
+    update: { set: 'status = status' },
   },
   // #12304 (Wave E2, graduated from Step 0 #12317): recurring CRM retainers linked to a won deal or confirmed sales order (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.retainer': {
@@ -5523,6 +5590,118 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_finance.fixed_asset', values: asset }],
         row: { org_id: o.id, id: randomUUID(), asset_id: asset.id, month: '2026-10-01', amount: '1000000', entry_id: randomUUID() },
+      };
+    },
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): approved supplier payout batch header with RESTRICTIVE le_scope on legal_entity_id (filled by b_legal_entity) and owner/admin/system write control. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_batch': {
+    update: { set: 'status = status', blindSet: "status = 'queued'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'disbursement_sandbox',
+        proposal_id: randomUUID(),
+        approved_by: o.owner,
+        approver_step_up_at: '2026-12-25T00:00:00Z',
+        total_amount: '100000.0000',
+        currency: 'VND',
+        status: 'queued',
+      },
+    }),
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): per-invoice supplier payout batch item with RESTRICTIVE le_scope on legal_entity_id, composite idempotency key, and partial live-payment unique indexes. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_batch_item': {
+    update: { set: 'status = status', blindSet: "status = 'queued'" },
+    noInsertControl: 'enforces partial unique indexes on (org_id, supplier_payment_id) and (org_id, purchase_document_id) for live items; disbursement commands and triggers govern inserts (disbursement.db.test.ts tests it)',
+    make: (o) => {
+      const account = randomUUID();
+      const hash = randomUUID().replaceAll('-', '').repeat(2);
+      const payment = randomUUID();
+      const batch = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_finance.supplier_bank_account',
+            values: { org_id: o.id, id: account, party_id: o.party, bank_name: 'RLS matrix bank', account_holder_sealed: 'crove:s1:rls-matrix-holder', number_sealed: 'crove:s1:rls-matrix', number_hash: hash, hash_key_id: 'k1', last4: '1234', created_by: o.owner },
+          },
+          {
+            table: 'ludy_finance.supplier_bank_account_change',
+            values: { org_id: o.id, id: randomUUID(), party_id: o.party, account_id: account, kind: 'added', new_number_hash: hash, changed_by: o.owner, step_up_at: '2026-12-25T00:00:00Z' },
+          },
+          {
+            table: 'ludy_finance.supplier_payment',
+            values: { org_id: o.id, id: payment, party_id: o.party, purchase_document_id: o.document, amount: '110.0000', currency: 'VND', bank_account_id: account, number_hash: hash, hash_key_id: 'k1', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z' },
+          },
+          {
+            table: 'ludy_finance.disbursement_batch',
+            values: { org_id: o.id, id: batch, provider: 'disbursement_sandbox', proposal_id: randomUUID(), approved_by: o.owner, approver_step_up_at: '2026-12-25T00:00:00Z', total_amount: '110.0000', currency: 'VND', status: 'queued' },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          batch_id: batch,
+          supplier_payment_id: payment,
+          purchase_document_id: o.document,
+          idempotency_key: `LUDY-${hex64().slice(0, 24)}`,
+          amount: '110.0000',
+          status: 'queued',
+        },
+      };
+    },
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): per-org R3 per-batch and daily VND cap policy (PRIMARY KEY (org_id, id), UNIQUE (org_id), apply_tenant_rls, RESTRICTIVE owner-only write policy). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_limit_policy': {
+    noInsertControl: 'one row per org (PRIMARY KEY (org_id, id), UNIQUE (org_id)); owners manage via R3 finance.disbursement_limit.update with fresh aal2 MFA (disbursement.db.test.ts tests it)',
+    update: { set: 'max_batch_amount_vnd = max_batch_amount_vnd' },
+    make: (o) => ({
+      setup: [],
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        max_batch_amount_vnd: '50000000.0000',
+        max_daily_amount_vnd: '100000000.0000',
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): idempotent verified disbursement webhook event log (UNIQUE (org_id, provider, external_tx_id), apply_tenant_rls, system write). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_webhook_event': {
+    noInsertControl: 'system-only write control: only the disbursement reconciliation worker writes verified webhook events via finance.disbursement.reconcile_status (disbursement.db.test.ts tests it)',
+    update: { set: 'processing_status = processing_status', blindSet: "processing_status = 'received'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'disbursement_sandbox',
+        external_tx_id: `disb-${tag()}`,
+        signature_sha512: 'a'.repeat(128),
+        processing_status: 'received',
+      },
+    }),
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): per-connection disbursement webhook hook key (SHA-256 of 128 random bits, mirrors bank_feed_hook). Definer-only, in MACHINERY; lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_webhook_hook': {
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'disbursement_tingee' };
+      return {
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
+        row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, hook_key_sha256: hex64() },
+      };
+    },
+  },
+  // #12945 (Wave 26-0 Step 0, docs/plan/tingee-disbursement.md): transient signed disbursement webhook notice parked for worker HMAC-SHA512 verification (deleted on claim and by 10-minute sweep). Definer-only, in MACHINERY; lands in PENDING_TABLES before its migration.
+  'ludy_finance.disbursement_webhook_notice': {
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'disbursement_tingee' };
+      const hook = { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, hook_key_sha256: hex64() };
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_finance.disbursement_webhook_hook', values: hook },
+        ],
+        row: { org_id: o.id, id: randomUUID(), hook_id: hook.id, request_id: randomUUID(), notice_timestamp: '20261225120000000', signature: hex64(), body: '{"clientId":"rls-matrix"}' },
       };
     },
   },
@@ -8832,6 +9011,41 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       row: { org_id: o.id, id: randomUUID(), module: 'social', feature: 'social.draft', amount: '0.001000', expires_at: '2099-01-01T00:00:00Z' },
     }),
   },
+  // #12738 (Slice 1B, Step 0): lock-serialized AI overage events written atomically with org_usage when cumulative monthly
+  // spend exceeds the commercial monthlyCap, and marked reported by the worker overage batch reporter.
+  'ludy_kernel.ai_overage_event': {
+    make: (o) => {
+      const usageId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.org_usage',
+            values: {
+              org_id: o.id,
+              id: usageId,
+              metric: 'ai_cost',
+              amount: '1.000000',
+              feature: 'social.draft',
+              module: 'social',
+              input_tokens: 10,
+              output_tokens: 5,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          usage_id: usageId,
+          billing_period: '2026-12',
+          currency: 'VND',
+          amount: '1.000000',
+          monthly_cap: '80000.000000',
+          feature: 'social.draft',
+          module: 'social',
+        },
+      };
+    },
+  },
   'ludy_kernel.ai_run': {
     make: (o) => {
       const agent = agentRow(o);
@@ -11701,6 +11915,32 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_projects.project_deliverable_proof', values: proof },
         ],
         row: projectsDeliverableProofRevisionRow(o, project.id, proof.id),
+      };
+    },
+  },
+  // Projects Wave 44B Step 0 (#13006): per-drawing revision register under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_drawing_revisions': {
+    update: { set: 'change_summary = change_summary', blindSet: "change_summary = 'RLS matrix revision updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const drawing = projectsDrawingRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_drawings', values: drawing },
+        ],
+        row: projectsDrawingRevisionRow(o, project.id, drawing.id),
+      };
+    },
+  },
+  // Projects Wave 44B Step 0 (#13006): per-project drawing & document register under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_drawings': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix drawing updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsDrawingRow(o, project.id),
       };
     },
   },
@@ -16069,6 +16309,12 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 : {}),
               ...(table === 'ludy_projects.project_equipment_checkouts' && 'checkout_number' in baseRow
                 ? { checkout_number: `EQC-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_projects.project_drawings' && 'drawing_number' in baseRow
+                ? { drawing_number: `DWG-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_projects.project_drawing_revisions' && 'revision_code' in baseRow
+                ? { revision_code: `REV-${String(++freshSeqNo).padStart(3, '0')}` }
                 : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),

@@ -232,6 +232,7 @@ describe('EnvelopeObligationsCard and Renewals tab (#3821)', () => {
     for (const id of [
       'sign-obl-counterparty',
       'sign-obl-effective-date',
+      'sign-obl-counterparty-mst',
       'sign-obl-expiry-date',
       'sign-obl-notice-days',
       'sign-obl-auto-renew',
@@ -247,7 +248,7 @@ describe('EnvelopeObligationsCard and Renewals tab (#3821)', () => {
       ...htmlVi.matchAll(/<input(?![^>]*aria-hidden="true")[^>]*id="sign-obl-[^"]+"[^>]*>/g),
       ...htmlVi.matchAll(/<select[^>]*id="sign-obl-currency"[^>]*>/g),
     ].map((match) => match[0]);
-    expect(controlTags).toHaveLength(6);
+    expect(controlTags).toHaveLength(7);
     for (const tag of controlTags) {
       expect(tag).toContain('max-md:min-h-11');
     }
@@ -350,7 +351,7 @@ describe('EnvelopeObligationsCard and Renewals tab (#3821)', () => {
       'utf8',
     );
     const jsxControls = [...cardSource.matchAll(/<(?:Input|NativeSelect)\b[\s\S]*?onChange=/g)].map((m) => m[0]);
-    expect(jsxControls).toHaveLength(8);
+    expect(jsxControls).toHaveLength(9);
     for (const control of jsxControls) {
       expect(control).toContain('max-md:min-h-11');
     }

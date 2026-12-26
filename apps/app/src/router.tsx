@@ -3,8 +3,8 @@ import './zod-jitless.ts';
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
 import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, FEEDBACK_PAGE_PATH, GIFT_CARD_PAGE_PATH, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
-import { Suspense } from 'react';
-import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
+import { Suspense, useState } from 'react';
+import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useParams, useSearch, type ErrorComponentProps, type RouteComponent } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { ensureLocaleChunksLoaded, type LocaleChunkId } from './i18n/runtime.ts';
@@ -25,6 +25,7 @@ import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
+import { peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
 import { isReservedNonOrgSlug } from './lib/org-path.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
 import { pendingInvite, rememberInvite, takeTokenFromHash } from './lib/invite.ts';
@@ -86,6 +87,7 @@ import {
 } from './lib/sign-hash.ts';
 import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boot.ts';
 import { parseClipParam, parseHighlightIdParam } from './lib/meeting-clips.ts';
+import { parseDeepLinkSeconds } from './lib/meeting-instant-search-highlight.ts';
 import { isMeetingDetailTab } from './lib/meeting-detail-tab.ts';
 import { parseMeetingReelSearch, type MeetingReelSearch } from './lib/meeting-reel.ts';
 import { parseMeetingKnowledgeSearch, type MeetingKnowledgeSearch } from './lib/meeting-knowledge-search.ts';
@@ -105,6 +107,35 @@ function lazyPage<T extends Record<string, any>, TKey extends keyof T = 'default
 }
 
 const PublishHoldBanner = lazyPage(['core', 'social'], () => import('./components/social-publish-hold.tsx'), 'PublishHoldBanner');
+const SocialOAuthResultDialog = lazyPage(['core', 'email-ads', 'social'], () => import('./components/social-oauth-result.tsx'), 'SocialOAuthResultDialog');
+
+// The result of an OAuth connection that just came back to this screen, in a dialog over it (#12694). Its code and words load only
+// when there is one, so an ordinary visit to the screen downloads neither.
+function OAuthResultHost({ slug, surface }: { slug: string; surface: OAuthSurface }) {
+  const [waiting] = useState(() => peekOAuthHandoff(slug, surface) !== null);
+  if (!waiting) return null;
+  return (
+    <Suspense fallback={null}>
+      <SocialOAuthResultDialog slug={slug} surface={surface} />
+    </Suspense>
+  );
+}
+
+// The page keeps its own preload, so pointing at its link still fetches it ahead.
+function withOAuthResult(Page: RouteComponent, surface: OAuthSurface): RouteComponent {
+  const PageWithOAuthResult: RouteComponent = () => {
+    const { slug } = useParams({ strict: false }) as { slug: string };
+    return (
+      <>
+        <Page />
+        <OAuthResultHost key={slug} slug={slug} surface={surface} />
+      </>
+    );
+  };
+  if (Page.preload) PageWithOAuthResult.preload = Page.preload;
+  return PageWithOAuthResult;
+}
+
 const AdsPage = lazyPage(['core', 'email-ads', 'finance'], () => import('./routes/ads.tsx'), 'AdsPage');
 const EmailPage = lazyPage(['core', 'email-ads', 'social'], () => import('./routes/email.tsx'), 'EmailPage');
 const MessengerPage = lazyPage(['core', 'crm'], () => import('./routes/messenger.tsx'), 'MessengerPage');
@@ -156,6 +187,7 @@ const SocialIdeasPage = lazyPage(['core', 'social'], () => import('./routes/soci
 const SocialBioPage = lazyPage(['core', 'social'], () => import('./routes/social-bio.tsx'), 'SocialBioPage');
 const SocialLandingPagesPage = lazyPage(['core', 'social'], () => import('./routes/social-landing-pages.tsx'), 'SocialLandingPagesPage');
 const SocialQrStudioPage = lazyPage(['core', 'social'], () => import('./routes/social-qr-studio.tsx'), 'SocialQrStudioPage');
+const SocialCampaignsPage = lazyPage(['core', 'social'], () => import('./routes/social-campaigns.tsx'), 'SocialCampaignsPage');
 const SocialFeedsPage = lazyPage(['core', 'social'], () => import('./routes/social-feeds.tsx'), 'SocialFeedsPage');
 const SocialListeningPage = lazyPage(['core', 'social'], () => import('./routes/social-listening.tsx'), 'SocialListeningPage');
 const SocialReviewPage = lazyPage(['public-core', 'social'], () => import('./routes/social-review.tsx'), 'SocialReviewPage');
@@ -194,6 +226,7 @@ const QuotesPage = lazyPage(['core', 'crm'], () => import('./routes/quotes.tsx')
 const SalesOrdersPage = lazyPage(['core', 'crm'], () => import('./routes/sales-orders.tsx'), 'SalesOrdersPage');
 const OrderReturnsPage = lazyPage(['core', 'crm'], () => import('./routes/order-returns.tsx'), 'OrderReturnsPage');
 const GiftCardsPage = lazyPage(['core', 'crm'], () => import('./routes/gift-cards.tsx'), 'GiftCardsPage');
+const AffiliatesPage = lazyPage(['core', 'crm'], () => import('./routes/affiliates.tsx'), 'AffiliatesPage');
 const FeedbackPage = lazyPage(['core', 'crm'], () => import('./routes/feedback.tsx'), 'FeedbackPage');
 const NotesPage = lazyPage(['core', 'meetings', 'notes', 'projects', 'sign'], () => import('./routes/notes.tsx'), 'NotesPage');
 const MyWorkPage = lazyPage(['core', 'meetings', 'notes', 'projects'], () => import('./routes/my-work.tsx'), 'MyWorkPage');
@@ -826,6 +859,17 @@ const calendarOAuthCallbackRoute = createRoute({
   component: CalendarOAuthCallbackPage,
 });
 
+// Where an Open Banking OAuth provider (GoCardless, Wave 26-2 #12947) sends the browser back.
+const bankFeedOAuthCallbackRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/bank-feed/oauth/$provider/callback',
+  beforeLoad: async ({ matches }) => {
+    requireInstalledOutside(matches);
+    await requireAuth();
+  },
+  component: lazyPage(['core', 'finance'], () => import('./routes/bank-feed-oauth.tsx'), 'BankFeedOAuthCallbackPage'),
+});
+
 // Where a meeting platform's OAuth dialog sends the browser back (Zoom, C3, #3175); the attempt remembers its org the same way.
 const meetingPlatformOAuthCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -1369,7 +1413,7 @@ const socialNewRoute = createRoute({
   }),
   component: SocialComposePage,
 });
-const socialChannelsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'channels', component: SocialChannelsPage });
+const socialChannelsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'channels', component: withOAuthResult(SocialChannelsPage, 'channels') });
 const socialImportRoute = createRoute({ getParentRoute: () => socialRoute, path: 'import', component: SocialImportPage });
 const socialSnippetsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'snippets', component: SocialSnippetsPage });
 const socialNotificationsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'notifications', component: SocialNotificationsPage });
@@ -1411,6 +1455,7 @@ const socialIdeasRoute = createRoute({ getParentRoute: () => socialRoute, path: 
 const socialBioRoute = createRoute({ getParentRoute: () => socialRoute, path: 'bio', component: SocialBioPage });
 const socialLandingPagesRoute = createRoute({ getParentRoute: () => socialRoute, path: 'landing-pages', component: SocialLandingPagesPage });
 const socialQrStudioRoute = createRoute({ getParentRoute: () => socialRoute, path: 'qr-studio', component: SocialQrStudioPage });
+const socialCampaignsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'campaigns', component: SocialCampaignsPage });
 const socialFeedsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'feeds', component: SocialFeedsPage });
 const socialListeningRoute = createRoute({ getParentRoute: () => socialRoute, path: 'listening', validateSearch: parseSocialListeningSearch, component: SocialListeningPage });
 const socialPostRoute = createRoute({ getParentRoute: () => socialRoute, path: '$id', component: SocialPostPage });
@@ -1701,6 +1746,12 @@ const giftCardsRoute = createRoute({
   path: 'gift-cards',
   component: GiftCardsPage,
 });
+// External Collaborator (CTV / KOC) Affiliate Tracking Links & Monthly Commission Statements (#12847, Wave I3).
+const affiliatesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'affiliates',
+  component: AffiliatesPage,
+});
 // CRM CSAT recovery queue & verified testimonials moderation workspace (#12508, Wave G4).
 const feedbackRoute = createRoute({
   getParentRoute: () => orgRoute,
@@ -1832,8 +1883,8 @@ const meetingDetailRoute = createRoute({
   path: 'meetings/$id',
   component: lazyPage(['core', 'crm', 'meetings', 'notes', 'projects', 'settings', 'sign'], () => import('./routes/meeting-detail.tsx'), 'MeetingDetailPage'),
   // A search hit opens the transcript at its line (L2, #2589): ?seg= the transcript line to scroll to and mark.
-  // Clip deep-links (#12057) add strict ?clip=start-end, optional UUID ?hl=, and ?tab=; only shape is validated here while access stays enforced by auth + RLS.
-  validateSearch: (search: Record<string, unknown>): { seg?: string; clip?: string; hl?: string; tab?: string } => ({ ...(typeof search.seg === 'string' && /^[0-9a-f-]{36}$/i.test(search.seg) ? { seg: search.seg.toLowerCase() } : {}), ...(typeof search.clip === 'string' && parseClipParam(search.clip) !== null ? { clip: search.clip } : {}), ...(typeof search.hl === 'string' && parseHighlightIdParam(search.hl) !== null ? { hl: search.hl.toLowerCase() } : {}), ...(typeof search.tab === 'string' && isMeetingDetailTab(search.tab) ? { tab: search.tab } : {}) }),
+  // Clip deep-links (#12057) add strict ?clip=start-end, optional UUID ?hl=, and ?tab=; instant search (#12968) adds integer ?t= (0..86400); only shape is validated here while access stays enforced by auth + RLS.
+  validateSearch: (search: Record<string, unknown>): { seg?: string; clip?: string; hl?: string; tab?: string; t?: number } => ({ ...(typeof search.seg === 'string' && /^[0-9a-f-]{36}$/i.test(search.seg) ? { seg: search.seg.toLowerCase() } : {}), ...(typeof search.clip === 'string' && parseClipParam(search.clip) !== null ? { clip: search.clip } : {}), ...(typeof search.hl === 'string' && parseHighlightIdParam(search.hl) !== null ? { hl: search.hl.toLowerCase() } : {}), ...(typeof search.tab === 'string' && isMeetingDetailTab(search.tab) ? { tab: search.tab } : {}), ...(parseDeepLinkSeconds(search.t) !== null ? { t: parseDeepLinkSeconds(search.t)! } : {}) }),
 });
 // The printable minutes of a meeting, "Xem biên bản" (Meetings A4, #3162), outside the org's frame so only the sheet reaches the paper: only what the recorder published, read by the meeting's readers.
 const meetingMinutesRoute = createRoute({
@@ -1868,7 +1919,7 @@ const messengerRoute = createRoute({
   component: MessengerPage,
 });
 const analyticsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'analytics', component: AnalyticsPage });
-const adsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads', validateSearch: parseAdsSearch, component: AdsPage });
+const adsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads', validateSearch: parseAdsSearch, component: withOAuthResult(AdsPage, 'ads') });
 // The campaign builder of the ads module (W1c, #2295): ?draft= is the draft open in the builder. An item of the Marketing group, after the figures.
 const adsCampaignsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads/campaigns', validateSearch: parseCampaignsSearch, component: AdsCampaignsPage });
 // The reports of the Engage app (#2435), the last item of its menu: ?area= is the tab shown (the conversations, the sales, the posts or the ads).
@@ -1992,11 +2043,12 @@ const routeTree = rootRoute.addChildren([
   clientsRoute,
   oauthCallbackRoute,
   calendarOAuthCallbackRoute,
+  bankFeedOAuthCallbackRoute,
   meetingPlatformOAuthCallbackRoute,
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, giftCardsRoute, feedbackRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialCampaignsRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, giftCardsRoute, affiliatesRoute, feedbackRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

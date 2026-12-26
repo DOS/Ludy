@@ -17,6 +17,11 @@ import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignCeremonyDepositCard } from '../components/sign/sign-ceremony-deposit-card.tsx';
 import { PublicInstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { CeremonyPricingTableField } from '../components/sign/ceremony-pricing-table-field.tsx';
+import {
+  CeremonyMobileFormSheet,
+  CeremonyMobileModeToggle,
+  CeremonyMobileStep2QuickBar,
+} from '../components/sign/ceremony-mobile-form-sheet.tsx';
 import { CeremonyMissingFieldsGuard } from '../components/sign/ceremony-missing-fields-guard.tsx';
 import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-preview-dialog.tsx';
 import { CeremonyDraftRestoreBanner } from '../components/sign/ceremony-draft-restore-banner.tsx';
@@ -73,6 +78,12 @@ import {
   hasCeremonySharedSummary,
   type CeremonyStepId,
 } from '../features/sign/ceremony-stepper.ts';
+import {
+  MOBILE_FORM_VIEWPORT_MAX_PX,
+  groupMobileFormFields,
+  hasMobileFormDataFields,
+  type CeremonyViewMode,
+} from '../features/sign/ceremony-mobile-form.ts';
 import {
   buildSignerPreSignChecklistState,
   getReadabilityScaleClassName,
@@ -800,6 +811,7 @@ export function SignCeremonyPage() {
   const [pdfError, setPdfError] = useState(false);
   const [pdfRendered, setPdfRendered] = useState(false);
   const [viewerRenderError, setViewerRenderError] = useState<string | null>(null);
+  const [mobileFormActiveForDwell, setMobileFormActiveForDwell] = useState(false);
   // Translated on every render, so a language switch (#8406) re-renders these errors in the new language; loadView
   // therefore needs no translator and never re-runs on a switch.
   const viewErrorText = viewError
@@ -1280,7 +1292,7 @@ export function SignCeremonyPage() {
   // Privacy-preserving per-page dwell tracking (#11285): fires only when the ceremony is unlocked & ready,
   // flushes on page change, tab hide (visibilitychange/pagehide), periodic 30s heartbeat, before submit/decline, and unmount.
   useEffect(() => {
-    if (!token || inPersonMode || viewState?.state !== 'ready' || !pdfRendered || pageNumber < 1) {
+    if (!token || inPersonMode || viewState?.state !== 'ready' || !pdfRendered || mobileFormActiveForDwell || pageNumber < 1) {
       flushEngagementRef.current = null;
       return;
     }
@@ -1337,7 +1349,7 @@ export function SignCeremonyPage() {
       window.removeEventListener('pagehide', onPageHide);
       flush(true);
     };
-  }, [token, inPersonMode, viewState?.state, pdfRendered, pageNumber]);
+  }, [token, inPersonMode, viewState?.state, pdfRendered, mobileFormActiveForDwell, pageNumber]);
 
   const readyFields = useMemo(() => (viewState?.state === 'ready' ? viewState.fields : []), [viewState]);
   const readyDocs = useMemo(
@@ -2538,6 +2550,7 @@ export function SignCeremonyPage() {
             setOverlayFieldRef={(fieldId, el) => {
               overlayFieldRefs.current[fieldId] = el;
             }}
+            onMobileFormActiveChange={setMobileFormActiveForDwell}
           />
           </>
         ) : null}
@@ -2716,6 +2729,8 @@ export interface SignCeremonyReadyViewProps {
   onValidationTriggeredChange?: ((triggered: boolean) => void) | undefined;
   setFieldCardRef?: (fieldId: string, el: HTMLDivElement | null) => void;
   setOverlayFieldRef?: (fieldId: string, el: HTMLButtonElement | null) => void;
+  viewportWidth?: number | undefined;
+  onMobileFormActiveChange?: ((active: boolean) => void) | undefined;
 }
 
 interface CeremonyInitialsSummary {
@@ -2851,6 +2866,50 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   };
 
   const isApproverCeremony = isApproverCeremonyMode(viewState);
+  const [detectedIsMobile, setDetectedIsMobile] = useState<boolean>(() => {
+    if (typeof props.viewportWidth === 'number') {
+      return props.viewportWidth > 0 && props.viewportWidth < MOBILE_FORM_VIEWPORT_MAX_PX;
+    }
+    if (typeof window === 'undefined') return false;
+    if (typeof window.matchMedia === 'function') {
+      return window.matchMedia(`(max-width: ${MOBILE_FORM_VIEWPORT_MAX_PX - 1}px)`).matches;
+    }
+    return typeof window.innerWidth === 'number' && window.innerWidth > 0
+      ? window.innerWidth < MOBILE_FORM_VIEWPORT_MAX_PX
+      : false;
+  });
+
+  useEffect(() => {
+    if (typeof props.viewportWidth === 'number') {
+      setDetectedIsMobile(props.viewportWidth > 0 && props.viewportWidth < MOBILE_FORM_VIEWPORT_MAX_PX);
+      return;
+    }
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(`(max-width: ${MOBILE_FORM_VIEWPORT_MAX_PX - 1}px)`);
+    setDetectedIsMobile(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => setDetectedIsMobile(event.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, [props.viewportWidth]);
+
+  const isMobileViewport =
+    typeof props.viewportWidth === 'number'
+      ? props.viewportWidth > 0 && props.viewportWidth < MOBILE_FORM_VIEWPORT_MAX_PX
+      : detectedIsMobile;
+  const mobileFormEligible = useMemo(
+    () => isMobileViewport && hasMobileFormDataFields(viewState.fields, isApproverCeremony),
+    [isMobileViewport, viewState.fields, isApproverCeremony],
+  );
+  const [userSelectedViewMode, setUserSelectedViewMode] = useState<CeremonyViewMode | null>(null);
+  const resolvedViewMode: CeremonyViewMode = mobileFormEligible ? (userSelectedViewMode ?? 'form') : 'pdf';
+  const mobileFormActive = mobileFormEligible && resolvedViewMode === 'form';
+  const onMobileFormActiveChange = props.onMobileFormActiveChange;
+  useEffect(() => {
+    onMobileFormActiveChange?.(mobileFormActive);
+  }, [mobileFormActive, onMobileFormActiveChange]);
   const isInPerson = Boolean(props.inPerson || viewState.inPerson);
   const canDelegateCeremony = Boolean(
     !isInPerson &&
@@ -2866,6 +2925,19 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const visibleFields = useMemo(
     () => viewState.fields.filter((field) => logicEval.visibleByFieldId[field.id] !== false),
     [viewState.fields, logicEval],
+  );
+  const mobileGroupedFields = useMemo(
+    () =>
+      mobileFormEligible
+        ? groupMobileFormFields({
+            visibleFields,
+            answers,
+            logicEval,
+            documents: packetDocuments,
+            doc1Id,
+          })
+        : null,
+    [mobileFormEligible, visibleFields, answers, logicEval, packetDocuments, doc1Id],
   );
   const requiredFieldProgress = useMemo(
     () =>
@@ -2908,6 +2980,8 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const consentCardRef = useRef<HTMLDivElement | null>(null);
   const sharedSummaryRef = useRef<HTMLDivElement | null>(null);
   const documentViewerRef = useRef<HTMLDivElement | null>(null);
+  const mobileFormSheetRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollToPdfRef = useRef(false);
   const fieldsSectionRef = useRef<HTMLDivElement | null>(null);
   const submitDockRef = useRef<HTMLDivElement | null>(null);
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -2992,24 +3066,26 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     } else {
       setUncontrolledHasStarted(true);
     }
+    const isSigTarget =
+      field.fieldType === 'signature' || field.fieldType === 'initials' || field.fieldType === 'stamp';
+    if (mobileFormActive && isSigTarget) {
+      setUserSelectedViewMode('pdf');
+    }
     setResolvedActiveFieldId(field.id);
     const fieldDoc =
       packetDocuments.find((d) => (d.id ?? null) === (field.documentId ?? doc1Id ?? null)) ?? packetDocuments[0]!;
     const fieldDocKey = fieldDoc.id ?? 'doc-1';
-    if (fieldDocKey !== resolvedDocKey || field.pageNumber !== props.pageNumber) {
+    if ((!mobileFormActive || isSigTarget) && (fieldDocKey !== resolvedDocKey || field.pageNumber !== props.pageNumber)) {
       selectDoc(fieldDocKey, field.pageNumber);
     }
-    const overlayEl = localOverlayFieldRefs.current[field.id];
+    const overlayEl = mobileFormActive ? null : localOverlayFieldRefs.current[field.id];
     const cardEl = localFieldCardRefs.current[field.id];
     if (overlayEl) {
       overlayEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     } else {
       cardEl?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     }
-    if (
-      (field.fieldType === 'signature' || field.fieldType === 'initials' || field.fieldType === 'stamp') &&
-      !isApproverCeremony
-    ) {
+    if (isSigTarget && !isApproverCeremony) {
       props.onOpenPad(field.id);
     } else {
       const inputEl = document.getElementById(
@@ -3048,6 +3124,12 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     }
     if (props.canSubmit && props.consentChecked) {
       props.onSubmit();
+      return;
+    }
+    if (mobileFormActive && props.consentChecked && !props.canSubmit) {
+      pendingScrollToPdfRef.current = true;
+      setUserSelectedViewMode('pdf');
+      setFieldNavAnnouncement(t('mobileForm.reviewPdfBeforeSubmitAnnouncement'));
       return;
     }
     setResolvedValidationTriggered(true);
@@ -3192,6 +3274,12 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     if (stepId === 'fill') {
       if (nextIncompleteField) {
         triggerGuidedJump();
+        return;
+      }
+      if (mobileFormActive && mobileFormSheetRef.current) {
+        mobileFormSheetRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        mobileFormSheetRef.current.focus?.();
+        setFieldNavAnnouncement(t('stepper.jumpedFieldsDoneAnnouncement'));
         return;
       }
       if (fieldsSectionRef.current) {
@@ -3348,6 +3436,43 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     advanceActiveFieldAfter(savedKitPlan.map((item) => item.fieldId));
     toast(t('savedKitAppliedToast', { count: String(savedKitPlan.length) }));
   };
+
+  useEffect(() => {
+    if (resolvedViewMode !== 'pdf' || !pendingScrollToPdfRef.current) return;
+    pendingScrollToPdfRef.current = false;
+    documentViewerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }, [resolvedViewMode]);
+
+  const handleProceedToPdfAndSign = () => {
+    pendingScrollToPdfRef.current = true;
+    setUserSelectedViewMode('pdf');
+    const targetSig = mobileGroupedFields?.firstUnfilledSignField ?? null;
+    if (targetSig) {
+      const fieldDoc =
+        packetDocuments.find((d) => (d.id ?? null) === (targetSig.documentId ?? doc1Id ?? null)) ??
+        packetDocuments[0]!;
+      const fieldDocKey = fieldDoc.id ?? 'doc-1';
+      if (fieldDocKey !== resolvedDocKey || targetSig.pageNumber !== props.pageNumber) {
+        selectDoc(fieldDocKey, targetSig.pageNumber);
+      }
+      setResolvedActiveFieldId(targetSig.id);
+    }
+  };
+
+  const firstUnfilledSignatureFieldId = useMemo(
+    () =>
+      visibleFields.find((f) => f.fieldType === 'signature' && f.required && !isFieldFilled(f, answers[f.id], logicEval))?.id ??
+      visibleFields.find((f) => f.fieldType === 'signature' && !isFieldFilled(f, answers[f.id], logicEval))?.id ??
+      null,
+    [visibleFields, answers, logicEval],
+  );
+  const firstUnfilledStampFieldId = useMemo(
+    () =>
+      visibleFields.find((f) => f.fieldType === 'stamp' && f.required && !isFieldFilled(f, answers[f.id], logicEval))?.id ??
+      visibleFields.find((f) => f.fieldType === 'stamp' && !isFieldFilled(f, answers[f.id], logicEval))?.id ??
+      null,
+    [visibleFields, answers, logicEval],
+  );
 
   return (
     <div
@@ -3695,7 +3820,13 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           <CounterpartySummaryBanner
             sharedSummary={viewState.sharedSummary}
             pageCount={packetDocuments[0]?.pageCount ?? viewState.pageCount}
-            onJumpToPage={(page) => jumpToCounterpartySummaryPage(selectDoc, doc1Id, page)}
+            onJumpToPage={(page) => {
+              if (mobileFormActive) {
+                pendingScrollToPdfRef.current = true;
+                setUserSelectedViewMode('pdf');
+              }
+              jumpToCounterpartySummaryPage(selectDoc, doc1Id, page);
+            }}
           />
         </div>
       ) : null}
@@ -3709,6 +3840,70 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
       {props.loadingPdf ? <ListSkeleton rows={3} /> : null}
       {props.pdfError ? <ErrorText>{props.pdfError}</ErrorText> : null}
+
+      {mobileFormEligible ? (
+        <CeremonyMobileModeToggle
+          mode={resolvedViewMode}
+          onModeChange={(nextMode) => {
+            if (nextMode === 'pdf') {
+              pendingScrollToPdfRef.current = true;
+            }
+            setUserSelectedViewMode(nextMode);
+          }}
+        />
+      ) : null}
+
+      {mobileFormActive && mobileGroupedFields ? (
+        <CeremonyMobileFormSheet
+          sheetRef={(el) => {
+            mobileFormSheetRef.current = el;
+          }}
+          viewState={viewState}
+          grouped={mobileGroupedFields}
+          answers={answers}
+          logicEval={logicEval}
+          activeFieldId={resolvedActiveFieldId}
+          validationTriggered={resolvedValidationTriggered}
+          missingReasonByFieldId={missingReasonByFieldId}
+          uploadingFieldIds={props.uploadingFieldIds}
+          attachmentErrors={props.attachmentErrors}
+          attachmentPreviews={props.attachmentPreviews}
+          imageErrors={imageErrors}
+          imageProcessingId={imageProcessingId}
+          ctaBrandClassName={submitCtaBrand.className}
+          ctaBrandStyle={submitCtaBrand.style}
+          onActiveFieldChange={setResolvedActiveFieldId}
+          onUpdateAnswer={props.onUpdateAnswer}
+          onAdvanceField={advanceActiveFieldAfter}
+          onUploadAttachment={props.onUploadAttachment}
+          onInlineImagePick={(fieldId, file) => void handleInlineImagePick(fieldId, file)}
+          onClearImageError={(fieldId) => setImageErrors((prev) => ({ ...prev, [fieldId]: null }))}
+          onProceedToPdfAndSign={handleProceedToPdfAndSign}
+          setFieldCardRef={(fieldId, el) => {
+            localFieldCardRefs.current[fieldId] = el;
+            props.setFieldCardRef?.(fieldId, el);
+          }}
+        />
+      ) : (
+      <>
+      {mobileFormEligible && resolvedViewMode === 'pdf' ? (
+        <CeremonyMobileStep2QuickBar
+          hasSavedKit={savedKitPlan.length > 0}
+          onApplySavedKit={handleApplySavedKit}
+          unfilledSignatureFieldId={firstUnfilledSignatureFieldId}
+          unfilledInitialsCount={initialsSummary.unfilledFieldIds.length}
+          canApplyRemainingInitials={Boolean(
+            initialsSummary.sourceAnswer?.signaturePngDataUrl && initialsSummary.unfilledFieldIds.length > 0,
+          )}
+          firstUnfilledInitialsFieldId={initialsSummary.unfilledFieldIds[0] ?? null}
+          unfilledStampFieldId={firstUnfilledStampFieldId}
+          onOpenPad={(fieldId) => props.onOpenPad(fieldId)}
+          onApplyRemainingInitials={handleApplyRemainingInitials}
+          onBackToForm={() => setUserSelectedViewMode('form')}
+          ctaBrandClassName={submitCtaBrand.className}
+          ctaBrandStyle={submitCtaBrand.style}
+        />
+      ) : null}
 
       {packetDocuments.length > 1 ? (
         <SignPacketTabs
@@ -4740,6 +4935,8 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         </Card>
         </div>
       ) : null}
+      </>
+      )}
 
       {!isApproverCeremony ? (
         <CeremonyMissingFieldsGuard
@@ -4885,6 +5082,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         isApproverCeremony={isApproverCeremony}
         onJumpToPage={(page) => {
           setMobileTermsOpen(false);
+          if (mobileFormActive) {
+            pendingScrollToPdfRef.current = true;
+            setUserSelectedViewMode('pdf');
+          }
           jumpToCounterpartySummaryPage(selectDoc, doc1Id, page);
         }}
       />

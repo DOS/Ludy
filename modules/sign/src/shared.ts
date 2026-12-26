@@ -1189,6 +1189,21 @@ export function serializeFieldValidation(
   return JSON.stringify(normalized);
 }
 
+// An envelope of a quote puts it before the customer as a send does, so a draft discounted above the org's threshold waits for an owner's or an admin's approval here too (#11936). The CRM
+// answers where the draft stands (null: nothing to hold). `userId` is the member the envelope goes out for: a scheduled send runs as the system, with the role that member has now. Answers the discount facts the send's audit keeps.
+export async function assertQuoteDiscountApproved(ctx: CommandContext, quoteId: string, userId: string): Promise<Record<string, string | boolean>> {
+  const discount = await ctx.query<{ percent: string; thresholdPercent: string; state: string } | null>('crm.quote.discount_check', { quoteId });
+  if (discount.status !== 'ok' || !discount.value) return {};
+  const facts = { discountPercent: discount.value.percent, discountThresholdPercent: discount.value.thresholdPercent, discountApproved: discount.value.state === 'approved' };
+  if (facts.discountApproved) return facts;
+  const role =
+    ctx.actor.type === 'user'
+      ? ctx.role
+      : (await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('role').where('org_id', '=', ctx.orgId).where('user_id', '=', userId).executeTakeFirst())?.role;
+  if (role === 'owner' || role === 'admin') return facts;
+  throw new DomainError('QUOTE_DISCOUNT_APPROVAL_REQUIRED', 403, 'Giảm giá của báo giá vượt ngưỡng; cần chủ sở hữu hoặc quản trị viên duyệt trước khi gửi');
+}
+
 export async function sendDraftEnvelope(
   ctx: CommandContext,
   input: {
@@ -1197,6 +1212,7 @@ export async function sendDraftEnvelope(
       title: string;
       subject: string | null;
       source_kind?: string | undefined;
+      source_id?: string | null | undefined;
       created_by?: string | null | undefined;
       routing_mode: string;
       inspect_status: string;
@@ -1238,6 +1254,21 @@ export async function sendDraftEnvelope(
   links: IssuedSigningLink[];
 }> {
   const { envelope: row, signers, fields, userId } = input;
+  let discountFacts: Record<string, string | boolean> = {};
+  if (row.source_kind === 'crm_quote') {
+    const sourceId =
+      row.source_id !== undefined
+        ? row.source_id
+        : (
+            await ctx.trx
+              .selectFrom('ludy_sign.envelope')
+              .select('source_id')
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', row.id)
+              .executeTakeFirst()
+          )?.source_id ?? null;
+    if (sourceId) discountFacts = await assertQuoteDiscountApproved(ctx, sourceId, userId);
+  }
   if (row.inspect_status !== 'passed' || row.page_count === null) {
     throw new DomainError('SIGN_DOCUMENT_NOT_INSPECTED', 409, 'Document must pass PDF inspection before sending');
   }
@@ -1574,6 +1605,7 @@ export async function sendDraftEnvelope(
     envelopeId: row.id,
     routingMode: row.routing_mode,
     mintedCount: links.length,
+    ...discountFacts,
     ...(depositFreeze.frozen
       ? {
           depositMemoToken: depositFreeze.memoToken,

@@ -42,6 +42,8 @@ export interface LudyAnalyticsSchema {
 
 export interface LudyCrmSchema {
   'ludy_crm.activity_log': CrmActivityLogTable;
+  'ludy_crm.affiliate_commission_ledger': CrmAffiliateCommissionLedgerTable;
+  'ludy_crm.affiliate_partner': CrmAffiliatePartnerTable;
   'ludy_crm.attribution_touch': CrmAttributionTouchTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_feed': CrmBookingFeedTable;
@@ -159,6 +161,10 @@ export interface LudyFinanceSchema {
   'ludy_finance.collection_setting': FinanceCollectionSettingTable;
   'ludy_finance.customer_collection': FinanceCustomerCollectionTable;
   'ludy_finance.depreciation_line': FinanceDepreciationLineTable;
+  'ludy_finance.disbursement_batch': FinanceDisbursementBatchTable;
+  'ludy_finance.disbursement_batch_item': FinanceDisbursementBatchItemTable;
+  'ludy_finance.disbursement_limit_policy': FinanceDisbursementLimitPolicyTable;
+  'ludy_finance.disbursement_webhook_event': FinanceDisbursementWebhookEventTable;
   'ludy_finance.document_request': FinanceDocumentRequestTable;
   'ludy_finance.document_request_item': FinanceDocumentRequestItemTable;
   'ludy_finance.einvoice_connection': FinanceEinvoiceConnectionTable;
@@ -217,6 +223,8 @@ export interface LudyFinanceSchema {
   'ludy_finance.period_balance_delta': FinancePeriodBalanceDeltaTable;
   'ludy_finance.period_carry_forward': FinancePeriodCarryForwardTable;
   'ludy_finance.period_lock': FinancePeriodLockTable;
+  'ludy_finance.period_review_query': FinancePeriodReviewQueryTable;
+  'ludy_finance.period_review_signoff': FinancePeriodReviewSignoffTable;
   'ludy_finance.portal_invoice_list': FinancePortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': FinancePortalInvoiceRowTable;
   'ludy_finance.purchase_document': FinancePurchaseDocumentTable;
@@ -225,6 +233,8 @@ export interface LudyFinanceSchema {
   'ludy_finance.purchase_tax_rate': FinancePurchaseTaxRateTable;
   'ludy_finance.recurring_expense_generation': FinanceRecurringExpenseGenerationTable;
   'ludy_finance.recurring_expense_template': FinanceRecurringExpenseTemplateTable;
+  'ludy_finance.recurring_invoice_generation': FinanceRecurringInvoiceGenerationTable;
+  'ludy_finance.recurring_invoice_template': FinanceRecurringInvoiceTemplateTable;
   'ludy_finance.recurring_sales_invoice': FinanceRecurringSalesInvoiceTable;
   'ludy_finance.recurring_sales_invoice_run': FinanceRecurringSalesInvoiceRunTable;
   'ludy_finance.stock_alias': FinanceStockAliasTable;
@@ -343,6 +353,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.agent_template': KernelAgentTemplateTable;
   'ludy_kernel.agent_wakeup': KernelAgentWakeupTable;
   'ludy_kernel.ai_budget_reservation': KernelAiBudgetReservationTable;
+  'ludy_kernel.ai_overage_event': KernelAiOverageEventTable;
   'ludy_kernel.ai_run': KernelAiRunTable;
   'ludy_kernel.ai_step': KernelAiStepTable;
   'ludy_kernel.approval_preset': KernelApprovalPresetTable;
@@ -543,6 +554,9 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_deliverable_proof': ProjectsProjectDeliverableProofTable;
   'ludy_projects.project_deliverable_proof_pin': ProjectsProjectDeliverableProofPinTable;
   'ludy_projects.project_deliverable_proof_revision': ProjectsProjectDeliverableProofRevisionTable;
+  'ludy_projects.project_equipment_assets': ProjectsProjectEquipmentAssetsTable;
+  'ludy_projects.project_equipment_checkouts': ProjectsProjectEquipmentCheckoutsTable;
+  'ludy_projects.project_equipment_photos': ProjectsProjectEquipmentPhotosTable;
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_goal_link': ProjectsProjectGoalLinkTable;
@@ -658,6 +672,8 @@ export interface LudySocialSchema {
   'ludy_social.link_preview': SocialLinkPreviewTable;
   'ludy_social.listening_item': SocialListeningItemTable;
   'ludy_social.listening_source': SocialListeningSourceTable;
+  'ludy_social.marketing_campaign': SocialMarketingCampaignTable;
+  'ludy_social.marketing_campaign_item': SocialMarketingCampaignItemTable;
   'ludy_social.media_archive': SocialMediaArchiveTable;
   'ludy_social.media_attribution': SocialMediaAttributionTable;
   'ludy_social.media_tag': SocialMediaTagTable;
@@ -1132,6 +1148,50 @@ export interface CrmActivityLogTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_crm.affiliate_commission_ledger */
+export interface CrmAffiliateCommissionLedgerTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  affiliate_partner_id: ColumnType<string, string, NotGranted>;
+  statement_month: ColumnType<string, string, NotGranted>;
+  entry_kind: ColumnType<string, string, NotGranted>;
+  amount: ColumnType<string, string, NotGranted>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
+  order_net_base: ColumnType<string | null, string | null, NotGranted>;
+  rate_kind: ColumnType<string | null, string | null, NotGranted>;
+  rate_value: ColumnType<string | null, string | null, NotGranted>;
+  sales_order_id: ColumnType<string | null, string | null, NotGranted>;
+  order_return_claim_id: ColumnType<string | null, string | null, NotGranted>;
+  source_ledger_id: ColumnType<string | null, string | null, NotGranted>;
+  payout_ref: ColumnType<string | null, string | null, NotGranted>;
+  finance_handoff_note: ColumnType<string | null, string | null, NotGranted>;
+  note: ColumnType<string | null, string | null, NotGranted>;
+  actor_user_id: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_crm.affiliate_partner */
+export interface CrmAffiliatePartnerTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  code: string;
+  code_norm: string;
+  rate_kind: string;
+  rate_value: string;
+  currency: Generated<string>;
+  status: Generated<string>;
+  default_landing_slug: string | null;
+  campaign_qr_code: string | null;
+  note: string | null;
+  finance_handoff_note: string | null;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.attribution_touch */
@@ -2211,6 +2271,7 @@ export interface CrmQuoteSettingTable {
   email: string | null;
   bank_note: string | null;
   logo_file_id: string | null;
+  discount_approval_threshold_pct: string | null;
 }
 
 /** ludy_crm.quote */
@@ -2287,6 +2348,14 @@ export interface CrmQuoteTable {
   gift_card_id: string | null;
   gift_card_code: string | null;
   gift_card_applied_amount: Generated<string>;
+  discount_requested_version: number | null;
+  discount_requested_by: string | null;
+  discount_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  discount_approved_version: number | null;
+  discount_approved_by: string | null;
+  discount_approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  discount_approved_pct: string | null;
+  discount_approved_digest: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.referral_conversion */
@@ -2570,6 +2639,8 @@ export interface CrmSalesOrderTable {
   gift_card_id: string | null;
   gift_card_code: string | null;
   gift_card_applied_amount: Generated<string>;
+  affiliate_partner_id: string | null;
+  affiliate_code: string | null;
 }
 
 /** ludy_crm.sales_target */
@@ -3185,6 +3256,7 @@ export interface FinanceBankFeedListedAccountTable {
   display_name: string;
   listed_at: ColumnType<Date, Date | string | undefined, Date | string>;
   account_number: string | null;
+  currency: string | null;
 }
 
 /** ludy_finance.bank_line */
@@ -3445,6 +3517,71 @@ export interface FinanceDepreciationLineTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
   generation: ColumnType<number, number | undefined, NotGranted>;
+}
+
+/** ludy_finance.disbursement_batch_item */
+export interface FinanceDisbursementBatchItemTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  batch_id: string;
+  supplier_payment_id: string;
+  purchase_document_id: string;
+  idempotency_key: string;
+  amount: string;
+  status: Generated<string>;
+  cap_date: string | null;
+  submitting_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  dispatched_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  provider_tx_id: string | null;
+  provider_code: string | null;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  voucher_proposal_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.disbursement_batch */
+export interface FinanceDisbursementBatchTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  provider: string;
+  proposal_id: string;
+  approved_by: string | null;
+  approver_step_up_at: ColumnType<Date, Date | string, Date | string>;
+  total_amount: string;
+  currency: Generated<string>;
+  hold_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status: Generated<string>;
+  cancelled_by: string | null;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancel_reason: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.disbursement_limit_policy */
+export interface FinanceDisbursementLimitPolicyTable {
+  org_id: string;
+  id: Generated<string>;
+  max_batch_amount_vnd: Generated<string>;
+  max_daily_amount_vnd: Generated<string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.disbursement_webhook_event */
+export interface FinanceDisbursementWebhookEventTable {
+  org_id: string;
+  id: Generated<string>;
+  provider: string;
+  external_tx_id: string;
+  signature_sha512: string;
+  processing_status: Generated<string>;
+  proposal_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.document_request_item */
@@ -4365,6 +4502,8 @@ export interface FinancePaymentCollectionIntentTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   legal_entity_id: string;
   paid_amount: Generated<string>;
+  dispatch_status: Generated<string>;
+  dispatch_error: string | null;
 }
 
 /** ludy_finance.payment_collection_webhook_event */
@@ -4447,6 +4586,40 @@ export interface FinancePeriodLockTable {
   updated_by: ColumnType<string | null, NotGranted, NotGranted>;
   updated_at: ColumnType<Date, NotGranted, NotGranted>;
   legal_entity_id: ColumnType<string, NotGranted, NotGranted>;
+}
+
+/** ludy_finance.period_review_query */
+export interface FinancePeriodReviewQueryTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period_ym: ColumnType<string, string, NotGranted>;
+  voucher_id: ColumnType<string | null, string | null, NotGranted>;
+  bank_line_id: ColumnType<string | null, string | null, NotGranted>;
+  status: Generated<string>;
+  subject: ColumnType<string, string, NotGranted>;
+  question: ColumnType<string | null, string | null, NotGranted>;
+  replies: ColumnType<unknown, string | undefined, string>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  resolved_by: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_finance.period_review_signoff */
+export interface FinancePeriodReviewSignoffTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period_ym: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  reviewer_user_id: string;
+  reviewer_role: string | null;
+  notes: string | null;
+  signed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.portal_invoice_list */
@@ -4600,6 +4773,37 @@ export interface FinanceRecurringExpenseTemplateTable {
   expense_account: string;
   cash_account: string;
   day_of_month: number;
+  active: Generated<boolean>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.recurring_invoice_generation */
+export interface FinanceRecurringInvoiceGenerationTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  template_id: ColumnType<string | null, string | null, NotGranted>;
+  period_ym: ColumnType<string, string, NotGranted>;
+  einvoice_draft_id: ColumnType<string | null, string | null, NotGranted>;
+  payment_collection_intent_id: ColumnType<string | null, string | null, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.recurring_invoice_template */
+export interface FinanceRecurringInvoiceTemplateTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  party_id: string;
+  label: string;
+  frequency: string;
+  day_of_month: number;
+  currency: Generated<string>;
+  lines_json: ColumnType<unknown, string, string>;
+  auto_payment_link: Generated<boolean>;
   active: Generated<boolean>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
@@ -5006,6 +5210,8 @@ export interface FinanceVirtualAccountAssignmentTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   legal_entity_id: string;
+  dispatch_status: Generated<string>;
+  dispatch_error: string | null;
 }
 
 /** ludy_hr.approval_delegation */
@@ -7002,6 +7208,25 @@ export interface KernelAiBudgetReservationTable {
   amount: ColumnType<string, string, NotGranted>;
   expires_at: ColumnType<Date, Date | string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_kernel.ai_overage_event */
+export interface KernelAiOverageEventTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  usage_id: ColumnType<string, string, NotGranted>;
+  billing_period: ColumnType<string, string, NotGranted>;
+  currency: ColumnType<string, string, NotGranted>;
+  amount: ColumnType<string, string, NotGranted>;
+  monthly_cap: ColumnType<string, string, NotGranted>;
+  feature: ColumnType<string, string, NotGranted>;
+  module: ColumnType<string, string, NotGranted>;
+  reported_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  attempts: Generated<number>;
+  next_attempt_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  last_error: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.ai_run */
@@ -10168,6 +10393,70 @@ export interface ProjectsProjectDeliverableProofTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_equipment_assets */
+export interface ProjectsProjectEquipmentAssetsTable {
+  org_id: string;
+  id: Generated<string>;
+  code: string;
+  name: string;
+  category: Generated<string>;
+  ownership_kind: Generated<string>;
+  serial_number: Generated<string>;
+  vendor_name: Generated<string>;
+  daily_rental_rate: Generated<string>;
+  currency: Generated<string>;
+  status: Generated<string>;
+  notes: Generated<string>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_equipment_checkouts */
+export interface ProjectsProjectEquipmentCheckoutsTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  asset_id: string;
+  checkout_number: string;
+  status: Generated<string>;
+  custodian_member_id: string | null;
+  custodian_name: Generated<string>;
+  checked_out_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expected_return_date: string | null;
+  returned_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  checkout_condition: Generated<string>;
+  return_condition: string | null;
+  daily_rental_rate: Generated<string>;
+  currency: Generated<string>;
+  rental_days: Generated<number>;
+  rental_total: Generated<string>;
+  expense_id: string | null;
+  checkout_note: Generated<string>;
+  return_note: Generated<string>;
+  tainted: Generated<boolean>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_equipment_photos */
+export interface ProjectsProjectEquipmentPhotosTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  checkout_id: string;
+  kind: Generated<string>;
+  storage_key: string;
+  filename: Generated<string>;
+  mime_type: string;
+  byte_size: number;
+  sha256: string;
+  caption: Generated<string>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_expense */
 export interface ProjectsProjectExpenseTable {
   org_id: string;
@@ -11421,6 +11710,7 @@ export interface SignEnvelopeObligationTable {
   next_pending_due_date: string | null;
   superseded_by_envelope_id: string | null;
   superseded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  counterparty_tax_code: string | null;
 }
 
 /** ludy_sign.envelope_page_text */
@@ -12075,6 +12365,7 @@ export interface SocialCampaignQrTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  affiliate_code: string | null;
 }
 
 /** ludy_social.channel_option */
@@ -12418,6 +12709,38 @@ export interface SocialListeningSourceTable {
   last_event_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_error: string | null;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_social.marketing_campaign_item */
+export interface SocialMarketingCampaignItemTable {
+  org_id: string;
+  id: Generated<string>;
+  campaign_id: string;
+  asset_kind: string;
+  asset_id: string;
+  asset_label: string | null;
+  linked_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_social.marketing_campaign */
+export interface SocialMarketingCampaignTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  status: Generated<string>;
+  occasion_preset: string | null;
+  utm_campaign: string;
+  goal_summary: string | null;
+  starts_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ends_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  budget_amount: string | null;
+  currency: Generated<string>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: string;
   updated_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;

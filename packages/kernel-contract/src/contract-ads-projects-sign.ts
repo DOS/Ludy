@@ -101,6 +101,30 @@ import {
   zProjectPunchListSummaryResult,
 } from './projects-punch-handover.ts';
 import {
+  zProjectEquipmentAssetCreateInput,
+  zProjectEquipmentAssetDeleteInput,
+  zProjectEquipmentAssetDeleteResult,
+  zProjectEquipmentAssetDetail,
+  zProjectEquipmentAssetGetInput,
+  zProjectEquipmentAssetListInput,
+  zProjectEquipmentAssetListResult,
+  zProjectEquipmentAssetMutateResult,
+  zProjectEquipmentAssetUpdateInput,
+  zProjectEquipmentCheckoutCancelInput,
+  zProjectEquipmentCheckoutCreateInput,
+  zProjectEquipmentCheckoutDetail,
+  zProjectEquipmentCheckoutGetInput,
+  zProjectEquipmentCheckoutListInput,
+  zProjectEquipmentCheckoutListResult,
+  zProjectEquipmentCheckoutMutateResult,
+  zProjectEquipmentCheckoutReturnInput,
+  zProjectEquipmentCheckoutSummaryInput,
+  zProjectEquipmentCheckoutSummaryResult,
+  zProjectEquipmentCheckoutUpdateInput,
+  zProjectEquipmentPhotoDeleteInput,
+  zProjectEquipmentPhotoDeleteResult,
+} from './projects-equipment.ts';
+import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
   zProjectMessengerThreadActionsInput,
@@ -275,6 +299,12 @@ import {
   zProjectPunchHandoverApplyProposalInput,
   zProjectPunchHandoverApplyProposalResult,
 } from './projects-punch-handover-advisor.ts';
+import {
+  zProjectEquipmentAdvisorAnalyzeInput,
+  zProjectEquipmentAdvisorResult,
+  zProjectEquipmentApplyProposalInput,
+  zProjectEquipmentApplyProposalResult,
+} from './projects-equipment-advisor.ts';
 import {
   zProjectSubcontractAdvisorInput,
   zProjectSubcontractAdvisorResult,
@@ -2766,6 +2796,49 @@ export const projectsContract = {
     applyProposal: oc
       .input(zProjectPunchHandoverApplyProposalInput.extend({ idempotencyKey: zId }))
       .output(zProjectPunchHandoverApplyProposalResult),
+  },
+  equipmentAssets: {
+    list: oc.input(zProjectEquipmentAssetListInput).output(zProjectEquipmentAssetListResult),
+    get: oc.input(zProjectEquipmentAssetGetInput).output(zProjectEquipmentAssetDetail),
+    create: oc
+      .input(zProjectEquipmentAssetCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectEquipmentAssetMutateResult),
+    update: oc
+      .input(zProjectEquipmentAssetUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectEquipmentAssetMutateResult),
+    delete: oc
+      .input(zProjectEquipmentAssetDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectEquipmentAssetDeleteResult),
+  },
+  equipmentCheckouts: {
+    list: oc.input(zProjectEquipmentCheckoutListInput).output(zProjectEquipmentCheckoutListResult),
+    get: oc.input(zProjectEquipmentCheckoutGetInput).output(zProjectEquipmentCheckoutDetail),
+    summary: oc
+      .input(zProjectEquipmentCheckoutSummaryInput)
+      .output(zProjectEquipmentCheckoutSummaryResult),
+    create: oc
+      .input(zProjectEquipmentCheckoutCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectEquipmentCheckoutMutateResult),
+    update: oc
+      .input(zProjectEquipmentCheckoutUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectEquipmentCheckoutMutateResult),
+    returnCheckout: oc
+      .input(zProjectEquipmentCheckoutReturnInput.extend({ idempotencyKey: zId }))
+      .output(zProjectEquipmentCheckoutMutateResult),
+    cancel: oc
+      .input(zProjectEquipmentCheckoutCancelInput.extend({ idempotencyKey: zId }))
+      .output(zProjectEquipmentCheckoutMutateResult),
+    deletePhoto: oc
+      .input(zProjectEquipmentPhotoDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectEquipmentPhotoDeleteResult),
+  },
+  equipmentAdvisor: {
+    analyze: oc
+      .input(zProjectEquipmentAdvisorAnalyzeInput)
+      .output(zProjectEquipmentAdvisorResult),
+    applyProposal: oc
+      .input(zProjectEquipmentApplyProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectEquipmentApplyProposalResult),
   },
   costControl: {
     summary: oc

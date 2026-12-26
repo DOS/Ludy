@@ -570,6 +570,7 @@ type SentState = { link: QuoteLinkCreated | null; mailed: string | null };
 export function QuoteEditor({
   quote,
   canEdit,
+  canManage,
   sent,
   onSent,
   onClose,
@@ -587,6 +588,7 @@ export function QuoteEditor({
 }: {
   quote: Quote;
   canEdit: boolean;
+  canManage?: boolean | undefined;
   sent: SentState | null;
   onSent: (done: SentState) => void;
   onClose: () => void;
@@ -1856,7 +1858,7 @@ export function QuoteEditor({
             {!readOnly && !sent && meetingsInstalled() && (
               <QuoteMinutesCheck key={`${quote.id}-${quote.version}`} quoteId={quote.id} quoteVersion={quote.version} dirty={dirty} />
             )}
-            {!readOnly && !sent && <QuoteSendPanel quote={quote} dirty={dirty} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
+            {!readOnly && !sent && <QuoteSendPanel quote={quote} dirty={dirty} canManage={canManage ?? false} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
             {!isDraft && <QuoteLinks quote={quote} canEdit={canEdit} />}
           </div>
         </div>
@@ -2354,7 +2356,12 @@ export function DealQuotes({
     }
     return recentAcceptedOrders[quoteId];
   };
-  const opened = useQuery({ ...orpc.crm.quotes.get.queryOptions({ input: { quoteId: openId ?? '' } }), enabled: openId !== null });
+  const opened = useQuery({
+    ...orpc.crm.quotes.get.queryOptions({ input: { quoteId: openId ?? '' } }),
+    enabled: openId !== null,
+    // While a member waits for a discount approval (#11936) the answer comes from someone else's screen; the editor is keyed by version, so unsaved text stays.
+    refetchInterval: (query) => (!canManage && query.state.data?.discountApproval?.state === 'requested' ? 30_000 : false),
+  });
   const create = useMutation(
     orpc.crm.quotes.save.mutationOptions({
       onSuccess: (quote) => {
@@ -2498,6 +2505,7 @@ export function DealQuotes({
             key={`${opened.data.id}:${opened.data.version}`}
             quote={opened.data}
             canEdit={canEdit}
+            canManage={canManage}
             sent={sentFor?.quoteId === opened.data.id ? sentFor : null}
             fallbackCurrency={dealCurrency}
             orgBaseCurrency={org.data?.baseCurrency}

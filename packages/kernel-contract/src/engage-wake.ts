@@ -38,6 +38,7 @@ export const ENGAGE_WAKE_READ_NAMES = [
   'crm.wake.service_packs',
   'crm.wake.group_sessions',
   'crm.wake.gift_cards',
+  'crm.wake.affiliates',
   'crm.wake.lifecycle_due',
   'crm.wake.csat_low',
   'crm.wake.order_milestones',
@@ -621,6 +622,22 @@ export const zEngageWakeOrderMilestones = z.strictObject({
 });
 export type EngageWakeOrderMilestones = z.infer<typeof zEngageWakeOrderMilestones>;
 
+export const zEngageWakeAffiliateSettlements = z.strictObject({
+  due: z
+    .array(
+      z.strictObject({
+        affiliatePartnerId: zId,
+        partyId: zId,
+        periodStart: z.string().regex(/^\d{4}-\d{2}-01$/),
+        netPayable: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+        clawbackFlag: z.enum(['none', 'present']),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeAffiliateSettlements = z.infer<typeof zEngageWakeAffiliateSettlements>;
+
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
 
@@ -661,6 +678,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.pack_low_or_expiring', scope: 'ludy.engage.write' },
   { type: 'engage.session_waitlist_opening', scope: 'ludy.engage.write' },
   { type: 'engage.gift_card_expiring', scope: 'ludy.engage.write' },
+  { type: 'engage.affiliate_settlement_due', scope: 'ludy.engage.write' },
   { type: 'engage.customer_lifecycle_due', scope: 'ludy.engage.write' },
   { type: 'engage.csat_low_received', scope: 'ludy.engage.write' },
   { type: 'engage.order_return_claim_received', scope: 'ludy.engage.write' },

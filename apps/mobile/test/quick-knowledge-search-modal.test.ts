@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionState } from '../src/auth/session.ts';
 import type { CachedMeetingsSnapshot } from '../src/screens/meetings/cache.ts';
 import { getMobileHubSmartViewsCopy } from '../src/screens/meetings/hub-smart-views-model.ts';
+import { getMobileInstantSearchCopy } from '../src/screens/meetings/instant-search-model.ts';
 import type {
   DecisionRegisterRow,
   MeetingActionItem,
@@ -352,6 +353,24 @@ function findByType(tree: ReactNode, type: unknown): ReactElement[] {
   return collectElements(tree).filter((el) => el.type === type);
 }
 
+function flattenTextNode(node: unknown): string | null {
+  if (typeof node === 'string') return node;
+  if (Array.isArray(node)) {
+    const parts = node
+      .map((child) => {
+        if (typeof child === 'string') return child;
+        if (isValidElement(child)) {
+          const cp = child.props as { children?: unknown };
+          return flattenTextNode(cp.children) ?? '';
+        }
+        return '';
+      })
+      .join('');
+    return parts.length > 0 ? parts : null;
+  }
+  return null;
+}
+
 function findTexts(tree: ReactNode): string[] {
   return [
     ...findByType(tree, stubs.Text),
@@ -360,7 +379,8 @@ function findTexts(tree: ReactNode): string[] {
   ]
     .map((el) => {
       const p = el.props as { children?: unknown; label?: unknown };
-      if (typeof p.children === 'string') return p.children;
+      const flattened = flattenTextNode(p.children);
+      if (flattened !== null) return flattened;
       if (typeof p.label === 'string') return p.label;
       return null;
     })
@@ -497,6 +517,7 @@ function notifySessionListeners() {
 
 describe('QuickKnowledgeSearchModal (#12576)', () => {
   const copy = getMobileHubSmartViewsCopy('vi');
+  const instantCopy = getMobileInstantSearchCopy('vi');
 
   beforeEach(() => {
     resetHarness();
@@ -639,9 +660,9 @@ describe('QuickKnowledgeSearchModal (#12576)', () => {
     expect(texts).toContain('Chốt thanh toán trước 30/12');
     expect(texts).toContain('Khách xác nhận chuyển khoản thanh toán 30/12');
 
-    // Filter to Quotes pill -> tap quote card -> direct jump with segmentId + query
+    // Filter to Transcript source tab -> tap quote card -> direct jump with segmentId + query + seekSeconds
     const quoteChip = findByType(tree, stubs.ChoiceChip).find((el) =>
-      String((el.props as { label?: string }).label).startsWith(copy.filterTabs.quote),
+      String((el.props as { label?: string }).label).startsWith(instantCopy.sourceTabs.transcript),
     );
     expect(quoteChip).toBeDefined();
     (quoteChip!.props as { onPress: () => void }).onPress();
@@ -653,7 +674,7 @@ describe('QuickKnowledgeSearchModal (#12576)', () => {
     expect(JSON.stringify(cardStyle)).toContain('"minHeight":48');
     (hitCards[0]!.props as { onPress: () => void }).onPress();
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onOpenMeeting).toHaveBeenCalledWith(MEETING_2, SEGMENT_1, 'thanh toan');
+    expect(onOpenMeeting).toHaveBeenCalledWith(MEETING_2, SEGMENT_1, 'thanh toan', 85);
   });
 
   it('clears and closes on sign-out, org switch, epoch bump, and discards stale async responses', async () => {

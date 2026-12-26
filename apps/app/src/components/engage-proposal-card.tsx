@@ -89,6 +89,7 @@ const KIND_KEYS = [
   "crm_service_pack_renewal_send",
   "crm_group_session_waitlist_offer_send",
   "crm_gift_card_expiry_reminder_send",
+  "crm_affiliate_settlement_notice_send",
   "crm_lifecycle_reminder_send",
   "social_post_submit",
   "social_variant_schedule",
@@ -215,6 +216,9 @@ const FIELD_KEYS = [
   "packId",
   "registrationId",
   "giftCardId",
+  "affiliatePartnerId",
+  "statementMonth",
+  "expectedNetPayableVnd",
   "kind",
   "cycleKey",
   "dueOn",
@@ -231,6 +235,7 @@ const TIME_KEYS = ["startsAt", "at", "slotAt", "due", "sendAt"] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 // The words of the `about` lines (a label outside them cannot arrive: the contract's enum is the same list) and of the states a quote and a launch can be in (a state outside them shows as it is).
 const ABOUT_KEYS = [
+  "requiresDiscountApproval",
   "channel",
   "contact",
   "customerMessage",
@@ -328,6 +333,8 @@ const ABOUT_KEYS = [
   "giftCard",
   "giftCardBalance",
   "giftCardExpiresAt",
+  "affiliatePartner",
+  "statementMonth",
   "lifecycleKind",
   "dueOn",
   "product",
@@ -480,7 +487,7 @@ const ABOUT_MONEY_LABELS = [
   "giftCardBalance",
 ] as const;
 // Payload fields that hold an amount: the Vietnamese-dong ones by name, and the ads budget in the currency of the launch the about block names.
-const DONG_FIELDS = ["quotedFeeVnd", "codAmountVnd"] as const;
+const DONG_FIELDS = ["quotedFeeVnd", "codAmountVnd", "expectedNetPayableVnd"] as const;
 const BOOLEAN_FIELDS = [
   "hidden",
   "queue",
@@ -515,6 +522,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   packId: ["servicePack"],
   registrationId: ["guest", "groupSession"],
   giftCardId: ["giftCard"],
+  affiliatePartnerId: ["affiliatePartner"],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
 const OPAQUE_ID_FIELDS = ["draftId", "savedReplyId"] as const;
@@ -824,6 +832,9 @@ export function EngageProposalCard({
     return f.value;
   };
   const mismatch = aboutLabels.has("recipientMismatch");
+  const discountAbove = engage.about.find(
+    (a) => a.label === "requiresDiscountApproval",
+  )?.value;
   const unverifiedEmail = engage.about.some(
     (a) => a.label === "contactEmailTrust" && a.value === "unverified",
   );
@@ -853,6 +864,7 @@ export function EngageProposalCard({
   const shownAbout = engage.about.filter(
     (a) =>
       a.label !== "recipientMismatch" &&
+      a.label !== "requiresDiscountApproval" &&
       a.label !== "conversationMoved" &&
       a.label !== "contactEmailTrust" &&
       a.label !== "contactPhoneTrust" &&
@@ -1147,6 +1159,19 @@ export function EngageProposalCard({
             {t("engageRedFlag")}:{" "}
           </strong>
           {t("engageAboutValue.stockLinkWarning")}
+        </p>
+      )}
+      {discountAbove !== undefined && (
+        // The quote's discount is above the threshold the org set (#11936): approving sends it, so the approver reads the percent first.
+        <p
+          role="note"
+          className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground"
+          data-testid="engage-discount-above"
+        >
+          <strong className="font-semibold">{t("engageWarning")}: </strong>
+          {t("engageAboutValue.requiresDiscountApproval", {
+            value: discountAbove,
+          })}
         </p>
       )}
       {itemFlagged && (

@@ -715,7 +715,7 @@ export const signManifest = defineModule({
           'created_at',
           'updated_at',
         ],
-        { counterparty_name: 'pii' },
+        { counterparty_name: 'pii', counterparty_tax_code: 'national_id_if_individual' },
       ),
       envelope_page_text: columns(
         [
