@@ -372,7 +372,14 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
       name: string,
       input: unknown = {},
       actor: Actor = asMfa(userId),
-    ) => rt.execute<O>(name, input, { actor, orgId, idempotencyKey: randomUUID() });
+    ) => {
+      const noIdempotency = COMMANDS.find((d) => d.name === name)?.noIdempotency === true;
+      return rt.execute<O>(name, input, {
+        actor,
+        orgId,
+        ...(noIdempotency ? {} : { idempotencyKey: randomUUID() }),
+      });
+    };
 
     const query = <O = unknown>(
       userId: string,
@@ -1452,7 +1459,16 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
   it('guarantees zero SubjectVault unseal on board/detail360/AI/watches, SHA-256-only invite tokens, and payroll_employee.id === preboarding_invite.id reseal + staging shred on hire', async () => {
     const t = await setupPipelineOrg('vault');
 
-    // 1. preboarding.invite.create returns plaintext token once and persists ONLY SHA-256 token_hash.
+    // 1. preboarding.invite.create refuses idempotencyKey (one-time secret never cached),
+    //    returns plaintext token once, and persists ONLY SHA-256 token_hash.
+    await expect(
+      rt.execute(
+        'hr.preboarding.invite.create',
+        { candidateId: t.cAcceptedLe1, jobOfferId: t.offerAcceptedLe1 },
+        { actor: asMfa(t.admin), orgId: t.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'IDEMPOTENCY_UNSUPPORTED', status: 400 });
+
     const invite = await t.exec<HrPreboardingInviteCreated>(t.admin, 'hr.preboarding.invite.create', {
       candidateId: t.cAcceptedLe1,
       jobOfferId: t.offerAcceptedLe1,
