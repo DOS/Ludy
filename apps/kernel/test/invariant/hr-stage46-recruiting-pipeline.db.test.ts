@@ -145,7 +145,7 @@ const RAW_CCCD = '999000004605';
 const RAW_TAX = '8012344605';
 const RAW_BHXH = '7920124605';
 const RAW_BANK = '19038888460501';
-const RAW_PHONE = '0900004605';
+const RAW_PHONE = '0900000005';
 const STALLED_WAGE = '29546050';
 const OFFER_WAGE = '31546050';
 const EXPIRING_WAGE = '21546050';
@@ -790,7 +790,7 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
         contractType: 'fixed_term',
         offeredBaseWage: OFFER_WAGE,
         allowancesWage: '2000000',
-        probationWage: '26814142',
+        probationWage: '26814143',
         probationMonths: 3,
         startOn: '2026-08-01',
       })
@@ -1616,7 +1616,7 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
     expect(hired.stage).toBe('hired');
     expect(hired.employeeId).toBe(invite.inviteId);
     expect(hired.syncedPreboardingInviteId).toBe(invite.inviteId);
-    expect(hired.hasSyncedSealedPii).toBe(true);
+    expect(hired.reusedExistingEmployee).toBe(false);
 
     const inviteAfterHire = await adminPool.query<{
       status: string;
@@ -1665,13 +1665,20 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
     expect(employeeAfterHire.insuranceNumber).toBe(RAW_BHXH);
     expect(employeeAfterHire.accountNumber).toBe(RAW_BANK);
 
-    const hireAudits = await adminPool.query<{ payload: string }>(
-      `SELECT row_to_json(audit_event)::text AS payload
+    const hireAudits = await adminPool.query<{ detail: Record<string, unknown>; payload: string }>(
+      `SELECT detail, row_to_json(audit_event)::text AS payload
          FROM ludy_kernel.audit_event
-        WHERE org_id = $1 AND command = 'hr.recruiting.candidate.hire'`,
-      [t.orgId],
+        WHERE org_id = $1 AND command = 'hr.recruiting.candidate.hire' AND target_id = $2
+        ORDER BY id DESC`,
+      [t.orgId, t.cAcceptedLe1],
     );
     expect(hireAudits.rows.length).toBeGreaterThanOrEqual(1);
+    expect(hireAudits.rows[0]?.detail).toMatchObject({
+      syncedOfferId: t.offerAcceptedLe1,
+      syncedPreboardingInviteId: invite.inviteId,
+      hasSyncedSealedPii: true,
+      reusedExistingEmployee: false,
+    });
     expectWithout(hireAudits.rows, [RAW_CCCD, RAW_TAX, RAW_BHXH, RAW_BANK, invite.token]);
   }, 180_000);
 
@@ -1927,8 +1934,10 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
     expect(JSON.stringify(vnDelivery.rows[0]?.summary_meta ?? {})).toContain('Qua han cham phieu phong van');
     expect(JSON.stringify(usDelivery.rows[0]?.summary_meta ?? {})).toContain('Interview scorecard overdue');
 
-    // Offer expiry timezone boundary: at 2026-07-16T02:00:00Z, NY is 2026-07-15 (day 0 -> expiring),
-    // whereas VN is 2026-07-16 (past expiry).
+    // Offer expiry timezone boundary:
+    // - At 2026-07-16T02:00:00Z, NY is 2026-07-15 (day 0 -> expiring), so count === 2
+    //   (usSeed hired without onboarding + usExpiring offer).
+    // - At 2026-07-16T05:00:00Z, NY is 2026-07-16 (past expiry), so count drops to 1 (usSeed only).
     const usExpiring = await seedOfferCandidate(us, {
       title: 'US Expiring Role',
       candName: 'Jordan Taylor',
@@ -1938,10 +1947,17 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
       expiresOn: '2026-07-15',
     });
     expect(usExpiring.offerId).toBeTruthy();
-    const usWatches = await us.watches(us.admin, '2026-07-16T02:00:00Z');
-    const usOfferWatch = usWatches.find((w) => w.id === 'hr-recruiting-offer-ready-to-hire');
-    expect(usOfferWatch).toBeDefined();
-    expect(usOfferWatch?.count).toBeGreaterThanOrEqual(1);
+    const usWatchesBeforeMidnight = await us.watches(us.admin, '2026-07-16T02:00:00Z');
+    const usOfferWatchBefore = usWatchesBeforeMidnight.find(
+      (w) => w.id === 'hr-recruiting-offer-ready-to-hire',
+    );
+    expect(usOfferWatchBefore?.count).toBe(2);
+
+    const usWatchesAfterMidnight = await us.watches(us.admin, '2026-07-16T05:00:00Z');
+    const usOfferWatchAfter = usWatchesAfterMidnight.find(
+      (w) => w.id === 'hr-recruiting-offer-ready-to-hire',
+    );
+    expect(usOfferWatchAfter?.count).toBe(1);
 
     // 4. Global Ly brief suppresses VN statutory terms (Art. 25 / BLLD / BHXH / CCCD / MST).
     for (const lang of ['vi', 'en'] as const) {
@@ -2236,25 +2252,49 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
       }
     }
 
-    // 5. Mid-call real DB AI kill-switch (module = 'hr', org, and global_kill_switch_set('ai'))
+    // 5. Mid-call real DB AI kill-switch (module = 'hr', org = '*', and global_kill_switch_set('ai'))
     //    discards LLM output and falls back cleanly to aiMode: 'off' at llmCost: 0.
-    const midModuleKill = await t.runBrief(
-      t.admin,
-      { lang: 'vi', withAi: true },
-      modelAnswering(makeSafeOutput, [], async () => {
-        await adminPool.query(
-          `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
-           VALUES ($1, 'module', 'hr', 'inv-mid-call-hr', $2)`,
-          [t.orgId, t.owner],
-        );
-      }),
-    );
-    await adminPool.query(
-      `UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2
-        WHERE org_id = $1 AND released_at IS NULL`,
-      [t.orgId, t.owner],
-    );
-    expect(midModuleKill).toMatchObject({ aiUsed: false, aiMode: 'off', llmCost: 0 });
+    try {
+      const midModuleKill = await t.runBrief(
+        t.admin,
+        { lang: 'vi', withAi: true },
+        modelAnswering(makeSafeOutput, [], async () => {
+          await adminPool.query(
+            `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+             VALUES ($1, 'module', 'hr', 'inv-mid-call-hr', $2)`,
+            [t.orgId, t.owner],
+          );
+        }),
+      );
+      expect(midModuleKill).toMatchObject({ aiUsed: false, aiMode: 'off', llmCost: 0 });
+    } finally {
+      await adminPool.query(
+        `UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2
+          WHERE org_id = $1 AND released_at IS NULL`,
+        [t.orgId, t.owner],
+      );
+    }
+
+    try {
+      const midOrgKill = await t.runBrief(
+        t.admin,
+        { lang: 'vi', withAi: true },
+        modelAnswering(makeSafeOutput, [], async () => {
+          await adminPool.query(
+            `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+             VALUES ($1, 'org', '*', 'inv-mid-call-org', $2)`,
+            [t.orgId, t.owner],
+          );
+        }),
+      );
+      expect(midOrgKill).toMatchObject({ aiUsed: false, aiMode: 'off', llmCost: 0 });
+    } finally {
+      await adminPool.query(
+        `UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2
+          WHERE org_id = $1 AND released_at IS NULL`,
+        [t.orgId, t.owner],
+      );
+    }
 
     try {
       const midGlobalKill = await t.runBrief(
