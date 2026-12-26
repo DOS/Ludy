@@ -3,7 +3,7 @@
 // sales rep mailbox adapters. Proves strict hostname allowlisting, zero-redirect HTTPS egress, RFC 2822
 // header CRLF stripping, OAuth PKCE URL generation, token exchange, delta sync, and reply sending.
 import { describe, expect, it } from 'vitest';
-import type { EgressOptions } from '@ludy/kernel-runtime';
+import type { CredentialBroker, EgressOptions, Runtime } from '@ludy/kernel-runtime';
 import { sanitizeEmailHtmlToText, sanitizePlainEmailText } from '@ludy/mod-crm';
 import { loadConfig } from '../src/config.ts';
 import {
@@ -17,6 +17,7 @@ import {
   sanitizeHeaderValue,
   type RepMailboxRequestFn,
 } from '../src/rep-mailbox-adapters.ts';
+import { runRepMailboxSyncJob } from '../src/rep-mailbox-sync.ts';
 
 interface RecordedCall {
   url: string;
@@ -181,7 +182,7 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     const rawDecoded = Buffer.from((JSON.parse(sendCall?.body ?? '{}') as { raw: string }).raw, 'base64url').toString('utf8');
     expect(rawDecoded).not.toContain('\r\nBcc:');
 
-    await adapter.revokeToken('1//test-refresh');
+    expect(await adapter.revokeMailboxToken('1//test-refresh')).toEqual({ revoked: true });
 
     for (const c of calls) {
       expect(c.egress?.httpsOnly).toBe(true);
@@ -1298,5 +1299,285 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(extractBareEmail(`${'a'.repeat(5_000)} <buyer@client.example>`)).toBe('buyer@client.example');
     expect(extractBareEmail('Contact buyer@client.example.')).toBe('buyer@client.example');
     expect(Date.now() - startMs).toBeLessThan(200);
+
+    // 11. Gmail revokeMailboxToken distinguishes revoked (200), permanent already_invalid (400),
+    //     and transient failures (503 / network error); worker retries until the 3-day give-up limit.
+    const gmail400Revoke = new GmailMailboxAdapter({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      requestFn: async (url) => ({
+        url,
+        status: 400,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{"error":"invalid_token"}'),
+        truncated: false,
+      }),
+    });
+    expect(await gmail400Revoke.revokeMailboxToken('tok')).toEqual({
+      revoked: false,
+      permanent: true,
+      reason: 'already_invalid',
+    });
+
+    const gmail503Revoke = new GmailMailboxAdapter({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      requestFn: async (url) => ({
+        url,
+        status: 503,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{}'),
+        truncated: false,
+      }),
+    });
+    expect(await gmail503Revoke.revokeMailboxToken('tok')).toEqual({
+      revoked: false,
+      permanent: false,
+      reason: 'http_503',
+    });
+
+    const gmailNetErrRevoke = new GmailMailboxAdapter({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      requestFn: async () => {
+        throw new Error('ECONNRESET');
+      },
+    });
+    expect(await gmailNetErrRevoke.revokeMailboxToken('tok')).toEqual({
+      revoked: false,
+      permanent: false,
+      reason: 'network_error',
+    });
+
+    const finishCalls: Array<{ name: string; input: unknown }> = [];
+    const fakeRuntime = {
+      query: async () => ({
+        connection: {
+          id: '00000000-0000-4000-8000-000000000010',
+          memberId: '00000000-0000-4000-8000-000000000011',
+          provider: 'gmail' as const,
+          mailboxEmail: 'rep@sales.example',
+          displayName: 'Rep',
+          syncCursor: null,
+          status: 'disconnecting' as const,
+          sandboxMode: false,
+          expiresAt: null,
+          lastSyncedAt: null,
+          connectedAt: '2026-12-20T00:00:00.000Z',
+          updatedAt: '2026-12-26T00:00:00.000Z',
+        },
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed').toString('base64') },
+        pendingReplies: [],
+        sampleContacts: [],
+      }),
+      execute: async (name: string, input: unknown) => {
+        finishCalls.push({ name, input });
+        return { deleted: true };
+      },
+    } as unknown as Runtime;
+    const fakeBroker = {
+      id: 'k1',
+      open: () =>
+        JSON.stringify({
+          accessToken: 'at',
+          refreshToken: 'rt',
+          scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+          expiresAt: null,
+        }),
+    } as unknown as CredentialBroker;
+
+    await expect(
+      runRepMailboxSyncJob(
+        { runtime: fakeRuntime, broker: fakeBroker, adapters: { gmail: gmail503Revoke } },
+        { orgId: '00000000-0000-4000-8000-000000000001', connectionId: '00000000-0000-4000-8000-000000000010' },
+        { now: () => new Date('2026-12-26T12:00:00.000Z') },
+      ),
+    ).rejects.toMatchObject({ code: 'MAILBOX_REVOKE_RETRY' });
+    expect(finishCalls).toHaveLength(0);
+
+    await expect(
+      runRepMailboxSyncJob(
+        { runtime: fakeRuntime, broker: fakeBroker, adapters: {} },
+        { orgId: '00000000-0000-4000-8000-000000000001', connectionId: '00000000-0000-4000-8000-000000000010' },
+        { now: () => new Date('2026-12-26T12:00:00.000Z') },
+      ),
+    ).rejects.toMatchObject({ code: 'MAILBOX_REVOKE_RETRY' });
+    expect(finishCalls).toHaveLength(0);
+
+    const gaveUp = await runRepMailboxSyncJob(
+      { runtime: fakeRuntime, broker: fakeBroker, adapters: { gmail: gmail503Revoke } },
+      { orgId: '00000000-0000-4000-8000-000000000001', connectionId: '00000000-0000-4000-8000-000000000010' },
+      { now: () => new Date('2026-12-30T01:00:00.000Z') },
+    );
+    expect(gaveUp.disconnected).toBe(true);
+    expect(finishCalls).toEqual([
+      {
+        name: 'crm.rep_mailbox.finish_disconnect',
+        input: {
+          connectionId: '00000000-0000-4000-8000-000000000010',
+          revoked: false,
+          reason: 'revoke_failed',
+        },
+      },
+    ]);
+
+    // 12. Gmail 404 expired history cursor performs resumable multi-page backfill (>50 missed messages)
+    //     and commits the target historyId only once the final page finishes.
+    const backfillUrls: string[] = [];
+    const backfillAdapter = new GmailMailboxAdapter({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      requestFn: async (url) => {
+        backfillUrls.push(url);
+        if (url.includes('/history?')) {
+          return {
+            url,
+            status: 404,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from('{}'),
+            truncated: false,
+          };
+        }
+        if (url.endsWith('/profile')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ historyId: '99999' })),
+            truncated: false,
+          };
+        }
+        if (url.includes('/messages?')) {
+          const isPage2 = url.includes('pageToken=bf-page-2');
+          const ids = isPage2
+            ? Array.from({ length: 15 }, (_, idx) => ({ id: `bf-${idx + 51}` }))
+            : Array.from({ length: 50 }, (_, idx) => ({ id: `bf-${idx + 1}` }));
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ messages: ids, ...(isPage2 ? {} : { nextPageToken: 'bf-page-2' }) })),
+            truncated: false,
+          };
+        }
+        const idMatch = /\/messages\/([^?]+)/.exec(url);
+        const mid = idMatch?.[1] ?? 'bf-0';
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              id: mid,
+              threadId: `th-${mid}`,
+              labelIds: ['INBOX'],
+              internalDate: String(Date.parse('2026-12-25T10:00:00Z')),
+              payload: {
+                headers: [
+                  { name: 'From', value: 'buyer@client.example' },
+                  { name: 'To', value: 'rep@sales.example' },
+                  { name: 'Subject', value: `Backfill ${mid}` },
+                ],
+                mimeType: 'text/plain',
+                body: { data: Buffer.from(`Body ${mid}`).toString('base64url') },
+              },
+            }),
+          ),
+          truncated: false,
+        };
+      },
+    });
+    const bfPage1 = await backfillAdapter.syncDelta({
+      accessToken: 'at',
+      mailboxEmail: 'rep@sales.example',
+      cursor: '10000',
+      lastSyncedAt: '2026-12-20T00:00:00.000Z',
+    });
+    expect(bfPage1.messages).toHaveLength(50);
+    expect(bfPage1.nextCursor).toMatch(/^backfill:99999:\d+:bf-page-2$/);
+    expect(backfillUrls.some((u) => u.includes('/messages?') && decodeURIComponent(u).includes('after:'))).toBe(true);
+
+    const bfPage2 = await backfillAdapter.syncDelta({
+      accessToken: 'at',
+      mailboxEmail: 'rep@sales.example',
+      cursor: bfPage1.nextCursor,
+      lastSyncedAt: '2026-12-20T00:00:00.000Z',
+    });
+    expect(bfPage2.messages).toHaveLength(15);
+    expect(bfPage2.nextCursor).toBe('99999');
+
+    // 13. Outlook re-checks the 4096-char cursor bound AFTER rewriteUrlSelect lengthens @odata.nextLink.
+    let listAttempt = 0;
+    const outlookOversizeNext = new OutlookMailboxAdapter({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      tenant: 'common',
+      requestFn: async (url) => {
+        if (url.includes('/mailFolders/')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ id: 'f-excl' })),
+            truncated: false,
+          };
+        }
+        if (url.includes('/messages/ms-ov?$select=body')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ body: { contentType: 'text', content: 'Ok body' } })),
+            truncated: false,
+          };
+        }
+        listAttempt += 1;
+        if (listAttempt === 1) throw new Error('Response exceeded maxBytes limit');
+        // Raw nextLink is <= 4096 chars without $select, so rewriteUrlSelect appends compact $select pushing it > 4096.
+        const pad = 'x'.repeat(3990);
+        const nearLimitNext = `https://graph.microsoft.com/v1.0/me/messages?$skiptoken=${pad}`;
+        expect(nearLimitNext.length).toBeLessThanOrEqual(4096);
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              value: [
+                {
+                  id: 'ms-ov',
+                  conversationId: 'c-ov',
+                  parentFolderId: 'f-in',
+                  isDraft: false,
+                  subject: 'Near limit nextLink',
+                  lastModifiedDateTime: '2026-12-26T16:00:00Z',
+                  from: { emailAddress: { address: 'buyer@client.example' } },
+                  toRecipients: [{ emailAddress: { address: 'rep@sales.example' } }],
+                  bodyPreview: 'Preview',
+                },
+              ],
+              '@odata.nextLink': nearLimitNext,
+            }),
+          ),
+          truncated: false,
+        };
+      },
+    });
+    const ovSync = await outlookOversizeNext.syncDelta({
+      accessToken: 'at',
+      mailboxEmail: 'rep@sales.example',
+      cursor: '2026-12-26T00:00:00.000Z',
+    });
+    expect(ovSync.messages).toHaveLength(1);
+    expect(ovSync.nextCursor).toBe('2026-12-26T16:00:00.000Z');
   });
 });

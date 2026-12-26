@@ -24,6 +24,7 @@ import {
 const SYSTEM: Actor = { type: 'system' };
 const REFRESH_MARGIN_MS = 5 * 60_000;
 const PENDING_REPLY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const REVOKE_GIVE_UP_MS = 3 * 24 * 60 * 60 * 1000;
 const STALE_SENDING_MINUTES = 15;
 
 // Persists keyset sweep position across periodic ticks so fleets > 1,000 mailboxes wrap cleanly with zero starvation.
@@ -50,7 +51,9 @@ interface WorkerContextResult {
     status: 'active' | 'paused' | 'expired' | 'disconnecting';
     sandboxMode: boolean;
     expiresAt: string | null;
+    lastSyncedAt: string | null;
     connectedAt: string;
+    updatedAt: string;
   };
   credential: { keyId: string; envelope: string } | null;
   pendingReplies: Array<{
@@ -134,7 +137,7 @@ export async function runRepMailboxSyncJob(
     adapters?: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>;
   },
   job: RepMailboxSyncJob,
-  options?: { skipOutboundReplies?: boolean },
+  options?: { skipOutboundReplies?: boolean; now?: () => Date },
 ): Promise<{ synced: boolean; sent: number; ingested: number; disconnected: boolean }> {
   const ctxData = await deps.runtime.query<WorkerContextResult | null>(
     'crm.rep_mailbox.worker_context',
@@ -147,21 +150,59 @@ export async function runRepMailboxSyncJob(
   const liveAdapters = deps.adapters ?? createRepMailboxAdapters();
   const adapter = adapterFor(connection.provider, connection.sandboxMode, liveAdapters);
 
-  // 1. Handle disconnecting connections: best-effort revoke at provider, then drop sealed credential & row.
+  // 1. Handle disconnecting connections: retry transient revoke/key/adapter failures up to REVOKE_GIVE_UP_MS (3 days),
+  //    then complete finish_disconnect with an explicit audit reason so a temporary outage never orphans a live grant.
   if (connection.status === 'disconnecting') {
-    if (!connection.sandboxMode && adapter && credential) {
-      const opened = openMailboxSecret(deps.broker, job.orgId, connection.provider, connection.mailboxEmail, credential);
-      const tokenToRevoke = opened.kind === 'ok' ? (opened.secret.refreshToken ?? opened.secret.accessToken ?? null) : null;
-      if (tokenToRevoke) {
-        await adapter.revokeToken(tokenToRevoke).catch(() => undefined);
-      }
+    const nowMs = (options?.now ?? (() => new Date()))().getTime();
+    const updatedMs = Date.parse(connection.updatedAt);
+    const expired = !Number.isNaN(updatedMs) && nowMs - updatedMs > REVOKE_GIVE_UP_MS;
+    const finishDisconnect = async (revoked: boolean, reason?: string) => {
+      await deps.runtime.execute(
+        'crm.rep_mailbox.finish_disconnect',
+        { connectionId: connection.id, revoked, ...(reason ? { reason } : {}) },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+      return { synced: false, sent: 0, ingested: 0, disconnected: true };
+    };
+
+    if (connection.sandboxMode) {
+      return finishDisconnect(true);
     }
-    await deps.runtime.execute(
-      'crm.rep_mailbox.finish_disconnect',
-      { connectionId: connection.id },
-      { actor: SYSTEM, orgId: job.orgId },
-    );
-    return { synced: false, sent: 0, ingested: 0, disconnected: true };
+    if (!credential) {
+      return finishDisconnect(false, 'no_credential');
+    }
+    if (!adapter) {
+      if (!expired) {
+        throw new DomainError('MAILBOX_REVOKE_RETRY', 503, 'Provider adapter unavailable for OAuth revocation');
+      }
+      return finishDisconnect(false, 'no_adapter');
+    }
+
+    const opened = openMailboxSecret(deps.broker, job.orgId, connection.provider, connection.mailboxEmail, credential);
+    if (opened.kind === 'operator_error') {
+      if (!expired) {
+        throw new DomainError('CREDENTIAL_BROKER_UNAVAILABLE', 503, opened.reason);
+      }
+      return finishDisconnect(false, 'credential_key_unavailable');
+    }
+    if (opened.kind === 'invalid_credential') {
+      return finishDisconnect(false, 'credential_unreadable');
+    }
+    const tokenToRevoke = opened.secret.refreshToken ?? opened.secret.accessToken ?? null;
+    if (!tokenToRevoke) {
+      return finishDisconnect(false, 'no_token');
+    }
+    const rev = await adapter.revokeMailboxToken(tokenToRevoke);
+    if (rev.revoked) {
+      return finishDisconnect(true);
+    }
+    if (rev.permanent) {
+      return finishDisconnect(false, rev.reason);
+    }
+    if (!expired) {
+      throw new DomainError('MAILBOX_REVOKE_RETRY', 503, `OAuth revocation failed transiently (${rev.reason})`);
+    }
+    return finishDisconnect(false, 'revoke_failed');
   }
 
   if (connection.status !== 'active' || !adapter) {
@@ -346,6 +387,7 @@ export async function runRepMailboxSyncJob(
       accessToken,
       mailboxEmail: connection.mailboxEmail,
       cursor: connection.syncCursor,
+      lastSyncedAt: connection.lastSyncedAt,
       ...(connection.sandboxMode ? { sampleContacts } : {}),
     });
     const batch = await deps.runtime.execute<{ ingested: number }>(

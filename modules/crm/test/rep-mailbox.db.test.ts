@@ -1090,6 +1090,51 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(cancelledPendingMention.rows[0]?.send_error).toContain('personal data');
     expect(cancelledPendingMention.rows[0]?.body_text).not.toContain(ccVictim);
 
+    // (b2) Revoked/expired member_invite rows NEVER poison a customer's domain, and an active pending
+    //      invite blocks ONLY the exact invitee email (never the whole domain).
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.member_invite (org_id, email, role, status, invited_by, created_at, expires_at, revoked_at, revoked_by)
+       VALUES
+         ($1, 'revoked-mistake@partner-client.example', 'member', 'revoked', $2, now() - interval '1 hour', now() + interval '7 days', now(), $2),
+         ($1, 'expired-mistake@partner-client.example', 'member', 'pending', $2, now() - interval '8 days', now() - interval '1 day', NULL, NULL),
+         ($1, 'pending-invitee@partner-client.example', 'member', 'pending', $2, now() - interval '1 hour', now() + interval '7 days', NULL, NULL)`,
+      [orgId, owner.id],
+    );
+    const invFenceIngest = await worker.execute<{ ingested: number; dropped: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c7',
+        messages: [
+          {
+            providerMessageId: 'msg-after-revoked-invite-ok',
+            threadId: 'th-partner-ok',
+            direction: 'inbound',
+            fromEmail: 'trang@partner-client.example',
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Customer email unaffected by revoked or pending invite on same domain',
+            bodyHtml: null,
+            bodyText: 'Should ingest normally.',
+            sentAt: '2026-12-26T09:25:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-pending-invitee-blocked',
+            threadId: 'th-partner-blocked',
+            direction: 'inbound',
+            fromEmail: 'trang@partner-client.example',
+            toEmails: [consumerEmail('repa.outlook'), 'pending-invitee@partner-client.example'],
+            subject: 'Message copying pending invitee',
+            bodyHtml: null,
+            bodyText: 'Should be dropped by exact pending invitee email fence.',
+            sentAt: '2026-12-26T09:26:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(invFenceIngest.ingested).toBe(1);
+    expect(invFenceIngest.dropped).toBe(1);
+
     // (c) Reconnecting a mailbox while an async disconnect/revocation is in flight ('disconnecting') is rejected with 409.
     await adminPool.query(
       "UPDATE ludy_crm.rep_mailbox_connection SET status = 'disconnecting' WHERE org_id = $1 AND id = $2",

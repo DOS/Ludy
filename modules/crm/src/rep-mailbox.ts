@@ -592,6 +592,8 @@ async function loadInternalFenceSets(
       .selectFrom('ludy_kernel.member_invite')
       .select('email')
       .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'pending')
+      .where('expires_at', '>', ctx.now)
       .execute(),
     ctx.trx
       .selectFrom('ludy_kernel.tenant_member')
@@ -602,7 +604,12 @@ async function loadInternalFenceSets(
 
   register(tenantRow?.contact_email);
   for (const c of connRows) register(c.mailbox_email);
-  for (const inv of inviteRows) register(inv.email);
+  // Pending invites block only the invitee's exact email (never derive a company custom domain from
+  // an invite, so a mistaken or revoked invite cannot poison a customer's domain).
+  for (const inv of inviteRows) {
+    const norm = normalizeEmailAddress(inv.email);
+    if (norm) emails.add(norm);
+  }
 
   // Resolve member emails solely through the sanctioned control-plane definers
   // (`ludy_kernel.member_emails` for system worker, `ludy_kernel.member_profiles` for app user)
@@ -988,7 +995,11 @@ export const repMailboxDisconnect = defineCommand({
 export const repMailboxFinishDisconnect = defineCommand({
   name: 'crm.rep_mailbox.finish_disconnect',
   runsWhenOff: 'completes async OAuth revocation and deletes disconnecting mailbox credentials while CRM is off or offboarding',
-  input: z.strictObject({ connectionId: zId }),
+  input: z.strictObject({
+    connectionId: zId,
+    revoked: z.boolean().optional(),
+    reason: z.string().trim().min(1).max(120).optional(),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -1025,7 +1036,12 @@ export const repMailboxFinishDisconnect = defineCommand({
       .where('status', '=', 'disconnecting')
       .returning('id')
       .executeTakeFirst();
-    ctx.audit({ connectionId: input.connectionId, deleted: Boolean(deleted) });
+    ctx.audit({
+      connectionId: input.connectionId,
+      deleted: Boolean(deleted),
+      revoked: input.revoked ?? true,
+      ...(input.reason ? { reason: input.reason } : {}),
+    });
     return { connectionId: input.connectionId, deleted: Boolean(deleted) };
   },
 });
@@ -2336,7 +2352,9 @@ export const repMailboxWorkerContext = defineQuery({
         status: conn.status,
         sandboxMode: conn.sandbox_mode,
         expiresAt: conn.expires_at ? isoOf(conn.expires_at) : null,
+        lastSyncedAt: conn.last_synced_at ? isoOf(conn.last_synced_at) : null,
         connectedAt: isoOf(conn.connected_at),
+        updatedAt: isoOf(conn.updated_at),
       },
       credential: cred
         ? { keyId: cred.key_id, envelope: Buffer.from(cred.envelope).toString('base64') }

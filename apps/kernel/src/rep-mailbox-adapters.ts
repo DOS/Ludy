@@ -82,16 +82,22 @@ export interface RepMailboxSendResult {
   threadId: string;
 }
 
+export type RepMailboxRevokeResult =
+  | { revoked: true }
+  | { revoked: false; permanent: true; reason: string }
+  | { revoked: false; permanent: false; reason: string };
+
 export interface RepMailboxAdapter {
   readonly provider: RepMailboxProvider;
   authorizeUrl(args: { state: string; redirectUri: string; codeChallenge: string }): string;
   exchangeCode(args: { code: string; redirectUri: string; codeVerifier: string }): Promise<RepMailboxExchangeResult>;
   refreshToken(refreshToken: string): Promise<RepMailboxSecret>;
-  revokeToken(token: string): Promise<void>;
+  revokeMailboxToken(token: string): Promise<RepMailboxRevokeResult>;
   syncDelta(args: {
     accessToken: string;
     mailboxEmail: string;
     cursor: string | null;
+    lastSyncedAt?: string | null;
     sampleContacts?: ReadonlyArray<{ name: string; email: string }>;
   }): Promise<RepMailboxSyncResult>;
   sendReply(args: {
@@ -559,25 +565,39 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
     });
   }
 
-  async revokeToken(token: string): Promise<void> {
+  async revokeMailboxToken(token: string): Promise<RepMailboxRevokeResult> {
     const form = new URLSearchParams({ token });
-    await providerJsonRequest(
-      'gmail',
-      'https://oauth2.googleapis.com/revoke',
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: Buffer.from(form.toString(), 'utf8'),
-      },
-      this.requestFn,
-      this.egressOverrides,
-    ).catch(() => undefined);
+    let res: { status: number; data: Record<string, unknown> | null };
+    try {
+      res = await providerJsonRequest<Record<string, unknown>>(
+        'gmail',
+        'https://oauth2.googleapis.com/revoke',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: Buffer.from(form.toString(), 'utf8'),
+        },
+        this.requestFn,
+        this.egressOverrides,
+      );
+    } catch {
+      return { revoked: false, permanent: false, reason: 'network_error' };
+    }
+    if (res.status >= 200 && res.status < 300) {
+      return { revoked: true };
+    }
+    // Google returns 400 (invalid_token) when the grant is already revoked or invalid.
+    if (res.status === 400) {
+      return { revoked: false, permanent: true, reason: 'already_invalid' };
+    }
+    return { revoked: false, permanent: false, reason: `http_${res.status}` };
   }
 
   async syncDelta(args: {
     accessToken: string;
     mailboxEmail: string;
     cursor: string | null;
+    lastSyncedAt?: string | null;
   }): Promise<RepMailboxSyncResult> {
     const authHeader = { authorization: `Bearer ${args.accessToken}` };
     const seenIds = new Set<string>();
@@ -588,11 +608,54 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       orderedIds.push(id);
     };
 
-    const historyCursorMatch = args.cursor ? /^(\d{1,32})(?::skip:(\d{1,6}))?$/.exec(args.cursor) : null;
+    const backfillCursorMatch = args.cursor
+      ? /^backfill:(\d{1,32}):(\d{1,12}):([A-Za-z0-9._~+/=-]{1,1024})$/.exec(args.cursor)
+      : null;
+    const historyCursorMatch =
+      !backfillCursorMatch && args.cursor ? /^(\d{1,32})(?::skip:(\d{1,6}))?$/.exec(args.cursor) : null;
     // Treat any unrecognized cursor (e.g. a leftover sandbox cursor after switching to live Gmail) as null
     // so Gmail performs a clean initial sync instead of silently returning zero messages forever.
-    let nextCursor: string | null = historyCursorMatch ? args.cursor : null;
-    if (historyCursorMatch) {
+    let nextCursor: string | null = backfillCursorMatch || historyCursorMatch ? args.cursor : null;
+    let historyExpired = false;
+
+    const runBackfillPage = async (
+      targetHistoryId: string,
+      afterEpochSec: number,
+      pageToken?: string,
+    ): Promise<string> => {
+      const q = encodeURIComponent(`-in:drafts -in:spam -in:trash after:${afterEpochSec}`);
+      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const listRes = await providerJsonRequest<{ messages?: Array<{ id?: string }>; nextPageToken?: string }>(
+        'gmail',
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${MAX_SYNC_MESSAGES}&q=${q}${pageParam}`,
+        { method: 'GET', headers: authHeader },
+        this.requestFn,
+        this.egressOverrides,
+      );
+      if (listRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+      if (listRes.status < 200 || listRes.status >= 300) {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail backfill list failed (HTTP ${listRes.status})`);
+      }
+      for (const m of listRes.data?.messages ?? []) {
+        addMessageId(m.id);
+        if (orderedIds.length >= MAX_SYNC_MESSAGES) break;
+      }
+      const nextPageToken = listRes.data?.nextPageToken;
+      if (nextPageToken) {
+        const candidate = `backfill:${targetHistoryId}:${afterEpochSec}:${nextPageToken}`;
+        if (candidate.length <= 4096 && /^[A-Za-z0-9._~+/=-]{1,1024}$/.test(nextPageToken)) {
+          return candidate;
+        }
+      }
+      return targetHistoryId;
+    };
+
+    if (backfillCursorMatch) {
+      const targetHistoryId = backfillCursorMatch[1]!;
+      const afterEpochSec = Number.parseInt(backfillCursorMatch[2]!, 10);
+      const resumePageToken = backfillCursorMatch[3]!;
+      nextCursor = await runBackfillPage(targetHistoryId, afterEpochSec, resumePageToken);
+    } else if (historyCursorMatch) {
       const startHistoryId = historyCursorMatch[1]!;
       const initialSkip = historyCursorMatch[2] ? Number.parseInt(historyCursorMatch[2], 10) : 0;
       let pageToken: string | undefined;
@@ -600,7 +663,6 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       let latestMailboxHistoryId: string | null = null;
       let overflowCursor: string | null = null;
       let capped = false;
-      let historyExpired = false;
       let isFirstRecord = true;
 
       for (let page = 0; page < MAX_HISTORY_PAGES; page += 1) {
@@ -694,29 +756,40 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       if (profileRes.status < 200 || profileRes.status >= 300) {
         throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail profile read failed (HTTP ${profileRes.status})`);
       }
-      if (profileRes.data?.historyId) nextCursor = profileRes.data.historyId;
+      const targetHistoryId = profileRes.data?.historyId ?? null;
 
-      const listQuery = encodeURIComponent('-in:drafts -in:spam -in:trash');
-      let listPageToken: string | undefined;
-      for (let page = 0; page < 2 && orderedIds.length < MAX_SYNC_MESSAGES; page += 1) {
-        const pageParam = listPageToken ? `&pageToken=${encodeURIComponent(listPageToken)}` : '';
-        const listRes = await providerJsonRequest<{ messages?: Array<{ id?: string }>; nextPageToken?: string }>(
-          'gmail',
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${MAX_SYNC_MESSAGES}&q=${listQuery}${pageParam}`,
-          { method: 'GET', headers: authHeader },
-          this.requestFn,
-          this.egressOverrides,
-        );
-        if (listRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
-        if (listRes.status < 200 || listRes.status >= 300) {
-          throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail message list failed (HTTP ${listRes.status})`);
+      if (historyExpired && targetHistoryId) {
+        // Expired historyId recovery: page through the entire gap since lastSyncedAt (minus a 1-day UTC buffer)
+        // using a resumable backfill cursor, committing targetHistoryId only once all pages finish.
+        const lastSyncedMs = args.lastSyncedAt ? Date.parse(args.lastSyncedAt) : Number.NaN;
+        const afterEpochSec = !Number.isNaN(lastSyncedMs)
+          ? Math.max(0, Math.floor((lastSyncedMs - 86_400_000) / 1000))
+          : Math.max(0, Math.floor((Date.now() - 30 * 86_400_000) / 1000));
+        nextCursor = await runBackfillPage(targetHistoryId, afterEpochSec);
+      } else {
+        if (targetHistoryId) nextCursor = targetHistoryId;
+        const listQuery = encodeURIComponent('-in:drafts -in:spam -in:trash');
+        let listPageToken: string | undefined;
+        for (let page = 0; page < 2 && orderedIds.length < MAX_SYNC_MESSAGES; page += 1) {
+          const pageParam = listPageToken ? `&pageToken=${encodeURIComponent(listPageToken)}` : '';
+          const listRes = await providerJsonRequest<{ messages?: Array<{ id?: string }>; nextPageToken?: string }>(
+            'gmail',
+            `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${MAX_SYNC_MESSAGES}&q=${listQuery}${pageParam}`,
+            { method: 'GET', headers: authHeader },
+            this.requestFn,
+            this.egressOverrides,
+          );
+          if (listRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+          if (listRes.status < 200 || listRes.status >= 300) {
+            throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail message list failed (HTTP ${listRes.status})`);
+          }
+          for (const m of listRes.data?.messages ?? []) {
+            addMessageId(m.id);
+            if (orderedIds.length >= MAX_SYNC_MESSAGES) break;
+          }
+          listPageToken = listRes.data?.nextPageToken;
+          if (!listPageToken) break;
         }
-        for (const m of listRes.data?.messages ?? []) {
-          addMessageId(m.id);
-          if (orderedIds.length >= MAX_SYNC_MESSAGES) break;
-        }
-        listPageToken = listRes.data?.nextPageToken;
-        if (!listPageToken) break;
       }
     }
 
@@ -1038,10 +1111,11 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     });
   }
 
-  async revokeToken(_accessToken: string): Promise<void> {
+  async revokeMailboxToken(_accessToken: string): Promise<RepMailboxRevokeResult> {
     // Microsoft Graph has no app-scoped OAuth token revoke endpoint; /v1.0/me/revokeSignInSessions
     // would sign the user out of all Microsoft 365 apps across devices. Local disconnect drops
     // the sealed credential envelope immediately.
+    return { revoked: false, permanent: true, reason: 'unsupported_by_provider' };
   }
 
   async syncDelta(args: {
@@ -1263,7 +1337,10 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       if (rawNext && rawNext.length <= 4096) {
         try {
           const parsedNext = assertAllowedMailboxUrl('outlook', rawNext).toString();
-          validatedNext = pageRes.droppedBody ? rewriteUrlSelect(parsedNext, true) : parsedNext;
+          const candidateNext = pageRes.droppedBody ? rewriteUrlSelect(parsedNext, true) : parsedNext;
+          if (candidateNext.length <= 4096) {
+            validatedNext = candidateNext;
+          }
         } catch {
           validatedNext = null;
         }
@@ -1508,8 +1585,9 @@ export class SandboxMailboxAdapter implements RepMailboxAdapter {
     return { accessToken: 'sandbox-token', refreshToken: null, scopes: ['sandbox'], expiresAt: null };
   }
 
-  async revokeToken(): Promise<void> {
+  async revokeMailboxToken(): Promise<RepMailboxRevokeResult> {
     // No external network call in sandbox mode.
+    return { revoked: true };
   }
 
   async syncDelta(args: {
