@@ -27260,6 +27260,11 @@ export const en = {
       confirmedAt: 'Accepted on: {date}',
       confirmedNote: 'Note: {note}',
     },
+    signBridge: {
+      title: 'Continue to eSign ceremony',
+      hint: 'This quote has been accepted. Jump directly into the linked signing ceremony in one tap.',
+      button: 'Open signing ceremony',
+    },
     revisionRequested: 'Revision requested',
     response: {
       title: 'Need changes or want to decline?',
@@ -68457,6 +68462,12 @@ export const en = {
         jumpNextButton: 'Jump to next field',
         openTermsButton: 'View full terms',
       },
+      sellerContact: {
+        heading: 'Seller contact',
+        call: 'Call {phone}',
+        zalo: 'Message on Zalo',
+        email: 'Send email',
+      },
       stepper: {
         navLabel: 'Signing steps',
         step1Label: 'Read & consent',
@@ -72362,6 +72373,9 @@ export const en = {
       inspectPending: 'Inspecting PDF',
       inspectFailed: 'Inspection failed',
       docTabLabel: '{index}. {title}',
+      introDeckBadge: 'Intro',
+      introDeckTabAriaSuffix: 'read-only intro deck, no signature required',
+      introDeckNotice: 'This introductory deck is read-only for reference; no signature is required on this document.',
       missingFieldsBadge: '{count} left',
       allFieldsDoneBadge: 'Done',
       checkConsistencyButton: 'Check cross-document consistency with Vy',

@@ -15,6 +15,21 @@ export interface SignPacketTabItem {
   badgeCount?: number | null;
   remainingRequiredCount?: number | null;
   totalRequiredCount?: number | null;
+  packetRole?: 'signable' | 'intro_deck' | undefined;
+  isReadOnly?: boolean | undefined;
+}
+
+/**
+ * Explicit read-only intro-deck check for a signing packet document (#13136).
+ * Strictly requires server-provided `packetRole: 'intro_deck'` or `isReadOnly: true` so a contract
+ * whose title contains words like "giới thiệu" / "catalogue" (or has zero fields for the current signer)
+ * is never mislabeled as non-signable while legal consent covers the entire packet.
+ */
+export function isIntroDeckPacketDoc(doc: {
+  packetRole?: string | null | undefined;
+  isReadOnly?: boolean | null | undefined;
+}): boolean {
+  return doc.packetRole === 'intro_deck' || doc.isReadOnly === true;
 }
 
 export interface SignPacketTabsProps {
@@ -71,6 +86,8 @@ export function SignPacketTabs({
         const active = item.key === activeKey;
         const missing = item.remainingRequiredCount ?? null;
         const totalReq = item.totalRequiredCount ?? null;
+        const isIntroReadOnly = item.packetRole === 'intro_deck' || item.isReadOnly === true;
+        const tabLabel = t('docTabLabel', { index: String(item.docIndex), title: item.title });
         return (
           <button
             key={item.key}
@@ -82,6 +99,7 @@ export function SignPacketTabs({
             tabIndex={active ? 0 : -1}
             data-tab-index={idx}
             data-testid={`sign-packet-tab-${item.docIndex}`}
+            data-intro-deck={isIntroReadOnly ? 'true' : undefined}
             onClick={() => onSelect(item.key)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             className={cn(
@@ -91,9 +109,19 @@ export function SignPacketTabs({
                 : 'border-transparent bg-transparent text-muted-foreground hover:bg-background/70 hover:text-foreground',
             )}
           >
-            <span className="max-w-[200px] truncate">
-              {t('docTabLabel', { index: String(item.docIndex), title: item.title })}
-            </span>
+            <span className="max-w-[200px] truncate">{tabLabel}</span>
+            {isIntroReadOnly ? (
+              <span className="sr-only"> ({t('introDeckTabAriaSuffix')})</span>
+            ) : null}
+            {isIntroReadOnly ? (
+              <Badge
+                variant="outline"
+                className="shrink-0"
+                data-testid={`sign-packet-tab-intro-badge-${item.docIndex}`}
+              >
+                {t('introDeckBadge')}
+              </Badge>
+            ) : null}
             {item.pageCount !== null ? (
               <span className="shrink-0 text-xs text-muted-foreground">
                 {t('pagesCount', { count: String(item.pageCount) })}
@@ -113,7 +141,7 @@ export function SignPacketTabs({
                 {item.badgeCount}
               </Badge>
             ) : null}
-            {missing !== null ? (
+            {!isIntroReadOnly && missing !== null ? (
               missing > 0 ? (
                 <Badge variant="warning" className="shrink-0">
                   {t('missingFieldsBadge', { count: String(missing) })}

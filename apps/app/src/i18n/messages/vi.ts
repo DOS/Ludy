@@ -27289,6 +27289,11 @@ export const vi = {
       confirmedAt: 'Thời gian xác nhận: {date}',
       confirmedNote: 'Ghi chú: {note}',
     },
+    signBridge: {
+      title: 'Tiếp tục ký hợp đồng điện tử',
+      hint: 'Báo giá đã được chấp nhận. Bạn có thể chuyển thẳng sang bước ký hợp đồng chỉ với 1 chạm.',
+      button: 'Mở trang ký hợp đồng',
+    },
     revisionRequested: 'Đã yêu cầu sửa đổi',
     response: {
       title: 'Cần điều chỉnh hoặc muốn từ chối?',
@@ -68490,6 +68495,12 @@ export const vi = {
         jumpNextButton: 'Đi tới ô tiếp theo',
         openTermsButton: 'Xem đầy đủ điều khoản',
       },
+      sellerContact: {
+        heading: 'Liên hệ người phụ trách',
+        call: 'Gọi {phone}',
+        zalo: 'Nhắn Zalo',
+        email: 'Gửi email',
+      },
       stepper: {
         navLabel: 'Các bước ký tài liệu',
         step1Label: 'Đọc & đồng ý',
@@ -72395,6 +72406,9 @@ export const vi = {
       inspectPending: 'Đang kiểm tra PDF',
       inspectFailed: 'Kiểm tra lỗi',
       docTabLabel: '{index}. {title}',
+      introDeckBadge: 'Giới thiệu',
+      introDeckTabAriaSuffix: 'tài liệu giới thiệu chỉ xem, không cần ký',
+      introDeckNotice: 'Tài liệu giới thiệu chỉ để tham khảo, bạn không cần ký trên tệp này.',
       missingFieldsBadge: '{count} bắt buộc',
       allFieldsDoneBadge: 'Xong',
       checkConsistencyButton: 'Vy rà soát chéo toàn bộ tài liệu',

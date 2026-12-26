@@ -33,7 +33,7 @@ import { apiErrorFromResponse } from '../lib/errors.ts';
 import { usePrintInLight } from '../lib/print.ts';
 import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { quoteTokenOfHash, subscribeToHash } from '../lib/quote-hash.ts';
-import { copyTextToClipboard } from '../lib/sign-hash.ts';
+import { copyTextToClipboard, SIGN_PAGE_PATH, SIGN_TOKEN_PATTERN } from '../lib/sign-hash.ts';
 
 async function load(token: string): Promise<QuoteDocument | null> {
   const res = await fetch(apiUrl('/api/quote/view'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }), credentials: 'omit', referrerPolicy: 'no-referrer' });
@@ -126,6 +126,72 @@ const mailOf = (email: string): string | null => {
 // The server sends the percent as numeric text ("0", "0.00", "5.50"): none when it is zero in any spelling.
 const hasPercent = (value: string): boolean => !/^0*(\.0*)?$/.test(value);
 const contactLink = 'text-foreground underline underline-offset-4 print:no-underline';
+function hasUnsafeBridgeChar(value: string): boolean {
+  if (/[\s\\]/.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Validates a quote-to-sign bridge URL strictly as a same-origin `/-/sign` or `/#/sign` path (#13136).
+ * Rejects external origins, protocol-relative URLs, query strings (no query token leaks), malformed tokens,
+ * backslashes, whitespace, and control characters.
+ */
+export function resolveSafeQuoteSignBridgeUrl(
+  raw: unknown,
+  opts?: { currentOrigin?: string | null | undefined },
+): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || hasUnsafeBridgeChar(trimmed)) return null;
+  if (trimmed.startsWith('//')) return null;
+
+  const currentOrigin =
+    opts?.currentOrigin !== undefined
+      ? opts.currentOrigin
+      : typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : null;
+
+  let candidate = trimmed;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) {
+    if (!currentOrigin) return null;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+      if (parsed.origin !== currentOrigin) return null;
+      if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '') return null;
+      candidate = `${parsed.pathname}${parsed.hash}`;
+    } catch {
+      return null;
+    }
+  }
+
+  if (candidate.includes('?')) return null;
+
+  if (candidate.startsWith(`${SIGN_PAGE_PATH}#`)) {
+    const token = candidate.slice(SIGN_PAGE_PATH.length + 1);
+    return SIGN_TOKEN_PATTERN.test(token) ? `${SIGN_PAGE_PATH}#${token}` : null;
+  }
+  if (candidate.startsWith('/#/sign#')) {
+    const token = candidate.slice('/#/sign#'.length);
+    return SIGN_TOKEN_PATTERN.test(token) ? `${SIGN_PAGE_PATH}#${token}` : null;
+  }
+  return null;
+}
+
+/** Extracts a validated linked signing ceremony bridge URL from a quote document payload, or null when absent/unsafe. */
+export function extractQuoteLinkedSignBridgeUrl(
+  doc: unknown,
+  opts?: { currentOrigin?: string | null | undefined },
+): string | null {
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return null;
+  const obj = doc as Record<string, unknown>;
+  return resolveSafeQuoteSignBridgeUrl(obj.linkedSignUrl, opts);
+}
 
 export function QuoteDocumentPage() {
   // The token follows the address: a hash-only change in this tab shows the other quote and remounts with fresh per-quote state.
@@ -183,6 +249,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const activeResponseNote = responded ? responded.note : (doc?.customerResponseNote ?? null);
   const activeResponseAt = responded?.respondedAt ?? doc?.customerResponseAt ?? null;
   const hasCustomerResponse = activeResponseAction !== null && doc?.status !== 'accepted';
+  const signBridgeUrl = doc?.status === 'accepted' ? extractQuoteLinkedSignBridgeUrl(doc) : null;
   const canSelfAccept = Boolean(doc && doc.status === 'sent' && !doc.expired && doc.canSelfAccept !== false && !confirmed && !hasCustomerResponse);
   const canRespond = Boolean(
     canSelfAccept &&
@@ -324,9 +391,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
           acceptedAt: result.acceptedAt,
           lines: doc.lines.map((l) => ({ ...l, selected: l.kind === 'text' || locked.has(l.lineNo) })),
         });
-        if (!decMoney(result.total).equals(decMoney(doc.total))) {
-          void queryClient.invalidateQueries({ queryKey: ['quote-document', token] });
-        }
+        void queryClient.invalidateQueries({ queryKey: ['quote-document', token] });
       }
     },
   });
@@ -409,7 +474,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
           <p className="text-foreground">{t('invalidNext')}</p>
         </div>
       ) : null}
-      {page.error && <ErrorText>{errorMessage(page.error)}</ErrorText>}
+      {page.error && !doc && <ErrorText>{errorMessage(page.error)}</ErrorText>}
       {doc && (
         <article className="space-y-6 text-sm" aria-label={t('title', { number: doc.number })}>
           <header className="flex flex-wrap items-start justify-between gap-4">
@@ -668,6 +733,31 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                   {t('selfAccept.confirmedNote', { note: (confirmed?.acceptedNote ?? doc.acceptedNote) as string })}
                 </p>
               )}
+            </section>
+          )}
+
+          {doc.status === 'accepted' && signBridgeUrl && (
+            <section
+              className="flex flex-col gap-3 rounded-md border border-primary/30 bg-primary/5 p-4 sm:flex-row sm:items-center sm:justify-between print:hidden"
+              aria-labelledby="quote-to-sign-bridge-title"
+              data-testid="quote-to-sign-bridge"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <h3 id="quote-to-sign-bridge-title" className="text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
+                  {t('signBridge.title')}
+                </h3>
+                <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                  {t('signBridge.hint')}
+                </p>
+              </div>
+              <a
+                href={signBridgeUrl}
+                referrerPolicy="no-referrer"
+                className={`${buttonVariants({ size: 'sm' })} min-h-11 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+                data-testid="quote-to-sign-bridge-btn"
+              >
+                {t('signBridge.button')}
+              </a>
             </section>
           )}
 
