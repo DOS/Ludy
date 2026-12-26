@@ -23,6 +23,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { accrueAffiliateCommissionInTrx } from './affiliates.ts';
 import { loadQuote } from './quotes.ts';
 import { evaluateAndIssueReferralRewardInTrx } from './referrals.ts';
 
@@ -423,6 +424,7 @@ export const quoteConfirmPayment = defineCommand({
           currency: linkedOrder.currency,
           userId,
         });
+        await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: linkedOrder.id, userId });
       }
     }
     return loadQuote(ctx, quote.id, ctx.now);

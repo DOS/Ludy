@@ -79,6 +79,7 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   actorLabelOfCtx,
   assertSystemCommand,
   assertSystemQuery,
+  assertQuoteDiscountApproved,
   assertUserQuery,
   assertValidEnvelopeExpiry,
   expireEnvelopeInTrx,
@@ -4041,6 +4042,7 @@ export const templateInstantiate = defineCommand({
     if (sourceKind !== 'standalone' && sourceId === null) {
       throw new DomainError('SIGN_INVALID_SOURCE', 422, 'Linked envelopes require sourceId');
     }
+    if (sourceKind === 'crm_quote') await assertQuoteDiscountApproved(ctx, sourceId as string, userId);
     assertCanCreateEnvelopeForSource(ctx, sourceKind);
     await assertCanCreateMeetingMinutesEnvelope(ctx, sourceKind, sourceId);
     await assertCanUseProjectAcceptanceSource(ctx, sourceKind, sourceId);
@@ -4921,6 +4923,7 @@ export const templateInstantiate = defineCommand({
           title: env.title,
           subject: env.subject,
           source_kind: sourceKind,
+          source_id: sourceId,
           created_by: userId,
           routing_mode: env.routing_mode,
           inspect_status: effectiveInspectStatus,

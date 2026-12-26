@@ -256,6 +256,9 @@ const REACHABLE = [
   'crm.wake.gift_cards:ludy.read',
   // Unified multi-channel marketing campaign workspace read (#12848, Wave I4, graduated from Step 0 #12854): zero-PII campaign list, pre-launch readiness counts, and currency-grouped ROI metrics (`social.mcp.campaigns`), strictly gated to owner/admin company grants holding `ludy.read`, `tainted: true`. Pinned in test/invariant/social-campaigns.db.test.ts.
   'social.mcp.campaigns:ludy.read',
+  // External collaborator (CTV / KOC) affiliate tracking and monthly commissions (#12847, Wave I3, graduated from Step 0 #12853): zero-PII affiliate performance & payout summary MCP read (`crm.mcp.affiliates`) and zero-PII settlement/clawback wake read (`crm.wake.affiliates`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-affiliate-ctv.db.test.ts.
+  'crm.mcp.affiliates:ludy.read',
+  'crm.wake.affiliates:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -349,9 +352,7 @@ const CRM_READS: readonly string[] = [
   // #12631 (Wave H5, graduated from Step 0 #12635): crm.mcp.order_return_claims and crm.wake.order_return_claims moved to REACHABLE.
   // #12627 (Wave H1, graduated from Step 0 #12639): crm.mcp.order_milestones and crm.wake.order_milestones moved to REACHABLE.
   // #12629 (Wave H3, graduated from Step 0 #12638): crm.mcp.gift_cards and crm.wake.gift_cards moved to REACHABLE.
-  // #12847 (Wave I3, Step 0): zero-PII external collaborator (CTV/KOC) performance & payout summary MCP read (`crm.mcp.affiliates`) and zero-PII settlement/clawback anomaly wake read (`crm.wake.affiliates`), gated strictly to owner/admin company grants holding `ludy.read`.
-  'crm.mcp.affiliates:ludy.read',
-  'crm.wake.affiliates:ludy.read',
+  // #12847 (Wave I3, graduated from Step 0 #12853): crm.mcp.affiliates and crm.wake.affiliates moved to REACHABLE.
   // #12846 (Wave I2, Step 0): zero-PII owner/admin company MCP reads for customer birthday perks and consumable product reorder cadence due windows; Step 1 graduates to REACHABLE.
   'crm.mcp.lifecycle_due:ludy.read',
   'crm.wake.lifecycle_due:ludy.read',

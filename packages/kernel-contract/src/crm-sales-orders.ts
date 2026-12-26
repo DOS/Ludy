@@ -219,6 +219,8 @@ export const zSalesOrderSummary = z.strictObject({
   giftCardId: zId.nullable().optional(),
   giftCardCode: z.string().nullable().optional(),
   giftCardAppliedAmount: z.string().optional(),
+  affiliatePartnerId: zId.nullable().optional(),
+  affiliateCode: z.string().nullable().optional(),
   lineCount: z.number().int(),
   version: z.number().int(),
   confirmedAt: z.string(),

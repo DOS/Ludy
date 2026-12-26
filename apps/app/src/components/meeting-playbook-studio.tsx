@@ -64,6 +64,7 @@ import {
 import { copyPlainText } from '../lib/open-actions-filters.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { MeetingSmeTemplateBar } from './meeting-sme-template-gallery.tsx';
 import { ErrorText } from './ui.tsx';
 
 const COPY_RESET_MS = 2_000;
@@ -1112,6 +1113,15 @@ export function MeetingPlaybookStudio({
       </CardHeader>
 
       <CardContent className="space-y-4">
+        <MeetingSmeTemplateBar
+          slug={slug}
+          meetingId={meetingId}
+          meetingTitle={meetingTitle}
+          summaryTemplate={summaryTemplate}
+          isRecorder={isRecorder}
+          orgRole={orgRole}
+        />
+
         {!activePlaybook ? (
           <p className="text-xs text-muted-foreground" data-testid="detail-playbook-empty-hint">
             {copy.detailEmptyHint}

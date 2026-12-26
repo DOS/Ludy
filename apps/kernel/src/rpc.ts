@@ -704,6 +704,7 @@ import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booki
 import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
 import { draftGroupSessionPromo, draftGroupSessionWaitlistOffer, groupSessionAi } from './group-session-ai.ts';
 import { draftGiftCardExpiryReminder, draftGiftCardPromoCopy, giftCardAi } from './gift-card-ai.ts';
+import { affiliateAi, draftAffiliatePromoKit, draftAffiliateSettlementNotice } from './affiliate-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   crmFeedbackAi,
@@ -2407,6 +2408,19 @@ export function createRpcHandler(
             : {}),
           ...(conversationReader.giftCardPromoWords
             ? { giftCardPromoWords: conversationReader.giftCardPromoWords.bind(conversationReader) }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const affiliateCoworker = affiliateAi(
+    conversationReader?.affiliatePromoKitWords || conversationReader?.affiliateSettlementWords
+      ? {
+          ...(conversationReader.affiliatePromoKitWords
+            ? { affiliatePromoKitWords: conversationReader.affiliatePromoKitWords.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.affiliateSettlementWords
+            ? { affiliateSettlementWords: conversationReader.affiliateSettlementWords.bind(conversationReader) }
             : {}),
         }
       : null,
@@ -6967,6 +6981,36 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => draftGiftCardPromoCopy(runtime, giftCardCoworker, orgId, actor, input)),
         ),
       },
+      affiliates: {
+        partnerList: os.crm.affiliates.partnerList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.partner_list', input, { actor, orgId })),
+        ),
+        partnerGet: os.crm.affiliates.partnerGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.partner_get', input, { actor, orgId })),
+        ),
+        partnerRegister: os.crm.affiliates.partnerRegister.handler(crmCommand('crm.affiliate.partner_register')),
+        partnerUpdate: os.crm.affiliates.partnerUpdate.handler(crmCommand('crm.affiliate.partner_update')),
+        partnerSetStatus: os.crm.affiliates.partnerSetStatus.handler(crmCommand('crm.affiliate.partner_set_status')),
+        attributeOrder: os.crm.affiliates.attributeOrder.handler(crmCommand('crm.affiliate.attribute_order')),
+        monthlyStatement: os.crm.affiliates.monthlyStatement.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.monthly_statement', input, { actor, orgId })),
+        ),
+        settleMonth: os.crm.affiliates.settleMonth.handler(crmCommand('crm.affiliate.settle_month')),
+        statementCsv: os.crm.affiliates.statementCsv.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.statement_csv', input, { actor, orgId })),
+        ),
+        draftPromoKit: os.crm.affiliates.draftPromoKit.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftAffiliatePromoKit(runtime, affiliateCoworker, orgId, actor, input)),
+        ),
+        draftSettlementNotice: os.crm.affiliates.draftSettlementNotice.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            draftAffiliateSettlementNotice(runtime, affiliateCoworker, orgId, actor, input),
+          ),
+        ),
+        sendSettlementNotice: os.crm.affiliates.sendSettlementNotice.handler(
+          crmCommand('crm.affiliate.send_settlement_notice'),
+        ),
+      },
       customerPortal: {
         listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.customer_portal.links_list', input, { actor, orgId })),
@@ -7149,6 +7193,8 @@ export function createRpcHandler(
         decline: os.crm.quotes.decline.handler(crmCommand('crm.quote.decline')),
         confirmPayment: os.crm.quotes.confirmPayment.handler(crmCommand('crm.quote.confirm_payment')),
         dismissPaymentProposal: os.crm.quotes.dismissPaymentProposal.handler(crmCommand('crm.quote.dismiss_payment_proposal')),
+        requestDiscountApproval: os.crm.quotes.requestDiscountApproval.handler(crmCommand('crm.quote.request_discount_approval')),
+        decideDiscount: os.crm.quotes.decideDiscount.handler(crmCommand('crm.quote.decide_discount')),
         syncPaymentMatches: os.crm.quotes.syncPaymentMatches.handler(crmCommand('crm.quote.sync_payment_matches')),
         setSetting: os.crm.quotes.setSetting.handler(crmCommand('crm.quote_setting.set')),
         setLogo: os.crm.quotes.setLogo.handler(crmCommand('crm.quote_setting.logo_set')),
