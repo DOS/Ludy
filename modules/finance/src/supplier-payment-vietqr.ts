@@ -316,6 +316,14 @@ export const supplierPaymentVietQrConfirmHandover = defineCommand({
     const paymentId = input.paymentId.toLowerCase();
     const reexport = input.reexport === true;
 
+    // Acquire row lock FIRST in its own statement so READ COMMITTED snapshots after lock wakeup
+    // always observe committed disbursement_batch_item changes from racing reconcile_status/approve_dispatch.
+    await sql`
+      SELECT p.id FROM ludy_finance.supplier_payment p
+       WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${paymentId}::uuid
+       FOR UPDATE OF p
+    `.execute(ctx.trx);
+
     const { rows } = await sql<VietQrCandidate>`
       SELECT p.id, p.legal_entity_id, p.party_id, p.status, p.currency, p.amount::text AS amount,
              coalesce(

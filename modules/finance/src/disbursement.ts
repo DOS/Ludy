@@ -1452,6 +1452,17 @@ export const disbursementReconcileStatus = defineCommand({
         ORDER BY i.id ASC
         FOR UPDATE OF i
       `.execute(ctx.trx);
+      // Acquire unconditional FOR UPDATE OF p lock FIRST in its own statement so READ COMMITTED
+      // serializes with concurrent bank-file export and VietQR handover before reading export_count/status.
+      await sql`
+        SELECT p.id
+        FROM ludy_finance.supplier_payment p
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND (p.id = ${item.supplier_payment_id}::uuid OR p.purchase_document_id = ${item.purchase_document_id}::uuid)
+        ORDER BY p.id ASC
+        FOR UPDATE OF p
+      `.execute(ctx.trx);
+
       const { rows: manualRailConflict } = await sql<{ id: string }>`
         SELECT p.id
         FROM ludy_finance.supplier_payment p
@@ -1460,7 +1471,6 @@ export const disbursementReconcileStatus = defineCommand({
           AND (p.export_count > 0 OR p.status = 'paid')
         ORDER BY p.id ASC
         LIMIT 1
-        FOR SHARE OF p
       `.execute(ctx.trx);
 
       if (conflictRows.length > 0 || manualRailConflict.length > 0) {
