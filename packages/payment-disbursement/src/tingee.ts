@@ -243,7 +243,8 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
       }
 
       const results: DisbursementItemResult[] = [];
-      for (const item of request.items) {
+      for (let idx = 0; idx < request.items.length; idx++) {
+        const item = request.items[idx]!;
         const bodyText = JSON.stringify({
           batchId: request.batchId,
           clientTransactionId: item.idempotencyKey,
@@ -267,11 +268,17 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
           const code = typeof json?.code === 'string' ? json.code : '';
           const data = isRecord(json?.data) ? json.data : null;
           if (status >= 400 || (code !== '' && code !== '00')) {
-            if (code === '92' || code === '97') {
-              throw new PaymentDisbursementError('credentials', 'tingee disbursement: credentials rejected', code);
-            }
-            if (code === '90' || code === '91') {
-              throw new PaymentDisbursementError('clock', 'tingee disbursement: clock skew rejected', code);
+            if (code === '92' || code === '97' || code === '90' || code === '91') {
+              // Preserve earlier item results (0..idx-1) and mark item idx..end as failed cleanly without stranding in submitting.
+              const safeCode = sanitizeProviderCode(code);
+              for (let rest = idx; rest < request.items.length; rest++) {
+                results.push({
+                  idempotencyKey: request.items[rest]!.idempotencyKey,
+                  status: 'failed',
+                  providerCode: safeCode,
+                });
+              }
+              break;
             }
             results.push({
               idempotencyKey: item.idempotencyKey,
@@ -293,10 +300,7 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
             providerTxId,
             settledAt: typeof data?.settledAt === 'string' ? data.settledAt : undefined,
           });
-        } catch (err) {
-          if (err instanceof PaymentDisbursementError && (err.kind === 'credentials' || err.kind === 'clock')) {
-            throw err;
-          }
+        } catch {
           // Timeouts, resets, and unknown network failures after transmission MUST become ambiguous, never blind retry.
           results.push({
             idempotencyKey: item.idempotencyKey,

@@ -18,6 +18,7 @@ import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } f
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isLiveTingeeDisbursementEnabled, isMisaChannelProvider, isSandboxDisbursementEnabled, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
+import { VN_BANKS, VN_BANK_BINS, bankByCode, searchBanks } from '@ludy/l10n-vn';
 import type { PaymentDisbursementProvider } from '@ludy/payment-disbursement';
 import { DISBURSEMENT_HOOK_CLAIM_LIMIT, type DisbursementHookClaimedNotice } from './payment-disbursement-webhook.ts';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
@@ -1045,6 +1046,376 @@ export interface PaymentCollectionHookRelayDeps {
   runtime: Runtime;
   broker: CredentialBroker;
   providers: Readonly<Record<string, PaymentCollectionProvider>>;
+}
+
+const DISBURSEMENT_SYSTEM = { type: 'system' as const, component: 'finance.disbursement.worker' };
+
+const BIN_TO_BANK_CODE: ReadonlyMap<string, string> = new Map(
+  Object.entries(VN_BANK_BINS).map(([code, bin]) => [bin, code]),
+);
+
+const foldBankText = (text: string): string =>
+  text
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/**
+ * Deterministically resolves a stored supplier bank name, code, or 6-digit NAPAS BIN
+ * to a verified canonical bank code in VN_BANKS + VN_BANK_BINS.
+ * Returns null when unmapped, ambiguous, or not transfer-supported (fail closed).
+ */
+export function resolveCanonicalTingeeBankCode(rawBankName: string): string | null {
+  const trimmed = rawBankName.trim();
+  if (!trimmed) return null;
+
+  const upper = trimmed.toUpperCase();
+  const byCode = bankByCode(upper);
+  if (byCode) {
+    return Object.hasOwn(VN_BANK_BINS, byCode.code) ? byCode.code : null;
+  }
+
+  if (/^\d{6}$/.test(trimmed)) {
+    return BIN_TO_BANK_CODE.get(trimmed) ?? null;
+  }
+
+  const folded = foldBankText(trimmed);
+  for (const bank of VN_BANKS) {
+    if (foldBankText(bank.shortName) === folded || foldBankText(bank.name) === folded) {
+      return Object.hasOwn(VN_BANK_BINS, bank.code) ? bank.code : null;
+    }
+  }
+
+  const hits = searchBanks(trimmed);
+  if (hits.length === 1 && Object.hasOwn(VN_BANK_BINS, hits[0]!.code)) {
+    return hits[0]!.code;
+  }
+  return null;
+}
+
+export interface DisbursementWorkerDeps {
+  workerDb: Db;
+  runtime: Runtime;
+  broker: CredentialBroker;
+  providers: Readonly<Record<string, PaymentDisbursementProvider>>;
+}
+
+export async function runDisbursementDispatch(
+  deps: Pick<DisbursementWorkerDeps, 'runtime' | 'broker' | 'providers'>,
+  jobData: { orgId: string; batchId: string },
+): Promise<void> {
+  const { orgId, batchId } = jobData;
+  const ctxData = await deps.runtime.query<{
+    batch: {
+      id: string;
+      provider: 'disbursement_tingee' | 'disbursement_sandbox';
+      status: string;
+      holdReady: boolean;
+    };
+    connectionId: string | null;
+    items: Array<{
+      id: string;
+      idempotencyKey: string;
+      amount: string;
+      paymentStatus: string;
+      payableReady: boolean;
+      accountStatus: string;
+      bankName: string;
+      hashMatches: boolean;
+      voided: boolean;
+      frozenMatches: boolean;
+      accountHolder: string | null;
+      accountNumber: string | null;
+    }>;
+  } | null>('finance.disbursement.dispatch_context', { batchId }, { actor: DISBURSEMENT_SYSTEM, orgId });
+
+  if (!ctxData || ctxData.batch.status !== 'queued' || ctxData.items.length === 0) return;
+  // Defer fail-closed on PostgreSQL database clock if any item or batch is still inside its 24h hold.
+  if (!ctxData.batch.holdReady || ctxData.items.some((i) => !i.payableReady)) return;
+  if (ctxData.batch.provider === 'disbursement_tingee' && !isLiveTingeeDisbursementEnabled()) return;
+  if (ctxData.batch.provider === 'disbursement_sandbox' && !isSandboxDisbursementEnabled()) return;
+
+  const provider = deps.providers[ctxData.batch.provider];
+  if (!provider) return;
+
+  const failAllQueued = async (providerCode: string): Promise<void> => {
+    for (const item of ctxData.items) {
+      await deps.runtime.execute(
+        'finance.disbursement.reconcile_status',
+        {
+          provider: ctxData.batch.provider,
+          idempotencyKey: item.idempotencyKey,
+          status: 'failed',
+          providerCode,
+        },
+        { actor: DISBURSEMENT_SYSTEM, orgId },
+      );
+    }
+  };
+
+  let secret = '';
+  if (ctxData.batch.provider === 'disbursement_tingee') {
+    if (!ctxData.connectionId) {
+      await failAllQueued('NO_ACTIVE_CONNECTION');
+      return;
+    }
+    const sealed = await deps.runtime.query<SealedChannelCredential>(
+      'kernel.channel.credential',
+      { connectionId: ctxData.connectionId },
+      { actor: DISBURSEMENT_SYSTEM, orgId },
+    );
+    secret = deps.broker.open(
+      { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+      { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+    );
+  }
+
+  // Pre-dispatch fail-closed check across every item: if any item fails, fail ALL queued items cleanly
+  // so no sibling item is ever stranded in `queued` locking its invoice or daily cap.
+  const failingItem = ctxData.items.find(
+    (item) =>
+      item.paymentStatus !== 'approved' ||
+      item.accountStatus !== 'active' ||
+      !item.hashMatches ||
+      item.voided ||
+      !item.frozenMatches ||
+      !item.accountHolder ||
+      !item.accountNumber,
+  );
+  if (failingItem) {
+    const reason =
+      !failingItem.accountHolder || !failingItem.accountNumber
+        ? 'SUBJECT_KEY_SHREDDED'
+        : 'PRE_DISPATCH_GUARD';
+    await failAllQueued(reason);
+    return;
+  }
+
+  const resolvedBankCodes = new Map<string, string>();
+  for (const item of ctxData.items) {
+    const bankCode = resolveCanonicalTingeeBankCode(item.bankName);
+    if (!bankCode) {
+      await failAllQueued('INVALID_BENEFICIARY_BANK_CODE');
+      return;
+    }
+    resolvedBankCodes.set(item.id, bankCode);
+  }
+
+  // Transition items queued -> submitting via Runtime.execute() under dispatch-time daily cap lock BEFORE any outbound HTTP call.
+  const mark = await deps.runtime.execute<{ ready: boolean; reason?: string }>(
+    'finance.disbursement_batch.mark_submitting',
+    { batchId },
+    { actor: DISBURSEMENT_SYSTEM, orgId },
+  );
+  if (!mark.ready) return;
+
+  const results = await provider.submitBatch(secret, {
+    batchId,
+    items: ctxData.items.map((item) => ({
+      idempotencyKey: item.idempotencyKey,
+      amount: item.amount,
+      currency: 'VND' as const,
+      beneficiaryBankCode: resolvedBankCodes.get(item.id)!,
+      beneficiaryAccountNumber: item.accountNumber!,
+      beneficiaryAccountName: item.accountHolder!,
+      description: `Ludy supplier payout ${item.idempotencyKey}`,
+    })),
+  });
+
+  for (const res of results) {
+    await deps.runtime.execute(
+      'finance.disbursement.reconcile_status',
+      {
+        provider: ctxData.batch.provider,
+        idempotencyKey: res.idempotencyKey,
+        status: res.status,
+        providerTxId: res.providerTxId,
+        providerCode: res.providerCode,
+        settledAt: res.settledAt,
+      },
+      { actor: DISBURSEMENT_SYSTEM, orgId },
+    );
+  }
+}
+
+export async function relayDisbursementHookNotices(
+  deps: DisbursementWorkerDeps,
+  limit: number = DISBURSEMENT_HOOK_CLAIM_LIMIT,
+): Promise<{ processed: number; hadError: boolean }> {
+  let processed = 0;
+  let hadError = false;
+  for (let i = 0; i < limit; i++) {
+    try {
+      const claimed = await deps.workerDb.transaction().execute(async (trx) => {
+        const { rows } = await sql<DisbursementHookClaimedNotice>`
+          SELECT org_id, hook_id, generation, connection_id, provider, request_id, notice_timestamp, signature, body
+          FROM ludy_finance.disbursement_hook_claim(1::int)
+        `.execute(trx);
+        const notice = rows[0];
+        if (!notice) return false;
+
+        const provider = deps.providers[notice.provider];
+        if (!provider) return true;
+
+        let secret = '';
+        if (notice.provider === 'disbursement_tingee') {
+          const sealed = await deps.runtime.query<SealedChannelCredential>(
+            'kernel.channel.credential',
+            { connectionId: notice.connection_id },
+            { actor: DISBURSEMENT_SYSTEM, orgId: notice.org_id },
+          );
+          secret = deps.broker.open(
+            { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+            { orgId: notice.org_id, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+          );
+        }
+
+        const verdict = provider.verifyWebhook(secret, {
+          timestamp: notice.notice_timestamp,
+          signature: notice.signature,
+          rawBody: notice.body,
+        });
+        if (!verdict.ok) {
+          await sql`SELECT ludy_finance.disbursement_hook_reject(${notice.hook_id}::uuid, ${notice.generation}::int)`.execute(
+            trx,
+          );
+          return true;
+        }
+
+        await deps.runtime.execute(
+          'finance.disbursement.reconcile_status',
+          {
+            provider: notice.provider as 'disbursement_tingee' | 'disbursement_sandbox',
+            idempotencyKey: verdict.event.idempotencyKey,
+            status: verdict.event.status,
+            reportedAmount: verdict.event.amount,
+            providerTxId: verdict.event.externalTxId,
+            providerCode: verdict.event.providerCode,
+            settledAt: verdict.event.settledAt,
+            externalTxId: verdict.event.externalTxId,
+            signatureSha512: verdict.event.signatureSha512,
+          },
+          { actor: DISBURSEMENT_SYSTEM, orgId: notice.org_id },
+        );
+        return true;
+      });
+      if (!claimed) break;
+      processed++;
+    } catch (error) {
+      hadError = true;
+      console.error('[payment-disbursement-reconcile] notice failed:', error instanceof Error ? error.name : 'error');
+      break;
+    }
+  }
+  return { processed, hadError };
+}
+
+export async function pollDisbursementInFlightItems(
+  deps: DisbursementWorkerDeps,
+  limit: number = 50,
+): Promise<{ stillInFlight: boolean }> {
+  const { rows: inFlight } = await sql<{
+    org_id: string;
+    batch_id: string;
+    idempotency_key: string;
+    provider: 'disbursement_tingee' | 'disbursement_sandbox';
+    item_status: string;
+  }>`
+    SELECT org_id, batch_id, idempotency_key, provider, item_status
+    FROM ludy_finance.disbursement_in_flight_items(${limit}::int)
+  `.execute(deps.workerDb);
+
+  const touchPolled = async (orgId: string, idempotencyKey: string): Promise<void> => {
+    await sql`SELECT ludy_finance.disbursement_item_touch_polled(${orgId}::uuid, ${idempotencyKey})`.execute(
+      deps.workerDb,
+    );
+  };
+
+  let stillInFlight = false;
+  for (const item of inFlight) {
+    try {
+      // Retry voucher proposal creation for already-succeeded items with voucher_proposal_id IS NULL
+      // without redundant outbound Tingee HTTP polling.
+      if (item.item_status === 'succeeded') {
+        const reconciled = await deps.runtime.execute<{ voucherProposalId: string | null }>(
+          'finance.disbursement.reconcile_status',
+          {
+            provider: item.provider,
+            idempotencyKey: item.idempotency_key,
+            status: 'succeeded',
+          },
+          { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
+        );
+        if (!reconciled.voucherProposalId) {
+          await touchPolled(item.org_id, item.idempotency_key);
+          stillInFlight = true;
+        }
+        continue;
+      }
+
+      const provider = deps.providers[item.provider];
+      if (!provider) {
+        await touchPolled(item.org_id, item.idempotency_key);
+        continue;
+      }
+      let secret = '';
+      if (item.provider === 'disbursement_tingee') {
+        if (!isLiveTingeeDisbursementEnabled()) {
+          await touchPolled(item.org_id, item.idempotency_key);
+          continue;
+        }
+        const { connectionId } = await deps.runtime.query<{ connectionId: string | null }>(
+          'finance.disbursement.active_connection',
+          { provider: 'disbursement_tingee' },
+          { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
+        );
+        if (!connectionId) {
+          await touchPolled(item.org_id, item.idempotency_key);
+          continue;
+        }
+        const sealed = await deps.runtime.query<SealedChannelCredential>(
+          'kernel.channel.credential',
+          { connectionId },
+          { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
+        );
+        secret = deps.broker.open(
+          { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+          { orgId: item.org_id, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+        );
+      }
+      const polled = await provider.getDisbursementStatus(secret, item.idempotency_key);
+      if (polled.status === 'succeeded' || polled.status === 'failed') {
+        const reconciled = await deps.runtime.execute<{ voucherProposalId: string | null }>(
+          'finance.disbursement.reconcile_status',
+          {
+            provider: item.provider,
+            idempotencyKey: item.idempotency_key,
+            status: polled.status,
+            providerTxId: polled.providerTxId,
+            providerCode: polled.providerCode,
+            settledAt: polled.settledAt,
+          },
+          { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
+        );
+        if (polled.status === 'succeeded' && !reconciled.voucherProposalId) {
+          await touchPolled(item.org_id, item.idempotency_key);
+          stillInFlight = true;
+        }
+      } else {
+        await touchPolled(item.org_id, item.idempotency_key);
+        stillInFlight = true;
+      }
+    } catch (error) {
+      await touchPolled(item.org_id, item.idempotency_key).catch(() => undefined);
+      stillInFlight = true;
+      console.error('[payment-disbursement-reconcile] poll failed:', error instanceof Error ? error.name : 'error');
+    }
+  }
+  return { stillInFlight };
 }
 
 export const PAYMENT_COLLECTION_HOOK_MAX_BATCHES_PER_TICK = 20;
@@ -3826,128 +4197,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     ...(disbursementHosted ? { [disbursementHosted.id]: disbursementHosted } : {}),
   };
   if (finance && disbursementBroker && Object.keys(disbursementProviders).length > 0) {
-    const DISBURSEMENT_SYSTEM = { type: 'system' as const, component: 'finance.disbursement.worker' };
+    const disbursementDeps: DisbursementWorkerDeps = {
+      workerDb: deps.workerDb,
+      runtime: deps.runtime,
+      broker: disbursementBroker,
+      providers: disbursementProviders,
+    };
 
     await boss.work<{ orgId: string; batchId: string }>(
       QUEUES.financeDisbursementDispatch,
       { batchSize: 1 },
       async ([job]) => {
         if (!job) return;
-        const { orgId, batchId } = job.data;
-        const ctxData = await deps.runtime.query<{
-          batch: {
-            id: string;
-            provider: 'disbursement_tingee' | 'disbursement_sandbox';
-            status: string;
-            holdReady: boolean;
-          };
-          connectionId: string | null;
-          items: Array<{
-            id: string;
-            idempotencyKey: string;
-            amount: string;
-            paymentStatus: string;
-            payableReady: boolean;
-            accountStatus: string;
-            bankName: string;
-            hashMatches: boolean;
-            voided: boolean;
-            frozenMatches: boolean;
-            accountHolder: string | null;
-            accountNumber: string | null;
-          }>;
-        } | null>('finance.disbursement.dispatch_context', { batchId }, { actor: DISBURSEMENT_SYSTEM, orgId });
-
-        if (!ctxData || ctxData.batch.status !== 'queued' || ctxData.items.length === 0) return;
-        // Defer fail-closed on PostgreSQL database clock if any item or batch is still inside its 24h hold.
-        if (!ctxData.batch.holdReady || ctxData.items.some((i) => !i.payableReady)) return;
-        if (ctxData.batch.provider === 'disbursement_tingee' && !isLiveTingeeDisbursementEnabled()) return;
-        if (ctxData.batch.provider === 'disbursement_sandbox' && !isSandboxDisbursementEnabled()) return;
-
-        const provider = disbursementProviders[ctxData.batch.provider];
-        if (!provider) return;
-
-        let secret = '';
-        if (ctxData.batch.provider === 'disbursement_tingee') {
-          if (!ctxData.connectionId) return;
-          const sealed = await deps.runtime.query<SealedChannelCredential>(
-            'kernel.channel.credential',
-            { connectionId: ctxData.connectionId },
-            { actor: DISBURSEMENT_SYSTEM, orgId },
-          );
-          secret = disbursementBroker.open(
-            { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
-            { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
-          );
-        }
-
-        // Pre-dispatch fail-closed check across every item: if any item fails, fail ALL queued items cleanly
-        // so no sibling item is ever stranded in `queued` locking its invoice or daily cap.
-        const failingItem = ctxData.items.find(
-          (item) =>
-            item.paymentStatus !== 'approved' ||
-            item.accountStatus !== 'active' ||
-            !item.hashMatches ||
-            item.voided ||
-            !item.frozenMatches ||
-            !item.accountHolder ||
-            !item.accountNumber,
-        );
-        if (failingItem) {
-          const reason =
-            !failingItem.accountHolder || !failingItem.accountNumber
-              ? 'SUBJECT_KEY_SHREDDED'
-              : 'PRE_DISPATCH_GUARD';
-          for (const item of ctxData.items) {
-            await deps.runtime.execute(
-              'finance.disbursement.reconcile_status',
-              {
-                provider: ctxData.batch.provider,
-                idempotencyKey: item.idempotencyKey,
-                status: 'failed',
-                providerCode: reason,
-              },
-              { actor: DISBURSEMENT_SYSTEM, orgId },
-            );
-          }
-          return;
-        }
-
-        // Transition items queued -> submitting via Runtime.execute() under dispatch-time daily cap lock BEFORE any outbound HTTP call.
-        const mark = await deps.runtime.execute<{ ready: boolean; reason?: string }>(
-          'finance.disbursement_batch.mark_submitting',
-          { batchId },
-          { actor: DISBURSEMENT_SYSTEM, orgId },
-        );
-        if (!mark.ready) return;
-
-        const results = await provider.submitBatch(secret, {
-          batchId,
-          items: ctxData.items.map((item) => ({
-            idempotencyKey: item.idempotencyKey,
-            amount: item.amount,
-            currency: 'VND' as const,
-            beneficiaryBankCode: item.bankName.slice(0, 20),
-            beneficiaryAccountNumber: item.accountNumber!,
-            beneficiaryAccountName: item.accountHolder!,
-            description: `Ludy supplier payout ${item.idempotencyKey}`,
-          })),
-        });
-
-        for (const res of results) {
-          await deps.runtime.execute(
-            'finance.disbursement.reconcile_status',
-            {
-              provider: ctxData.batch.provider,
-              idempotencyKey: res.idempotencyKey,
-              status: res.status,
-              providerTxId: res.providerTxId,
-              providerCode: res.providerCode,
-              settledAt: res.settledAt,
-            },
-            { actor: DISBURSEMENT_SYSTEM, orgId },
-          );
-        }
+        await runDisbursementDispatch(disbursementDeps, job.data);
       },
     );
 
@@ -3956,58 +4218,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       { batchSize: 1 },
       async ([job]) => {
         if (!job) return;
-        // 1. Claim and verify parked webhook notices (deleted on claim; 10-minute sweep inside claim).
-        const { rows: notices } = await sql<DisbursementHookClaimedNotice>`
-          SELECT org_id, hook_id, generation, connection_id, provider, request_id, notice_timestamp, signature, body
-          FROM ludy_finance.disbursement_hook_claim(${DISBURSEMENT_HOOK_CLAIM_LIMIT}::int)
-        `.execute(deps.workerDb);
-
-        for (const notice of notices) {
-          try {
-            const provider = disbursementProviders[notice.provider];
-            if (!provider) continue;
-            let secret = '';
-            if (notice.provider === 'disbursement_tingee') {
-              const sealed = await deps.runtime.query<SealedChannelCredential>(
-                'kernel.channel.credential',
-                { connectionId: notice.connection_id },
-                { actor: DISBURSEMENT_SYSTEM, orgId: notice.org_id },
-              );
-              secret = disbursementBroker.open(
-                { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
-                { orgId: notice.org_id, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
-              );
-            }
-            const verdict = provider.verifyWebhook(secret, {
-              timestamp: notice.notice_timestamp,
-              signature: notice.signature,
-              rawBody: notice.body,
-            });
-            if (!verdict.ok) {
-              await sql`SELECT ludy_finance.disbursement_hook_reject(${notice.hook_id}::uuid, ${notice.generation}::int)`.execute(
-                deps.workerDb,
-              );
-              continue;
-            }
-            await deps.runtime.execute(
-              'finance.disbursement.reconcile_status',
-              {
-                provider: notice.provider as 'disbursement_tingee' | 'disbursement_sandbox',
-                idempotencyKey: verdict.event.idempotencyKey,
-                status: verdict.event.status,
-                reportedAmount: verdict.event.amount,
-                providerTxId: verdict.event.externalTxId,
-                providerCode: verdict.event.providerCode,
-                settledAt: verdict.event.settledAt,
-                externalTxId: verdict.event.externalTxId,
-                signatureSha512: verdict.event.signatureSha512,
-              },
-              { actor: DISBURSEMENT_SYSTEM, orgId: notice.org_id },
-            );
-          } catch (error) {
-            console.error('[payment-disbursement-reconcile] notice failed:', error instanceof Error ? error.name : 'error');
-          }
-        }
+        // 1. Transactionally claim and verify parked webhook notices (1 notice per trx; rollback preserves notice on transient error).
+        const { hadError: hookError } = await relayDisbursementHookNotices(disbursementDeps);
 
         // 2. Recover stale submitting items (>2 minutes) -> ambiguous via Runtime.execute() without blind re-posting.
         const { rows: staleOrgs } = await sql<{ org_id: string }>`
@@ -4021,64 +4233,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           );
         }
 
-        // 3. Poll in-flight submitted / ambiguous items via read-only getDisbursementStatus.
-        const { rows: inFlight } = await sql<{
-          org_id: string;
-          batch_id: string;
-          idempotency_key: string;
-          provider: 'disbursement_tingee' | 'disbursement_sandbox';
-        }>`
-          SELECT org_id, batch_id, idempotency_key, provider
-          FROM ludy_finance.disbursement_in_flight_items(50)
-        `.execute(deps.workerDb);
-
-        let stillInFlight = false;
-        for (const item of inFlight) {
-          try {
-            const provider = disbursementProviders[item.provider];
-            if (!provider) continue;
-            let secret = '';
-            if (item.provider === 'disbursement_tingee') {
-              if (!isLiveTingeeDisbursementEnabled()) continue;
-              const { connectionId } = await deps.runtime.query<{ connectionId: string | null }>(
-                'finance.disbursement.active_connection',
-                { provider: 'disbursement_tingee' },
-                { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
-              );
-              if (!connectionId) continue;
-              const sealed = await deps.runtime.query<SealedChannelCredential>(
-                'kernel.channel.credential',
-                { connectionId },
-                { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
-              );
-              secret = disbursementBroker.open(
-                { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
-                { orgId: item.org_id, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
-              );
-            }
-            const polled = await provider.getDisbursementStatus(secret, item.idempotency_key);
-            if (polled.status === 'succeeded' || polled.status === 'failed') {
-              await deps.runtime.execute(
-                'finance.disbursement.reconcile_status',
-                {
-                  provider: item.provider,
-                  idempotencyKey: item.idempotency_key,
-                  status: polled.status,
-                  providerTxId: polled.providerTxId,
-                  providerCode: polled.providerCode,
-                  settledAt: polled.settledAt,
-                },
-                { actor: DISBURSEMENT_SYSTEM, orgId: item.org_id },
-              );
-            } else {
-              stillInFlight = true;
-            }
-          } catch (error) {
-            stillInFlight = true;
-            console.error('[payment-disbursement-reconcile] poll failed:', error instanceof Error ? error.name : 'error');
-          }
-        }
-        if (stillInFlight) {
+        // 3. Fairly poll in-flight submitted/ambiguous items and retry voucher proposal creation for succeeded items missing voucher_proposal_id.
+        const { stillInFlight } = await pollDisbursementInFlightItems(disbursementDeps, 50);
+        if (stillInFlight || hookError) {
           await boss.send(
             QUEUES.financeDisbursementReconcile,
             { sweep: true },
