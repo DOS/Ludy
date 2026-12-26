@@ -949,7 +949,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     expect(replayRes.status).toBe(409);
     expect(((await replayRes.json()) as { code: string }).code).toBe('PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED');
 
-    // Staff cannot overwrite client's revise_resubmit directly to approved via update or handoff
+    // Staff cannot overwrite client's revise_resubmit directly to approved via handoff or entry_add
     await expectErrorCode(
       rt.execute(
         'projects.rfi_submittal.handoff',
@@ -964,6 +964,21 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       ),
       'VALIDATION',
       422,
+    );
+    await expectErrorCode(
+      rt.execute(
+        'projects.rfi_submittal.entry_add',
+        {
+          projectId: portalProjId,
+          rfiSubmittalId: signableRfi.id,
+          entryKind: 'response',
+          decision: 'approved',
+          body: 'Co tinh ghi de quyet dinh bang entry_add',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED',
+      409,
     );
 
     // Staff re-hands off back to client after revising -> clears decision attribution and unlocks next client round
@@ -998,6 +1013,21 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     const decideJson2 = (await decideRes2.json()) as ProjectPortalRfiSubmittalDecideResult;
     expect(decideJson2.rfiSubmittal.status).toBe('approved');
     expect(decideJson2.rfiSubmittal.ballInCourt).toBe('internal');
+
+    // Editing substantive fields on an approved item without reopening is blocked with 409 ALREADY_DECIDED
+    await expectErrorCode(
+      rt.execute(
+        'projects.rfi_submittal.update',
+        {
+          projectId: portalProjId,
+          rfiSubmittalId: signableRfi.id,
+          description: 'Sua noi dung sau khi khach da duyet ma khong mo lai',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED',
+      409,
+    );
 
     // Moving a decided item back to open via update clears decided_* fields and appends a status_change entry
     const reopenedViaUpdate = (

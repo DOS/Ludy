@@ -2682,7 +2682,7 @@ BEGIN
       AND r.project_id = v_link.project_id
       AND r.portal_visible = true
       AND r.status NOT IN ('draft', 'void')
-    ORDER BY r.seq_no ASC, r.id ASC
+    ORDER BY (r.status = 'closed') ASC, r.seq_no DESC, r.id DESC
     LIMIT 200
   ) rs;
 

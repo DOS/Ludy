@@ -781,19 +781,17 @@ export const projectRfiSubmittalCreate = defineCommand({
     let code = input.code;
     if (!code) {
       const prefix = input.kind === 'rfi' ? 'RFI' : 'SUB';
-      const existingCodes = await ctx.trx
-        .selectFrom('ludy_projects.project_rfi_submittal')
-        .select('code')
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .where(sql<boolean>`pg_catalog.upper(code) LIKE ${`${prefix}-%`}`)
-        .orderBy('seq_no', 'desc')
-        .limit(500)
-        .execute();
-      const taken = new Set(existingCodes.map((r) => r.code.trim().toUpperCase()));
       let candidateNum = seqNo;
       let candidate = `${prefix}-${String(candidateNum).padStart(3, '0')}`;
-      while (taken.has(candidate.toUpperCase())) {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const collision = await sql<{ found: number }>`
+          SELECT 1 AS found
+            FROM ludy_projects.project_rfi_submittal r
+           WHERE r.org_id = ${ctx.orgId}::uuid
+             AND r.project_id = ${project.id}::uuid
+             AND pg_catalog.upper(pg_catalog.btrim(r.code)) = ${candidate.toUpperCase()}
+           LIMIT 1`.execute(ctx.trx);
+        if (collision.rows.length === 0) break;
         candidateNum += 1;
         candidate = `${prefix}-${String(candidateNum).padStart(3, '0')}`;
       }
@@ -1021,17 +1019,44 @@ export const projectRfiSubmittalUpdate = defineCommand({
       nextCostImpact = true;
     }
 
+    const isAlreadyDecided =
+      DECISION_STATUSES.has(existing.status) || existing.decided_at !== null;
+    const clearingRecordedDecision =
+      input.status !== undefined &&
+      input.status !== existing.status &&
+      isAlreadyDecided;
+
+    if (isAlreadyDecided && !clearingRecordedDecision) {
+      const hasSubstantiveChange =
+        (input.code !== undefined && input.code !== existing.code) ||
+        (input.title !== undefined && input.title !== existing.title) ||
+        (input.description !== undefined && input.description !== existing.description) ||
+        (input.discipline !== undefined && input.discipline !== existing.discipline) ||
+        (input.specSection !== undefined && input.specSection !== existing.spec_section) ||
+        (input.location !== undefined && input.location !== existing.location) ||
+        (input.drawingId !== undefined && input.drawingId !== existing.drawing_id) ||
+        (input.milestoneId !== undefined && input.milestoneId !== existing.milestone_id) ||
+        (input.taskId !== undefined && input.taskId !== existing.task_id) ||
+        nextCostImpact !== existing.cost_impact ||
+        nextCostAmount !== existing.cost_impact_amount ||
+        nextCostCurrency !== existing.cost_impact_currency ||
+        (input.scheduleImpactDays !== undefined &&
+          input.scheduleImpactDays !== existing.schedule_impact_days);
+      if (hasSubstantiveChange) {
+        throw new DomainError(
+          'PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED',
+          409,
+          'Mục này đã có quyết định phê duyệt. Vui lòng mở lại trạng thái trước khi chỉnh sửa nội dung',
+        );
+      }
+    }
+
     await assertLinkedReferences(ctx.trx, ctx.orgId, project.id, {
       assigneeUserId: input.assigneeUserId,
       drawingId: input.drawingId,
       milestoneId: input.milestoneId,
       taskId: input.taskId,
     });
-
-    const clearingRecordedDecision =
-      input.status !== undefined &&
-      input.status !== existing.status &&
-      (DECISION_STATUSES.has(existing.status) || existing.decided_at !== null);
 
     const nextTs = nextMonotonicTimestamp(ctx.now, existing.updated_at);
     let updated: RawRfiRow;
@@ -1115,7 +1140,16 @@ export const projectRfiSubmittalUpdate = defineCommand({
       discipline: updated.discipline,
       portalVisible: updated.portal_visible,
       portalDecisionAllowed: updated.portal_decision_allowed,
+      reopened: clearingRecordedDecision,
+      costImpact: updated.cost_impact,
+      costImpactAmount: updated.cost_impact_amount,
+      costImpactCurrency: updated.cost_impact_currency,
+      scheduleImpactDays: updated.schedule_impact_days,
+      drawingId: updated.drawing_id,
+      milestoneId: updated.milestone_id,
+      taskId: updated.task_id,
       title: auditValue(RFI_COLS, 'title', updated.title),
+      description: auditValue(RFI_COLS, 'description', updated.description),
     });
     await ctx.emit('projects.rfi_submittal.updated', {
       projectId: project.id,
@@ -1348,6 +1382,16 @@ export const projectRfiSubmittalEntryAdd = defineCommand({
         'PROJECT_RFI_SUBMITTAL_DRAFT_DECISION_FORBIDDEN',
         409,
         'Cần chuyển phiếu RFI hoặc hồ sơ trình duyệt khỏi trạng thái nháp trước khi ghi nhận quyết định duyệt',
+      );
+    }
+    if (
+      input.decision !== undefined &&
+      (DECISION_STATUSES.has(existing.status) || existing.decided_at !== null)
+    ) {
+      throw new DomainError(
+        'PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED',
+        409,
+        'Mục này đã có quyết định phê duyệt. Vui lòng mở lại trạng thái trước khi ghi nhận quyết định mới',
       );
     }
 
