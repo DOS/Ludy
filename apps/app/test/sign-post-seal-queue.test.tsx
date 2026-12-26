@@ -1052,6 +1052,7 @@ describe('Wave 54C (#13041): PostSealApprovalDrawer rendering, 375px a11y, and V
     );
 
     expect(viHtml).toContain('data-testid="post-seal-approval-drawer"');
+    expect(viHtml).toContain('data-testid="post-seal-drawer-project-preview"');
     expect(viHtml).toContain('Duyệt bàn giao sau ký');
     expect(viHtml).toContain('Nhờ Vy điền nháp trọn bộ');
     expect(viHtml).toContain('Không cần bàn giao');

@@ -1989,6 +1989,36 @@ export function PostSealApprovalDrawer({
                       </div>
                     ) : null}
 
+                    {key === 'createProjectKickoff' && action.available && projectDraftPreview ? (
+                      <ProposalSurface
+                        proposed={Boolean(aiDraft?.proposedByAi && aiDraft.projectKickoff)}
+                        className="space-y-1.5 p-2 text-xs"
+                        data-testid="post-seal-drawer-project-preview"
+                      >
+                        <p className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
+                          {projectDraftPreview.projectName}
+                        </p>
+                        {projectDraftPreview.projectDescription ? (
+                          <p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+                            {projectDraftPreview.projectDescription}
+                          </p>
+                        ) : null}
+                        {projectDraftPreview.tasks.filter((task) => task.selected).length > 0 ? (
+                          <ul className="max-h-48 list-disc space-y-0.5 overflow-y-auto pl-4 text-muted-foreground">
+                            {projectDraftPreview.tasks
+                              .filter((task) => task.selected)
+                              .map((task) => (
+                                <li key={task.id} className="min-w-0 [overflow-wrap:anywhere]">
+                                  <span className="text-foreground">{task.title}</span>
+                                  {task.dueDate ? ` (${task.dueDate})` : ''}
+                                  {task.description ? ` - ${task.description}` : ''}
+                                </li>
+                              ))}
+                          </ul>
+                        ) : null}
+                      </ProposalSurface>
+                    ) : null}
+
                     {report?.skippedLines && report.skippedLines.length > 0 ? (
                       <p className="text-xs text-warning" data-testid="post-seal-drawer-skipped-lines">
                         {tBridge('skippedLinesNote', { lines: report.skippedLines.join(', ') })}
