@@ -2,13 +2,19 @@
 // Unit tests for pure recurring fixed-expense domain helpers (Wave 65b; Refs #7892).
 import { describe, expect, it } from 'vitest';
 import {
+  RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES,
+  RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES,
+  RECURRING_EXPENSE_CSV_UTF8_BOM,
+  RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES,
+  buildRecurringExpenseVarianceCsv,
   buildRecurringVoucherDescription,
   clampDayToMonth,
   daysInMonth,
+  escapeRecurringCsvCell,
+  evaluateRecurringExpenseVariance,
   mapProposalStatusToGenerationStatus,
-  RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES,
-  RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES,
-  RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES,
+  neutralizeRecurringCsvFormula,
+  type RecurringExpenseVarianceTemplateInput,
 } from '../src/domain/recurring-expenses.ts';
 
 describe('recurring fixed-expense domain helpers', () => {
@@ -69,5 +75,178 @@ describe('recurring fixed-expense domain helpers', () => {
     const desc = buildRecurringVoucherDescription(longLabel, '2026-10');
     expect(desc.length).toBeLessThanOrEqual(300);
     expect(desc.endsWith(' (2026-10)')).toBe(true);
+  });
+});
+
+const makeTemplate = (
+  overrides: Partial<RecurringExpenseVarianceTemplateInput> & { id: string; label: string; amount: string },
+): RecurringExpenseVarianceTemplateInput => ({
+  category: 'office_other',
+  voucherType: 'bank_debit',
+  partyId: null,
+  partyName: null,
+  expenseAccount: '6422',
+  cashAccount: '1121',
+  dayOfMonth: 10,
+  active: true,
+  generationStatus: 'not_generated',
+  proposalId: null,
+  voucherDate: '2026-10-10',
+  ...overrides,
+});
+
+describe('recurring operating expense variance detection & CSV export (Wave 28-5, #13051)', () => {
+  it('flags missing bills, >20% price spikes (strict boundary via decimal.js), and on-track bills', () => {
+    const rent = makeTemplate({
+      id: '0195d000-0000-7000-8000-000000000001',
+      label: 'Office rent',
+      category: 'rent',
+      amount: '15000000',
+      partyId: '0195d000-0000-7000-8000-000000000101',
+      partyName: 'Landlord Co',
+      expenseAccount: '6422',
+      dayOfMonth: 5,
+    });
+    const saas = makeTemplate({
+      id: '0195d000-0000-7000-8000-000000000002',
+      label: 'Cloud SaaS',
+      category: 'saas_software',
+      amount: '1000000',
+      partyId: '0195d000-0000-7000-8000-000000000102',
+      partyName: 'Cloud Inc',
+      expenseAccount: '6427',
+      dayOfMonth: 12,
+    });
+    const boundaryOk = makeTemplate({
+      id: '0195d000-0000-7000-8000-000000000003',
+      label: 'Accounting retainer (exact +20.0%)',
+      category: 'office_other',
+      amount: '5000000',
+      partyId: '0195d000-0000-7000-8000-000000000103',
+      partyName: 'Bookkeeping Partner',
+      expenseAccount: '6427',
+      dayOfMonth: 15,
+    });
+    const utilities = makeTemplate({
+      id: '0195d000-0000-7000-8000-000000000004',
+      label: 'Electricity & internet',
+      category: 'utilities',
+      amount: '2500000',
+      partyId: null,
+      expenseAccount: '6422',
+      dayOfMonth: 20,
+    });
+    const paused = makeTemplate({
+      id: '0195d000-0000-7000-8000-000000000005',
+      label: 'Paused subscription',
+      category: 'saas_software',
+      amount: '900000',
+      active: false,
+      expenseAccount: '6428',
+      dayOfMonth: 1,
+    });
+
+    const summary = evaluateRecurringExpenseVariance({
+      month: '2026-10',
+      templates: [rent, saas, boundaryOk, utilities, paused],
+      postedLines: [
+        // Rent paid on 6422 with landlord party -> on_track (and must NOT satisfy un-scoped utilities on 6422)
+        { accountCode: '6422', partyId: rent.partyId, netAmount: '15000000' },
+        // Cloud SaaS spiked +20.01% -> strictly >20% -> price_spike
+        { accountCode: '6427', partyId: saas.partyId, netAmount: '1200100' },
+        // Accounting retainer exact +20.0% -> NOT >20% -> on_track
+        { accountCode: '6427', partyId: boundaryOk.partyId, netAmount: '6000000' },
+      ],
+    });
+
+    expect(summary.activeCount).toBe(4);
+    expect(summary.missingBillCount).toBe(1);
+    expect(summary.priceSpikeCount).toBe(1);
+    expect(summary.onTrackCount).toBe(2);
+    expect(summary.actionableAccrualCount).toBe(1);
+    expect(summary.totalExpectedAmount).toBe('23500000');
+    expect(summary.totalPostedAmount).toBe('22200100');
+    expect(summary.totalMissingAmount).toBe('2500000');
+    expect(summary.totalSpikeExcessAmount).toBe('200100');
+
+    // Ordered: missing_bill -> price_spike -> on_track -> inactive
+    expect(summary.items.map((i) => i.status)).toEqual([
+      'missing_bill',
+      'price_spike',
+      'on_track',
+      'on_track',
+      'inactive',
+    ]);
+    const missingItem = summary.items[0]!;
+    expect(missingItem.templateId).toBe(utilities.id);
+    expect(missingItem.postedAmount).toBe('0');
+    expect(missingItem.varianceAmount).toBe('-2500000');
+    expect(missingItem.variancePercent).toBe('-100.0');
+    expect(missingItem.accrualNeeded).toBe(true);
+
+    const spikeItem = summary.items[1]!;
+    expect(spikeItem.templateId).toBe(saas.id);
+    expect(spikeItem.varianceAmount).toBe('200100');
+    expect(spikeItem.variancePercent).toBe('20.0');
+    expect(spikeItem.accrualNeeded).toBe(false);
+  });
+
+  it('handles zero baseline safely without division by zero', () => {
+    const zeroWithSpend = makeTemplate({
+      id: '0195d000-0000-7000-8000-000000000010',
+      label: 'Zero baseline with spend',
+      amount: '0',
+      expenseAccount: '6428',
+    });
+    const zeroNoSpend = makeTemplate({
+      id: '0195d000-0000-7000-8000-000000000011',
+      label: 'Zero baseline no spend',
+      amount: '0',
+      expenseAccount: '6429',
+    });
+
+    const summary = evaluateRecurringExpenseVariance({
+      month: '2026-10',
+      templates: [zeroWithSpend, zeroNoSpend],
+      postedLines: [{ accountCode: '6428', partyId: null, netAmount: '500000' }],
+    });
+
+    const missing = summary.items.find((i) => i.templateId === zeroNoSpend.id);
+    const spike = summary.items.find((i) => i.templateId === zeroWithSpend.id);
+    expect(missing?.status).toBe('missing_bill');
+    expect(missing?.variancePercent).toBeNull();
+    expect(spike?.status).toBe('price_spike');
+    expect(spike?.variancePercent).toBeNull();
+    expect(spike?.varianceAmount).toBe('500000');
+  });
+
+  it('neutralizes spreadsheet formula injection and produces UTF-8 BOM RFC 4180 CRLF CSV', () => {
+    expect(neutralizeRecurringCsvFormula('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
+    expect(neutralizeRecurringCsvFormula('  +cmd|calc')).toBe("'  +cmd|calc");
+    expect(neutralizeRecurringCsvFormula('\u200B@HYPERLINK("x")')).toBe("'\u200B@HYPERLINK(\"x\")");
+    expect(neutralizeRecurringCsvFormula('-2500000')).toBe('-2500000');
+    expect(neutralizeRecurringCsvFormula('-100.0')).toBe('-100.0');
+    expect(escapeRecurringCsvCell('Rent, "Floor 2"')).toBe('"Rent, ""Floor 2"""');
+
+    const summary = evaluateRecurringExpenseVariance({
+      month: '2026-10',
+      templates: [
+        makeTemplate({
+          id: '0195d000-0000-7000-8000-000000000020',
+          label: '=1+1 Office, "HQ"',
+          partyName: '+BadVendor',
+          amount: '15000000',
+        }),
+      ],
+      postedLines: [],
+    });
+
+    const csv = buildRecurringExpenseVarianceCsv({ summary, bookCurrency: 'VND' });
+    expect(csv.startsWith(RECURRING_EXPENSE_CSV_UTF8_BOM)).toBe(true);
+    const lines = csv.slice(1).split('\r\n');
+    expect(lines[0]).toContain('Month,Recurring expense,Category');
+    expect(lines[1]).toContain('"\'=1+1 Office, ""HQ"""');
+    expect(lines[1]).toContain("'+BadVendor");
+    expect(lines[1]).toContain(',-15000000,-100.0,missing_bill,not_generated,');
   });
 });
