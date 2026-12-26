@@ -84,63 +84,53 @@ const PRICING_ACCENTED_PHRASES: readonly string[] = [
 ];
 const PRICING_ACCENTED_EXCLUSIONS: readonly string[] = [' đánh giá ', ' giá trị '];
 
-const RISK_ACCENTED_PHRASES: readonly string[] = [
-  ' rủi ro ',
-  ' chậm ',
-  ' trễ ',
-  ' vướng ',
-  ' từ chối ',
-  ' đối thủ ',
-  ' hủy ',
-  ' huỷ ',
-  ' phát sinh ',
+const RISK_ACCENTED_TOKEN_PHRASES: readonly (readonly string[])[] = [
+  ['rủi', 'ro'],
+  ['chậm'],
+  ['trễ'],
+  ['vướng'],
+  ['từ', 'chối'],
+  ['đối', 'thủ'],
+  ['hủy'],
+  ['huỷ'],
+  ['phát', 'sinh'],
 ];
 
-const RISK_ACCENTED_EXCLUSIONS: readonly string[] = [
-  ' chậm nhất ',
-  ' trễ nhất ',
-  ' không có rủi ro ',
-  ' không rủi ro ',
-  ' chưa có rủi ro ',
-  ' không phát sinh ',
-  ' chưa phát sinh ',
-  ' không bị chậm trễ ',
-  ' không chậm trễ ',
-  ' không bị chậm ',
-  ' không chậm ',
-  ' không bị trễ ',
-  ' không trễ ',
-  ' không vướng ',
+const RISK_UNACCENTED_VI_TOKEN_PHRASES: readonly (readonly string[])[] = [
+  ['rui', 'ro'],
+  ['cham', 'tien', 'do'],
+  ['cham', 'ban', 'giao'],
+  ['tre', 'han'],
+  ['tre', 'tien', 'do'],
+  ['vuong', 'mac'],
+  ['tu', 'choi'],
+  ['doi', 'thu'],
+  ['huy', 'don'],
+  ['huy', 'hop', 'dong'],
+  ['huy', 'du', 'an'],
+  ['huy', 'lich'],
+  ['phat', 'sinh'],
 ];
 
-const RISK_UNACCENTED_VI_EXCLUSIONS: readonly string[] = [
-  ' cham nhat ',
-  ' tre nhat ',
-  ' khong co rui ro ',
-  ' khong rui ro ',
-  ' chua co rui ro ',
-  ' khong phat sinh ',
-  ' chua phat sinh ',
-  ' khong bi cham tre ',
-  ' khong cham tre ',
+const RISK_EN_TOKEN_PHRASES: readonly (readonly string[])[] = [
+  ['risk'],
+  ['risks'],
+  ['risky'],
+  ['delay'],
+  ['delays'],
+  ['delayed'],
+  ['blocker'],
+  ['blockers'],
+  ['blocked'],
+  ['objection'],
+  ['objections'],
+  ['competitor'],
+  ['competitors'],
 ];
 
-const RISK_EN_EXCLUSIONS: readonly string[] = [
-  ' no risk ',
-  ' no risks ',
-  ' without risk ',
-  ' no delay ',
-  ' no delays ',
-  ' without delay ',
-  ' no blocker ',
-  ' no blockers ',
-  ' no objection ',
-  ' no objections ',
-];
-
-// Tokenized decision phrases (1 or 2 tokens) paired with clause-scoped negation lookback windows
-// (up to 3 tokens prior within the same clause), preventing passive/adverbial negations such as
-// "chưa được phê duyệt", "không hoàn toàn đồng ý", or "has not been approved" from matching.
+// Tokenized decision phrases (1 to 3 tokens) paired with clause-scoped negation/pending lookback
+// windows (up to 3 tokens prior within the same clause), preventing negated or blocked/pending
+// approvals ("chưa được phê duyệt", "đang vướng phê duyệt", "has not been approved") from matching.
 const DECISION_ACCENTED_TOKEN_PHRASES: readonly (readonly string[])[] = [
   ['chốt'],
   ['thống', 'nhất'],
@@ -171,7 +161,7 @@ const DECISION_EN_TOKEN_PHRASES: readonly (readonly string[])[] = [
   ['decisions'],
 ];
 
-const DECISION_NEGATION_WINDOW = 3;
+const NEGATION_WINDOW = 3;
 
 const ACCENTED_VI_NEGATORS: ReadonlySet<string> = new Set([
   'không',
@@ -180,16 +170,37 @@ const ACCENTED_VI_NEGATORS: ReadonlySet<string> = new Set([
   'đừng',
 ]);
 
+const ACCENTED_VI_DECISION_BLOCKERS: ReadonlySet<string> = new Set([
+  'không',
+  'chưa',
+  'chẳng',
+  'đừng',
+  'vướng',
+  'chờ',
+  'đợi',
+  'cần',
+]);
+
 const UNACCENTED_VI_NEGATORS: ReadonlySet<string> = new Set([
   'khong',
   'chua',
   'chang',
 ]);
 
+const UNACCENTED_VI_DECISION_BLOCKERS: ReadonlySet<string> = new Set([
+  'khong',
+  'chua',
+  'chang',
+  'vuong',
+  'doi',
+  'can',
+]);
+
 const EN_NEGATORS: ReadonlySet<string> = new Set([
   'not',
   'never',
   'no',
+  'without',
   'cannot',
   'cant',
   'wont',
@@ -202,6 +213,16 @@ const EN_NEGATORS: ReadonlySet<string> = new Set([
   'arent',
 ]);
 
+const EN_DECISION_BLOCKERS: ReadonlySet<string> = new Set([
+  ...EN_NEGATORS,
+  'pending',
+  'awaiting',
+  'waiting',
+  'needs',
+  'need',
+  'blocked',
+]);
+
 const CLAUSE_BREAK_TOKENS: ReadonlySet<string> = new Set([
   'nhưng',
   'nhung',
@@ -209,7 +230,7 @@ const CLAUSE_BREAK_TOKENS: ReadonlySet<string> = new Set([
   'however',
 ]);
 
-// Unaccented Vietnamese multi-word phrases (used ONLY when the quote has no Vietnamese diacritics).
+// Unaccented Vietnamese multi-word pricing phrases (used ONLY when quote has no Vietnamese diacritics).
 const PRICING_UNACCENTED_VI_PHRASES: readonly string[] = [
   ' bao gia ',
   ' bang gia ',
@@ -226,23 +247,7 @@ const PRICING_UNACCENTED_VI_PHRASES: readonly string[] = [
   ' ngan sach ',
 ];
 
-const RISK_UNACCENTED_VI_PHRASES: readonly string[] = [
-  ' rui ro ',
-  ' cham tien do ',
-  ' cham ban giao ',
-  ' tre han ',
-  ' tre tien do ',
-  ' vuong mac ',
-  ' tu choi ',
-  ' doi thu ',
-  ' huy don ',
-  ' huy hop dong ',
-  ' huy du an ',
-  ' huy lich ',
-  ' phat sinh ',
-];
-
-// English keywords (always matched on ASCII-folded tokens).
+// English pricing keywords (always matched on ASCII-folded tokens).
 const PRICING_EN_KEYWORDS: readonly string[] = [
   ' price ',
   ' prices ',
@@ -258,22 +263,6 @@ const PRICING_EN_KEYWORDS: readonly string[] = [
   ' budgets ',
   ' deposit ',
   ' deposits ',
-];
-
-const RISK_EN_KEYWORDS: readonly string[] = [
-  ' risk ',
-  ' risks ',
-  ' risky ',
-  ' delay ',
-  ' delays ',
-  ' delayed ',
-  ' blocker ',
-  ' blockers ',
-  ' blocked ',
-  ' objection ',
-  ' objections ',
-  ' competitor ',
-  ' competitors ',
 ];
 
 export interface MeetingMemoryMomentEntry {
@@ -736,7 +725,7 @@ function isNegatedInWindow(
   negators: ReadonlySet<string>,
   allowContractionT: boolean,
 ): boolean {
-  const windowStart = Math.max(0, matchStart - DECISION_NEGATION_WINDOW);
+  const windowStart = Math.max(0, matchStart - NEGATION_WINDOW);
   for (let idx = windowStart; idx < matchStart; idx += 1) {
     const tok = tokens[idx]!;
     if (negators.has(tok)) return true;
@@ -753,11 +742,15 @@ function isNegatedInWindow(
   return false;
 }
 
-function hasPositiveDecisionInClauses(
+function hasPositivePhraseInClauses(
   clauses: readonly (readonly string[])[],
   phrases: readonly (readonly string[])[],
   negators: ReadonlySet<string>,
-  allowContractionT: boolean,
+  options: {
+    readonly allowContractionT: boolean;
+    readonly ignoreWhenFollowedByNhat?: boolean | undefined;
+    readonly blockChoBeforePheDuyet?: boolean | undefined;
+  },
 ): boolean {
   for (let c = 0; c < clauses.length; c += 1) {
     const tokens = clauses[c]!;
@@ -772,7 +765,28 @@ function hasPositiveDecisionInClauses(
             break;
           }
         }
-        if (matched && !isNegatedInWindow(tokens, i, negators, allowContractionT)) {
+        if (!matched) continue;
+        // Skip ordinary deadline wording ("chậm nhất", "trễ nhất").
+        if (
+          options.ignoreWhenFollowedByNhat &&
+          phrase.length === 1 &&
+          (phrase[0] === 'chậm' || phrase[0] === 'trễ') &&
+          tokens[i + 1] === 'nhất'
+        ) {
+          continue;
+        }
+        // Skip unaccented "cho phe duyet" (waiting for approval).
+        if (
+          options.blockChoBeforePheDuyet &&
+          phrase.length === 2 &&
+          phrase[0] === 'phe' &&
+          phrase[1] === 'duyet' &&
+          i > 0 &&
+          tokens[i - 1] === 'cho'
+        ) {
+          continue;
+        }
+        if (!isNegatedInWindow(tokens, i, negators, options.allowContractionT)) {
           return true;
         }
       }
@@ -789,26 +803,35 @@ export function matchHighlightSignals(quote: string | null | undefined): readonl
 
   const accentedMode = hasVietnameseDiacritics(quote);
   const accented = accentedMode ? tokenizeNfcLower(quote) : '';
-
   const pricingAccented = accentedMode
     ? stripExcludedPhrases(accented, PRICING_ACCENTED_EXCLUSIONS)
     : '';
-  const riskAccented = accentedMode
-    ? stripExcludedPhrases(accented, RISK_ACCENTED_EXCLUSIONS)
-    : '';
-  const riskFoldedVi = !accentedMode
-    ? stripExcludedPhrases(folded, RISK_UNACCENTED_VI_EXCLUSIONS)
-    : '';
-  const riskFoldedEn = stripExcludedPhrases(folded, RISK_EN_EXCLUSIONS);
+
+  const asciiClauses = splitClausesIntoTokens(quote, true);
+  const accentedClauses = accentedMode ? splitClausesIntoTokens(quote, false) : [];
 
   const out: MeetingMemorySignalKind[] = [];
 
-  const matchesRisk =
-    hasAnyKeyword(riskFoldedEn, RISK_EN_KEYWORDS) ||
-    (accentedMode
-      ? hasAnyKeyword(riskAccented, RISK_ACCENTED_PHRASES)
-      : hasAnyKeyword(riskFoldedVi, RISK_UNACCENTED_VI_PHRASES));
-  if (matchesRisk) out.push('risk');
+  const matchesRiskEn = hasPositivePhraseInClauses(
+    asciiClauses,
+    RISK_EN_TOKEN_PHRASES,
+    EN_NEGATORS,
+    { allowContractionT: true },
+  );
+  const matchesRiskVi = accentedMode
+    ? hasPositivePhraseInClauses(
+        accentedClauses,
+        RISK_ACCENTED_TOKEN_PHRASES,
+        ACCENTED_VI_NEGATORS,
+        { allowContractionT: false, ignoreWhenFollowedByNhat: true },
+      )
+    : hasPositivePhraseInClauses(
+        asciiClauses,
+        RISK_UNACCENTED_VI_TOKEN_PHRASES,
+        UNACCENTED_VI_NEGATORS,
+        { allowContractionT: false },
+      );
+  if (matchesRiskEn || matchesRiskVi) out.push('risk');
 
   const matchesPricing =
     hasAnyKeyword(folded, PRICING_EN_KEYWORDS) ||
@@ -817,25 +840,24 @@ export function matchHighlightSignals(quote: string | null | undefined): readonl
       : hasAnyKeyword(folded, PRICING_UNACCENTED_VI_PHRASES));
   if (matchesPricing) out.push('pricing');
 
-  const asciiClauses = splitClausesIntoTokens(quote, true);
-  const matchesDecisionEn = hasPositiveDecisionInClauses(
+  const matchesDecisionEn = hasPositivePhraseInClauses(
     asciiClauses,
     DECISION_EN_TOKEN_PHRASES,
-    EN_NEGATORS,
-    true,
+    EN_DECISION_BLOCKERS,
+    { allowContractionT: true },
   );
   const matchesDecisionVi = accentedMode
-    ? hasPositiveDecisionInClauses(
-        splitClausesIntoTokens(quote, false),
+    ? hasPositivePhraseInClauses(
+        accentedClauses,
         DECISION_ACCENTED_TOKEN_PHRASES,
-        ACCENTED_VI_NEGATORS,
-        false,
+        ACCENTED_VI_DECISION_BLOCKERS,
+        { allowContractionT: false },
       )
-    : hasPositiveDecisionInClauses(
+    : hasPositivePhraseInClauses(
         asciiClauses,
         DECISION_UNACCENTED_VI_TOKEN_PHRASES,
-        UNACCENTED_VI_NEGATORS,
-        false,
+        UNACCENTED_VI_DECISION_BLOCKERS,
+        { allowContractionT: false, blockChoBeforePheDuyet: true },
       );
   if (matchesDecisionEn || matchesDecisionVi) out.push('decision');
 
@@ -921,6 +943,7 @@ export function buildMeetingMemoryTimeline(
 
   const linkedIds = new Set<string>();
   const meetingTitleById = new Map<string, string>();
+  const meetingHeldAtById = new Map<string, string>();
   let linkedDecisionsCount = 0;
   if (Array.isArray(input.meetings)) {
     for (const m of input.meetings) {
@@ -935,6 +958,30 @@ export function buildMeetingMemoryTimeline(
       const safeTitle = sanitizeSafeLabel(m.title, TITLE_MAX_CHARS);
       if (safeTitle !== null && !meetingTitleById.has(id)) {
         meetingTitleById.set(id, safeTitle);
+      }
+      if (typeof m.startedAt === 'string' && m.startedAt.trim() !== '' && !meetingHeldAtById.has(id)) {
+        meetingHeldAtById.set(id, m.startedAt.trim());
+      }
+    }
+  }
+
+  // Fallback heldAt timestamps (coalesce(started_at, created_at) from decisions/open actions) so
+  // highlights from a meeting with null started_at sort alongside its commitments instead of last.
+  if (isPlainRecord(input.decisionsRegister) && Array.isArray(input.decisionsRegister.rows)) {
+    for (const rawRow of input.decisionsRegister.rows as readonly unknown[]) {
+      if (!isPlainRecord(rawRow) || !isUuid(rawRow.meetingId)) continue;
+      const id = rawRow.meetingId.trim().toLowerCase();
+      if (typeof rawRow.heldAt === 'string' && rawRow.heldAt.trim() !== '' && !meetingHeldAtById.has(id)) {
+        meetingHeldAtById.set(id, rawRow.heldAt.trim());
+      }
+    }
+  }
+  if (isPlainRecord(input.openActions) && Array.isArray(input.openActions.rows)) {
+    for (const rawRow of input.openActions.rows as readonly unknown[]) {
+      if (!isPlainRecord(rawRow) || !isUuid(rawRow.meetingId)) continue;
+      const id = rawRow.meetingId.trim().toLowerCase();
+      if (typeof rawRow.heldAt === 'string' && rawRow.heldAt.trim() !== '' && !meetingHeldAtById.has(id)) {
+        meetingHeldAtById.set(id, rawRow.heldAt.trim());
       }
     }
   }
@@ -976,7 +1023,7 @@ export function buildMeetingMemoryTimeline(
       const occurredAt =
         typeof item.meetingStartedAt === 'string' && item.meetingStartedAt.trim() !== ''
           ? item.meetingStartedAt.trim()
-          : null;
+          : (meetingHeldAtById.get(meetingId) ?? null);
       const occurredDay = toVietnamCalendarDay(occurredAt);
       const speakerLabel = sanitizeSafeLabel(item.speakerLabel, SPEAKER_MAX_CHARS);
 

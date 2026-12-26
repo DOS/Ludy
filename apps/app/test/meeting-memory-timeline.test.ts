@@ -145,6 +145,15 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(classifyHighlightSignal('not yet approved')).toBeNull();
     expect(classifyHighlightSignal('Team has not agreed on final scope')).toBeNull();
 
+    // Blocked or pending approvals must NOT be misclassified as decisions.
+    expect(matchHighlightSignals('Rủi ro chậm tiến độ vì đang vướng phê duyệt bảo mật')).toEqual(['risk']);
+    expect(matchHighlightSignals('Đang chờ phê duyệt ngân sách từ ban giám đốc')).toEqual(['pricing']);
+    expect(matchHighlightSignals('Cần phê duyệt tài liệu trước khi ký')).toEqual([]);
+    expect(matchHighlightSignals('Dang cho phe duyet tu khach hang')).toEqual([]);
+    expect(matchHighlightSignals('Awaiting approved budget from leadership')).toEqual(['pricing']);
+    expect(matchHighlightSignals('Pending decision from security team')).toEqual([]);
+    expect(matchHighlightSignals('Needs approved quote before kickoff')).toEqual(['pricing']);
+
     // Clause boundaries preserve positive decisions after an earlier negated clause.
     expect(classifyHighlightSignal('Không vấn đề gì, đồng ý triển khai')).toBe('decision');
     expect(classifyHighlightSignal('Chưa thống nhất lịch cũ, nhưng đã chốt phương án mới')).toBe('decision');
@@ -154,7 +163,10 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(classifyHighlightSignal('Hoàn thành trễ nhất ngày mai')).toBeNull();
     expect(classifyHighlightSignal('Cam kết bàn giao không chậm trễ')).toBeNull();
     expect(classifyHighlightSignal('Dự án không bị chậm trễ theo kế hoạch')).toBeNull();
-    expect(classifyHighlightSignal('Không có rủi ro nào được ghi nhận')).toBeNull();
+    expect(classifyHighlightSignal('Không bị vướng thủ tục pháp lý')).toBeNull();
+    expect(classifyHighlightSignal('Không còn rủi ro nào được ghi nhận')).toBeNull();
+    expect(classifyHighlightSignal('Khách không hủy hợp đồng')).toBeNull();
+    expect(classifyHighlightSignal('Delivery is not delayed this week')).toBeNull();
     expect(classifyHighlightSignal('No risk found for this milestone')).toBeNull();
 
     // Unaccented "noi dung" / "su dung" must NOT suppress real decisions.
@@ -360,6 +372,50 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(multiSignalModel.counts.linkedDecisionsCount).toBe(25);
     expect(filterMeetingMemoryEntries(multiSignalModel.entries, 'pricing')).toHaveLength(1);
     expect(filterMeetingMemoryEntries(multiSignalModel.entries, 'decision')).toHaveLength(1);
+
+    // Null meetingStartedAt on highlight falls back to heldAt from openActions so recent highlights don't sink last.
+    const nullStartFallback = buildMeetingMemoryTimeline({
+      meetings: [
+        { meetingId: MEETING_1, title: 'Họp mới không có startedAt', startedAt: null },
+        { meetingId: MEETING_2, title: 'Họp cũ hơn', startedAt: '2026-12-10T02:00:00.000Z' },
+      ],
+      highlightReel: {
+        truncated: false,
+        items: [
+          makeReelItem({
+            highlightId: HL_1,
+            meetingId: MEETING_1,
+            meetingStartedAt: null,
+            quote: 'Rủi ro đối thủ giảm giá mạnh',
+          }),
+          makeReelItem({
+            highlightId: HL_2,
+            meetingId: MEETING_2,
+            meetingStartedAt: '2026-12-10T02:00:00.000Z',
+            quote: 'Báo giá gói chuẩn 80 triệu',
+          }),
+        ],
+      },
+      openActions: {
+        hasMore: false,
+        totalOpen: 1,
+        overdueCount: 0,
+        partyOptions: [],
+        dealOptions: [],
+        projectOptions: [],
+        rows: [
+          makeActionRow({
+            id: ACT_1,
+            meetingId: MEETING_1,
+            heldAt: '2026-12-24T05:00:00.000Z',
+            whenDate: '2026-12-30',
+            overdue: false,
+          }),
+        ],
+      },
+      now: new Date('2026-12-25T01:00:00.000Z'),
+    });
+    expect(nullStartFallback.entries[0]?.id).toBe(`hl:${HL_1}`);
   });
 
   it('enforces strict role allowlist, safe UUID title fallback, and VI/EN copy without em dashes', () => {
