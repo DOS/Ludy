@@ -326,7 +326,7 @@ export function HotLeadsQueue({
           >
             {canManage ? t('configureRules') : t('viewRules')}
           </Button>
-          {canEdit && (
+          {canManage && (
             <Button
               type="button"
               variant="default"

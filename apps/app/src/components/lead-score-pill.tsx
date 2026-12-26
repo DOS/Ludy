@@ -119,9 +119,11 @@ export function LeadScorePill({
 export function PartyLeadScoreCard({
   partyId,
   canEdit,
+  canManage = false,
 }: {
   partyId: string;
   canEdit: boolean;
+  canManage?: boolean;
 }) {
   const t = useTranslations('leadScoring');
   const tCommon = useTranslations('common');
@@ -215,7 +217,7 @@ export function PartyLeadScoreCard({
             testId="party-lead-score-pill"
           />
         </div>
-        {canEdit && (
+        {canManage && (
           <Button
             type="button"
             variant="ghost"

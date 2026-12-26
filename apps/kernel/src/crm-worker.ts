@@ -12,6 +12,7 @@ import type { SealedChannelCredential } from '@ludy/kernel';
 import {
   ENRICHMENT_BATCH_MAX_COMPANIES,
   IMPORT_STAGED_DAYS,
+  LEAD_SCORE_RECOMPUTE_BATCH_MAX,
   PRE_MEETING_BRIEF_BOOKING_LEAD_HOURS,
   PRE_MEETING_BRIEF_LEAD_HOURS,
   PRE_MEETING_BRIEF_MIN_MINUTES,
@@ -230,6 +231,7 @@ export async function raiseCrmNextSteps(deps: { runtime: Runtime; workerDb: Db }
 }
 
 const LEAD_SCORE_DECAY_MAX_BATCHES = 50;
+const LEAD_SCORE_DECAY_ORG_CHUNKS_MAX = 20;
 const LEAD_SCORE_DECAY_ACTOR = { type: 'system' as const, component: 'crm.lead_scoring' };
 
 // Nightly lead-score recency decay sweep (#13109, Wave J2): walks active CRM-enabled orgs that hold stale or
@@ -238,6 +240,7 @@ const LEAD_SCORE_DECAY_ACTOR = { type: 'system' as const, component: 'crm.lead_s
 export async function sweepCrmLeadScoreDecay(
   deps: { runtime: Runtime; workerDb: Db },
 ): Promise<{ orgs: number; recomputed: number }> {
+  const sweepStartedAt = new Date().toISOString();
   let after: string | null = null;
   let orgs = 0;
   let recomputed = 0;
@@ -250,12 +253,15 @@ export async function sweepCrmLeadScoreDecay(
     for (const row of rows) {
       try {
         if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
-        const done = await deps.runtime.execute<{ recomputed: number }>(
-          'crm.lead_scoring.recompute',
-          {},
-          { actor: LEAD_SCORE_DECAY_ACTOR, orgId: row.org_id },
-        );
-        recomputed += done.recomputed;
+        for (let chunk = 0; chunk < LEAD_SCORE_DECAY_ORG_CHUNKS_MAX; chunk++) {
+          const done = await deps.runtime.execute<{ recomputed: number }>(
+            'crm.lead_scoring.recompute',
+            { onlyStaleBefore: sweepStartedAt },
+            { actor: LEAD_SCORE_DECAY_ACTOR, orgId: row.org_id },
+          );
+          recomputed += done.recomputed;
+          if (done.recomputed < LEAD_SCORE_RECOMPUTE_BATCH_MAX) break;
+        }
         orgs += 1;
       } catch (error) {
         if (moduleOffOf(error)) continue;

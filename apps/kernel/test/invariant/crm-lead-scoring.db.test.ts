@@ -197,7 +197,7 @@ suite('CRM Lead Scoring Security & Tenancy Invariants (#13109)', () => {
       await appClient.end();
     }
 
-    // Member cannot save or reset rules, but CAN recompute
+    // Member cannot save, reset rules, or overwrite org-wide snapshots via recompute (prevents channel-restricted downgrade)
     await expect(
       rt.execute(
         'crm.lead_scoring.rules.save',
@@ -208,12 +208,15 @@ suite('CRM Lead Scoring Security & Tenancy Invariants (#13109)', () => {
     await expect(
       rt.execute('crm.lead_scoring.rules.reset', {}, { actor: asUser(orgA.member), orgId: orgA.orgId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' } satisfies Partial<DomainError>);
-    const memberRecompute = await rt.execute<{ recomputed: number }>(
+    await expect(
+      rt.execute('crm.lead_scoring.recompute', { partyId: orgA.partyId }, { actor: asUser(orgA.member), orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' } satisfies Partial<DomainError>);
+    const ownerRecompute = await rt.execute<{ recomputed: number }>(
       'crm.lead_scoring.recompute',
       { partyId: orgA.partyId },
-      { actor: asUser(orgA.member), orgId: orgA.orgId },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
-    expect(memberRecompute.recomputed).toBe(1);
+    expect(ownerRecompute.recomputed).toBe(1);
 
     // Viewer can read queue/rules/party score, CANNOT recompute, query ai_source, or create follow-up task
     const viewerQueue = await rt.query<LeadScoreQueueListResult>(

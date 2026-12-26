@@ -586,7 +586,7 @@ async function loadPartyDealAndConvContext(
  */
 export async function recomputeLeadScoresInTx(
   ctx: CommandContext,
-  options: { partyId?: string; limit?: number; now?: Date } = {},
+  options: { partyId?: string; limit?: number; onlyStaleBefore?: string; now?: Date } = {},
 ): Promise<LeadScoreRecomputeResult> {
   const now = options.now ?? new Date();
   const limit = Math.min(
@@ -620,6 +620,10 @@ export async function recomputeLeadScoresInTx(
         AND (p.erased_at IS NOT NULL OR p.duplicate_of IS NOT NULL OR pp.archived_at IS NOT NULL)
     `.execute(ctx.trx);
 
+    const whereStale = options.onlyStaleBefore
+      ? sql`AND (s.computed_at IS NULL OR s.computed_at < ${options.onlyStaleBefore}::timestamptz)`
+      : sql``;
+
     const { rows: partyRows } = await sql<{ id: string }>`
       SELECT p.id
       FROM ludy_kernel.party p
@@ -631,6 +635,7 @@ export async function recomputeLeadScoresInTx(
         AND p.erased_at IS NULL
         AND p.duplicate_of IS NULL
         AND pp.archived_at IS NULL
+        ${whereStale}
       ORDER BY s.computed_at ASC NULLS FIRST, p.updated_at DESC, p.id ASC
       LIMIT ${limit}
     `.execute(ctx.trx);
@@ -778,13 +783,13 @@ export const leadScoreQueueList = defineQuery({
 
     // Fast indexed path when every active canonical party has a materialized snapshot.
     if (snapTotal > 0 && snapTotal >= activeTotal) {
-      const searchPattern = search ? `%${search.replace(/[%_\\]/g, '\\$&')}%` : null;
+      const searchPattern = search ? `%${search.replace(/[!%_]/g, '!$&')}%` : null;
       const whereTier = tierFilter === 'all' ? sql`TRUE` : sql`s.tier = ${tierFilter}`;
       const whereSurge = surgingOnly
         ? sql`s.score_delta >= ${LEAD_SCORE_SURGE_DELTA_MIN}`
         : sql`TRUE`;
       const whereSearch = searchPattern
-        ? sql`(p.name ILIKE ${searchPattern} ESCAPE '\' OR COALESCE(p.email, '') ILIKE ${searchPattern} ESCAPE '\' OR COALESCE(p.phone, '') ILIKE ${searchPattern} ESCAPE '\')`
+        ? sql`(p.name ILIKE ${searchPattern} ESCAPE '!' OR COALESCE(p.email, '') ILIKE ${searchPattern} ESCAPE '!' OR COALESCE(p.phone, '') ILIKE ${searchPattern} ESCAPE '!')`
         : sql`TRUE`;
 
       const [pageRes, filteredCountRes] = await Promise.all([
@@ -892,16 +897,16 @@ export const leadScoreQueueList = defineQuery({
       });
     }
 
-    // Large org with partial snapshots (> batch cap): LEFT JOIN snapshots onto all active canonical parties
-    // so un-snapshotted contacts are never hidden from search, pagination, or queue counts.
-    if (snapTotal > 0 && activeTotal > LEAD_SCORE_RECOMPUTE_BATCH_MAX) {
-      const searchPattern = search ? `%${search.replace(/[%_\\]/g, '\\$&')}%` : null;
+    // Large org (> batch cap, whether un-snapshotted or partially snapshotted): LEFT JOIN snapshots onto all
+    // active canonical parties so contacts beyond the batch cap are never hidden from search, pagination, or counts.
+    if (activeTotal > LEAD_SCORE_RECOMPUTE_BATCH_MAX) {
+      const searchPattern = search ? `%${search.replace(/[!%_]/g, '!$&')}%` : null;
       const whereTier = tierFilter === 'all' ? sql`TRUE` : sql`COALESCE(s.tier, 'cold') = ${tierFilter}`;
       const whereSurge = surgingOnly
         ? sql`COALESCE(s.score_delta, 0) >= ${LEAD_SCORE_SURGE_DELTA_MIN}`
         : sql`TRUE`;
       const whereSearch = searchPattern
-        ? sql`(p.name ILIKE ${searchPattern} ESCAPE '\' OR COALESCE(p.email, '') ILIKE ${searchPattern} ESCAPE '\' OR COALESCE(p.phone, '') ILIKE ${searchPattern} ESCAPE '\')`
+        ? sql`(p.name ILIKE ${searchPattern} ESCAPE '!' OR COALESCE(p.email, '') ILIKE ${searchPattern} ESCAPE '!' OR COALESCE(p.phone, '') ILIKE ${searchPattern} ESCAPE '!')`
         : sql`TRUE`;
 
       const [pageRes, filteredCountRes] = await Promise.all([
@@ -1449,11 +1454,12 @@ export const leadScoreRecompute = defineCommand({
   input: zLeadScoreRecomputeInput,
   risk: 'R1',
   sideEffect: 'internal',
-  access: STAFF,
+  access: ADMINS,
   handler: async (ctx, input): Promise<LeadScoreRecomputeResult> => {
     const result = await recomputeLeadScoresInTx(ctx, {
       ...(input.partyId !== undefined ? { partyId: input.partyId } : {}),
       ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      ...(input.onlyStaleBefore !== undefined ? { onlyStaleBefore: input.onlyStaleBefore } : {}),
     });
     ctx.audit({
       targetType: 'crm.lead_score_snapshot',

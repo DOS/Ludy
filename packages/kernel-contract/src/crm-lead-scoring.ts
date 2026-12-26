@@ -201,6 +201,7 @@ export type LeadScorePartyGetResult = z.infer<typeof zLeadScorePartyGetResult>;
 export const zLeadScoreRecomputeInput = z.strictObject({
   partyId: zId.optional(),
   limit: z.number().int().min(1).max(LEAD_SCORE_RECOMPUTE_BATCH_MAX).optional(),
+  onlyStaleBefore: z.iso.datetime({ offset: true }).optional(),
 });
 export type LeadScoreRecomputeInput = z.infer<typeof zLeadScoreRecomputeInput>;
 

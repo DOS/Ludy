@@ -341,6 +341,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} hợp đồng gia hạn hoặc nghĩa vụ khác cần bạn xem',
     en: '{count} more contract renewal(s) or obligation(s) need your review',
   },
+  'sign.postSealPendingCount': {
+    vi: '{count} hợp đồng đã ký chờ bàn giao sau ký',
+    en: '{count} signed contract(s) pending post-seal handoff',
+  },
   'hr.probationEnding': {
     vi: '{count} nhân sự sắp hết thử việc trong 7 ngày tới',
     en: '{count} employee(s) nearing end of probation in 7 days',
