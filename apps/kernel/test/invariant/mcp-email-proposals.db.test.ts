@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 49/50/51 (#12847 Wave I3 Step 0 + #12846 Wave I2 Step 0 additive conditional pin for `crm.affiliate.send_settlement_notice_approved` and `crm.lifecycle.send_reminder_approved`).
+    // Approval audit records APPROVAL_POLICY_VERSION = 49..53 (#12847 Wave I3 Step 0 + #12846 Wave I2 Step 0 + #12946 Wave 26-1 Step 0 + #12849 Wave I5 Step 0 additive conditional pin for `crm.affiliate.send_settlement_notice_approved`, `crm.lifecycle.send_reminder_approved`, `finance.disbursement_batch.approve_dispatch`, and `crm.restock_waitlist.send_notice_approved`).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -457,11 +457,13 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     const hasAffiliateSettlementNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved');
     const hasLifecycleReminderProposal = registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved');
     const hasDisbursementBatchApproveProposal = registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch');
+    const hasRestockNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved');
     expect(approveAudit[0]?.detail.policy_version).toBe(
       49 +
         Number(hasAffiliateSettlementNoticeProposal) +
         Number(hasLifecycleReminderProposal) +
-        Number(hasDisbursementBatchApproveProposal),
+        Number(hasDisbursementBatchApproveProposal) +
+        Number(hasRestockNoticeProposal),
     );
 
     // Second approval is refused and never runs again.

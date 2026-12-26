@@ -338,6 +338,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/p/:slug/restock-waitlist':
+    'public landing page "tell me when it is back" waitlist form for a sold-out mini-catalog item (#12849, Wave I5, Step 0): POST only, validates slug before per-IP/per-slug rate limits and body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and dual-module publicPageAllowed + landingPageCheckoutAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement for both) -> uniform opaque 404, stores one waitlist row via ludy_social.landing_page_restock_waitlist_join, and answers the same body for a new and an already waiting contact (no PII, UUID or membership disclosure) with Cache-Control: no-store and Referrer-Policy: no-referrer',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -447,6 +449,11 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     expect(Object.keys(PUBLIC).filter((path) => !paths.has(path))).toEqual([]);
     // A pending route leaves PENDING when it moves into PUBLIC.
     expect(Object.keys(PENDING).filter((path) => Object.hasOwn(PUBLIC, path))).toEqual([]);
+  });
+
+  it('keeps /p/:slug/restock-waitlist POST-only once registered (#12849)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/p/:slug/restock-waitlist');
+    for (const route of registered) expect(route.method, `/p/:slug/restock-waitlist must be POST-only, found ${route.method}`).toBe('POST');
   });
 
   it('keeps /-/c/:token GET-only once registered (#545)', () => {
