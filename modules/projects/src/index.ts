@@ -186,6 +186,32 @@ export {
   type ProjectDrawingRevisionDownloadMeta,
 };
 import {
+  loadProjectRfiSubmittalSummary,
+  projectRfiSubmittalClose,
+  projectRfiSubmittalCommands,
+  projectRfiSubmittalCreate,
+  projectRfiSubmittalEntryAdd,
+  projectRfiSubmittalGet,
+  projectRfiSubmittalHandoff,
+  projectRfiSubmittalList,
+  projectRfiSubmittalQueries,
+  projectRfiSubmittalUpdate,
+  projectRfiSubmittalVoid,
+} from './rfi-submittals.ts';
+export {
+  loadProjectRfiSubmittalSummary,
+  projectRfiSubmittalClose,
+  projectRfiSubmittalCommands,
+  projectRfiSubmittalCreate,
+  projectRfiSubmittalEntryAdd,
+  projectRfiSubmittalGet,
+  projectRfiSubmittalHandoff,
+  projectRfiSubmittalList,
+  projectRfiSubmittalQueries,
+  projectRfiSubmittalUpdate,
+  projectRfiSubmittalVoid,
+};
+import {
   projectProofArchive,
   projectProofCommands,
   projectProofCreate,
@@ -1821,6 +1847,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectEquipmentCommands,
   ...projectEquipmentAdvisorCommands,
   ...projectDrawingCommands,
+  ...projectRfiSubmittalCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1926,6 +1953,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectEquipmentAdvisorQueries,
   ...projectDrawingQueries,
   ...projectDrawingAdvisorQueries,
+  ...projectRfiSubmittalQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,

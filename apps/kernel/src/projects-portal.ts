@@ -45,8 +45,11 @@ import {
   zProjectPortalProofPinCreateInput,
   zProjectPortalProofPinCreateResult,
   zProjectPortalPublicView,
+  zProjectPortalRfiSubmittalDecideInput,
+  zProjectPortalRfiSubmittalDecideResult,
   zProjectPortalSiteLogPhotoInput,
   type ProjectPortalChangeOrderDecideResult,
+  type ProjectPortalRfiSubmittalDecideResult,
   type ProjectPortalCsatSubmitResult,
   type ProjectPortalDefectSubmitResult,
   type ProjectPortalDocRequestDownloadMetaResult,
@@ -107,6 +110,8 @@ export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT = 16;
 export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT = 2;
 export const PORTAL_PUBLIC_CHANGE_ORDER_DECIDES_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_RFI_SUBMITTAL_DECIDES_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_RFI_SUBMITTAL_TOKEN_DECIDES_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_DEFECT_SUBMITS_PER_MINUTE = 10;
@@ -1324,6 +1329,95 @@ export async function portalChangeOrderDecide(
 
   const parsed = zProjectPortalChangeOrderDecideResult.parse({
     changeOrder: res.changeOrder,
+  });
+  return { status: 'ok', result: parsed };
+}
+
+interface SqlRfiSubmittalDecideRow {
+  orgId?: string;
+  status: 'ok' | 'error';
+  code?: string;
+  httpStatus?: number;
+  message?: string;
+  rfiSubmittal?: unknown;
+  entry?: unknown;
+}
+
+export async function portalRfiSubmittalDecide(
+  runtime: Runtime,
+  token: string,
+  body: unknown,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'otp_required'; message: string }
+  | { status: 'forbidden'; code: string; message: string }
+  | { status: 'conflict'; code: string; message: string }
+  | { status: 'validation_error'; code: string; message: string }
+  | { status: 'ok'; result: ProjectPortalRfiSubmittalDecideResult }
+> {
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+    return { status: 'not_found' };
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
+    return { status: 'not_found' };
+  }
+  const input = zProjectPortalRfiSubmittalDecideInput.safeParse(body);
+  if (!input.success) {
+    return {
+      status: 'validation_error',
+      code: 'VALIDATION',
+      message: input.error.issues[0]?.message ?? 'Thông tin phản hồi RFI/trình duyệt không hợp lệ',
+    };
+  }
+
+  const tokenHash = sha256Hex(token);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const externalActorEmailHash = verified
+    ? createHmac('sha256', sessionKey)
+        .update(`rfi_submittal:${verified.portalLinkId}:${verified.emailHash}`, 'utf8')
+        .digest('hex')
+    : null;
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlRfiSubmittalDecideRow | null }>`
+      SELECT ludy_projects.portal_rfi_submittal_decide(
+        ${tokenHash},
+        ${input.data.rfiSubmittalId}::uuid,
+        ${input.data.decision},
+        ${input.data.externalActorName},
+        ${input.data.note ?? null},
+        ${verified?.emailHash ?? null},
+        ${externalActorEmailHash}
+      ) AS result`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!res) return { status: 'not_found' };
+  if (res.status === 'error') {
+    const msg = res.message ?? 'Không thể ghi nhận quyết định cho mục RFI/trình duyệt này';
+    if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    if (res.code === 'PROJECT_RFI_SUBMITTAL_PORTAL_DECISION_FORBIDDEN') {
+      return { status: 'forbidden', code: res.code, message: msg };
+    }
+    if (
+      res.code === 'PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED' ||
+      res.code === 'PROJECT_RFI_SUBMITTAL_IMMUTABLE'
+    ) {
+      return { status: 'conflict', code: res.code, message: msg };
+    }
+    return { status: 'validation_error', code: res.code ?? 'VALIDATION', message: msg };
+  }
+
+  const parsed = zProjectPortalRfiSubmittalDecideResult.parse({
+    rfiSubmittal: res.rfiSubmittal,
+    entry: res.entry,
   });
   return { status: 'ok', result: parsed };
 }

@@ -19209,6 +19209,28 @@ export function createRpcHandler(
           }),
         ),
       },
+      rfiSubmittals: {
+        list: os.projects.rfiSubmittals.list.handler(projectsQuery('projects.rfi_submittal.list')),
+        get: os.projects.rfiSubmittals.get.handler(projectsQuery('projects.rfi_submittal.get')),
+        create: os.projects.rfiSubmittals.create.handler(
+          projectsCommand('projects.rfi_submittal.create'),
+        ),
+        update: os.projects.rfiSubmittals.update.handler(
+          projectsCommand('projects.rfi_submittal.update'),
+        ),
+        handoff: os.projects.rfiSubmittals.handoff.handler(
+          projectsCommand('projects.rfi_submittal.handoff'),
+        ),
+        entryAdd: os.projects.rfiSubmittals.entryAdd.handler(
+          projectsCommand('projects.rfi_submittal.entry_add'),
+        ),
+        close: os.projects.rfiSubmittals.close.handler(
+          projectsCommand('projects.rfi_submittal.close'),
+        ),
+        void: os.projects.rfiSubmittals.void.handler(
+          projectsCommand('projects.rfi_submittal.void'),
+        ),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {

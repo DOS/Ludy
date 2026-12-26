@@ -342,15 +342,14 @@ const PUBLIC: Record<string, string> = {
     'Wave 26-1 (#12946, graduated from Step 0 #12945, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook at per-connection :hookKey address (per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window and queues only pending finance.voucher.record proposals)',
   '/api/internal/billing/invalidate':
     'POST only optional signed internal billing cache-invalidation route (#12738, Slice 1D, graduated from Step 0 #13029): returns opaque 404 when BILLING_ENTITLEMENTS_URL is unset (default self-host); when enabled, enforces per-IP rate limit, 4 KB body cap, active/previous kid HMAC-SHA256 signature verification, +-300s replay window, and canonical UUID orgId before emitting PG NOTIFY ludy_billing_invalidate',
+  '/api/projects/portal/rfi-submittal/decide':
+    'Client Portal RFI & Submittal sign-off decision endpoint (#13145, Wave 45B Slice 1, graduated from Step 0 #13133): POST JSON with 43-char 256-bit portal capability token in x-portal-token header only, per-IP and per-token-hash rate limits before 16 KB body cap, publicPageAllowed (org_app_on(projects) + billing entitlement) -> opaque 404, OTP check when allowed_emails is configured, and tainted append-only portal_decision entry recorded via ludy_projects.portal_rfi_submittal_decide',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
-const PENDING: Record<string, string> = {
-  '/api/projects/portal/rfi-submittal/decide':
-    'Projects Wave 45B Step 0 (#13133): Client Portal RFI & Submittal sign-off decision endpoint (POST JSON with portal capability token, rate limit before body cap, publicPageAllowed org_app_on(projects) + entitlement -> opaque 404, OTP check when allowed_emails is configured, and tainted portal_decision entry recorded via ludy_projects.portal_rfi_submittal_decide)',
-};
+const PENDING: Record<string, string> = {};
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
 const WEB_DIST = mkdtempSync(join(tmpdir(), 'ludy-route-coverage-'));

@@ -269,8 +269,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/payment-disbursement/:provider/webhook/:hookKey': { app: 'finance', gate: 'sql', why: '#12946 (graduated from #12945: ludy_finance.disbursement_hook_lookup + disbursement_hook_put_notice gate org_app_on(finance) -> opaque 404)' },
   // #12738 (Slice 1D, graduated from Step 0 #13029): optional signed internal billing cache-invalidation route (kernel-level, 404 when unset).
   '/api/internal/billing/invalidate': { app: 'kernel', gate: 'kernel', why: '#12738 (Slice 1D, graduated from Step 0 #13029: optional signed internal billing cache-invalidation route; returns opaque 404 when BILLING_ENTITLEMENTS_URL is unset; enforces rate limit, 4 KB cap, active/previous kid HMAC-SHA256, +-300s replay window, and canonical UUID orgId before PG NOTIFY ludy_billing_invalidate)' },
-  // #13133 (Projects Wave 45B Step 0): Client Portal RFI & Submittal sign-off decision route; Slice 1 graduates to gate: 'sql'.
-  '/api/projects/portal/rfi-submittal/decide': { app: 'projects', gate: 'pending', why: '#13133 (Wave 45B Step 0 pre-registration for Client Portal RFI & Submittal sign-off route; Slice 1 moves to gate sql via public_page_org + runtime.appEntitled + portal_rfi_submittal_decide)' },
+  // #13145 (Projects Wave 45B Slice 1, graduated from Step 0 #13133): Client Portal RFI & Submittal sign-off decision route.
+  '/api/projects/portal/rfi-submittal/decide': { app: 'projects', gate: 'sql', why: '#13145 (Wave 45B Slice 1, graduated from Step 0 #13133: ludy_projects.public_page_org(portal_link) + runtime.appEntitled + portal_rfi_submittal_decide gate org_app_on(projects) + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
