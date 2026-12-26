@@ -5449,9 +5449,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const serializedOrgReconcile = <T>(orgId: string, fn: () => Promise<T>): Promise<T> => {
     const prev = orgReconcileTail.get(orgId) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(fn);
-    const tail = next.finally(() => {
-      if (orgReconcileTail.get(orgId) === tail) orgReconcileTail.delete(orgId);
-    });
+    const tail = next
+      .then(() => undefined, () => undefined)
+      .finally(() => {
+        if (orgReconcileTail.get(orgId) === tail) orgReconcileTail.delete(orgId);
+      });
     orgReconcileTail.set(orgId, tail);
     return next;
   };

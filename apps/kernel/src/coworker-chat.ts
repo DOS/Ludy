@@ -450,11 +450,12 @@ export function mountCoworkerChatRoutes(
       // Cloud manual-enable gate (#12738 Slice 1D, Section 4.5): verify ADMIN_ROLES via manage_check FIRST so
       // non-admin members never observe org billing state, then resolve billing snapshot BEFORE DB write locks,
       // rate limits, or gateway calls for paid coworkers (finance, sales, marketing).
-      let precheckedExisting: { entitlement: CoworkerEntitlementView | null; removalPending: boolean } | null = null;
+      let precheckedExisting: { entitlement: CoworkerEntitlementView | null; removalPending: boolean; billingDisabled: boolean } | null = null;
       if (parsed.data.status === 'active' && PAID_COWORKER_KEYS.has(coworkerKey) && deps.billingSnapshot) {
         precheckedExisting = await runtime.query<{
           entitlement: CoworkerEntitlementView | null;
           removalPending: boolean;
+          billingDisabled: boolean;
         }>(
           'kernel.coworker.entitlement.manage_check',
           { coworkerKey },
@@ -470,11 +471,16 @@ export function mountCoworkerChatRoutes(
 
       // Self-serve 1-click enable via the configured provisioning gateway (#7289).
       if (canAutoProvision && parsed.data.status === 'active' && !hasManualIds) {
-        const { entitlement: existing, removalPending: existingRemovalPending } =
+        const {
+          entitlement: existing,
+          removalPending: existingRemovalPending,
+          billingDisabled: existingBillingDisabled,
+        } =
           precheckedExisting ??
           (await runtime.query<{
             entitlement: CoworkerEntitlementView | null;
             removalPending: boolean;
+            billingDisabled: boolean;
           }>(
             'kernel.coworker.entitlement.manage_check',
             { coworkerKey },
@@ -536,6 +542,7 @@ export function mountCoworkerChatRoutes(
                 externalGrantId: existing?.externalGrantId ?? null,
                 ...(existing?.status === 'active' ? { allowPendingProvision: true } : {}),
                 removalPending: existingRemovalPending,
+                billingDisabled: existingBillingDisabled,
                 onlyIfStatus: 'active',
                 expectedAgentId: pendingRow.externalAgentId,
                 expectedUpdatedAt: pendingRow.updatedAt,

@@ -324,15 +324,19 @@ export const coworkerEntitlementManageCheck = defineQuery({
   name: 'kernel.coworker.entitlement.manage_check',
   input: z.object({ coworkerKey: zCoworkerKey }),
   access: ADMIN_ROLES,
-  handler: async (ctx, input): Promise<{ entitlement: CoworkerEntitlementView | null; removalPending: boolean }> => {
+  handler: async (ctx, input): Promise<{ entitlement: CoworkerEntitlementView | null; removalPending: boolean; billingDisabled: boolean }> => {
     requireUser(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
-      .select(['id', 'coworker_key', 'status', 'billing_entitled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by'])
+      .select(['id', 'coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by'])
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', input.coworkerKey)
       .executeTakeFirst();
-    return { entitlement: row ? toEntitlementView(row) : null, removalPending: row?.removal_pending === true };
+    return {
+      entitlement: row ? toEntitlementView(row) : null,
+      removalPending: row?.removal_pending === true,
+      billingDisabled: row?.billing_disabled === true,
+    };
   },
 });
 
@@ -353,6 +357,7 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
       expectedUpdatedAt: z.iso.datetime({ offset: true }).optional(),
       deletedAgentId: zBoundedExternalId.nullable().optional(),
       markRemovalIfDisabled: z.boolean().optional(),
+      billingDisabled: z.boolean().optional(),
       externalGrantMode: zCoworkerExternalGrantMode.optional(),
     })
     .superRefine((val, issueCtx) => {
@@ -550,6 +555,7 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
     }
 
     const markBillingEntitled = paidSnap?.kind === 'fresh';
+    const nextBillingDisabled = input.status === 'disabled' ? (input.billingDisabled ?? false) : false;
     const initialBillingEntitled =
       input.status === 'active' || !PAID_COWORKER_KEYS.has(input.coworkerKey) || !billingSnapshot;
     const row = await ctx.trx
@@ -559,7 +565,7 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
         coworker_key: input.coworkerKey,
         status: input.status,
         billing_entitled: initialBillingEntitled,
-        billing_disabled: false,
+        billing_disabled: nextBillingDisabled,
         external_agent_id: externalAgentId,
         external_grant_id: externalGrantId,
         external_grant_mode: input.externalGrantMode ?? 'member',
@@ -571,7 +577,7 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
         oc.columns(['org_id', 'coworker_key']).doUpdateSet({
           status: input.status,
           ...(markBillingEntitled ? { billing_entitled: true } : {}),
-          billing_disabled: false,
+          billing_disabled: nextBillingDisabled,
           external_agent_id: externalAgentId,
           external_grant_id: externalGrantId,
           external_grant_mode:
@@ -681,14 +687,15 @@ export const coworkerEntitlementReconcile = defineCommand({
             .execute();
           activated += 1;
         } else if (existing.status === 'disabled' && existing.billing_disabled) {
-          // Previously disabled by billing (lapse -> renewal or founding-trial conversion): restore active + company grant.
+          // Previously disabled by billing (lapse -> renewal or founding-trial conversion): restore active and preserve
+          // any existing non-null external_grant_id's grant mode (only defaulting to 'company' when external_grant_id IS NULL).
           await ctx.trx
             .updateTable('ludy_kernel.org_coworker_entitlement')
             .set({
               status: 'active',
               billing_entitled: true,
               billing_disabled: false,
-              external_grant_mode: 'company',
+              external_grant_mode: sql<CoworkerExternalGrantMode>`CASE WHEN ludy_kernel.org_coworker_entitlement.external_grant_id IS NULL THEN 'company' ELSE ludy_kernel.org_coworker_entitlement.external_grant_mode END`,
               removal_pending: false,
               updated_at: nextUpdatedAtSql,
             })
