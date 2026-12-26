@@ -115,6 +115,24 @@ const SAMPLE_PRICING: SignPricingTableComputed = {
 };
 
 function renderWithCatalog(node: React.ReactElement, locale: 'vi' | 'en' = 'vi') {
+  const props = node.props as { envelope?: { id?: string } } | null;
+  const envId = props?.envelope?.id;
+  if (envId && testState.qc.getQueryData(['sign', 'post-seal-state', envId]) === undefined) {
+    testState.qc.setQueryData(['sign', 'post-seal-state', envId], {
+      state: {
+        envelopeId: envId,
+        contractDirection: 'revenue',
+        salesInvoiceDraftId: null,
+        expenseBillRefId: null,
+        projectId: null,
+        crmSyncedAt: null,
+        opsStatus: 'pending',
+        updatedBy: null,
+        updatedAt: null,
+        persisted: false,
+      },
+    });
+  }
   return renderToStaticMarkup(
     <QueryClientProvider client={testState.qc}>
       <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">

@@ -5535,6 +5535,18 @@ export type SignChangeRequestStatus = (typeof SIGN_CHANGE_REQUEST_STATUSES)[numb
 export interface SignEnvelopeChangeRequestTable extends Omit<G.SignEnvelopeChangeRequestTable, 'status'> {
   status: Generated<SignChangeRequestStatus>;
 }
+
+export const SIGN_POST_SEAL_CONTRACT_DIRECTIONS = ['revenue', 'expense', 'internal'] as const;
+export type SignPostSealContractDirection = (typeof SIGN_POST_SEAL_CONTRACT_DIRECTIONS)[number];
+
+export const SIGN_POST_SEAL_OPS_STATUSES = ['pending', 'completed', 'skipped'] as const;
+export type SignPostSealOpsStatus = (typeof SIGN_POST_SEAL_OPS_STATUSES)[number];
+
+export interface SignEnvelopePostSealStateTable
+  extends Omit<G.SignEnvelopePostSealStateTable, 'contract_direction' | 'ops_status'> {
+  contract_direction: Generated<SignPostSealContractDirection>;
+  ops_status: Generated<SignPostSealOpsStatus>;
+}
 export const SIGN_DEPOSIT_AMOUNT_MODES = ['fixed', 'formula'] as const;
 export type SignDepositAmountMode = (typeof SIGN_DEPOSIT_AMOUNT_MODES)[number];
 export const SIGN_APPROVAL_MODES = ['sequential', 'all', 'any'] as const;
@@ -6166,6 +6178,7 @@ type Refined = Tables<{
   'ludy_sign.envelope_installment': SignEnvelopeInstallmentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
+  'ludy_sign.envelope_post_seal_state': SignEnvelopePostSealStateTable;
   'ludy_sign.envelope_star': G.SignEnvelopeStarTable;
   'ludy_sign.field': SignFieldTable;
   'ludy_sign.folder': SignFolderTable;

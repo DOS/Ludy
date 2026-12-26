@@ -67,7 +67,10 @@ export interface PostSealProjectKickoffDialogProps {
   canEdit: boolean;
   aiDraft: SignPostSealDraftResult | null;
   vyPending: boolean;
+  idempotencyEpoch?: string | null | undefined;
   onRequestVyDraft: () => void;
+  onBeforeCreateProject?: (() => Promise<boolean>) | undefined;
+  onProjectRecorded?: ((projectId: string) => Promise<void>) | undefined;
   onProjectCreated: (created: PostSealProjectKickoffCreated) => void;
 }
 
@@ -83,7 +86,10 @@ export function PostSealProjectKickoffDialog({
   canEdit,
   aiDraft,
   vyPending,
+  idempotencyEpoch,
   onRequestVyDraft,
+  onBeforeCreateProject,
+  onProjectRecorded,
   onProjectCreated,
 }: PostSealProjectKickoffDialogProps) {
   const t = useTranslations('sign.postSealBridge');
@@ -107,23 +113,25 @@ export function PostSealProjectKickoffDialog({
   const [draft, setDraft] = useState<SignProjectKickoffDraft>(deterministicDraft);
   const [appliedVyDraftRef, setAppliedVyDraftRef] = useState<SignPostSealDraftResult | null>(null);
   const [vyApplied, setVyApplied] = useState(false);
+  const sharedAttemptNonce = idempotencyEpoch ? `epoch:${idempotencyEpoch}` : 'epoch:initial';
   const [partialProjectId, setPartialProjectId] = useState<string | null>(null);
-  const attemptNonceRef = useRef<string>(crypto.randomUUID());
+  const attemptNonceRef = useRef<string>(sharedAttemptNonce);
   const createdTaskKeysRef = useRef<Set<string>>(new Set());
   const nextCustomIdRef = useRef(1);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
-      setDraft(deterministicDraft);
-      setVyApplied(false);
-      setAppliedVyDraftRef(aiDraft);
-      setPartialProjectId(null);
-      attemptNonceRef.current = crypto.randomUUID();
-      createdTaskKeysRef.current = new Set();
+      if (!partialProjectId) {
+        setDraft(deterministicDraft);
+        setVyApplied(false);
+        setAppliedVyDraftRef(aiDraft);
+        attemptNonceRef.current = sharedAttemptNonce;
+        createdTaskKeysRef.current = new Set();
+      }
     }
     wasOpenRef.current = open;
-  }, [open, deterministicDraft, aiDraft]);
+  }, [open, deterministicDraft, aiDraft, partialProjectId, sharedAttemptNonce]);
 
   useEffect(() => {
     if (!open || !aiDraft || aiDraft === appliedVyDraftRef) return;
@@ -148,6 +156,12 @@ export function PostSealProjectKickoffDialog({
       const nonce = attemptNonceRef.current;
       let projectId = partialProjectId;
       if (!projectId) {
+        if (onBeforeCreateProject) {
+          const allowed = await onBeforeCreateProject();
+          if (!allowed) {
+            throw new Error(t('persistedProjectCreatedNote'));
+          }
+        }
         const projectPayload = buildProjectCreatePayload({
           envelopeId: envelope.id,
           attemptNonce: nonce,
@@ -157,6 +171,9 @@ export function PostSealProjectKickoffDialog({
         const created = await client.projects.create(projectPayload);
         projectId = created.projectId;
         setPartialProjectId(projectId);
+        if (onProjectRecorded) {
+          await onProjectRecorded(projectId);
+        }
       }
 
       const taskPayloads = buildProjectTaskCreatePayloads({
@@ -181,6 +198,8 @@ export function PostSealProjectKickoffDialog({
       };
     },
     onSuccess: (created) => {
+      setPartialProjectId(null);
+      createdTaskKeysRef.current = new Set();
       toast(t('projectCreatedToast', { count: String(created.taskCount) }));
       void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
       onProjectCreated(created);
