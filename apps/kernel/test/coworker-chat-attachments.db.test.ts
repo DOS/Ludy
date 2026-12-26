@@ -30,6 +30,7 @@ import {
 } from '@ludy/kernel-runtime';
 import { memberMeter } from '../src/ai-meter.ts';
 import { createAuthenticator } from '../src/auth.ts';
+import { runCoworkerAttachmentExtractJob } from '../src/coworker-chat-attachments.ts';
 import { loadConfig } from '../src/config.ts';
 import { registerRuntimeExtractClient } from '../src/hr-id-ocr.ts';
 import { createHttpApp } from '../src/http.ts';
@@ -731,5 +732,87 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
       );
       expect(badMime.status, `PNG -> ${target}`).toBe(415);
     }
+  });
+
+  it('queues outbox extraction and completes via worker in split API/worker topology (no API extract client)', async () => {
+    // Separate runtime with NO registered extract client (matches compose.pilot.yml api container).
+    const apiOnlyRuntime = new Runtime(db, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      stepUp: 'required',
+    }).register({
+      commands: kernelCommands,
+      queries: kernelQueries({ inboundDomain: null }),
+    });
+    const baseConfig = loadConfig({
+      DATABASE_URL: appUrl,
+      AUTH_JWT_SECRET: JWT_SECRET,
+      AUTH_ISSUER: ISSUER,
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+    });
+    const apiOnlyApp = createHttpApp({
+      config: baseConfig,
+      runtime: apiOnlyRuntime,
+      store,
+      authenticate: createAuthenticator(baseConfig, db),
+      pool,
+      aiEnabled: true,
+      aiMeter: (actor) =>
+        memberMeter(apiOnlyRuntime, actor, {
+          price: { inputPerMTok: '1.000000', outputPerMTok: '2.000000' },
+        }),
+      externalAgentChat: gatewayPort,
+    });
+
+    const tokenA = await tokenFor(accounts.memberA);
+    const thread = await createThreadFor(accounts.memberA);
+    const form = new FormData();
+    form.set(
+      'file',
+      new File([new TextEncoder().encode('%PDF-1.4\n% split-topology\n%%EOF\n')], 'split-pilot.pdf', {
+        type: 'application/pdf',
+      }),
+    );
+    const uploadRes = await apiOnlyApp.request(
+      `/api/orgs/${orgId}/coworkers/gm/threads/${thread.id}/attachments`,
+      { method: 'POST', headers: { authorization: `Bearer ${tokenA}` }, body: form },
+    );
+    expect(uploadRes.status).toBe(202);
+    const pendingAtt = ((await uploadRes.json()) as { attachment: CoworkerAttachmentView }).attachment;
+    expect(pendingAtt.extractionStatus).toBe('pending');
+
+    // Sending message while still pending fails closed with 409 ATTACHMENT_EXTRACTING
+    const earlySend = await apiOnlyApp.request(
+      `/api/orgs/${orgId}/coworkers/gm/threads/${thread.id}/messages`,
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${tokenA}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'Read now', attachmentIds: [pendingAtt.id] }),
+      },
+    );
+    expect(earlySend.status).toBe(409);
+    expect(await earlySend.json()).toMatchObject({ code: 'ATTACHMENT_EXTRACTING' });
+
+    // Worker processes the queued job using workerDb + fakeExtract and transitions row to 'ready'
+    const jobRes = await runCoworkerAttachmentExtractJob({
+      workerDb,
+      store,
+      extract: fakeExtract,
+      orgId,
+      attachmentId: pendingAtt.id,
+    });
+    expect(jobRes).toEqual({ completed: true, status: 'ready' });
+
+    const listRes = await apiOnlyApp.request(
+      `/api/orgs/${orgId}/coworkers/gm/threads/${thread.id}/attachments`,
+      { method: 'GET', headers: { authorization: `Bearer ${tokenA}` } },
+    );
+    expect(listRes.status).toBe(200);
+    const listed = (await listRes.json()) as { attachments: CoworkerAttachmentView[] };
+    const completed = listed.attachments.find((a) => a.id === pendingAtt.id);
+    expect(completed?.extractionStatus).toBe('ready');
+    expect(completed?.preview).toContain('HOA DON GTGT');
   });
 });

@@ -1283,23 +1283,49 @@ export function mountCoworkerChatRoutes(
             bytes,
           });
           const sha256 = sha256Hex(bytes);
-
-          // Extract in sandbox BEFORE admitting quota or writing to BlobStore so corrupt/encrypted files
-          // or extractor outages never leave orphaned blobs behind.
           const extractClient = deps.extract ?? getRuntimeExtractClient(runtime);
-          const extracted = await extractCoworkerAttachment(extractClient, validated, bytes);
+          const storageKey = coworkerAttachmentKey(orgId, sha256);
 
-          // Check daily org upload cap before writing bytes to BlobStore (no sha256: coworker/ is separate from ludy_kernel.file).
+          if (extractClient) {
+            // Single-process / direct-extract path: extract in sandbox BEFORE admitting quota or writing to
+            // BlobStore so corrupt/encrypted files or extractor outages never leave orphaned blobs behind.
+            const extracted = await extractCoworkerAttachment(extractClient, validated, bytes);
+            await runtime.execute<{ counted: boolean }>(
+              'kernel.file.upload.admit',
+              { sizeBytes: bytes.byteLength },
+              { actor, orgId },
+            );
+            const generation = await putFile(deps.store, storageKey, bytes, validated.contentType, sha256);
+            const attachment = await runtime.execute<CoworkerAttachmentView>(
+              'kernel.coworker.attachment.create',
+              {
+                threadId,
+                storageKey,
+                generation,
+                sha256,
+                filename: validated.filename,
+                contentType: validated.contentType,
+                sizeBytes: bytes.byteLength,
+                extractionKind: extracted.extractionKind,
+                extractionStatus: extracted.extractionStatus,
+                extractedText: extracted.extractedText,
+                extractedMeta: extracted.extractedMeta,
+              },
+              { actor, orgId },
+            );
+            return c.json({ attachment }, 201);
+          }
+
+          // Split API/worker topology (EXTRACT_URL is null on the API container, set only on the worker):
+          // store verified bytes, create a pending row (emitting kernel.coworker.attachment.extract_queued),
+          // and poll briefly for fast completion before returning 202 Accepted if still extracting.
           await runtime.execute<{ counted: boolean }>(
             'kernel.file.upload.admit',
             { sizeBytes: bytes.byteLength },
             { actor, orgId },
           );
-
-          const storageKey = coworkerAttachmentKey(orgId, sha256);
           const generation = await putFile(deps.store, storageKey, bytes, validated.contentType, sha256);
-
-          const attachment = await runtime.execute<CoworkerAttachmentView>(
+          let attachment = await runtime.execute<CoworkerAttachmentView>(
             'kernel.coworker.attachment.create',
             {
               threadId,
@@ -1309,14 +1335,30 @@ export function mountCoworkerChatRoutes(
               filename: validated.filename,
               contentType: validated.contentType,
               sizeBytes: bytes.byteLength,
-              extractionKind: extracted.extractionKind,
-              extractionStatus: extracted.extractionStatus,
-              extractedText: extracted.extractedText,
-              extractedMeta: extracted.extractedMeta,
+              extractionKind: validated.extractKind,
+              extractionStatus: 'pending',
+              extractedText: null,
+              extractedMeta: {},
             },
             { actor, orgId },
           );
-          return c.json({ attachment }, 201);
+          const pollDeadline = Date.now() + 1_500;
+          while (attachment.extractionStatus === 'pending' && Date.now() < pollDeadline) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            attachment = await runtime.query<CoworkerAttachmentView>(
+              'kernel.coworker.attachment.get',
+              { threadId, attachmentId: attachment.id },
+              { actor, orgId },
+            );
+          }
+          if (attachment.extractionStatus === 'failed') {
+            throw new DomainError(
+              'ATTACHMENT_INVALID',
+              422,
+              'Tệp đính kèm bị hỏng, có mật khẩu bảo vệ hoặc vượt giới hạn xử lý',
+            );
+          }
+          return c.json({ attachment }, attachment.extractionStatus === 'pending' ? 202 : 201);
         } finally {
           bytes?.fill(0);
           releaseExtractSlot();

@@ -1661,7 +1661,13 @@ export const coworkerAttachmentCreate = defineCommand({
       ])
       .executeTakeFirstOrThrow();
 
-    // Privacy invariant: never log filename, extracted_text, or file bytes in audit_event.
+    // Privacy invariant: never log filename, extracted_text, or file bytes in audit_event or outbox.
+    if (row.extraction_status === 'pending') {
+      ctx.emit('kernel.coworker.attachment.extract_queued', {
+        attachmentId: row.id,
+        threadId: row.thread_id,
+      });
+    }
     ctx.audit({
       attachmentId: row.id,
       threadId: row.thread_id,
@@ -1832,6 +1838,48 @@ export const coworkerAttachmentList = defineQuery({
   },
 });
 
+export const coworkerAttachmentGet = defineQuery({
+  name: 'kernel.coworker.attachment.get',
+  input: z.strictObject({
+    threadId: zId,
+    attachmentId: zId,
+  }),
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<CoworkerAttachmentView> => {
+    const userId = requireUser(ctx);
+    await requireVyUse(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.member_coworker_attachment')
+      .select([
+        'id',
+        'thread_id',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'extraction_kind',
+        'extraction_status',
+        'extracted_text',
+        'extracted_meta',
+        'attached_message_id',
+        'expires_at',
+        'created_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('thread_id', '=', input.threadId)
+      .where('member_user_id', '=', userId)
+      .where('coworker_key', '=', 'gm')
+      .where('id', '=', input.attachmentId)
+      .where('deleted_at', 'is', null)
+      .where('expires_at', '>', sql<Date>`pg_catalog.now()`)
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+    }
+    return toAttachmentView(row);
+  },
+});
+
 export const coworkerAttachmentResolveForTurn = defineQuery({
   name: 'kernel.coworker.attachment.resolve_for_turn',
   input: z.strictObject({
@@ -1868,6 +1916,9 @@ export const coworkerAttachmentResolveForTurn = defineQuery({
 
     if (rows.length !== uniqueIds.length) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều tệp đính kèm');
+    }
+    if (rows.some((r) => r.extraction_status === 'pending')) {
+      throw new DomainError('ATTACHMENT_EXTRACTING', 409, 'Tệp đính kèm đang được trích xuất, hãy thử lại sau giây lát');
     }
     const byId = new Map(rows.map((r) => [r.id, r]));
     return {
@@ -2011,6 +2062,7 @@ export function buildCoworkerChatQueries(options?: { billingSnapshot?: BillingSn
     coworkerThreadGet,
     coworkerKillSwitchCheck,
     coworkerAttachmentList,
+    coworkerAttachmentGet,
     coworkerAttachmentResolveForTurn,
     coworkerAttachmentGetForDispatch,
     buildCoworkerChatPreflight(options?.billingSnapshot),

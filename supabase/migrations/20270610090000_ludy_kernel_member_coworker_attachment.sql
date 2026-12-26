@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.member_coworker_attachment (
   content_type text NOT NULL CHECK (pg_catalog.char_length(content_type) BETWEEN 1 AND 128),
   size_bytes bigint NOT NULL CHECK (size_bytes > 0 AND size_bytes <= 15728640),
   extraction_kind text,
-  extraction_status text NOT NULL CHECK (extraction_status IN ('ready', 'image_no_text', 'failed')),
+  extraction_status text NOT NULL CHECK (extraction_status IN ('pending', 'ready', 'image_no_text', 'failed')),
   extracted_text text,
   extracted_meta jsonb NOT NULL DEFAULT '{}'::jsonb,
   attached_message_id text,
@@ -217,6 +217,113 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_referenced_blobs(text[]) TO ludy_worker;
+
+-- Worker-only helpers for split API/worker sandboxed extraction when EXTRACT_URL is absent on the API container (#13114).
+CREATE OR REPLACE FUNCTION ludy_kernel.coworker_attachment_get_pending(
+  p_org_id uuid,
+  p_attachment_id uuid
+)
+ RETURNS TABLE(
+   storage_key text,
+   generation text,
+   sha256 text,
+   size_bytes bigint,
+   filename text,
+   content_type text,
+   extraction_kind text
+ )
+ LANGUAGE plpgsql
+ STABLE
+ SECURITY DEFINER
+ SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'COWORKER_ATTACHMENT_EXTRACT_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    a.storage_key,
+    a.generation,
+    a.sha256,
+    a.size_bytes,
+    a.filename,
+    a.content_type,
+    a.extraction_kind
+  FROM ludy_kernel.member_coworker_attachment a
+  WHERE a.org_id = p_org_id
+    AND a.id = p_attachment_id
+    AND a.extraction_status = 'pending'
+    AND a.deleted_at IS NULL
+    AND a.expires_at > pg_catalog.now();
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.coworker_attachment_get_pending(uuid, uuid) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.coworker_attachment_get_pending(uuid, uuid) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_attachment_get_pending(uuid, uuid) TO ludy_worker;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.coworker_attachment_complete_extraction(
+  p_org_id uuid,
+  p_attachment_id uuid,
+  p_extraction_status text,
+  p_extracted_text text,
+  p_extracted_meta jsonb
+)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_rows integer := 0;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'COWORKER_ATTACHMENT_EXTRACT_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_extraction_status NOT IN ('ready', 'image_no_text', 'failed') THEN
+    RAISE EXCEPTION 'INVALID_EXTRACTION_STATUS' USING ERRCODE = '22023';
+  END IF;
+
+  UPDATE ludy_kernel.member_coworker_attachment a
+  SET
+    extraction_status = p_extraction_status,
+    extracted_text = p_extracted_text,
+    extracted_meta = COALESCE(p_extracted_meta, '{}'::jsonb)
+  WHERE a.org_id = p_org_id
+    AND a.id = p_attachment_id
+    AND a.extraction_status = 'pending'
+    AND a.deleted_at IS NULL;
+
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  RETURN v_rows > 0;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.coworker_attachment_complete_extraction(uuid, uuid, text, text, jsonb) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.coworker_attachment_complete_extraction(uuid, uuid, text, text, jsonb) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_attachment_complete_extraction(uuid, uuid, text, text, jsonb) TO ludy_worker;
+
+SELECT ludy_jobs.create_queue('kernel-coworker-attachment-extract', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
 
 -- Restate ludy_kernel.org_purge verbatim from 20270610030000_ludy_social_flash_sales_restock_waitlist.sql
 -- with ludy_kernel.member_coworker_attachment added ahead of ludy_kernel.member_coworker_thread and

@@ -159,6 +159,7 @@ import { MEETING_CHAT_SWEEP_CRON, MEETING_CHAT_SWEEP_EXPIRE_SECONDS, runMeetingC
 import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, queueNotesTodoFeedRevoke, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, runNotesTodoFeedRevoke, sweepNoteAttachmentBlobs, sweepNoteShareOtpCleanup, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob, type NotesTodoFeedRevokeJob } from './notes-worker.ts';
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
+import { runCoworkerAttachmentExtractJob, type CoworkerAttachmentExtractJob } from './coworker-chat-attachments.ts';
 import { MEETINGS_TRANSCRIPT_EXTRACT_RETRY_LIMIT, runMeetingsTranscriptExtractJob, type MeetingsTranscriptExtractJob } from './meeting-transcript-extract-worker.ts';
 import {
   SIGN_DOCX_RETRY_LIMIT,
@@ -3309,6 +3310,22 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   }
 
   // HR (#4446 Stage 5D): sandboxed CV PDF/DOCX extraction through crove-extract in the worker process (T12).
+  const coworkerAttachmentExtractConcurrency = extractWorkers(deps.extract);
+  await boss.work<CoworkerAttachmentExtractJob>(
+    QUEUES.coworkerAttachmentExtract,
+    { batchSize: 1, localConcurrency: coworkerAttachmentExtractConcurrency, pollingIntervalSeconds: EXTRACT_POLL_SECONDS },
+    async ([job]) => {
+      if (!job) return;
+      await runCoworkerAttachmentExtractJob({
+        workerDb: deps.workerDb,
+        store: deps.store,
+        extract: deps.extract,
+        orgId: job.data.orgId,
+        attachmentId: job.data.attachmentId,
+      });
+    },
+  );
+
   if (hr) {
     const hrCvConcurrency = extractWorkers(deps.extract);
     await boss.work<HrCvExtractJob>(
@@ -6639,6 +6656,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (notes) {
                 await queueNotesMemberPurge(boss, row);
                 await queueNotesTodoFeedRevoke(boss, row);
+              }
+              if (row.type === 'kernel.coworker.attachment.extract_queued') {
+                const attachmentId = String(row.payload.attachmentId);
+                await boss.send(
+                  QUEUES.coworkerAttachmentExtract,
+                  { orgId: row.org_id, attachmentId },
+                  { singletonKey: attachmentId, retryLimit: 3, retryDelay: 5 },
+                );
               }
               if (notes && row.type === 'notes.attachment.extract_queued') {
                 await queueNoteAttachmentExtract(boss, row);

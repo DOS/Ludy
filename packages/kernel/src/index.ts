@@ -133,6 +133,7 @@ export {
   buildCoworkerChatQueries,
   coworkerAttachmentCreate,
   coworkerAttachmentDelete,
+  coworkerAttachmentGet,
   coworkerAttachmentGetForDispatch,
   coworkerAttachmentLink,
   coworkerAttachmentList,

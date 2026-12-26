@@ -2,12 +2,13 @@
 // Validation, sandboxed extraction formatting, and tainted-data framing for Vy chat attachments (#13114).
 // All file parsing runs inside apps/extract over ExtractClient; this module only inspects magic headers,
 // enforces strict byte/size/MIME/extension allowlists, scrubs stealth characters, and frames untrusted data.
+import { sql } from 'kysely';
 import {
   EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES,
   escapePromptFences,
   stripInvisibleFormat,
 } from '@ludy/agent';
-import type { CoworkerAttachmentExtractionStatus } from '@ludy/db';
+import type { CoworkerAttachmentExtractionStatus, Db } from '@ludy/db';
 import { ExtractServiceError, type ExtractClient, type ExtractKind, type ExtractedInvoice } from '@ludy/extract-contract';
 import {
   COWORKER_ATTACHMENT_MAX_BYTES,
@@ -16,7 +17,7 @@ import {
   type CoworkerAttachmentWorkflowTarget,
 } from '@ludy/kernel';
 import { plainLine } from '@ludy/kernel-contract';
-import { DomainError } from '@ludy/kernel-runtime';
+import { DomainError, readVerified, type BlobStore } from '@ludy/kernel-runtime';
 
 export const ATTACHMENT_UPLOAD_MAX_BODY_BYTES = COWORKER_ATTACHMENT_MAX_BYTES + 256 * 1024;
 export const ATTACHMENT_TURN_USER_TEXT_MAX_BYTES = 10_240;
@@ -585,6 +586,83 @@ export function moduleForWorkflowTarget(target: CoworkerAttachmentWorkflowTarget
       return 'crm';
     case 'hr_cv':
       return 'hr';
+  }
+}
+
+export interface CoworkerAttachmentExtractJob {
+  orgId: string;
+  attachmentId: string;
+}
+
+/**
+ * Worker-side handler for split API/worker topologies where EXTRACT_URL is configured only on the worker (#13114).
+ * Reads the pending row via worker-only definer, verifies stored bytes by sha256, extracts in apps/extract,
+ * zeros raw bytes in finally, and records the bounded result via coworker_attachment_complete_extraction.
+ */
+export async function runCoworkerAttachmentExtractJob(deps: {
+  workerDb: Db;
+  store: BlobStore;
+  extract: ExtractClient | undefined;
+  orgId: string;
+  attachmentId: string;
+}): Promise<{ completed: boolean; status: CoworkerAttachmentExtractionStatus | 'skipped' }> {
+  const { rows } = await sql<{
+    storage_key: string;
+    generation: string;
+    sha256: string;
+    size_bytes: string;
+    filename: string;
+    content_type: string;
+    extraction_kind: string | null;
+  }>`
+    SELECT storage_key, generation, sha256, size_bytes::text AS size_bytes, filename, content_type, extraction_kind
+    FROM ludy_kernel.coworker_attachment_get_pending(${deps.orgId}::uuid, ${deps.attachmentId}::uuid)
+  `.execute(deps.workerDb);
+  const pending = rows[0];
+  if (!pending) return { completed: false, status: 'skipped' };
+
+  const bytes = await readVerified(
+    deps.store,
+    {
+      key: pending.storage_key,
+      generation: pending.generation,
+      sha256: pending.sha256,
+    },
+    Number(pending.size_bytes),
+  );
+  try {
+    const validated = validateCoworkerAttachmentUpload({
+      filename: pending.filename,
+      declaredMime: pending.content_type,
+      bytes,
+    });
+    const extracted = await extractCoworkerAttachment(deps.extract, validated, bytes);
+    const { rows: doneRows } = await sql<{ ok: boolean }>`
+      SELECT ludy_kernel.coworker_attachment_complete_extraction(
+        ${deps.orgId}::uuid,
+        ${deps.attachmentId}::uuid,
+        ${extracted.extractionStatus}::text,
+        ${extracted.extractedText}::text,
+        ${JSON.stringify(extracted.extractedMeta)}::jsonb
+      ) AS ok
+    `.execute(deps.workerDb);
+    return { completed: doneRows[0]?.ok === true, status: extracted.extractionStatus };
+  } catch (error) {
+    if (error instanceof DomainError && error.status === 422) {
+      await sql`
+        SELECT ludy_kernel.coworker_attachment_complete_extraction(
+          ${deps.orgId}::uuid,
+          ${deps.attachmentId}::uuid,
+          'failed'::text,
+          NULL::text,
+          ${JSON.stringify({ errorCode: error.code })}::jsonb
+        )
+      `.execute(deps.workerDb);
+      return { completed: true, status: 'failed' };
+    }
+    throw error;
+  } finally {
+    bytes.fill(0);
   }
 }
 
