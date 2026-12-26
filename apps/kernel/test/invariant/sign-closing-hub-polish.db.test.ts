@@ -200,8 +200,8 @@ suite('eSign Wave 55C closing hub security invariants (#13136)', () => {
       const stageId = randomUUID();
       const dealId = randomUUID();
       const entityId = randomUUID();
-      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'company', 'Khach ABC')`, [orgA, partyId]);
-      await c.query(`INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position) VALUES ($1, $2, 'Open', 'open', 1)`, [orgA, stageId]);
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Khach ABC')`, [orgA, partyId]);
+      await c.query(`INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position) VALUES ($1, $2, 'Open', 'open', 50)`, [orgA, stageId]);
       await c.query(
         `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, stage_id, sort_key, created_by) VALUES ($1, $2, $3, 'Deal 1', $4, 'A', $5)`,
         [orgA, dealId, partyId, stageId, userA],
