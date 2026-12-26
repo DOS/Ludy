@@ -8,7 +8,6 @@ import {
   RECURRING_EXPENSE_TEMPLATE_LABEL_MAX,
   isInternationalRegime,
   type BudgetLineCategory,
-  type BudgetRollupAlertKind,
   type BudgetRollupGranularity,
   type BudgetRollupLine,
   type ExpenseBudgetCategory,
@@ -319,8 +318,6 @@ export function budgetRollupCsvFilename(period: string, orgSlug?: string): strin
   const safePeriod = /^20\d{2}(?:-(?:0[1-9]|1[0-2])|-Q[1-4])?$/.test(period) ? period : 'export';
   return sanitizeDownloadFilename(`${cleanSlug ? `${cleanSlug}-` : ''}budget-rollup-${safePeriod}.csv`);
 }
-
-export type BudgetRollupAlertBadgeKey = BudgetRollupAlertKind;
 
 export function filterBudgetRows(
   rows: readonly ExpenseBudgetCategoryRow[],

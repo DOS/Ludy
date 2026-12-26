@@ -87,7 +87,6 @@ import {
   type BudgetStatusFilter,
   type BudgetsWorkbenchTab,
 } from '../lib/finance-budgets.ts';
-import { DEFAULT_COWORKER_NAMES } from '../lib/coworker-names.ts';
 import { resolveTabFromUrl, syncTabToUrl } from '../lib/finance-nav-prefs.ts';
 import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { toast } from '../lib/toast.ts';
@@ -1072,7 +1071,7 @@ export function FinanceBudgetsPage() {
               onClick={handleAnalyzeWithVy}
               data-testid="budgets-ask-vy"
             >
-              {t('rollup.analyzeWithVy', { gm: DEFAULT_COWORKER_NAMES.gm })}
+              {t('rollup.analyzeWithVy')}
             </Button>
             {granularity !== 'month' || tab === 'budgets' ? (
               <>
@@ -1247,15 +1246,16 @@ export function FinanceBudgetsPage() {
             <BudgetRollupSummaryPanel
               rollup={rollupData}
               canEditTargets={canManage}
-              onEditLine={(line) =>
+              onEditLine={(line) => {
+                const matchedOpex = data.categories.find((c) => c.category === line.category);
                 setEditingRow({
                   category: line.category,
                   budget: line.budget,
-                  defaultBudget: '0',
+                  defaultBudget: matchedOpex?.defaultBudget ?? '0',
                   source: line.source,
                   warningPct: line.warningPct,
-                })
-              }
+                });
+              }}
             />
           ) : null}
 

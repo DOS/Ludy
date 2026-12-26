@@ -62232,6 +62232,7 @@ export const en = {
       cash_forecast_item_remove: 'Remove an expected item from the cash forecast',
       expense_budgets: {
         get: 'View monthly operating expense budgets against live ledger actuals',
+        rollup: 'View Monthly, Quarterly, or YTD Budget vs Actual rollup across revenue, COGS, OpEx, and operating profit',
       },
       expense_budget: {
         set: 'Set or update a monthly expense budget cap for one category',

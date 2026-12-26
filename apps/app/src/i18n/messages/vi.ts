@@ -62265,6 +62265,7 @@ export const vi = {
       cash_forecast_item_remove: 'Xóa một khoản dự kiến khỏi dự báo dòng tiền',
       expense_budgets: {
         get: 'Xem ngân sách chi phí tháng so với thực chi từ sổ kế toán',
+        rollup: 'Xem tổng hợp Ngân sách & Thực chi theo tháng, quý hoặc lũy kế năm (doanh thu, giá vốn, chi phí vận hành, lợi nhuận hoạt động)',
       },
       expense_budget: {
         set: 'Đặt hoặc sửa hạn mức ngân sách chi phí tháng cho một nhóm chi phí',

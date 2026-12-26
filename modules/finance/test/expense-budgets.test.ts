@@ -381,9 +381,9 @@ describe('expense-budgets domain engine', () => {
         { periodYm: '2026-01', category: 'revenue_target', budgetAmount: '100000000', warningPct: 80 },
         { periodYm: '2026-02', category: 'revenue_target', budgetAmount: '100000000', warningPct: 80 },
         { periodYm: '2026-03', category: 'revenue_target', budgetAmount: '100000000', warningPct: 80 },
-        { periodYm: '2026-01', category: 'cogs_target', budgetAmount: '40000000', warningPct: 80 },
-        { periodYm: '2026-02', category: 'cogs_target', budgetAmount: '40000000', warningPct: 80 },
-        { periodYm: '2026-03', category: 'cogs_target', budgetAmount: '40000000', warningPct: 80 },
+        { periodYm: '2026-01', category: 'cogs_target', budgetAmount: '60000000', warningPct: 80 },
+        { periodYm: '2026-02', category: 'cogs_target', budgetAmount: '60000000', warningPct: 80 },
+        { periodYm: '2026-03', category: 'cogs_target', budgetAmount: '60000000', warningPct: 80 },
       ],
       monthlyLedger: [
         { month: '2026-01', revenue: '100000000', cogs: '40000000', opexRows: [{ accountCode: '64227', net: '10000000' }] },
@@ -397,7 +397,7 @@ describe('expense-budgets domain engine', () => {
     expect(rent.percentUsed).toBeNull();
     expect(out.summary.opexTotal.status).toBe('ok');
     expect(out.summary.opexTotal.percentUsed).toBeNull();
-    expect(out.summary.grossProfit.budget).toBe('180000000');
+    expect(out.summary.grossProfit.budget).toBe('120000000');
     expect(out.summary.netProfit.budget).toBeNull();
     expect(out.summary.netProfit.variance).toBeNull();
     expect(out.alerts).toHaveLength(0);
