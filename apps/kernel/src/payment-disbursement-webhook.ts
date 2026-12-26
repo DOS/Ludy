@@ -40,6 +40,7 @@ export interface DisbursementHookClaimedNotice {
   readonly notice_timestamp: string;
   readonly signature: string;
   readonly body: string;
+  readonly received_at: Date | string;
 }
 
 export async function acceptDisbursementHook(
