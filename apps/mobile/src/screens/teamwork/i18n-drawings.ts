@@ -331,6 +331,10 @@ export const DRAWINGS_MESSAGES_VI = {
   'teamwork.drawings.error.unsupportedFile':
     'Định dạng tệp không được hỗ trợ. Chỉ chấp nhận PDF, PNG, JPEG hoặc WebP.',
   'teamwork.drawings.error.fileTooLarge': 'Tệp vượt quá giới hạn 25 MB.',
+  'teamwork.drawings.error.invalidFile':
+    'Không đọc được tệp trên thiết bị. Hãy hủy mục này và chọn lại tệp để tải lên.',
+  'teamwork.drawings.error.rateLimited':
+    'Quá nhiều yêu cầu trong thời gian ngắn. Vui lòng chờ giây lát rồi thử lại.',
   'teamwork.drawings.error.forbidden': 'Bạn không có quyền thực hiện thao tác bản vẽ này.',
   'teamwork.drawings.error.notFound': 'Không tìm thấy bản vẽ hoặc dự án này.',
   'teamwork.drawings.error.moduleDisabled': 'Mô-đun Dự án chưa được bật cho tổ chức này.',
@@ -663,6 +667,10 @@ export const DRAWINGS_MESSAGES_EN: Record<DrawingsMessageKey, string> = {
   'teamwork.drawings.error.unsupportedFile':
     'Unsupported file format. Only PDF, PNG, JPEG, or WebP are allowed.',
   'teamwork.drawings.error.fileTooLarge': 'File exceeds the 25 MB limit.',
+  'teamwork.drawings.error.invalidFile':
+    'Could not read the local file on this device. Discard this item and pick the file again.',
+  'teamwork.drawings.error.rateLimited':
+    'Too many requests in a short time. Wait a moment and try again.',
   'teamwork.drawings.error.forbidden': 'You do not have permission for this drawing action.',
   'teamwork.drawings.error.notFound': 'Drawing or project was not found.',
   'teamwork.drawings.error.moduleDisabled': 'The Projects module is not enabled for this organization.',

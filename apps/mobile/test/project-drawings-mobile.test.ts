@@ -130,11 +130,11 @@ function createFakeCrypto() {
   };
 }
 
-function makePngBytes(): Uint8Array {
+function makePngBytes() {
   return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 }
 
-function makePdfBytes(): Uint8Array {
+function makePdfBytes() {
   return new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
 }
 
@@ -2196,6 +2196,20 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
       'Vy',
     );
     expect(localizedBusy).toBe('teamwork.drawings.advisor.aiState.busy:Vy');
+
+    const localizedRateLimited = formatDrawingOutcomeError(
+      { kind: 'busy', code: 'RATE_LIMITED', message: 'Too many requests' },
+      (key, params) => `${key}:${params?.['gm'] ?? ''}`,
+      'Vy',
+    );
+    expect(localizedRateLimited).toBe('teamwork.drawings.error.rateLimited:');
+
+    const localizedInvalidFile = formatDrawingOutcomeError(
+      { kind: 'unknown', code: 'INVALID_FILE', message: null },
+      (key, params) => `${key}:${params?.['gm'] ?? ''}`,
+      'Vy',
+    );
+    expect(localizedInvalidFile).toBe('teamwork.drawings.error.invalidFile:');
   });
 });
 
@@ -2203,7 +2217,7 @@ describe('Authenticated HTTP revision upload and header-only preview fetch', () 
   it('uploads via multipart FormData with Bearer + x-org-slug and zero URL tokens', async () => {
     let seenUrl = '';
     let seenHeaders: HeadersInit | undefined;
-    let seenFileField: FormDataEntryValue | null = null;
+    let seenFileField: unknown = null;
     const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       seenUrl = String(input);
       seenHeaders = init?.headers;
@@ -2253,7 +2267,7 @@ describe('Authenticated HTTP revision upload and header-only preview fetch', () 
   it('fetches authenticated image/PDF preview with zero query tokens and rejects SVG', async () => {
     const pngFetch = vi.fn(async (input: RequestInfo | URL) => {
       expect(String(input)).toBe(`https://api.ludy.vn/api/projects/drawings/revisions/${REV_ID_1}`);
-      return new Response(makePngBytes(), {
+      return new Response(makePngBytes().buffer, {
         status: 200,
         headers: { 'content-type': 'image/png', 'content-length': '12' },
       });
@@ -2269,7 +2283,7 @@ describe('Authenticated HTTP revision upload and header-only preview fetch', () 
     }
 
     const pdfFetch = vi.fn(async () => {
-      return new Response(makePdfBytes(), {
+      return new Response(makePdfBytes().buffer, {
         status: 200,
         headers: { 'content-type': 'application/pdf', 'content-length': '9' },
       });
@@ -2296,7 +2310,7 @@ describe('Authenticated HTTP revision upload and header-only preview fetch', () 
     expect(svgOutcome.ok).toBe(false);
 
     const webTarget = buildProjectDrawingWebUrl('https://api.ludy.vn', 'acme-vn', PROJECT_ID);
-    expect(webTarget?.url).toContain(`/acme-vn/projects/${PROJECT_ID}`);
+    expect(webTarget?.url).toContain(`/acme-vn/projects/${PROJECT_ID}?view=drawings`);
   });
 });
 
@@ -2375,6 +2389,9 @@ describe('Click-only @Vy (gm) IFC Readiness Advisor & DESIGN.md 1.1 compliance',
     expect(sheetSrc).toContain('isQueuedDrawingIdempotencyExpired');
     expect(sheetSrc).toContain('teamwork.drawings.queue.idempotencyExpired');
     expect(sheetSrc).toContain('resolveOfflinePreviewState');
+    expect(sheetSrc).toContain("listSource === 'cache' || detailSource === 'cache'");
+    expect(sheetSrc).toContain("outcome.code === 'PROJECT_NOT_FOUND'");
+    expect(advisorSrc).toContain('rec.drawingNumber ? `${rec.drawingNumber} · ${rec.title}` : rec.title');
     expect(sheetSrc).toContain('if (isOfflineOrReadOnly && lastServerQueryRef.current)');
     expect(sheetSrc).toContain('fallbackRevisions');
     expect(sheetSrc).toContain('summary?.totalDrawings ?? snapshot?.items.length');
@@ -2828,6 +2845,71 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
     });
     expect(authRes.stoppedReason).toBe('auth');
     expect((await queueAuth.load(SCOPE_A)).revisions[0]?.outcomeUnknown).toBe(false);
+
+    // 100th-revision lost-response reconciliation: server returns PROJECT_DRAWING_REVISION_LIMIT
+    // before checking code uniqueness when the 100th revision already landed before timeout.
+    const kvLimit = createMemoryKv();
+    const queueLimit = createTeamworkDrawingsQueue(kvLimit);
+    await queueLimit.enqueueRevision(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionCode: 'REV-100',
+        revisionStatus: 'draft',
+        changeSummary: 'Hundredth revision',
+        reviewNote: '',
+        localUri: 'file:///cache/rev-100.jpg',
+        filename: 'rev-100.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: rawBytes.byteLength,
+        sha256: localSha,
+        outcomeUnknown: true,
+      },
+      crypto,
+      50_000,
+    );
+    const limitFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ code: 'PROJECT_DRAWING_REVISION_LIMIT', message: 'Max 100 revisions' }),
+          { status: 409, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const limitServerRev = makeRevision({
+      id: REV_ID_2,
+      drawingId: DRAWING_ID_1,
+      revisionCode: 'REV-100',
+      status: 'draft',
+      filename: 'rev-100.jpg',
+      mimeType: 'image/jpeg',
+      byteSize: rawBytes.byteLength - 2,
+      sha256: 'd'.repeat(64),
+      changeSummary: 'Hundredth revision',
+      reviewNote: '',
+      createdBy: USER_A,
+      createdAt: new Date(50_500).toISOString(),
+    });
+    const limitClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({ id: DRAWING_ID_1 }),
+        revisions: [limitServerRev],
+        canManage: true,
+      })),
+    });
+    const limitRes = await flushDrawingsQueue({
+      queue: queueLimit,
+      scope: SCOPE_A,
+      client: limitClient,
+      getAccessToken: async () => 'tok',
+      blobPort: { readBytes: async () => rawBytes },
+      fetchFn: limitFetch as unknown as typeof fetch,
+      forceRetry: true,
+      nowMs: () => 55_000,
+    });
+    expect(limitRes.syncedCount).toBe(1);
+    expect((await queueLimit.load(SCOPE_A)).revisions).toHaveLength(0);
   });
 
   it('preserves an already-loaded drawing preview in memory when going offline', () => {

@@ -2123,23 +2123,24 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         if (cooldownMs > 0) {
           drawingsCooldownUntilRef.current = Date.now() + cooldownMs;
         }
+        setQueuedDrawings(res.state);
+        if (res.syncedCount > 0) {
+          setDrawingsRefreshToken((prev) => prev + 1);
+          void qc.invalidateQueries({ queryKey: projectsListQueryKey });
+          if (selectedProjectId) {
+            void qc.invalidateQueries({ queryKey: projectBoardQueryKey });
+          }
+        }
         if (res.stoppedReason === 'mfa' || res.stoppedReason === 'auth') {
           drawingsAuthPausedRef.current = true;
-          setQueuedDrawings(res.state);
           return;
         }
-        setQueuedDrawings(res.state);
         if (res.stoppedReason === 'storage_error' || res.stoppedReason === 'offline') {
           return;
         }
         if (res.syncedCount > 0) {
           drawingsAuthPausedRef.current = false;
           drawingsCooldownUntilRef.current = 0;
-          setDrawingsRefreshToken((prev) => prev + 1);
-          void qc.invalidateQueries({ queryKey: projectsListQueryKey });
-          if (selectedProjectId) {
-            void qc.invalidateQueries({ queryKey: projectBoardQueryKey });
-          }
         } else if (res.stoppedReason === 'done' && res.remainingCount > 0) {
           drawingsCooldownUntilRef.current = Date.now() + 2_000;
         }

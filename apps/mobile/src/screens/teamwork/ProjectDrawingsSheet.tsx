@@ -588,7 +588,12 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             tone: 'danger',
             text: formatDrawingOutcomeError(outcome, t, gmName),
           });
-        } else if (outcome.kind !== 'offline') {
+        } else if (outcome.kind === 'offline') {
+          if (listStateRef.current.projectId === projectId && listStateRef.current.source === 'live') {
+            listStateRef.current = { projectId, source: 'cache' };
+            setListSource('cache');
+          }
+        } else {
           setFeedback({
             tone: 'danger',
             text: formatDrawingOutcomeError(outcome, t, gmName),
@@ -683,6 +688,18 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             tone: 'danger',
             text: formatDrawingOutcomeError(outcome, t, gmName),
           });
+        } else if (outcome.kind === 'not-found' && outcome.code === 'PROJECT_NOT_FOUND') {
+          clearRevokedProjectState();
+          void purgeDrawingsCacheOnError({
+            kind: outcome.kind,
+            cache,
+            scope: queueScope,
+            projectId,
+          });
+          setFeedback({
+            tone: 'danger',
+            text: formatDrawingOutcomeError(outcome, t, gmName),
+          });
         } else if (outcome.kind === 'not-found') {
           previewAbortRef.current?.abort();
           void purgeDrawingsCacheOnError({
@@ -700,7 +717,12 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           setPreviewState({ revisionId: null, loading: false, data: null, error: null });
           setFullscreenOpen(false);
           setFeedback({ tone: 'warn', text: t('teamwork.drawings.error.notFound') });
-        } else if (outcome.kind !== 'offline') {
+        } else if (outcome.kind === 'offline') {
+          if (detailStateRef.current.drawingId === drawingId && detailStateRef.current.source === 'live') {
+            detailStateRef.current = { drawingId, source: 'cache' };
+            setDetailSource('cache');
+          }
+        } else {
           setFeedback({
             tone: 'danger',
             text: formatDrawingOutcomeError(outcome, t, gmName),
@@ -1008,9 +1030,25 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     ],
   );
 
-  // Auto-load authenticated preview when inspecting a revision while online.
+  // Auto-load authenticated image preview when inspecting a revision while online.
+  // Skip downloading PDFs up to 25 MB just to discard the bytes: render the open-on-web card
+  // immediately from inspectedRevision.byteSize to avoid wasting cellular data on site.
   useEffect(() => {
     if (!selectedDrawingId || !inspectedRevision) return;
+    if (inspectedRevision.mimeType === 'application/pdf') {
+      previewAbortRef.current?.abort();
+      setPreviewState({
+        revisionId: inspectedRevision.id,
+        loading: false,
+        data: {
+          kind: 'pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: inspectedRevision.byteSize,
+        },
+        error: null,
+      });
+      return;
+    }
     if (isOfflineOrReadOnly) {
       setPreviewState((prev) =>
         resolveOfflinePreviewState(
@@ -1022,7 +1060,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       return;
     }
     void handleLoadRevisionPreview(inspectedRevision);
-  }, [selectedDrawingId, inspectedRevision?.id, isOfflineOrReadOnly]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedDrawingId, inspectedRevision?.id, inspectedRevision?.mimeType, isOfflineOrReadOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const runSheetQueueFlush = useCallback(
     async (opts: { forceRetry: boolean; showFeedback: boolean }) => {
@@ -1048,15 +1086,9 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         if (cooldownMs > 0) {
           queueCooldownUntilRef.current = Date.now() + cooldownMs;
         }
-        if (res.stoppedReason === 'mfa' || res.stoppedReason === 'auth') {
-          queueAuthPausedRef.current = true;
-          if (res.stoppedReason === 'mfa') setNeedsMfa(true);
-          setQueueState(res.state);
-          return;
-        }
         setQueueState(res.state);
         if (res.syncedCount > 0) {
-          if (opts.showFeedback) {
+          if (opts.showFeedback && res.stoppedReason !== 'mfa' && res.stoppedReason !== 'auth') {
             setFeedback({
               tone: 'info',
               text: t('teamwork.drawings.queue.syncedBanner', { count: String(res.syncedCount) }),
@@ -1066,7 +1098,13 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           if (selectedDrawingId) {
             await loadDrawingDetail(selectedDrawingId);
           }
-        } else if (opts.showFeedback && res.remainingCount > 0) {
+        }
+        if (res.stoppedReason === 'mfa' || res.stoppedReason === 'auth') {
+          queueAuthPausedRef.current = true;
+          if (res.stoppedReason === 'mfa') setNeedsMfa(true);
+          return;
+        }
+        if (res.syncedCount === 0 && opts.showFeedback && res.remainingCount > 0) {
           setFeedback({
             tone: 'warn',
             text: t('teamwork.drawings.queue.stillPendingBanner', {
@@ -2100,8 +2138,14 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
                 <Body tone="danger">{t('teamwork.drawings.queue.idempotencyExpired')}</Body>
               ) : item.outcomeUnknown ? (
                 <Body tone="warning">{t('teamwork.drawings.queue.statusOutcomeUnknown')}</Body>
-              ) : item.lastError ? (
-                <Body tone="danger">{item.lastError}</Body>
+              ) : item.lastError || item.lastErrorCode ? (
+                <Body tone="danger">
+                  {formatDrawingOutcomeError(
+                    { kind: 'unknown', code: item.lastErrorCode, message: item.lastError },
+                    t,
+                    gmName,
+                  )}
+                </Body>
               ) : null}
               <View style={styles.actionsRow}>
                 <SecondaryButton
@@ -2141,7 +2185,15 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
               />
             </View>
             <Body tone="muted">{`${item.filename} · ${formatDrawingByteSize(item.sizeBytes)}`}</Body>
-            {item.lastError ? <Body tone="danger">{item.lastError}</Body> : null}
+            {item.lastError || item.lastErrorCode ? (
+              <Body tone="danger">
+                {formatDrawingOutcomeError(
+                  { kind: 'unknown', code: item.lastErrorCode, message: item.lastError },
+                  t,
+                  gmName,
+                )}
+              </Body>
+            ) : null}
             <View style={styles.actionsRow}>
               <SecondaryButton
                 label={t('teamwork.drawings.queue.retry')}
@@ -2197,8 +2249,14 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
                 <Body tone="danger">{t('teamwork.drawings.queue.idempotencyExpired')}</Body>
               ) : item.outcomeUnknown ? (
                 <Body tone="warning">{t('teamwork.drawings.queue.statusOutcomeUnknown')}</Body>
-              ) : item.lastError ? (
-                <Body tone="danger">{item.lastError}</Body>
+              ) : item.lastError || item.lastErrorCode ? (
+                <Body tone="danger">
+                  {formatDrawingOutcomeError(
+                    { kind: 'unknown', code: item.lastErrorCode, message: item.lastError },
+                    t,
+                    gmName,
+                  )}
+                </Body>
               ) : null}
               <View style={styles.actionsRow}>
                 <SecondaryButton
@@ -2661,7 +2719,8 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             />
           </View>
 
-          {isOfflineOrReadOnly && (detail || snapshot) ? (
+          {(isOfflineOrReadOnly || listSource === 'cache' || detailSource === 'cache') &&
+          (detail || snapshot) ? (
             <Banner tone="warn">
               <Body tone="warning">
                 {t('teamwork.drawings.offlineBanner', {
@@ -3173,7 +3232,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           <Body tone="muted">{projectName}</Body>
         </View>
 
-        {isOfflineOrReadOnly ? (
+        {isOfflineOrReadOnly || listSource === 'cache' ? (
           <Banner tone="warn">
             <Body tone="warning">
               {t('teamwork.drawings.offlineBanner', {

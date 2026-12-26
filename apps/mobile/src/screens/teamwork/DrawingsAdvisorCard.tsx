@@ -510,7 +510,9 @@ export function DrawingsAdvisorCard(props: DrawingsAdvisorCardProps) {
                   <Pressable
                     key={rec.id}
                     accessibilityRole={canFocus ? 'button' : undefined}
-                    accessibilityLabel={`${rec.drawingNumber} · ${rec.title}`}
+                    accessibilityLabel={
+                      rec.drawingNumber ? `${rec.drawingNumber} · ${rec.title}` : rec.title
+                    }
                     disabled={!canFocus}
                     onPress={() => {
                       if (rec.drawingId && onSelectDrawing) {

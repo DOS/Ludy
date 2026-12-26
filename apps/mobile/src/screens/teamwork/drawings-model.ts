@@ -57,9 +57,6 @@ export type DrawingArchiveApiResult = Awaited<
 export type DrawingDeleteApiResult = Awaited<
   ReturnType<LudyClient['projects']['drawings']['delete']>
 >;
-export type DrawingRevisionsApiResult = Awaited<
-  ReturnType<LudyClient['projects']['drawings']['listRevisions']>
->;
 export type DrawingApproveIfcApiResult = Awaited<
   ReturnType<LudyClient['projects']['drawings']['approveIfc']>
 >;
@@ -86,10 +83,6 @@ export type DrawingRevisionAllowedMime =
   | 'image/jpeg'
   | 'image/webp';
 
-export type DrawingAdvisorFinding = DrawingAdvisorApiResult['findings'][number];
-export type DrawingAdvisorRecommendation = DrawingAdvisorApiResult['recommendations'][number];
-export type DrawingAdvisorDisciplineCoverage =
-  DrawingAdvisorApiResult['disciplineCoverage'][number];
 export type DrawingAdvisorVerdict = DrawingAdvisorApiResult['verdict'];
 export type DrawingAdvisorAiState = DrawingAdvisorApiResult['aiState'];
 
@@ -139,13 +132,6 @@ export type DrawingReadinessFilter = (typeof DRAWING_READINESS_FILTERS)[number];
 
 export const DRAWING_STATUS_FILTERS = ['active', 'archived'] as const;
 export type DrawingStatusFilter = (typeof DRAWING_STATUS_FILTERS)[number];
-
-export const DRAWING_REVISION_ALLOWED_MIMES: readonly DrawingRevisionAllowedMime[] = [
-  'application/pdf',
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-];
 
 export const MAX_DRAWING_NUMBER_LEN = 64;
 export const MAX_DRAWING_TITLE_LEN = 200;
@@ -740,7 +726,7 @@ export function buildProjectDrawingWebUrl(
 ): { url: string; allowedOrigin: string } | null {
   const webOrigin = resolveWebAppOrigin(serverUrl);
   if (!webOrigin || !isValidOrgSlug(orgSlug) || !isValidUuid(projectId)) return null;
-  const path = `/projects/${encodeURIComponent(projectId)}`;
+  const path = `/projects/${encodeURIComponent(projectId)}?view=drawings`;
   const url = buildWebUrl(webOrigin, orgSlug, path);
   if (!url || !isSafeExternalWebUrl(url, webOrigin)) return null;
   return { url, allowedOrigin: webOrigin };
@@ -2327,21 +2313,21 @@ export function encodeDrawingBytesToBase64(bytes: Uint8Array): string {
     for (; i + 2 < end; i += 3) {
       const n = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
       out +=
-        BASE64_ALPHABET[(n >>> 18) & 63] +
-        BASE64_ALPHABET[(n >>> 12) & 63] +
-        BASE64_ALPHABET[(n >>> 6) & 63] +
-        BASE64_ALPHABET[n & 63];
+        BASE64_ALPHABET.charAt((n >>> 18) & 63) +
+        BASE64_ALPHABET.charAt((n >>> 12) & 63) +
+        BASE64_ALPHABET.charAt((n >>> 6) & 63) +
+        BASE64_ALPHABET.charAt(n & 63);
     }
     const rem = end - i;
     if (rem === 1) {
       const n = (bytes[i] ?? 0) << 16;
-      out += BASE64_ALPHABET[(n >>> 18) & 63] + BASE64_ALPHABET[(n >>> 12) & 63] + '==';
+      out += BASE64_ALPHABET.charAt((n >>> 18) & 63) + BASE64_ALPHABET.charAt((n >>> 12) & 63) + '==';
     } else if (rem === 2) {
       const n = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8);
       out +=
-        BASE64_ALPHABET[(n >>> 18) & 63] +
-        BASE64_ALPHABET[(n >>> 12) & 63] +
-        BASE64_ALPHABET[(n >>> 6) & 63] +
+        BASE64_ALPHABET.charAt((n >>> 18) & 63) +
+        BASE64_ALPHABET.charAt((n >>> 12) & 63) +
+        BASE64_ALPHABET.charAt((n >>> 6) & 63) +
         '=';
     }
     chunks.push(out);
@@ -2377,7 +2363,7 @@ export function classifyDrawingsError(
     return { ok: false, kind: 'budget_exhausted', code: code ?? 'AI_BUDGET_EXHAUSTED', message, status: status ?? 402 };
   }
   if (code === 'AI_BUSY' || status === 429) {
-    return { ok: false, kind: 'busy', code: code ?? 'AI_BUSY', message, status };
+    return { ok: false, kind: 'busy', code: code ?? 'RATE_LIMITED', message, status };
   }
   if (code === 'MODULE_OFF' || code === 'MODULE_DISABLED') {
     return { ok: false, kind: 'module-disabled', code, message, status };
@@ -2438,6 +2424,8 @@ export function mapDrawingErrorToMessageKey(
       return 'teamwork.drawings.error.unsupportedFile';
     case 'TOO_LARGE':
       return 'teamwork.drawings.error.fileTooLarge';
+    case 'INVALID_FILE':
+      return 'teamwork.drawings.error.invalidFile';
     default:
       break;
   }
@@ -2445,7 +2433,9 @@ export function mapDrawingErrorToMessageKey(
     case 'budget_exhausted':
       return 'teamwork.drawings.advisor.aiState.budget_exhausted';
     case 'busy':
-      return 'teamwork.drawings.advisor.aiState.busy';
+      return outcome.code === 'AI_BUSY'
+        ? 'teamwork.drawings.advisor.aiState.busy'
+        : 'teamwork.drawings.error.rateLimited';
     case 'forbidden':
       return 'teamwork.drawings.error.forbidden';
     case 'not-found':
@@ -3414,7 +3404,7 @@ export async function flushDrawingsQueue(deps: {
   getAccessToken: () => Promise<string | null>;
   blobPort?: ReceiptBlobPort;
   fetchFn?: typeof fetch;
-  forceRetry: boolean;
+  forceRetry?: boolean;
   isScopeStillActive?: () => boolean;
   onKernelError?: (err: unknown) => void;
   nowMs?: () => number;
@@ -3665,13 +3655,18 @@ export async function flushDrawingsQueue(deps: {
           break;
         }
 
-        // Lost-response replay reconciliation: if the server reports REVISION_CODE_TAKEN,
-        // verify whether this exact revision already landed on the server (by exact SHA-256 for
-        // PDFs/unstripped images, or by uploader + metadata + size/time window after server EXIF
-        // stripping for lost-response camera photos) and treat it as synced.
+        // Lost-response replay reconciliation: if the server reports REVISION_CODE_TAKEN or
+        // REVISION_LIMIT (e.g., 100th revision committed before response drop and kernel checks
+        // limit before code uniqueness), verify whether this exact revision already landed on the
+        // server (by exact SHA-256 for PDFs/unstripped images, or by uploader + metadata +
+        // size/time window after server EXIF stripping for lost-response camera photos).
         // Note: `item` is the pre-POST snapshot, so `item.outcomeUnknown` equals `priorOutcomeUnknown`:
         // a first-attempt definitive 409 will only reconcile on exact SHA-256, never a teammate's photo.
-        if (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' && (item.sha256 || item.outcomeUnknown)) {
+        if (
+          (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' ||
+            outcome.code === 'PROJECT_DRAWING_REVISION_LIMIT') &&
+          (item.sha256 || item.outcomeUnknown)
+        ) {
           const checkOutcome = await getDrawingOnServer(
             deps.client,
             { projectId: item.projectId, drawingId: item.drawingId },
