@@ -51,6 +51,7 @@ import {
   HrAttendanceExceptionWorkbenchPanel,
   formatTimeInTimeZone,
   resolveAttendanceWorkbenchDeepLink,
+  resolveCheckoutTimestampInTimeZone,
 } from '../components/hr/hr-attendance-exception-workbench.tsx';
 import { HrChatSettingsPanel } from '../components/hr-chat-settings-panel.tsx';
 import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
@@ -78,7 +79,6 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const DEFAULT_HR_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const VALID_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-const DAY_MS = 86_400_000;
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 
@@ -98,15 +98,18 @@ function toLocalOutTimestamp(
   inHhmm: string,
   outHhmm: string,
   timeZone = DEFAULT_HR_TIMEZONE,
+  checkedInAtIso?: string | null,
 ): string | null {
   const outClean = outHhmm.trim();
   if (!outClean) return null;
-  const inClean = inHhmm.trim();
-  const isOvernight = /^\d{2}:\d{2}$/.test(inClean) && /^\d{2}:\d{2}$/.test(outClean) && outClean < inClean;
-  const targetDate = isOvernight
-    ? new Date(Date.parse(`${workDate}T12:00:00Z`) + DAY_MS).toISOString().slice(0, 10)
-    : workDate;
-  return toLocalIsoTimestamp(targetDate, outClean, timeZone);
+  const resolvedInIso = checkedInAtIso ?? toLocalIsoTimestamp(workDate, inHhmm, timeZone);
+  return resolveCheckoutTimestampInTimeZone({
+    baseDate: workDate,
+    checkInHhmm: inHhmm,
+    checkoutHhmm: outClean,
+    timeZone,
+    checkedInAtIso: resolvedInIso,
+  });
 }
 
 function buildSafeQrSvg(primaryText: string, fallbackText: string): ReturnType<typeof qrSvgPath> | null {
@@ -215,7 +218,7 @@ export function resolveAdjustmentTimestamps(args: {
   const checkedOutAt =
     isInUnchanged && args.checkedOutTime.trim() === toLocalTimeInput(sameTarget.checkedOutAt, tz)
       ? sameTarget.checkedOutAt
-      : toLocalOutTimestamp(baseDate, args.checkedInTime, args.checkedOutTime, tz);
+      : toLocalOutTimestamp(baseDate, args.checkedInTime, args.checkedOutTime, tz, checkedInAt);
   return { checkedInAt, checkedOutAt };
 }
 

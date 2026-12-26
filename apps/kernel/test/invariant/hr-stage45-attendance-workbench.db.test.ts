@@ -84,6 +84,7 @@ import {
   dropTestDatabase,
   resolveDbIdentifiers,
   setActiveRolePasswords,
+  type DbIdentifiers,
 } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -224,6 +225,7 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
   const dbName = `ludy_inv_hr45w2_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminPool: pg.Pool;
   let appPool: pg.Pool;
+  let dbIds: DbIdentifiers;
   let appRoleName = 'ludy_app';
   let rt: Runtime;
   const root = parseVaultKey(randomBytes(32).toString('base64'));
@@ -247,7 +249,7 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
     base.pathname = `/${dbName}`;
     const adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
-    const dbIds = await resolveDbIdentifiers(adminUrl);
+    dbIds = await resolveDbIdentifiers(adminUrl);
     appRoleName = dbIds.role('app');
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
@@ -1839,4 +1841,262 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
     expect(afterLockInMonth.some((w) => w.id === 'hr-attendance-pre-payroll-unfrozen')).toBe(false);
     expect(await t.watches(t.admin, `${nextMonth}-02T09:00:00Z`)).toEqual([]);
   }, 180_000);
+
+  it('hardens ludy_hr.hr_stage6b_payroll_run_locked and enforces unlinked hr_operational delegate, cross-org, legal-entity, ctx_le_scope, and revocation boundaries (#12939)', async () => {
+    const hrSchema = dbIds.schema('hr');
+    const kernelSchema = dbIds.schema('kernel');
+    const tenantRole = dbIds.role('tenant');
+    const fnSig = `${hrSchema}.hr_stage6b_payroll_run_locked(uuid,uuid,text)`;
+
+    // 1. pg_proc hardening & least-privilege EXECUTE ACL (tenant role only).
+    const fnProc = (
+      await adminPool.query<{
+        prosecdef: boolean;
+        proconfig: string[] | null;
+        result_type: string;
+        pub_exec: boolean;
+        auth_reader_exec: boolean;
+        prober_exec: boolean;
+        reporter_exec: boolean;
+        tenant_exec: boolean;
+      }>(
+        `SELECT p.prosecdef,
+                p.proconfig,
+                pg_catalog.pg_get_function_result(p.oid) AS result_type,
+                pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec,
+                pg_catalog.has_function_privilege($2, p.oid, 'EXECUTE') AS auth_reader_exec,
+                pg_catalog.has_function_privilege($3, p.oid, 'EXECUTE') AS prober_exec,
+                pg_catalog.has_function_privilege($4, p.oid, 'EXECUTE') AS reporter_exec,
+                pg_catalog.has_function_privilege($5, p.oid, 'EXECUTE') AS tenant_exec
+           FROM pg_catalog.pg_proc p
+          WHERE p.oid = $1::pg_catalog.regprocedure`,
+        [
+          fnSig,
+          dbIds.role('auth_reader'),
+          dbIds.role('prober'),
+          dbIds.role('reporter'),
+          tenantRole,
+        ],
+      )
+    ).rows[0];
+    expect(fnProc).toEqual({
+      prosecdef: true,
+      proconfig: ['search_path=pg_catalog, pg_temp'],
+      result_type: 'boolean',
+      pub_exec: false,
+      auth_reader_exec: false,
+      prober_exec: false,
+      reporter_exec: false,
+      tenant_exec: true,
+    });
+
+    const directAcl = await adminPool.query<{ grantee: string; grantable: boolean }>(
+      `SELECT COALESCE(r.rolname, 'PUBLIC') AS grantee, a.is_grantable AS grantable
+         FROM pg_catalog.pg_proc p
+         CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+         LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+        WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid
+          AND a.privilege_type = 'EXECUTE'
+          AND a.grantee <> p.proowner
+        ORDER BY 1`,
+      [fnSig],
+    );
+    expect(directAcl.rows.map((r) => [r.grantee, r.grantable])).toEqual([[tenantRole, false]]);
+
+    // 2. Direct SQL authorization matrix for a pure unlinked hr_operational delegate.
+    const o = await setupOrg('lock-helper-main');
+    const org2 = await setupOrg('lock-helper-other');
+    const branchEntity = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ${kernelSchema}.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Branch Without Delegation', 'branch', $2) RETURNING id`,
+        [o.orgId, o.owner],
+      )
+    ).rows[0]!.id;
+
+    const { departmentId: deptA } = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      legalEntityId: o.mainEntity,
+      name: 'Phong Uy Quyen Lock',
+      code: 'LOCKA',
+      payFunction: 'admin',
+    });
+    await o.exec(o.owner, 'hr.department.set_manager', {
+      departmentId: deptA,
+      managerUserId: o.mgrA,
+    });
+
+    // o.unlinked has ZERO payroll_employee rows, ZERO managed departments, and ZERO managed work locations.
+    const todayVn = vietnamToday(new Date());
+    const month = previousMonthYm(todayVn.slice(0, 7));
+    const delegation = await o.exec<{ id: string }>(o.owner, 'hr.approvals.delegation.create', {
+      legalEntityId: o.mainEntity,
+      delegatorUserId: o.mgrA,
+      delegateUserId: o.unlinked,
+      startsOn: addDays(todayVn, -1),
+      endsOn: addDays(todayVn, 2),
+      note: 'Pure unlinked delegate lock helper invariant',
+    });
+
+    const queryLockHelperAs = async (opts: {
+      callerOrgId: string;
+      callerUserId: string | null;
+      callerRole: string;
+      actorType?: 'user' | 'system';
+      leScope?: string[];
+      targetOrgId: string;
+      targetLeId: string;
+      targetMonth: string;
+    }): Promise<boolean> => {
+      const client = await adminPool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `SELECT ${kernelSchema}.ctx_write(jsonb_build_object(
+            'v', 1,
+            'org', $1::uuid,
+            'actor', $2::text,
+            'user', $3::uuid,
+            'role', $4::text,
+            'le_scope', $5::jsonb,
+            'flags', '[]'::jsonb
+          ))`,
+          [
+            opts.callerOrgId,
+            opts.actorType ?? 'user',
+            opts.callerUserId,
+            opts.callerRole,
+            JSON.stringify(opts.leScope ?? ['*']),
+          ],
+        );
+        await client.query(`SET LOCAL ROLE ${tenantRole}`);
+        const { rows } = await client.query<{ locked: boolean }>(
+          `SELECT ${hrSchema}.hr_stage6b_payroll_run_locked($1::uuid, $2::uuid, $3::text) AS locked`,
+          [opts.targetOrgId, opts.targetLeId, opts.targetMonth],
+        );
+        return rows[0]!.locked;
+      } finally {
+        await client.query('ROLLBACK').catch(() => {});
+        client.release();
+      }
+    };
+
+    // Unlinked active delegate sees unlocked = false before finalized payroll run.
+    expect(
+      await queryLockHelperAs({
+        callerOrgId: o.orgId,
+        callerUserId: o.unlinked,
+        callerRole: 'member',
+        targetOrgId: o.orgId,
+        targetLeId: o.mainEntity,
+        targetMonth: month,
+      }),
+    ).toBe(false);
+
+    // Cross-org, sibling legal entity without delegation, restricted ctx_le_scope, non-delegate member,
+    // viewer role, and non-user system actor all fail closed with PostgreSQL 42501.
+    await expect(
+      queryLockHelperAs({
+        callerOrgId: o.orgId,
+        callerUserId: o.unlinked,
+        callerRole: 'member',
+        targetOrgId: org2.orgId,
+        targetLeId: org2.mainEntity,
+        targetMonth: month,
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      queryLockHelperAs({
+        callerOrgId: o.orgId,
+        callerUserId: o.unlinked,
+        callerRole: 'member',
+        targetOrgId: o.orgId,
+        targetLeId: branchEntity,
+        targetMonth: month,
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      queryLockHelperAs({
+        callerOrgId: o.orgId,
+        callerUserId: o.unlinked,
+        callerRole: 'member',
+        leScope: [branchEntity],
+        targetOrgId: o.orgId,
+        targetLeId: o.mainEntity,
+        targetMonth: month,
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      queryLockHelperAs({
+        callerOrgId: o.orgId,
+        callerUserId: o.b1,
+        callerRole: 'member',
+        targetOrgId: o.orgId,
+        targetLeId: o.mainEntity,
+        targetMonth: month,
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      queryLockHelperAs({
+        callerOrgId: o.orgId,
+        callerUserId: o.viewer,
+        callerRole: 'viewer',
+        targetOrgId: o.orgId,
+        targetLeId: o.mainEntity,
+        targetMonth: month,
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      queryLockHelperAs({
+        callerOrgId: o.orgId,
+        callerUserId: null,
+        callerRole: 'admin',
+        actorType: 'system',
+        targetOrgId: o.orgId,
+        targetLeId: o.mainEntity,
+        targetMonth: month,
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Finalize payroll run (`status = 'approved'`) -> unlinked active delegate sees locked = true.
+    const finalizedRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ${hrSchema}.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+       VALUES ($1, $2, $3, $4, 'draft', 22)`,
+      [o.orgId, finalizedRunId, o.mainEntity, month],
+    );
+    await adminPool.query(
+      `UPDATE ${hrSchema}.payroll_run
+          SET status = 'approved', approved_by = $3, approved_at = now()
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, finalizedRunId, o.owner],
+    );
+    expect(
+      await queryLockHelperAs({
+        callerOrgId: o.orgId,
+        callerUserId: o.unlinked,
+        callerRole: 'member',
+        targetOrgId: o.orgId,
+        targetLeId: o.mainEntity,
+        targetMonth: month,
+      }),
+    ).toBe(true);
+
+    // Revoking delegation immediately makes hr_stage6b_payroll_run_locked fail closed with 42501.
+    await o.exec(o.owner, 'hr.approvals.delegation.revoke', { delegationId: delegation.id });
+    await expect(
+      queryLockHelperAs({
+        callerOrgId: o.orgId,
+        callerUserId: o.unlinked,
+        callerRole: 'member',
+        targetOrgId: o.orgId,
+        targetLeId: o.mainEntity,
+        targetMonth: month,
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+  }, 90_000);
 });
