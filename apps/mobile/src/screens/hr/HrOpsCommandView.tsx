@@ -20,6 +20,7 @@ import { purgeCommissionApprovalQueries } from './commission-model.ts';
 import {
   purgeAttendanceWorkbenchQueriesForTrigger,
   purgeJobPayChangeQueriesForTrigger,
+  purgeRecruitingPipelineQueriesForTrigger,
 } from './hr-query-cache.ts';
 import { HrBudgetForecastCard } from './HrBudgetForecastCard.tsx';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
@@ -34,6 +35,7 @@ import {
   hrOpsActionFeedScopeKey,
   hrOpsTodayWatchesScopeKey,
   type HrOpsPill,
+  type HrRecruitingWatchFocus,
 } from './ops-pulse-model.ts';
 import {
   purgeGlobalPayrollQueries,
@@ -67,6 +69,9 @@ export interface HrOpsSectionRenderProps {
   initialGuidedStep?: 1 | 2 | 3 | null;
   initialGuidedRunId?: string | null;
   guidedFocusSignal?: number;
+  onFocusRecruiting?: (options: { focus: HrRecruitingWatchFocus }) => void;
+  recruitingFocus?: HrRecruitingWatchFocus | null;
+  recruitingFocusSignal?: number;
   onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
@@ -186,6 +191,10 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     runId: string | null;
     signal: number;
   } | null>(null);
+  const [recruitingFocus, setRecruitingFocus] = useState<{
+    focus: HrRecruitingWatchFocus;
+    signal: number;
+  } | null>(null);
   const [pulseRefreshSignal, setPulseRefreshSignal] = useState(0);
 
   useEffect(() => {
@@ -193,6 +202,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     setSelfOnboardingFocusFilter(null);
     setJobPayChangeFocusFilter(null);
     setGuidedPayrollFocus(null);
+    setRecruitingFocus(null);
   }, [serverUrl, orgSlug, userId, resolvedInitialPill]);
 
   useEffect(() => {
@@ -206,6 +216,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
       purgeSelfOnboardingQueries(qc);
       purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
       purgeAttendanceWorkbenchQueriesForTrigger(qc, 'tab-leave');
+      purgeRecruitingPipelineQueriesForTrigger(qc, 'tab-leave');
     }
   }, [canAccessOps, isActiveTab, qc]);
 
@@ -263,6 +274,26 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     [activePill, qc],
   );
 
+  const handleFocusRecruiting = useCallback(
+    (options: { focus: HrRecruitingWatchFocus }) => {
+      if (activePill === 'pulse') {
+        purgeOpsBranchCostQueries(qc);
+        purgeBudgetForecastQueries(qc);
+        purgeStaffExpenseApprovalQueries(qc);
+        purgeCommissionApprovalQueries(qc);
+        purgeSelfOnboardingQueries(qc);
+        purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
+        purgeAttendanceWorkbenchQueriesForTrigger(qc, 'tab-leave');
+      }
+      setRecruitingFocus((prev) => ({
+        focus: options.focus,
+        signal: (prev?.signal ?? 0) + 1,
+      }));
+      setSelectedPill('recruiting');
+    },
+    [activePill, qc],
+  );
+
   const handlePulseRefresh = useCallback(() => {
     setPulseRefreshSignal((prev) => prev + 1);
     onRefreshProp?.();
@@ -284,6 +315,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
 
   function handleSelectPill(next: HrOpsPill) {
     setGuidedPayrollFocus(null);
+    setRecruitingFocus(null);
     setSelfOnboardingFocusFilter(null);
     setJobPayChangeFocusFilter(null);
     if (activePill === 'pulse' && next !== 'pulse') {
@@ -299,6 +331,9 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
       purgePayrollCloseQueries(qc);
       purgeGlobalPayrollQueries(qc);
       purgeGuidedPayrollQueries(qc);
+    }
+    if (activePill === 'recruiting' && next !== 'recruiting') {
+      purgeRecruitingPipelineQueriesForTrigger(qc, 'tab-leave');
     }
     setSelectedPill(next);
   }
@@ -449,6 +484,10 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     initialGuidedStep: guidedPayrollFocus?.step ?? null,
     initialGuidedRunId: guidedPayrollFocus?.runId ?? null,
     guidedFocusSignal: guidedPayrollFocus?.signal ?? 0,
+    onFocusRecruiting:
+      mergedSections.recruiting !== undefined ? handleFocusRecruiting : undefined,
+    recruitingFocus: recruitingFocus?.focus ?? null,
+    recruitingFocusSignal: recruitingFocus?.signal ?? 0,
     onRefresh: activePill === 'pulse' ? handlePulseRefresh : undefined,
     onScopeRevoked,
   });

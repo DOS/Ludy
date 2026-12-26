@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared HR React Query cache purge registry for Stage 43 S43-4 (issue #12521),
-// Stage 44 S44-4 (issue #12706), and Stage 45 S45-4 (issue #12892):
-// Centralizes HR_JOB_PAY_CHANGE_QUERY_PREFIX, HR_LEAVE_CALENDAR_QUERY_PREFIX, and
-// HR_ATTENDANCE_WORKBENCH_QUERY_PREFIX (gcTime: 0) plus 5-trigger sensitive cache purge
+// Stage 44 S44-4 (issue #12706), Stage 45 S45-4 (issue #12892), and Stage 46 S46-4 (issue #13066):
+// Centralizes HR_JOB_PAY_CHANGE_QUERY_PREFIX, HR_LEAVE_CALENDAR_QUERY_PREFIX,
+// HR_ATTENDANCE_WORKBENCH_QUERY_PREFIX, and HR_RECRUITING_PIPELINE_QUERY_PREFIX (gcTime: 0)
+// plus 5-trigger sensitive cache purge
 // ('lock' | 'tab-leave' | 'app-background' | 'org-switch' | 'session-inactive').
 
 import type { QueryClient } from '@tanstack/react-query';
@@ -15,6 +16,9 @@ export const HR_LEAVE_CALENDAR_GC_TIME_MS = 0;
 
 export const HR_ATTENDANCE_WORKBENCH_QUERY_PREFIX = ['hr', 'attendance-workbench'] as const;
 export const HR_ATTENDANCE_WORKBENCH_GC_TIME_MS = 0;
+
+export const HR_RECRUITING_PIPELINE_QUERY_PREFIX = ['hr', 'recruiting-pipeline'] as const;
+export const HR_RECRUITING_PIPELINE_GC_TIME_MS = 0;
 
 export const JOB_PAY_CHANGE_CACHE_PURGE_TRIGGERS = [
   'lock',
@@ -43,6 +47,16 @@ export const ATTENDANCE_WORKBENCH_CACHE_PURGE_TRIGGERS = [
 ] as const;
 export type AttendanceWorkbenchCachePurgeTrigger =
   (typeof ATTENDANCE_WORKBENCH_CACHE_PURGE_TRIGGERS)[number];
+
+export const RECRUITING_PIPELINE_CACHE_PURGE_TRIGGERS = [
+  'lock',
+  'tab-leave',
+  'app-background',
+  'org-switch',
+  'session-inactive',
+] as const;
+export type RecruitingPipelineCachePurgeTrigger =
+  (typeof RECRUITING_PIPELINE_CACHE_PURGE_TRIGGERS)[number];
 
 export function hrJobPayChangeScopeKey(serverUrl: string, orgSlug: string) {
   return [...HR_JOB_PAY_CHANGE_QUERY_PREFIX, serverUrl, orgSlug] as const;
@@ -410,9 +424,83 @@ export function purgeAttendanceWorkbenchQueriesForTrigger(
 }
 
 /**
+ * Stage 46 S46-4 (issue #13066) query keys under HR_RECRUITING_PIPELINE_QUERY_PREFIX (`gcTime: 0`).
+ */
+export function hrRecruitingPipelineScopeKey(serverUrl: string, orgSlug: string) {
+  return [...HR_RECRUITING_PIPELINE_QUERY_PREFIX, serverUrl, orgSlug] as const;
+}
+
+export function hrRecruitingPipelineBoardQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  focus: string,
+  openingId = '',
+) {
+  return [
+    ...hrRecruitingPipelineScopeKey(serverUrl, orgSlug),
+    userId ?? '',
+    'board',
+    focus,
+    openingId,
+  ] as const;
+}
+
+export function hrRecruitingCandidate360QueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  candidateId: string,
+) {
+  return [
+    ...hrRecruitingPipelineScopeKey(serverUrl, orgSlug),
+    userId ?? '',
+    'detail360',
+    candidateId,
+  ] as const;
+}
+
+export function hrRecruitingPipelineAiStatusQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  openingId = '',
+) {
+  return [
+    ...hrRecruitingPipelineScopeKey(serverUrl, orgSlug),
+    userId ?? '',
+    'ai-status',
+    openingId,
+  ] as const;
+}
+
+/**
+ * Cancels in-flight queries and removes all cached Stage 46 recruiting board, candidate detail,
+ * and pipeline check data from React Query memory (never persisted to disk).
+ */
+export function purgeRecruitingPipelineQueries(
+  qc: Pick<QueryClient, 'cancelQueries' | 'removeQueries'>,
+): void {
+  void qc.cancelQueries({ queryKey: HR_RECRUITING_PIPELINE_QUERY_PREFIX });
+  qc.removeQueries({ queryKey: HR_RECRUITING_PIPELINE_QUERY_PREFIX });
+}
+
+/**
+ * Purges Stage 46 recruiting-pipeline queries for one of the 5 security triggers:
+ * `lock`, `tab-leave`, `app-background`, `org-switch`, or `session-inactive`.
+ */
+export function purgeRecruitingPipelineQueriesForTrigger(
+  qc: Pick<QueryClient, 'cancelQueries' | 'removeQueries'>,
+  trigger: RecruitingPipelineCachePurgeTrigger,
+): RecruitingPipelineCachePurgeTrigger {
+  purgeRecruitingPipelineQueries(qc);
+  return trigger;
+}
+
+/**
  * Shared child HR query purge helper used by HrWorkspaceScreen and tests to clear
- * Stage 43 job-pay-change, Stage 44 leave-calendar, and Stage 45 attendance-workbench
- * sensitive queries alongside org-scoped HR caches.
+ * Stage 43 job-pay-change, Stage 44 leave-calendar, Stage 45 attendance-workbench, and
+ * Stage 46 recruiting-pipeline sensitive queries alongside org-scoped HR caches.
  */
 export function clearChildHrQueries(
   qc: Pick<QueryClient, 'cancelQueries' | 'removeQueries'>,
@@ -426,4 +514,5 @@ export function clearChildHrQueries(
   qc.removeQueries({ queryKey: hrLeaveCalendarScopeKey(serverUrl, orgSlug) });
   purgeAttendanceWorkbenchQueriesForTrigger(qc, trigger);
   qc.removeQueries({ queryKey: hrAttendanceWorkbenchScopeKey(serverUrl, orgSlug) });
+  purgeRecruitingPipelineQueriesForTrigger(qc, trigger);
 }
