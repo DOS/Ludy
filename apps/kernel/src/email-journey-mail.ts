@@ -11,6 +11,7 @@ export const emailJourneyMailTemplate: MailTemplate = {
   async render(input) {
     if (!input.query) return null;
     const journeyId = typeof input.payload.journeyId === 'string' ? input.payload.journeyId : undefined;
+    const enrollmentId = typeof input.payload.enrollmentId === 'string' ? input.payload.enrollmentId : undefined;
     const nodeId = typeof input.payload.nodeId === 'string' ? input.payload.nodeId : undefined;
     const contactPointId = typeof input.payload.contactPointId === 'string' ? input.payload.contactPointId : undefined;
     const topicId = typeof input.payload.topicId === 'string' ? input.payload.topicId : undefined;
@@ -18,6 +19,7 @@ export const emailJourneyMailTemplate: MailTemplate = {
 
     const rendered = await input.query<CampaignRenderContextResult>('email.journey.render_context', {
       journeyId,
+      ...(enrollmentId ? { enrollmentId } : {}),
       nodeId,
       contactPointId,
       topicId,

@@ -248,6 +248,12 @@ function insertNodeAfter(
   };
 }
 
+function clampInt(raw: string, min: number, max: number, fallback: number): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(parsed)));
+}
+
 function removeNodeFromGraph(graph: JourneyGraph, nodeId: string): JourneyGraph {
   const target = graph.nodes.find((n) => n.id === nodeId);
   if (!target || target.type === 'trigger' || nodeId === graph.entryNodeId) return graph;
@@ -264,10 +270,29 @@ function removeNodeFromGraph(graph: JourneyGraph, nodeId: string): JourneyGraph 
     }
     nextEdges.push(edge);
   }
+  const remainingNodes = graph.nodes.filter((n) => n.id !== nodeId);
+  const remainingIds = new Set(remainingNodes.map((n) => n.id));
+  const adj = new Map<string, string[]>();
+  for (const edge of nextEdges) {
+    if (!remainingIds.has(edge.from) || !remainingIds.has(edge.to)) continue;
+    const list = adj.get(edge.from) ?? [];
+    list.push(edge.to);
+    adj.set(edge.from, list);
+  }
+  const reachable = new Set<string>();
+  const queue: string[] = [graph.entryNodeId];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (reachable.has(cur) || !remainingIds.has(cur)) continue;
+    reachable.add(cur);
+    for (const nxt of adj.get(cur) ?? []) {
+      if (!reachable.has(nxt)) queue.push(nxt);
+    }
+  }
   return {
     ...graph,
-    nodes: graph.nodes.filter((n) => n.id !== nodeId),
-    edges: nextEdges,
+    nodes: remainingNodes.filter((n) => reachable.has(n.id)),
+    edges: nextEdges.filter((e) => reachable.has(e.from) && reachable.has(e.to)),
   };
 }
 
@@ -799,6 +824,9 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
 
   const selectedNode = activeDraft?.graph.nodes.find((n) => n.id === effectiveSelectedNodeId) ?? null;
   const savedDetail = activeDraft?.id && detailQuery.data?.id === activeDraft.id ? detailQuery.data : null;
+  const hasUnsavedChanges =
+    activeDraft !== null &&
+    (!savedDetail || JSON.stringify(activeDraft) !== JSON.stringify(buildDraftFromDetail(savedDetail)));
   const isBusy =
     createMutation.isPending ||
     updateMutation.isPending ||
@@ -1030,7 +1058,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   variant="secondary"
                   size="sm"
                   className={TOUCH_BUTTON}
-                  disabled={isBusy}
+                  disabled={isBusy || hasUnsavedChanges}
                   onClick={() => submitMutation.mutate({ idempotencyKey: makeUuid(), id: savedDetail.id })}
                 >
                   {t('journeys.submitForApproval')}
@@ -1044,7 +1072,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                     variant="default"
                     size="sm"
                     className={TOUCH_BUTTON}
-                    disabled={isBusy}
+                    disabled={isBusy || hasUnsavedChanges}
                     data-testid="journey-approve-button"
                     onClick={() =>
                       decideMutation.mutate({
@@ -1154,7 +1182,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                 variant="destructive"
                 size="sm"
                 className={TOUCH_BUTTON}
-                disabled={isBusy}
+                disabled={isBusy || hasUnsavedChanges}
                 onClick={() =>
                   decideMutation.mutate({
                     idempotencyKey: makeUuid(),
@@ -1326,7 +1354,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                           onChange={(e) =>
                             mutateDraft((prev) => ({
                               ...prev,
-                              quietStartHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                              quietStartHour: clampInt(e.target.value, 0, 23, 0),
                             }))
                           }
                         />
@@ -1344,7 +1372,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                           onChange={(e) =>
                             mutateDraft((prev) => ({
                               ...prev,
-                              quietEndHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                              quietEndHour: clampInt(e.target.value, 0, 23, 0),
                             }))
                           }
                         />
@@ -1363,10 +1391,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                           onChange={(e) =>
                             mutateDraft((prev) => ({
                               ...prev,
-                              maxStepsPerEnrollment: Math.max(
-                                1,
-                                Math.min(EMAIL_JOURNEY_MAX_STEPS_LIMIT, Number(e.target.value) || 1),
-                              ),
+                              maxStepsPerEnrollment: clampInt(e.target.value, 1, EMAIL_JOURNEY_MAX_STEPS_LIMIT, 1),
                             }))
                           }
                         />
@@ -1383,10 +1408,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                           onChange={(e) =>
                             mutateDraft((prev) => ({
                               ...prev,
-                              maxSendsPer24h: Math.max(
-                                1,
-                                Math.min(EMAIL_JOURNEY_MAX_SENDS_24H, Number(e.target.value) || 1),
-                              ),
+                              maxSendsPer24h: clampInt(e.target.value, 1, EMAIL_JOURNEY_MAX_SENDS_24H, 1),
                             }))
                           }
                         />
@@ -1471,10 +1493,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                               n.type === 'wait'
                                 ? {
                                     ...n,
-                                    delayHours: Math.max(
-                                      0,
-                                      Math.min(EMAIL_JOURNEY_MAX_WAIT_HOURS, Number(e.target.value) || 0),
-                                    ),
+                                    delayHours: clampInt(e.target.value, 0, EMAIL_JOURNEY_MAX_WAIT_HOURS, 0),
                                   }
                                 : n,
                             )
@@ -1534,7 +1553,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                               onChange={(e) =>
                                 updateSelectedNode((n) =>
                                   n.type === 'condition'
-                                    ? { ...n, threshold: Math.max(0, Number(e.target.value) || 0) }
+                                    ? { ...n, threshold: clampInt(e.target.value, 0, 10000, 0) }
                                     : n,
                                 )
                               }
@@ -1735,7 +1754,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                             onChange={(e) =>
                               updateSelectedNode((n) =>
                                 n.type === 'action_crm_task'
-                                  ? { ...n, dueInHours: Math.max(1, Math.min(720, Number(e.target.value) || 24)) }
+                                  ? { ...n, dueInHours: clampInt(e.target.value, 1, 720, 24) }
                                   : n,
                               )
                             }
@@ -1935,7 +1954,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                     max={1000}
                     value={dryRunSample.orderCount}
                     onChange={(e) =>
-                      setDryRunSample((prev) => ({ ...prev, orderCount: Math.max(0, Number(e.target.value) || 0) }))
+                      setDryRunSample((prev) => ({ ...prev, orderCount: clampInt(e.target.value, 0, 1000, 0) }))
                     }
                   />
                 )}
@@ -1949,7 +1968,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                     max={3650}
                     value={dryRunSample.daysInactive}
                     onChange={(e) =>
-                      setDryRunSample((prev) => ({ ...prev, daysInactive: Math.max(0, Number(e.target.value) || 0) }))
+                      setDryRunSample((prev) => ({ ...prev, daysInactive: clampInt(e.target.value, 0, 3650, 0) }))
                     }
                   />
                 )}
@@ -1965,7 +1984,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                     onChange={(e) =>
                       setDryRunSample((prev) => ({
                         ...prev,
-                        simulatedVietnamHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                        simulatedVietnamHour: clampInt(e.target.value, 0, 23, 0),
                       }))
                     }
                   />

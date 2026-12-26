@@ -184,7 +184,8 @@ export function simulateJourneyDryRun(input: {
   let currentId: string | null = input.graph.entryNodeId;
   let stepIndex = 0;
   let cumulativeWaitHours = 0;
-  let simulatedSends = profile.sendsLast24h;
+  const sendTimestampsHours: number[] = Array.from({ length: profile.sendsLast24h }, () => 0);
+  const countActiveSends24h = () => sendTimestampsHours.filter((ts) => cumulativeWaitHours - ts < 24).length;
   let finalStatus: EmailJourneyDryRunResult['finalStatus'] = 'completed';
 
   while (currentId !== null) {
@@ -271,7 +272,7 @@ export function simulateJourneyDryRun(input: {
         });
         finalStatus = 'exited';
         break;
-      } else if (simulatedSends >= maxSends) {
+      } else if (countActiveSends24h() >= maxSends) {
         trace.push({
           stepIndex,
           nodeId: node.id,
@@ -279,7 +280,7 @@ export function simulateJourneyDryRun(input: {
           nodeLabel: node.label,
           branchTaken: next ? 'next' : null,
           outcome: 'skipped_freq_cap',
-          summary: `Skipped email: 24h send cap reached (${simulatedSends}/${maxSends})`,
+          summary: `Skipped email: 24h send cap reached (${countActiveSends24h()}/${maxSends})`,
           cumulativeWaitHours,
         });
       } else if (inQuietHours) {
@@ -293,9 +294,9 @@ export function simulateJourneyDryRun(input: {
           summary: `Deferred to ${String(input.quietEndHour).padStart(2, '0')}:00 VN (quiet hours ${String(input.quietStartHour).padStart(2, '0')}:00-${String(input.quietEndHour).padStart(2, '0')}:00) then would send "${node.subject}"`,
           cumulativeWaitHours,
         });
-        simulatedSends += 1;
+        sendTimestampsHours.push(cumulativeWaitHours);
       } else {
-        simulatedSends += 1;
+        sendTimestampsHours.push(cumulativeWaitHours);
         trace.push({
           stepIndex,
           nodeId: node.id,
@@ -324,7 +325,7 @@ export function simulateJourneyDryRun(input: {
           summary: 'Skipped Zalo ZNS: no proven ZNS opt-in consent',
           cumulativeWaitHours,
         });
-      } else if (simulatedSends >= maxSends) {
+      } else if (countActiveSends24h() >= maxSends) {
         trace.push({
           stepIndex,
           nodeId: node.id,
@@ -332,7 +333,7 @@ export function simulateJourneyDryRun(input: {
           nodeLabel: node.label,
           branchTaken: next ? 'next' : null,
           outcome: 'skipped_freq_cap',
-          summary: `Skipped Zalo ZNS: 24h send cap reached (${simulatedSends}/${maxSends})`,
+          summary: `Skipped Zalo ZNS: 24h send cap reached (${countActiveSends24h()}/${maxSends})`,
           cumulativeWaitHours,
         });
       } else if (inQuietHours) {
@@ -346,9 +347,9 @@ export function simulateJourneyDryRun(input: {
           summary: `Deferred Zalo ZNS (${node.templateCode}) to ${String(input.quietEndHour).padStart(2, '0')}:00 VN (quiet hours)`,
           cumulativeWaitHours,
         });
-        simulatedSends += 1;
+        sendTimestampsHours.push(cumulativeWaitHours);
       } else {
-        simulatedSends += 1;
+        sendTimestampsHours.push(cumulativeWaitHours);
         trace.push({
           stepIndex,
           nodeId: node.id,

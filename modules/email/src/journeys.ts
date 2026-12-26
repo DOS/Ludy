@@ -791,6 +791,7 @@ export const emailJourneyRenderContext = defineQuery({
   name: 'email.journey.render_context',
   input: z.strictObject({
     journeyId: zId,
+    enrollmentId: zId.optional(),
     nodeId: z.string().trim().min(1).max(64),
     contactPointId: zId,
     topicId: zId,
@@ -843,6 +844,19 @@ export const emailJourneyRenderContext = defineQuery({
       journey.topic_id !== input.topicId
     ) {
       return emptyFail('cancelled');
+    }
+
+    if (input.enrollmentId) {
+      const enrollment = await ctx.trx
+        .selectFrom('ludy_email.journey_enrollment')
+        .select(['status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.enrollmentId)
+        .where('journey_id', '=', journey.id)
+        .executeTakeFirst();
+      if (!enrollment || enrollment.status === 'exited' || enrollment.status === 'paused' || enrollment.status === 'failed') {
+        return emptyFail('cancelled');
+      }
     }
 
     const graph = parseStoredGraph(journey.graph);
@@ -1406,6 +1420,7 @@ export const emailJourneyEnroll = defineCommand({
       .select(['id', 'topic_id', 'status', 'graph', 'content_hash', 'approved_content_hash'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.journeyId)
+      .forShare()
       .executeTakeFirst();
     if (!journey) throw new DomainError('JOURNEY_NOT_FOUND', 404, 'Customer journey not found');
     if (journey.status !== 'active' || !journey.approved_content_hash || journey.approved_content_hash !== journey.content_hash) {
@@ -1982,11 +1997,10 @@ export const emailJourneyDispatchEnrollment = defineCommand({
         const next = findNextEdge(graph.edges, node.id, 'next');
         if (journey.quiet_hours_enabled && isVietnamQuietHour(ctx.now, journey.quiet_start_hour, journey.quiet_end_hour)) {
           const wakeAt = nextActiveWindowAfterQuietHours(ctx.now, journey.quiet_start_hour, journey.quiet_end_hour);
-          stepCount += 1;
           await logStep({
             nodeId: node.id,
             nodeType: node.type,
-            stepIndex: stepCount,
+            stepIndex: Math.min(100, Math.max(1, stepCount + 1)),
             outcome: 'deferred_quiet_hours',
             nextNodeId: node.id,
             detail: { wakeAt: wakeAt.toISOString() },
@@ -2029,11 +2043,10 @@ export const emailJourneyDispatchEnrollment = defineCommand({
         const from = await resolveOrgMarketingFrom(ctx, 'no-reply', null);
         if (!from.ok) {
           const wakeAt = new Date(ctx.now.getTime() + DEFER_DOMAIN_MS);
-          stepCount += 1;
           await logStep({
             nodeId: node.id,
             nodeType: node.type,
-            stepIndex: stepCount,
+            stepIndex: Math.min(100, Math.max(1, stepCount + 1)),
             outcome: 'deferred_domain',
             nextNodeId: node.id,
           });
@@ -2055,19 +2068,39 @@ export const emailJourneyDispatchEnrollment = defineCommand({
 
         const guard = await enforceMarketingGuardInTx(ctx, ctx.now);
         if (guard.paused) {
-          await finishEnrollment('paused', 'guard_paused', node.id, stepCount, snapshot);
-          return { action: 'exited', stepsProcessed, exitReason: 'guard_paused' };
+          const wakeAt = new Date(ctx.now.getTime() + DEFER_CAP_MS);
+          await logStep({
+            nodeId: node.id,
+            nodeType: node.type,
+            stepIndex: Math.min(100, Math.max(1, stepCount + 1)),
+            outcome: 'deferred_cap',
+            nextNodeId: node.id,
+            detail: { reason: 'guard_paused' },
+          });
+          await ctx.trx
+            .updateTable('ludy_email.journey_enrollment')
+            .set({
+              current_node_id: node.id,
+              status: 'active',
+              next_run_at: wakeAt,
+              step_count: stepCount,
+              context_snapshot: JSON.stringify(snapshot),
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', enrollment.id)
+            .execute();
+          return { action: 'deferred', stepsProcessed };
         }
         if (
           guard.status.metrics.sentToday >= guard.status.metrics.effectiveDailyCap ||
           guard.status.metrics.sentThisMonth >= guard.status.metrics.effectiveMonthlyCap
         ) {
           const wakeAt = new Date(ctx.now.getTime() + DEFER_CAP_MS);
-          stepCount += 1;
           await logStep({
             nodeId: node.id,
             nodeType: node.type,
-            stepIndex: stepCount,
+            stepIndex: Math.min(100, Math.max(1, stepCount + 1)),
             outcome: 'deferred_cap',
             nextNodeId: node.id,
           });
@@ -2155,11 +2188,10 @@ export const emailJourneyDispatchEnrollment = defineCommand({
 
         if (journey.quiet_hours_enabled && isVietnamQuietHour(ctx.now, journey.quiet_start_hour, journey.quiet_end_hour)) {
           const wakeAt = nextActiveWindowAfterQuietHours(ctx.now, journey.quiet_start_hour, journey.quiet_end_hour);
-          stepCount += 1;
           await logStep({
             nodeId: node.id,
             nodeType: node.type,
-            stepIndex: stepCount,
+            stepIndex: Math.min(100, Math.max(1, stepCount + 1)),
             outcome: 'deferred_quiet_hours',
             nextNodeId: node.id,
             detail: { channel: 'zns', wakeAt: wakeAt.toISOString() },
