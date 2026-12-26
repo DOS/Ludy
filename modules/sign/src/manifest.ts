@@ -53,7 +53,6 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'expired_at',
   'share_summary_with_signers',
   'shared_summary_json',
-  'seller_contact_json',
   'retained_org_visible',
   'retained_reader_ids',
   'pending_merge_values_json',
@@ -74,7 +73,7 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'created_by',
   'created_at',
   'updated_at',
-]);
+], { seller_contact_json: 'contact' });
 
 export const SIGN_SIGNER_PAGE_VIEW_TABLE = columns([
   'org_id',

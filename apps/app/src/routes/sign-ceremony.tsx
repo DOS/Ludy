@@ -3927,7 +3927,11 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             pageCount: doc.pageCount,
             remainingRequiredCount: missingCount,
             totalRequiredCount: requiredDocsFields.length,
-            packetRole: introDeck ? ('intro_deck' as const) : (doc.packetRole ?? ('contract' as const)),
+            packetRole: introDeck
+              ? ('intro_deck' as const)
+              : doc.packetRole === 'appendix'
+                ? ('appendix' as const)
+                : ('contract' as const),
             isReadOnly: introDeck,
           };
         });
