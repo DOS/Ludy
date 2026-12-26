@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Wave 53C (#12995): Zero-Word Starter Template -> Public Web Form A4 PDF Auto-Reflow.
 -- Adds nullable starter_config_json on ludy_sign.template and updates existing ludy_sign.public_direct_resolve
--- and ludy_sign.public_direct_start (same signatures, already registered in org-app-public-definers) so public
--- /-/sign/d submissions atomically attach synchronously rendered multi-page A4 Vietnamese PDFs with zero .docx wait.
+-- and ludy_sign.public_direct_start (reconciled atop Wave 53B 20270609140000_ludy_sign_direct_intake_sections.sql
+-- preserving section/showWhen/cccd/dropdown/checkbox) so public /-/sign/d submissions atomically attach
+-- synchronously rendered multi-page A4 Vietnamese PDFs with zero .docx wait.
 
 SET LOCAL lock_timeout = '2s';
 
@@ -286,7 +287,7 @@ END $$;
 
 -- ---------------------------------------------------------------------------
 
--- migration-lint: cross-module reads ludy_kernel.tenant, ludy_kernel.tenant_member, ludy_kernel.user_account, ludy_kernel.org_app_on, inserts reflowed ludy_kernel.file, and enqueues ludy_kernel.outbox_event/outbox_pending to preserve atomic direct link start with Wave 53C starter reflow (#12995).
+-- migration-lint: cross-module reads ludy_kernel.tenant, ludy_kernel.tenant_member, ludy_kernel.user_account, ludy_kernel.org_app_on, inserts reflowed ludy_kernel.file, and enqueues ludy_kernel.outbox_event/outbox_pending to preserve Wave 53B intake sections + Wave 53C atomic starter reflow (#12994, #12995).
 CREATE OR REPLACE FUNCTION ludy_sign.public_direct_start(
   p_token_sha256 text,
   p_name text,
@@ -318,6 +319,10 @@ DECLARE
   v_sr_filename text;
   v_sr_size_bytes bigint;
   v_intake_values jsonb := NULL;
+  v_trimmed_intake jsonb := NULL;
+  v_intake_types jsonb := NULL;
+  v_hidden_intake_keys text[] := ARRAY[]::text[];
+  v_hidden_merge_overrides jsonb := '{}'::jsonb;
   v_clean_intake_values jsonb := NULL;
   v_intake_key_count integer := 0;
   v_unknown_intake_count integer := 0;
@@ -327,6 +332,11 @@ DECLARE
   v_if_type text;
   v_if_required boolean;
   v_if_max_len integer;
+  v_show_when jsonb;
+  v_sw_key text;
+  v_sw_equals text;
+  v_sw_actual text;
+  v_is_visible boolean;
   v_raw_ival text;
   v_ival text;
   v_lookup record;
@@ -619,7 +629,8 @@ BEGIN
     );
   END IF;
 
-  -- Strictly validate intakeValues against v_link.intake_schema_json (if configured).
+  -- Strictly validate intakeValues against v_link.intake_schema_json (if configured),
+  -- evaluating showWhen conditions and stripping hidden field values server-side.
   IF v_raw_intake_vals IS NOT NULL THEN
     BEGIN
       v_intake_values := v_raw_intake_vals::jsonb;
@@ -674,14 +685,14 @@ BEGIN
       );
     END IF;
 
-    v_clean_intake_values := '{}'::jsonb;
+    -- Pass 1: validate string types / control chars and collect trimmed values & field types for showWhen evaluation.
+    v_trimmed_intake := '{}'::jsonb;
+    v_intake_types := '{}'::jsonb;
 
     FOR v_if IN SELECT value FROM pg_catalog.jsonb_array_elements(v_link.intake_schema_json) LOOP
       v_if_key := v_if ->> 'key';
       v_if_type := v_if ->> 'type';
-      v_if_required := COALESCE((v_if ->> 'required')::boolean, false);
-      v_if_max_len := LEAST(GREATEST(COALESCE((v_if ->> 'maxLength')::integer, 200), 1), 500);
-      v_ival := NULL;
+      v_intake_types := v_intake_types || pg_catalog.jsonb_build_object(v_if_key, v_if_type);
 
       IF (v_intake_values ? v_if_key) AND pg_catalog.jsonb_typeof(v_intake_values -> v_if_key) <> 'null' THEN
         IF pg_catalog.jsonb_typeof(v_intake_values -> v_if_key) <> 'string' THEN
@@ -702,9 +713,59 @@ BEGIN
           );
         END IF;
         v_ival := NULLIF(pg_catalog.btrim(v_raw_ival), '');
+        IF v_ival IS NOT NULL THEN
+          v_trimmed_intake := v_trimmed_intake || pg_catalog.jsonb_build_object(v_if_key, v_ival);
+        END IF;
+      END IF;
+    END LOOP;
+
+    -- Pass 2: evaluate showWhen, strictly strip hidden conditional fields, and validate visible fields.
+    v_clean_intake_values := '{}'::jsonb;
+
+    FOR v_if IN SELECT value FROM pg_catalog.jsonb_array_elements(v_link.intake_schema_json) LOOP
+      v_if_key := v_if ->> 'key';
+      v_if_type := v_if ->> 'type';
+      v_if_required := COALESCE((v_if ->> 'required')::boolean, false);
+      v_if_max_len := LEAST(GREATEST(COALESCE((v_if ->> 'maxLength')::integer, 200), 1), 500);
+      v_is_visible := true;
+
+      IF (v_if ? 'showWhen') AND pg_catalog.jsonb_typeof(v_if -> 'showWhen') = 'object' THEN
+        v_show_when := v_if -> 'showWhen';
+        v_sw_key := v_show_when ->> 'key';
+        v_sw_equals := pg_catalog.btrim(v_show_when ->> 'equals');
+        v_sw_actual := v_trimmed_intake ->> v_sw_key;
+        IF v_sw_actual IS NULL AND (v_intake_types ->> v_sw_key) = 'checkbox' THEN
+          v_sw_actual := 'false';
+        END IF;
+        v_is_visible := (COALESCE(v_sw_actual, '') = v_sw_equals);
       END IF;
 
-      IF v_if_required AND v_ival IS NULL THEN
+      IF NOT v_is_visible THEN
+        -- Strictly strip hidden conditional field values so stale data never leaks into envelopes.
+        v_hidden_intake_keys := pg_catalog.array_append(v_hidden_intake_keys, v_if_key);
+        CONTINUE;
+      END IF;
+
+      v_ival := v_trimmed_intake ->> v_if_key;
+
+      IF v_if_type = 'checkbox' THEN
+        IF v_ival IS NOT NULL AND v_ival NOT IN ('true', 'false') THEN
+          RETURN pg_catalog.jsonb_build_object(
+            'status', 'error',
+            'code', 'SIGN_INVALID_INTAKE_VALUE',
+            'httpStatus', 422,
+            'message', 'Intake checkbox field must be true or false'
+          );
+        END IF;
+        IF v_if_required AND COALESCE(v_ival, 'false') <> 'true' THEN
+          RETURN pg_catalog.jsonb_build_object(
+            'status', 'error',
+            'code', 'SIGN_INVALID_INTAKE_VALUE',
+            'httpStatus', 422,
+            'message', 'All required intake fields must be filled'
+          );
+        END IF;
+      ELSIF v_if_required AND v_ival IS NULL THEN
         RETURN pg_catalog.jsonb_build_object(
           'status', 'error',
           'code', 'SIGN_INVALID_INTAKE_VALUE',
@@ -714,7 +775,7 @@ BEGIN
       END IF;
 
       IF v_ival IS NOT NULL THEN
-        IF pg_catalog.char_length(v_ival) > v_if_max_len THEN
+        IF v_if_type NOT IN ('dropdown', 'checkbox') AND pg_catalog.char_length(v_ival) > v_if_max_len THEN
           RETURN pg_catalog.jsonb_build_object(
             'status', 'error',
             'code', 'SIGN_INVALID_INTAKE_VALUE',
@@ -740,6 +801,13 @@ BEGIN
             'httpStatus', 422,
             'message', 'Tax code must be 10 digits or 10-3 branch format'
           );
+        ELSIF v_if_type = 'cccd' AND v_ival !~ '^([0-9]{9}|[0-9]{12})$' THEN
+          RETURN pg_catalog.jsonb_build_object(
+            'status', 'error',
+            'code', 'SIGN_INVALID_INTAKE_VALUE',
+            'httpStatus', 422,
+            'message', 'CCCD/CMND must be 9 or 12 digits'
+          );
         ELSIF v_if_type = 'email' AND NOT ludy_sign.is_single_mail_address(pg_catalog.lower(v_ival)) THEN
           RETURN pg_catalog.jsonb_build_object(
             'status', 'error',
@@ -760,6 +828,18 @@ BEGIN
             'code', 'SIGN_INVALID_INTAKE_VALUE',
             'httpStatus', 422,
             'message', 'Intake number field must be a valid decimal number'
+          );
+        ELSIF v_if_type = 'dropdown'
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.jsonb_array_elements_text(COALESCE(v_if -> 'options', '[]'::jsonb)) opt(v)
+                WHERE pg_catalog.btrim(opt.v) = v_ival
+              ) THEN
+          RETURN pg_catalog.jsonb_build_object(
+            'status', 'error',
+            'code', 'SIGN_INVALID_INTAKE_VALUE',
+            'httpStatus', 422,
+            'message', 'Selected option is not allowed for this intake dropdown field'
           );
         ELSIF v_if_type = 'date' THEN
           IF v_ival !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
@@ -851,14 +931,27 @@ BEGIN
       END IF;
     END IF;
 
-    v_effective_merge_input := COALESCE(p_merge_values, '{}'::jsonb) || COALESCE(v_clean_intake_values, '{}'::jsonb);
+    IF pg_catalog.array_length(v_hidden_intake_keys, 1) IS NOT NULL THEN
+      SELECT COALESCE(pg_catalog.jsonb_object_agg(mv.k, ''::text), '{}'::jsonb)
+      INTO v_hidden_merge_overrides
+      FROM pg_catalog.jsonb_array_elements_text(v_tpl.merge_variables_json) mv(k)
+      WHERE mv.k = ANY(v_hidden_intake_keys);
+    END IF;
+
+    v_effective_merge_input :=
+      COALESCE(p_merge_values, '{}'::jsonb)
+      || COALESCE(v_clean_intake_values, '{}'::jsonb)
+      || v_hidden_merge_overrides;
 
     SELECT pg_catalog.count(*)::integer
     INTO v_missing_merge_count
     FROM pg_catalog.jsonb_array_elements_text(v_tpl.merge_variables_json) mv(k)
-    WHERE NOT (v_effective_merge_input ? mv.k)
-       OR pg_catalog.jsonb_typeof(v_effective_merge_input -> mv.k) <> 'string'
-       OR pg_catalog.length(pg_catalog.btrim(v_effective_merge_input ->> mv.k)) < 1;
+    WHERE NOT (mv.k = ANY(v_hidden_intake_keys))
+      AND (
+        NOT (v_effective_merge_input ? mv.k)
+        OR pg_catalog.jsonb_typeof(v_effective_merge_input -> mv.k) <> 'string'
+        OR pg_catalog.length(pg_catalog.btrim(v_effective_merge_input ->> mv.k)) < 1
+      );
 
     IF v_missing_merge_count > 0 THEN
       RETURN pg_catalog.jsonb_build_object(
@@ -939,6 +1032,10 @@ BEGIN
           AND tf.field_type IN ('text', 'date', 'number', 'checkbox', 'dropdown', 'radio')
         ORDER BY tf.page_number ASC, tf.y_norm ASC, tf.x_norm ASC, tf.id ASC
       LOOP
+        IF v_tf.field_key IS NOT NULL AND v_tf.field_key = ANY(v_hidden_intake_keys) THEN
+          -- Hidden conditional intake branch: skip required check and strip any stale field value.
+          CONTINUE;
+        END IF;
         v_fv := p_field_values -> (v_tf.id::text);
         IF v_fv IS NOT NULL AND pg_catalog.jsonb_typeof(v_fv) <> 'object' THEN
           RETURN pg_catalog.jsonb_build_object(
@@ -1393,9 +1490,14 @@ BEGIN
         THEN ludy_sign.substitute_intake_placeholders(f.label, v_clean_intake_values, 200)
       ELSE f.label
     END,
-    f.required, false, f.font_size_pt, f.options_json,
+    CASE
+      WHEN f.field_key IS NOT NULL AND f.field_key = ANY(v_hidden_intake_keys) THEN false
+      ELSE f.required
+    END,
+    false, f.font_size_pt, f.options_json,
     f.condition_json, f.formula_json, f.validation_json,
     CASE
+      WHEN f.field_key IS NOT NULL AND f.field_key = ANY(v_hidden_intake_keys) THEN NULL
       WHEN v_clean_field_values IS NOT NULL
            AND f.field_type IN ('text', 'date', 'number', 'dropdown', 'radio')
            AND (v_clean_field_values ? (f.id::text))
@@ -1414,6 +1516,7 @@ BEGIN
       ELSE NULL
     END,
     CASE
+      WHEN f.field_key IS NOT NULL AND f.field_key = ANY(v_hidden_intake_keys) THEN NULL
       WHEN v_clean_field_values IS NOT NULL
            AND f.field_type = 'checkbox'
            AND (v_clean_field_values ? (f.id::text))
