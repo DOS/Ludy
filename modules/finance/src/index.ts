@@ -290,6 +290,19 @@ export {
   lockOrgDisbursementCap,
   vietnamToday,
 } from './disbursement.ts';
+export {
+  DISBURSEMENT_ANOMALY_CODES,
+  DISBURSEMENT_URGENCY_LEVELS,
+  suggestDisbursementBatch,
+  type DisbursementAdvisorInput,
+  type DisbursementAdvisorSummary,
+  type DisbursementAnomalyCode,
+  type DisbursementBatchSuggestion,
+  type DisbursementCandidate,
+  type DisbursementUrgency,
+  type FlaggedDisbursementItem,
+  type SuggestedDisbursementItem,
+} from './domain/disbursement-advisor.ts';
 import { supplierPaymentPayableQueries } from './supplier-payment-payable.ts';
 import { supplierPaymentBankFileCommands, supplierPaymentBankFileQueries } from './supplier-payment-bank-file.ts';
 import {

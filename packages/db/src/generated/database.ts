@@ -350,6 +350,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.agent_template': KernelAgentTemplateTable;
   'ludy_kernel.agent_wakeup': KernelAgentWakeupTable;
   'ludy_kernel.ai_budget_reservation': KernelAiBudgetReservationTable;
+  'ludy_kernel.ai_overage_event': KernelAiOverageEventTable;
   'ludy_kernel.ai_run': KernelAiRunTable;
   'ludy_kernel.ai_step': KernelAiStepTable;
   'ludy_kernel.approval_preset': KernelApprovalPresetTable;
@@ -7124,6 +7125,25 @@ export interface KernelAiBudgetReservationTable {
   amount: ColumnType<string, string, NotGranted>;
   expires_at: ColumnType<Date, Date | string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_kernel.ai_overage_event */
+export interface KernelAiOverageEventTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  usage_id: ColumnType<string, string, NotGranted>;
+  billing_period: ColumnType<string, string, NotGranted>;
+  currency: ColumnType<string, string, NotGranted>;
+  amount: ColumnType<string, string, NotGranted>;
+  monthly_cap: ColumnType<string, string, NotGranted>;
+  feature: ColumnType<string, string, NotGranted>;
+  module: ColumnType<string, string, NotGranted>;
+  reported_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  attempts: Generated<number>;
+  next_attempt_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  last_error: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.ai_run */

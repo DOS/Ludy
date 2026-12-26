@@ -539,6 +539,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_social_marketing_campaigns.sql',
       // #12946 (Wave 26-1 Tingee supplier batch payout): org_purge restates the full table list adding the 6 ludy_finance.disbursement_* tables ahead of supplier_payment, preserving the meetings translation policy intact.
       'ludy_finance_supplier_disbursement.sql',
+      // #12738 (Slice 1B open-core AiMeter commercial overage): org_purge restates the full table list adding ludy_kernel.ai_overage_event in v_kernel_first ahead of ludy_kernel.ai_step, preserving the meetings translation policy intact.
+      'ludy_kernel_billing_ai_overage.sql',
     ]);
   });
 });
