@@ -124,7 +124,7 @@ function eventReplayKey(accountId: string, event: InboundConversationEvent): str
     ? 'rm'
     : event.edited
       ? `ed:${createHash('sha256').update(event.text).digest('hex').slice(0, 16)}`
-      : event.hidden !== undefined && event.hiddenOnly
+      : event.hidden !== undefined && (event.hiddenOnly || event.moderation)
         ? `hd:${event.hidden ? '1' : '0'}`
         : `add:${event.hidden === true ? '1' : '0'}`;
   return `${accountId}:${event.messageId}:${action}`;
@@ -178,15 +178,23 @@ export async function acceptFacebookWebhook(
     fallbackUntil: config.verifyPreviousUntil,
     now,
   });
-  const metaSigned =
-    metaSignatureOk({ body: request.body, header: request.signature, appSecret: config.appSecret, appSecretPrevious: allowPagesPrevious ? config.appSecretPrevious : undefined }) ||
-    (config.instagramAppSecret !== undefined &&
-      metaSignatureOk({
-        body: request.body,
-        header: request.signature,
-        appSecret: config.instagramAppSecret,
-        appSecretPrevious: allowInstagramPrevious ? config.instagramAppSecretPrevious : undefined,
-      }));
+  const pagesSigned = metaSignatureOk({
+    body: request.body,
+    header: request.signature,
+    appSecret: config.appSecret,
+    appSecretPrevious: allowPagesPrevious ? config.appSecretPrevious : undefined,
+  });
+  // Bind each Meta app secret strictly to its own product payload when distinct secrets are configured
+  // (when instagramAppSecret is omitted, one Meta app holds both Pages and Instagram products).
+  const instagramSigned =
+    config.instagramAppSecret !== undefined
+      ? metaSignatureOk({
+          body: request.body,
+          header: request.signature,
+          appSecret: config.instagramAppSecret,
+          appSecretPrevious: allowInstagramPrevious ? config.instagramAppSecretPrevious : undefined,
+        })
+      : pagesSigned;
   const threadsSigned =
     config.threadsAppSecret !== undefined &&
     threadsSignatureOk({
@@ -195,15 +203,13 @@ export async function acceptFacebookWebhook(
       appSecret: config.threadsAppSecret,
       appSecretPrevious: allowThreadsPrevious ? config.threadsAppSecretPrevious : undefined,
     });
-  if (!metaSigned && !threadsSigned) return { status: 401, code: 'WEBHOOK_SIGNATURE' };
+  if (!pagesSigned && !instagramSigned && !threadsSigned) return { status: 401, code: 'WEBHOOK_SIGNATURE' };
   let pageNotices: ReturnType<typeof parseFacebookNotices> = [];
   let igNotices: ReturnType<typeof parseInstagramNotices> = [];
   let threadsNotices: ReturnType<typeof parseThreadsNotices> = [];
   try {
-    if (metaSigned) {
-      pageNotices = parseFacebookNotices(request.body, now);
-      igNotices = parseInstagramNotices(request.body, now);
-    }
+    if (pagesSigned) pageNotices = parseFacebookNotices(request.body, now);
+    if (instagramSigned) igNotices = parseInstagramNotices(request.body, now);
     if (threadsSigned) threadsNotices = parseThreadsNotices(request.body, now);
   } catch (error) {
     if (error instanceof ConversationNoticeError) return { status: 400, code: 'WEBHOOK_MALFORMED' };
