@@ -26,6 +26,7 @@ import {
   filterPendingPostSealItems,
   isEligiblePostSealApprovalItem,
   isPostSealQuoteStale,
+  resolvePostSealDrawerCounterparty,
   type ExecutePostSealBundleDeps,
 } from '../src/components/sign/post-seal-approval-drawer.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -662,7 +663,7 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
       expect.objectContaining({ projectId: '01900000-0000-7000-8000-000000000701' }),
     );
 
-    // Cross-tab race: another tab already persisted projectId before this attempt started.
+    // Cross-tab race with stale partialProjectId = A while server already has projectId = B.
     const racedDeps = makeBaseExecDeps({
       checked: {
         confirmObligations: false,
@@ -671,6 +672,8 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
         createProjectKickoff: true,
       },
     });
+    racedDeps.execState.partialProjectId = '01900000-0000-7000-8000-000000000888';
+    racedDeps.execState.frozenProjectDraft = racedDeps.projectDraft;
     racedDeps.api.getPostSealState = vi.fn(async () => ({
       state: {
         ...racedDeps.item.state,
@@ -680,8 +683,41 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     }));
     const racedRes = await executePostSealBundle(racedDeps);
     expect(racedRes.completedAll).toBe(true);
+    expect(racedDeps.execState.partialProjectId).toBeNull();
+    expect(racedDeps.execState.frozenProjectDraft).toBeNull();
     expect(racedDeps.api.createProject).not.toHaveBeenCalled();
     expect(racedDeps.api.createProjectTask).not.toHaveBeenCalled();
+  });
+
+  it('falls back to confirmed obligation counterpartyTaxCode when CRM/KYC has no tax code', () => {
+    const resolved = resolvePostSealDrawerCounterparty({
+      obligation: {
+        id: 'obl-1',
+        orgId: 'org-1',
+        envelopeId: 'env-1',
+        counterpartyName: 'Công ty Minh Anh',
+        counterpartyTaxCode: '0312345678',
+        effectiveDate: null,
+        expiryDate: null,
+        renewalNoticeDays: null,
+        autoRenew: false,
+        contractValue: '50000000',
+        currency: 'VND',
+        obligations: [],
+        proposal: null,
+        status: 'confirmed',
+        confirmedBy: 'user-1',
+        confirmedAt: '2026-12-25T10:00:00Z',
+        updatedAt: '2026-12-25T10:00:00Z',
+      },
+      kycItems: [],
+      quote: null,
+      order: null,
+    });
+    expect(resolved).toEqual({
+      buyerName: 'Công ty Minh Anh',
+      buyerTaxCode: '0312345678',
+    });
   });
 });
 

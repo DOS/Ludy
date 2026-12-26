@@ -147,6 +147,27 @@ export function createPostSealExecutionState(): PostSealBundleExecutionState {
 }
 
 /**
+ * Resolves counterparty name & tax code, falling back to a confirmed obligation's counterpartyTaxCode
+ * when CRM/KYC did not provide one and the buyer name matches (or comes from) the obligation.
+ */
+export function resolvePostSealDrawerCounterparty(input: {
+  obligation: SignEnvelopeObligationRecordContract | null;
+  kycItems: readonly SignKycAttachmentSlotContract[];
+  quote: Quote | null;
+  order: SalesOrder | null;
+}): { buyerName: string | null; buyerTaxCode: string | null } {
+  const base = resolvePostSealCounterparty(input);
+  if (base.buyerTaxCode) return base;
+  const oblTax = input.obligation?.counterpartyTaxCode?.trim() || null;
+  if (!oblTax) return base;
+  const oblName = input.obligation?.counterpartyName?.trim() || null;
+  const namesCompatible = !base.buyerName || !oblName || base.buyerName.toLowerCase() === oblName.toLowerCase();
+  return {
+    buyerName: base.buyerName,
+    buyerTaxCode: namesCompatible ? oblTax : null,
+  };
+}
+/**
  * Computes stale-quote status from the nested `envelope` object of a SignEnvelopeDetail response.
  */
 export function isPostSealQuoteStale(
@@ -814,6 +835,9 @@ export async function executePostSealBundle(
   if (checked.createProjectKickoff && bundlePlan.createProjectKickoff.available && (execState.frozenProjectDraft ?? deps.projectDraft)) {
     if (freshState.projectId && execState.partialProjectId !== freshState.projectId) {
       // Another tab or user already created and recorded a project for this envelope; never add duplicate tasks.
+      execState.partialProjectId = null;
+      execState.frozenProjectDraft = null;
+      execState.createdTaskKeys.clear();
       reports.push({ key: 'createProjectKickoff', status: 'succeeded' });
     } else {
       try {
@@ -1124,7 +1148,7 @@ export function PostSealApprovalDrawer({
   const linkedConfirmedOrderId =
     linkedOrderSummary && linkedOrderSummary.status === 'confirmed' ? linkedOrderSummary.id : null;
 
-  const { buyerName, buyerTaxCode } = resolvePostSealCounterparty({
+  const { buyerName, buyerTaxCode } = resolvePostSealDrawerCounterparty({
     obligation,
     kycItems,
     quote,
@@ -1712,6 +1736,11 @@ export function PostSealApprovalDrawer({
                             {t('proposalCounterparty', { value: proposal.counterpartyName })}
                           </p>
                         ) : null}
+                        {proposal.counterpartyTaxCode ? (
+                          <p className="tabular-nums text-muted-foreground">
+                            {t('proposalTaxCode', { value: proposal.counterpartyTaxCode })}
+                          </p>
+                        ) : null}
                         {proposal.contractValue ? (
                           <p className="tabular-nums text-muted-foreground">
                             {t('proposalValue', {
@@ -1727,9 +1756,17 @@ export function PostSealApprovalDrawer({
                             })}
                           </p>
                         ) : null}
+                        {proposal.renewalNoticeDays !== null || proposal.autoRenew ? (
+                          <p className="tabular-nums text-muted-foreground">
+                            {t('proposalRenewal', {
+                              days: proposal.renewalNoticeDays !== null ? String(proposal.renewalNoticeDays) : '-',
+                              autoRenew: proposal.autoRenew ? t('proposalYes') : t('proposalNo'),
+                            })}
+                          </p>
+                        ) : null}
                         {proposal.obligations.length > 0 ? (
-                          <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
-                            {proposal.obligations.slice(0, 3).map((ob, idx) => (
+                          <ul className="max-h-48 list-disc space-y-0.5 overflow-y-auto pl-4 text-muted-foreground">
+                            {proposal.obligations.map((ob, idx) => (
                               <li key={`${ob.title}-${idx}`} className="min-w-0 [overflow-wrap:anywhere]">
                                 <span className="text-foreground">{ob.title}</span>
                                 {ob.dueDate ? ` (${ob.dueDate})` : ''}
