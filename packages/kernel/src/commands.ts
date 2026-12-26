@@ -1573,6 +1573,8 @@ export function buildKernelCommands(
     billingSnapshot?: KernelBillingSnapshotPort | undefined;
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
+    // Canonical public origin used to compose optional same-org links in keyword comment-to-DM replies (#12845).
+    publicOrigin?: string | null | undefined;
   } = {},
 ): CommandDef<any, any>[] {
   const seatBillingSnapshot = toSeatSnapshotReader(options.billingSnapshot);
@@ -1593,7 +1595,12 @@ export function buildKernelCommands(
     ...buildMemberVyCommands({ billingSnapshot: aiBillingSnapshot }),
     ...buildAiBudgetCommands({ billingSnapshot: aiBillingSnapshot }),
   ...zaloShareInfoCommands,
-    ...(options.youtubeOrgDailyBudget !== undefined ? buildConversationCommands({ youtubeOrgDailyBudget: options.youtubeOrgDailyBudget }) : conversationCommands),
+    ...(options.youtubeOrgDailyBudget !== undefined || options.publicOrigin !== undefined
+      ? buildConversationCommands({
+          ...(options.youtubeOrgDailyBudget !== undefined ? { youtubeOrgDailyBudget: options.youtubeOrgDailyBudget } : {}),
+          ...(options.publicOrigin !== undefined ? { publicOrigin: options.publicOrigin } : {}),
+        })
+      : conversationCommands),
     ...taxLookupCommands,
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),
     ...memberNavPrefsCommands,

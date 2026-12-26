@@ -545,6 +545,10 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_affiliate_ctv_commissions.sql',
       // #12846 (Wave I2 customer birthday perks and product consumable reorder cadence): org_purge restates the full table list adding ludy_crm.lifecycle_reminder ahead of ludy_crm.party_profile, preserving the meetings translation policy intact.
       'ludy_crm_birthday_reorder_cadence.sql',
+      // #12845 (Wave I1 comment anti-sniping auto-hide & keyword comment-to-DM funnel): org_purge restates the full table list adding ludy_kernel.conversation_comment_log, conversation_comment_suggestion, conversation_comment_opt_out, and conversation_comment_rule ahead of conversation_message/conversation_identity/conversation, preserving the meetings translation policy intact.
+      'ludy_kernel_conversation_comment_automation.sql',
+      // #13028 (Projects Wave 44B Slice 1): org_purge restates the full table list adding ludy_projects.project_drawing_revisions and project_drawings ahead of project and unioning revision storage keys into blob cleanup, preserving the meetings translation policy intact.
+      'ludy_projects_drawing_revisions.sql',
       // #13039 (eSign Wave 54A Slice 189): org_purge restates the full table list adding ludy_sign.envelope_post_seal_state ahead of ludy_sign.envelope, preserving the meetings translation policy intact.
       'ludy_kernel_org_purge_post_seal_state.sql',
     ]);

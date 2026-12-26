@@ -150,6 +150,42 @@ import {
 } from './retainer-ops.ts';
 export { projectRetainerMonthEndBriefInputs, type ProjectRetainerMonthEndBriefInputs };
 import {
+  loadProjectDrawingSummary,
+  projectDrawingArchive,
+  projectDrawingCommands,
+  projectDrawingCreate,
+  projectDrawingDelete,
+  projectDrawingGet,
+  projectDrawingList,
+  projectDrawingQueries,
+  projectDrawingRevisionApproveIfc,
+  projectDrawingRevisionCreate,
+  projectDrawingRevisionDelete,
+  projectDrawingRevisionDownloadMeta,
+  projectDrawingRevisionList,
+  projectDrawingRevisionSupersede,
+  projectDrawingUpdate,
+  type ProjectDrawingRevisionDownloadMeta,
+} from './drawings.ts';
+export {
+  loadProjectDrawingSummary,
+  projectDrawingArchive,
+  projectDrawingCommands,
+  projectDrawingCreate,
+  projectDrawingDelete,
+  projectDrawingGet,
+  projectDrawingList,
+  projectDrawingQueries,
+  projectDrawingRevisionApproveIfc,
+  projectDrawingRevisionCreate,
+  projectDrawingRevisionDelete,
+  projectDrawingRevisionDownloadMeta,
+  projectDrawingRevisionList,
+  projectDrawingRevisionSupersede,
+  projectDrawingUpdate,
+  type ProjectDrawingRevisionDownloadMeta,
+};
+import {
   projectProofArchive,
   projectProofCommands,
   projectProofCreate,
@@ -1770,6 +1806,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectPunchHandoverAdvisorCommands,
   ...projectEquipmentCommands,
   ...projectEquipmentAdvisorCommands,
+  ...projectDrawingCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1873,6 +1910,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectPunchHandoverAdvisorQueries,
   ...projectEquipmentQueries,
   ...projectEquipmentAdvisorQueries,
+  ...projectDrawingQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,

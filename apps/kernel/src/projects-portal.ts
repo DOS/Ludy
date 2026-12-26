@@ -7,6 +7,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import {
+  PROJECT_DRAWING_REVISION_MAX_BYTES,
   PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES,
   PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
   PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX,
@@ -869,6 +870,8 @@ export async function portalFeedbackSubmit(
 
 type SqlDeliverableDownloadRow =
   | {
+      orgId?: string;
+      kind?: 'attachment' | 'drawing_revision';
       status: 'ok';
       storageKey: string;
       filename: string;
@@ -912,11 +915,14 @@ export async function portalDeliverableDownload(
       ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
       : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
 
+  const data = input.data;
+  const isDrawingRevision = 'drawingRevisionId' in data;
+  const targetId = 'drawingRevisionId' in data ? data.drawingRevisionId : data.attachmentId;
   const res = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ result: SqlDeliverableDownloadRow }>`
       SELECT ludy_projects.portal_deliverable_download(
         ${tokenHash},
-        ${input.data.attachmentId}::uuid,
+        ${targetId}::uuid,
         ${verified?.emailHash ?? null}
       ) AS result`.execute(db);
     return rows[0]?.result ?? null;
@@ -929,12 +935,24 @@ export async function portalDeliverableDownload(
     return { status: 'validation_error', message: msg };
   }
 
+  if (isDrawingRevision) {
+    if (
+      res.kind !== 'drawing_revision' ||
+      !res.orgId ||
+      !res.storageKey.startsWith(`projects/${res.orgId}/`)
+    ) {
+      return { status: 'not_found' };
+    }
+  } else if (res.kind === 'drawing_revision') {
+    return { status: 'not_found' };
+  }
+
   let bytes: Uint8Array;
   try {
     bytes = await readVerified(
       store,
       { key: res.storageKey, generation: null, sha256: res.sha256 },
-      PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+      isDrawingRevision ? PROJECT_DRAWING_REVISION_MAX_BYTES : PROJECT_TASK_ATTACHMENT_MAX_BYTES,
     );
   } catch (error) {
     if (error instanceof BlobNotFoundError) {
