@@ -1080,7 +1080,10 @@ export const projectRfiSubmittalUpdate = defineCommand({
       (input.scheduleImpactDays !== undefined &&
         input.scheduleImpactDays !== existing.schedule_impact_days);
 
-    if (isWithClientOnPortal && (hasSubstantiveChange || input.portalVisible === false)) {
+    if (
+      isWithClientOnPortal &&
+      (hasSubstantiveChange || input.portalVisible === false || input.status === 'draft')
+    ) {
       throw new DomainError(
         'PROJECT_RFI_SUBMITTAL_IMMUTABLE',
         409,

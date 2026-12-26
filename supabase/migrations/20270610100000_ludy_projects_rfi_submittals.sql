@@ -631,6 +631,8 @@ DECLARE
   v_email_hash text := NULL;
   v_entry_id uuid;
   v_entry_created_at timestamptz;
+  v_input_sha256 text;
+  v_event_id uuid;
   v_expected_updated_at text := NULLIF(
     pg_catalog.btrim(COALESCE(pg_catalog.current_setting('ludy.portal_rfi_expected_updated_at', true), '')),
     ''
@@ -663,7 +665,8 @@ BEGIN
   FROM ludy_projects.project p
   WHERE p.org_id = v_link.org_id
     AND p.id = v_link.project_id
-    AND p.is_template = false;
+    AND p.is_template = false
+  FOR SHARE;
   IF NOT FOUND OR v_project_status = 'archived' THEN
     RETURN NULL;
   END IF;
@@ -712,6 +715,8 @@ BEGIN
     END IF;
   END IF;
 
+  -- Sign-off eligibility is controlled by item-level portal_visible + portal_decision_allowed + ball_in_court='client'
+  -- (matching portal_change_order_decide and pinned by Step 0 invariants on links with default allow_client_feedback=false).
   SELECT r.* INTO v_rfi
   FROM ludy_projects.project_rfi_submittal r
   WHERE r.org_id = v_link.org_id
@@ -868,6 +873,70 @@ BEGIN
    WHERE r.org_id = v_link.org_id
      AND r.project_id = v_link.project_id
      AND r.id = v_rfi.id;
+
+  v_input_sha256 := pg_catalog.encode(
+    pg_catalog.sha256(
+      pg_catalog.convert_to(
+        v_rfi.id::text || ':' || v_entry_id::text || ':' || p_decision || ':' || pg_catalog.date_part('epoch', v_now)::text,
+        'UTF8'
+      )
+    ),
+    'hex'
+  );
+
+  INSERT INTO ludy_kernel.audit_event (
+    org_id,
+    actor_type,
+    actor_id,
+    command,
+    command_id,
+    outcome,
+    target_type,
+    target_id,
+    input_sha256,
+    detail
+  ) VALUES (
+    v_link.org_id,
+    'system',
+    NULL,
+    'projects.rfi_submittal.portal_decide',
+    ludy_kernel.uuid_v7(),
+    'ok',
+    'projects.project',
+    v_link.project_id,
+    v_input_sha256,
+    pg_catalog.jsonb_build_object(
+      'actor', 'projects.portal_link',
+      'portalLinkId', v_link.id,
+      'projectId', v_link.project_id,
+      'rfiSubmittalId', v_rfi.id,
+      'entryId', v_entry_id,
+      'code', v_rfi.code,
+      'decision', p_decision,
+      'tainted', true
+    )
+  );
+
+  INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, actor_type)
+  VALUES (
+    v_link.org_id,
+    'projects.rfi_submittal.portal_decided',
+    pg_catalog.jsonb_build_object(
+      'projectId', v_link.project_id,
+      'rfiSubmittalId', v_rfi.id,
+      'entryId', v_entry_id,
+      'code', v_rfi.code,
+      'decision', p_decision,
+      'tainted', true
+    ),
+    'system'
+  )
+  RETURNING id INTO v_event_id;
+
+  INSERT INTO ludy_kernel.outbox_pending (org_id, event_id)
+  VALUES (v_link.org_id, v_event_id);
+
+  PERFORM pg_catalog.pg_notify('ludy_outbox', '');
 
   RETURN pg_catalog.jsonb_build_object(
     'orgId', v_link.org_id,
