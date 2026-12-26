@@ -1631,7 +1631,7 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
           [tok, targetId, decision, otpHash],
         );
         const out = res.rows[0]?.out;
-        const rejected = out === null || out.status === 'error';
+        const rejected = out == null || out.status === 'error';
         expect(rejected, `portal_rfi_submittal_decide must reject ${label}`).toBe(true);
       }
     });
@@ -1710,7 +1710,7 @@ suite('invariant (#13133): Wave 45B project RFI & submittal register tenancy, RL
       );
       return res.rows[0]?.out;
     });
-    const replayRejected = replayDecision === null || replayDecision.status === 'error';
+    const replayRejected = replayDecision == null || replayDecision.status === 'error';
     expect(replayRejected, 'replayed portal_rfi_submittal_decide on an already-decided item must be rejected').toBe(true);
 
     await admin(async (c) => {
