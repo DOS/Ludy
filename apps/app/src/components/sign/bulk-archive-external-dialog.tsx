@@ -2,7 +2,7 @@
 // Bulk legacy paper-signed PDF, photo-to-PDF & Google Drive archive dialog with sequential upload/import, per-file retry, Vy folder suggestion, and Vy batch obligation/Vision extraction (Wave 5 Package P #7854, Wave 52C #12962, Wave 52D #12963).
 import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type { SignFolderSummary } from '@ludy/kernel-contract';
+import { SIGN_OBLIGATION_BATCH_CONFIRM_MAX, type SignFolderSummary } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -42,12 +42,22 @@ import {
   type BulkArchiveQueueItem,
   type BulkArchiveRejectedFile,
   type BulkExtractStatus,
+  type ManualScanSavedRecord,
 } from '../../lib/sign-bulk-archive.ts';
 import {
   GoogleDriveMultiPickButton,
   isGoogleNotConnectedError,
 } from './google-drive-import-button.tsx';
 import { buildClientDeterministicFolderSuggestion } from './move-to-folder-dialog.tsx';
+import { BulkArchiveReviewTable } from './bulk-archive-review-table.tsx';
+import {
+  buildBulkReviewRowFromArchiveItem,
+  mergeReviewRowWithIncoming,
+  prescanPdfPagesDeterministic,
+  type BatchConfirmPayloadItem,
+  type BulkReviewEditableField,
+  type BulkReviewRow,
+} from '../../features/sign/bulk-archive-review.ts';
 
 type CopyLocale = 'vi' | 'en';
 
@@ -320,6 +330,7 @@ export function BulkArchiveExternalDialog({
   const locale = useLocale();
   const tSign = useTranslations('sign');
   const tScan = useTranslations('sign.bulkArchiveScan');
+  const tReview = useTranslations('sign.bulkArchiveReview');
   const lang: CopyLocale = locale.startsWith('en') ? 'en' : 'vi';
   const copy = COPY[lang];
   const live = useLive();
@@ -349,6 +360,10 @@ export function BulkArchiveExternalDialog({
   const [vyFolderSuggestion, setVyFolderSuggestion] = useState<
     (SignFolderSuggestResult & { sourceTitle: string }) | null
   >(null);
+  const [reviewRows, setReviewRows] = useState<BulkReviewRow[]>([]);
+  const [isPreparingReview, setIsPreparingReview] = useState(false);
+  const [isConfirmingBatch, setIsConfirmingBatch] = useState(false);
+  const [batchConfirmError, setBatchConfirmError] = useState<string | null>(null);
 
   const itemsRef = useRef<BulkArchiveQueueItem[]>(items);
   itemsRef.current = items;
@@ -367,6 +382,8 @@ export function BulkArchiveExternalDialog({
     retryingId !== null ||
     savingManualId !== null ||
     isExtracting ||
+    isPreparingReview ||
+    isConfirmingBatch ||
     isSuggestingFolder ||
     isApplyingFolder;
 
@@ -386,7 +403,9 @@ export function BulkArchiveExternalDialog({
     isGoogleNotConnectedError(err) ? tSign('driveImportNotConnected') : errorMessage(err);
 
   const patchItem = (id: string, patch: Partial<BulkArchiveQueueItem>) => {
-    setItems((prev) => prev.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)));
+    const next = itemsRef.current.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry));
+    itemsRef.current = next;
+    setItems(next);
   };
 
   const enqueueFiles = async (fileList: FileList | readonly File[] | null) => {
@@ -499,7 +518,140 @@ export function BulkArchiveExternalDialog({
       queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
       queryClient.invalidateQueries({ queryKey: ['sign', 'folders'] }),
       queryClient.invalidateQueries({ queryKey: ['sign', 'renewals'] }),
+      queryClient.invalidateQueries({ queryKey: ['sign', 'pending-proposals'] }),
+      queryClient.invalidateQueries({ queryKey: ['sign', 'obligation'] }),
     ]);
+  };
+
+  const buildReviewRowsForArchivedItems = async (sourceItems: readonly BulkArchiveQueueItem[]) => {
+    const archived = sourceItems.filter((entry) => entry.status === 'archived' && entry.envelopeId);
+    if (archived.length === 0) return;
+
+    setIsPreparingReview(true);
+    setBatchConfirmError(null);
+    try {
+      const nextRows: BulkReviewRow[] = [];
+      for (let i = 0; i < archived.length; i += 1) {
+        if (!live.current) return;
+        const entry = archived[i];
+        if (!entry) continue;
+        let prescan = null;
+        const hasAiProposal = Boolean(entry.extractedProposal && entry.extractStatus === 'extracted');
+        if (!hasAiProposal) {
+          let pages = entry.extractedPages;
+          if (!pages && entry.file) {
+            try {
+              const bytes = new Uint8Array(await entry.file.arrayBuffer());
+              pages = await extractPdfPagesText(bytes);
+            } catch {
+              // Deterministic pre-scan is best-effort; filename and batch signedDate still pre-fill the row.
+            }
+          } else if (!pages && entry.importedFileId) {
+            try {
+              const bytes = await downloadSignPdfBytes(entry.importedFileId);
+              pages = await extractPdfPagesText(bytes);
+            } catch {
+              // Best-effort Drive PDF text pre-scan.
+            }
+          }
+          prescan = prescanPdfPagesDeterministic(pages);
+        }
+        const row = buildBulkReviewRowFromArchiveItem({
+          item: entry,
+          defaultSignedDate: defaultsRef.current.signedDate,
+          prescan,
+          index: i,
+        });
+        if (row) nextRows.push(row);
+      }
+      if (!live.current) return;
+      setReviewRows((prev) => {
+        const prevById = new Map(prev.map((r) => [r.envelopeId, r]));
+        return nextRows.map((row) => {
+          const existing = prevById.get(row.envelopeId);
+          return existing ? mergeReviewRowWithIncoming(existing, row) : row;
+        });
+      });
+    } finally {
+      if (live.current) setIsPreparingReview(false);
+    }
+  };
+
+  const EDITABLE_REVIEW_KEYS: ReadonlySet<string> = new Set<BulkReviewEditableField>([
+    'counterpartyName',
+    'counterpartyTaxCode',
+    'contractValue',
+    'currency',
+    'effectiveDate',
+    'expiryDate',
+    'renewalNoticeDays',
+    'autoRenew',
+    'obligations',
+  ]);
+
+  const handleChangeReviewRow = (envelopeId: string, patch: Partial<BulkReviewRow>) => {
+    setBatchConfirmError(null);
+    const touchedKeys = (Object.keys(patch) as string[]).filter((k) =>
+      EDITABLE_REVIEW_KEYS.has(k),
+    ) as BulkReviewEditableField[];
+    setReviewRows((prev) =>
+      prev.map((r) => {
+        if (r.envelopeId !== envelopeId) return r;
+        const nextEdited =
+          touchedKeys.length > 0
+            ? Array.from(new Set([...(r.editedFields ?? []), ...touchedKeys]))
+            : r.editedFields;
+        return { ...r, ...patch, ...(nextEdited ? { editedFields: nextEdited } : {}) };
+      }),
+    );
+  };
+
+  const handleToggleAllReviewRows = (selected: boolean) => {
+    setBatchConfirmError(null);
+    let count = 0;
+    setReviewRows((prev) =>
+      prev.map((r) => {
+        if (r.confirmed) return r;
+        if (!selected) return { ...r, selected: false };
+        if (count >= SIGN_OBLIGATION_BATCH_CONFIRM_MAX) return { ...r, selected: false };
+        count += 1;
+        return { ...r, selected: true };
+      }),
+    );
+  };
+
+  const handleBatchConfirmReviewRows = async (payload: BatchConfirmPayloadItem[]) => {
+    if (isBusy || payload.length === 0) return;
+    setIsConfirmingBatch(true);
+    setBatchConfirmError(null);
+    try {
+      const res = await signApi.batchConfirmObligations({ items: payload });
+      if (!live.current) return;
+      const confirmedIds = new Set(payload.map((p) => p.envelopeId));
+      setReviewRows((prev) =>
+        prev.map((r) =>
+          confirmedIds.has(r.envelopeId) ? { ...r, confirmed: true, selected: false, editedFields: [] } : r,
+        ),
+      );
+      setItems((prev) => {
+        const next = prev.map((entry) =>
+          entry.envelopeId && confirmedIds.has(entry.envelopeId)
+            ? { ...entry, manualSaved: true, confirmedOnServer: true }
+            : entry,
+        );
+        itemsRef.current = next;
+        return next;
+      });
+      await invalidateVaultQueries();
+      toast(tReview('confirmSuccessToast', { count: String(res.confirmedCount) }), 'success');
+    } catch (err) {
+      if (!live.current) return;
+      const msg = errorMessage(err);
+      setBatchConfirmError(msg);
+      toast(msg, 'error');
+    } finally {
+      if (live.current) setIsConfirmingBatch(false);
+    }
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -528,6 +680,9 @@ export function BulkArchiveExternalDialog({
       if (!live.current) return;
       if (result.archivedCount > 0) {
         await invalidateVaultQueries();
+        if (aiIsBlocked) {
+          await buildReviewRowsForArchivedItems(itemsRef.current);
+        }
         if (result.failedCount > 0) {
           toast(copy.archivePartialToast(result.archivedCount, result.failedCount), 'error');
         } else {
@@ -678,6 +833,7 @@ export function BulkArchiveExternalDialog({
       if (!live.current) return;
       setHasRunExtraction(true);
       await invalidateVaultQueries();
+      await buildReviewRowsForArchivedItems(itemsRef.current);
 
       if (result.blockedReason) {
         toast(copy.vyBlockedToast, 'error');
@@ -701,6 +857,7 @@ export function BulkArchiveExternalDialog({
     const expiryDate = (item.manualExpiryDate ?? '').trim() || null;
     if (!counterparty && !expiryDate) return;
     setSavingManualId(item.id);
+    let savedRecord: ManualScanSavedRecord | null = null;
     try {
       const saveResult = await saveManualScanObligation({
         envelopeId: item.envelopeId,
@@ -708,6 +865,9 @@ export function BulkArchiveExternalDialog({
         expiryDate,
         getObligation: (id) => signApi.getObligation(id),
         upsertObligation: (payload) => signApi.upsertObligation(payload),
+        onSaved: (saved) => {
+          savedRecord = saved;
+        },
       });
       if (!live.current) return;
       if (saveResult.outcome === 'has_pending_proposal') {
@@ -715,10 +875,33 @@ export function BulkArchiveExternalDialog({
         toast(tScan('manualPendingProposalToast'), 'error');
         return;
       }
+      const synced = savedRecord as ManualScanSavedRecord | null;
       patchItem(item.id, {
         manualSaved: true,
-        extractedExpiryDate: expiryDate ?? item.extractedExpiryDate,
+        confirmedOnServer: true,
+        extractedExpiryDate: synced?.expiryDate ?? expiryDate ?? item.extractedExpiryDate,
       });
+      setReviewRows((prev) =>
+        prev.map((r) =>
+          r.envelopeId === item.envelopeId
+            ? {
+                ...r,
+                counterpartyName: synced?.counterpartyName ?? counterparty ?? '',
+                counterpartyTaxCode: synced?.counterpartyTaxCode ?? '',
+                effectiveDate: synced?.effectiveDate ?? '',
+                expiryDate: synced?.expiryDate ?? expiryDate ?? '',
+                renewalNoticeDays:
+                  synced && synced.renewalNoticeDays !== null ? String(synced.renewalNoticeDays) : '',
+                autoRenew: synced?.autoRenew ?? false,
+                contractValue: synced?.contractValue ?? '',
+                currency: synced?.currency ?? 'VND',
+                confirmed: true,
+                selected: false,
+                editedFields: [],
+              }
+            : r,
+        ),
+      );
       await invalidateVaultQueries();
       toast(tScan('manualSavedToast'), 'success');
     } catch (err) {
@@ -736,8 +919,9 @@ export function BulkArchiveExternalDialog({
       description={copy.dialogDescription}
       testId="sign-bulk-archive-dialog"
       submitTestId="sign-bulk-archive-submit-btn"
+      wide={reviewRows.length > 0}
       busy={isArchiving}
-      dirty={pendingCount > 0}
+      dirty={pendingCount > 0 || reviewRows.some((r) => (r.editedFields?.length ?? 0) > 0 && !r.confirmed)}
       submitDisabled={isBusy || pendingCount === 0}
       submitLabel={pendingCount > 0 ? copy.submitLabel(pendingCount) : archivedCount > 0 ? copy.submitDoneLabel : copy.submitLabel(0)}
       onClose={onClose}
@@ -963,6 +1147,17 @@ export function BulkArchiveExternalDialog({
                   {tScan('scanPreviewButton')}
                 </Button>
               ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11 sm:min-h-9"
+                disabled={isBusy}
+                loading={isPreparingReview}
+                onClick={() => void buildReviewRowsForArchivedItems(itemsRef.current)}
+                data-testid="sign-bulk-archive-open-review-table-btn"
+              >
+                {tReview('openReviewTableButton', { count: String(archivedCount) })}
+              </Button>
               {onOpenRenewalRadar ? (
                 <Button
                   type="button"
@@ -1018,6 +1213,19 @@ export function BulkArchiveExternalDialog({
               </p>
             ) : null}
           </div>
+        ) : null}
+
+        {!isArchiving && reviewRows.length > 0 ? (
+          <BulkArchiveReviewTable
+            rows={reviewRows}
+            onChangeRow={handleChangeReviewRow}
+            onToggleAll={handleToggleAllReviewRows}
+            onConfirmSelected={(payload) => void handleBatchConfirmReviewRows(payload)}
+            confirming={isConfirmingBatch}
+            errorText={batchConfirmError}
+            aiOffFallback={aiIsBlocked}
+            onOpenEnvelope={onOpenEnvelope}
+          />
         ) : null}
 
         {items.length > 0 ? (

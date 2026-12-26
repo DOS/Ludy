@@ -325,8 +325,8 @@ export function InvoiceCollectionPanel({
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-foreground">{t('invoice.panelTitle')}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">{t('invoice.panelSubtitle')}</p>
+          <p className="break-words text-sm font-medium text-foreground">{t('invoice.panelTitle')}</p>
+          <p className="mt-0.5 break-words text-xs text-muted-foreground">{t('invoice.panelSubtitle')}</p>
         </div>
         <div className="flex items-center gap-2">
           {summary.badge && (
@@ -340,7 +340,7 @@ export function InvoiceCollectionPanel({
               type="button"
               variant="ghost"
               size="sm"
-              className="min-h-11 min-w-11"
+              className="min-h-11 min-w-11 focus-visible:ring-2 focus-visible:ring-ring"
               onClick={closePopover}
               aria-label={t('invoice.closePanel')}
               data-testid="invoice-collection-close"
@@ -518,10 +518,10 @@ export function InvoiceCollectionPanel({
           data-testid="invoice-active-va"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-foreground">
+            <span className="min-w-0 break-words text-xs font-medium text-foreground">
               {bankDisplayName(activeInvoiceVa.bankCode)} ({activeInvoiceVa.bankCode})
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {activeInvoiceVa.provider === 'sandbox' && (
                 <Badge variant="outline">{t('invoice.providerSandbox')}</Badge>
               )}
@@ -641,7 +641,7 @@ export function InvoiceCollectionPanel({
             closePopover();
           }
         }}
-        className={`ludy-top-layer m-auto w-[min(92vw,28rem)] max-h-[85dvh] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-sm motion-reduce:transition-none ${fallbackVisibilityClass}`.trim()}
+        className={`ludy-top-layer m-auto w-[min(92vw,28rem)] max-h-[85dvh] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none ${fallbackVisibilityClass}`.trim()}
         data-testid="invoice-collection-popover"
       >
         {panelBody}
@@ -759,10 +759,10 @@ export function PartnerVirtualAccountCard({
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <h4 id={headingId} className="text-sm font-medium text-foreground">
+          <h4 id={headingId} className="break-words text-sm font-medium text-foreground">
             {t('partnerVa.title')}
           </h4>
-          <p className="mt-0.5 text-xs text-muted-foreground">{t('partnerVa.subtitle')}</p>
+          <p className="mt-0.5 break-words text-xs text-muted-foreground">{t('partnerVa.subtitle')}</p>
         </div>
         {activeVa && (
           <Badge variant="brand" data-testid="partner-va-status-badge">
@@ -775,10 +775,10 @@ export function PartnerVirtualAccountCard({
         <div className="mt-3 space-y-2.5" data-testid="partner-va-active">
           <p className="text-xs font-medium text-foreground">{t('partnerVa.activeHeading')}</p>
           <div className="grid grid-cols-1 gap-2 @sm/partner-va:grid-cols-2">
-            <div className="text-xs text-subtle-foreground">
+            <div className="min-w-0 break-words text-xs text-subtle-foreground">
               {t('partnerVa.bankLabel')}: <span className="font-medium text-foreground">{bankDisplayName(activeVa.bankCode)} ({activeVa.bankCode})</span>
             </div>
-            <div className="text-xs text-subtle-foreground">
+            <div className="min-w-0 break-words text-xs text-subtle-foreground">
               {t('partnerVa.accountNameLabel')}: <span className="font-medium text-foreground">{activeVa.accountName}</span>
             </div>
           </div>

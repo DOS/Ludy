@@ -15,7 +15,19 @@ import { z } from 'zod';
 import { tableWrite, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireNoteVyLock } from './advisory-lock.ts';
-import { deleteAiBudgetReservation, lockAiBudgetOrg, reserveAiBudget, type AiBudgetReserve } from './ai-budget.ts';
+import {
+  DEPLOYMENT_DEFAULT_SETTER,
+  commercialCeilingSql,
+  deleteAiBudgetReservation,
+  extractCommercialAiBudget,
+  lockAiBudgetOrg,
+  recordAiUsageWithOverage,
+  reserveAiBudget,
+  resolveBillingSnapshotSafe,
+  type AiBudgetReserve,
+  type BillingSnapshotPort,
+  type CommercialAiBudget,
+} from './ai-budget.ts';
 import { kernelManifest } from './manifest.ts';
 import { offAppsOf } from './org-apps.ts';
 
@@ -174,8 +186,43 @@ async function stopped(ctx: Pick<CommandContext, 'trx' | 'orgId'>, module: strin
   return rows[0]?.stopped === true;
 }
 
-async function budgetSpent(ctx: Pick<CommandContext, 'trx' | 'orgId'>, module: string, agentId: string | null): Promise<boolean> {
-  const { rows } = await sql<{ spent: boolean }>`SELECT ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${module}, ${agentId}::uuid) AS spent`.execute(ctx.trx);
+async function budgetSpent(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  module: string,
+  agentId: string | null,
+  commercialBudget?: CommercialAiBudget | null,
+): Promise<boolean> {
+  if (commercialBudget) {
+    const { rows } = await sql<{ spent: boolean }>`
+      SELECT (
+        EXISTS (
+          SELECT 1 FROM ludy_kernel.budget_policy b
+          WHERE b.org_id = ${ctx.orgId}::uuid AND b.hard_stop
+            AND NOT (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid)
+            AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${module}) OR (b.scope = 'agent' AND b.target = ${agentId}::text))
+            AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+              + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target) >= b.monthly_limit
+        )
+        OR (
+          ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')
+          + ludy_kernel.ai_budget_reserved(${ctx.orgId}::uuid, 'org', '*')
+          >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercialBudget)}
+        )
+      ) AS spent`.execute(ctx.trx);
+    return rows[0]?.spent === true;
+  }
+  const { rows } = await sql<{ spent: boolean }>`
+    SELECT (
+      ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${module}, ${agentId}::uuid)
+      OR EXISTS (
+        SELECT 1 FROM ludy_kernel.budget_policy b
+        WHERE b.org_id = ${ctx.orgId}::uuid
+          AND b.scope = 'org'
+          AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid
+          AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+            + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target) >= b.monthly_limit
+      )
+    ) AS spent`.execute(ctx.trx);
   return rows[0]?.spent === true;
 }
 
@@ -184,8 +231,13 @@ async function mayUseVy(ctx: Pick<CommandContext, 'trx'>): Promise<boolean> {
   return rows[0]?.ok === true;
 }
 
-async function assertVyNotStoppedOrExhausted(ctx: Pick<CommandContext, 'trx' | 'orgId'>, module: string, agentId: string | null): Promise<void> {
-  if ((await stopped(ctx, module, agentId)) || (await budgetSpent(ctx, module, agentId))) throw aiOff();
+async function assertVyNotStoppedOrExhausted(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  module: string,
+  agentId: string | null,
+  commercialBudget?: CommercialAiBudget | null,
+): Promise<void> {
+  if ((await stopped(ctx, module, agentId)) || (await budgetSpent(ctx, module, agentId, commercialBudget))) throw aiOff();
 }
 
 async function assertVyModuleEnabled(ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'appEnabled'>, module: string): Promise<void> {
@@ -207,6 +259,7 @@ async function ensureMemberVyAgent(
   module: string,
   userId: string,
   forbiddenMessage: string,
+  commercialBudget?: CommercialAiBudget | null,
 ): Promise<{ id: string; status: string }> {
   let agent = await ctx.trx
     .selectFrom('ludy_kernel.agent')
@@ -217,7 +270,7 @@ async function ensureMemberVyAgent(
     .forShare()
     .executeTakeFirst();
   if (agent && agent.status !== 'active') throw new DomainError('VY_NOT_ALLOWED', 403, forbiddenMessage);
-  await assertVyNotStoppedOrExhausted(ctx, module, agent?.id ?? null);
+  await assertVyNotStoppedOrExhausted(ctx, module, agent?.id ?? null, commercialBudget);
   if (!agent) {
     await sql`SAVEPOINT member_vy_agent_create`.execute(ctx.trx);
     try {
@@ -241,7 +294,7 @@ async function ensureMemberVyAgent(
           .forShare()
           .executeTakeFirstOrThrow();
         if (agent.status !== 'active') throw new DomainError('VY_NOT_ALLOWED', 403, forbiddenMessage);
-        await assertVyNotStoppedOrExhausted(ctx, module, agent.id);
+        await assertVyNotStoppedOrExhausted(ctx, module, agent.id, commercialBudget);
       } else {
         throw error;
       }
@@ -265,58 +318,84 @@ export async function cancelMemberVyRunsUnlessAllowed(ctx: Pick<CommandContext, 
   return rows[0]?.ok === true ? 0 : cancelMemberVyRuns(ctx, { userId }, reason);
 }
 
-export const memberVyRunStart = defineCommand({
-  name: 'kernel.member_vy.run.start',
-  input: z.object({ feature: z.enum(CLICK_FEATURE_KEYS), subjectType: z.string().min(1).max(100), subjectId: zId }),
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: MEMBER_ROLES,
-  handler: async (ctx, input): Promise<{ runId: string; resultId: string; expiresAt: string }> => {
-    const userId = requireUser(ctx);
-    if (!(await mayUseVy(ctx))) throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
-    const isNoteSubject = input.subjectType === 'note' || input.subjectType === 'notes.note';
-    const allowedSubjectTypes = FEATURE_ALLOWED_SUBJECT_TYPES[input.feature];
-    if (allowedSubjectTypes && !allowedSubjectTypes.has(input.subjectType)) {
-      throw new DomainError('VALIDATION', 422, 'Loại đối tượng không khớp với tính năng Vy');
-    }
-    const feature = MEMBER_VY_FEATURES[input.feature];
-    if (isSystemStartableFeature(feature)) {
-      throw new DomainError('VALIDATION', 422, 'Tính năng Vy này do hệ thống tự khởi chạy');
-    }
-    if (isNoteSubject) {
-      // Enforce org-level app gate and entitlements before acquiring any row/org locks so an entitlement lookup never stalls note deletes or member removal.
-      await assertVyModuleEnabled(ctx, 'notes');
-    }
-    // Serialize with kernel.member.remove (tenant_member FOR UPDATE) before acquiring note_vy / agent / ai_run locks so a removed member
-    // can never start a run whose started_at lands after the removal audit row (#8686).
-    const memberRow = await ctx.trx
-      .selectFrom('ludy_kernel.tenant_member')
-      .select('user_id')
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', userId)
-      .forShare()
-      .executeTakeFirst();
-    if (!memberRow) {
-      throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
-    }
-    // Re-verifying the readable non-trashed note under the shared note_vy advisory lock prevents orphaned runs after delete:
-    //   (note row locks of DELETE) -> adv_lock('ludy.note_vy:<org>') -> ai_run FOR UPDATE -> member_vy_result.
-    if (isNoteSubject) {
-      await acquireNoteVyLock(ctx.trx, ctx.orgId);
-      const note = await ctx.trx
-        .selectFrom('ludy_notes.note')
-        .select(['id', 'deleted_at'])
+const buildMemberVyRunStart = (billingSnapshot?: BillingSnapshotPort) =>
+  defineCommand({
+    name: 'kernel.member_vy.run.start',
+    input: z.object({ feature: z.enum(CLICK_FEATURE_KEYS), subjectType: z.string().min(1).max(100), subjectId: zId }),
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: MEMBER_ROLES,
+    handler: async (ctx, input): Promise<{ runId: string; resultId: string; expiresAt: string }> => {
+      const userId = requireUser(ctx);
+      if (!(await mayUseVy(ctx))) throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+      const isNoteSubject = input.subjectType === 'note' || input.subjectType === 'notes.note';
+      const allowedSubjectTypes = FEATURE_ALLOWED_SUBJECT_TYPES[input.feature];
+      if (allowedSubjectTypes && !allowedSubjectTypes.has(input.subjectType)) {
+        throw new DomainError('VALIDATION', 422, 'Loại đối tượng không khớp với tính năng Vy');
+      }
+      const feature = MEMBER_VY_FEATURES[input.feature];
+      if (isSystemStartableFeature(feature)) {
+        throw new DomainError('VALIDATION', 422, 'Tính năng Vy này do hệ thống tự khởi chạy');
+      }
+      if (isNoteSubject) {
+        // Enforce org-level app gate and entitlements before acquiring any row/org locks so an entitlement lookup never stalls note deletes or member removal.
+        await assertVyModuleEnabled(ctx, 'notes');
+      }
+      // Resolve commercial billing snapshot strictly server-side BEFORE acquiring any row or advisory locks.
+      const snapshot = await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId);
+      const commercialBudget = extractCommercialAiBudget(snapshot);
+      // Serialize with kernel.member.remove (tenant_member FOR UPDATE) before acquiring note_vy / agent / ai_run locks so a removed member
+      // can never start a run whose started_at lands after the removal audit row (#8686).
+      const memberRow = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select('user_id')
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.subjectId)
+        .where('user_id', '=', userId)
+        .forShare()
         .executeTakeFirst();
-      if (!note) {
-        throw new DomainError('NOTE_NOT_FOUND', 404, 'Không tìm thấy ghi chú');
+      if (!memberRow) {
+        throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
       }
-      if (note.deleted_at !== null) {
-        throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
+      // Re-verifying the readable non-trashed note under the shared note_vy advisory lock prevents orphaned runs after delete:
+      //   (note row locks of DELETE) -> adv_lock('ludy.note_vy:<org>') -> ai_run FOR UPDATE -> member_vy_result.
+      if (isNoteSubject) {
+        await acquireNoteVyLock(ctx.trx, ctx.orgId);
+        const note = await ctx.trx
+          .selectFrom('ludy_notes.note')
+          .select(['id', 'deleted_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.subjectId)
+          .executeTakeFirst();
+        if (!note) {
+          throw new DomainError('NOTE_NOT_FOUND', 404, 'Không tìm thấy ghi chú');
+        }
+        if (note.deleted_at !== null) {
+          throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
+        }
       }
-    }
-    const agent = await ensureMemberVyAgent(ctx, feature.module, userId, 'Bạn chưa được phép làm việc với Vy');
+      if (snapshot.kind === 'fresh' && commercialBudget !== null) {
+        // Disarm any legacy deployment-default org hard_stop row on a verified fresh commercial snapshot.
+        await ctx.trx
+          .updateTable('ludy_kernel.budget_policy')
+          .set({ hard_stop: false, updated_at: sql<Date>`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('scope', '=', 'org')
+          .where('target', '=', '*')
+          .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
+          .where('hard_stop', '=', true)
+          .execute();
+      } else if (snapshot.kind === 'self_host') {
+        await ctx.trx
+          .updateTable('ludy_kernel.budget_policy')
+          .set({ hard_stop: true, updated_at: sql<Date>`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('scope', '=', 'org')
+          .where('target', '=', '*')
+          .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
+          .where('hard_stop', '=', false)
+          .execute();
+      }
+      const agent = await ensureMemberVyAgent(ctx, feature.module, userId, 'Bạn chưa được phép làm việc với Vy', commercialBudget);
     // A run abandoned by a crashed request does not block the next one: a member has one live run PER FEATURE (ADR-0049 decision 1, amended 2026-11-12, #3029), so a start
     // supersedes only a running run of the same feature. A run of another feature (a transcription that is still going) is left alone. A run whose result is already stored
     // `ready` (the worker has not closed it yet, or died before it did) is not superseded but closed as succeeded, as the worker's finish would, with the result's private_read
@@ -410,76 +489,101 @@ export const memberVyRunStart = defineCommand({
     ctx.audit({ run_id: run.id, result_id: result.id, feature: input.feature, module: feature.module });
     return { runId: run.id, resultId: result.id, expiresAt: run.expires_at.toISOString() };
   },
-});
+  });
 
 // Internal worker-only start for system-scheduled member-Vy features declared in MEMBER_VY_FEATURES and ludy_kernel.member_vy_system_feature (#5073, ADR-0049 decisions 1 and 6).
 // Never touches click-only features and never supersedes an active run (VY_RUN_BUSY).
-export const memberVyRunStartDaily = defineCommand({
-  name: 'kernel.member_vy.run.start_daily',
-  input: z.strictObject({
-    userId: zId,
-    feature: z.enum(FEATURE_KEYS),
-    subjectId: zId.optional(),
-  }),
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: 'system',
-  handler: async (ctx, input): Promise<{ agentId: string; runId: string; resultId: string; expiresAt: string }> => {
-    requireSystem(ctx);
-    const feature = MEMBER_VY_FEATURES[input.feature];
-    if (!isSystemStartableFeature(feature)) {
-      throw new DomainError('VALIDATION', 422, 'Tính năng Vy này chỉ bắt đầu khi thành viên bấm');
-    }
-    const catalog = await ctx.trx
-      .selectFrom('ludy_kernel.member_vy_system_feature')
-      .select(['feature', 'module'])
-      .where('feature', '=', input.feature)
-      .where('module', '=', feature.module)
-      .executeTakeFirst();
-    if (!catalog) {
-      throw new DomainError('VALIDATION', 422, 'Tính năng Vy này chưa được mở cho lượt chạy hệ thống');
-    }
-    // Run non-locking tenant status and module availability checks before acquiring any row locks (never hold tenant FOR SHARE across entitlementsOf or ahead of tenant_member).
-    const tenantPre = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select('status')
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirst();
-    if (!tenantPre || tenantPre.status !== 'active') {
-      throw new DomainError('TENANT_NOT_ACTIVE', 403, 'Công ty này không còn hoạt động');
-    }
-    await assertVyModuleEnabled(ctx, feature.module);
-    // Canonical lock order (#1943, lock-order.test.ts): lock tenant_member FOR SHARE BEFORE tenant FOR SHARE so concurrent member.remove/change_role
-    // (tenant_member FOR UPDATE -> chief_accountant_keep_guard -> tenant FOR NO KEY UPDATE) cannot AB-BA deadlock.
-    const memberRow = await ctx.trx
-      .selectFrom('ludy_kernel.tenant_member')
-      .select('user_id')
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', input.userId)
-      .forShare()
-      .executeTakeFirst();
-    // Read status and apps_off directly from the FOR SHARE locked tenant row (not STABLE org_app_on()) so PostgreSQL EvalPlanQual returns committed updates.
-    const { rows: gateRows } = await sql<{ status: string | null; apps_off: readonly string[] | null }>`
-      SELECT t.status, t.apps_off
-      FROM ludy_kernel.tenant t
-      WHERE t.org_id = ${ctx.orgId}::uuid
-      FOR SHARE`.execute(ctx.trx);
-    const gate = gateRows[0];
-    if (!gate || gate.status !== 'active') {
-      throw new DomainError('TENANT_NOT_ACTIVE', 403, 'Công ty này không còn hoạt động');
-    }
-    if (gate.apps_off?.includes(feature.module)) {
-      throw new DomainError('MODULE_OFF', 404, `Ứng dụng ${feature.module} đã được tắt cho công ty này`, { module: feature.module });
-    }
-    if (!memberRow) {
-      throw new DomainError('VY_NOT_ALLOWED', 403, 'Thành viên chưa được phép làm việc với Vy');
-    }
-    const { rows: activeRows } = await sql<{ active: boolean }>`
-      SELECT ludy_kernel.member_vy_member_active(${ctx.orgId}::uuid, ${input.userId}::uuid) AS active`.execute(ctx.trx);
-    if (activeRows[0]?.active !== true) {
-      throw new DomainError('VY_NOT_ALLOWED', 403, 'Thành viên chưa được phép làm việc với Vy');
-    }
-    const agent = await ensureMemberVyAgent(ctx, feature.module, input.userId, 'Thành viên chưa được phép làm việc với Vy');
+const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
+  defineCommand({
+    name: 'kernel.member_vy.run.start_daily',
+    input: z.strictObject({
+      userId: zId,
+      feature: z.enum(FEATURE_KEYS),
+      subjectId: zId.optional(),
+    }),
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: 'system',
+    handler: async (ctx, input): Promise<{ agentId: string; runId: string; resultId: string; expiresAt: string }> => {
+      requireSystem(ctx);
+      const feature = MEMBER_VY_FEATURES[input.feature];
+      if (!isSystemStartableFeature(feature)) {
+        throw new DomainError('VALIDATION', 422, 'Tính năng Vy này chỉ bắt đầu khi thành viên bấm');
+      }
+      const catalog = await ctx.trx
+        .selectFrom('ludy_kernel.member_vy_system_feature')
+        .select(['feature', 'module'])
+        .where('feature', '=', input.feature)
+        .where('module', '=', feature.module)
+        .executeTakeFirst();
+      if (!catalog) {
+        throw new DomainError('VALIDATION', 422, 'Tính năng Vy này chưa được mở cho lượt chạy hệ thống');
+      }
+      // Run non-locking tenant status and module availability checks before acquiring any row locks (never hold tenant FOR SHARE across entitlementsOf or ahead of tenant_member).
+      const tenantPre = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      if (!tenantPre || tenantPre.status !== 'active') {
+        throw new DomainError('TENANT_NOT_ACTIVE', 403, 'Công ty này không còn hoạt động');
+      }
+      await assertVyModuleEnabled(ctx, feature.module);
+      // Resolve commercial billing snapshot strictly server-side BEFORE acquiring any row locks.
+      const dailySnapshot = await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId);
+      const commercialBudget = extractCommercialAiBudget(dailySnapshot);
+      // Canonical lock order (#1943, lock-order.test.ts): lock tenant_member FOR SHARE BEFORE tenant FOR SHARE so concurrent member.remove/change_role
+      // (tenant_member FOR UPDATE -> chief_accountant_keep_guard -> tenant FOR NO KEY UPDATE) cannot AB-BA deadlock.
+      const memberRow = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select('user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', input.userId)
+        .forShare()
+        .executeTakeFirst();
+      // Read status and apps_off directly from the FOR SHARE locked tenant row (not STABLE org_app_on()) so PostgreSQL EvalPlanQual returns committed updates.
+      const { rows: gateRows } = await sql<{ status: string | null; apps_off: readonly string[] | null }>`
+        SELECT t.status, t.apps_off
+        FROM ludy_kernel.tenant t
+        WHERE t.org_id = ${ctx.orgId}::uuid
+        FOR SHARE`.execute(ctx.trx);
+      const gate = gateRows[0];
+      if (!gate || gate.status !== 'active') {
+        throw new DomainError('TENANT_NOT_ACTIVE', 403, 'Công ty này không còn hoạt động');
+      }
+      if (gate.apps_off?.includes(feature.module)) {
+        throw new DomainError('MODULE_OFF', 404, `Ứng dụng ${feature.module} đã được tắt cho công ty này`, { module: feature.module });
+      }
+      if (!memberRow) {
+        throw new DomainError('VY_NOT_ALLOWED', 403, 'Thành viên chưa được phép làm việc với Vy');
+      }
+      const { rows: activeRows } = await sql<{ active: boolean }>`
+        SELECT ludy_kernel.member_vy_member_active(${ctx.orgId}::uuid, ${input.userId}::uuid) AS active`.execute(ctx.trx);
+      if (activeRows[0]?.active !== true) {
+        throw new DomainError('VY_NOT_ALLOWED', 403, 'Thành viên chưa được phép làm việc với Vy');
+      }
+      if (dailySnapshot.kind === 'fresh' && commercialBudget !== null) {
+        await ctx.trx
+          .updateTable('ludy_kernel.budget_policy')
+          .set({ hard_stop: false, updated_at: sql<Date>`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('scope', '=', 'org')
+          .where('target', '=', '*')
+          .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
+          .where('hard_stop', '=', true)
+          .execute();
+      } else if (dailySnapshot.kind === 'self_host') {
+        await ctx.trx
+          .updateTable('ludy_kernel.budget_policy')
+          .set({ hard_stop: true, updated_at: sql<Date>`pg_catalog.now()` })
+          .where('org_id', '=', ctx.orgId)
+          .where('scope', '=', 'org')
+          .where('target', '=', '*')
+          .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
+          .where('hard_stop', '=', false)
+          .execute();
+      }
+      const agent = await ensureMemberVyAgent(ctx, feature.module, input.userId, 'Thành viên chưa được phép làm việc với Vy', commercialBudget);
     // System context cannot read member_vy rows on ai_run (member_vy_read checks ctx_acting_user_id()); this worker-only definer rejects active unexpired runs (false -> VY_RUN_BUSY) and closes expired ones so future days are never stranded.
     const { rows: slotRows } = await sql<{ ready: boolean }>`
       SELECT ludy_kernel.member_vy_close_expired_system_run(${agent.id}::uuid, ${input.feature}::text) AS ready`.execute(ctx.trx);
@@ -540,7 +644,7 @@ export const memberVyRunStartDaily = defineCommand({
     ctx.audit({ run_id: runId, result_id: resultId, feature: input.feature, module: feature.module, user_id: input.userId });
     return { agentId: agent.id, runId, resultId, expiresAt: expiresAt.toISOString() };
   },
-});
+  });
 
 // The member ends their own running run (#3033): a lost job otherwise holds the member's slot for the feature until the run expires (up to 4 hours for a meeting) and the member
 // has no way to free it. Only a running run of the caller's own Vy: another member's run, a finished run and an unknown id all answer `cancelled: false` the same way, so the answer
@@ -899,109 +1003,146 @@ async function checkMemberVyKillSwitches(
   return { retryAt, blocked: null };
 }
 
-export const memberVyMeterCheck = defineQuery({
-  name: 'kernel.member_vy.meter.check',
-  // A call that knows its cost (a transcript translation chunk, #3185) also sends that `projectedCost`, and the check refuses it before the call is made when it would REACH a
-  // hard-stop budget: the rule of run.check below (spent + reserved + projected >= the limit), here for the member's own request. A missing or zero projection counts as zero.
-  input: z.object({ feature: z.enum(FEATURE_KEYS), projectedCost: PROJECTED_COST.optional() }),
-  access: MEMBER_ROLES,
-  handler: async (ctx: QueryContext, input): Promise<MemberVyMeterCheck> => {
-    const userId = requireUser(ctx);
-    if (!(await mayUseVy(ctx))) throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
-    const module = MEMBER_VY_FEATURES[input.feature].module;
-    const agentId = await ownAgent(ctx, userId);
-    const { retryAt, blocked } = await checkMemberVyKillSwitches(ctx, module, agentId);
-    if (blocked) return blocked;
-    // The sum is decimal arithmetic in the database (numeric), never a JS number; no projection counts as zero (the entry's own rule: spent + reserved >= limit).
-    const projected = input.projectedCost === undefined || ZERO_COST.test(input.projectedCost) ? '0' : input.projectedCost;
-    const { rows } = await sql<{ scope: 'org' | 'module' | 'agent' | null }>`
-      SELECT (SELECT b.scope FROM ludy_kernel.budget_policy b
-              WHERE b.org_id = ${ctx.orgId}::uuid AND b.hard_stop
-                AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${module}) OR (b.scope = 'agent' AND b.target = ${agentId}::text))
-                AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
-                  + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target)
-                  + ${projected}::numeric >= b.monthly_limit
-              ORDER BY CASE b.scope WHEN 'agent' THEN 0 WHEN 'module' THEN 1 ELSE 2 END LIMIT 1) AS scope`.execute(ctx.trx);
-    return rows[0]?.scope ? { allowed: false, scope: rows[0].scope, retryAt } : { allowed: true };
-  },
-});
+const buildMemberVyMeterCheck = (billingSnapshot?: BillingSnapshotPort) =>
+  defineQuery({
+    name: 'kernel.member_vy.meter.check',
+    // A call that knows its cost (a transcript translation chunk, #3185) also sends that `projectedCost`, and the check refuses it before the call is made when it would REACH a
+    // hard-stop budget: the rule of run.check below (spent + reserved + projected >= the limit), here for the member's own request. A missing or zero projection counts as zero.
+    input: z.object({ feature: z.enum(FEATURE_KEYS), projectedCost: PROJECTED_COST.optional() }),
+    access: MEMBER_ROLES,
+    handler: async (ctx: QueryContext, input): Promise<MemberVyMeterCheck> => {
+      const userId = requireUser(ctx);
+      if (!(await mayUseVy(ctx))) throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+      const module = MEMBER_VY_FEATURES[input.feature].module;
+      const agentId = await ownAgent(ctx, userId);
+      const { retryAt, blocked } = await checkMemberVyKillSwitches(ctx, module, agentId);
+      if (blocked) return blocked;
+      const commercial = extractCommercialAiBudget(await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId));
+      // The sum is decimal arithmetic in the database (numeric), never a JS number; no projection counts as zero (the entry's own rule: spent + reserved >= limit).
+      const projected = input.projectedCost === undefined || ZERO_COST.test(input.projectedCost) ? '0' : input.projectedCost;
+      if (commercial !== null) {
+        const { rows } = await sql<{ scope: 'org' | 'module' | 'agent' | null; commercial_exhausted: boolean }>`
+          SELECT
+            (SELECT b.scope FROM ludy_kernel.budget_policy b
+             WHERE b.org_id = ${ctx.orgId}::uuid AND b.hard_stop
+               AND NOT (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid)
+               AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${module}) OR (b.scope = 'agent' AND b.target = ${agentId}::text))
+               AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+                 + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target)
+                 + ${projected}::numeric >= b.monthly_limit
+             ORDER BY CASE b.scope WHEN 'agent' THEN 0 WHEN 'module' THEN 1 ELSE 2 END LIMIT 1) AS scope,
+            (
+              ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')
+              + ludy_kernel.ai_budget_reserved(${ctx.orgId}::uuid, 'org', '*')
+              + ${projected}::numeric
+              >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercial)}
+            ) AS commercial_exhausted`.execute(ctx.trx);
+        const scope = rows[0]?.scope ?? (rows[0]?.commercial_exhausted ? 'org' : null);
+        return scope ? { allowed: false, scope, retryAt } : { allowed: true };
+      }
+      const { rows } = await sql<{ scope: 'org' | 'module' | 'agent' | null }>`
+        SELECT (SELECT b.scope FROM ludy_kernel.budget_policy b
+                WHERE b.org_id = ${ctx.orgId}::uuid
+                  AND (b.hard_stop OR (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid))
+                  AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${module}) OR (b.scope = 'agent' AND b.target = ${agentId}::text))
+                  AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+                    + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target)
+                    + ${projected}::numeric >= b.monthly_limit
+                ORDER BY CASE b.scope WHEN 'agent' THEN 0 WHEN 'module' THEN 1 ELSE 2 END LIMIT 1) AS scope`.execute(ctx.trx);
+      return rows[0]?.scope ? { allowed: false, scope: rows[0].scope, retryAt } : { allowed: true };
+    },
+  });
 
-export const memberVyMeterReserve = defineCommand({
-  name: 'kernel.member_vy.meter.reserve',
-  input: z.strictObject({ feature: z.enum(FEATURE_KEYS), projectedCost: PROJECTED_COST.optional() }),
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: MEMBER_ROLES,
-  handler: async (ctx, input): Promise<AiBudgetReserve> => {
-    const userId = requireUser(ctx);
-    if (!(await mayUseVy(ctx))) throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
-    const module = MEMBER_VY_FEATURES[input.feature].module;
-    // Acquire the per-org AI budget lock before locking the member_vy agent row and reading kill switches so pause/retire and budget checks serialize cleanly.
-    await lockAiBudgetOrg(ctx.trx, ctx.orgId);
-    const agent = await ctx.trx
-      .selectFrom('ludy_kernel.agent')
-      .select(['id', 'status'])
-      .where('org_id', '=', ctx.orgId)
-      .where('kind', '=', 'member_vy')
-      .where('member_user_id', '=', userId)
-      .forShare()
-      .executeTakeFirst();
-    if (!agent || agent.status !== 'active') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
-    const { blocked } = await checkMemberVyKillSwitches(ctx, module, agent.id);
-    if (blocked) {
-      ctx.audit({ feature: input.feature, module, agent: agent.id, allowed: false, scope: blocked.scope });
-      return blocked;
-    }
-    const projected = input.projectedCost === undefined || ZERO_COST.test(input.projectedCost) ? '0' : input.projectedCost;
-    const result = await reserveAiBudget(ctx.trx, {
-      orgId: ctx.orgId,
-      module,
-      agentId: agent.id,
-      actorUserId: userId,
-      feature: input.feature,
-      projectedCost: projected,
-      allowDefaultSeed: false,
-    });
-    ctx.audit({
-      feature: input.feature,
-      module,
-      agent: agent.id,
-      projectedCost: projected,
-      allowed: result.allowed,
-      ...(result.allowed ? { reservationId: result.reservationId } : { scope: result.scope }),
-    });
-    return result;
-  },
-});
+const buildMemberVyMeterReserve = (billingSnapshot?: BillingSnapshotPort) =>
+  defineCommand({
+    name: 'kernel.member_vy.meter.reserve',
+    input: z.strictObject({ feature: z.enum(FEATURE_KEYS), projectedCost: PROJECTED_COST.optional() }),
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: MEMBER_ROLES,
+    handler: async (ctx, input): Promise<AiBudgetReserve> => {
+      const userId = requireUser(ctx);
+      if (!(await mayUseVy(ctx))) throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+      const module = MEMBER_VY_FEATURES[input.feature].module;
+      // Resolve commercial billing snapshot strictly server-side BEFORE acquiring lockAiBudgetOrg.
+      const snapshot = await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId);
+      const commercialBudget = extractCommercialAiBudget(snapshot);
+      // Acquire the per-org AI budget lock before locking the member_vy agent row and reading kill switches so pause/retire and budget checks serialize cleanly.
+      await lockAiBudgetOrg(ctx.trx, ctx.orgId);
+      const agent = await ctx.trx
+        .selectFrom('ludy_kernel.agent')
+        .select(['id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('kind', '=', 'member_vy')
+        .where('member_user_id', '=', userId)
+        .forShare()
+        .executeTakeFirst();
+      if (!agent || agent.status !== 'active') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+      const { blocked } = await checkMemberVyKillSwitches(ctx, module, agent.id);
+      if (blocked) {
+        ctx.audit({ feature: input.feature, module, agent: agent.id, allowed: false, scope: blocked.scope });
+        return blocked;
+      }
+      const projected = input.projectedCost === undefined || ZERO_COST.test(input.projectedCost) ? '0' : input.projectedCost;
+      const result = await reserveAiBudget(ctx.trx, {
+        orgId: ctx.orgId,
+        module,
+        agentId: agent.id,
+        actorUserId: userId,
+        feature: input.feature,
+        projectedCost: projected,
+        allowDefaultSeed: false,
+        commercialBudget,
+        snapshotKind: snapshot.kind,
+      });
+      ctx.audit({
+        feature: input.feature,
+        module,
+        agent: agent.id,
+        projectedCost: projected,
+        allowed: result.allowed,
+        ...(result.allowed ? { reservationId: result.reservationId } : { scope: result.scope }),
+      });
+      return result;
+    },
+  });
 
-export const memberVyMeterRecord = defineCommand({
-  name: 'kernel.member_vy.meter.record',
-  input: z.object({
-    feature: z.enum(FEATURE_KEYS),
-    inputTokens: z.number().int().min(0).max(100_000_000),
-    outputTokens: z.number().int().min(0).max(100_000_000),
-    cost: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/),
-    reservationId: zId.optional(),
-  }),
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: MEMBER_ROLES,
-  handler: async (ctx, input): Promise<{ recorded: boolean }> => {
-    const userId = requireUser(ctx);
-    const agentId = await ownAgent(ctx, userId);
-    if (!agentId) throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
-    const module = MEMBER_VY_FEATURES[input.feature].module;
-    await ctx.trx
-      .insertInto('ludy_kernel.org_usage')
-      .values({ org_id: ctx.orgId, metric: 'ai_cost', amount: input.cost, feature: input.feature, module, agent_id: agentId, input_tokens: input.inputTokens, output_tokens: input.outputTokens })
-      .execute();
-    if (input.reservationId) {
-      await deleteAiBudgetReservation(ctx.trx, ctx.orgId, input.reservationId, { actorUserId: userId, agentId });
-    }
-    ctx.audit({ feature: input.feature, module, agent: agentId, inputTokens: input.inputTokens, outputTokens: input.outputTokens, cost: input.cost });
-    return { recorded: true };
-  },
-});
+const buildMemberVyMeterRecord = (billingSnapshot?: BillingSnapshotPort) =>
+  defineCommand({
+    name: 'kernel.member_vy.meter.record',
+    input: z.object({
+      feature: z.enum(FEATURE_KEYS),
+      inputTokens: z.number().int().min(0).max(100_000_000),
+      outputTokens: z.number().int().min(0).max(100_000_000),
+      cost: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/),
+      reservationId: zId.optional(),
+    }),
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: MEMBER_ROLES,
+    handler: async (ctx, input): Promise<{ recorded: boolean }> => {
+      const userId = requireUser(ctx);
+      const agentId = await ownAgent(ctx, userId);
+      if (!agentId) throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+      const module = MEMBER_VY_FEATURES[input.feature].module;
+      // Resolve commercial billing snapshot strictly server-side BEFORE acquiring lockAiBudgetOrg inside recordAiUsageWithOverage.
+      const commercialBudget = extractCommercialAiBudget(await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId));
+      await recordAiUsageWithOverage(ctx.trx, {
+        orgId: ctx.orgId,
+        feature: input.feature,
+        module,
+        agentId,
+        inputTokens: input.inputTokens,
+        outputTokens: input.outputTokens,
+        cost: input.cost,
+        reservationId: input.reservationId,
+        reservationScope: input.reservationId ? { actorUserId: userId, agentId } : undefined,
+        commercialBudget,
+      });
+      ctx.audit({ feature: input.feature, module, agent: agentId, inputTokens: input.inputTokens, outputTokens: input.outputTokens, cost: input.cost });
+      return { recorded: true };
+    },
+  });
 
 export const memberVyMeterRelease = defineCommand({
   name: 'kernel.member_vy.meter.release',
@@ -1089,29 +1230,53 @@ export const memberVyRunFinish = defineCommand({
 // and the agent are the run's own, from the sealed context and never from the input, so a call cannot name another target to dodge a budget. A missing or zero projection is the
 // entry's check alone. The sum is decimal arithmetic in the database (numeric), never a JS number. A refusal is the entry's own code, BUDGET_EXHAUSTED, naming the scope as meter.check does.
 
-export const memberVyRunCheck = defineQuery({
-  name: 'kernel.member_vy.run.check',
-  input: z.object({ projectedCost: PROJECTED_COST.optional() }),
-  access: MEMBER_ROLES,
-  memberVy: { reads: [] },
-  handler: async (ctx: QueryContext, input): Promise<{ ok: true }> => {
-    const projected = input.projectedCost;
-    if (projected === undefined || ZERO_COST.test(projected)) return { ok: true };
-    if (!ctx.memberVy) throw new DomainError('FORBIDDEN', 403, 'Chỉ lượt chạy nền của Vy mới kiểm tra được chi phí dự kiến', { rule: 'member_vy_context' });
-    const { module, agentId } = ctx.memberVy;
-    const { rows } = await sql<{ scope: 'org' | 'module' | 'agent' | null }>`
-      SELECT (SELECT b.scope FROM ludy_kernel.budget_policy b
-              WHERE b.org_id = ${ctx.orgId}::uuid AND b.hard_stop
-                AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${module}) OR (b.scope = 'agent' AND b.target = ${agentId}::text))
-                AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
-                  + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target)
-                  + ${projected}::numeric >= b.monthly_limit
-              ORDER BY CASE b.scope WHEN 'agent' THEN 0 WHEN 'module' THEN 1 ELSE 2 END LIMIT 1) AS scope`.execute(ctx.trx);
-    const scope = rows[0]?.scope;
-    if (scope) throw new DomainError('BUDGET_EXHAUSTED', 422, 'Vy đã hết ngân sách tháng này', { scope });
-    return { ok: true };
-  },
-});
+const buildMemberVyRunCheck = (billingSnapshot?: BillingSnapshotPort) =>
+  defineQuery({
+    name: 'kernel.member_vy.run.check',
+    input: z.object({ projectedCost: PROJECTED_COST.optional() }),
+    access: MEMBER_ROLES,
+    memberVy: { reads: [] },
+    handler: async (ctx: QueryContext, input): Promise<{ ok: true }> => {
+      const commercial = extractCommercialAiBudget(await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId));
+      const projected = input.projectedCost === undefined || ZERO_COST.test(input.projectedCost) ? '0' : input.projectedCost;
+      if (commercial === null && projected === '0') return { ok: true };
+      if (!ctx.memberVy) throw new DomainError('FORBIDDEN', 403, 'Chỉ lượt chạy nền của Vy mới kiểm tra được chi phí dự kiến', { rule: 'member_vy_context' });
+      const { module, agentId } = ctx.memberVy;
+      if (commercial !== null) {
+        const { rows } = await sql<{ scope: 'org' | 'module' | 'agent' | null; commercial_exhausted: boolean }>`
+          SELECT
+            (SELECT b.scope FROM ludy_kernel.budget_policy b
+             WHERE b.org_id = ${ctx.orgId}::uuid AND b.hard_stop
+               AND NOT (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid)
+               AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${module}) OR (b.scope = 'agent' AND b.target = ${agentId}::text))
+               AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+                 + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target)
+                 + ${projected}::numeric >= b.monthly_limit
+             ORDER BY CASE b.scope WHEN 'agent' THEN 0 WHEN 'module' THEN 1 ELSE 2 END LIMIT 1) AS scope,
+            (
+              ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')
+              + ludy_kernel.ai_budget_reserved(${ctx.orgId}::uuid, 'org', '*')
+              + ${projected}::numeric
+              >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercial)}
+            ) AS commercial_exhausted`.execute(ctx.trx);
+        const scope = rows[0]?.scope ?? (rows[0]?.commercial_exhausted ? 'org' : null);
+        if (scope) throw new DomainError('BUDGET_EXHAUSTED', 422, 'Vy đã hết ngân sách tháng này', { scope });
+        return { ok: true };
+      }
+      const { rows } = await sql<{ scope: 'org' | 'module' | 'agent' | null }>`
+        SELECT (SELECT b.scope FROM ludy_kernel.budget_policy b
+                WHERE b.org_id = ${ctx.orgId}::uuid
+                  AND (b.hard_stop OR (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid))
+                  AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${module}) OR (b.scope = 'agent' AND b.target = ${agentId}::text))
+                  AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+                    + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target)
+                    + ${projected}::numeric >= b.monthly_limit
+                ORDER BY CASE b.scope WHEN 'agent' THEN 0 WHEN 'module' THEN 1 ELSE 2 END LIMIT 1) AS scope`.execute(ctx.trx);
+      const scope = rows[0]?.scope;
+      if (scope) throw new DomainError('BUDGET_EXHAUSTED', 422, 'Vy đã hết ngân sách tháng này', { scope });
+      return { ok: true };
+    },
+  });
 
 // The pieces of the recorder's own recording that are going on now, for the recorder's own live notes run (ADR-0052 L4a, #3110). The same shape and the same rules as the
 // finished audio below: the database function ludy_meetings.live_for_member_vy is the gate (this run's own context, the meeting its result row names, the run's member the
@@ -1395,5 +1560,35 @@ export const memberVySubjectResultsDrop = defineCommand({
   },
 });
 
-export const memberVyCommands = [memberVyRunStart, memberVyRunStartDaily, memberVyRunCancel, memberVyResultStore, memberVyMemorySave, memberVyMemoryDelete, memberVyMeterReserve, memberVyMeterRecord, memberVyMeterRelease, memberVyRunFinish, memberVyMeetingAudioOpen, memberVyResultsExpire, memberVyMemberDataPurge, memberVySubjectResultsDrop];
-export const memberVyQueries = [memberVyResultGet, memberVyMemoryList, memberVyMeterCheck, memberVyRunCheck, memberVyRunLive, memberVyRunLatest];
+export function buildMemberVyCommands(options?: { billingSnapshot?: BillingSnapshotPort | undefined }) {
+  const snap = options?.billingSnapshot;
+  return [
+    buildMemberVyRunStart(snap),
+    buildMemberVyRunStartDaily(snap),
+    memberVyRunCancel,
+    memberVyResultStore,
+    memberVyMemorySave,
+    memberVyMemoryDelete,
+    buildMemberVyMeterReserve(snap),
+    buildMemberVyMeterRecord(snap),
+    memberVyMeterRelease,
+    memberVyRunFinish,
+    memberVyMeetingAudioOpen,
+    memberVyResultsExpire,
+    memberVyMemberDataPurge,
+    memberVySubjectResultsDrop,
+  ];
+}
+
+export function buildMemberVyQueries(options?: { billingSnapshot?: BillingSnapshotPort | undefined }) {
+  const snap = options?.billingSnapshot;
+  return [
+    memberVyResultGet,
+    memberVyMemoryList,
+    buildMemberVyMeterCheck(snap),
+    buildMemberVyRunCheck(snap),
+    memberVyRunLive,
+    memberVyRunLatest,
+  ];
+}
+
