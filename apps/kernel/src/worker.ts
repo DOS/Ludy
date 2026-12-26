@@ -18,7 +18,7 @@ import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } f
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isLiveTingeeDisbursementEnabled, isMisaChannelProvider, isSandboxDisbursementEnabled, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
-import { VN_BANKS, VN_BANK_BINS, bankByCode, searchBanks } from '@ludy/l10n-vn';
+import { VN_BANKS, VN_BANK_BINS, bankByCode } from '@ludy/l10n-vn';
 import type { PaymentDisbursementProvider } from '@ludy/payment-disbursement';
 import { DISBURSEMENT_HOOK_CLAIM_LIMIT, type DisbursementHookClaimedNotice } from './payment-disbursement-webhook.ts';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
@@ -1090,10 +1090,6 @@ export function resolveCanonicalTingeeBankCode(rawBankName: string): string | nu
     }
   }
 
-  const hits = searchBanks(trimmed);
-  if (hits.length === 1 && Object.hasOwn(VN_BANK_BINS, hits[0]!.code)) {
-    return hits[0]!.code;
-  }
   return null;
 }
 

@@ -43,8 +43,10 @@ describe('resolveCanonicalTingeeBankCode (Fix 4)', () => {
     expect(resolveCanonicalTingeeBankCode('Techcombank')).toBe('TCB');
     expect(resolveCanonicalTingeeBankCode('ACB')).toBe('ACB');
     expect(resolveCanonicalTingeeBankCode('Ngân hàng Thương mại cổ phần Á Châu')).toBe('ACB');
-    // Unverified BIN (CIMB has SBV/VietQR conflict) or ambiguous/unknown names fail closed.
+    // Unverified BIN (CIMB has SBV/VietQR conflict), missing real banks (VietBank), or ambiguous/unknown names fail closed.
     expect(resolveCanonicalTingeeBankCode('CIMB')).toBeNull();
+    expect(resolveCanonicalTingeeBankCode('VietBank')).toBeNull();
+    expect(resolveCanonicalTingeeBankCode('Ngân hàng Thương mại cổ phần Việt Nam Thương Tín')).toBeNull();
     expect(resolveCanonicalTingeeBankCode('Bank')).toBeNull();
     expect(resolveCanonicalTingeeBankCode('Unknown Bank XYZ')).toBeNull();
     expect(resolveCanonicalTingeeBankCode('   ')).toBeNull();

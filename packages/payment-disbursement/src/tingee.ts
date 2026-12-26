@@ -176,6 +176,9 @@ async function readBoundedResponse(response: Response): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+const validIsoDate = (raw: unknown): string | undefined =>
+  typeof raw === 'string' && !Number.isNaN(Date.parse(raw)) ? raw : undefined;
+
 function mapProviderStatus(raw: unknown): 'pending' | 'submitted' | 'succeeded' | 'failed' | 'ambiguous' {
   const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (normalized === 'succeeded' || normalized === 'success' || normalized === 'completed') return 'succeeded';
@@ -298,7 +301,7 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
             idempotencyKey: item.idempotencyKey,
             status: mapped === 'pending' ? 'submitted' : mapped,
             providerTxId,
-            settledAt: typeof data?.settledAt === 'string' ? data.settledAt : undefined,
+            settledAt: validIsoDate(data?.settledAt),
           });
         } catch {
           // Timeouts, resets, and unknown network failures after transmission MUST become ambiguous, never blind retry.
@@ -346,7 +349,7 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
         status: mapProviderStatus(data?.status),
         providerTxId,
         providerCode: typeof data?.providerCode === 'string' ? sanitizeProviderCode(data.providerCode) : undefined,
-        settledAt: typeof data?.settledAt === 'string' ? data.settledAt : undefined,
+        settledAt: validIsoDate(data?.settledAt),
       };
     },
 

@@ -22,6 +22,7 @@ import {
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
+import { lockFxPartyBalance } from './fx-settlement.ts';
 import { namedPaymentsByDocument } from './named-receipts.ts';
 const VOUCHER_COMMAND = 'finance.voucher.record';
 import { HOLDER_PLACE, NUMBER_PLACE, supplierSubject } from './supplier-bank-account.ts';
@@ -239,8 +240,9 @@ async function hasSufficientOpenApBalance(
   }
 
   // Verify net AP control ledger balance (331 / international AP) per (legalEntityId, keptPartyId)
-  // minus any other live disbursement items for that supplier whose voucher is not yet posted,
-  // so plain manual 331 vouchers and concurrent multi-batch payouts cannot overpay a supplier.
+  // minus any other live disbursement items for that supplier whose voucher is not yet posted
+  // (capped per item at its invoice's remaining open amount so an item settled via a separate
+  // manual allocated voucher is never subtracted twice).
   for (const group of batchByParty.values()) {
     const apPrefix = apPrefixByEntity.get(group.legalEntityId) ?? '331';
     const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${group.keptPartyId}::uuid OR pg.duplicate_of = ${group.keptPartyId}::uuid)`;
@@ -252,11 +254,17 @@ async function hasSufficientOpenApBalance(
         AND ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)}
         AND l.party_id IN (${partyGroupIdsSql})
     `.execute(ctx.trx);
-    const { rows: unpostedRows } = await sql<{ unposted: string }>`
-      SELECT coalesce(pg_catalog.sum(i.amount), 0)::text AS unposted
+    const { rows: unpostedItems } = await sql<{
+      purchase_document_id: string;
+      amount: string;
+      doc_total: string;
+    }>`
+      SELECT i.purchase_document_id, i.amount::text AS amount, d.total::text AS doc_total
       FROM ludy_finance.disbursement_batch_item i
       JOIN ludy_finance.supplier_payment sp
         ON sp.org_id = i.org_id AND sp.id = i.supplier_payment_id
+      JOIN ludy_finance.purchase_document d
+        ON d.org_id = i.org_id AND d.id = i.purchase_document_id
       WHERE i.org_id = ${ctx.orgId}::uuid
         AND i.legal_entity_id = ${group.legalEntityId}::uuid
         AND sp.party_id IN (${partyGroupIdsSql})
@@ -269,11 +277,38 @@ async function hasSufficientOpenApBalance(
             AND cv.proposal_id = i.voucher_proposal_id
         )
     `.execute(ctx.trx);
-    const availableBalance = money(balRows[0]?.balance ?? '0').minus(money(unpostedRows[0]?.unposted ?? '0'));
+    let otherUnposted = money('0');
+    if (unpostedItems.length > 0) {
+      const otherDocIds = [...new Set(unpostedItems.map((u) => u.purchase_document_id.toLowerCase()))];
+      const otherNamedPaid = await namedPaymentsByDocument(ctx, otherDocIds, undefined, apPrefix);
+      for (const u of unpostedItems) {
+        const paid = otherNamedPaid.get(u.purchase_document_id.toLowerCase()) ?? money('0');
+        const remainingOpen = Decimal.max(money('0'), money(u.doc_total).minus(paid));
+        otherUnposted = otherUnposted.plus(Decimal.min(money(u.amount), remainingOpen));
+      }
+    }
+    const availableBalance = money(balRows[0]?.balance ?? '0').minus(otherUnposted);
     if (availableBalance.lt(group.total)) return false;
   }
 
   return true;
+}
+
+async function lockPartyApBalancesForPayments(
+  ctx: CommandContext,
+  paymentIds: readonly string[],
+): Promise<void> {
+  if (paymentIds.length === 0) return;
+  const { rows } = await sql<{ legal_entity_id: string; kept_party_id: string }>`
+    SELECT DISTINCT p.legal_entity_id, coalesce(pa.duplicate_of, pa.id) AS kept_party_id
+    FROM ludy_finance.supplier_payment p
+    JOIN ludy_kernel.party pa ON pa.org_id = p.org_id AND pa.id = p.party_id
+    WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY(${paymentIds}::uuid[])
+    ORDER BY p.legal_entity_id ASC, kept_party_id ASC
+  `.execute(ctx.trx);
+  for (const r of rows) {
+    await lockFxPartyBalance(ctx, r.legal_entity_id, 'purchase', r.kept_party_id);
+  }
 }
 
 async function lockAndVerifyPaymentsForDisbursement(
@@ -284,6 +319,10 @@ async function lockAndVerifyPaymentsForDisbursement(
   if (ids.length === 0) {
     throw new DomainError('DISBURSEMENT_EMPTY', 422, 'Cần chọn ít nhất một khoản chi nhà cung cấp');
   }
+
+  // Acquire party AP locks in sorted (legal_entity_id, kept_party_id) order BEFORE supplier_payment row locks
+  // to match cash-voucher.ts lock ordering and serialize AP balance reads with concurrent manual vouchers.
+  await lockPartyApBalancesForPayments(ctx, ids);
 
   // Acquire the deterministic ascending-id row lock FIRST in its own statement so READ COMMITTED snapshots
   // always observe concurrent bank_file.export / approve_dispatch commits cleanly.
@@ -800,6 +839,8 @@ export const disbursementBatchMarkSubmitting = defineCommand({
     // P1 TOCTOU guard: re-verify every linked supplier_payment, pinned bank account hash, 24h hold,
     // non-voided purchase document, and frozen proposal amount under FOR UPDATE OF p before submitting.
     const paymentIds = [...new Set(items.map((i) => i.supplier_payment_id))].sort();
+    // Serialize with concurrent manual voucher posting in cash-voucher.ts lock order (party lock before supplier_payment).
+    await lockPartyApBalancesForPayments(ctx, paymentIds);
     const { rows: guardRows } = await sql<{
       id: string;
       status: string;
