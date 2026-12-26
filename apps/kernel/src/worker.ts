@@ -1251,14 +1251,16 @@ export async function relayDisbursementHookNotices(
       const claimed = await deps.workerDb.transaction().execute(async (trx) => {
         const { rows } = await sql<DisbursementHookClaimedNotice>`
           SELECT org_id, hook_id, generation, connection_id, provider, request_id, notice_timestamp, signature, body, received_at
-          FROM ludy_finance.disbursement_hook_claim(1::int)
+          FROM ludy_finance.disbursement_hook_claim_v2(1::int)
         `.execute(trx);
         const notice = rows[0];
         if (!notice) return false;
         failed.notice = { orgId: notice.org_id, hookId: notice.hook_id, requestId: notice.request_id };
 
         const provider = deps.providers[notice.provider];
-        if (!provider) return true;
+        if (!provider) {
+          throw new Error('disbursement provider unavailable');
+        }
 
         let secret = '';
         if (notice.provider === 'disbursement_tingee') {
@@ -1338,7 +1340,7 @@ export async function pollDisbursementInFlightItems(
     item_status: string;
   }>`
     SELECT org_id, batch_id, idempotency_key, provider, item_status
-    FROM ludy_finance.disbursement_in_flight_items(${limit}::int)
+    FROM ludy_finance.disbursement_in_flight_items_v2(${limit}::int)
   `.execute(deps.workerDb);
 
   const touchPolled = async (orgId: string, idempotencyKey: string): Promise<void> => {

@@ -1473,8 +1473,6 @@ export const disbursementDispatchContext = defineQuery({
   name: 'finance.disbursement.dispatch_context',
   input: z.strictObject({ batchId: zUuid }),
   access: SYSTEM_ONLY,
-  sensitive: true,
-  auditDetail: () => ({ kind: 'finance_disbursement_dispatch' }),
   handler: async (ctx, input) => {
     const { rows: batchRows } = await sql<{
       id: string;

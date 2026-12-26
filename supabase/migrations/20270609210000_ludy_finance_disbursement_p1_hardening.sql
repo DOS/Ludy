@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Harden Tingee supplier disbursement in-flight polling fairness, voucher-proposal retry, and last_polled_at rotation (Refs #13071, #12946).
--- Idempotent forward migration; never edits previously applied migrations.
+-- Harden Tingee supplier disbursement in-flight polling fairness, voucher-proposal retry, webhook retry isolation, and last_polled_at rotation (Refs #13071, #12946).
+-- Idempotent forward migration; preserves earlier function return signatures so re-applying 20270609100000 stays 100% idempotent.
 SET LOCAL lock_timeout = '2s';
 
 -- ============================================================================
@@ -15,12 +15,42 @@ CREATE INDEX IF NOT EXISTS disbursement_batch_item_in_flight_poll_idx
      OR (status = 'succeeded' AND voucher_proposal_id IS NULL AND provider_code IS DISTINCT FROM 'MANUAL_RECONCILE_REQUIRED');
 
 -- ============================================================================
--- 2. Fair cross-org in-flight polling definer (excludes AMOUNT_MISMATCH,
---    includes succeeded items missing voucher_proposal_id, round-robin by org)
+-- 2. Fair cross-org in-flight polling definers:
+--    - Keep disbursement_in_flight_items(integer) with its original 4-column
+--      return signature (upgraded with fairness & AMOUNT_MISMATCH exclusion)
+--      so re-applying 20270609100000 never hits 42P13.
+--    - Add disbursement_in_flight_items_v2(integer) returning item_status for
+--      the worker to skip provider HTTP polling on already-succeeded items
+--      missing voucher_proposal_id.
 -- ============================================================================
--- ludy:contract adr=0039
-DROP FUNCTION IF EXISTS ludy_finance.disbursement_in_flight_items(integer);
-CREATE FUNCTION ludy_finance.disbursement_in_flight_items(p_limit integer)
+CREATE OR REPLACE FUNCTION ludy_finance.disbursement_in_flight_items(p_limit integer)
+RETURNS TABLE (org_id uuid, batch_id uuid, idempotency_key text, provider text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  WITH eligible AS (
+    SELECT i.org_id,
+           i.batch_id,
+           i.idempotency_key,
+           b.provider,
+           COALESCE(i.last_polled_at, i.updated_at) AS poll_ts,
+           ROW_NUMBER() OVER (
+             PARTITION BY i.org_id
+             ORDER BY COALESCE(i.last_polled_at, i.updated_at) ASC, i.id ASC
+           ) AS org_rank
+    FROM ludy_finance.disbursement_batch_item i
+    JOIN ludy_finance.disbursement_batch b ON b.org_id = i.org_id AND b.id = i.batch_id
+    JOIN ludy_kernel.tenant t ON t.org_id = i.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance')
+    WHERE (
+      (i.status IN ('submitted', 'ambiguous') AND i.provider_code IS DISTINCT FROM 'AMOUNT_MISMATCH')
+      OR (i.status = 'succeeded' AND i.voucher_proposal_id IS NULL AND i.provider_code IS DISTINCT FROM 'MANUAL_RECONCILE_REQUIRED')
+    )
+  )
+  SELECT e.org_id, e.batch_id, e.idempotency_key, e.provider
+  FROM eligible e
+  ORDER BY e.org_rank ASC, e.poll_ts ASC
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200)
+$$;
+
+CREATE OR REPLACE FUNCTION ludy_finance.disbursement_in_flight_items_v2(p_limit integer)
 RETURNS TABLE (org_id uuid, batch_id uuid, idempotency_key text, provider text, item_status text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH eligible AS (
@@ -60,42 +90,16 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND idempotency_key = p_idempotency_key
 $$;
 
-REVOKE ALL ON FUNCTION
-  ludy_finance.disbursement_in_flight_items(integer),
-  ludy_finance.disbursement_item_touch_polled(uuid, text)
-FROM PUBLIC;
-DO $$
-DECLARE
-  v_role text;
-BEGIN
-  FOR v_role IN
-    SELECT rolname FROM pg_catalog.pg_roles
-    WHERE (rolname LIKE 'ludy\_%' OR rolname LIKE 'crove\_%') AND rolname <> current_user
-  LOOP
-    EXECUTE pg_catalog.format(
-      'REVOKE ALL ON FUNCTION
-        ludy_finance.disbursement_in_flight_items(integer),
-        ludy_finance.disbursement_item_touch_polled(uuid, text)
-      FROM %I', v_role);
-  END LOOP;
-END $$;
-GRANT EXECUTE ON FUNCTION
-  ludy_finance.disbursement_in_flight_items(integer),
-  ludy_finance.disbursement_item_touch_polled(uuid, text)
-TO ludy_worker;
-
 -- ============================================================================
 -- 4. Webhook notice retry isolation (next_attempt_at / attempt_count) and
---    eligible-only claim returning received_at so orphaned or failing notices
---    never block other orgs or falsely trigger replay-window rejection on retry
+--    eligible-only claim_v2 returning received_at (preserving v1 signature
+--    for idempotency of 20270609100000)
 -- ============================================================================
 ALTER TABLE ludy_finance.disbursement_webhook_notice
   ADD COLUMN IF NOT EXISTS next_attempt_at timestamptz,
   ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0);
 
--- ludy:contract adr=0039
-DROP FUNCTION IF EXISTS ludy_finance.disbursement_hook_claim(integer);
-CREATE FUNCTION ludy_finance.disbursement_hook_claim(p_limit integer)
+CREATE OR REPLACE FUNCTION ludy_finance.disbursement_hook_claim_v2(p_limit integer)
 RETURNS TABLE (
   org_id uuid,
   hook_id uuid,
@@ -174,7 +178,10 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 REVOKE ALL ON FUNCTION
-  ludy_finance.disbursement_hook_claim(integer),
+  ludy_finance.disbursement_in_flight_items(integer),
+  ludy_finance.disbursement_in_flight_items_v2(integer),
+  ludy_finance.disbursement_item_touch_polled(uuid, text),
+  ludy_finance.disbursement_hook_claim_v2(integer),
   ludy_finance.disbursement_hook_defer(uuid, uuid, text)
 FROM PUBLIC;
 DO $$
@@ -187,12 +194,18 @@ BEGIN
   LOOP
     EXECUTE pg_catalog.format(
       'REVOKE ALL ON FUNCTION
-        ludy_finance.disbursement_hook_claim(integer),
+        ludy_finance.disbursement_in_flight_items(integer),
+        ludy_finance.disbursement_in_flight_items_v2(integer),
+        ludy_finance.disbursement_item_touch_polled(uuid, text),
+        ludy_finance.disbursement_hook_claim_v2(integer),
         ludy_finance.disbursement_hook_defer(uuid, uuid, text)
       FROM %I', v_role);
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION
-  ludy_finance.disbursement_hook_claim(integer),
+  ludy_finance.disbursement_in_flight_items(integer),
+  ludy_finance.disbursement_in_flight_items_v2(integer),
+  ludy_finance.disbursement_item_touch_polled(uuid, text),
+  ludy_finance.disbursement_hook_claim_v2(integer),
   ludy_finance.disbursement_hook_defer(uuid, uuid, text)
 TO ludy_worker;

@@ -435,9 +435,9 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     const connectionId = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status)
-         VALUES ($1, $2, 'disbursement_sandbox', 'sbx-acct-1', 'Sandbox Disb', 'active')`,
-        [org.orgId, connectionId],
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1, $2, 'disbursement_sandbox', 'sbx-acct-1', 'Sandbox Disb', 'active', $3)`,
+        [org.orgId, connectionId, owner],
       ),
     );
     const hookSet = (await rt.execute(
@@ -690,8 +690,8 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
           [orgA.orgId, extraDoc, orgASupplier.legalEntityId, orgASupplier.supplierId, `HD-STUCK-${idx}`],
         );
         await c.query(
-          `INSERT INTO ludy_finance.supplier_payment (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, amount, currency, status, number_hash, hash_key_id, proposal_id)
-           SELECT org_id, $2, legal_entity_id, party_id, $3, bank_account_id, amount, currency, status, number_hash, hash_key_id, $4
+          `INSERT INTO ludy_finance.supplier_payment (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, amount, currency, status, number_hash, hash_key_id, proposal_id, approver_step_up_at)
+           SELECT org_id, $2, legal_entity_id, party_id, $3, bank_account_id, amount, currency, status, number_hash, hash_key_id, $4, approver_step_up_at
            FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $5`,
           [orgA.orgId, extraPay, extraDoc, extraProp, orgASupplier.paymentId],
         );
@@ -714,7 +714,7 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       item_status: string;
     }>`
       SELECT org_id, idempotency_key, item_status
-      FROM ludy_finance.disbursement_in_flight_items(50)
+      FROM ludy_finance.disbursement_in_flight_items_v2(50)
     `.execute(workerDb);
 
     expect(polledWindow.some((r) => r.idempotency_key === mismatchKey)).toBe(false);
