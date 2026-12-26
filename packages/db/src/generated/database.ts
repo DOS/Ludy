@@ -559,6 +559,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_deliverable_proof': ProjectsProjectDeliverableProofTable;
   'ludy_projects.project_deliverable_proof_pin': ProjectsProjectDeliverableProofPinTable;
   'ludy_projects.project_deliverable_proof_revision': ProjectsProjectDeliverableProofRevisionTable;
+  'ludy_projects.project_drawing_revisions': ProjectsProjectDrawingRevisionsTable;
+  'ludy_projects.project_drawings': ProjectsProjectDrawingsTable;
   'ludy_projects.project_equipment_assets': ProjectsProjectEquipmentAssetsTable;
   'ludy_projects.project_equipment_checkouts': ProjectsProjectEquipmentCheckoutsTable;
   'ludy_projects.project_equipment_photos': ProjectsProjectEquipmentPhotosTable;
@@ -10503,6 +10505,48 @@ export interface ProjectsProjectDeliverableProofTable {
   tainted: Generated<boolean>;
   archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_drawing_revisions */
+export interface ProjectsProjectDrawingRevisionsTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  drawing_id: string;
+  revision_code: string;
+  status: Generated<string>;
+  is_current: Generated<boolean>;
+  storage_key: string;
+  filename: string;
+  mime_type: string;
+  byte_size: number;
+  sha256: string;
+  change_summary: Generated<string>;
+  review_note: Generated<string>;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  superseded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_drawings */
+export interface ProjectsProjectDrawingsTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  drawing_number: string;
+  title: string;
+  discipline: Generated<string>;
+  sheet_size: Generated<string>;
+  scale_label: Generated<string>;
+  description: Generated<string>;
+  status: Generated<string>;
+  portal_visible: Generated<boolean>;
+  created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

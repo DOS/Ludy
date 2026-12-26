@@ -101,6 +101,11 @@ import {
   PROJECT_HANDOVER_CLIENT_NAME_MAX,
   PROJECT_HANDOVER_SCOPE_SUMMARY_MAX,
   PROJECT_HANDOVER_TITLE_MAX,
+  PROJECT_DRAWING_DESCRIPTION_MAX,
+  PROJECT_DRAWING_REVISION_CHANGE_SUMMARY_MAX,
+  PROJECT_DRAWING_REVISION_FILENAME_MAX,
+  PROJECT_DRAWING_REVISION_REVIEW_NOTE_MAX,
+  PROJECT_DRAWING_TITLE_MAX,
   PROJECT_EQUIPMENT_ASSET_NAME_MAX,
   PROJECT_EQUIPMENT_ASSET_NOTES_MAX,
   PROJECT_EQUIPMENT_ASSET_SERIAL_MAX,
@@ -2468,6 +2473,31 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Filename on a project equipment condition verification photo (#12912) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_drawings.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title on a project drawing register entry (#13028) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_drawings.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Description on a project drawing register entry (#13028) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_drawing_revisions.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Filename on a project drawing revision (#13028) which may mention a person; draft and in_review revisions are redacted in place while approved_ifc and superseded revisions remain immutable until org purge',
+  },
+  'ludy_projects.project_drawing_revisions.change_summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Change summary on a project drawing revision (#13028) which may mention a person; draft and in_review revisions are redacted in place while approved_ifc and superseded revisions remain immutable until org purge',
+  },
+  'ludy_projects.project_drawing_revisions.review_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal review note on a project drawing revision (#13028) which may mention a person; draft and in_review revisions are redacted in place while approved_ifc and superseded revisions remain immutable until org purge',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -6654,6 +6684,11 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_equipment_checkouts.return_note',
   'ludy_projects.project_equipment_photos.caption',
   'ludy_projects.project_equipment_photos.filename',
+  'ludy_projects.project_drawings.title',
+  'ludy_projects.project_drawings.description',
+  'ludy_projects.project_drawing_revisions.filename',
+  'ludy_projects.project_drawing_revisions.change_summary',
+  'ludy_projects.project_drawing_revisions.review_note',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -11263,6 +11298,85 @@ export const personalDataErase = defineCommand({
                    ${freeTextMatch(probe, sql.ref('o.filename'))} AS filename`.execute(ctx.trx);
       add('ludy_projects.project_equipment_photos.caption', equipPhotoRows.filter((r) => r.caption).length);
       add('ludy_projects.project_equipment_photos.filename', equipPhotoRows.filter((r) => r.filename).length);
+
+      const drawingTitleMatch = freeTextMatch(probe, sql.ref('pd.title'));
+      const drawingDescMatch = freeTextMatch(probe, sql.ref('pd.description'));
+      const { rows: drawingRows } = await sql<{
+        title: boolean;
+        description: boolean;
+      }>`
+        UPDATE ludy_projects.project_drawings pd
+           SET title = CASE
+                         WHEN ${drawingTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pd.title'), REDACTED_MARK)}, ${PROJECT_DRAWING_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE pd.title
+                       END,
+               description = CASE
+                               WHEN ${drawingDescMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pd.description'), REDACTED_MARK)}, ${PROJECT_DRAWING_DESCRIPTION_MAX}::int)
+                               ELSE pd.description
+                             END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_drawings o
+         WHERE o.org_id = pd.org_id AND o.id = pd.id AND pd.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${drawingTitleMatch}
+             OR ${drawingDescMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   ${freeTextMatch(probe, sql.ref('o.description'))} AS description`.execute(ctx.trx);
+      add('ludy_projects.project_drawings.title', drawingRows.filter((r) => r.title).length);
+      add('ludy_projects.project_drawings.description', drawingRows.filter((r) => r.description).length);
+
+      // Approved IFC and superseded drawing revisions are strictly immutable per DB trigger
+      // project_drawing_revisions_immutable (#13028), so in-place redaction skips them (removed on org purge).
+      const drawingRevFilenameMatch = freeTextMatch(probe, sql.ref('pdr.filename'));
+      const drawingRevSummaryMatch = freeTextMatch(probe, sql.ref('pdr.change_summary'));
+      const drawingRevNoteMatch = freeTextMatch(probe, sql.ref('pdr.review_note'));
+      const { rows: drawingRevRows } = await sql<{
+        filename: boolean;
+        change_summary: boolean;
+        review_note: boolean;
+      }>`
+        UPDATE ludy_projects.project_drawing_revisions pdr
+           SET filename = CASE
+                            WHEN ${drawingRevFilenameMatch}
+                              THEN COALESCE(
+                                NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdr.filename'), REDACTED_MARK)}, ${PROJECT_DRAWING_REVISION_FILENAME_MAX}::int)), ''),
+                                ${REDACTED_MARK}
+                              )
+                            ELSE pdr.filename
+                          END,
+               change_summary = CASE
+                                  WHEN ${drawingRevSummaryMatch}
+                                    THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pdr.change_summary'), REDACTED_MARK)}, ${PROJECT_DRAWING_REVISION_CHANGE_SUMMARY_MAX}::int)
+                                  ELSE pdr.change_summary
+                                END,
+               review_note = CASE
+                               WHEN ${drawingRevNoteMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pdr.review_note'), REDACTED_MARK)}, ${PROJECT_DRAWING_REVISION_REVIEW_NOTE_MAX}::int)
+                               ELSE pdr.review_note
+                             END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_drawing_revisions o
+         WHERE o.org_id = pdr.org_id
+           AND o.id = pdr.id
+           AND pdr.org_id = ${ctx.orgId}::uuid
+           AND pdr.status NOT IN ('approved_ifc', 'superseded')
+           AND (
+             ${drawingRevFilenameMatch}
+             OR ${drawingRevSummaryMatch}
+             OR ${drawingRevNoteMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.filename'))} AS filename,
+                   ${freeTextMatch(probe, sql.ref('o.change_summary'))} AS change_summary,
+                   ${freeTextMatch(probe, sql.ref('o.review_note'))} AS review_note`.execute(ctx.trx);
+      add('ludy_projects.project_drawing_revisions.filename', drawingRevRows.filter((r) => r.filename).length);
+      add('ludy_projects.project_drawing_revisions.change_summary', drawingRevRows.filter((r) => r.change_summary).length);
+      add('ludy_projects.project_drawing_revisions.review_note', drawingRevRows.filter((r) => r.review_note).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));

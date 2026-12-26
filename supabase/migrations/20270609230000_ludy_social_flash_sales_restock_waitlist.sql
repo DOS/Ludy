@@ -14,7 +14,7 @@
 --      pricing inside `[flash_starts_at, flash_ends_at]`.
 --   5. Creates `ludy_app`-only `SECURITY DEFINER` RPC `ludy_social.landing_page_restock_waitlist_join(text, jsonb)`
 --      enforcing `org_app_on(social)` and `org_app_on(crm)`, sold-out check, PDPL consent, and idempotent opaque output.
---   6. Restates `ludy_kernel.org_purge(integer)` verbatim from `20270609210000_ludy_kernel_conversation_comment_automation.sql` adding
+--   6. Restates `ludy_kernel.org_purge(integer)` verbatim from `20270609230000_ludy_projects_drawing_revisions.sql` adding
 --      `'ludy_crm.restock_waitlist'` ahead of `v_social` and `ludy_kernel.party`.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -1584,7 +1584,7 @@ GRANT EXECUTE ON FUNCTION ludy_social.landing_page_restock_waitlist_join(text, j
 -- ============================================================================
 -- 8. Restate ludy_kernel.org_purge(integer) verbatim adding ludy_crm.restock_waitlist
 -- ============================================================================
--- migration-lint: cross-module #12849 org_purge restates the full cross-module table list from 20270609210000_ludy_kernel_conversation_comment_automation.sql verbatim, adding ludy_crm.restock_waitlist ahead of ludy_social.landing_page_catalog_item and ludy_kernel.party
+-- migration-lint: cross-module #12849 org_purge restates the full cross-module table list from 20270609230000_ludy_projects_drawing_revisions.sql verbatim, adding ludy_crm.restock_waitlist ahead of ludy_social.landing_page_catalog_item and ludy_kernel.party
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1651,6 +1651,7 @@ DECLARE
     'ludy_finance.ad_invoice_posting', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
+    'ludy_projects.project_drawing_revisions', 'ludy_projects.project_drawings',
     'ludy_projects.project_equipment_photos', 'ludy_projects.project_equipment_checkouts', 'ludy_projects.project_equipment_assets',
     'ludy_projects.project_punch_item_photos', 'ludy_projects.project_punch_items', 'ludy_projects.project_handovers',
     'ludy_projects.project_material_receipt',
@@ -2103,6 +2104,9 @@ BEGIN
       UNION
       SELECT pep.storage_key AS k FROM ludy_projects.project_equipment_photos pep
       WHERE pep.org_id = v_org AND pep.storage_key LIKE 'projects/' || v_org::text || '/%'
+      UNION
+      SELECT dr.storage_key AS k FROM ludy_projects.project_drawing_revisions dr
+      WHERE dr.org_id = v_org AND dr.storage_key LIKE 'projects/' || v_org::text || '/%'
     ) s ORDER BY 1);
   v_hr_cv_keys := ARRAY(
     SELECT DISTINCT c.cv_storage_key FROM ludy_hr.candidate c
