@@ -1022,17 +1022,17 @@ suite('Waves 25-26 offline sandbox E2E integration (#13003)', () => {
 
     const signoff = await rt.execute<PeriodReviewSignoffView>(
       'finance.period_review.signoff_set',
-      { periodYm: '2026-10', legalEntityId: entityA, status: 'approved', notes: 'Books verified for October 2026.' },
+      { periodYm: '2026-10', legalEntityId: entityA, status: 'ready_for_filing', notes: 'Books verified for October 2026.' },
       { orgId: orgA.orgId, actor: asUser(extAcc), idempotencyKey: randomUUID() },
     );
-    expect(signoff.status).toBe('approved');
+    expect(signoff.status).toBe('ready_for_filing');
 
     const summaryA = await rt.query<PeriodReviewSummaryOut>(
       'finance.period_review.summary',
       { periodYm: '2026-10', legalEntityId: entityA, locale: 'vi' },
       { orgId: orgA.orgId, actor: asUser(extAcc) },
     );
-    expect(summaryA.signoff?.status).toBe('approved');
+    expect(summaryA.signoff?.status).toBe('ready_for_filing');
     expect(summaryA.canSignOff).toBe(true);
 
     // Org B cannot reply to Org A's period review query.
