@@ -203,7 +203,11 @@ export function RecurringSalesInvoicesPage() {
   const [deleteTarget, setDeleteTarget] = useState<RecurringSalesInvoice | null>(null);
 
   // Action feedback banners (with scroll + focus)
-  const [feedbackNotice, setFeedbackNotice] = useState<{ text: string; showDraftsLink?: boolean } | null>(null);
+  const [feedbackNotice, setFeedbackNotice] = useState<{
+    text: string;
+    showDraftsLink?: boolean;
+    failedDetails?: readonly { scheduleName: string; message: string }[];
+  } | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [busyScheduleId, setBusyScheduleId] = useState<string | null>(null);
 
@@ -399,6 +403,7 @@ export function RecurringSalesInvoicesPage() {
       }),
     onSuccess: async (result) => {
       setFeedbackError(null);
+      const nameById = new Map((listQuery.data?.items ?? EMPTY_SCHEDULES).map((s) => [s.id, s.name]));
       setFeedbackNotice({
         text: t('feedback.generateForMonthSummary', {
           month: result.month,
@@ -407,6 +412,14 @@ export function RecurringSalesInvoicesPage() {
           failed: String(result.failed.length),
         }),
         showDraftsLink: result.created.length > 0,
+        ...(result.failed.length > 0
+          ? {
+              failedDetails: result.failed.map((fItem) => ({
+                scheduleName: nameById.get(fItem.scheduleId) ?? fItem.scheduleId,
+                message: fItem.message,
+              })),
+            }
+          : {}),
       });
       await invalidateAll();
     },
@@ -663,6 +676,15 @@ export function RecurringSalesInvoicesPage() {
                 </Link>
               )}
             </div>
+            {feedbackNotice.failedDetails && feedbackNotice.failedDetails.length > 0 && (
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-destructive" data-testid="recurring-sales-generate-failed-list">
+                {feedbackNotice.failedDetails.map((item, idx) => (
+                  <li key={idx}>
+                    <span className="font-medium">{item.scheduleName}:</span> {item.message}
+                  </li>
+                ))}
+              </ul>
+            )}
           </Notice>
         </div>
       )}

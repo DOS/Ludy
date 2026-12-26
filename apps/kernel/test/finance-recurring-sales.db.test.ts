@@ -809,5 +809,53 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
       { actor: asUser(o.owner), orgId: o.orgId },
     );
     expect(yearly.nextRunOn?.slice(5, 7)).toBe('03');
+
+    // Updating cadence (quarterly -> monthly) or moving startDate earlier must not skip periods.
+    const quarterlyFuture = await rt.execute<RecurringSalesInvoice>(
+      'finance.recurring_sales_invoice.create',
+      {
+        legalEntityId: o.entity,
+        name: 'Lịch quý tương lai',
+        cadence: 'quarterly',
+        dayOfMonth: 1,
+        startDate: '2029-06-01',
+        buyer: { kind: 'business', partyId: customerId, name: 'Global & Quarterly Co' },
+        lines: [{ description: 'Phí quý', quantity: '1', unitPrice: '3000000', vatRate: '10%' }],
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(quarterlyFuture.nextRunOn).toBe('2029-06-01');
+
+    const movedEarlier = await rt.execute<RecurringSalesInvoice>(
+      'finance.recurring_sales_invoice.update',
+      {
+        id: quarterlyFuture.id,
+        legalEntityId: o.entity,
+        name: 'Lịch quý sửa ngày bắt đầu sớm hơn',
+        cadence: 'quarterly',
+        dayOfMonth: 1,
+        startDate: '2029-01-01',
+        buyer: { kind: 'business', partyId: customerId, name: 'Global & Quarterly Co' },
+        lines: [{ description: 'Phí quý', quantity: '1', unitPrice: '3000000', vatRate: '10%' }],
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(movedEarlier.nextRunOn).toBe('2029-01-01');
+
+    const switchedToMonthly = await rt.execute<RecurringSalesInvoice>(
+      'finance.recurring_sales_invoice.update',
+      {
+        id: quarterlyFuture.id,
+        legalEntityId: o.entity,
+        name: 'Lịch chuyển sang hàng tháng',
+        cadence: 'monthly',
+        dayOfMonth: 1,
+        startDate: '2029-01-01',
+        buyer: { kind: 'business', partyId: customerId, name: 'Global & Quarterly Co' },
+        lines: [{ description: 'Phí tháng', quantity: '1', unitPrice: '1000000', vatRate: '10%' }],
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(switchedToMonthly.nextRunOn).toBe('2029-01-01');
   });
 });

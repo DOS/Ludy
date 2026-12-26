@@ -59,12 +59,14 @@ import { orgBookCurrency } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import {
   addCalendarDays,
+  addMonthsClamped,
   advanceRunDate,
   billingPeriodForDate,
   billingPeriodMatchesCadence,
   clampDate,
   computeRecurringSalesLines,
   nextRunOnOrAfter,
+  parseLocalDate,
   parseStoredRecurringSalesLines,
 } from './domain/recurring-sales.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -571,12 +573,16 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
     if (scheduleChanged && before.status !== 'ended') {
       const today = await databaseToday(ctx.trx);
       const floor = input.startDate >= today ? input.startDate : today;
-      const anchorFloor =
-        before.next_run_on !== null && before.next_run_on >= floor
-          ? `${before.next_run_on.slice(0, 7)}-01` >= floor
-            ? `${before.next_run_on.slice(0, 7)}-01`
-            : floor
-          : floor;
+      const cadenceOrStartChanged = before.cadence !== input.cadence || before.start_date !== input.startDate;
+      let anchorFloor = floor;
+      if (!cadenceOrStartChanged && before.next_run_on !== null && before.next_run_on >= floor) {
+        const nextMonthStart = `${before.next_run_on.slice(0, 7)}-01`;
+        anchorFloor = nextMonthStart >= floor ? nextMonthStart : floor;
+      } else if (cadenceOrStartChanged && before.last_run_on !== null) {
+        const last = parseLocalDate(before.last_run_on);
+        const afterLastMonth = addMonthsClamped(last.year, last.month, 1, 1);
+        if (afterLastMonth > anchorFloor) anchorFloor = afterLastMonth;
+      }
       nextRunOn = nextRunOnOrAfter(input.startDate, input.dayOfMonth, input.cadence, anchorFloor, endDate);
       if (nextRunOn === null && before.status === 'active') {
         nextStatus = 'ended';
