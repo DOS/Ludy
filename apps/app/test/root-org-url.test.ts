@@ -138,8 +138,13 @@ describe('root org URL routing and legacy /o/ redirects (#8760)', () => {
   });
 
   it('never lets dynamic /$slug shadow static top-level routes', async () => {
-    const login = await navigateTo('/login');
-    expect(login.state.matches.at(-1)?.routeId).toBe('/login');
+    session.token = null;
+    try {
+      const login = await navigateTo('/login');
+      expect(login.state.matches.at(-1)?.routeId).toBe('/login');
+    } finally {
+      session.token = 'token';
+    }
 
     const careers = await navigateTo('/careers/acme');
     expect(careers.state.matches.at(-1)?.routeId).toBe('/careers/$orgSlug');
@@ -149,6 +154,25 @@ describe('root org URL routing and legacy /o/ redirects (#8760)', () => {
 
     const onboarding = await navigateTo('/onboarding');
     expect(onboarding.state.matches.at(-1)?.routeId).toBe('/onboarding');
+  });
+
+  it('redirects already-signed-in users away from /login straight into their workspace (#13150)', async () => {
+    const meKey = appOrpc.me.get.queryOptions().queryKey;
+    try {
+      appQueryClient.setQueryData(meKey, {
+        userId: '00000000-0000-4000-8000-000000000010',
+        email: 'owner@example.com',
+        displayName: null,
+        orgs: [{ orgId: '00000000-0000-4000-8000-000000000001', slug: 'acme', name: 'Acme', role: 'owner' as const }],
+        activeOrgId: '00000000-0000-4000-8000-000000000001',
+      });
+      for (const entry of ['/login', '/login?auto=1', '/login?mode=signup']) {
+        const result = await navigateTo(entry);
+        expect(result.state.location.pathname, entry).toBe('/acme/vy');
+      }
+    } finally {
+      appQueryClient.clear();
+    }
   });
 
   it('redirects retired /clients through / to the active or first org Vy workspace without matching /$slug (#11001)', async () => {
