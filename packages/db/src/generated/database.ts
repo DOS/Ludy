@@ -3249,6 +3249,7 @@ export interface FinanceBankFeedAccountTable {
   last_pull_outcome_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_pull_item: number | null;
   account_number: string | null;
+  removed_line_ids: Generated<string[]>;
 }
 
 /** ludy_finance.bank_feed_listed_account */
@@ -4508,6 +4509,7 @@ export interface FinancePaymentCollectionIntentTable {
   paid_amount: Generated<string>;
   dispatch_status: Generated<string>;
   dispatch_error: string | null;
+  channel_connection_id: string | null;
 }
 
 /** ludy_finance.payment_collection_webhook_event */
@@ -5216,6 +5218,7 @@ export interface FinanceVirtualAccountAssignmentTable {
   legal_entity_id: string;
   dispatch_status: Generated<string>;
   dispatch_error: string | null;
+  channel_connection_id: string | null;
 }
 
 /** ludy_hr.approval_delegation */
