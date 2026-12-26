@@ -2959,6 +2959,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_org',
     reason: 'Sender-configured reminder note attached to an eSign envelope (#6519); purged on org deletion',
   },
+  'ludy_sign.envelope.seller_contact_json': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Opt-in public seller contact snapshot (name, role, phone, Zalo URL, email) shown to external signers on a commercial eSign envelope (#13136); retained with the envelope record and purged on org deletion',
+  },
   'ludy_sign.envelope_deposit.snapshot_bank_code': {
     kind: 'other',
     handling: 'keep_record',
