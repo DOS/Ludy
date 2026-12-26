@@ -428,7 +428,7 @@ export function HotLeadsQueue({
           title={t('emptyTitle')}
           hint={t('emptyHint')}
           action={
-            canEdit ? (
+            canManage ? (
               <Button
                 type="button"
                 size="sm"

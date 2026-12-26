@@ -402,5 +402,100 @@ suite('CRM Lead Scoring Rules & Hot-Lead Priority Queue Product Flows (#13109)',
     const sweep = await sweepCrmLeadScoreDecay({ runtime: workerRt, workerDb });
     expect(sweep.orgs).toBe(1);
     expect(sweep.recomputed).toBe(3);
+
+    // 8. Rule changes (>250 contacts) invalidate all stale old-rule snapshots so reads never mix rule sets
+    const overflowPartyIds = await admin(async (c) => {
+      const inserted = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind, email)
+         SELECT $1::uuid, 'Overflow Lead ' || gs::text, 'person', 'overflow-' || gs::text || '@example.test'
+         FROM generate_series(1, 255) AS gs
+         RETURNING id`,
+        [orgId],
+      );
+      const ids = inserted.rows.map((r) => r.id);
+      await c.query(
+        `INSERT INTO ludy_crm.lead_score_snapshot (org_id, party_id, score, previous_score, score_delta, tier, top_factors, computed_at)
+         SELECT $1::uuid, p_id, 99, 0, 99, 'hot', '[]'::jsonb, now()
+         FROM unnest($2::uuid[]) AS p_id`,
+        [orgId, ids],
+      );
+      return ids;
+    });
+
+    const saveAfterOverflow = await rt.execute<LeadScoreRulesSaveResult>(
+      'crm.lead_scoring.rules.save',
+      {
+        rules: [{ signalType: 'quote_requested', points: 30, decayDays: 30, active: false }],
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(saveAfterOverflow.recomputed).toBe(250);
+
+    const staleCheckAfterSave = await admin(async (c) => {
+      const counts = await c.query<{ total: string; stale99: string }>(
+        `SELECT COUNT(*)::text AS total,
+                COUNT(*) FILTER (WHERE score = 99)::text AS stale99
+         FROM ludy_crm.lead_score_snapshot
+         WHERE org_id = $1::uuid`,
+        [orgId],
+      );
+      const unsnapshotted = await c.query<{ id: string }>(
+        `SELECT p.id
+         FROM ludy_kernel.party p
+         LEFT JOIN ludy_crm.lead_score_snapshot s
+           ON s.org_id = p.org_id AND s.party_id = p.id
+         WHERE p.org_id = $1::uuid
+           AND p.id = ANY($2::uuid[])
+           AND s.party_id IS NULL
+         LIMIT 1`,
+        [orgId, overflowPartyIds],
+      );
+      return {
+        total: Number(counts.rows[0]?.total ?? '0'),
+        stale99: Number(counts.rows[0]?.stale99 ?? '0'),
+        unsnapshottedId: unsnapshotted.rows[0]?.id ?? null,
+      };
+    });
+    expect(staleCheckAfterSave.total).toBe(250);
+    expect(staleCheckAfterSave.stale99).toBe(0);
+    expect(staleCheckAfterSave.unsnapshottedId).toBeTruthy();
+
+    // Reading an un-recomputed contact beyond the 250 cap derives live under new rules (0, not stale 99)
+    const overflowPartyScore = await rt.query<LeadScorePartyGetResult>(
+      'crm.lead_scoring.party.get',
+      { partyId: staleCheckAfterSave.unsnapshottedId! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(overflowPartyScore.score).toBe(0);
+
+    // Same invalidation guarantee on rules.reset: inject a stale score=99 snapshot and confirm it is cleared
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_crm.lead_score_snapshot (org_id, party_id, score, previous_score, score_delta, tier, top_factors, computed_at)
+         VALUES ($1::uuid, $2::uuid, 99, 0, 99, 'hot', '[]'::jsonb, now())
+         ON CONFLICT (org_id, party_id) DO UPDATE SET score = 99, tier = 'hot'`,
+        [orgId, staleCheckAfterSave.unsnapshottedId!],
+      );
+    });
+    const resetAfterOverflow = await rt.execute<LeadScoreRulesResetResult>(
+      'crm.lead_scoring.rules.reset',
+      {},
+      { actor: asUser(owner), orgId },
+    );
+    expect(resetAfterOverflow.recomputed).toBe(250);
+    const staleAfterReset = await admin(async (c) => {
+      const r = await c.query<{ total: string; stale99: string }>(
+        `SELECT COUNT(*)::text AS total,
+                COUNT(*) FILTER (WHERE score = 99)::text AS stale99
+         FROM ludy_crm.lead_score_snapshot
+         WHERE org_id = $1::uuid`,
+        [orgId],
+      );
+      return {
+        total: Number(r.rows[0]?.total ?? '0'),
+        stale99: Number(r.rows[0]?.stale99 ?? '0'),
+      };
+    });
+    expect(staleAfterReset).toEqual({ total: 250, stale99: 0 });
   });
 });

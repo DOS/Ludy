@@ -616,7 +616,13 @@ async function loadPartyDealAndConvContext(
  */
 export async function recomputeLeadScoresInTx(
   ctx: CommandContext,
-  options: { partyId?: string; limit?: number; onlyStaleBefore?: string; now?: Date } = {},
+  options: {
+    partyId?: string;
+    limit?: number;
+    onlyStaleBefore?: string;
+    invalidateAllSnapshots?: boolean;
+    now?: Date;
+  } = {},
 ): Promise<LeadScoreRecomputeResult> {
   const now = options.now ?? new Date();
   const limit = Math.min(
@@ -673,6 +679,12 @@ export async function recomputeLeadScoresInTx(
   }
 
   if (targetPartyIds.length === 0) {
+    if (options.invalidateAllSnapshots && !options.partyId) {
+      await ctx.trx
+        .deleteFrom('ludy_crm.lead_score_snapshot')
+        .where('org_id', '=', ctx.orgId)
+        .execute();
+    }
     return { recomputed: 0, hotCount: 0, warmCount: 0, coldCount: 0 };
   }
 
@@ -685,6 +697,15 @@ export async function recomputeLeadScoresInTx(
       .where('party_id', 'in', targetPartyIds)
       .execute(),
   ]);
+
+  if (options.invalidateAllSnapshots && !options.partyId) {
+    // Drop every org snapshot after reading previous scores for the immediate batch so contacts beyond
+    // LEAD_SCORE_RECOMPUTE_BATCH_MAX never keep stale scores computed under superseded rules.
+    await ctx.trx
+      .deleteFrom('ludy_crm.lead_score_snapshot')
+      .where('org_id', '=', ctx.orgId)
+      .execute();
+  }
 
   const prevScoreMap = new Map(existingSnaps.map((s) => [s.party_id, s.score]));
   let hotCount = 0;
@@ -1482,7 +1503,7 @@ export const leadScoreRulesSave = defineCommand({
         .execute();
     }
 
-    const recomputed = await recomputeLeadScoresInTx(ctx, { now });
+    const recomputed = await recomputeLeadScoresInTx(ctx, { now, invalidateAllSnapshots: true });
     const { rules } = await loadEffectiveLeadScoreRules(ctx);
 
     ctx.audit({
@@ -1513,7 +1534,7 @@ export const leadScoreRulesReset = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .execute();
 
-    const recomputed = await recomputeLeadScoresInTx(ctx, { now });
+    const recomputed = await recomputeLeadScoresInTx(ctx, { now, invalidateAllSnapshots: true });
     const { rules } = await loadEffectiveLeadScoreRules(ctx);
 
     ctx.audit({
