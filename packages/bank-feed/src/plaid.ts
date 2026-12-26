@@ -20,6 +20,7 @@ export const PLAID_HOSTS: readonly string[] = [PLAID_PRODUCTION_HOST];
 const MAX_ANSWER_BYTES = 10_000_000;
 const SYNC_PAGE_COUNT = 500;
 const MAX_CURSOR_LEN = 500;
+const MAX_REMOVED_REFS = 5000;
 const TEXT_KEYS: ReadonlySet<string> = new Set(['amount']);
 const ALLOWED_COUNTRY_CODES = new Set(['US', 'CA', 'GB', 'IE', 'FR', 'ES', 'NL', 'DE', 'IT', 'PL', 'DK', 'NO', 'SE', 'EE', 'LT', 'LV', 'PT', 'BE']);
 const CREDENTIAL_ERROR_CODES = new Set(['ITEM_LOGIN_REQUIRED', 'INVALID_ACCESS_TOKEN', 'INVALID_API_KEYS', 'INVALID_CLIENT_ID', 'INVALID_SECRET', 'ACCESS_NOT_GRANTED']);
@@ -306,7 +307,23 @@ export function plaidBankFeed(options: PlaidOptions): BankFeedProvider & {
         if (line !== null) transactions.push(line);
       }
       transactions.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.reference.localeCompare(b.reference)));
-      return { transactions, cursor: nextCursor, more: answer.has_more };
+      const removedRaw = Array.isArray(answer.removed) ? answer.removed : [];
+      const removedSet = new Set<string>();
+      for (const item of removedRaw) {
+        if (!isRecord(item)) continue;
+        if (typeof item.account_id === 'string' && item.account_id !== externalAccountId) continue;
+        const ref = cleanText(item.transaction_id);
+        if (ref === '' || ref.length > 100) continue;
+        removedSet.add(ref);
+        if (removedSet.size > MAX_REMOVED_REFS) break;
+      }
+      const removedReferences = removedSet.size > 0 ? [...removedSet].sort() : undefined;
+      return {
+        transactions,
+        ...(removedReferences ? { removedReferences } : {}),
+        cursor: nextCursor,
+        more: answer.has_more,
+      };
     },
   };
 }

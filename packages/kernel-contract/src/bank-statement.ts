@@ -746,6 +746,7 @@ export const zBankFeedRecordPull = z.strictObject({
   feedAccountId: zId,
   fromCursor: z.string().min(1).max(500).nullable(),
   lines: z.array(zBankFeedLine).max(BANK_FEED_MAX_LINES),
+  removedReferences: z.array(z.string().trim().min(1).max(100)).max(BANK_FEED_MAX_LINES).optional(),
   cursor: z.string().min(1).max(500),
 });
 export type BankFeedRecordPull = z.infer<typeof zBankFeedRecordPull>;

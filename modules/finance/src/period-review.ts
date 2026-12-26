@@ -31,6 +31,7 @@ import {
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { financeBooksHealthSummary } from './books-health.ts';
+import { notFeedRemovedBankLine } from './bank-open-line.ts';
 import { orgLocale } from './book-currency.ts';
 import { monthBounds } from './domain/month-close.ts';
 import { legalEntityError, resolveLegalEntity } from './legal-entity.ts';
@@ -203,11 +204,12 @@ async function verifyLinkedRecords(
 ): Promise<void> {
   if (bankLineId) {
     const line = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('id', '=', bankLineId)
+      .selectFrom('ludy_finance.bank_line as l')
+      .select('l.id')
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId)
+      .where('l.id', '=', bankLineId)
+      .where(notFeedRemovedBankLine('l'))
       .executeTakeFirst();
     if (!line) {
       throw new DomainError(
@@ -344,14 +346,15 @@ export const periodReviewSummary = defineQuery({
           .limit(MAX_RECENT_LINKS)
           .execute(),
         ctx.trx
-          .selectFrom('ludy_finance.bank_line')
-          .select(['id', 'value_date', 'description', 'amount'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', legalEntityId)
-          .where('value_date', '>=', bounds.from)
-          .where('value_date', '<=', bounds.last)
-          .orderBy('value_date', 'desc')
-          .orderBy('id', 'desc')
+          .selectFrom('ludy_finance.bank_line as l')
+          .select(['l.id', 'l.value_date', 'l.description', 'l.amount'])
+          .where('l.org_id', '=', ctx.orgId)
+          .where('l.legal_entity_id', '=', legalEntityId)
+          .where('l.value_date', '>=', bounds.from)
+          .where('l.value_date', '<=', bounds.last)
+          .where(notFeedRemovedBankLine('l'))
+          .orderBy('l.value_date', 'desc')
+          .orderBy('l.id', 'desc')
           .limit(MAX_RECENT_LINKS)
           .execute(),
       ]);

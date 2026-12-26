@@ -30,6 +30,7 @@ import { feedAccountNumber, listedAccountNumber } from './account-number.ts';
 import { orgBookCurrency } from './book-currency.ts';
 import { bankFeedTurnedBad } from './domain/bank-feed-stop.ts';
 import { bankAccount, ingestFeedLines } from './bank.ts';
+import { bankLineStates, lockBankLines } from './bank-match.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -485,7 +486,7 @@ export const bankFeedRecordPull = defineCommand({
     const mapped = await ctx.trx
       .selectFrom('ludy_finance.bank_feed_account as a')
       .innerJoin('ludy_kernel.channel_connection as c', (j) => j.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.channel_connection_id'))
-      .select(['a.id', 'a.bank_account', 'a.legal_entity_id', 'a.cursor', 'a.feed_from', 'c.provider', 'c.status'])
+      .select(['a.id', 'a.bank_account', 'a.legal_entity_id', 'a.cursor', 'a.feed_from', 'a.removed_line_ids', 'c.provider', 'c.status'])
       .where('a.org_id', '=', ctx.orgId)
       .where('a.id', '=', input.feedAccountId)
       .forUpdate('a')
@@ -511,14 +512,70 @@ export const bankFeedRecordPull = defineCommand({
     const skippedBefore = input.lines.length - lines.length;
     const result =
       lines.length > 0 ? await ingestFeedLines(ctx, { bankAccount: mapped.bank_account, legalEntityId: mapped.legal_entity_id, source: mapped.provider, lines }) : null;
+
+    // Handle provider-removed transactions (e.g. Plaid /transactions/sync `removed`, #13072) BEFORE advancing cursor.
+    // ludy_finance.bank_line is append-only (make_append_only): strictly unmatched/unposted ('open') lines are dismissed
+    // by recording their IDs in bank_feed_account.removed_line_ids; already-matched or proposed lines stay untouched and
+    // are surfaced on the audit trail for human accountant review.
+    let nextRemovedLineIds: string[] | null = null;
+    const newlyDismissedIds: string[] = [];
+    const protectedRemovedRefs: string[] = [];
+    if (input.removedReferences && input.removedReferences.length > 0) {
+      const removedRefs = [...new Set(input.removedReferences)];
+      const existingRemoved = new Set(mapped.removed_line_ids);
+      let candidateQuery = ctx.trx
+        .selectFrom('ludy_finance.bank_line')
+        .select(['id', 'bank_ref'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', mapped.legal_entity_id)
+        .where('bank_ref', 'in', removedRefs);
+      // Plaid transaction_ids are globally unique per item/account; omit bank_account filter for bank_plaid so
+      // remapping a bank_feed_account to another bank_account still dismisses earlier lines (#13072).
+      if (mapped.provider !== 'bank_plaid') {
+        candidateQuery = candidateQuery.where('bank_account', '=', mapped.bank_account);
+      }
+      const candidates = await candidateQuery.execute();
+      const activeCandidates = candidates.filter((row) => !existingRemoved.has(row.id));
+      if (activeCandidates.length > 0) {
+        const candidateIds = activeCandidates.map((row) => row.id);
+        await lockBankLines(ctx, candidateIds);
+        const states = await bankLineStates(ctx, candidateIds);
+        for (const row of activeCandidates) {
+          const status = states.get(row.id)?.status ?? 'open';
+          if (status === 'open') {
+            newlyDismissedIds.push(row.id);
+          } else if (row.bank_ref) {
+            protectedRemovedRefs.push(row.bank_ref);
+          }
+        }
+        if (newlyDismissedIds.length > 0) {
+          nextRemovedLineIds = [...existingRemoved, ...newlyDismissedIds];
+        }
+      }
+    }
+
     await ctx.trx
       .updateTable('ludy_finance.bank_feed_account')
       // A stored page clears why an earlier one stopped, in the same transaction as its lines (#4244).
-      .set({ cursor: input.cursor, last_synced_at: ctx.now, last_pull_outcome: 'ok', last_pull_outcome_at: ctx.now, last_pull_item: null })
+      .set({
+        cursor: input.cursor,
+        last_synced_at: ctx.now,
+        last_pull_outcome: 'ok',
+        last_pull_outcome_at: ctx.now,
+        last_pull_item: null,
+        ...(nextRemovedLineIds !== null ? { removed_line_ids: nextRemovedLineIds } : {}),
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', mapped.id)
       .execute();
-    ctx.audit({ feedAccountId: mapped.id, ...(result ? {} : { lines: 0 }) });
+    ctx.audit({
+      feedAccountId: mapped.id,
+      ...(result ? {} : { lines: 0 }),
+      ...(newlyDismissedIds.length > 0 ? { removedLinesDismissed: newlyDismissedIds.length } : {}),
+      ...(protectedRemovedRefs.length > 0
+        ? { removedProtectedReferences: [...new Set(protectedRemovedRefs)].sort(), removedNeedsReview: true }
+        : {}),
+    });
     // The lines this link's cut-over day kept out are on the trail whether or not the rest was stored (#4218, #4226); the audit fields merge into this command's one row.
     if (skippedBefore > 0) ctx.audit({ feedFrom: cutover, skippedBeforeFeedFrom: skippedBefore });
     if (movedTo !== null) ctx.audit({ feedFromMovedTo: movedTo, feedFromWas: mapped.feed_from });
