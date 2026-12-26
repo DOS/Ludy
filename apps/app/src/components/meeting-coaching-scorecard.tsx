@@ -7,10 +7,11 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo } from 'react';
 import { useLocale } from 'use-intl';
-import type { MeetingLink, MeetingResults, SpeakingStyle } from '@ludy/kernel-contract';
+import type { MeetingLink, MeetingResults, SpeakingStyle, TranscriptSegment } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { MeetingCallScorecardRubric } from './meeting-call-scorecard-rubric.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { orpc } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
@@ -89,12 +90,22 @@ function checklistBadgeVariant(status: ScorecardChecklistStatus): 'success' | 'w
 
 function MeetingCoachingScorecardCard({
   slug,
+  resetKey,
   model,
+  segments,
+  isRecorder,
+  resultsData,
+  links,
   showVyCoaching,
   onJump,
 }: {
   slug: string;
+  resetKey: string;
   model: MeetingCoachingScorecardModel;
+  segments: readonly TranscriptSegment[];
+  isRecorder: boolean;
+  resultsData?: MeetingResults | null | undefined;
+  links: readonly MeetingLink[];
   showVyCoaching: boolean;
   onJump: (seconds: number) => void;
 }) {
@@ -367,6 +378,17 @@ function MeetingCoachingScorecardCard({
           </ul>
         </section>
 
+        <MeetingCallScorecardRubric
+          slug={slug}
+          resetKey={resetKey}
+          baseModel={model}
+          segments={segments}
+          isRecorder={isRecorder}
+          resultsData={resultsData}
+          links={links}
+          onJump={onJump}
+        />
+
         {showVyCoaching && cleanSlug !== '' && (
           <p className="text-xs text-muted-foreground" data-testid="coaching-scorecard-vy-hint">
             {copy.vyCoachingHint}
@@ -481,7 +503,12 @@ export function MeetingCoachingScorecard({
     <MeetingCoachingScorecardCard
       key={stateKey}
       slug={slug}
+      resetKey={stateKey}
       model={model}
+      segments={transcriptData?.segments ?? []}
+      isRecorder={isRecorder}
+      resultsData={matchedResults}
+      links={links}
       showVyCoaching={showVyCoaching}
       onJump={onJump}
     />
