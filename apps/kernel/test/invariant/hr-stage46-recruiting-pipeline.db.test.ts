@@ -71,6 +71,7 @@ import {
   type HrJobOfferPdfResult,
   type HrJobOfferWritten,
   type HrOpeningWritten,
+  type HrPreboardingInviteApproveResult,
   type HrPreboardingInviteCreated,
   type HrPublicPreboardingSubmitResult,
   type HrRecruitingCandidateDetail360Result,
@@ -541,7 +542,8 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
 
   /**
    * Runs `work` inside a sealed context restricted to `who.scopes`.
-   * When `enforceRls` is true (default), switches to `ludy_tenant` so PostgreSQL RLS policies
+   * When `enforceRls` is true (default), switches to `ludy_app` (NOBYPASSRLS, inherits `ludy_tenant`
+   * RLS policies and holds EXECUTE on `ludy_kernel.member_profiles`) so PostgreSQL RLS policies
    * execute in addition to application-level `legalEntityScopeSql` and `assertLegalEntityAllowed`.
    */
   async function inContext(
@@ -564,7 +566,7 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
           'flags', '[]'::jsonb
         ))`.execute(trx);
         if (enforceRls) {
-          await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+          await sql`SET LOCAL ROLE ludy_app`.execute(trx);
         }
         const ctx = {
           trx,
@@ -1518,7 +1520,8 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
     expect(submitRes.status).toBe(200);
     expect(((await submitRes.json()) as HrPublicPreboardingSubmitResult).status).toBe('submitted');
 
-    const expectedStagingRef = `preboarding_invite:${invite.inviteId}`;
+    // Candidate invite (employee_id IS NULL) seals directly under employee:<inviteId> so hire preserves
+    // payroll_employee.id === preboarding_invite.id with zero re-encryption (staging_subject_ref is null).
     const expectedEmployeeRef = `employee:${invite.inviteId}`;
     const stagedRow = await adminPool.query<{
       staging_subject_ref: string | null;
@@ -1533,7 +1536,7 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
         WHERE org_id = $1 AND id = $2`,
       [t.orgId, invite.inviteId],
     );
-    expect(stagedRow.rows[0]?.staging_subject_ref).toBe(expectedStagingRef);
+    expect(stagedRow.rows[0]?.staging_subject_ref).toBeNull();
     expect(stagedRow.rows[0]?.national_id_sealed?.startsWith('ludy:s1:')).toBe(true);
     expect(stagedRow.rows[0]?.tax_code_sealed?.startsWith('ludy:s1:')).toBe(true);
     expect(stagedRow.rows[0]?.insurance_number_sealed?.startsWith('ludy:s1:')).toBe(true);
@@ -1546,8 +1549,7 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
         [t.orgId],
       )
     ).rows.map((r) => r.ref);
-    expect(subjectRefsBefore).toContain(expectedStagingRef);
-    expect(subjectRefsBefore).not.toContain(expectedEmployeeRef);
+    expect(subjectRefsBefore).toContain(expectedEmployeeRef);
 
     // 3. Spy on SubjectVault & SQL queries across board, detail360, hire_preview, AI reads, and Vy watches:
     //    ZERO SubjectVault open/unwrap calls, ZERO subject_key reads, masked presence booleans ONLY.
@@ -1621,8 +1623,8 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
     });
     expectWithout([board, detail, hirePreview, aiStatus, brief, watches], SEALED_SECRETS);
 
-    // 4. candidate.hire preserves payroll_employee.id === preboarding_invite.id, reseals all 4 fields
-    //    to employee:<inviteId>, clears staging sealed columns, and shreds staging_subject_ref (0 orphans).
+    // 4. candidate.hire preserves payroll_employee.id === preboarding_invite.id, marks invite approved,
+    //    and employee:<inviteId> ciphertexts unseal cleanly with fresh MFA.
     openSpy.mockRestore();
     unwrapSpy.mockRestore();
     const hired = await t.exec<HrCandidateHireResult>(t.admin, 'hr.recruiting.candidate.hire', {
@@ -1638,13 +1640,8 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
       status: string;
       employee_id: string | null;
       staging_subject_ref: string | null;
-      national_id_sealed: string | null;
-      tax_code_sealed: string | null;
-      insurance_number_sealed: string | null;
-      bank_account_sealed: string | null;
     }>(
-      `SELECT status, employee_id, staging_subject_ref,
-              national_id_sealed, tax_code_sealed, insurance_number_sealed, bank_account_sealed
+      `SELECT status, employee_id, staging_subject_ref
          FROM ludy_hr.preboarding_invite
         WHERE org_id = $1 AND id = $2`,
       [t.orgId, invite.inviteId],
@@ -1653,22 +1650,8 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
       status: 'approved',
       employee_id: invite.inviteId,
       staging_subject_ref: null,
-      national_id_sealed: null,
-      tax_code_sealed: null,
-      insurance_number_sealed: null,
-      bank_account_sealed: null,
     });
 
-    const subjectRefsAfter = (
-      await adminPool.query<{ ref: string }>(
-        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 ORDER BY ref`,
-        [t.orgId],
-      )
-    ).rows.map((r) => r.ref);
-    expect(subjectRefsAfter).toContain(expectedEmployeeRef);
-    expect(subjectRefsAfter).not.toContain(expectedStagingRef);
-
-    // Resealed ciphertexts on payroll_employee unseal cleanly under employee:<inviteId> with fresh MFA.
     const employeeAfterHire = await t.query<HrEmployee>(
       t.admin,
       'hr.payroll.employee.get',
@@ -1696,6 +1679,159 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
       reusedExistingEmployee: false,
     });
     expectWithout(hireAudits.rows, [RAW_CCCD, RAW_TAX, RAW_BHXH, RAW_BANK, invite.token]);
+
+    // 5. Staged self-onboarding invite linked to an existing hired employee (employee_id IS NOT NULL):
+    //    seals under preboarding_invite:<selfInvite.inviteId>, zero unseal on detail360, then
+    //    hr.preboarding.invite.approve reseals to employee:<employeeId>, clears staging sealed columns,
+    //    and shreds staging_subject_ref (zero orphan keys).
+    const selfInvite = await t.exec<HrPreboardingInviteCreated>(
+      t.admin,
+      'hr.preboarding.invite.create',
+      {
+        employeeId: t.hiredMissingEmployeeId,
+        inviteKind: 'employee_self_onboarding',
+      },
+    );
+    expect(typeof selfInvite.token).toBe('string');
+    const selfSubmitRes = await t.postPreboardSubmit({
+      token: selfInvite.token,
+      pdplConsentAccepted: true,
+      pdplNoticeVersion: HR_PREBOARDING_PDPL_NOTICE_VERSION,
+      displayName: CAND_NAMES.hiredMissingLe1,
+      email: 'tung.kin@hr46w2-inv.test',
+      phone: RAW_PHONE,
+      address: '789 Le Loi, Quan 1, TP HCM',
+      birthDate: '1995-08-20',
+      nationalId: RAW_CCCD,
+      taxCode: RAW_TAX,
+      insuranceNumber: RAW_BHXH,
+      bankCode: 'VCB',
+      bankAccount: RAW_BANK,
+    });
+    expect(selfSubmitRes.status).toBe(200);
+
+    const expectedStagingRef = `preboarding_invite:${selfInvite.inviteId}`;
+    const expectedSelfEmployeeRef = `employee:${t.hiredMissingEmployeeId}`;
+    const selfStagedRow = await adminPool.query<{
+      staging_subject_ref: string | null;
+      national_id_sealed: string | null;
+      tax_code_sealed: string | null;
+      insurance_number_sealed: string | null;
+      bank_account_sealed: string | null;
+    }>(
+      `SELECT staging_subject_ref, national_id_sealed, tax_code_sealed,
+              insurance_number_sealed, bank_account_sealed
+         FROM ludy_hr.preboarding_invite
+        WHERE org_id = $1 AND id = $2`,
+      [t.orgId, selfInvite.inviteId],
+    );
+    expect(selfStagedRow.rows[0]?.staging_subject_ref).toBe(expectedStagingRef);
+    expect(selfStagedRow.rows[0]?.national_id_sealed?.startsWith('ludy:s1:')).toBe(true);
+    expect(selfStagedRow.rows[0]?.tax_code_sealed?.startsWith('ludy:s1:')).toBe(true);
+    expect(selfStagedRow.rows[0]?.insurance_number_sealed?.startsWith('ludy:s1:')).toBe(true);
+    expect(selfStagedRow.rows[0]?.bank_account_sealed?.startsWith('ludy:s1:')).toBe(true);
+    expectWithout(selfStagedRow.rows[0], [RAW_CCCD, RAW_TAX, RAW_BHXH, RAW_BANK]);
+
+    const refsBeforeApprove = (
+      await adminPool.query<{ ref: string }>(
+        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 ORDER BY ref`,
+        [t.orgId],
+      )
+    ).rows.map((r) => r.ref);
+    expect(refsBeforeApprove).toContain(expectedStagingRef);
+
+    const selfOpenSpy = vi.spyOn(subjectVault, 'open');
+    const selfUnwrapSpy = vi.spyOn(subjectVault, 'unwrap');
+    const hiredDetail360 = await t.query<HrRecruitingCandidateDetail360Result>(
+      t.admin,
+      'hr.recruiting.candidate.detail360',
+      { candidateId: t.cHiredMissingLe1 },
+    );
+    expect(selfOpenSpy).not.toHaveBeenCalled();
+    expect(selfUnwrapSpy).not.toHaveBeenCalled();
+    expect(hiredDetail360.preboarding).toMatchObject({
+      inviteId: selfInvite.inviteId,
+      inviteKind: 'employee_self_onboarding',
+      status: 'submitted',
+      hasNationalId: true,
+      hasTaxCode: true,
+      hasBankAccount: true,
+      hasInsuranceNumber: true,
+    });
+    expectWithout(hiredDetail360, SEALED_SECRETS);
+    selfOpenSpy.mockRestore();
+    selfUnwrapSpy.mockRestore();
+
+    const approvedSelf = await t.exec<HrPreboardingInviteApproveResult>(
+      t.admin,
+      'hr.preboarding.invite.approve',
+      { inviteId: selfInvite.inviteId },
+    );
+    expect(approvedSelf).toMatchObject({
+      inviteId: selfInvite.inviteId,
+      employeeId: t.hiredMissingEmployeeId,
+      status: 'approved',
+      createdEmployee: false,
+    });
+
+    const selfInviteAfterApprove = await adminPool.query<{
+      status: string;
+      employee_id: string | null;
+      staging_subject_ref: string | null;
+      national_id_sealed: string | null;
+      tax_code_sealed: string | null;
+      insurance_number_sealed: string | null;
+      bank_account_sealed: string | null;
+    }>(
+      `SELECT status, employee_id, staging_subject_ref,
+              national_id_sealed, tax_code_sealed, insurance_number_sealed, bank_account_sealed
+         FROM ludy_hr.preboarding_invite
+        WHERE org_id = $1 AND id = $2`,
+      [t.orgId, selfInvite.inviteId],
+    );
+    expect(selfInviteAfterApprove.rows[0]).toEqual({
+      status: 'approved',
+      employee_id: t.hiredMissingEmployeeId,
+      staging_subject_ref: null,
+      national_id_sealed: null,
+      tax_code_sealed: null,
+      insurance_number_sealed: null,
+      bank_account_sealed: null,
+    });
+
+    const refsAfterApprove = (
+      await adminPool.query<{ ref: string }>(
+        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 ORDER BY ref`,
+        [t.orgId],
+      )
+    ).rows.map((r) => r.ref);
+    expect(refsAfterApprove).toContain(expectedSelfEmployeeRef);
+    expect(refsAfterApprove).not.toContain(expectedStagingRef);
+
+    const selfEmployeeAfterApprove = await t.query<HrEmployee>(
+      t.admin,
+      'hr.payroll.employee.get',
+      { employeeId: t.hiredMissingEmployeeId },
+      asMfa(t.admin),
+    );
+    expect(selfEmployeeAfterApprove.identityNumber).toBe(RAW_CCCD);
+    expect(selfEmployeeAfterApprove.taxCode).toBe(RAW_TAX);
+    expect(selfEmployeeAfterApprove.insuranceNumber).toBe(RAW_BHXH);
+    expect(selfEmployeeAfterApprove.accountNumber).toBe(RAW_BANK);
+
+    const approveAudits = await adminPool.query<{ detail: Record<string, unknown>; payload: string }>(
+      `SELECT detail, row_to_json(audit_event)::text AS payload
+         FROM ludy_kernel.audit_event
+        WHERE org_id = $1 AND command = 'hr.preboarding.invite.approve' AND target_id = $2
+        ORDER BY id DESC`,
+      [t.orgId, selfInvite.inviteId],
+    );
+    expect(approveAudits.rows[0]?.detail).toMatchObject({
+      inviteId: selfInvite.inviteId,
+      employeeId: t.hiredMissingEmployeeId,
+      shreddedStagingKey: true,
+    });
+    expectWithout(approveAudits.rows, [RAW_CCCD, RAW_TAX, RAW_BHXH, RAW_BANK, selfInvite.token]);
   }, 180_000);
 
   // -------------------------------------------------------------------------------------------------------------------
