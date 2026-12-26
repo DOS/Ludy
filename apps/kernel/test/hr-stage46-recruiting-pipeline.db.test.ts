@@ -921,6 +921,11 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
     ).rejects.toMatchObject({ status: 404, code: 'HR_CANDIDATE_NOT_FOUND' });
 
     // Verify sensitive: true read audit rows recorded in ludy_kernel.audit_event.
+    await o1.query<HrRecruitingPipelineBoardResult>(
+      o1.owner,
+      'hr.recruiting.pipeline.board',
+      {},
+    );
     await o1.query<HrRecruitingCandidateDetail360Result>(
       o1.owner,
       'hr.recruiting.candidate.detail360',
