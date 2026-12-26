@@ -263,8 +263,8 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     );
     await sqlAdmin(
       `INSERT INTO ludy_crm.attribution_touch (org_id, id, party_id, touch_role, source_kind, click_id, click_id_kind)
-       VALUES ($1, $2, $3, 'last', 'paid_ads', 'fb_click_canary_13108', 'fbclid'),
-              ($1, $4, $5, 'last', 'paid_ads', 'fb_click_unconsented_13108', 'fbclid')`,
+       VALUES ($1, $2, $3, 'last', 'meta_ads', 'fb_click_canary_13108', 'fbclid'),
+              ($1, $4, $5, 'last', 'meta_ads', 'fb_click_unconsented_13108', 'fbclid')`,
       [orgA, randomUUID(), partyConsented, randomUUID(), partyUnconsented],
     );
 

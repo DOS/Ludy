@@ -462,16 +462,13 @@ async function resolvePartyClusterIds(trx: CommandContext['trx'], orgId: string,
        WHERE p.org_id = ${orgId}::uuid
          AND p.id = ${partyId}::uuid
       UNION
-      SELECT p.duplicate_of
-        FROM ludy_kernel.party p
-        JOIN cluster c ON p.id = c.id
-       WHERE p.org_id = ${orgId}::uuid
-         AND p.duplicate_of IS NOT NULL
-      UNION
-      SELECT p.id
-        FROM ludy_kernel.party p
-        JOIN cluster c ON p.duplicate_of = c.id
-       WHERE p.org_id = ${orgId}::uuid
+      SELECT n.id
+        FROM cluster c
+        JOIN ludy_kernel.party p
+          ON p.org_id = ${orgId}::uuid
+         AND (p.id = c.id OR p.duplicate_of = c.id)
+       CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS n(id)
+       WHERE n.id IS NOT NULL
     )
     SELECT id FROM cluster
   `.execute(trx);
