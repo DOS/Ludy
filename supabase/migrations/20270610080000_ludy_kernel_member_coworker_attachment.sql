@@ -162,6 +162,62 @@ BEGIN
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_attachment_purge_expired(integer, interval) TO ludy_worker;
 
+-- Worker-only reference check for coworker/<org_id>/<sha256> orphan blob GC (#13114).
+-- Mirrors ludy_kernel.org_referenced_blobs: returns unparseable keys (fail closed) plus every key
+-- still referenced by a row in ludy_kernel.member_coworker_attachment.
+CREATE OR REPLACE FUNCTION ludy_kernel.coworker_referenced_blobs(p_keys text[])
+ RETURNS SETOF text
+ LANGUAGE plpgsql
+ STABLE
+ SECURITY DEFINER
+ SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'COWORKER_REFERENCED_BLOBS_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+  WITH raw_keys AS (
+    SELECT DISTINCT k AS storage_key
+    FROM pg_catalog.unnest(COALESCE(p_keys, ARRAY[]::text[])) AS k
+    WHERE k IS NOT NULL
+  ),
+  parsed AS (
+    SELECT
+      r.storage_key,
+      CASE
+        WHEN r.storage_key ~ '^coworker/[0-9a-f-]{36}/[0-9a-f]{64}$'
+          THEN pg_catalog.split_part(r.storage_key, '/', 2)::uuid
+        ELSE NULL
+      END AS org_id
+    FROM raw_keys r
+  )
+  SELECT p.storage_key
+  FROM parsed p
+  WHERE p.org_id IS NULL
+     OR EXISTS (
+       SELECT 1
+       FROM ludy_kernel.member_coworker_attachment a
+       WHERE a.org_id = p.org_id
+         AND a.storage_key = p.storage_key
+     );
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.coworker_referenced_blobs(text[]) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.coworker_referenced_blobs(text[]) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_referenced_blobs(text[]) TO ludy_worker;
+
 -- Restate ludy_kernel.org_purge verbatim from 20270610030000_ludy_social_flash_sales_restock_waitlist.sql
 -- with ludy_kernel.member_coworker_attachment added ahead of ludy_kernel.member_coworker_thread and
 -- its coworker/<org_id>/<sha256> blob keys collected into blob_keys (#13114).

@@ -359,6 +359,47 @@ export async function sweepExpiredCoworkerAttachments(
 }
 
 /**
+ * Of the given coworker/<org_id>/<sha256> blobs, the keys still referenced by a row in
+ * ludy_kernel.member_coworker_attachment (via worker-only definer ludy_kernel.coworker_referenced_blobs).
+ */
+export async function referencedCoworkerBlobs(workerDb: Db, keys: readonly string[]): Promise<Set<string>> {
+  const keep = new Set<string>();
+  for (let i = 0; i < keys.length; i += ORG_REFERENCED_BATCH) {
+    const batch = keys.slice(i, i + ORG_REFERENCED_BATCH);
+    const { rows } = await sql<{ key: string }>`
+      SELECT ludy_kernel.coworker_referenced_blobs(${batch}::text[]) AS key
+    `.execute(workerDb);
+    for (const row of rows) keep.add(row.key);
+  }
+  return keep;
+}
+
+/**
+ * Deletes unreferenced content-addressed coworker/<org_id>/<sha256> orphan blobs older than ORG_ORPHAN_MAX_AGE_HOURS
+ * (#13114): covers blobs left behind by rejected uploads, member removal ON DELETE CASCADE, or transient delete failures.
+ */
+export async function sweepCoworkerOrphanBlobs(
+  store: BlobStore,
+  workerDb: Db,
+  now: Date = new Date(),
+  log: Pick<Console, 'log' | 'error'> = console,
+  limits: { pageSize?: number; maxPages?: number; maxAgeHours?: number } = {},
+): Promise<BlobSweep | null> {
+  return sweepPrefix(store, {
+    prefix: 'coworker/',
+    label: 'orphan coworker attachment blobs',
+    cutoff: new Date(now.getTime() - (limits.maxAgeHours ?? ORG_ORPHAN_MAX_AGE_HOURS) * 3_600_000),
+    referenced: (blobs) => referencedCoworkerBlobs(workerDb, blobs.map((b) => b.key)),
+    log,
+    pageSize: limits.pageSize ?? BLOB_SWEEP_PAGE,
+    maxPages: limits.maxPages ?? BLOB_SWEEP_MAX_PAGES,
+    deleteOptions: { retention: 'expire' },
+    recheckBeforeDelete: true,
+    suppressMaxPagesAlert: true,
+  });
+}
+
+/**
  * Deletes org export blobs (export/<org_id>/...) once no export record that has not expired lists them (plan §7.9:
  * 35 to 90 days). Each org's live keys come from its records (kernel.org.export.live_keys), so the expiry date the
  * owner was shown decides, plus a day of grace, whatever EXPORT_RETENTION_DAYS is now; blobs of failed attempts go

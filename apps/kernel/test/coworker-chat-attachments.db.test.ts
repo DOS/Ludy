@@ -32,7 +32,7 @@ import { memberMeter } from '../src/ai-meter.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
-import { sweepExpiredCoworkerAttachments } from '../src/retention.ts';
+import { sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments } from '../src/retention.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import {
   createDbClient,
@@ -59,16 +59,19 @@ interface Account {
   userId: string;
 }
 
-function createMemoryBlobStore(): BlobStore & { blobs: Map<string, Uint8Array>; putCalls: string[] } {
+function createMemoryBlobStore(): BlobStore & { blobs: Map<string, Uint8Array>; mtimes: Map<string, Date>; putCalls: string[] } {
   const blobs = new Map<string, Uint8Array>();
+  const mtimes = new Map<string, Date>();
   const putCalls: string[] = [];
   return {
     blobs,
+    mtimes,
     putCalls,
     async put(key, bytes) {
       putCalls.push(key);
       const copy = Uint8Array.from(bytes);
       blobs.set(key, copy);
+      mtimes.set(key, new Date());
       return contentGeneration(sha256Hex(copy));
     },
     async get(key) {
@@ -78,6 +81,17 @@ function createMemoryBlobStore(): BlobStore & { blobs: Map<string, Uint8Array>; 
     },
     async delete(key) {
       blobs.delete(key);
+      mtimes.delete(key);
+    },
+    async list(prefix, after, limit) {
+      const keys = [...blobs.keys()]
+        .filter((k) => k.startsWith(prefix) && (after === null || k > after))
+        .sort()
+        .slice(0, limit);
+      return {
+        blobs: keys.map((k) => ({ key: k, lastModified: mtimes.get(k) ?? new Date(0) })),
+        next: keys.length === limit ? (keys[keys.length - 1] ?? null) : null,
+      };
     },
   };
 }
@@ -524,6 +538,23 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
       body: JSON.stringify({ text: 'Use deleted', attachmentIds: [attA.id] }),
     });
     expect(sendDeleted.status).toBe(404);
+
+    // 6. Repeated bad-attachment requests must NOT leak turn slots (3 failures followed by valid message succeeds with 200)
+    for (let i = 0; i < 3; i += 1) {
+      const bad = await app.request(`/api/orgs/${orgId}/coworkers/gm/threads/${threadA.id}/messages`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${tokenA}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'Bad attachment', attachmentIds: [randomUUID()] }),
+      });
+      expect(bad.status).toBe(404);
+    }
+    const okAfterBad = await app.request(`/api/orgs/${orgId}/coworkers/gm/threads/${threadA.id}/messages`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tokenA}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Still have turn slot' }),
+    });
+    expect(okAfterBad.status).toBe(200);
+    await okAfterBad.text();
   });
 
   it('dispatches verified attachment to finance_inbox and sweeps expired rows/blobs via worker retention', async () => {
@@ -564,5 +595,29 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
     expect(swept.deletedRows).toBeGreaterThanOrEqual(1);
     expect(swept.deletedBlobs).toBeGreaterThanOrEqual(1);
     expect(store.blobs.has(coworkerKey)).toBe(false);
+
+    // Member removal cascades attachment rows; orphan sweep reclaims the unreferenced coworker/ blob past grace window
+    const tokenB = await tokenFor(accounts.memberB);
+    const threadB = await createThreadFor(accounts.memberB);
+    const uploadB = await uploadFile(
+      tokenB,
+      orgId,
+      'gm',
+      threadB.id,
+      new File([new TextEncoder().encode('%PDF-1.4 member-b-cascade\n%%EOF\n')], 'member-b.pdf', { type: 'application/pdf' }),
+    );
+    expect(uploadB.status).toBe(201);
+    const attB = ((await uploadB.json()) as { attachment: CoworkerAttachmentView }).attachment;
+    const keyB = `coworker/${orgId}/${attB.sha256}`;
+    expect(store.blobs.has(keyB)).toBe(true);
+    await sqlAdmin(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [
+      orgId,
+      accounts.memberB.userId,
+    ]);
+    // Backdate mtime past grace window and run orphan sweep
+    store.mtimes.set(keyB, new Date(Date.now() - 48 * 3_600_000));
+    const orphanSweep = await sweepCoworkerOrphanBlobs(store, workerDb);
+    expect(orphanSweep?.deleted).toBeGreaterThanOrEqual(1);
+    expect(store.blobs.has(keyB)).toBe(false);
   });
 });

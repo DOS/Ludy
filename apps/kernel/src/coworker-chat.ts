@@ -894,6 +894,23 @@ export function mountCoworkerChatRoutes(
           throw new AiMeterMissingError('kernel.coworker_chat');
         }
 
+        const uniqueAttachmentIds =
+          parsed.data.attachmentIds && parsed.data.attachmentIds.length > 0
+            ? [...new Set(parsed.data.attachmentIds)]
+            : [];
+        if (uniqueAttachmentIds.length > 0 && coworkerKey !== 'gm') {
+          throw new DomainError('FORBIDDEN', 403, 'Chỉ trợ lý Vy mới hỗ trợ đính kèm tệp trong cuộc trò chuyện');
+        }
+        let messageText = parsed.data.text ?? '';
+        if (uniqueAttachmentIds.length > 0) {
+          const resolved = await runtime.query<{ attachments: CoworkerAttachmentForTurn[] }>(
+            'kernel.coworker.attachment.resolve_for_turn',
+            { threadId, attachmentIds: uniqueAttachmentIds },
+            { actor, orgId },
+          );
+          messageText = buildFramedTurnMessage(parsed.data.text, resolved.attachments);
+        }
+
         const slotKey = `${orgId}:${user.userId}`;
         const releaseSlot = turnSlots.tryAcquire(slotKey);
         if (!releaseSlot) {
@@ -946,22 +963,6 @@ export function mountCoworkerChatRoutes(
         };
 
         const idempotencyKey = parsed.data.idempotencyKey ?? randomUUID();
-        const uniqueAttachmentIds =
-          parsed.data.attachmentIds && parsed.data.attachmentIds.length > 0
-            ? [...new Set(parsed.data.attachmentIds)]
-            : [];
-        if (uniqueAttachmentIds.length > 0 && coworkerKey !== 'gm') {
-          throw new DomainError('FORBIDDEN', 403, 'Chỉ trợ lý Vy mới hỗ trợ đính kèm tệp trong cuộc trò chuyện');
-        }
-        let messageText = parsed.data.text ?? '';
-        if (uniqueAttachmentIds.length > 0) {
-          const resolved = await runtime.query<{ attachments: CoworkerAttachmentForTurn[] }>(
-            'kernel.coworker.attachment.resolve_for_turn',
-            { threadId, attachmentIds: uniqueAttachmentIds },
-            { actor, orgId },
-          );
-          messageText = buildFramedTurnMessage(parsed.data.text, resolved.attachments);
-        }
 
         try {
           const iterator = externalAgentChat

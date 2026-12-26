@@ -145,7 +145,7 @@ export interface EvidenceHolds {
 
 // The prefixes the retention job sweeps: raw inbound mail, org exports, temporary sealed videos, and unreferenced
 // org/ blobs past the orphan grace window (#5009). Never staging/ (its own sweep).
-export type ListPrefix = 'inbound/' | 'export/' | 'tmp/' | 'org/';
+export type ListPrefix = 'inbound/' | 'export/' | 'tmp/' | 'org/' | 'coworker/';
 
 export interface ListedBlob {
   key: string;
@@ -543,6 +543,7 @@ const LISTED_KEY: Record<ListPrefix, RegExp> = {
   'export/': /^export\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
   'tmp/': /^tmp\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
   'org/': /^org\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
+  'coworker/': /^coworker\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
 };
 
 // Every store accepts the same keys: org/<org_id>/<sha256> (plan §7.6), export/<org_id>/<sha256>,
@@ -807,7 +808,7 @@ export class LocalDiskStore implements BlobStore {
         throw error;
       }
       if (existing !== sha256) throw new BlobConflictError(key);
-      if (key.startsWith('org/')) {
+      if (key.startsWith('org/') || key.startsWith('coworker/')) {
         const now = new Date();
         try {
           await utimes(target, now, now);
@@ -862,7 +863,7 @@ export class LocalDiskStore implements BlobStore {
         throw error;
       }
       if (sha256Hex(stored) !== sha256) throw new BlobConflictError(key);
-      if (key.startsWith('org/')) {
+      if (key.startsWith('org/') || key.startsWith('coworker/')) {
         const now = new Date();
         try {
           await utimes(target, now, now);
@@ -881,7 +882,7 @@ export class LocalDiskStore implements BlobStore {
   async sweepTempFiles(maxAgeMs: number = STALE_TEMP_AGE_MS): Promise<number> {
     const cutoff = Date.now() - maxAgeMs;
     const dirs = [join(this.root, 'inbound')];
-    for (const top of ['org', 'export', 'conversation', 'notes', 'projects', 'tmp']) {
+    for (const top of ['org', 'export', 'conversation', 'coworker', 'notes', 'projects', 'tmp']) {
       for (const org of await entries(join(this.root, top))) {
         if (org.isDirectory() && UUID_DIR.test(org.name)) dirs.push(join(this.root, top, org.name));
       }
