@@ -3,7 +3,7 @@
 // docs/plan/ludy-cloud-billing-entitlements.md Section 4.5).
 // Self-host deployments leave BILLING_ENTITLEMENTS_URL unset so POST /api/internal/billing/invalidate returns opaque 404.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import pg from 'pg';
+import type pg from 'pg';
 import { z } from 'zod';
 import {
   BILLING_HEADER_KEY_ID,
@@ -138,7 +138,7 @@ const RECONNECT_MAX_MS = 30_000;
  * On each valid canonical UUID orgId payload, invokes onInvalidate(orgId) so all 4 in-process caches are cleared.
  */
 export async function startBillingInvalidateListener(options: {
-  connectionString: string;
+  createClient: () => pg.Client;
   onInvalidate: (orgId: string) => void;
   warn?: (message: string) => void;
   failFastOnInitialConnect?: boolean;
@@ -166,12 +166,7 @@ export async function startBillingInvalidateListener(options: {
 
   const connect = async (): Promise<void> => {
     if (closed) return;
-    const next = new pg.Client({
-      connectionString: options.connectionString,
-      application_name: 'ludy-billing-invalidate-listen',
-      keepAlive: true,
-      keepAliveInitialDelayMillis: 10_000,
-    });
+    const next = options.createClient();
     next.on('error', (error) => {
       warn(`[billing-invalidate] listen connection error: ${error.name}`);
       if (client === next) {

@@ -5,7 +5,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
-import { ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type MemberRole } from '@ludy/db';
+import { ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type MemberRole, type OrgCoworkerKey } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
   DEPLOYMENT_DEFAULT_SETTER,
@@ -667,7 +667,7 @@ export const coworkerEntitlementReconcile = defineCommand({
     let unchanged = 0;
 
     // Deduplicate by coworkerKey preserving the last entry.
-    const byKey = new Map<CoworkerKey, boolean>();
+    const byKey = new Map<OrgCoworkerKey, boolean>();
     for (const item of input.coworkers) {
       byKey.set(item.coworkerKey, item.active);
     }

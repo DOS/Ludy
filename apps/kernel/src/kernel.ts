@@ -2,6 +2,7 @@
 // and starts the server roles; it builds no adapter itself. main.ts wires the open-source defaults from
 // configuration (defaultAdapters); a Ludy Cloud entrypoint wires its own adapters into the same factory.
 import { hostname } from 'node:os';
+import pg from 'pg';
 import { serve } from '@hono/node-server';
 import type { Server } from 'node:http';
 import { configureUploadTimeouts } from './upload-timeouts.ts';
@@ -1753,7 +1754,14 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         if (config.BILLING_ENTITLEMENTS_URL) {
           const listenUrl = config.DATABASE_LISTEN_URL ?? config.DATABASE_URL;
           const billingListener = await startBillingInvalidateListener({
-            connectionString: listenUrl,
+            createClient: () =>
+              new pg.Client({
+                connectionString: listenUrl,
+                application_name: 'ludy-billing-invalidate-listen',
+                keepAlive: true,
+                keepAliveInitialDelayMillis: 10_000,
+                connectionTimeoutMillis: 10_000,
+              }),
             onInvalidate: invalidateApiBillingOrg,
           });
           stops.push(() => billingListener.close());

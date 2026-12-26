@@ -8054,7 +8054,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   let billingInvalidateListener: BillingInvalidateListener | null = null;
   if (billingCommercial) {
     billingInvalidateListener = await startBillingInvalidateListener({
-      connectionString: deps.connectionString,
+      createClient: () =>
+        new pg.Client({
+          connectionString: deps.connectionString,
+          application_name: 'ludy-billing-invalidate-listen',
+          keepAlive: true,
+          keepAliveInitialDelayMillis: 10_000,
+          connectionTimeoutMillis: 10_000,
+        }),
       onInvalidate: (orgId) => {
         try {
           billingInvalidate?.(orgId);

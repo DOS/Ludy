@@ -54774,6 +54774,8 @@ export const vi = {
       INVITE_RATE_LIMITED: 'Đã gửi quá nhiều lời mời; hãy thử lại sau',
       TOO_MANY_INVITES: 'Tổ chức đang có quá nhiều lời mời chờ; hãy thu hồi bớt',
       QUOTA_EXCEEDED: 'Tổ chức đã đạt giới hạn của gói hiện tại; hãy nâng cấp gói hoặc giảm bớt mức sử dụng',
+      ENTITLEMENT_REQUIRED: 'Tổ chức chưa đăng ký gói đồng nghiệp AI này; hãy nâng cấp gói để kích hoạt',
+      BILLING_UNAVAILABLE: 'Dịch vụ kiểm tra gói cước tạm thời không phản hồi; không thể bật đồng nghiệp AI trả phí lúc này',
       NOT_SUPPRESSED: 'Địa chỉ này không bị chặn',
       SUPPRESSION_NOT_FOUND: 'Không tìm thấy mục chặn email đang hoạt động',
       MAIL_COMPLAINT_LIFT: 'Người nhận đã báo thư là spam; chỉ chính họ đăng ký lại mới bỏ chặn được',
@@ -62040,6 +62042,8 @@ export const vi = {
         entitlement: {
           list: 'Xem danh sách kích hoạt đồng nghiệp AI của tổ chức',
           manage_check: 'Kiểm tra quyền quản trị và trạng thái hiện tại của đồng nghiệp AI trước khi cấp phát',
+          reconcile: 'Đối soát quyền đồng nghiệp AI theo gói cước thương mại',
+          reconcile_state: 'Đọc trạng thái hiện tại của đồng nghiệp AI để đối soát gói cước',
           set: 'Cập nhật trạng thái kích hoạt đồng nghiệp AI của tổ chức',
         },
         kill_switch: {

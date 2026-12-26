@@ -943,7 +943,11 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
       notifiedResolve = resolve;
     });
     const listener = await startBillingInvalidateListener({
-      connectionString: appUrl,
+      createClient: () =>
+        new pg.Client({
+          connectionString: appUrl,
+          application_name: 'test-billing-invalidate-listen',
+        }),
       onInvalidate: (notifiedOrgId) => {
         billingAdapter.invalidate(notifiedOrgId);
         peerRuntime.invalidateEntitlements(notifiedOrgId);
