@@ -356,7 +356,7 @@ async function loadScheduledDisbursements(
     WHERE i.org_id = ${ctx.orgId}::uuid
       AND i.legal_entity_id = ${entity}::uuid
       AND i.status IN ('queued', 'submitting', 'submitted', 'ambiguous')
-      AND b.status IN ('queued', 'submitting', 'submitted', 'ambiguous')
+      AND b.status IN ('queued', 'submitting', 'submitted', 'partial', 'ambiguous')
       AND b.currency = ${currency}
     ORDER BY i.created_at ASC, i.id ASC
     LIMIT ${limit + 1}

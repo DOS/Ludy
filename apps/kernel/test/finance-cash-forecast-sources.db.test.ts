@@ -156,23 +156,19 @@ suite('cash-flow forecast recurring AR & scheduled disbursement sources (#13049)
         [o.orgId, entryId, opts.amount, o.supplierId, entity],
       );
       await syncPeriodBalanceDelta(c, o.orgId, entryId);
-      await c.query(
-        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, title, payload, status, created_by)
-         VALUES ($1, $2, 'finance.supplier_payment', 'finance.supplier_payment.record', 'Supplier payment', '{}'::jsonb, 'executed', $3),
-                ($1, $4, 'finance.disbursement_batch', 'finance.disbursement_batch.approve_dispatch', 'Disbursement batch', '{}'::jsonb, 'executed', $3)`,
-        [o.orgId, proposalId, o.owner, batchProposalId],
-      );
+      const numberHash = randomBytes(32).toString('hex');
+      const idempotencyKey = `LUDY-${randomBytes(12).toString('hex')}`;
       await c.query(
         `INSERT INTO ludy_finance.supplier_bank_account
-          (org_id, id, party_id, bank_code, number_last4, number_hash, hash_key_id, status, created_by)
-         VALUES ($1, $2, $3, 'VCB', '1234', $4, $5, 'active', $6)`,
-        [o.orgId, bankAccountId, o.supplierId, `hash-${randomUUID().slice(0, 8)}`, hashRoot.id, o.owner],
+          (org_id, id, party_id, bank_name, account_holder_sealed, number_sealed, number_hash, hash_key_id, last4, status, created_by)
+         VALUES ($1, $2, $3, 'VCB', 'crove:s1:test-holder', 'crove:s1:test-number', $4, $5, '1234', 'active', $6)`,
+        [o.orgId, bankAccountId, o.supplierId, numberHash, hashRoot.id, o.owner],
       );
       await c.query(
         `INSERT INTO ludy_finance.supplier_payment
-          (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, number_hash, hash_key_id, proposal_id, amount, currency, status, approved_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, 'VND', 'approved', now())`,
-        [o.orgId, paymentId, entity, o.supplierId, documentId, bankAccountId, `hash-${randomUUID().slice(0, 8)}`, hashRoot.id, proposalId, opts.amount],
+          (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, number_hash, hash_key_id, proposal_id, amount, currency, status, approved_by, approver_step_up_at, approved_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, 'VND', 'approved', $11, now(), now())`,
+        [o.orgId, paymentId, entity, o.supplierId, documentId, bankAccountId, numberHash, hashRoot.id, proposalId, opts.amount, o.owner],
       );
       await c.query(
         `INSERT INTO ludy_finance.disbursement_batch
@@ -184,7 +180,7 @@ suite('cash-flow forecast recurring AR & scheduled disbursement sources (#13049)
         `INSERT INTO ludy_finance.disbursement_batch_item
           (org_id, id, legal_entity_id, batch_id, supplier_payment_id, purchase_document_id, idempotency_key, amount, status, cap_date)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, 'queued', $9::date)`,
-        [o.orgId, itemId, entity, batchId, paymentId, documentId, `LUDY-${randomUUID().slice(0, 12)}`, opts.amount, opts.capDate],
+        [o.orgId, itemId, entity, batchId, paymentId, documentId, idempotencyKey, opts.amount, opts.capDate],
       );
       await c.query('COMMIT');
     });
