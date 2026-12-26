@@ -394,4 +394,35 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     expect(pilotEvenIfHostSetsTrue['api']?.environment?.['CRM_MAILBOX_SANDBOX']).toBe('false');
     expect(pilotEvenIfHostSetsTrue['worker']?.environment?.['CRM_MAILBOX_SANDBOX']).toBe('false');
   });
+
+  it('keeps TERMS_URL and PRIVACY_URL empty by default and forwards configured values to ludy and pilot api (#13185)', () => {
+    const envStrings = (svc: Service | undefined): Record<string, string> =>
+      Object.fromEntries(Object.entries(svc?.environment ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'));
+
+    const soloDefault = config(['docker-compose.yml'])['ludy'];
+    expect(soloDefault?.environment?.['TERMS_URL']).toBe('');
+    expect(soloDefault?.environment?.['PRIVACY_URL']).toBe('');
+    const soloDefaultLoaded = loadConfig(envStrings(soloDefault));
+    expect(soloDefaultLoaded.TERMS_URL).toBeUndefined();
+    expect(soloDefaultLoaded.PRIVACY_URL).toBeUndefined();
+
+    const pilotDefault = config(['docker-compose.yml', 'compose.pilot.yml']);
+    expect(pilotDefault['api']?.environment?.['TERMS_URL']).toBe('');
+    expect(pilotDefault['api']?.environment?.['PRIVACY_URL']).toBe('');
+
+    const legalEnv = {
+      TERMS_URL: 'https://example.test/terms',
+      PRIVACY_URL: 'https://example.test/privacy',
+    };
+    const soloConfigured = config(['docker-compose.yml'], legalEnv)['ludy'];
+    expect(soloConfigured?.environment?.['TERMS_URL']).toBe(legalEnv.TERMS_URL);
+    expect(soloConfigured?.environment?.['PRIVACY_URL']).toBe(legalEnv.PRIVACY_URL);
+    const soloConfiguredLoaded = loadConfig(envStrings(soloConfigured));
+    expect(soloConfiguredLoaded.TERMS_URL).toBe(legalEnv.TERMS_URL);
+    expect(soloConfiguredLoaded.PRIVACY_URL).toBe(legalEnv.PRIVACY_URL);
+
+    const pilotConfigured = config(['docker-compose.yml', 'compose.pilot.yml'], legalEnv);
+    expect(pilotConfigured['api']?.environment?.['TERMS_URL']).toBe(legalEnv.TERMS_URL);
+    expect(pilotConfigured['api']?.environment?.['PRIVACY_URL']).toBe(legalEnv.PRIVACY_URL);
+  });
 });

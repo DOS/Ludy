@@ -14,6 +14,7 @@ import {
   neutralizeForecastCsvFormula,
   projectRecurringInvoiceInflows,
   projectScheduledDisbursements,
+  recurringInvoiceDedupPeriods,
   sourceTagForItemKind,
   type RecurringInvoiceScheduleInput,
   type ScheduledDisbursementRowInput,
@@ -113,6 +114,30 @@ describe('projectRecurringInvoiceInflows (#13049)', () => {
     expect(res.total30).toBe('0.3');
     expect(res.total60).toBe('0.6');
     expect(res.total90).toBe('0.9');
+  });
+
+  it('recurringInvoiceDedupPeriods excludes prior-year monthly periods and non-overlapping quarters (#13038)', () => {
+    const months = ['2026-01', '2026-02', '2026-03', '2026-04'];
+    const monthlyOnly = recurringInvoiceDedupPeriods(months, [{ frequency: 'monthly' }]);
+    expect(monthlyOnly).toEqual(
+      expect.arrayContaining(['2026-01', '2026-02', '2026-03', '2026-04', '2025-Q4', '2026-Q1', '2026-Q2', '2025', '2026']),
+    );
+    expect(monthlyOnly).toHaveLength(9);
+    // Prior-year monthly periods and Q1..Q3 can never overlap 2026-01..2026-04.
+    for (let m = 1; m <= 12; m += 1) {
+      expect(monthlyOnly).not.toContain(`2025-${String(m).padStart(2, '0')}`);
+    }
+    expect(monthlyOnly).not.toContain('2025-Q1');
+    expect(monthlyOnly).not.toContain('2025-Q2');
+    expect(monthlyOnly).not.toContain('2025-Q3');
+
+    // Including a yearly schedule extends forward coverage through 2027-03 but still excludes all prior-year months.
+    const withYearly = recurringInvoiceDedupPeriods(months, [{ frequency: 'monthly' }, { frequency: 'yearly' }]);
+    expect(withYearly).toContain('2027-03');
+    expect(withYearly).toContain('2027-Q1');
+    expect(withYearly).toContain('2027');
+    expect(withYearly).not.toContain('2025-12');
+    expect(withYearly).not.toContain('2025-01');
   });
 });
 

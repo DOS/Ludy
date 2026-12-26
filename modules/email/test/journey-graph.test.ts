@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   EMAIL_JOURNEY_MAX_NODES,
   EMAIL_JOURNEY_TEMPLATES,
+  findUnsupportedLiveJourneyIssues,
   validateJourneyGraph,
   type JourneyGraph,
 } from '@ludy/kernel-contract';
@@ -18,7 +19,7 @@ import {
 } from '../src/journey-graph.ts';
 
 describe('Customer Journey DAG validator and 4 SME templates (#13110)', () => {
-  it('validates all 4 built-in Vietnamese SME templates in both vi and en', () => {
+  it('validates all 4 built-in Vietnamese SME templates in both vi and en with zero unsupported live nodes', () => {
     expect(EMAIL_JOURNEY_TEMPLATES).toHaveLength(4);
     for (const tpl of EMAIL_JOURNEY_TEMPLATES) {
       for (const locale of ['vi', 'en'] as const) {
@@ -27,8 +28,85 @@ describe('Customer Journey DAG validator and 4 SME templates (#13110)', () => {
         expect(result.valid, `${tpl.key} (${locale}) issues: ${JSON.stringify(result.issues)}`).toBe(true);
         expect(result.issues).toHaveLength(0);
         expect(result.hasExternalActions).toBe(true);
+        expect(
+          findUnsupportedLiveJourneyIssues(graph),
+          `${tpl.key} (${locale}) live capability issues`,
+        ).toHaveLength(0);
+
+        // Every template path from an action_email to a has_replied condition must cross a wait node
+        // so the reply check does not run in the same tick before the email is sent.
+        const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+        for (const node of graph.nodes) {
+          if (node.type !== 'action_email') continue;
+          const stack: Array<{ id: string; crossedWait: boolean }> = [{ id: node.id, crossedWait: false }];
+          while (stack.length > 0) {
+            const curr = stack.pop()!;
+            for (const edge of graph.edges) {
+              if (edge.from !== curr.id) continue;
+              const nextNode = nodeById.get(edge.to);
+              if (!nextNode) continue;
+              const nextWait = curr.crossedWait || (nextNode.type === 'wait' && nextNode.delayHours > 0);
+              if (nextNode.type === 'condition' && nextNode.field === 'has_replied') {
+                expect(
+                  curr.crossedWait,
+                  `${tpl.key} (${locale}): path ${node.id} -> ${nextNode.id} must cross a wait node`,
+                ).toBe(true);
+              }
+              stack.push({ id: nextNode.id, crossedWait: nextWait });
+            }
+          }
+        }
       }
     }
+  });
+
+  it('flags unsupported triggers, action_zns, and unbacked CRM conditions via findUnsupportedLiveJourneyIssues', () => {
+    const unsupportedGraph: JourneyGraph = {
+      version: 1,
+      entryNodeId: 't1',
+      nodes: [
+        { id: 't1', type: 'trigger', label: 'Start', triggerKind: 'quote_unaccepted' },
+        { id: 'c1', type: 'condition', label: 'Open quote?', field: 'has_open_quote' },
+        {
+          id: 'z1',
+          type: 'action_zns',
+          label: 'Send ZNS',
+          templateCode: 'care_v1',
+          previewText: 'Test ZNS preview',
+        },
+        { id: 'e1', type: 'exit', label: 'Done' },
+      ],
+      edges: [
+        { from: 't1', to: 'c1', branch: 'next' },
+        { from: 'c1', to: 'z1', branch: 'yes' },
+        { from: 'c1', to: 'e1', branch: 'no' },
+        { from: 'z1', to: 'e1', branch: 'next' },
+      ],
+    };
+    const issues = findUnsupportedLiveJourneyIssues(unsupportedGraph);
+    expect(issues.map((i) => i.code)).toEqual([
+      'JOURNEY_TRIGGER_UNSUPPORTED',
+      'JOURNEY_CONDITION_UNSUPPORTED',
+      'JOURNEY_ZNS_NOT_ENABLED',
+    ]);
+
+    const hasTagGraph: JourneyGraph = {
+      version: 1,
+      entryNodeId: 't1',
+      nodes: [
+        { id: 't1', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+        { id: 'c1', type: 'condition', label: 'VIP tag?', field: 'has_tag', tagValue: 'vip' },
+        { id: 'e1', type: 'exit', label: 'Done' },
+      ],
+      edges: [
+        { from: 't1', to: 'c1', branch: 'next' },
+        { from: 'c1', to: 'e1', branch: 'yes' },
+        { from: 'c1', to: 'e1', branch: 'no' },
+      ],
+    };
+    expect(findUnsupportedLiveJourneyIssues(hasTagGraph).map((i) => i.code)).toEqual([
+      'JOURNEY_CONDITION_UNSUPPORTED',
+    ]);
   });
 
   it('rejects cyclic graphs (back-edge loop)', () => {
@@ -196,7 +274,120 @@ describe('Zero-side-effect dry-run simulator (#13110)', () => {
     expect(withZns.finalStatus).toBe('completed');
     expect(withZns.totalWaitHours).toBe(48);
     expect(withZns.trace.some((s) => s.nodeId === 'cond_zns_optin' && s.outcome === 'branch_yes')).toBe(true);
-    expect(withZns.trace.some((s) => s.nodeId === 'zns_welcome_tip' && s.outcome === 'executed')).toBe(true);
+    expect(withZns.trace.some((s) => s.nodeId === 'task_zalo_welcome' && s.outcome === 'executed')).toBe(true);
+
+    // Legacy action_zns graph must fail closed in dry-run (never report executed).
+    const znsGraph: JourneyGraph = {
+      version: 1,
+      entryNodeId: 't1',
+      nodes: [
+        { id: 't1', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+        {
+          id: 'z1',
+          type: 'action_zns',
+          label: 'Send ZNS',
+          templateCode: 'care_v1',
+          previewText: 'ZNS message',
+        },
+        { id: 'e1', type: 'exit', label: 'Exit' },
+      ],
+      edges: [
+        { from: 't1', to: 'z1', branch: 'next' },
+        { from: 'z1', to: 'e1', branch: 'next' },
+      ],
+    };
+    const znsDryRun = simulateJourneyDryRun({
+      graph: znsGraph,
+      profile: {
+        emailSubscribed: true,
+        emailSuppressed: false,
+        znsOptedIn: true,
+        hasOpenQuote: false,
+        orderCount: 0,
+        daysInactive: 0,
+        hasReplied: false,
+        sendsLast24h: 0,
+        tags: [],
+        simulatedVietnamHour: 10,
+      },
+      quietHoursEnabled: false,
+      quietStartHour: 21,
+      quietEndHour: 8,
+    });
+    expect(znsDryRun.finalStatus).toBe('exited');
+    expect(znsDryRun.messagesSent).toBe(0);
+    expect(znsDryRun.trace.some((s) => s.nodeId === 'z1' && s.outcome === 'failed')).toBe(true);
+    expect(znsDryRun.trace.some((s) => s.nodeId === 'z1' && s.outcome === 'executed')).toBe(false);
+
+    // Unsupported trigger and unbacked conditions must also fail closed in dry-run (parity with live worker).
+    const badTriggerDryRun = simulateJourneyDryRun({
+      graph: {
+        version: 1,
+        entryNodeId: 't1',
+        nodes: [
+          { id: 't1', type: 'trigger', label: 'Unwired', triggerKind: 'quote_unaccepted' },
+          { id: 'e1', type: 'exit', label: 'Exit' },
+        ],
+        edges: [{ from: 't1', to: 'e1', branch: 'next' }],
+      },
+      profile: {
+        emailSubscribed: true,
+        emailSuppressed: false,
+        znsOptedIn: false,
+        hasOpenQuote: true,
+        orderCount: 0,
+        daysInactive: 0,
+        hasReplied: false,
+        sendsLast24h: 0,
+        tags: [],
+        simulatedVietnamHour: 10,
+      },
+      quietHoursEnabled: false,
+      quietStartHour: 21,
+      quietEndHour: 8,
+    });
+    expect(badTriggerDryRun.finalStatus).toBe('exited');
+    expect(badTriggerDryRun.trace).toHaveLength(1);
+    expect(badTriggerDryRun.trace[0]).toMatchObject({ nodeId: 't1', outcome: 'failed' });
+
+    for (const unbackedField of ['has_tag', 'has_open_quote', 'order_count_gte', 'days_inactive_gte'] as const) {
+      const badCondDryRun = simulateJourneyDryRun({
+        graph: {
+          version: 1,
+          entryNodeId: 't1',
+          nodes: [
+            { id: 't1', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+            { id: 'c1', type: 'condition', label: 'Unbacked', field: unbackedField, tagValue: 'vip', threshold: 1 },
+            { id: 'e1', type: 'exit', label: 'Exit' },
+          ],
+          edges: [
+            { from: 't1', to: 'c1', branch: 'next' },
+            { from: 'c1', to: 'e1', branch: 'yes' },
+            { from: 'c1', to: 'e1', branch: 'no' },
+          ],
+        },
+        profile: {
+          emailSubscribed: true,
+          emailSuppressed: false,
+          znsOptedIn: false,
+          hasOpenQuote: true,
+          orderCount: 5,
+          daysInactive: 60,
+          hasReplied: false,
+          sendsLast24h: 0,
+          tags: ['vip'],
+          simulatedVietnamHour: 10,
+        },
+        quietHoursEnabled: false,
+        quietStartHour: 21,
+        quietEndHour: 8,
+      });
+      expect(badCondDryRun.finalStatus).toBe('exited');
+      expect(badCondDryRun.trace.some((s) => s.nodeId === 'c1' && s.outcome === 'failed')).toBe(true);
+      expect(badCondDryRun.trace.some((s) => s.nodeId === 'c1' && (s.outcome === 'branch_yes' || s.outcome === 'branch_no'))).toBe(
+        false,
+      );
+    }
 
     const withoutZnsDuringQuietHours = simulateJourneyDryRun({
       graph: welcomeGraph,

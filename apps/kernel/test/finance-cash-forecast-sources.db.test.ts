@@ -381,4 +381,69 @@ suite('cash-flow forecast recurring AR & scheduled disbursement sources (#13049)
     expect(forecastB.scheduledDisbursements?.itemCount).toBe(0);
     expect(forecastB.checkpoints[2]?.balance).toBe('40000000');
   });
+
+  it('Batch 101 P1-3 (#13038): 60 monthly schedules with full prior-year run history do not evict current-window dedup runs', async () => {
+    const org = await setupOrg();
+    await seedOpeningCash(org, org.entity, '2026-01-01', '100000000');
+
+    const scheduleCount = 60;
+    const linesJson = JSON.stringify([
+      { description: 'Monthly retainer', unit: null, quantity: '1', unitPrice: '1000000', vatRate: '0%' },
+    ]);
+
+    // Seed 60 active monthly schedules (day 20), each with 12 prior-year runs (720 rows > DEDUP_ROWS_MAX=500)
+    // plus a current-window 2026-01 generated run backed by an einvoice_draft.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const draftId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.einvoice_draft
+          (org_id, id, legal_entity_id, invoice_date, currency, buyer_kind, buyer_party_id, buyer_name, subtotal, vat_amount, total, created_by)
+         VALUES ($1, $2, $3, '2026-01-20'::date, 'VND', 'business', $4, 'Khach hang Dinh ky', 1000000, 0, 1000000, $5)`,
+        [org.orgId, draftId, org.entity, org.customerId, org.owner],
+      );
+      for (let i = 0; i < scheduleCount; i += 1) {
+        const scheduleId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.recurring_sales_invoice
+            (org_id, id, legal_entity_id, name, status, cadence, day_of_month, start_date, next_run_on, last_run_on, currency, buyer_kind, buyer_party_id, buyer_name, lines, created_by)
+           VALUES ($1, $2, $3, $4, 'active', 'monthly', 20, '2025-01-01'::date, '2026-02-20'::date, '2026-01-20'::date, 'VND', 'business', $5, 'Khach hang Dinh ky', $6::jsonb, $7)`,
+          [org.orgId, scheduleId, org.entity, `Monthly Schedule ${i + 1}`, org.customerId, linesJson, org.owner],
+        );
+        // 12 prior-year runs (2025-01..2025-12) + 1 current-window run (2026-01)
+        for (let m = 1; m <= 12; m += 1) {
+          const mm = String(m).padStart(2, '0');
+          await c.query(
+            `INSERT INTO ludy_finance.recurring_sales_invoice_run
+              (org_id, legal_entity_id, schedule_id, billing_period, run_date, trigger_kind, status, einvoice_draft_id, created_by)
+             VALUES ($1, $2, $3, $4, $5::date, 'scheduled', 'generated', $6, $7)`,
+            [org.orgId, org.entity, scheduleId, `2025-${mm}`, `2025-${mm}-20`, draftId, org.owner],
+          );
+        }
+        await c.query(
+          `INSERT INTO ludy_finance.recurring_sales_invoice_run
+            (org_id, legal_entity_id, schedule_id, billing_period, run_date, trigger_kind, status, einvoice_draft_id, created_by)
+           VALUES ($1, $2, $3, '2026-01', '2026-01-20'::date, 'scheduled', 'generated', $4, $5)`,
+          [org.orgId, org.entity, scheduleId, draftId, org.owner],
+        );
+      }
+      await c.query('COMMIT');
+    });
+
+    const forecast = await rt.query<CashForecast>(
+      'finance.cash_forecast',
+      { legalEntityId: org.entity, asOf: AS_OF },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    // All 60 generated 2026-01 runs MUST be excluded (no prior-year eviction / no double-counting).
+    expect(forecast.truncated).toBe(false);
+    expect(forecast.recurringAr?.truncated).toBe(false);
+    expect(forecast.recurringAr?.excludedGeneratedCount).toBe(scheduleCount);
+    expect(forecast.recurringAr?.items.some((item) => item.period === '2026-01')).toBe(false);
+    // Only 2026-02 and 2026-03 remain in the 90-day window (2026-01-15 .. 2026-04-15): 60 * 2 = 120 items.
+    expect(forecast.recurringAr?.itemCount).toBe(scheduleCount * 2);
+    expect(forecast.recurringAr?.total30).toBe('0');
+    expect(forecast.recurringAr?.total90).toBe(String(scheduleCount * 2 * 1_000_000));
+  });
 });
