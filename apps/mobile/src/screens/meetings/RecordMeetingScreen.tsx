@@ -1425,7 +1425,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       setLastRemovedNote(null);
       setRecoveredOfflineNotes(null);
       setRecoveredCarryoverAccepted(false);
-      setRehydratedFromOffline(carriedNotes.length > 0 || carriedDraft.length > 0);
+      setRehydratedFromOffline(carriedNotes.length > 0 || recoveredDraft.length > 0);
       persistLiveNotesNow(nextActiveMeta, carriedDraft);
       const nextStatus: AudioRecorderStatus = status ?? {
         state: 'recording',

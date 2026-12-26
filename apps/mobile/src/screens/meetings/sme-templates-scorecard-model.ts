@@ -668,7 +668,7 @@ export function recommendSmeQuickTemplate(input: {
       let score = 0;
       let hitKeyword: string | null = null;
       for (const kw of tpl.recommendKeywords) {
-        if (foldedTitle.includes(kw)) {
+        if (containsWholePhrase(foldedTitle, kw)) {
           const kwScore = kw.includes(' ') ? 3 : 2;
           if (kwScore > score) {
             score = kwScore;
@@ -1127,7 +1127,7 @@ export function buildScorecardTranscriptSignature(
 ): string {
   if (!transcript || !Array.isArray(transcript.segments)) return 'none';
   const segs = transcript.segments;
-  if (segs.length === 0) return 'text:0:0';
+  if (segs.length === 0) return 'none';
   let hash = 2166136261;
   const mix = (text: string) => {
     for (let i = 0; i < text.length; i += 1) {
@@ -1730,8 +1730,6 @@ function summaryFromResults(results: MeetingResults | null | undefined): string 
   return sanitizeHermesDisplayLine(results.published?.summary ?? results.draft?.summary ?? '');
 }
 
-const MAX_SCORED_SEGMENTS = 1500;
-
 export function computeCallScorecard(input: {
   rubricId: ScorecardRubricId;
   transcriptSegments: readonly MeetingTranscriptSegment[];
@@ -1742,9 +1740,7 @@ export function computeCallScorecard(input: {
 }): ComputedCallScorecard {
   const { rubricId, results, locale } = input;
   const rubric = SCORECARD_RUBRICS[rubricId];
-  const segments = Array.isArray(input.transcriptSegments)
-    ? input.transcriptSegments.slice(0, MAX_SCORED_SEGMENTS)
-    : [];
+  const segments = Array.isArray(input.transcriptSegments) ? input.transcriptSegments : [];
   const links = Array.isArray(input.links) ? input.links : [];
   const overrides = input.overrides ?? {};
 

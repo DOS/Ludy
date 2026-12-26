@@ -296,45 +296,47 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       isNextReal &&
       baselineSig !== transcriptSignature;
 
-    const isFirstTranscriptArrivalWithDirtyEdit =
+    const isUnchangedScopeWithDirtyEdit =
+      eligible &&
       !meetingChanged &&
       !transcriptLoading &&
       !isRealSignatureRedactionChange &&
-      (prevSig === '' || prevSig === 'none') &&
-      isNextReal &&
-      dirtyNoteRef.current;
+      dirtyNoteRef.current &&
+      isSessionMatchingScope(serverUrl, orgSlug, userId);
 
-    if (isFirstTranscriptArrivalWithDirtyEdit) {
-      loadedSignatureRef.current = transcriptSignature;
+    if (isUnchangedScopeWithDirtyEdit) {
       setHydrated(true);
-      const snap = latestFlushRef.current;
-      const capturedMeetingsEpoch = dirtyMeetingsEpochRef.current;
-      const capturedCacheEpoch = dirtyCacheEpochRef.current;
-      dirtyNoteRef.current = false;
-      if (
-        eligible &&
-        activeCache &&
-        readMeetingsEpoch() === capturedMeetingsEpoch &&
-        activeCache.epoch() === capturedCacheEpoch &&
-        isSessionMatchingScope(serverUrl, orgSlug, userId)
-      ) {
-        void activeCache
-          .saveMeetingScorecard({
-            serverUrl,
-            orgSlug,
-            userId: normalizedUserId,
-            meetingId,
-            transcriptSignature,
-            rubricId: snap.selectedRubricId,
-            overrides: snap.overrides,
-            coachingNote: snap.coachingNote,
-            savedAt: Date.now(),
-            expectedEpoch: capturedCacheEpoch,
-            isSessionStillActive: () =>
-              readMeetingsEpoch() === capturedMeetingsEpoch &&
-              isSessionMatchingScope(serverUrl, orgSlug, userId),
-          })
-          .catch(() => undefined);
+      if ((prevSig === '' || prevSig === 'none') && isNextReal) {
+        loadedSignatureRef.current = transcriptSignature;
+        const snap = latestFlushRef.current;
+        const capturedMeetingsEpoch = dirtyMeetingsEpochRef.current;
+        const capturedCacheEpoch = dirtyCacheEpochRef.current;
+        dirtyNoteRef.current = false;
+        if (
+          eligible &&
+          activeCache &&
+          readMeetingsEpoch() === capturedMeetingsEpoch &&
+          activeCache.epoch() === capturedCacheEpoch &&
+          isSessionMatchingScope(serverUrl, orgSlug, userId)
+        ) {
+          void activeCache
+            .saveMeetingScorecard({
+              serverUrl,
+              orgSlug,
+              userId: normalizedUserId,
+              meetingId,
+              transcriptSignature,
+              rubricId: snap.selectedRubricId,
+              overrides: snap.overrides,
+              coachingNote: snap.coachingNote,
+              savedAt: Date.now(),
+              expectedEpoch: capturedCacheEpoch,
+              isSessionStillActive: () =>
+                readMeetingsEpoch() === capturedMeetingsEpoch &&
+                isSessionMatchingScope(serverUrl, orgSlug, userId),
+            })
+            .catch(() => undefined);
+        }
       }
       return;
     }

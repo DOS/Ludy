@@ -1738,7 +1738,7 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       userId: USER_A,
       meetingId: MEETING_1,
       transcriptSignature: 'text:1:sig-s1',
-      rubricId: 'sales_b2b',
+      rubricId: 'sales_bant_vn',
       overrides: { budget_pricing: 'pass' },
       coachingNote: 'Ghi chú trước khi ẩn dữ liệu S1',
       savedAt: Date.now(),
@@ -1819,7 +1819,7 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       userId: USER_A,
       meetingId: MEETING_2,
       transcriptSignature: 'text:1:sig-s1',
-      rubricId: 'sales_b2b',
+      rubricId: 'sales_bant_vn',
       overrides: { need_pain: 'pass' },
       coachingNote: 'Bản S1 cũ',
       savedAt: Date.now(),
@@ -1884,7 +1884,7 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       userId: USER_A,
       meetingId: MEETING_1,
       transcriptSignature: 'text:1:a',
-      rubricId: 'sales_b2b',
+      rubricId: 'sales_bant_vn',
       overrides: { need_pain: 'pass' },
       coachingNote: 'Note A',
       savedAt: now,
@@ -1934,5 +1934,129 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
         transcriptSignature: 'text:1:b',
       }),
     ).toBeNull();
+  });
+
+  it('preserves dirty note across failed reconnect (none -> loading -> none), restamps none->S1 so S2 evicts, scores past 1500 segments, and avoids substring template false positives', async () => {
+    // 1. Substring false positive check: "Leadership sync" must NOT match 'lead' -> sales_b2b_discovery
+    const leadershipRec = recommendSmeQuickTemplate({ title: 'Leadership sync' });
+    expect(leadershipRec.templateId).not.toBe('sales_b2b_discovery');
+
+    // 2. Empty transcript returns 'none' (not a real signature)
+    expect(buildScorecardTranscriptSignature({ segments: [] })).toBe('none');
+
+    // 3. Scoring scans past segment 1500 so late commitments/next steps are not missed
+    const longSegments: MeetingTranscriptSegment[] = Array.from({ length: 1605 }, (_, idx) => ({
+      id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+      speakerLabel: idx % 2 === 0 ? 'Sales' : 'Khách',
+      text:
+        idx === 1602
+          ? 'Chốt bước tiếp theo gửi hợp đồng trước thứ Sáu tuần này.'
+          : 'Trao đổi chi tiết vận hành bình thường.',
+      startSeconds: idx * 3,
+      endSeconds: idx * 3 + 2,
+      stage: 'published',
+      corrected: false,
+      source: 'ludy',
+    }));
+    const longCard = computeCallScorecard({
+      rubricId: 'sales_bant_vn',
+      transcriptSegments: longSegments,
+      results: null,
+      locale: 'vi',
+    });
+    const nextStepsCriterion = longCard.criteria.find((c) => c.id === 'next_steps');
+    expect(nextStepsCriterion?.effectiveStatus).toBe('pass');
+    expect(nextStepsCriterion?.jumpSeconds).toBe(1602 * 3);
+
+    // 4. Entry saved under 'none' is restamped on first load under S1, so later S2 redaction evicts it
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'none',
+      rubricId: 'sales_bant_vn',
+      overrides: { need_pain: 'pass' },
+      coachingNote: 'Ghi chú trước khi có bản chép lời',
+      savedAt: Date.now(),
+    });
+    const firstLoaded = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:sig-s1',
+    });
+    expect(firstLoaded?.transcriptSignature).toBe('text:1:sig-s1');
+    expect(firstLoaded?.coachingNote).toBe('Ghi chú trước khi có bản chép lời');
+    const afterRedaction = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:sig-s2',
+    });
+    expect(afterRedaction).toBeNull();
+
+    // 5. Dirty offline coaching note survives a failed reconnect ('none' -> loading -> 'none')
+    const sharePort: SharePort = {
+      copyText: vi.fn(async () => true),
+      shareText: vi.fn(async () => 'shared' as const),
+    };
+    const offlineProps = {
+      meetingId: MEETING_2,
+      meetingTitle: 'Khảo sát B2B',
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      role: 'member' as const,
+      locale: 'vi' as const,
+      transcriptSegments: [] as MeetingTranscriptSegment[],
+      results: null,
+      transcriptSignature: 'none',
+      transcriptLoading: false,
+      isReadOnly: true,
+      accessRevoked: false,
+      sharePort,
+      scorecardCache: cache,
+    };
+    resetHookDriver();
+    let tree = renderWithDriver(MobileCallScorecardCard, offlineProps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, offlineProps);
+
+    const [noteInput] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    (noteInput!.props.onChangeText as (v: string) => void)('Ghi chú chưa kịp đồng bộ khi mạng rớt');
+    tree = renderWithDriver(MobileCallScorecardCard, offlineProps);
+
+    // Reconnect attempt starts (loading=true), then fails (loading=false, still 'none')
+    tree = renderWithDriver(MobileCallScorecardCard, {
+      ...offlineProps,
+      isReadOnly: false,
+      transcriptLoading: true,
+    });
+    tree = renderWithDriver(MobileCallScorecardCard, {
+      ...offlineProps,
+      isReadOnly: true,
+      transcriptLoading: false,
+      transcriptSignature: 'none',
+    });
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, {
+      ...offlineProps,
+      isReadOnly: true,
+      transcriptLoading: false,
+      transcriptSignature: 'none',
+    });
+    const [noteAfterFailedReconnect] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(noteAfterFailedReconnect?.props.value).toBe('Ghi chú chưa kịp đồng bộ khi mạng rớt');
   });
 });

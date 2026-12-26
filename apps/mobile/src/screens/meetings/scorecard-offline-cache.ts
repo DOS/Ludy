@@ -878,14 +878,32 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
           return params.allowUnloadedTranscript === true ? entry : null;
         }
 
-        // If the entry was created before a transcript existed ('none'), preserve it rather than
-        // misclassifying initial transcript arrival as a redaction; genuine redaction changes a
-        // non-'none' content signature to a different signature and evicts immediately.
-        if (
-          entry.transcriptSignature !== '' &&
-          entry.transcriptSignature !== 'none' &&
-          entry.transcriptSignature !== expectedSig
-        ) {
+        // If the entry was created before a transcript existed ('none'), bind/restamp it to
+        // this first real signature on disk so any subsequent transcript redaction (S1 -> S2)
+        // reliably invalidates and evicts it even when the user never edited the entry online.
+        if (entry.transcriptSignature === '' || entry.transcriptSignature === 'none') {
+          const restamped: CachedMeetingScorecardEntry = {
+            ...entry,
+            transcriptSignature: expectedSig,
+          };
+          const nextMeetings = { ...existing.meetings, [meetingId]: restamped };
+          await saveUnlocked(
+            {
+              serverUrl: existing.serverUrl,
+              orgSlug: existing.orgSlug,
+              userId: existing.userId,
+              savedAt: existing.savedAt,
+              weeklySummary: existing.weeklySummary,
+              meetings: nextMeetings,
+            },
+            { expectedEpoch: startEpoch },
+          );
+          return restamped;
+        }
+
+        // Genuine redaction changes a non-'none' content signature to a different signature
+        // and evicts the stale overrides/note immediately.
+        if (entry.transcriptSignature !== expectedSig) {
           const nextMeetings = { ...existing.meetings };
           delete nextMeetings[meetingId];
           await saveUnlocked(
