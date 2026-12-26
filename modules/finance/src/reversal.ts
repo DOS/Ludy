@@ -366,7 +366,7 @@ export async function postReversal(
   await refuseEmployeeAdvanceOrClaimReversal(ctx, entry);
   const lines = await ctx.trx
     .selectFrom('ludy_finance.journal_line')
-    .select(['line_no', 'account_code', 'debit', 'credit', 'party_id', 'memo'])
+    .select(['line_no', 'account_code', 'debit', 'credit', 'party_id', 'memo', 'cost_object_kind', 'cost_object_code', 'cost_object_id'])
     .where('org_id', '=', ctx.orgId)
     .where('entry_id', '=', entry.id)
     .orderBy('line_no')
@@ -386,6 +386,15 @@ export async function postReversal(
       credit: l.debit,
       partyId: l.party_id,
       memo: l.memo,
+      ...(l.cost_object_kind && l.cost_object_code
+        ? {
+            costObject: {
+              kind: l.cost_object_kind,
+              code: l.cost_object_code,
+              ...(l.cost_object_id ? { id: l.cost_object_id } : {}),
+            },
+          }
+        : {}),
     })),
   }).catch((error: { code?: string; constraint?: string; message?: string }) => {
     // A concurrent or legacy ('kernel.proposal') reversal of the same entry committed first: its insert held the unique index.

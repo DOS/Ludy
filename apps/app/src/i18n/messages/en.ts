@@ -58693,6 +58693,8 @@ export const en = {
       EXPENSE_CLAIM_NOT_PREPARABLE: 'This expense claim is not in draft status to submit for approval.',
       EXPENSE_CLAIM_PARTY_MISMATCH: 'The settlement claimant must match the employee who received the advance.',
       EXPENSE_CLAIM_PROPOSAL_PENDING: 'An approval request is already pending for this expense claim.',
+      COST_OBJECT_INVALID: 'The cost object tag (project, contract, or department) is invalid; provide both kind and code (up to 64 characters).',
+      INVALID_PERIOD: 'The reporting period is invalid.',
       FILE_NOT_FOUND: 'Attached receipt file not found in this organization.',
       NON_CASH_VAT_GATE_BLOCKED: 'Cash expenses of 5M VND or more cannot automatically deduct input VAT (account 1331). Mark VAT as non-deductible or acknowledge the risk first.',
       DOCUMENT_REQUEST_UPLOAD_LIMIT: 'This document request link has reached its maximum upload limit.',
@@ -61666,6 +61668,7 @@ export const en = {
       },
       costing: {
         profitability: 'Read costing and gross margin profitability by SKU, customer and sales channel of a month',
+        project_pnl: 'Read project, contract, and department P&L (month, quarter, YTD) reconciled to the Income Statement',
       },
       tax_filing_receipt: {
         record: 'Archive an electronic tax filing receipt (PDF/XML) with SHA-256 verification',

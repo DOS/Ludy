@@ -310,6 +310,7 @@ export const prepareJournalVoucher = defineCommand({
           debit: l.debit.replace(/^0+(?=\d)/, ''),
           credit: l.credit.replace(/^0+(?=\d)/, ''),
           ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
+          ...(l.costObject ? { costObject: l.costObject } : {}),
         };
       }),
       total: journalVoucherTotal(lines),
@@ -403,14 +404,18 @@ export async function postJournalVoucher(
     sourceId: voucher.id,
     legalEntityId,
     beforeOpening: 'later_date',
-    lines: journal.map((j, i) => ({
-      lineNo: j.lineNo,
-      accountCode: j.accountCode,
-      debit: j.debit,
-      credit: j.credit,
-      partyId: payload.lines[i]?.party?.id ?? null,
-      memo: j.memo,
-    })),
+    lines: journal.map((j, i) => {
+      const costObject = payload.lines[i]?.costObject ?? null;
+      return {
+        lineNo: j.lineNo,
+        accountCode: j.accountCode,
+        debit: j.debit,
+        credit: j.credit,
+        partyId: payload.lines[i]?.party?.id ?? null,
+        memo: j.memo,
+        ...(costObject ? { costObject } : {}),
+      };
+    }),
   });
   if (payout?.bankLineId) {
     await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [payout.bankLineId]);

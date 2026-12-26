@@ -58726,6 +58726,8 @@ export const vi = {
       EXPENSE_CLAIM_NOT_PREPARABLE: 'Đề nghị quyết toán / hoàn chi không ở trạng thái nháp để trình duyệt.',
       EXPENSE_CLAIM_PARTY_MISMATCH: 'Đối tượng quyết toán phải trùng với nhân viên đã nhận tạm ứng.',
       EXPENSE_CLAIM_PROPOSAL_PENDING: 'Đề nghị quyết toán / hoàn chi này đã có yêu cầu duyệt đang chờ.',
+      COST_OBJECT_INVALID: 'Thẻ đối tượng chi phí (dự án, hợp đồng, phòng ban) không hợp lệ; hãy chọn đủ loại và mã (tối đa 64 ký tự).',
+      INVALID_PERIOD: 'Kỳ báo cáo không hợp lệ.',
       FILE_NOT_FOUND: 'Tệp chứng từ đính kèm không tồn tại trong tổ chức.',
       NON_CASH_VAT_GATE_BLOCKED: 'Chi tiền mặt từ 5 triệu VND không được khấu trừ tự động VAT (TK 1331). Hãy bỏ chọn khấu trừ VAT hoặc xác nhận rủi ro trước.',
       DOCUMENT_REQUEST_UPLOAD_LIMIT: 'Liên kết gửi chứng từ đã đạt giới hạn số tệp tải lên.',
@@ -61699,6 +61701,7 @@ export const vi = {
       },
       costing: {
         profitability: 'Xem báo cáo giá thành và biên lãi gộp theo mặt hàng, khách hàng và kênh bán của một tháng',
+        project_pnl: 'Xem báo cáo lãi lỗ theo dự án, hợp đồng và phòng ban (tháng, quý, lũy kế năm) có đối chiếu với báo cáo kết quả kinh doanh',
       },
       tax_filing_receipt: {
         record: 'Lưu biên nhận nộp tờ khai thuế điện tử (PDF/XML) kèm mã kiểm tra SHA-256',
