@@ -1180,7 +1180,7 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
 
     // One draft revision (mutable -> redacted) and one approved_ifc revision (immutable -> skipped safely)
     const draftRev = (
-      await uploadRevision(owner, projectId, pdplDrawing.id, PDF_BYTES_R1, `ban-ve-${pdplEmail}.pdf`, {
+      await uploadRevision(owner, projectId, pdplDrawing.id, PDF_BYTES_R1, `ban ve ${pdplEmail} r1.pdf`, {
         revisionCode: 'R1-DRAFT',
         status: 'draft',
         changeSummary: `Sua boi ${pdplEmail}`,
@@ -1190,7 +1190,7 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
     ).body!.revision!;
 
     const ifcRev = (
-      await uploadRevision(owner, projectId, pdplDrawing.id, PDF_BYTES_R2, `ifc-${pdplEmail}.pdf`, {
+      await uploadRevision(owner, projectId, pdplDrawing.id, PDF_BYTES_R2, `ifc ${pdplEmail} r2.pdf`, {
         revisionCode: 'R2-IFC',
         status: 'in_review',
         changeSummary: `IFC ${pdplEmail}`,
@@ -1232,6 +1232,7 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
     expect(afterErase.rDraft.change_summary).not.toContain(pdplEmail);
     expect(afterErase.rDraft.review_note).not.toContain(pdplEmail);
     // Immutable approved_ifc revision remains intact until org_purge
+    expect(afterErase.rIfc.filename).toContain(pdplEmail);
     expect(afterErase.rIfc.change_summary).toContain(pdplEmail);
 
     // Record storage keys belonging to orgId before org_purge
