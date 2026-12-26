@@ -683,6 +683,39 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     ]);
   });
 
+  it('keeps the Quote dialog open and preserves notes when clipboard write fails on Copy & Open', async () => {
+    seedMeetingCache({
+      links: [makeLink('party', PARTY_ID, 'Công ty TNHH Minh Châu')],
+    });
+    state.copyResult = false;
+    await renderComponent(
+      <MeetingHandoffDrafts
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        meetingTitle="Họp tư vấn Minh Châu"
+        isRecorder={true}
+        orgRole="admin"
+        results={makeResults()}
+      />,
+    );
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'meeting-handoff-open-quote')!);
+    });
+    await flushAsync();
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'handoff-quote-copy-open')!);
+    });
+    await flushAsync();
+
+    // Must NOT navigate away or discard notes when clipboard write fails.
+    expect(state.navigateCalls).toHaveLength(0);
+    expect(findByTestId(container, 'meeting-handoff-dialog')).not.toBeNull();
+    expect(String(findByTestId(container, 'handoff-quote-notes')?.value ?? '')).toContain('[01:05]');
+  });
+
   it('suggests eSign starter template deterministically, lazily searches CRM parties ONLY on open, and launches ContractDrafterDialog without auto-sending', async () => {
     seedMeetingCache();
     await renderComponent(
@@ -849,6 +882,48 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
 
     expect(state.mutationsCalled.map((m) => m.route)).toEqual(['tasks.create', 'projects.addTask']);
     expect(state.mutationsCalled[1]?.input.projectId).toBe(PROJECT_ID_2);
+  });
+
+  it('does not show a false partial-failure alert while projects.addTask is in flight', async () => {
+    seedMeetingCache({ links: [] });
+    let resolveAddTask!: (value: unknown) => void;
+    state.handlers['projects.addTask'] = () =>
+      new Promise((resolve) => {
+        resolveAddTask = resolve;
+      });
+
+    await renderComponent(
+      <MeetingHandoffDrafts
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        meetingTitle="Họp triển khai ERP"
+        isRecorder={true}
+        orgRole="member"
+        results={makeResults()}
+      />,
+    );
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'meeting-handoff-open-project_task')!);
+    });
+    await flushAsync();
+
+    await act(async () => {
+      submitForm(findByTestId(container, 'meeting-handoff-project-task-form')!);
+    });
+    await flushAsync();
+
+    // tasks.create finished and projects.addTask is still pending: NO destructive partial-failure alert!
+    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['tasks.create', 'projects.addTask']);
+    expect(findByTestId(container, 'handoff-task-partial-failure')).toBeNull();
+
+    await act(async () => {
+      resolveAddTask({ projectId: PROJECT_ID_2, taskId: TASK_ID, added: true });
+    });
+    await flushAsync();
+
+    expect(findByTestId(container, 'handoff-task-success')).not.toBeNull();
   });
 
   it('fences stale Quote save completions when org/meeting/cacheEpoch switches mid-flight and resets dialog state cleanly', async () => {

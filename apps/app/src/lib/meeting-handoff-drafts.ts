@@ -736,6 +736,139 @@ export function buildHandoffCrmContacts(input: {
   return out;
 }
 
+export interface QuoteDraftNotesResult {
+  readonly notes: string;
+  readonly truncated: boolean;
+}
+
+/**
+ * Assembles customer-facing reference notes for a Quote draft, strictly within `QUOTE_TEXT_MAX` without
+ * cutting lines mid-sentence, reserving room for `[mm:ss]` citations, and reporting `truncated` when any
+ * selected lines could not fit.
+ */
+export function assembleQuoteDraftNotesWithMeta(input: {
+  locale: MeetingHandoffLocale;
+  meetingTitle: string;
+  decisions: readonly HandoffDecisionEvidence[];
+  actionItems: readonly HandoffActionItemEvidence[];
+  highlights: readonly HandoffHighlightEvidence[];
+}): QuoteDraftNotesResult {
+  const isVi = input.locale === 'vi';
+  const cleanTitle = sanitizeHandoffLine(input.meetingTitle, 160);
+  const header = cleanTitle ? (isVi ? `Tham chiếu cuộc họp: ${cleanTitle}` : `Meeting reference: ${cleanTitle}`) : '';
+
+  const decisionHeading = isVi ? 'Quyết định đã thống nhất:' : 'Agreed decisions:';
+  const decisionLines = input.decisions
+    .map((d) => `- ${sanitizeHandoffLine(d.text, 240)}`)
+    .filter((l) => l.length > 2);
+
+  const itemHeading = isVi ? 'Hạng mục cần triển khai:' : 'Open follow-up items:';
+  const itemLines = input.actionItems
+    .map((item) => {
+      const dueSuffix = item.whenDate ? ` (${item.whenDate})` : '';
+      return `- ${sanitizeHandoffLine(item.title, 200)}${dueSuffix}`;
+    })
+    .filter((l) => l.length > 2);
+
+  const highlightHeading = isVi ? 'Trích dẫn cuộc họp:' : 'Meeting citations:';
+  const highlightLines = input.highlights
+    .map((hl) => {
+      const speaker = hl.speakerLabel ? `${hl.speakerLabel}: ` : '';
+      return `- [${hl.timestampLabel}] ${speaker}"${sanitizeHandoffLine(hl.text, 260)}"`;
+    })
+    .filter((l) => l.length > 4);
+
+  const buildSections = (dLines: string[], iLines: string[], hLines: string[]): string => {
+    const sections: string[] = [];
+    if (header) sections.push(header);
+    if (dLines.length > 0) sections.push([decisionHeading, ...dLines].join('\n'));
+    if (iLines.length > 0) sections.push([itemHeading, ...iLines].join('\n'));
+    if (hLines.length > 0) sections.push([highlightHeading, ...hLines].join('\n'));
+    return sanitizeHandoffMultiline(sections.join('\n\n'));
+  };
+
+  const full = buildSections(decisionLines, itemLines, highlightLines);
+  if (full.length <= QUOTE_TEXT_MAX) {
+    return { notes: full, truncated: false };
+  }
+
+  const fitLinesWithin = (
+    heading: string,
+    lines: readonly string[],
+    budget: number,
+  ): { kept: string[]; used: number } => {
+    if (lines.length === 0 || budget <= heading.length + 1) return { kept: [], used: 0 };
+    const kept: string[] = [];
+    let used = heading.length;
+    for (const line of lines) {
+      const nextUsed = used + 1 + line.length;
+      if (nextUsed > budget) break;
+      kept.push(line);
+      used = nextUsed;
+    }
+    return { kept, used: kept.length > 0 ? used : 0 };
+  };
+
+  // Reserve room for at least the header + highlight citations so [mm:ss] citations are not silently wiped out.
+  let remaining = QUOTE_TEXT_MAX;
+  if (header) {
+    remaining -= header.length;
+  }
+
+  let reservedHighlights: string[] = [];
+  if (highlightLines.length > 0) {
+    const sep = header ? 2 : 0;
+    const minHighlightNeeded = highlightHeading.length + 1 + highlightLines[0]!.length;
+    const highlightBudget = Math.min(
+      Math.max(0, remaining - sep),
+      Math.max(minHighlightNeeded, Math.floor(QUOTE_TEXT_MAX * 0.4)),
+    );
+    const fitted = fitLinesWithin(highlightHeading, highlightLines, highlightBudget);
+    reservedHighlights = fitted.kept;
+    if (fitted.used > 0) {
+      remaining -= sep + fitted.used;
+    }
+  }
+
+  let keptDecisions: string[] = [];
+  if (decisionLines.length > 0) {
+    const sep = header ? 2 : 0;
+    const fitted = fitLinesWithin(decisionHeading, decisionLines, Math.max(0, remaining - sep));
+    keptDecisions = fitted.kept;
+    if (fitted.used > 0) {
+      remaining -= sep + fitted.used;
+    }
+  }
+
+  let keptItems: string[] = [];
+  if (itemLines.length > 0) {
+    const sep = header || keptDecisions.length > 0 ? 2 : 0;
+    const fitted = fitLinesWithin(itemHeading, itemLines, Math.max(0, remaining - sep));
+    keptItems = fitted.kept;
+    if (fitted.used > 0) {
+      remaining -= sep + fitted.used;
+    }
+  }
+
+  // Use any leftover space to append additional whole highlight lines.
+  const keptHighlights = [...reservedHighlights];
+  for (let i = reservedHighlights.length; i < highlightLines.length; i += 1) {
+    const candidate = highlightLines[i]!;
+    const sep = keptHighlights.length === 0 ? (header || keptDecisions.length > 0 || keptItems.length > 0 ? 2 : 0) : 0;
+    const extra = keptHighlights.length === 0 ? sep + highlightHeading.length + 1 + candidate.length : 1 + candidate.length;
+    if (extra > remaining) break;
+    keptHighlights.push(candidate);
+    remaining -= extra;
+  }
+
+  const bounded = clampCodePointText(buildSections(keptDecisions, keptItems, keptHighlights), QUOTE_TEXT_MAX);
+  const truncated =
+    keptDecisions.length < decisionLines.length ||
+    keptItems.length < itemLines.length ||
+    keptHighlights.length < highlightLines.length;
+  return { notes: bounded, truncated };
+}
+
 /**
  * Assembles customer-facing reference notes for a Quote draft, strictly clamped to `QUOTE_TEXT_MAX`.
  * Uses ONLY selected published decisions, selected published open items, and `[mm:ss]` published highlight citations.
@@ -747,42 +880,7 @@ export function assembleQuoteDraftNotes(input: {
   actionItems: readonly HandoffActionItemEvidence[];
   highlights: readonly HandoffHighlightEvidence[];
 }): string {
-  const isVi = input.locale === 'vi';
-  const sections: string[] = [];
-  const cleanTitle = sanitizeHandoffLine(input.meetingTitle, 160);
-  if (cleanTitle) {
-    sections.push(isVi ? `Tham chiếu cuộc họp: ${cleanTitle}` : `Meeting reference: ${cleanTitle}`);
-  }
-
-  if (input.decisions.length > 0) {
-    const heading = isVi ? 'Quyết định đã thống nhất:' : 'Agreed decisions:';
-    const lines = input.decisions.map((d) => `- ${sanitizeHandoffLine(d.text, 240)}`).filter((l) => l.length > 2);
-    if (lines.length > 0) sections.push([heading, ...lines].join('\n'));
-  }
-
-  if (input.actionItems.length > 0) {
-    const heading = isVi ? 'Hạng mục cần triển khai:' : 'Open follow-up items:';
-    const lines = input.actionItems
-      .map((item) => {
-        const dueSuffix = item.whenDate ? ` (${item.whenDate})` : '';
-        return `- ${sanitizeHandoffLine(item.title, 200)}${dueSuffix}`;
-      })
-      .filter((l) => l.length > 2);
-    if (lines.length > 0) sections.push([heading, ...lines].join('\n'));
-  }
-
-  if (input.highlights.length > 0) {
-    const heading = isVi ? 'Trích dẫn cuộc họp:' : 'Meeting citations:';
-    const lines = input.highlights
-      .map((hl) => {
-        const speaker = hl.speakerLabel ? `${hl.speakerLabel}: ` : '';
-        return `- [${hl.timestampLabel}] ${speaker}"${sanitizeHandoffLine(hl.text, 260)}"`;
-      })
-      .filter((l) => l.length > 4);
-    if (lines.length > 0) sections.push([heading, ...lines].join('\n'));
-  }
-
-  return sanitizeHandoffMultiline(sections.join('\n\n'), QUOTE_TEXT_MAX);
+  return assembleQuoteDraftNotesWithMeta(input).notes;
 }
 
 /**
@@ -961,7 +1059,7 @@ export function parseProjectTaskChecklist(raw: string): ProjectTaskChecklistDraf
   const out: ProjectTaskChecklistDraftItem[] = [];
   for (const line of lines) {
     if (out.length >= TASK_CHECKLIST_STEPS_MAX) break;
-    const stripped = line.replace(/^\s*(?:[-*•]|\[\s?[xX]?\s?\])\s*/, '');
+    const stripped = line.replace(/^\s*(?:[-*•]\s*)?(?:\[\s?[xX]?\s?\]\s*)?/, '');
     const clean = sanitizeHandoffLine(stripped, TASK_CHECKLIST_STEP_MAX);
     if (clean !== '') {
       out.push({ text: clean, done: false });
@@ -1022,6 +1120,7 @@ export interface MeetingHandoffCopy {
     readonly openDealsLink: string;
     readonly notesLabel: string;
     readonly notesPlaceholder: string;
+    readonly truncatedNotice: string;
     readonly charCount: (current: number, max: number) => string;
     readonly saveDraftButton: string;
     readonly copyAndOpenButton: string;
@@ -1148,6 +1247,7 @@ const VI_COPY: MeetingHandoffCopy = {
     openDealsLink: 'Mở danh sách Cơ hội',
     notesLabel: 'Ghi chú tham chiếu trên Báo giá nháp',
     notesPlaceholder: 'Nhập hoặc chỉnh sửa ghi chú tham chiếu kèm trích dẫn cuộc họp...',
+    truncatedNotice: 'Một số mục đã chọn vượt quá giới hạn ký tự ghi chú Báo giá nên đã được lược gọn theo từng dòng để giữ lại trích dẫn mốc thời gian.',
     charCount: (current, max) => `${current}/${max} ký tự`,
     saveDraftButton: 'Lưu nháp Báo giá',
     copyAndOpenButton: 'Sao chép ghi chú & mở Báo giá',
@@ -1240,6 +1340,7 @@ const EN_COPY: MeetingHandoffCopy = {
     openDealsLink: 'Open Deals',
     notesLabel: 'Draft Quote reference notes',
     notesPlaceholder: 'Review or edit reference notes with meeting citations...',
+    truncatedNotice: 'Some selected lines exceeded the Quote notes limit and were omitted whole-line to keep timestamped citations intact.',
     charCount: (current, max) => `${current}/${max} chars`,
     saveDraftButton: 'Save Quote Draft',
     copyAndOpenButton: 'Copy notes & open Quotes',

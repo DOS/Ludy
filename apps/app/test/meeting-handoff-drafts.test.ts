@@ -18,6 +18,7 @@ import {
   assembleEsignReferenceBrief,
   assembleProjectTaskDraft,
   assembleQuoteDraftNotes,
+  assembleQuoteDraftNotesWithMeta,
   buildHandoffCrmContacts,
   buildHandoffEvidenceBundle,
   buildMeetingTimestampPath,
@@ -266,16 +267,17 @@ describe('meeting-handoff-drafts pure engine (#13103)', () => {
     expect(Date.now() - startMs).toBeLessThan(200);
   });
 
-  it('assembles Quote notes clamped to QUOTE_TEXT_MAX and never splits UTF-16 surrogate pairs', () => {
-    const longDecision = 'Chốt điều khoản giao hàng đợt 1 kèm bảo hành 12 tháng '.repeat(50);
-    const notes = assembleQuoteDraftNotes({
+  it('assembles Quote notes clamped to QUOTE_TEXT_MAX, reserves space for citations, flags truncation, and never splits UTF-16 surrogate pairs', () => {
+    const longDecision = 'Chốt điều khoản giao hàng đợt 1 kèm bảo hành 12 tháng '.repeat(5);
+    const decisions = Array.from({ length: 12 }, (_, idx) => ({
+      id: `decision:${idx}`,
+      index: idx,
+      text: `${idx + 1}. ${longDecision}`,
+    }));
+    const meta = assembleQuoteDraftNotesWithMeta({
       locale: 'vi',
       meetingTitle: 'Họp báo giá Minh Châu',
-      decisions: [
-        { id: 'decision:0', index: 0, text: longDecision },
-        { id: 'decision:1', index: 1, text: longDecision },
-        { id: 'decision:2', index: 2, text: longDecision },
-      ],
+      decisions,
       actionItems: [],
       highlights: [
         {
@@ -291,8 +293,12 @@ describe('meeting-handoff-drafts pure engine (#13103)', () => {
       ],
     });
 
-    expect(notes.length).toBeLessThanOrEqual(QUOTE_TEXT_MAX);
-    expect(notes).toContain('Tham chiếu cuộc họp: Họp báo giá Minh Châu');
+    expect(meta.truncated).toBe(true);
+    expect(meta.notes.length).toBeLessThanOrEqual(QUOTE_TEXT_MAX);
+    expect(meta.notes).toContain('Tham chiếu cuộc họp: Họp báo giá Minh Châu');
+    // Timestamped citation is preserved even when decisions alone exceed QUOTE_TEXT_MAX.
+    expect(meta.notes).toContain('[02:05]');
+    expect(assembleQuoteDraftNotes({ locale: 'vi', meetingTitle: 'Họp báo giá Minh Châu', decisions, actionItems: [], highlights: [] }).length).toBeLessThanOrEqual(QUOTE_TEXT_MAX);
 
     // Surrogate pair boundary clamping check.
     const emojiText = 'AB😀CD';
@@ -380,11 +386,13 @@ describe('meeting-handoff-drafts pure engine (#13103)', () => {
     expect(handoffDayToDueIso('2026-12-31')).toBe('2026-12-31T10:00:00.000Z');
     expect(handoffDayToDueIso('2026-02-30')).toBeUndefined();
 
-    const parsedChecklist = parseProjectTaskChecklist('- Bước 1\n[ ] Bước 2\n\n* Bước 3');
+    const parsedChecklist = parseProjectTaskChecklist('- Bước 1\n[ ] Bước 2\n- [ ] Bước 3\n- [x] Bước 4\n\n* Bước 5');
     expect(parsedChecklist).toEqual([
       { text: 'Bước 1', done: false },
       { text: 'Bước 2', done: false },
       { text: 'Bước 3', done: false },
+      { text: 'Bước 4', done: false },
+      { text: 'Bước 5', done: false },
     ]);
 
     const hugeList = Array.from({ length: TASK_CHECKLIST_STEPS_MAX + 10 }, (_, idx) => `Step ${idx + 1}`).join('\n');

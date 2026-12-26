@@ -52,7 +52,7 @@ import {
   HANDOFF_TASK_TITLE_MAX,
   assembleEsignReferenceBrief,
   assembleProjectTaskDraft,
-  assembleQuoteDraftNotes,
+  assembleQuoteDraftNotesWithMeta,
   buildHandoffCrmContacts,
   buildHandoffEvidenceBundle,
   createHandoffUuid,
@@ -508,9 +508,9 @@ function MeetingHandoffDraftsInner({
   const effectiveSignKind: SignStarterTemplateKind = selectedSignKind ?? signSuggestion.kind;
 
   // Deterministic live draft assembly (re-runs whenever checkboxes change, unless user manually edited the field).
-  const assembledQuoteNotes = useMemo(
+  const quoteDraftAssembly = useMemo(
     () =>
-      assembleQuoteDraftNotes({
+      assembleQuoteDraftNotesWithMeta({
         locale,
         meetingTitle,
         decisions: checkedDecisions,
@@ -519,6 +519,7 @@ function MeetingHandoffDraftsInner({
       }),
     [locale, meetingTitle, checkedDecisions, checkedActionItems, checkedHighlights],
   );
+  const assembledQuoteNotes = quoteDraftAssembly.notes;
 
   const assembledEsignBrief = useMemo(
     () =>
@@ -716,8 +717,12 @@ function MeetingHandoffDraftsInner({
     setEvidenceInitializedForKind(null);
     setQuoteError(null);
     setQuoteNotesEdited(false);
-    setSelectedSignKind(null);
-    setEsignBriefEdited(false);
+    // Preserve edited eSign brief and chosen template kind within the same meeting scope
+    // so returning from ContractDrafterDialog does not discard reviewed edits.
+    if (kind !== 'esign') {
+      setSelectedSignKind(null);
+      setEsignBriefEdited(false);
+    }
     setTaskError(null);
     setTaskTitleEdited(false);
     setTaskDescriptionEdited(false);
@@ -771,10 +776,13 @@ function MeetingHandoffDraftsInner({
   };
 
   const handleCopyQuoteAndOpen = async () => {
+    if (quoteBlockedByLoading || saveQuoteMutation.isPending) return;
     const cleanNotes = sanitizeHandoffMultiline(quoteNotes, QUOTE_TEXT_MAX);
     const scope = captureScope();
     if (cleanNotes) {
-      await handleCopyText(cleanNotes);
+      const copied = await handleCopyText(cleanNotes);
+      // Keep the dialog open if clipboard write fails so reviewed/edited notes are never discarded.
+      if (!copied) return;
     }
     if (!isSameScope(scope)) return;
     setOpenKind(null);
@@ -1203,6 +1211,11 @@ function MeetingHandoffDraftsInner({
                       className="max-md:text-base md:text-xs"
                       data-testid="handoff-quote-notes"
                     />
+                    {!quoteNotesEdited && quoteDraftAssembly.truncated && (
+                      <p className="text-xs text-muted-foreground" data-testid="handoff-quote-truncated-notice">
+                        {copy.quote.truncatedNotice}
+                      </p>
+                    )}
                   </div>
 
                   {quoteError && (
@@ -1226,7 +1239,7 @@ function MeetingHandoffDraftsInner({
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={saveQuoteMutation.isPending}
+                      disabled={saveQuoteMutation.isPending || quoteBlockedByLoading}
                       onClick={() => {
                         void handleCopyQuoteAndOpen();
                       }}
@@ -1501,7 +1514,7 @@ function MeetingHandoffDraftsInner({
                         )}
                       </div>
 
-                      {createdTaskId !== null && (
+                      {createdTaskId !== null && attachFailedOnce && (
                         <Alert variant="destructive" className="p-3 text-xs" data-testid="handoff-task-partial-failure">
                           <AlertDescription className="space-y-2 text-xs text-foreground">
                             <p>{copy.projectTask.partialFailureNotice}</p>
@@ -1655,7 +1668,7 @@ function MeetingHandoffDraftsInner({
                         className="text-xs max-md:min-h-11"
                         data-testid="handoff-task-submit"
                       >
-                        {createdTaskId !== null
+                        {createdTaskId !== null && attachFailedOnce
                           ? copy.projectTask.retryAttachButton
                           : copy.projectTask.submitButton}
                       </Button>
