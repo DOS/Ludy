@@ -34,7 +34,6 @@ import {
   PORTAL_TOKEN_HEADER,
   type ProjectDrawingCreateResult,
   type ProjectPortalLinkMutateResult,
-  type ProjectPortalPublicView,
   type ProjectPortalRfiSubmittalDecideResult,
   type ProjectRfiSubmittalDetail,
   type ProjectRfiSubmittalEntryMutateResult,
@@ -789,6 +788,14 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
 
     const { token } = await createPortalLink({ projectId: portalProjId, label: 'Cong khach hang RFI' });
 
+    // Backward-compatible portal payload: omit rfiSubmittals key when there are zero visible items
+    const emptyPortalView = await portalView(rt, { token });
+    expect(emptyPortalView).not.toBeNull();
+    if (!emptyPortalView || emptyPortalView.requiresEmailOtp !== false) {
+      throw new Error('expected open portal view');
+    }
+    expect('rfiSubmittals' in emptyPortalView).toBe(false);
+
     // Eligible portal RFI (visible + sign-off allowed + open)
     const signableRfi = (
       await rt.execute<ProjectRfiSubmittalMutateResult>(
@@ -866,9 +873,9 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     ).item;
 
     // Portal v2 exposes only signableRfi & readOnlySub, hiding draft/hidden items and internal_note entries
-    const viewV2 = (await portalView(rt, { token })) as ProjectPortalPublicView;
-    expect(viewV2.status).toBe('open');
-    if (viewV2.status !== 'open') throw new Error('expected open portal view');
+    const viewV2 = await portalView(rt, { token });
+    expect(viewV2).not.toBeNull();
+    if (!viewV2 || viewV2.requiresEmailOtp !== false) throw new Error('expected open portal view');
     const portalRfis = viewV2.rfiSubmittals ?? [];
     expect(portalRfis.map((r) => r.id).sort()).toEqual([readOnlySub.id, signableRfi.id].sort());
     const projectedSignable = portalRfis.find((r) => r.id === signableRfi.id)!;
@@ -1229,9 +1236,18 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       ] as const) {
         await c.query(
           `INSERT INTO ludy_kernel.audit_event
-            (org_id, id, at, actor_type, actor_id, command, entity_type, entity_id, detail)
-           VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, 'kernel.org', $1, $6::jsonb)`,
-          [purgeOrgRes.orgId, new Date(Date.now() - daysAgo * dayMs).toISOString(), actorType, actorId, command, JSON.stringify(detail)],
+            (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+           VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8::jsonb)`,
+          [
+            purgeOrgRes.orgId,
+            new Date(Date.now() - daysAgo * dayMs),
+            actorType,
+            actorId,
+            command,
+            randomUUID(),
+            '0'.repeat(64),
+            JSON.stringify(detail),
+          ],
         );
       }
     });

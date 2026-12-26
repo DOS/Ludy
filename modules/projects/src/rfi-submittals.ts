@@ -140,8 +140,11 @@ function escapeIlike(term: string): string {
   return term.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
 function utcDateIso(now: Date): string {
-  return now.toISOString().slice(0, 10);
+  // Vietnam calendar day (Asia/Ho_Chi_Minh, permanent UTC+07:00 without DST)
+  return new Date(now.getTime() + VN_OFFSET_MS).toISOString().slice(0, 10);
 }
 
 function normalizeCostImpactAmount(value: string | null | undefined): string | null | undefined {
@@ -448,10 +451,16 @@ async function hydrateRfiBatch(
       : Promise.resolve([]),
     taskIds.length > 0
       ? trx
-          .selectFrom('ludy_kernel.task')
-          .select(['id', 'title'])
-          .where('org_id', '=', orgId)
-          .where('id', 'in', taskIds)
+          .selectFrom('ludy_kernel.task as t')
+          .innerJoin('ludy_projects.project_task as pt', (join) =>
+            join
+              .onRef('pt.org_id', '=', 't.org_id')
+              .onRef('pt.task_id', '=', 't.id')
+              .on('pt.project_id', '=', projectId),
+          )
+          .select(['t.id', 't.title'])
+          .where('t.org_id', '=', orgId)
+          .where('t.id', 'in', taskIds)
           .execute()
       : Promise.resolve([]),
     memberProfilesMap(trx, [...userIds]),
@@ -499,7 +508,7 @@ async function hydrateRfiBatch(
       drawingTitle: drawing ? drawing.title : null,
       milestoneId: row.milestone_id,
       milestoneName: row.milestone_id ? milestonesById.get(row.milestone_id) ?? null : null,
-      taskId: row.task_id,
+      taskId: row.task_id && tasksById.has(row.task_id) ? row.task_id : null,
       taskTitle: row.task_id ? tasksById.get(row.task_id) ?? null : null,
       portalVisible: row.portal_visible,
       portalDecisionAllowed: row.portal_decision_allowed,
@@ -754,7 +763,7 @@ export const projectRfiSubmittalCreate = defineCommand({
 
     const normalizedAmount = normalizeCostImpactAmount(input.costImpactAmount);
     const costImpactCurrency =
-      normalizedAmount != null ? (input.costImpactCurrency ?? null) : (input.costImpactCurrency ?? null);
+      normalizedAmount != null ? (input.costImpactCurrency ?? null) : null;
     if (normalizedAmount != null && costImpactCurrency == null) {
       throw new DomainError(
         'PROJECT_RFI_SUBMITTAL_INVALID_COST_IMPACT',
@@ -1027,6 +1036,10 @@ export const projectRfiSubmittalUpdate = defineCommand({
       isAlreadyDecided;
 
     if (isAlreadyDecided && !clearingRecordedDecision) {
+      const hasCostInput =
+        input.costImpact !== undefined ||
+        input.costImpactAmount !== undefined ||
+        input.costImpactCurrency !== undefined;
       const hasSubstantiveChange =
         (input.code !== undefined && input.code !== existing.code) ||
         (input.title !== undefined && input.title !== existing.title) ||
@@ -1037,9 +1050,10 @@ export const projectRfiSubmittalUpdate = defineCommand({
         (input.drawingId !== undefined && input.drawingId !== existing.drawing_id) ||
         (input.milestoneId !== undefined && input.milestoneId !== existing.milestone_id) ||
         (input.taskId !== undefined && input.taskId !== existing.task_id) ||
-        nextCostImpact !== existing.cost_impact ||
-        nextCostAmount !== existing.cost_impact_amount ||
-        nextCostCurrency !== existing.cost_impact_currency ||
+        (hasCostInput &&
+          (nextCostImpact !== existing.cost_impact ||
+            nextCostAmount !== existing.cost_impact_amount ||
+            nextCostCurrency !== existing.cost_impact_currency)) ||
         (input.scheduleImpactDays !== undefined &&
           input.scheduleImpactDays !== existing.schedule_impact_days);
       if (hasSubstantiveChange) {

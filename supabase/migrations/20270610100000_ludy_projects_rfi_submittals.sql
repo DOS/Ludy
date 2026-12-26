@@ -2709,8 +2709,7 @@ BEGIN
     'retainerStatement', v_retainer_statement,
     'csat', v_csat,
     'warrantyCard', v_warranty_card,
-    'defectTickets', v_defect_tickets,
-    'rfiSubmittals', v_rfi_submittals
+    'defectTickets', v_defect_tickets
   ) || CASE
     WHEN pg_catalog.jsonb_array_length(v_proofs) > 0
       THEN pg_catalog.jsonb_build_object('proofs', v_proofs)
@@ -2729,6 +2728,10 @@ BEGIN
   END || CASE
     WHEN pg_catalog.jsonb_array_length(v_drawings) > 0
       THEN pg_catalog.jsonb_build_object('drawings', v_drawings)
+    ELSE '{}'::jsonb
+  END || CASE
+    WHEN pg_catalog.jsonb_array_length(v_rfi_submittals) > 0
+      THEN pg_catalog.jsonb_build_object('rfiSubmittals', v_rfi_submittals)
     ELSE '{}'::jsonb
   END;
 END $$;
