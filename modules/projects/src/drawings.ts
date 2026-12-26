@@ -948,6 +948,22 @@ export const projectDrawingDelete = defineCommand({
       );
     }
 
+    const linkedRfi = await ctx.trx
+      .selectFrom('ludy_projects.project_rfi_submittal')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('drawing_id', '=', existing.id)
+      .limit(1)
+      .executeTakeFirst();
+    if (linkedRfi) {
+      throw new DomainError(
+        'PROJECT_DRAWING_LINKED_TO_RFI',
+        409,
+        'Không thể xóa bản vẽ đang được liên kết với phiếu RFI hoặc hồ sơ trình duyệt; hãy chuyển sang lưu trữ',
+      );
+    }
+
     await ctx.trx
       .deleteFrom('ludy_projects.project_drawings')
       .where('org_id', '=', ctx.orgId)
