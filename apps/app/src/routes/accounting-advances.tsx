@@ -142,6 +142,7 @@ function createEmptyClaimLine(
     purchaseDocumentId: '',
     receiptFileId: '',
     receiptFilename: '',
+    receiptFromDoc: false,
   };
 }
 
@@ -681,7 +682,11 @@ export function NewExpenseClaimSheet({
   }, [lines]);
 
   const documentsQuery = useQuery({
-    queryKey: ['documents', 'listPage', 'claim-picker', legalEntityId ?? 'default'],
+    // Tuple key with [pathParts, { type, input }] matches pathOf() in lib/stream.ts for realtime invalidations.
+    queryKey: [
+      ['documents', 'listPage'],
+      { type: 'query', input: { picker: 'claim', legalEntityId: legalEntityId ?? 'default' } },
+    ],
     queryFn: async () => {
       const MAX_PAGES = 5;
       const PAGE_LIMIT = 500;
@@ -877,8 +882,21 @@ export function NewExpenseClaimSheet({
   };
 
   const handleSelectPurchaseDoc = (localId: string, nextDocId: string) => {
+    const existingLine = lines.find((line) => line.localId === localId);
     if (!nextDocId) {
-      updateLine(localId, { purchaseDocumentId: '' });
+      updateLine(localId, {
+        purchaseDocumentId: '',
+        vendorName: '',
+        vendorTaxCode: '',
+        invoiceSeries: '',
+        invoiceNumber: '',
+        invoiceDate: '',
+        amountNet: '',
+        vatAmount: '0',
+        ...(existingLine?.receiptFromDoc
+          ? { receiptFileId: '', receiptFilename: '', receiptFromDoc: false }
+          : {}),
+      });
       return;
     }
     const doc = purchaseDocs.find((item) => item.id === nextDocId);
@@ -901,8 +919,11 @@ export function NewExpenseClaimSheet({
         ? {
             receiptFileId: doc.sourceFileId,
             receiptFilename: invLabel || doc.partyName,
+            receiptFromDoc: true,
           }
-        : {}),
+        : existingLine?.receiptFromDoc
+          ? { receiptFileId: '', receiptFilename: '', receiptFromDoc: false }
+          : {}),
     });
   };
 
@@ -940,7 +961,11 @@ export function NewExpenseClaimSheet({
         setReceiptErrors((prev) => ({ ...prev, [localId]: t('validation.receiptUploadFailed') }));
         return;
       }
-      updateLine(localId, { receiptFileId: uploaded.fileId, receiptFilename: file.name });
+      updateLine(localId, {
+        receiptFileId: uploaded.fileId,
+        receiptFilename: file.name,
+        receiptFromDoc: false,
+      });
     } catch (err) {
       if (sheetSessionRef.current !== session || !activeLineIdsRef.current.has(localId)) return;
       setReceiptErrors((prev) => ({
@@ -1622,7 +1647,11 @@ export function NewExpenseClaimSheet({
                             className="min-h-11 text-destructive"
                             disabled={isUploadingReceipt}
                             onClick={() => {
-                              updateLine(line.localId, { receiptFileId: '', receiptFilename: '' });
+                              updateLine(line.localId, {
+                                receiptFileId: '',
+                                receiptFilename: '',
+                                receiptFromDoc: false,
+                              });
                               setReceiptErrors((prev) => {
                                 if (!(line.localId in prev)) return prev;
                                 const next = { ...prev };

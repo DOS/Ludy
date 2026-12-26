@@ -271,6 +271,7 @@ export interface DraftExpenseClaimLine {
   purchaseDocumentId?: string | undefined;
   receiptFileId?: string | undefined;
   receiptFilename?: string | undefined;
+  receiptFromDoc?: boolean | undefined;
 }
 
 export type ClaimPurchaseDocumentOption = z.infer<typeof zPurchaseDocument>;
