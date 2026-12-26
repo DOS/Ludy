@@ -23,7 +23,7 @@ import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 import { addDays, daysBetween } from './payment-reminder.ts';
 import { clampDayToMonth, isDueInPeriod } from './recurring-invoices.ts';
-import { billingPeriodForDate } from './recurring-sales.ts';
+import { billingPeriodForDate, billingPeriodsOverlap } from './recurring-sales.ts';
 
 const ZERO = new Decimal(0);
 const LOW_CASH_BUFFER_RATIO = new Decimal('0.2');
@@ -120,6 +120,17 @@ export function projectRecurringInvoiceInflows(
   let otherCurrenciesCount = 0;
   const items: CashForecastRecurringArItem[] = [];
 
+  const generatedByTemplate = new Map<string, string[]>();
+  for (const key of dedup.generatedTemplatePeriods) {
+    const sep = key.indexOf(':');
+    if (sep <= 0) continue;
+    const tplId = key.slice(0, sep);
+    const gp = key.slice(sep + 1);
+    const list = generatedByTemplate.get(tplId);
+    if (list) list.push(gp);
+    else generatedByTemplate.set(tplId, [gp]);
+  }
+
   const ordered = [...templates].sort((a, b) => a.dayOfMonth - b.dayOfMonth || a.id.localeCompare(b.id));
   for (const tpl of ordered) {
     if (tpl.currency.trim().toUpperCase() !== normalizedCurrency) {
@@ -150,9 +161,11 @@ export function projectRecurringInvoiceInflows(
       if (tpl.endDate && dueDate > tpl.endDate) continue;
 
       const canonicalPeriod = billingPeriodForDate(dueDate, tpl.frequency);
+      const existingPeriods = generatedByTemplate.get(tpl.id);
       if (
         dedup.generatedTemplatePeriods.has(`${tpl.id}:${period}`) ||
-        dedup.generatedTemplatePeriods.has(`${tpl.id}:${canonicalPeriod}`)
+        dedup.generatedTemplatePeriods.has(`${tpl.id}:${canonicalPeriod}`) ||
+        (existingPeriods?.some((gp) => billingPeriodsOverlap(gp, canonicalPeriod)) ?? false)
       ) {
         excludedGeneratedCount += 1;
         continue;

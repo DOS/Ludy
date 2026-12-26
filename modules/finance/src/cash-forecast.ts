@@ -294,13 +294,12 @@ async function loadRecurringInvoiceGenerations(
     return { generatedTemplatePeriods: new Set<string>(), truncated: false };
   }
   const templateIds = templates.map((t) => t.id);
+  const years = new Set<string>(months.map((ym) => ym.slice(0, 4)));
   const periods = new Set<string>(months);
-  for (const ym of months) {
-    const yyyy = ym.slice(0, 4);
-    const m = Number(ym.slice(5, 7));
-    const q = Math.floor((m - 1) / 3) + 1;
-    periods.add(`${yyyy}-Q${q}`);
+  for (const yyyy of years) {
     periods.add(yyyy);
+    for (let q = 1; q <= 4; q += 1) periods.add(`${yyyy}-Q${q}`);
+    for (let m = 1; m <= 12; m += 1) periods.add(`${yyyy}-${String(m).padStart(2, '0')}`);
   }
   const { rows } = await sql<{ schedule_id: string; billing_period: string }>`
     SELECT r.schedule_id, r.billing_period

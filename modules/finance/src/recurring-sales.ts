@@ -900,7 +900,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
 
     await lockSchedulePeriod(ctx, schedule.id, billingPeriod);
 
-    let existing = (await ctx.trx
+    const exactRun = (await ctx.trx
       .selectFrom('ludy_finance.recurring_sales_invoice_run')
       .selectAll()
       .where('org_id', '=', ctx.orgId)
@@ -908,9 +908,11 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       .where('billing_period', '=', billingPeriod)
       .executeTakeFirst()) as unknown as RunRow | undefined;
 
-    // Cross-cadence overlap guard: if the schedule's cadence was changed after an earlier run (e.g. monthly '2029-03'
-    // <-> quarterly '2029-Q1'), check prior runs with a different cadence key whose month range overlaps billingPeriod.
-    if (!existing) {
+    // Collect exact run plus all cross-cadence overlapping runs (unless exactRun already holds a live draft),
+    // then evaluate in strict precedence: (1) any live draft -> already_generated, (2) any paid/partial intent ->
+    // PERIOD_ALREADY_COLLECTED, (3) cancel all pending orphan intents and clean up dead runs before generating.
+    let overlappingRuns: RunRow[] = [];
+    if (!(exactRun && exactRun.status === 'generated' && exactRun.einvoice_draft_id !== null)) {
       const priorRuns = (await ctx.trx
         .selectFrom('ludy_finance.recurring_sales_invoice_run')
         .selectAll()
@@ -923,15 +925,18 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
         .orderBy('run_date', 'desc')
         .orderBy('id', 'desc')
         .execute()) as unknown as RunRow[];
-      const overlapping = priorRuns.find(
-        (r) => !billingPeriodMatchesCadence(r.billing_period, schedule.cadence) && billingPeriodsOverlap(r.billing_period, billingPeriod),
+      overlappingRuns = priorRuns.filter(
+        (r) =>
+          r.id !== exactRun?.id &&
+          !billingPeriodMatchesCadence(r.billing_period, schedule.cadence) &&
+          billingPeriodsOverlap(r.billing_period, billingPeriod),
       );
-      if (overlapping) {
-        existing = overlapping;
-      }
     }
 
-    if (existing && existing.status === 'generated' && existing.einvoice_draft_id !== null) {
+    const candidateRuns: RunRow[] = [...(exactRun ? [exactRun] : []), ...overlappingRuns];
+    const liveRun = candidateRuns.find((r) => r.status === 'generated' && r.einvoice_draft_id !== null);
+
+    if (liveRun && liveRun.einvoice_draft_id !== null) {
       const { nextRunOn, nextStatus, advanced } = computeNextScheduleState(schedule, billingPeriod);
       if (advanced) {
         await ctx.trx
@@ -945,27 +950,38 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
         .selectFrom('ludy_finance.einvoice_draft')
         .select(['state'])
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.einvoice_draft_id)
+        .where('id', '=', liveRun.einvoice_draft_id)
         .executeTakeFirst();
       return zRecurringSalesInvoiceRunResult.parse({
-        run: toRunDto({ ...existing, einvoice_draft_state: draftRow?.state ?? null }),
+        run: toRunDto({ ...liveRun, einvoice_draft_state: draftRow?.state ?? null }),
         created: false,
-        einvoiceDraftId: existing.einvoice_draft_id,
-        paymentCollectionIntentId: existing.payment_collection_intent_id ?? null,
+        einvoiceDraftId: liveRun.einvoice_draft_id,
+        paymentCollectionIntentId: liveRun.payment_collection_intent_id ?? null,
         nextRunOn,
         scheduleStatus: nextStatus,
       });
     }
 
-    if (existing && (existing.status === 'failed' || existing.einvoice_draft_id === null)) {
-      if (existing.payment_collection_intent_id) {
-        const orphanIntent = await ctx.trx
+    const deadOrOrphanRuns = candidateRuns.filter((r) => r.status === 'failed' || r.einvoice_draft_id === null);
+    if (deadOrOrphanRuns.length > 0) {
+      const intentIds = [
+        ...new Set(
+          deadOrOrphanRuns
+            .map((r) => r.payment_collection_intent_id)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0),
+        ),
+      ];
+      if (intentIds.length > 0) {
+        const orphanIntents = await ctx.trx
           .selectFrom('ludy_finance.payment_collection_intent')
           .select(['id', 'status'])
           .where('org_id', '=', ctx.orgId)
-          .where('id', '=', existing.payment_collection_intent_id)
-          .executeTakeFirst();
-        if (orphanIntent && (orphanIntent.status === 'partial' || orphanIntent.status === 'paid')) {
+          .where('id', 'in', intentIds)
+          .execute();
+        const collectedIntent = orphanIntents.find((pi) => pi.status === 'partial' || pi.status === 'paid');
+        if (collectedIntent) {
+          const collectedRun =
+            deadOrOrphanRuns.find((r) => r.payment_collection_intent_id === collectedIntent.id) ?? deadOrOrphanRuns[0]!;
           if (triggerKind === 'scheduled') {
             // Keep the existing run + paid/partial intent link and advance next_run_on so the 07:00 sweep never stalls.
             const { nextRunOn, nextStatus, advanced } = computeNextScheduleState(schedule, billingPeriod);
@@ -979,20 +995,20 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
             }
             ctx.audit({
               scheduleId: schedule.id,
-              runId: existing.id,
+              runId: collectedRun.id,
               legalEntityId: schedule.legal_entity_id,
               billingPeriod,
               triggerKind,
               skippedReason: 'PERIOD_ALREADY_COLLECTED',
-              paymentCollectionIntentId: orphanIntent.id,
+              paymentCollectionIntentId: collectedIntent.id,
               nextRunOn,
               scheduleStatus: nextStatus,
             });
             return zRecurringSalesInvoiceRunResult.parse({
-              run: toRunDto({ ...existing, einvoice_draft_state: null }),
+              run: toRunDto({ ...collectedRun, einvoice_draft_state: null }),
               created: false,
               einvoiceDraftId: null,
-              paymentCollectionIntentId: orphanIntent.id,
+              paymentCollectionIntentId: collectedIntent.id,
               nextRunOn,
               scheduleStatus: nextStatus,
             });
@@ -1003,17 +1019,23 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
             'Kỳ hóa đơn này đã ghi nhận thanh toán từ nháp trước đó, không thể tạo lại yêu cầu thu tiền mới',
           );
         }
-        if (orphanIntent && orphanIntent.status === 'pending') {
-          await ctx.run('finance.payment_collection.cancel_intent', {
-            intentId: orphanIntent.id,
-            legalEntityId: schedule.legal_entity_id,
-          });
+        for (const pendingIntent of orphanIntents) {
+          if (pendingIntent.status === 'pending') {
+            await ctx.run('finance.payment_collection.cancel_intent', {
+              intentId: pendingIntent.id,
+              legalEntityId: schedule.legal_entity_id,
+            });
+          }
         }
       }
       await ctx.trx
         .deleteFrom('ludy_finance.recurring_sales_invoice_run')
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
+        .where(
+          'id',
+          'in',
+          deadOrOrphanRuns.map((r) => r.id),
+        )
         .execute();
     }
 
