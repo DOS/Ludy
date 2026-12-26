@@ -346,7 +346,8 @@ interface PricingInvoiceDraftDialogProps {
   aiDraft: SignPostSealDraftResult | null;
   vyPending: boolean;
   onRequestVyDraft: () => void;
-  onBeforeSave?: (() => Promise<boolean>) | undefined;
+  onBeforeSave?: (() => Promise<'ok' | 'already_recorded' | 'non_revenue' | 'unavailable'>) | undefined;
+  onDraftRecorded?: ((draftId: string) => Promise<void>) | undefined;
   onDraftCreated: (draftId: string) => void;
 }
 
@@ -364,6 +365,7 @@ function PricingInvoiceDraftDialog({
   vyPending,
   onRequestVyDraft,
   onBeforeSave,
+  onDraftRecorded,
   onDraftCreated,
 }: PricingInvoiceDraftDialogProps) {
   const t = useTranslations('sign.postSealBridge');
@@ -420,10 +422,16 @@ function PricingInvoiceDraftDialog({
 
   const saveDraftMutation = useMutation({
     mutationFn: async () => {
-      if (onBeforeSave) {
-        const allowed = await onBeforeSave();
-        if (!allowed) {
+      if (onBeforeSave && !savedDraftId) {
+        const verdict = await onBeforeSave();
+        if (verdict === 'already_recorded') {
           throw new ApiError('SIGN_POST_SEAL_INVOICE_ALREADY_RECORDED', 409, t('persistedInvoiceCreatedNote'));
+        }
+        if (verdict === 'non_revenue') {
+          throw new ApiError('CONFLICT', 409, t('directionExpenseFinanceHint'));
+        }
+        if (verdict === 'unavailable') {
+          throw new ApiError('CONFLICT', 409, t('stateRetryButton'));
         }
       }
       const payload = buildPricingTableEInvoiceDraftSaveInput({
@@ -439,10 +447,14 @@ function PricingInvoiceDraftDialog({
           preSlice25AddonFallback: t('pricingLegacyAddonFallback'),
         },
       });
-      return client.einvoice.drafts.save(payload);
+      const draft = await client.einvoice.drafts.save(payload);
+      setSavedDraftId(draft.id);
+      if (onDraftRecorded) {
+        await onDraftRecorded(draft.id);
+      }
+      return draft;
     },
     onSuccess: (draft) => {
-      setSavedDraftId(draft.id);
       toast(t('pricingDraftCreatedToast'));
       void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
       onDraftCreated(draft.id);
@@ -1467,14 +1479,16 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 onRequestVyDraft={() => vyDraftMutation.mutate()}
                 onBeforeSave={async () => {
                   const latest = await postSealStateQuery.refetch({ throwOnError: true });
-                  if (!latest.data) return false;
-                  if (latest.data.state.salesInvoiceDraftId) return false;
-                  if (isStandalone && latest.data.state.contractDirection !== 'revenue') return false;
-                  return true;
+                  if (!latest.data) return 'unavailable';
+                  if (latest.data.state.salesInvoiceDraftId) return 'already_recorded';
+                  if (isStandalone && latest.data.state.contractDirection !== 'revenue') return 'non_revenue';
+                  return 'ok';
                 }}
-                onDraftCreated={(draftId) => {
+                onDraftRecorded={async (draftId) => {
+                  await recordPostSealMutation.mutateAsync({ salesInvoiceDraftId: draftId });
+                }}
+                onDraftCreated={() => {
                   setInvoiceNotice({ kind: 'pricing_created', skippedLines: [] });
-                  recordPostSealMutation.mutate({ salesInvoiceDraftId: draftId });
                 }}
               />
             ) : null}

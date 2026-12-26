@@ -209,7 +209,22 @@ const signPostSealRecordAction = defineCommand({
   name: 'sign.post_seal.record_action',
   input: zSignPostSealRecordActionInput,
   access: SIGN_WRITERS,
-  writes: [tableWrite(signManifest, 'ludy_sign.envelope_post_seal_state')],
+  risk: 'R1',
+  sideEffect: 'internal',
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_post_seal_state', [
+      'org_id',
+      'envelope_id',
+      'contract_direction',
+      'sales_invoice_draft_id',
+      'expense_bill_ref_id',
+      'project_id',
+      'crm_synced_at',
+      'ops_status',
+      'updated_by',
+      'updated_at',
+    ]),
+  ],
   handler: async (ctx, input): Promise<SignPostSealRecordActionResult> => {
     const env = await loadEnvelopeForPostSeal(ctx, input.envelopeId, true);
     if (env.status !== 'completed' || env.seal_status !== 'sealed') {
