@@ -252,6 +252,7 @@ export type QuickOrderActionOutcome<T> =
 export interface QuickOrderCatalogResult {
   entries: QuickOrderCatalogEntry[];
   orgBaseCurrency: string;
+  defaultVat: string;
   financeEnabled: boolean;
 }
 
@@ -261,7 +262,14 @@ export async function loadQuickOrderCatalog(
 ): Promise<QuickOrderActionOutcome<QuickOrderCatalogResult>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   const query = input.search?.trim() ?? '';
-  const [presetsRes, stockRes] = await Promise.allSettled([
+  const settingCall =
+    typeof deps.client.crm?.quotes?.setting === 'function'
+      ? deps.client.crm.quotes.setting({})
+      : Promise.resolve(null);
+  const orgCall =
+    typeof deps.client.org?.get === 'function' ? deps.client.org.get() : Promise.resolve(null);
+
+  const [presetsRes, stockRes, settingRes, orgRes] = await Promise.allSettled([
     deps.client.crm.quotes.presets.list({
       ...(query ? { q: query } : {}),
       limit: 50,
@@ -272,6 +280,8 @@ export async function loadQuickOrderCatalog(
       ...(input.currency ? { currency: input.currency } : {}),
       limit: 25,
     }),
+    settingCall,
+    orgCall,
   ]);
 
   if (presetsRes.status === 'rejected' && isAuthBlockingError(presetsRes.reason)) {
@@ -280,6 +290,14 @@ export async function loadQuickOrderCatalog(
   }
   if (stockRes.status === 'rejected' && isAuthBlockingError(stockRes.reason)) {
     deps.onKernelError?.(stockRes.reason);
+    return { ok: false, reason: 'auth' };
+  }
+  if (settingRes.status === 'rejected' && isAuthBlockingError(settingRes.reason)) {
+    deps.onKernelError?.(settingRes.reason);
+    return { ok: false, reason: 'auth' };
+  }
+  if (orgRes.status === 'rejected' && isAuthBlockingError(orgRes.reason)) {
+    deps.onKernelError?.(orgRes.reason);
     return { ok: false, reason: 'auth' };
   }
   if (presetsRes.status === 'rejected' && stockRes.status === 'rejected') {
@@ -292,14 +310,23 @@ export async function loadQuickOrderCatalog(
 
   const presets = presetsRes.status === 'fulfilled' ? presetsRes.value : [];
   const stockItems = stockRes.status === 'fulfilled' ? stockRes.value.items : [];
-  const orgBaseCurrency = stockRes.status === 'fulfilled' ? stockRes.value.orgBaseCurrency : (input.currency ?? 'VND');
+  const quoteSetting = settingRes.status === 'fulfilled' ? settingRes.value : null;
+  const orgDetail = orgRes.status === 'fulfilled' ? orgRes.value : null;
+  const orgBaseCurrency =
+    orgDetail?.baseCurrency ||
+    (stockRes.status === 'fulfilled' ? stockRes.value.orgBaseCurrency : null) ||
+    input.currency ||
+    'VND';
+  const defaultVat =
+    quoteSetting?.defaultVat || (orgDetail?.localizationPack === 'global' ? '0%' : '10%');
   const financeEnabled = stockRes.status === 'fulfilled' ? stockRes.value.financeEnabled : false;
 
   return {
     ok: true,
     value: {
-      entries: mergeQuickOrderCatalog(presets, stockItems, '10%', orgBaseCurrency),
+      entries: mergeQuickOrderCatalog(presets, stockItems, defaultVat, orgBaseCurrency),
       orgBaseCurrency,
+      defaultVat,
       financeEnabled,
     },
   };

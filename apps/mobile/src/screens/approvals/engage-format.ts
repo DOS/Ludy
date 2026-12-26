@@ -614,7 +614,7 @@ export function buildEngageProposalCardView(
   const { locale, t } = options;
   const { engage, kind, status } = detail;
 
-  const aboutLabels = new Set(engage.about.map((a) => a.label));
+  const aboutLabels: ReadonlySet<string> = new Set(engage.about.map((a) => a.label));
   const budgetCurrency =
     ABOUT_AMOUNT_RE.exec(engage.about.find((a) => a.label === 'launchBudget')?.value ?? '')?.[2] ?? 'VND';
   const orderCurrency =

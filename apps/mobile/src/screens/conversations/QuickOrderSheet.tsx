@@ -42,7 +42,6 @@ import {
   type QuickOrderCatalogEntry,
   type QuickOrderCreatedSummary,
   type QuickOrderDraftLine,
-  type QuickOrderVatRate,
 } from './quick-order-model.ts';
 
 interface QuickOrderSheetProps {
@@ -95,7 +94,8 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   const [customDesc, setCustomDesc] = useState('');
   const [customPrice, setCustomPrice] = useState('');
   const [customUnit, setCustomUnit] = useState('');
-  const [customVat, setCustomVat] = useState<QuickOrderVatRate>('10%');
+  const [defaultVat, setDefaultVat] = useState<string>('10%');
+  const [customVat, setCustomVat] = useState<string>('10%');
   const [pendingStockItemId, setPendingStockItemId] = useState<string | null>(null);
 
   const [lines, setLines] = useState<QuickOrderDraftLine[]>([]);
@@ -112,6 +112,9 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   const pendingIdempotencyKeyRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const sessionTokenRef = useRef(0);
+  const customVatTouchedRef = useRef(false);
+  const initialBuyerNameRef = useRef(initialBuyerName);
+  initialBuyerNameRef.current = initialBuyerName;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -128,10 +131,12 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
     setCustomDesc('');
     setCustomPrice('');
     setCustomUnit('');
+    setDefaultVat('10%');
     setCustomVat('10%');
+    customVatTouchedRef.current = false;
     setPendingStockItemId(null);
     setLines([]);
-    setBuyerName(initialBuyerName);
+    setBuyerName(initialBuyerNameRef.current);
     setBuyerPhone('');
     setBuyerAddress('');
     setSubmitting(false);
@@ -139,7 +144,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
     setShareFeedback(null);
     setCreated(null);
     pendingIdempotencyKeyRef.current = null;
-  }, [visible, conversationId, initialBuyerName]);
+  }, [visible, conversationId]);
 
   useEffect(() => {
     if (!visible || isOffline || created) return;
@@ -155,6 +160,17 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
           if (res.ok) {
             setCatalogEntries(res.value.entries);
             setCurrency(res.value.orgBaseCurrency || 'VND');
+            setDefaultVat(res.value.defaultVat || '10%');
+            if (!customVatTouchedRef.current) {
+              setCustomVat(res.value.defaultVat || '10%');
+            }
+          } else if (res.reason !== 'auth') {
+            setCatalogEntries([]);
+            setErrorText(
+              res.reason === 'offline'
+                ? t('conversations.quickOrder.error.offline')
+                : res.message || res.code || t('home.error.generic'),
+            );
           }
         })
         .finally(() => {
@@ -223,7 +239,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
           unit: entry.unit,
           quantity: '1',
           unitPrice: resolvedUnitPrice,
-          vatRate: entry.vatRate || '10%',
+          vatRate: entry.vatRate || defaultVat,
           stockItemId: entry.stockItemId,
           quotePresetId: entry.quotePresetId,
         },
@@ -665,7 +681,10 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                       key={rate}
                       label={rate}
                       selected={customVat === rate}
-                      onPress={() => setCustomVat(rate)}
+                      onPress={() => {
+                        customVatTouchedRef.current = true;
+                        setCustomVat(rate);
+                      }}
                     />
                   ))}
                 </View>

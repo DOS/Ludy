@@ -226,7 +226,7 @@ describe('Mobile Deals Pipeline model & exact decimal arithmetic', () => {
     });
 
     expect(buildDealsListWebPath()).toBe('/deals');
-    expect(buildDealDetailWebPath(DEAL_1)).toBe(`/deals?d=${DEAL_1}`);
+    expect(buildDealDetailWebPath(DEAL_1)).toBe(`/deals?deal=${DEAL_1}`);
     expect(buildDealDetailWebPath('../evil')).toBeNull();
   });
 });
@@ -237,12 +237,21 @@ describe('Mobile Deals cache isolation & RPC actions', () => {
     const stages = makeStages();
     const deal = makeDeal();
 
+    const secondPipelineStage = {
+      id: '11111111-1111-4111-8111-111111111109',
+      pipelineId: PIPELINE_2,
+      name: 'B2B Lead',
+      position: 1,
+      kind: 'open',
+      winProbability: 10,
+    } as unknown as PipelineStageRecord;
+
     await cache.upsertPipeline({
       serverUrl: SERVER,
       orgSlug: 'org-a',
       userId: 'user-1',
       savedAt: 1_700_000_000_000,
-      stages,
+      stages: [...stages, secondPipelineStage],
       deals: [deal],
     });
 
@@ -250,6 +259,7 @@ describe('Mobile Deals cache isolation & RPC actions', () => {
     expect(await cache.load(SERVER, 'org-b', 'user-1')).toBeNull();
     expect(await cache.load(SERVER, 'org-a', 'user-2')).toBeNull();
 
+    // Upserting detail for pipeline 1 must keep pipeline 2's stages in the shared snapshot
     await cache.upsertDetail({
       serverUrl: SERVER,
       orgSlug: 'org-a',
@@ -257,7 +267,9 @@ describe('Mobile Deals cache isolation & RPC actions', () => {
       savedAt: 1_700_000_001_000,
       detail: { deal, stages, quotes: [], orders: [] },
     });
-    expect((await cache.load(SERVER, 'org-a', 'user-1'))?.details[DEAL_1]?.deal.title).toBe(deal.title);
+    const afterDetail = await cache.load(SERVER, 'org-a', 'user-1');
+    expect(afterDetail?.details[DEAL_1]?.deal.title).toBe(deal.title);
+    expect(afterDetail?.stages.some((s) => s.id === secondPipelineStage.id)).toBe(true);
 
     await cache.evictDeal({ serverUrl: SERVER, orgSlug: 'org-a', userId: 'user-1', dealId: DEAL_1 });
     expect((await cache.load(SERVER, 'org-a', 'user-1'))?.deals).toHaveLength(0);
@@ -298,7 +310,7 @@ describe('Mobile Deals cache isolation & RPC actions', () => {
     // Cursor pagination reuses existingStages without redundantly fetching crm.pipeline.stages
     const nextRes = await loadDealsPipeline(
       { client, isOffline: false },
-      { cursor: 'cursor-2' as unknown as { updatedAt: string; id: string }, existingStages: stages },
+      { cursor: { createdAt: '2026-12-20T09:00:00Z', id: DEAL_1 }, existingStages: stages },
     );
     expect(nextRes.ok).toBe(true);
     expect(stagesMock).toHaveBeenCalledTimes(1);

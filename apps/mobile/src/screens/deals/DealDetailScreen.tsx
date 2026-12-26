@@ -31,6 +31,9 @@ import {
 import type { CachedDealDetail } from './cache.ts';
 import {
   buildDealDetailWebPath,
+  DEAL_LOST_REASON_MAX,
+  DEAL_NOTE_BODY_MAX,
+  DEAL_NOTE_TITLE_MAX,
   resolveDealStageName,
   type DealRecord,
   type PipelineStageRecord,
@@ -242,12 +245,13 @@ export function DealDetailScreen(props: DealDetailScreenProps) {
     !liveOutcome.ok &&
     (liveOutcome.reason === 'not-found' || liveOutcome.reason === 'forbidden');
   const isLoadFailure =
-    liveOutcome !== undefined &&
-    !liveOutcome.ok &&
-    liveOutcome.reason !== 'offline' &&
-    liveOutcome.reason !== 'not-found' &&
-    liveOutcome.reason !== 'forbidden' &&
-    liveOutcome.reason !== 'module-disabled';
+    detailQuery.isError ||
+    (liveOutcome !== undefined &&
+      !liveOutcome.ok &&
+      liveOutcome.reason !== 'offline' &&
+      liveOutcome.reason !== 'not-found' &&
+      liveOutcome.reason !== 'forbidden' &&
+      liveOutcome.reason !== 'module-disabled');
 
   const deal: DealRecord | null =
     isModuleDisabled || isNotFound ? null : (liveDetail?.deal ?? cachedDetail?.deal ?? initialDeal ?? null);
@@ -544,6 +548,7 @@ export function DealDetailScreen(props: DealDetailScreenProps) {
                       placeholder={t('deals.detail.lostReasonPlaceholder')}
                       placeholderTextColor={palette.muted}
                       editable={!moving && canWrite}
+                      maxLength={DEAL_LOST_REASON_MAX}
                       style={[
                         styles.input,
                         {
@@ -597,6 +602,7 @@ export function DealDetailScreen(props: DealDetailScreenProps) {
                   placeholder={t('deals.detail.noteTitlePlaceholder')}
                   placeholderTextColor={palette.muted}
                   editable={!noteBusy && canWrite}
+                  maxLength={DEAL_NOTE_TITLE_MAX}
                   style={[
                     styles.input,
                     { borderColor: palette.border, color: palette.text, backgroundColor: palette.background },
@@ -610,6 +616,7 @@ export function DealDetailScreen(props: DealDetailScreenProps) {
                   placeholderTextColor={palette.muted}
                   multiline
                   editable={!noteBusy && canWrite}
+                  maxLength={DEAL_NOTE_BODY_MAX}
                   style={[
                     styles.input,
                     {

@@ -52,6 +52,18 @@ describe('Quick Order exact BigInt decimal math & validation', () => {
     expect(parseVatRateScaled('8%')).toBe(800n);
     expect(parseVatRateScaled('KCT')).toBe(0n);
     expect(parseVatRateScaled('KKKNT')).toBe(0n);
+    expect(parseVatRateScaled('KHAC:5.26%')).toBe(526n);
+
+    // KHAC custom rate parity with @ludy/l10n-vn: 100,000 VND @ KHAC:5.26% = 5,260 VND VAT
+    expect(
+      computeQuickOrderLineAmounts(
+        makeLine({ quantity: '1', unitPrice: '100000', vatRate: 'KHAC:5.26%' }),
+        'VND',
+      ),
+    ).toEqual({
+      amount: '100000',
+      vatAmount: '5260',
+    });
 
     // 2 x 250,000 = 500,000; 8% VAT = 40,000; total = 540,000 VND
     expect(computeQuickOrderLineAmounts(makeLine(), 'VND')).toEqual({
@@ -178,7 +190,7 @@ describe('Quick Order exact BigInt decimal math & validation', () => {
         orderId: ORDER_ID,
         token: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk012345',
         expiresAt: '2027-03-01T00:00:00Z',
-        path: '/-/order',
+        path: '/-/order#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk012345',
         paymentCode: 'LDYDH12345678',
       },
     };
@@ -195,6 +207,7 @@ describe('Quick Order exact BigInt decimal math & validation', () => {
     expect(viText).toContain('0123456789');
     expect(viText).toContain('LDYDH12345678');
     expect(viText).toContain(`${CLOUD_APP_ORIGIN}/-/order#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk012345`);
+    expect(viText).not.toContain('#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk012345#');
 
     const enText = formatQuickOrderVietQrSummary(
       {
@@ -214,14 +227,24 @@ describe('Quick Order exact BigInt decimal math & validation', () => {
 
     expect(buildPublicOrderUrl(SERVER, { path: '//evil.example', token: 'validtoken1234' })).toBeNull();
     expect(buildPublicOrderUrl(SERVER, { path: '/-/order', token: 'bad token!' })).toBeNull();
+    expect(
+      buildPublicOrderUrl(SERVER, {
+        path: '/-/order#validtoken1234#extra',
+        token: 'validtoken1234',
+      }),
+    ).toBeNull();
   });
 });
 
 describe('Quick Order RPC actions, Finance-off graceful fallback, and i18n/UX checks', () => {
-  it('merges presets and stock catalog gracefully even when Finance stockCatalog is unavailable', async () => {
+  it('merges presets and stock catalog gracefully, honoring org quote setting defaultVat and global pack fallback', async () => {
     const client = {
+      org: {
+        get: vi.fn(async () => ({ baseCurrency: 'VND', localizationPack: 'vn' })),
+      },
       crm: {
         quotes: {
+          setting: vi.fn(async () => ({ defaultVat: '8%' })),
           presets: {
             list: vi.fn(async () => [
               {
@@ -249,8 +272,43 @@ describe('Quick Order RPC actions, Finance-off graceful fallback, and i18n/UX ch
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.value.financeEnabled).toBe(false);
+      expect(res.value.defaultVat).toBe('8%');
       expect(res.value.entries).toHaveLength(1);
       expect(res.value.entries[0]?.quotePresetId).toBe(PRESET_ID);
+    }
+
+    const globalClient = {
+      org: {
+        get: vi.fn(async () => ({ baseCurrency: 'USD', localizationPack: 'global' })),
+      },
+      crm: {
+        quotes: {
+          presets: { list: vi.fn(async () => []) },
+          stockCatalog: vi.fn(async () => ({
+            financeEnabled: true,
+            orgBaseCurrency: 'USD',
+            items: [
+              {
+                id: STOCK_ID,
+                sku: 'SKU-GLB',
+                name: 'Global Service',
+                unit: 'ea',
+                onHand: '5',
+                lastSoldPrice: '100.00',
+                currency: 'USD',
+                provisional: true,
+              },
+            ],
+          })),
+        },
+      },
+    } as unknown as LudyClient;
+
+    const globalRes = await loadQuickOrderCatalog({ client: globalClient, isOffline: false });
+    expect(globalRes.ok).toBe(true);
+    if (globalRes.ok) {
+      expect(globalRes.value.defaultVat).toBe('0%');
+      expect(globalRes.value.entries[0]?.vatRate).toBe('0%');
     }
 
     const merged = mergeQuickOrderCatalog(

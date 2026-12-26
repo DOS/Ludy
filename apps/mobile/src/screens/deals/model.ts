@@ -324,7 +324,7 @@ export function buildDealsListWebPath(): string {
 export function buildDealDetailWebPath(dealId: string): string | null {
   const trimmed = dealId.trim();
   if (!UUID_RE.test(trimmed)) return null;
-  return `/deals?d=${encodeURIComponent(trimmed)}`;
+  return `/deals?deal=${encodeURIComponent(trimmed)}`;
 }
 
 export function classifyDealsError(error: unknown): {

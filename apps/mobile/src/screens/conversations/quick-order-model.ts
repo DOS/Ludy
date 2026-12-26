@@ -12,7 +12,7 @@ export type QuickOrderLink = Awaited<ReturnType<LudyClient['crm']['salesOrders']
 export type QuickOrderPreset = Awaited<ReturnType<LudyClient['crm']['quotes']['presets']['list']>>[number];
 export type QuickOrderStockItem = Awaited<ReturnType<LudyClient['crm']['quotes']['stockCatalog']>>['items'][number];
 
-export const QUICK_ORDER_VAT_RATES = ['KCT', '0%', '5%', '8%', '10%'] as const;
+export const QUICK_ORDER_VAT_RATES = ['KCT', 'KKKNT', '0%', '5%', '8%', '10%'] as const;
 export type QuickOrderVatRate = (typeof QUICK_ORDER_VAT_RATES)[number];
 
 export interface QuickOrderCatalogEntry {
@@ -147,18 +147,49 @@ export function currencyMinorDecimals(currency: string | null | undefined): numb
   return 2;
 }
 
+const OTHER_VAT_RE = /^KHAC(?::(\d{1,3}(?:\.\d+)?)%?)?$/;
+const PLAIN_VAT_RE = /^(\d{1,3}(?:\.\d+)?)%?$/;
+
+function parseVatRateExact(raw: string | null | undefined): { value: bigint; scale: number } {
+  if (!raw) return { value: 0n, scale: 0 };
+  const text = raw.trim().toUpperCase().replace(/\s+/g, '');
+  if (!text || text === 'KCT' || text === 'KKKNT' || text === 'EXEMPT' || text === 'NONE') {
+    return { value: 0n, scale: 0 };
+  }
+  let numStr: string | null = null;
+  let requirePositive = false;
+  const other = OTHER_VAT_RE.exec(text);
+  if (other) {
+    if (other[1] === undefined) return { value: 0n, scale: 0 };
+    numStr = other[1];
+    requirePositive = true;
+  } else {
+    const plain = PLAIN_VAT_RE.exec(text);
+    if (!plain?.[1]) return { value: 0n, scale: 0 };
+    numStr = plain[1];
+  }
+  const dot = numStr.indexOf('.');
+  const intPart = dot === -1 ? numStr : numStr.slice(0, dot);
+  const fracPart = dot === -1 ? '' : numStr.slice(dot + 1);
+  const scale = fracPart.length;
+  const digits = `${intPart}${fracPart}`.replace(/^0+(?=\d)/, '') || '0';
+  const value = BigInt(digits);
+  const hundredScaled = 100n * pow10(scale);
+  if (value > hundredScaled) return { value: 0n, scale: 0 };
+  if (requirePositive && value <= 0n) return { value: 0n, scale: 0 };
+  return { value, scale };
+}
+
 /**
- * Parses a VAT rate string (e.g. '10%', '8%', '5%', '0%', 'KCT', 'KKKNT') into an exact scaled BigInt (scale 2, e.g. '10%' -> 1000n).
+ * Parses a VAT rate string (e.g. '10%', '8%', '5%', '0%', 'KCT', 'KKKNT', 'KHAC:5.26%')
+ * into a scaled BigInt (scale 2, e.g. '10%' -> 1000n, 'KHAC:5.26%' -> 526n).
  */
 export function parseVatRateScaled(raw: string | null | undefined): bigint {
-  if (!raw) return 0n;
-  const trimmed = raw.trim().toUpperCase();
-  if (!trimmed || trimmed === 'KCT' || trimmed === 'KKKNT' || trimmed === 'EXEMPT' || trimmed === 'NONE') {
-    return 0n;
-  }
-  const withoutPct = trimmed.endsWith('%') ? trimmed.slice(0, -1).trim() : trimmed;
-  if (!DISCOUNT_RE.test(withoutPct)) return 0n;
-  return parseDecimalToScaled(withoutPct, PCT_SCALE) ?? 0n;
+  const exact = parseVatRateExact(raw);
+  if (exact.value === 0n) return 0n;
+  if (exact.scale === PCT_SCALE) return exact.value;
+  if (exact.scale < PCT_SCALE) return exact.value * pow10(PCT_SCALE - exact.scale);
+  return roundDivHalfUp(exact.value, pow10(exact.scale - PCT_SCALE));
 }
 
 /**
@@ -186,8 +217,9 @@ export function computeQuickOrderLineAmounts(
   const sourceScale = QTY_SCALE + PRICE_SCALE + 4;
   const amountMinor = roundDivHalfUp(netScaled18, pow10(sourceScale - targetDecimals));
 
-  const vatScaled = parseVatRateScaled(line.vatRate);
-  const vatMinor = vatScaled > 0n ? roundDivHalfUp(amountMinor * vatScaled, 10_000n) : 0n;
+  const vat = parseVatRateExact(line.vatRate);
+  const vatMinor =
+    vat.value > 0n ? roundDivHalfUp(amountMinor * vat.value, 100n * pow10(vat.scale)) : 0n;
 
   return {
     amount: formatScaledBigInt(amountMinor, targetDecimals, targetDecimals === 0),
@@ -336,6 +368,7 @@ export function mergeQuickOrderCatalog(
 
 /**
  * Resolves the customer-facing order tracking & VietQR URL (e.g. `https://app.ludy.vn/-/order#<token>`).
+ * `crm.salesOrders.createLink` returns `path` already containing `#<token>`; this avoids appending the token twice.
  */
 export function buildPublicOrderUrl(
   serverUrl: string,
@@ -344,15 +377,22 @@ export function buildPublicOrderUrl(
   if (!orderLink) return null;
   const origin = resolveWebAppOrigin(serverUrl);
   if (!origin) return null;
-  const path = orderLink.path.trim();
-  const token = orderLink.token.trim();
-  if (!path.startsWith('/') || path.startsWith('//') || path.includes('..') || /\s/.test(path)) {
+  const rawPath = orderLink.path.trim();
+  const hashIndex = rawPath.indexOf('#');
+  const basePath = hashIndex === -1 ? rawPath : rawPath.slice(0, hashIndex);
+  const token = hashIndex === -1 ? orderLink.token.trim() : rawPath.slice(hashIndex + 1).trim();
+  if (
+    !basePath.startsWith('/') ||
+    basePath.startsWith('//') ||
+    basePath.includes('..') ||
+    /\s/.test(basePath)
+  ) {
     return null;
   }
   if (!SAFE_ORDER_TOKEN_RE.test(token)) {
     return null;
   }
-  return `${origin}${path}#${token}`;
+  return `${origin}${basePath}#${token}`;
 }
 
 /**

@@ -96,7 +96,7 @@ function splitUtf8Chunks(text: string, maxBytes: number): string[] {
   let start = 0;
   while (start < text.length) {
     let end = Math.min(text.length, start + maxBytes);
-    while (end > start && encoder.encode(text.slice(start, end)).length > maxBytes) {
+    while (end > start + 1 && encoder.encode(text.slice(start, end)).length > maxBytes) {
       end = start + Math.max(1, Math.floor((end - start) * 0.75));
     }
     if (end < text.length) {
@@ -320,13 +320,23 @@ export function createDealsCache(kv: KeyValue): DealsCache {
         const updatedDeals = existingDeals.some((d) => d.id === deal.id)
           ? existingDeals.map((d) => (d.id === deal.id ? deal : d))
           : [deal, ...existingDeals];
+        const existingStages = existing?.snapshot.stages ?? [];
+        const mergedStages = (() => {
+          if (params.detail.stages.length === 0) return existingStages;
+          if (existingStages.length === 0) return params.detail.stages;
+          const byId = new Map(existingStages.map((s) => [s.id, s]));
+          for (const stage of params.detail.stages) {
+            byId.set(stage.id, stage);
+          }
+          return [...byId.values()];
+        })();
         const next: CachedDealsSnapshot = {
           v: CACHE_VERSION,
           serverUrl: params.serverUrl,
           orgSlug: params.orgSlug,
           userId: params.userId as string,
           savedAt: params.savedAt,
-          stages: params.detail.stages.length > 0 ? params.detail.stages : (existing?.snapshot.stages ?? []),
+          stages: mergedStages,
           deals: updatedDeals.slice(0, MAX_CACHED_DEALS),
           details: nextDetails,
         };

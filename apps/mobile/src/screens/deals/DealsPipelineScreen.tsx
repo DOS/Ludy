@@ -735,6 +735,7 @@ export function DealsPipelineScreen(props: DealsPipelineScreenProps) {
                 placeholder={t('deals.create.titlePlaceholder')}
                 placeholderTextColor={palette.muted}
                 editable={!createBusy}
+                maxLength={DEAL_TITLE_MAX}
                 style={[
                   styles.input,
                   { borderColor: palette.border, color: palette.text, backgroundColor: palette.surface },

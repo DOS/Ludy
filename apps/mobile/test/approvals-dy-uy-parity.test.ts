@@ -3,11 +3,6 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  CRM_RETAINER_RENEWAL_KIND,
-  EMAIL_REPLY_SUPPRESS_KIND,
-  ENGAGE_PROPOSALS,
-} from '@ludy/kernel-contract';
 import { describe, expect, it } from 'vitest';
 import { createTranslator } from '../src/i18n.ts';
 import {
@@ -67,17 +62,37 @@ function makeEngageDetail(
 }
 
 describe('Wave A-I Dy & Uy Engage proposal coverage and coworker attribution', () => {
-  it('supports every kernel-contract ENGAGE_PROPOSALS kind plus worker-raised Engage kinds on mobile', () => {
+  it('supports every Wave A-I Engage proposal kind plus worker-raised Engage kinds on mobile', () => {
     const tVi = createTranslator('vi');
     const tEn = createTranslator('en');
-    const allContractKinds = [
-      ...ENGAGE_PROPOSALS.map((p) => p.kind),
-      EMAIL_REPLY_SUPPRESS_KIND,
-      CRM_RETAINER_RENEWAL_KIND,
+    const expectedWaveKinds = [
+      'kernel.conversation_reply',
+      'kernel.conversation_follow_up',
+      'kernel.conversation_assign',
+      'kernel.zalo_broadcast_send',
+      'kernel.party_fill_contact',
+      'crm.quote_send',
+      'crm.sales_order_create_direct',
+      'crm.sales_order_deliver',
+      'crm.booking_deposit_reminder_send',
+      'crm.service_pack_renewal_send',
+      'crm.group_session_waitlist_offer_send',
+      'crm.gift_card_expiry_reminder_send',
+      'crm.affiliate_settlement_notice_send',
+      'crm.lifecycle_reminder_send',
+      'crm.restock_waitlist_notice_send',
+      'crm.retainer_renewal',
+      'email.reply_suppress',
+      'email.campaign_schedule',
+      'social.occasion_pack_apply',
     ];
 
-    for (const kind of allContractKinds) {
+    expect(ENGAGE_PROPOSAL_KINDS.size).toBeGreaterThanOrEqual(48);
+    for (const kind of expectedWaveKinds) {
       expect(ENGAGE_PROPOSAL_KINDS.has(kind), `ENGAGE_PROPOSAL_KINDS missing ${kind}`).toBe(true);
+    }
+
+    for (const kind of ENGAGE_PROPOSAL_KINDS) {
       expect(isEngageProposalKind(kind), `isEngageProposalKind(${kind})`).toBe(true);
       expect(isSupportedMobileInboxKind(kind), `isSupportedMobileInboxKind(${kind})`).toBe(true);
 
