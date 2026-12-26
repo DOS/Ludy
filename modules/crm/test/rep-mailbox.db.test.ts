@@ -150,6 +150,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
         stageId: firstStage.id,
         amount: '35000000',
         currency: 'VND',
+        expectedClose: '2027-01-31',
       },
       { actor: asUser(repA), orgId },
     );
@@ -423,8 +424,9 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
         title: 'Other Customer Deal',
         partyId: otherPartyId,
         stageId: firstStage.id,
-        value: '10000000',
+        amount: '10000000',
         currency: 'VND',
+        expectedClose: '2027-01-31',
       },
       { actor: asUser(owner), orgId },
     );
@@ -838,11 +840,13 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       'crm.rep_mailbox.reply_mark',
       {
         messageId: timedOutPrivateReply.id,
-        status: 'send_failed',
-        errorMessage: 'Delivery status unknown after timeout',
+        deliveryStatus: 'send_failed',
+        sendError: 'Delivery status unknown after timeout',
       },
       { actor: systemActor, orgId },
     );
+    const reconcileSentAt = new Date(Date.now() + 1_000).toISOString();
+    const reconcileReplyAt = new Date(Date.now() + 2_000).toISOString();
     await worker.execute<{ ingested: number }>(
       'crm.rep_mailbox.ingest_batch',
       {
@@ -858,7 +862,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
             subject: 'Confidential Pricing Proposal',
             bodyHtml: null,
             bodyText: 'Special private discount approved for Anh Minh only',
-            sentAt: '2026-12-26T09:12:00.000Z',
+            sentAt: reconcileSentAt,
           },
           {
             providerMessageId: 'msg-reconciled-private-customer-reply',
@@ -869,7 +873,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
             subject: 'Re: Confidential Pricing Proposal',
             bodyHtml: null,
             bodyText: 'Thank you for the special private discount',
-            sentAt: '2026-12-26T09:15:00.000Z',
+            sentAt: reconcileReplyAt,
           },
         ],
       },
@@ -1114,7 +1118,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
          ($1, 'revoked-mistake@partner-client.example', 'member', 'revoked', $2, now() - interval '1 hour', now() + interval '7 days', now(), $2),
          ($1, 'expired-mistake@partner-client.example', 'member', 'pending', $2, now() - interval '8 days', now() - interval '1 day', NULL, NULL),
          ($1, 'pending-invitee@partner-client.example', 'member', 'pending', $2, now() - interval '1 hour', now() + interval '7 days', NULL, NULL)`,
-      [orgId, owner.id],
+      [orgId, owner],
     );
     const invFenceIngest = await worker.execute<{ ingested: number; dropped: number }>(
       'crm.rep_mailbox.ingest_batch',
@@ -1431,6 +1435,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
         stageId: firstStage.id,
         amount: '15000000',
         currency: 'VND',
+        expectedClose: '2027-01-31',
       },
       { actor: asUser(repA), orgId },
     );

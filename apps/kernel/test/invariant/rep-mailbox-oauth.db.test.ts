@@ -100,6 +100,31 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     }
   }
 
+  async function asMemberSqlCommit<T extends pg.QueryResultRow>(
+    userId: string,
+    orgId: string,
+    text: string,
+    values: unknown[],
+  ): Promise<pg.QueryResult<T>> {
+    const client = createDbClient({ connectionString: urlFor('ludy_app', 'test-app-pw') }, dbIds);
+    await client.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        orgId,
+        contextToken(userId, orgId),
+      ]);
+      const result = await client.query<T>(text, values);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      await client.end();
+    }
+  }
+
   async function asWorkerAgentSql<T extends pg.QueryResultRow>(
     orgId: string,
     agentId: string,
@@ -603,7 +628,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     // Prepare a live OAuth state before switching off the CRM org app.
     const stateHash = sha256StateHash('state-crm-off-check');
     const verifier = 'pkce-verifier-crm-off-1234567890abcdefghijklmnop';
-    await asMemberSql(
+    await asMemberSqlCommit(
       rep1,
       orgId,
       'SELECT ludy_crm.rep_mailbox_oauth_begin($1::text, $2::text, $3::text, $4::integer)',
@@ -651,7 +676,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     await expect(
       asMemberSql(owner, orgId, 'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)', [conn.id]),
     ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
-    await asMemberSql(rep1, orgId, 'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)', [conn.id]);
+    await asMemberSqlCommit(rep1, orgId, 'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)', [conn.id]);
     const remainingCred = await admin((cl) =>
       cl.query('SELECT 1 FROM ludy_crm.rep_mailbox_credential WHERE org_id = $1 AND id = $2', [orgId, conn.id]),
     );
@@ -676,7 +701,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       ),
     ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
 
-    const erasedRes = await asMemberSql<{ body_count: string; proposal_summary_count: string }>(
+    const erasedRes = await asMemberSqlCommit<{ body_count: string; proposal_summary_count: string }>(
       owner,
       orgId,
       'SELECT body_count, proposal_summary_count FROM ludy_crm.rep_mailbox_private_erase($1::text, $2::text, $3::uuid[], $4::boolean)',

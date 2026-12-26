@@ -486,7 +486,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       this.egressOverrides,
     );
     if (tokenRes.status < 200 || tokenRes.status >= 300 || !tokenRes.data?.access_token) {
-      throw new DomainError('OAUTH_EXCHANGE_FAILED', 502, 'Không thể trao đổi mã xác thực với Google Gmail');
+      throw new DomainError('OAUTH_EXCHANGE_FAILED', 503, 'Không thể trao đổi mã xác thực với Google Gmail');
     }
 
     // Google's granular OAuth consent allows users to untick gmail.send while leaving gmail.readonly ticked.
@@ -517,7 +517,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
     );
     const email = extractBareEmail(profileRes.data?.emailAddress);
     if (profileRes.status < 200 || profileRes.status >= 300 || !email) {
-      throw new DomainError('MAILBOX_PROFILE_FAILED', 502, 'Không thể đọc địa chỉ Gmail của tài khoản vừa kết nối');
+      throw new DomainError('MAILBOX_PROFILE_FAILED', 503, 'Không thể đọc địa chỉ Gmail của tài khoản vừa kết nối');
     }
 
     const expiresAt = tokenRes.data.expires_in
@@ -565,9 +565,9 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
     );
     if (res.status < 200 || res.status >= 300 || !res.data?.access_token) {
       // Only expire the user's mailbox on invalid_grant (revoked/expired user grant); treat invalid_client
-      // or server errors as retryable 502 so an operator secret rotation never expires every rep's mailbox.
+      // or server errors as retryable 503 so an operator secret rotation never expires every rep's mailbox.
       const isUserGrantRevoked = res.data?.error === 'invalid_grant';
-      throw new DomainError('OAUTH_REFRESH_FAILED', isUserGrantRevoked ? 401 : 502, 'Gmail token refresh failed');
+      throw new DomainError('OAUTH_REFRESH_FAILED', isUserGrantRevoked ? 401 : 503, 'Gmail token refresh failed');
     }
     const expiresAt = res.data.expires_in
       ? new Date(Date.now() + Math.max(60, res.data.expires_in) * 1000).toISOString()
@@ -655,7 +655,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         return runBackfillPage(targetHistoryId, afterEpochSec);
       }
       if (listRes.status < 200 || listRes.status >= 300) {
-        throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail backfill list failed (HTTP ${listRes.status})`);
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail backfill list failed (HTTP ${listRes.status})`);
       }
       for (const m of listRes.data?.messages ?? []) {
         addMessageId(m.id);
@@ -707,7 +707,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
           throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
         }
         if (histRes.status !== 200 || !histRes.data) {
-          throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail history sync failed (HTTP ${histRes.status})`);
+          throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail history sync failed (HTTP ${histRes.status})`);
         }
         if (histRes.data.historyId) latestMailboxHistoryId = histRes.data.historyId;
 
@@ -775,7 +775,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       );
       if (profileRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
       if (profileRes.status < 200 || profileRes.status >= 300) {
-        throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail profile read failed (HTTP ${profileRes.status})`);
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail profile read failed (HTTP ${profileRes.status})`);
       }
       const targetHistoryId = profileRes.data?.historyId ?? null;
 
@@ -802,7 +802,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
           );
           if (listRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
           if (listRes.status < 200 || listRes.status >= 300) {
-            throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail message list failed (HTTP ${listRes.status})`);
+            throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail message list failed (HTTP ${listRes.status})`);
           }
           for (const m of listRes.data?.messages ?? []) {
             addMessageId(m.id);
@@ -853,7 +853,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
       }
       if (detailRes.status !== 200 || !detailRes.data) {
-        throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail message fetch failed (HTTP ${detailRes.status})`);
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail message fetch failed (HTTP ${detailRes.status})`);
       }
       const d = detailRes.data;
       if (!d.id || !d.threadId) continue;
@@ -965,18 +965,18 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
     if (res.status >= 500) {
       throw new DomainError(
         'MAILBOX_SEND_UNKNOWN',
-        502,
+        503,
         `Gmail send returned ambiguous status (HTTP ${res.status}); check Sent folder before resending`,
       );
     }
     if (res.status < 200 || res.status >= 300) {
-      throw new DomainError('MAILBOX_SEND_FAILED', res.status === 401 ? 401 : 502, `Gmail send failed (HTTP ${res.status})`);
+      throw new DomainError('MAILBOX_SEND_FAILED', res.status === 401 ? 401 : 503, `Gmail send failed (HTTP ${res.status})`);
     }
     const sentId = res.data?.id;
     if (!sentId) {
       throw new DomainError(
         'MAILBOX_SEND_UNKNOWN',
-        502,
+        503,
         `Gmail send returned ambiguous status (HTTP ${res.status}); check Sent folder before resending`,
       );
     }
@@ -1050,7 +1050,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       this.egressOverrides,
     );
     if (tokenRes.status < 200 || tokenRes.status >= 300 || !tokenRes.data?.access_token) {
-      throw new DomainError('OAUTH_EXCHANGE_FAILED', 502, 'Không thể trao đổi mã xác thực với Microsoft 365');
+      throw new DomainError('OAUTH_EXCHANGE_FAILED', 503, 'Không thể trao đổi mã xác thực với Microsoft 365');
     }
 
     const meRes = await providerJsonRequest<{ mail?: string; userPrincipalName?: string; displayName?: string }>(
@@ -1065,7 +1065,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     );
     const email = extractBareEmail(meRes.data?.mail ?? meRes.data?.userPrincipalName);
     if (meRes.status < 200 || meRes.status >= 300 || !email) {
-      throw new DomainError('MAILBOX_PROFILE_FAILED', 502, 'Không thể đọc địa chỉ Microsoft 365 của tài khoản vừa kết nối');
+      throw new DomainError('MAILBOX_PROFILE_FAILED', 503, 'Không thể đọc địa chỉ Microsoft 365 của tài khoản vừa kết nối');
     }
 
     const expiresAt = tokenRes.data.expires_in
@@ -1113,12 +1113,12 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     );
     if (res.status < 200 || res.status >= 300 || !res.data?.access_token) {
       // Only expire the user's mailbox on invalid_grant / interaction_required; treat invalid_client
-      // or server errors as retryable 502 so an operator secret rotation never expires every rep's mailbox.
+      // or server errors as retryable 503 so an operator secret rotation never expires every rep's mailbox.
       const errCode = res.data?.error;
       const isUserGrantRevoked = errCode === 'invalid_grant' || errCode === 'interaction_required';
       throw new DomainError(
         'OAUTH_REFRESH_FAILED',
-        isUserGrantRevoked ? 401 : 502,
+        isUserGrantRevoked ? 401 : 503,
         'Microsoft 365 token refresh failed',
       );
     }
@@ -1208,24 +1208,32 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     };
 
     // Resolve Junk Email and Deleted Items folder IDs so Outlook skips spam/trash just like Gmail skips SPAM/TRASH.
+    // Ignore only HTTP 404 (mailbox without that well-known folder); fail on 401, non-200/non-404, or transport errors
+    // so transient Graph outages never cause Spam/Trash ingestion into CRM timelines.
     const excludedFolderIds = new Set<string>();
     for (const wellKnown of ['junkemail', 'deleteditems'] as const) {
-      try {
-        const folderRes = await providerJsonRequest<{ id?: string }>(
-          'outlook',
-          `https://graph.microsoft.com/v1.0/me/mailFolders/${wellKnown}?$select=id`,
-          { method: 'GET', headers: reqHeaders },
-          this.requestFn,
-          this.egressOverrides,
+      const folderRes = await providerJsonRequest<{ id?: string }>(
+        'outlook',
+        `https://graph.microsoft.com/v1.0/me/mailFolders/${wellKnown}?$select=id`,
+        { method: 'GET', headers: reqHeaders },
+        this.requestFn,
+        this.egressOverrides,
+      );
+      if (folderRes.status === 401) {
+        throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft 365 access token expired');
+      }
+      if (folderRes.status === 404) {
+        continue;
+      }
+      if (folderRes.status !== 200) {
+        throw new DomainError(
+          'MAILBOX_SYNC_FAILED',
+          503,
+          `Microsoft Graph folder lookup failed for ${wellKnown} (HTTP ${folderRes.status})`,
         );
-        if (folderRes.status === 401) {
-          throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft 365 access token expired');
-        }
-        if (folderRes.status === 200 && folderRes.data?.id) {
-          excludedFolderIds.add(folderRes.data.id);
-        }
-      } catch (error) {
-        if (error instanceof DomainError && error.status === 401) throw error;
+      }
+      if (folderRes.data?.id) {
+        excludedFolderIds.add(folderRes.data.id);
       }
     }
 
@@ -1301,7 +1309,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
         return { rejectedLink: true, data: null, droppedBody: false };
       }
       if (res.status < 200 || res.status >= 300 || !res.data) {
-        throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Microsoft Graph sync failed (HTTP ${res.status})`);
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph sync failed (HTTP ${res.status})`);
       }
       if (droppedBody && res.data.value) {
         // Hydrate full body per message on this compact page; only an individually oversized message stays on bodyPreview.
@@ -1317,6 +1325,9 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
               this.requestFn,
               this.egressOverrides,
             );
+            if (detailRes.status === 401) {
+              throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft 365 access token expired');
+            }
             if (detailRes.status === 200 && detailRes.data?.body) {
               item.body = detailRes.data.body;
             }
@@ -1494,7 +1505,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       if (createReplyRes.status < 200 || createReplyRes.status >= 300 || !createReplyRes.data?.id) {
         throw new DomainError(
           'MAILBOX_SEND_FAILED',
-          createReplyRes.status === 401 ? 401 : 502,
+          createReplyRes.status === 401 ? 401 : 503,
           `Microsoft Graph createReply failed (HTTP ${createReplyRes.status})`,
         );
       }
@@ -1525,7 +1536,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
         }
         throw new DomainError(
           'MAILBOX_SEND_FAILED',
-          patchRes.status === 401 ? 401 : 502,
+          patchRes.status === 401 ? 401 : 503,
           `Microsoft Graph draft update failed (HTTP ${patchRes.status})`,
         );
       }
@@ -1551,7 +1562,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       if (draftRes.status < 200 || draftRes.status >= 300 || !draftRes.data?.id) {
         throw new DomainError(
           'MAILBOX_SEND_FAILED',
-          draftRes.status === 401 ? 401 : 502,
+          draftRes.status === 401 ? 401 : 503,
           `Microsoft Graph draft creation failed (HTTP ${draftRes.status})`,
         );
       }
@@ -1572,7 +1583,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     if (sendRes.status >= 500) {
       throw new DomainError(
         'MAILBOX_SEND_UNKNOWN',
-        502,
+        503,
         `Microsoft Graph draft send returned ambiguous status (HTTP ${sendRes.status}); check Sent folder before resending`,
       );
     }
@@ -1582,7 +1593,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       }
       throw new DomainError(
         'MAILBOX_SEND_FAILED',
-        sendRes.status === 401 ? 401 : 502,
+        sendRes.status === 401 ? 401 : 503,
         `Microsoft Graph draft send failed (HTTP ${sendRes.status})`,
       );
     }

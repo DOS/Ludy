@@ -21,7 +21,7 @@ import {
   type RepMailboxSecret,
 } from './rep-mailbox-adapters.ts';
 
-const SYSTEM: Actor = { type: 'system' };
+const SYSTEM: Actor = { type: 'system', component: 'crm.rep_mailbox' };
 const REFRESH_MARGIN_MS = 5 * 60_000;
 const PENDING_REPLY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const REVOKE_GIVE_UP_MS = 3 * 24 * 60 * 60 * 1000;

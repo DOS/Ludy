@@ -1030,7 +1030,6 @@ export const repMailboxFinishDisconnect = defineCommand({
       connectionId: input.connectionId,
       deleted: Boolean(deleted),
       revoked: input.revoked ?? true,
-      revokeNotePresent: Boolean(input.reason),
     });
     return { connectionId: input.connectionId, deleted: Boolean(deleted) };
   },
@@ -1329,21 +1328,26 @@ export const repMailboxIngestBatch = defineCommand({
 
     interface UnresolvedOutboundRow {
       id: string;
+      thread_id: string;
       to_emails: string[];
       subject: string;
       body_text: string;
       visibility: RepMailboxVisibility;
+      created_at: Date | string;
     }
     const unresolvedOutbound: UnresolvedOutboundRow[] = [];
     if (preparedMessages.some((p) => p.msg.direction === 'outbound')) {
       const pendingRows = await sql<UnresolvedOutboundRow>`
-        SELECT id, to_emails, subject, body_text, visibility
+        SELECT id, thread_id, to_emails, subject, body_text, visibility, created_at
           FROM ludy_crm.rep_mailbox_message
          WHERE org_id = ${ctx.orgId}::uuid
            AND member_id = ${conn.member_id}::uuid
            AND connection_id = ${conn.id}::uuid
            AND direction = 'outbound'
-           AND delivery_status IN ('sending', 'send_failed')
+           AND (
+             delivery_status = 'sending'
+             OR (delivery_status = 'send_failed' AND send_error LIKE 'Delivery status unknown%')
+           )
            AND provider_message_id LIKE 'pending:%'
          ORDER BY created_at ASC, id ASC
          LIMIT 200`.execute(ctx.trx);
@@ -1400,6 +1404,11 @@ export const repMailboxIngestBatch = defineCommand({
         const normBody = normalizeBodyForReconcile(bodyText);
         const matchIdx = unresolvedOutbound.findIndex((cand) => {
           if (cand.to_emails.length === 0) return false;
+          const createdMs = new Date(cand.created_at).getTime();
+          if (Number.isFinite(createdMs) && sentAt.getTime() < createdMs - 5 * 60_000) return false;
+          if (cand.thread_id && !cand.thread_id.startsWith('ludy-thread-') && cand.thread_id !== msg.threadId) {
+            return false;
+          }
           if (!cand.to_emails.every((e) => toEmails.includes(e.toLowerCase()))) return false;
           if (normalizeSubjectForReconcile(cand.subject) !== normSubj) return false;
           const candBody = normalizeBodyForReconcile(cand.body_text);
@@ -1806,7 +1815,7 @@ export const repMailboxReplyMark = defineCommand({
        FOR UPDATE`.execute(ctx.trx);
     const target = targetRows[0];
     if (!target || (target.delivery_status !== 'sending' && target.delivery_status !== 'pending_send')) {
-      ctx.audit({ messageId: input.messageId, deliveryStatus: input.deliveryStatus, skipped: true });
+      ctx.audit({ messageId: input.messageId, deliveryStatus: input.deliveryStatus, alreadySettled: true });
       return { messageId: input.messageId, deliveryStatus: input.deliveryStatus };
     }
 
