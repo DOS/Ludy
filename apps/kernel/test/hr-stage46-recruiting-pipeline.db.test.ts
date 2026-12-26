@@ -852,10 +852,13 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
         'le_scope', jsonb_build_array(${o1.defaultLeId}::text),
         'flags', '[]'::jsonb
       ))`.execute(trx);
-      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_app`.execute(trx);
 
       const scopedCtx = makeScopedCtx(trx);
-      const scopedBoard = await recruitingPipelineBoard.handler(scopedCtx, {});
+      const scopedBoard = await recruitingPipelineBoard.handler(scopedCtx, {
+        focus: 'all',
+        includeArchived: false,
+      });
       expect(scopedBoard.openings.map((op) => op.id)).toEqual([opLe1.openingId]);
       expect(scopedBoard.columns.flatMap((col) => col.cards.map((c) => c.candidateId))).toEqual([
         candLe1.candidateId,
@@ -863,7 +866,11 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
       expect(JSON.stringify(scopedBoard)).not.toContain('Candidate LE2 Secret');
 
       await expect(
-        recruitingPipelineBoard.handler(scopedCtx, { legalEntityId: le2Id }),
+        recruitingPipelineBoard.handler(scopedCtx, {
+          legalEntityId: le2Id,
+          focus: 'all',
+          includeArchived: false,
+        }),
       ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
 
       await expect(
@@ -876,7 +883,7 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
       expect(scopedDetailLe1.candidate.id).toBe(candLe1.candidateId);
     });
 
-    // Defense-in-depth check without ludy_tenant RLS: explicit legalEntityScopeSql & assertLegalEntityAllowed still enforce le_scope.
+    // Defense-in-depth check without ludy_app/ludy_tenant RLS: explicit legalEntityScopeSql & assertLegalEntityAllowed still enforce le_scope.
     await adminDb.transaction().execute(async (trx) => {
       await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
         'v', 1,
@@ -890,7 +897,11 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
 
       const scopedCtx = makeScopedCtx(trx);
       await expect(
-        recruitingPipelineBoard.handler(scopedCtx, { legalEntityId: le2Id }),
+        recruitingPipelineBoard.handler(scopedCtx, {
+          legalEntityId: le2Id,
+          focus: 'all',
+          includeArchived: false,
+        }),
       ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
 
       await expect(
