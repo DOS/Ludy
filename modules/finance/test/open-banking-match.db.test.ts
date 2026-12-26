@@ -264,7 +264,7 @@ suite('Open Banking & Tingee VA reconciliation proposals (#13002)', () => {
 
   it('matches Tingee VA payment_collection_intent in VN org with legal_entity_id isolation and zero auto-posting', async () => {
     const vnOrg = await makeOrg('vn-tingee', { countryCode: 'VN', localizationPack: 'vn', baseCurrency: 'VND' }, 'tt99');
-    const partyId = await seedParty(vnOrg, 'Cong ty TNHH Minh Phat', '0311223344');
+    const partyId = await seedParty(vnOrg, 'Cong ty TNHH Minh Phat', '0101234564');
 
     const intentId = randomUUID();
     await adminQuery(
@@ -320,7 +320,7 @@ suite('Open Banking & Tingee VA reconciliation proposals (#13002)', () => {
     const acmeId = await seedParty(usOrg, 'Acme Cloud Services Ltd');
     const euroId = await seedParty(usOrg, 'Berlin Robotics GmbH');
 
-    // USD invoice INV-2026-0042 ($1250.50) and cross-currency EUR invoice of identical numeric amount
+    // USD invoice INV-2026-0042 ($1250.50) and cross-currency EUR invoice INV-2026-0043 of identical numeric amount
     await seedSaleInvoice(usOrg, {
       partyId: acmeId,
       series: '',
@@ -332,13 +332,13 @@ suite('Open Banking & Tingee VA reconciliation proposals (#13002)', () => {
     await seedSaleInvoice(usOrg, {
       partyId: euroId,
       series: '',
-      number: 'INV-2026-0042',
+      number: 'INV-2026-0043',
       date: '2026-12-01',
       total: '1250.50',
       currency: 'EUR',
     });
 
-    // 1. Wise invoice reference + exact USD amount match (refuses EUR invoice!)
+    // 1. Wise invoice reference + exact USD amount match
     const wiseLineId = await seedBankLine(usOrg, {
       bankAccount: '1010',
       date: '2026-12-03',
@@ -357,6 +357,20 @@ suite('Open Banking & Tingee VA reconciliation proposals (#13002)', () => {
       confidence: 'high',
       currency: 'USD',
     });
+
+    // 1b. Cross-currency refusal: USD bank line referencing EUR invoice INV-2026-0043 must NOT emit openBankingHint
+    const crossCurrencyLineId = await seedBankLine(usOrg, {
+      bankAccount: '1010',
+      date: '2026-12-03',
+      description: 'WISE TRANSFER INV-2026-0043',
+      amount: '1250.50',
+    });
+    const crossCurrencyVoucher = await rt.query<BankLineVoucher>(
+      'finance.bank.line_voucher',
+      { bankLineId: crossCurrencyLineId },
+      { actor: asUser(usOrg.member), orgId: usOrg.orgId },
+    );
+    expect(crossCurrencyVoucher.openBankingHint).toBeUndefined();
 
     // 2. Plaid / GoCardless counterparty + exact amount + 5-day window (no invoice number in description)
     await seedSaleInvoice(usOrg, {

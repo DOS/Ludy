@@ -449,11 +449,16 @@ function mergeOpenBankingMatch(
   const openBankingHint = toOpenBankingMatchHint(ob);
   const mappedReason = mapOpenBankingRuleToReason(ob.rule);
   const baseIsStrong = baseMatch.suggested !== null && STRONG_REASONS.includes(baseMatch.suggested.reason);
-  const hasStrongCandidateTie = baseMatch.candidates.some((c) => STRONG_REASONS.includes(c.reason));
+  const hasCompetingStrong = baseMatch.candidates.some(
+    (c) => c.partyId !== ob.partyId && STRONG_REASONS.includes(c.reason),
+  );
+  const hasCompetingReminder = baseMatch.candidates.some(
+    (c) => c.partyId !== ob.partyId && c.reason === 'reminder',
+  );
   const shouldUpgrade =
-    (baseMatch.suggested === null && (ob.rule !== 'counterparty_amount_window' || !hasStrongCandidateTie)) ||
-    (ob.rule === 'tingee_va_intent' && baseMatch.suggested?.reason !== 'reminder') ||
-    (ob.rule === 'invoice_ref_exact' && !baseIsStrong);
+    (baseMatch.suggested === null && !hasCompetingStrong) ||
+    (ob.rule === 'tingee_va_intent' && baseMatch.suggested?.reason !== 'reminder' && !hasCompetingReminder) ||
+    (ob.rule === 'invoice_ref_exact' && !baseIsStrong && !hasCompetingStrong);
 
   if (!shouldUpgrade) {
     return baseMatch.suggested?.partyId === ob.partyId ? { ...baseMatch, openBankingHint } : baseMatch;
@@ -473,7 +478,7 @@ function mergeOpenBankingMatch(
     candidateCount: candidates.length,
     amount: amountStr,
     bookCurrency,
-    isAmbiguous: ambiguous,
+    isAmbiguous: ambiguous || hasCompetingStrong,
   });
   return {
     suggested: obCandidate,
@@ -549,7 +554,7 @@ export async function lineMatchFor(
         .where('legal_entity_id', '=', line.legalEntityId)
         .where('party_id', 'is not', null)
         .where('status', 'in', ['pending', 'paid'])
-        .where('currency', '=', resolvedBookCurrency)
+        .where(sql<boolean>`pg_catalog.upper(currency) = ${resolvedBookCurrency}`)
         .where('amount', '=', amount.toFixed())
         .orderBy('created_at', 'desc')
         .limit(CANDIDATE_ROWS)
@@ -800,7 +805,7 @@ export async function lineMatchesFor(
         .where('legal_entity_id', '=', legalEntityId)
         .where('party_id', 'is not', null)
         .where('status', 'in', ['pending', 'paid'])
-        .where('currency', '=', resolvedBookCurrency)
+        .where(sql<boolean>`pg_catalog.upper(currency) = ${resolvedBookCurrency}`)
         .where(sql<boolean>`amount = ANY(${saleAmountList}::numeric[])`)
         .orderBy('created_at', 'desc')
         .limit(BANK_BATCH_INVOICE_ROWS)
