@@ -32,7 +32,7 @@ Kernel HTTP Edge (apps/kernel/src/coworker-chat.ts)
   - Reject extension tokens; require vy.use + active org entitlement (kernel.coworker.chat.preflight)
   - Enforce per-member rate limit, concurrency cap, and kernel.file.upload.admit daily org cap
   - Sniff magic bytes + verify MIME/extension/size allowlist
-  - Write verified bytes to BlobStore at tmp/<orgId>/<sha256> (content-addressed, org-scoped)
+  - Write verified bytes to BlobStore at coworker/<orgId>/<sha256> (content-addressed, org-scoped, dedicated prefix)
   - Call apps/extract sandbox over internal ExtractClient (zero raw bytes in finally)
   - Record bounded metadata + scrubbed extracted text via Runtime.execute('kernel.coworker.attachment.create')
        |
@@ -113,7 +113,7 @@ All routes are mounted inside `mountCoworkerChatRoutes` in [apps/kernel/src/cowo
 
 `DELETE /api/orgs/:orgId/coworkers/:key/threads/:threadId/attachments/:attachmentId`
 
-- Soft-deletes (`deleted_at = now()`) a caller-owned attachment chip before it is sent (or removes it from the thread). Returns `204 No Content`. Underlying blob cleanup is handled by the nightly retention sweep once no active row references `tmp/<orgId>/<sha256>`.
+- Soft-deletes (`deleted_at = now()`) a caller-owned attachment chip before it is sent (or removes it from the thread). Returns `204 No Content`. Underlying blob cleanup is handled by the nightly retention sweep once no active row references `coworker/<orgId>/<sha256>`.
 
 #### 4. Send Message with Attachments (Extension to Existing Route)
 
@@ -189,9 +189,11 @@ CREATE INDEX IF NOT EXISTS member_coworker_attachment_expires_idx
 
 **Storage isolation and zero `FILE_SOURCE_CONFLICT`:**
 
-- Chat attachment blobs are written create-only to `BlobStore` under `tmp/<org_id>/<sha256>` (an existing validated prefix in [packages/kernel-runtime/src/storage.ts](../../packages/kernel-runtime/src/storage.ts)).
-- Storing chat attachments under `tmp/<org_id>/<sha256>` rather than `ludy_kernel.file` guarantees that uploading an invoice PDF or eSign contract into Vy chat never collides with `ludy_kernel.file`'s `UNIQUE (org_id, sha256)` source isolation rules (`FILE_SOURCE_CONFLICT`, `FILE_IS_DOCUMENT`, `FILE_IS_IMPORT` in [packages/kernel/src/files.ts](../../packages/kernel/src/files.ts)).
-- **Retention:** Default `expires_at = now() + interval '30 days'`. A nightly worker sweep executes a narrow `SECURITY DEFINER` function (`SET search_path = pg_catalog, pg_temp`, granted only to `ludy_worker`) that deletes expired or soft-deleted rows past grace period and returns unreferenced `tmp/<org_id>/<sha256>` keys for `BlobStore.delete()`.
+- Chat attachment blobs are written create-only to `BlobStore` under a dedicated org-scoped prefix `coworker/<org_id>/<sha256>` (added to [packages/kernel-runtime/src/storage.ts](../../packages/kernel-runtime/src/storage.ts) following the existing module prefix pattern used by `conversation/<org_id>/`, `notes/<org_id>/`, and `projects/<org_id>/`).
+- Using a dedicated `coworker/<org_id>/<sha256>` prefix instead of `ludy_kernel.file` (`org/`) or `tmp/` guarantees two properties:
+  1. Uploading an invoice PDF or eSign contract into Vy chat never collides with `ludy_kernel.file`'s `UNIQUE (org_id, sha256)` source isolation rules (`FILE_SOURCE_CONFLICT`, `FILE_IS_DOCUMENT`, `FILE_IS_IMPORT` in [packages/kernel/src/files.ts](../../packages/kernel/src/files.ts)).
+  2. Active 30-day attachments are never prematurely deleted by `sweepTmpBlobs()` in `apps/kernel/src/retention.ts` (which deletes all `tmp/` blobs older than 6 hours without checking DB references).
+- **Retention:** Default `expires_at = now() + interval '30 days'`. A dedicated nightly worker sweep executes a narrow `SECURITY DEFINER` function (`SET search_path = pg_catalog, pg_temp`, granted only to `ludy_worker`) that deletes expired or soft-deleted rows past grace period and returns unreferenced `coworker/<org_id>/<sha256>` keys for `BlobStore.delete()`.
 - **`org_purge`:** Restate `ludy_kernel.org_purge(integer)` verbatim from the latest migration, adding `'ludy_kernel.member_coworker_attachment'` to `v_kernel_first` immediately before `'ludy_kernel.member_coworker_thread'`, and collecting its `storage_key` values into `blob_keys` before deletion so closed orgs leave zero orphaned blobs.
 - **Audit privacy:** `kernel.coworker.attachment.create`, `.link`, and `.delete` audit payloads log only `{ attachmentId, threadId, contentType, sizeBytes, sha256, extractionStatus }` (never `filename`, `extracted_text`, or file bytes).
 - **Concurrency and deadlock safety:** Every command mutating `ludy_kernel.member_coworker_attachment` (`create`, `link`, `delete`) acquires a row lock (`SELECT 1 FROM ludy_kernel.member_coworker_thread WHERE org_id = $1 AND id = $2 FOR UPDATE`) on the parent thread row first inside its transaction. This prevents deadlocks across concurrent child-row mutations and atomically serializes the per-thread pending attachment cap check (max 10 unattached uploads).
@@ -209,9 +211,9 @@ Every uploaded file is validated on three layers: declared extension, declared M
 | Word | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | `.docx` | ZIP local header (`50 4B 03 04`) + OOXML validation in sandbox | 10 MiB | `docx_text` |
 | Excel | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | `.xlsx` | ZIP local header (`50 4B 03 04`) + workbook validation in sandbox | 10 MiB | `xlsx_text` |
 | CSV | `text/csv`, `application/csv`, `text/plain` (only with `.csv`) | `.csv` | Valid UTF-8 text, zero NUL (`0x00`) bytes | 5 MiB | `xlsx_text` (sandboxed CSV-to-sheet text) |
-| PNG | `image/png` | `.png` | `89 50 4E 47 0D 0A 1A 0A` | 5 MiB | `hr_receipt_ocr` (offline OCR) |
-| JPEG | `image/jpeg` | `.jpg`, `.jpeg` | `FF D8 FF` | 5 MiB | `hr_receipt_ocr` (offline OCR) |
-| WebP | `image/webp` | `.webp` | `RIFF....WEBP` | 5 MiB | `hr_receipt_ocr` (offline OCR) |
+| PNG | `image/png` | `.png` | `89 50 4E 47 0D 0A 1A 0A` | 5 MiB | `hr_receipt_ocr` (embedded text; pixel vision in Phase 2) |
+| JPEG | `image/jpeg` | `.jpg`, `.jpeg` | `FF D8 FF` | 5 MiB | `hr_receipt_ocr` (embedded text; pixel vision in Phase 2) |
+| WebP | `image/webp` | `.webp` | `RIFF....WEBP` | 5 MiB | `hr_receipt_ocr` (embedded text; pixel vision in Phase 2) |
 
 **Explicit refusals:**
 
@@ -235,7 +237,7 @@ No parser runs inside the `apps/kernel` process. All parsing runs in the isolate
 - **XML e-invoice (`einvoice_xml`):** Extracts structured invoice header, seller/buyer tax codes, line items, currency, and decimal-string totals (`zMoney`, never JS floats) plus digital signature verification status. Serializes a deterministic compact summary into `extracted_text` and structured summary fields into `extracted_meta`.
 - **DOCX (`docx_text`):** Extracts bounded plain text from paragraphs and tables.
 - **XLSX / CSV (`xlsx_text`):** Extracts bounded sheet names, headers, and top rows as plain text (`EXTRACT_LIMITS.maxXlsxTextSheets = 5`).
-- **PNG / JPEG / WebP (`hr_receipt_ocr`):** Runs offline, memory-only OCR in `apps/extract`. If OCR extracts readable text (receipts, printed invoices, screenshots with text), sets `extraction_status = 'ready'` and stores the bounded text; if the image contains no readable text (for example a site photo or chart), sets `extraction_status = 'image_no_text'` so Phase 1 handles it gracefully and Phase 2 passes the image directly to vision models.
+- **PNG / JPEG / WebP (`hr_receipt_ocr`):** Runs `apps/extract`'s existing memory-only `hr_receipt_ocr` extractor, which reads embedded text chunks/metadata when present (`extractEmbeddedDocumentText()`) and does not perform pixel-level OCR. If embedded text is present, sets `extraction_status = 'ready'` and stores the bounded text. For raster images without embedded text (clipboard screenshots, phone photos of handwritten receipts, site photos, charts), Phase 1 verifies magic bytes, stores the image under `coworker/<org_id>/<sha256>`, sets `extraction_status = 'image_no_text'` with verified image metadata (MIME, size, dimensions), surfaces a clear localized notice in the chip, and still allows direct routing to `finance_inbox`. Pixel-level visual understanding of raster images is delivered in **Phase 2 (Multimodal Vision)** by passing EXIF-stripped image references directly to vision-capable models.
 
 All extracted text is scrubbed immediately after `ExtractClient.extract()` returns:
 
@@ -324,7 +326,7 @@ Because `apps/kernel/src/coworker-chat.ts`, `supabase/migrations/`, and `test/in
 3. **Route coverage (`apps/kernel/test/invariant/route-coverage.test.ts`):**
    - Confirm none of the new `/api/orgs/:orgId/coworkers/:key/threads/:threadId/attachments*` routes are added to `PUBLIC`; the route enumeration invariant automatically asserts every one calls `authenticate()` and returns `401` without a bearer token.
 4. **Org purge (`apps/kernel/test/invariant/org-purge.db.test.ts`):**
-   - Assert `ludy_kernel.member_coworker_attachment` rows and their `tmp/<org_id>/<sha256>` blobs are deleted when `ludy_kernel.org_purge` runs.
+   - Assert `ludy_kernel.member_coworker_attachment` rows and their `coworker/<org_id>/<sha256>` blobs are deleted when `ludy_kernel.org_purge` runs.
 5. **Attachment security invariant suite (`apps/kernel/test/invariant/coworker-chat-attachments.db.test.ts`):**
    - Cross-org upload/list/delete/send/dispatch returns opaque `404`.
    - Cross-member attachment ID injected into `POST .../messages` (`attachmentIds`) returns `404` and never leaks extracted text into another member's turn.
