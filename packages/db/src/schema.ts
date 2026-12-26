@@ -2255,6 +2255,32 @@ export type CrmGiftCardLedgerTable = Refine<
   }
 >;
 // Customer Birthday Perks and Product Consumable Reorder Cadence (#12846, Wave I2).
+export const CRM_LEAD_SCORE_SIGNAL_TYPES = [
+  'inbox_reply',
+  'catalog_checkout',
+  'restock_waitlist',
+  'booking_scheduled',
+  'email_engagement',
+  'quote_viewed',
+  'quote_requested',
+  'repeat_paid_order',
+  'email_bounced',
+] as const;
+export type CrmLeadScoreSignalType = (typeof CRM_LEAD_SCORE_SIGNAL_TYPES)[number];
+export const CRM_LEAD_SCORE_TIERS = ['hot', 'warm', 'cold'] as const;
+export type CrmLeadScoreTier = (typeof CRM_LEAD_SCORE_TIERS)[number];
+export type CrmLeadScoreRuleTable = Refine<
+  G.CrmLeadScoreRuleTable,
+  {
+    signal_type: CrmLeadScoreSignalType;
+  }
+>;
+export type CrmLeadScoreSnapshotTable = Refine<
+  G.CrmLeadScoreSnapshotTable,
+  {
+    tier: CrmLeadScoreTier;
+  }
+>;
 export const LIFECYCLE_REMINDER_KINDS = ['birthday', 'reorder'] as const;
 export const LIFECYCLE_ACTION_KINDS = [
   'voucher_issued',
@@ -5954,6 +5980,8 @@ type Refined = Tables<{
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;
   'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
+  'ludy_crm.lead_score_rule': CrmLeadScoreRuleTable;
+  'ludy_crm.lead_score_snapshot': CrmLeadScoreSnapshotTable;
   'ludy_crm.lifecycle_reminder': CrmLifecycleReminderTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_return_claim': CrmOrderReturnClaimTable;

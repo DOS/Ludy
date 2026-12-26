@@ -17,7 +17,7 @@ import {
   PRE_MEETING_BRIEF_MIN_MINUTES,
 } from '@ludy/kernel-contract';
 import { DomainError, moduleOffOf, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { buildFallbackPreMeetingBrief, ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS, ENRICHMENT_BATCH_STALE_QUEUED_MINUTES, ENRICHMENT_BATCH_STALE_RUNNING_MINUTES, ENRICHMENT_BATCH_SWEEP_ORGS_BATCH, SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES, WHATSAPP_TEMPLATE_STALE_ORGS_BATCH, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget, type PreMeetingBriefDueTarget, type PreMeetingBriefSource, type RetainerDueSweepItem, type RetainerOpenCycleResult } from '@ludy/mod-crm';
+import { buildFallbackPreMeetingBrief, ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS, ENRICHMENT_BATCH_STALE_QUEUED_MINUTES, ENRICHMENT_BATCH_STALE_RUNNING_MINUTES, ENRICHMENT_BATCH_SWEEP_ORGS_BATCH, LEAD_SCORE_DECAY_ORGS_BATCH, SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES, WHATSAPP_TEMPLATE_STALE_ORGS_BATCH, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget, type PreMeetingBriefDueTarget, type PreMeetingBriefSource, type RetainerDueSweepItem, type RetainerOpenCycleResult } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -227,6 +227,49 @@ export async function raiseCrmNextSteps(deps: { runtime: Runtime; workerDb: Db }
     after = last.org_id;
   }
   return { orgs, raised };
+}
+
+const LEAD_SCORE_DECAY_MAX_BATCHES = 50;
+const LEAD_SCORE_DECAY_ACTOR = { type: 'system' as const, component: 'crm.lead_scoring' };
+
+// Nightly lead-score recency decay sweep (#13109, Wave J2): walks active CRM-enabled orgs that hold stale or
+// un-decayed lead score snapshots via ludy_crm.lead_score_decay_orgs and recomputes scores inside each org's
+// system context. Never writes outside Runtime.execute(); logs carry org prefixes and counts only.
+export async function sweepCrmLeadScoreDecay(
+  deps: { runtime: Runtime; workerDb: Db },
+): Promise<{ orgs: number; recomputed: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let recomputed = 0;
+  for (let batch = 0; batch < LEAD_SCORE_DECAY_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_crm.lead_score_decay_orgs(${after}::uuid, ${LEAD_SCORE_DECAY_ORGS_BATCH}::int)
+      ORDER BY org_id
+    `.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const done = await deps.runtime.execute<{ recomputed: number }>(
+          'crm.lead_scoring.recompute',
+          {},
+          { actor: LEAD_SCORE_DECAY_ACTOR, orgId: row.org_id },
+        );
+        recomputed += done.recomputed;
+        orgs += 1;
+      } catch (error) {
+        if (moduleOffOf(error)) continue;
+        console.warn(
+          `[crm-lead-score-decay] org ${row.org_id.slice(0, 8)}`,
+          error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+        );
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < LEAD_SCORE_DECAY_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, recomputed };
 }
 
 // Dy's brief before a customer booking (#6512): every 15 minutes the worker prepares the confirmed bookings with a known contact that start within 18 hours, in the orgs that turned it on, once per
