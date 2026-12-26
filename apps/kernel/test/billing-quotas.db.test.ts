@@ -243,21 +243,24 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
       details: { resource: 'storage_bytes', limit: 2_000, current: 1_900, requested: 200 },
     });
 
-    // Content-addressed duplicate of an existing active file still succeeds without hitting hard cap.
+    // Content-addressed duplicate of an existing active file still succeeds without hitting hard cap
+    // even when active storage is already above hard (900 + 1000 + 1600 = 3500 >= 2000).
+    const overHash = sha256(`over-${orgId}`);
     await admin(async (c) => {
       await c.query(
-        `UPDATE ludy_kernel.file SET size_bytes = 2500 WHERE org_id = $1 AND sha256 = $2`,
-        [orgId, activeHash],
+        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
+         VALUES ($1, $2, $3, 'content:' || $2, 'over.pdf', 'application/pdf', 1600, 'upload', $4)`,
+        [orgId, overHash, fileKey(orgId, overHash), owner.id],
       );
     });
     const dup = await runtime.execute<{ counted: boolean }>(
       'kernel.file.upload.admit',
-      { sizeBytes: 2_500, sha256: activeHash },
+      { sizeBytes: 900, sha256: activeHash },
       { actor: asUser(owner.id), orgId },
     );
     expect(dup.counted).toBe(false);
 
-    // Presigned grant (kernel.file.upload.begin) refuses when org is already >= hard (2500 + 1000 = 3500).
+    // Presigned grant (kernel.file.upload.begin) refuses when org is already >= hard (900 + 1000 + 1600 = 3500).
     await expect(
       runtime.execute('kernel.file.upload.begin', {}, { actor: asUser(owner.id), orgId }),
     ).rejects.toMatchObject({
