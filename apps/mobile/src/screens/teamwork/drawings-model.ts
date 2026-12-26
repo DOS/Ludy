@@ -1403,6 +1403,17 @@ export function shouldApplyCachedDrawingDetail(
   return !(current.drawingId === targetDrawingId && current.source === 'live');
 }
 
+export function shouldApplyCachedProjectList(
+  current: { projectId: string | null; source: 'none' | 'cache' | 'live' },
+  targetProjectId: string,
+): boolean {
+  return !(
+    current.source === 'live' &&
+    current.projectId !== null &&
+    current.projectId.toLowerCase() === targetProjectId.toLowerCase()
+  );
+}
+
 export function computeDrawingsFlushCooldownMs(
   stoppedReason: DrawingsFlushStoppedReason,
 ): number {
@@ -3167,7 +3178,10 @@ export async function flushDrawingsQueue(deps: {
                 lastErrorCode: outcome.code,
                 lastError: outcome.message,
                 retryable,
-                outcomeUnknown: outcome.kind === 'offline' || outcome.kind === 'unknown',
+                outcomeUnknown:
+                  Boolean(d.outcomeUnknown) ||
+                  outcome.kind === 'offline' ||
+                  outcome.kind === 'unknown',
               }
             : d,
         ),
@@ -3317,11 +3331,14 @@ export async function flushDrawingsQueue(deps: {
           continue;
         }
 
-        // Safety precheck for never-sent offline IFC approvals: ensure the server's current IFC
-        // revision has not changed since the approval was queued, so a stale offline approval can
-        // never silently supersede a newer office-approved IFC revision. Items with outcomeUnknown
-        // already reached the network once and replay safely with their original idempotency key.
-        if (item.kind === 'approve_ifc' && !item.outcomeUnknown) {
+        // Safety precheck for every queued IFC approval (including outcomeUnknown retries):
+        // 1. If the target revision is already approved_ifc or superseded, the earlier send
+        //    landed or the action is moot: drop as reconciled without resending.
+        // 2. Otherwise, if the server's current IFC revision differs from expectedCurrentRevisionId,
+        //    fail with non-retryable PROJECT_DRAWING_IFC_CHANGED so a stale approval can never
+        //    silently supersede a newer office-approved IFC revision.
+        // 3. Otherwise, replay safely with the original idempotency key.
+        if (item.kind === 'approve_ifc') {
           const precheck = await getDrawingOnServer(
             deps.client,
             { projectId: item.projectId, drawingId: item.drawingId },
@@ -3356,6 +3373,29 @@ export async function flushDrawingsQueue(deps: {
                     }
                   : a,
               ),
+            }));
+            if (!ok) break;
+            continue;
+          }
+
+          const targetRev = precheck.value.revisions.find((r) => r.id === item.revisionId);
+          if (targetRev?.status === 'approved_ifc' || targetRev?.status === 'superseded') {
+            syncedCount += 1;
+            const reconciledCurrentId = precheck.value.drawing.currentRevision?.id ?? null;
+            const prevExpectedId = item.expectedCurrentRevisionId ?? null;
+            const ok = await commitUpdate((fresh) => ({
+              ...fresh,
+              actions: fresh.actions
+                .filter((a) => a.localId !== item.localId)
+                .map((a) =>
+                  targetRev.status === 'approved_ifc' &&
+                  a.kind === 'approve_ifc' &&
+                  a.projectId.toLowerCase() === item.projectId.toLowerCase() &&
+                  a.drawingId.toLowerCase() === item.drawingId.toLowerCase() &&
+                  (a.expectedCurrentRevisionId ?? null) === prevExpectedId
+                    ? { ...a, expectedCurrentRevisionId: reconciledCurrentId }
+                    : a,
+                ),
             }));
             if (!ok) break;
             continue;
@@ -3415,9 +3455,23 @@ export async function flushDrawingsQueue(deps: {
 
         if (outcome.ok) {
           syncedCount += 1;
+          const nextCurrentId = outcome.value.drawing.currentRevision?.id ?? null;
+          const prevCurrentId =
+            item.kind === 'supersede'
+              ? item.revisionId
+              : (item.expectedCurrentRevisionId ?? null);
           const ok = await commitUpdate((fresh) => ({
             ...fresh,
-            actions: fresh.actions.filter((a) => a.localId !== item.localId),
+            actions: fresh.actions
+              .filter((a) => a.localId !== item.localId)
+              .map((a) =>
+                a.kind === 'approve_ifc' &&
+                a.projectId.toLowerCase() === item.projectId.toLowerCase() &&
+                a.drawingId.toLowerCase() === item.drawingId.toLowerCase() &&
+                (a.expectedCurrentRevisionId ?? null) === prevCurrentId
+                  ? { ...a, expectedCurrentRevisionId: nextCurrentId }
+                  : a,
+              ),
           }));
           if (!ok) break;
           continue;
@@ -3444,7 +3498,10 @@ export async function flushDrawingsQueue(deps: {
                   lastErrorCode: outcome.code,
                   lastError: outcome.message,
                   retryable,
-                  outcomeUnknown: outcome.kind === 'offline' || outcome.kind === 'unknown',
+                  outcomeUnknown:
+                    Boolean(a.outcomeUnknown) ||
+                    outcome.kind === 'offline' ||
+                    outcome.kind === 'unknown',
                 }
               : a,
           ),

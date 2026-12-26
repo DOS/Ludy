@@ -42,6 +42,7 @@ import {
   PROJECT_DRAWING_DISCIPLINES,
   runDrawingAdvisorOnServer,
   shouldApplyCachedDrawingDetail,
+  shouldApplyCachedProjectList,
   sortDrawingRevisionsNewestFirst,
   suggestNextDrawingRevisionCode,
   uploadSingleDrawingRevisionOnServer,
@@ -1257,11 +1258,16 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
     ).toBe(false);
   });
 
-  it('never downgrades live drawing detail to truncated cache on refresh and applies busy/storage_error flush cooldowns', () => {
+  it('never downgrades live drawing list or detail to truncated cache on refresh and applies busy/storage_error flush cooldowns', () => {
     expect(shouldApplyCachedDrawingDetail({ drawingId: DRAWING_ID_1, source: 'live' }, DRAWING_ID_1)).toBe(false);
     expect(shouldApplyCachedDrawingDetail({ drawingId: DRAWING_ID_1, source: 'cache' }, DRAWING_ID_1)).toBe(true);
     expect(shouldApplyCachedDrawingDetail({ drawingId: DRAWING_ID_1, source: 'live' }, DRAWING_ID_2)).toBe(true);
     expect(shouldApplyCachedDrawingDetail({ drawingId: null, source: 'none' }, DRAWING_ID_1)).toBe(true);
+
+    expect(shouldApplyCachedProjectList({ projectId: PROJECT_ID, source: 'live' }, PROJECT_ID)).toBe(false);
+    expect(shouldApplyCachedProjectList({ projectId: PROJECT_ID, source: 'cache' }, PROJECT_ID)).toBe(true);
+    expect(shouldApplyCachedProjectList({ projectId: PROJECT_ID, source: 'live' }, DRAWING_ID_2)).toBe(true);
+    expect(shouldApplyCachedProjectList({ projectId: null, source: 'none' }, PROJECT_ID)).toBe(true);
 
     expect(computeDrawingsFlushCooldownMs('busy')).toBe(2_000);
     expect(computeDrawingsFlushCooldownMs('storage_error')).toBe(10_000);
@@ -1274,12 +1280,12 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
     expect(effectiveCanManageDrawings({ fallbackCanManage: true, projectStatus: 'done' })).toBe(true);
   });
 
-  it('blocks a never-sent offline IFC approval when a newer IFC revision was approved on server, while replaying outcomeUnknown approvals', async () => {
+  it('prechecks every queued IFC approval (including outcomeUnknown), reconciles already-approved/superseded revisions, and replays unchanged targets with the original key', async () => {
     const kv = createMemoryKv();
     const queue = createTeamworkDrawingsQueue(kv);
     const crypto = createFakeCrypto();
 
-    // Manager queued REV-A approval offline while drawing had no current IFC (null)
+    // Case 1: Never-sent offline REV-A approval while office approved REV-B -> blocked
     const queuedOffline = await queue.enqueueAction(
       SCOPE_A,
       {
@@ -1298,7 +1304,6 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
     );
     expect(queuedOffline.ok).toBe(true);
 
-    // Meanwhile, office approved REV-B as the current IFC!
     const approveSpy = vi.fn(async () => ({
       drawing: makeDrawing(),
       revision: makeRevision({ id: REV_ID_1 }),
@@ -1333,7 +1338,8 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
     expect(blockedRes.state.actions[0]?.retryable).toBe(false);
     expect(blockedRes.state.actions[0]?.lastErrorCode).toBe('PROJECT_DRAWING_IFC_CHANGED');
 
-    // Now test that an outcomeUnknown action STILL replays safely with its original idempotency key
+    // Case 2: outcomeUnknown REV-A approval when server has REV-B as current IFC and REV-A still in_review
+    // MUST STILL block with PROJECT_DRAWING_IFC_CHANGED (request may never have left the phone).
     await queue.wipe();
     const replayKey = '99999999-9999-4999-8999-999999999998';
     await queue.enqueueAction(
@@ -1354,7 +1360,7 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
       crypto,
       3000,
     );
-    const replayRes = await flushDrawingsQueue({
+    const blockedUnknownRes = await flushDrawingsQueue({
       queue,
       scope: SCOPE_A,
       client: officeAdvancedClient,
@@ -1362,7 +1368,239 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
       forceRetry: true,
       nowMs: () => 4000,
     });
+    expect(blockedUnknownRes.syncedCount).toBe(0);
+    expect(blockedUnknownRes.failedCount).toBe(1);
+    expect(approveSpy).not.toHaveBeenCalled();
+    expect(blockedUnknownRes.state.actions[0]?.lastErrorCode).toBe('PROJECT_DRAWING_IFC_CHANGED');
+
+    // Case 3: Target revision is already approved_ifc on server -> reconciled and dropped with zero resend.
+    await queue.wipe();
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_1,
+        revisionCode: 'REV-A',
+        kind: 'approve_ifc',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: null,
+        idempotencyKey: replayKey,
+        outcomeUnknown: true,
+      },
+      crypto,
+      5000,
+    );
+    const alreadyApprovedClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({
+          currentRevision: makeRevision({ id: REV_ID_1, revisionCode: 'REV-A', status: 'approved_ifc', isCurrent: true }),
+        }),
+        revisions: [
+          makeRevision({ id: REV_ID_1, revisionCode: 'REV-A', status: 'approved_ifc', isCurrent: true }),
+        ],
+        canManage: true,
+      })),
+      approveIfc: approveSpy,
+    });
+    const reconciledRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: alreadyApprovedClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 6000,
+    });
+    expect(reconciledRes.syncedCount).toBe(1);
+    expect(reconciledRes.remainingCount).toBe(0);
+    expect(approveSpy).not.toHaveBeenCalled();
+
+    // Case 4: Current IFC revision is unchanged on server -> replayed with original idempotency key.
+    await queue.wipe();
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_1,
+        revisionCode: 'REV-A',
+        kind: 'approve_ifc',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: null,
+        idempotencyKey: replayKey,
+        outcomeUnknown: true,
+      },
+      crypto,
+      7000,
+    );
+    const unchangedClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({ currentRevision: null }),
+        revisions: [
+          makeRevision({ id: REV_ID_1, revisionCode: 'REV-A', status: 'in_review', isCurrent: false }),
+        ],
+        canManage: true,
+      })),
+      approveIfc: approveSpy,
+    });
+    const replayRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: unchangedClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 8000,
+    });
     expect(replayRes.syncedCount).toBe(1);
+    expect(replayRes.remainingCount).toBe(0);
+    expect(approveSpy).toHaveBeenCalledTimes(1);
+    expect(approveSpy).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: replayKey }));
+  });
+
+  it('preserves outcomeUnknown across later 429 errors and chains expectedCurrentRevisionId across queued supersede + approve_ifc', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+
+    // 1. A later 429 must NOT erase outcomeUnknown on queued creates or actions
+    await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'A-429',
+        title: 'Rate limited create',
+        discipline: 'architectural',
+        sheetSize: 'A1',
+        scaleLabel: '1:100',
+        description: '',
+        portalVisible: false,
+        outcomeUnknown: true,
+      },
+      crypto,
+      1000,
+    );
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_1,
+        revisionCode: 'REV-A',
+        kind: 'supersede',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        outcomeUnknown: true,
+      },
+      crypto,
+      1000,
+    );
+    const rateLimitedClient = makeClient({
+      create: vi.fn(async () => {
+        const err = new Error('Too many requests') as Error & { status: number };
+        err.status = 429;
+        throw err;
+      }),
+      supersede: vi.fn(async () => {
+        const err = new Error('Too many requests') as Error & { status: number };
+        err.status = 429;
+        throw err;
+      }),
+    });
+    const rlRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: rateLimitedClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 2000,
+    });
+    expect(rlRes.state.drawings[0]?.outcomeUnknown).toBe(true);
+    expect(rlRes.state.actions[0]?.outcomeUnknown).toBe(true);
+
+    // 2. Offline supersede(REV-A) followed by approve_ifc(REV-B, expectedCurrentRevisionId: REV-A)
+    await queue.wipe();
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_1,
+        revisionCode: 'REV-A',
+        kind: 'supersede',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+      },
+      crypto,
+      3000,
+    );
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_2,
+        revisionCode: 'REV-B',
+        kind: 'approve_ifc',
+        reviewNote: 'Approve B after superseding A',
+        expectedUpdatedAt: '2026-12-20T09:05:00.000Z',
+        expectedCurrentRevisionId: REV_ID_1,
+      },
+      crypto,
+      3001,
+    );
+
+    let currentRev: DrawingRevisionItem | null = makeRevision({
+      id: REV_ID_1,
+      revisionCode: 'REV-A',
+      status: 'approved_ifc',
+      isCurrent: true,
+    });
+    const approveSpy = vi.fn(async () => {
+      currentRev = makeRevision({
+        id: REV_ID_2,
+        revisionCode: 'REV-B',
+        status: 'approved_ifc',
+        isCurrent: true,
+      });
+      return { drawing: makeDrawing({ currentRevision: currentRev }), revision: currentRev, summary: makeSummary() };
+    });
+    const chainedClient = makeClient({
+      supersede: vi.fn(async () => {
+        currentRev = null;
+        return {
+          drawing: makeDrawing({ currentRevision: null }),
+          revision: makeRevision({ id: REV_ID_1, revisionCode: 'REV-A', status: 'superseded', isCurrent: false }),
+          summary: makeSummary(),
+        };
+      }),
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({ currentRevision: currentRev }),
+        revisions: [
+          makeRevision({ id: REV_ID_1, revisionCode: 'REV-A', status: 'superseded', isCurrent: false }),
+          makeRevision({ id: REV_ID_2, revisionCode: 'REV-B', status: 'in_review', isCurrent: false }),
+        ],
+        canManage: true,
+      })),
+      approveIfc: approveSpy,
+    });
+
+    const chainRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: chainedClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 4000,
+    });
+    expect(chainRes.syncedCount).toBe(2);
+    expect(chainRes.remainingCount).toBe(0);
     expect(approveSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -1670,6 +1908,7 @@ describe('Click-only @Vy (gm) IFC Readiness Advisor & DESIGN.md 1.1 compliance',
     expect(sheetSrc).toContain('computeNextDrawingsQueueRetryAt');
     expect(sheetSrc).toContain('computeDrawingsFlushCooldownMs');
     expect(sheetSrc).toContain('shouldApplyCachedDrawingDetail');
+    expect(sheetSrc).toContain('shouldApplyCachedProjectList');
     expect(sheetSrc).toContain('onKernelErrorRef');
     expect(sheetSrc).toContain('expectedCurrentRevisionId');
     expect(sheetSrc).toContain('expectedEpoch: startEpoch');

@@ -90,6 +90,7 @@ import {
   listDrawingsOnServer,
   PROJECT_DRAWING_DISCIPLINES,
   shouldApplyCachedDrawingDetail,
+  shouldApplyCachedProjectList,
   sortDrawingRevisionsNewestFirst,
   suggestNextDrawingRevisionCode,
   supersedeDrawingRevisionOnServer,
@@ -392,6 +393,10 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
 
   const loadSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
+  const listStateRef = useRef<{ projectId: string | null; source: 'none' | 'cache' | 'live' }>({
+    projectId: null,
+    source: 'none',
+  });
   const detailStateRef = useRef<{ drawingId: string | null; source: 'none' | 'cache' | 'live' }>({
     drawingId: null,
     source: 'none',
@@ -418,6 +423,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   useEffect(() => {
     setAdvisorResultsByKey({});
     setListSource('none');
+    listStateRef.current = { projectId: null, source: 'none' };
     setDetailSource('none');
     detailStateRef.current = { drawingId: null, source: 'none' };
     lastServerSearchRef.current = '';
@@ -464,10 +470,15 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       }
 
       const startEpoch = cache.epoch();
-      if (queueScope && !trimmedSearch) {
+      if (
+        queueScope &&
+        !trimmedSearch &&
+        shouldApplyCachedProjectList(listStateRef.current, projectId)
+      ) {
         const cached = await cache.loadProject(queueScope, projectId).catch(() => null);
         if (loadSeqRef.current !== seq || !checkStillActive()) return;
-        if (cached) {
+        if (cached && shouldApplyCachedProjectList(listStateRef.current, projectId)) {
+          listStateRef.current = { projectId, source: 'cache' };
           setSnapshot(cached);
           setListSource('cache');
         }
@@ -499,6 +510,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           savedAt: Date.now(),
           ...(isTruncated ? { truncated: true } : {}),
         };
+        listStateRef.current = { projectId, source: 'live' };
         setSnapshot(nextSnap);
         setListSource('live');
         setNeedsMfa(false);
@@ -2919,7 +2931,12 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => void loadProjectList({ isRefresh: true })}
+            onRefresh={() =>
+              void loadProjectList({
+                isRefresh: true,
+                search: lastServerSearchRef.current || undefined,
+              })
+            }
             tintColor={palette.primary}
           />
         }
@@ -2929,7 +2946,12 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           <SecondaryButton
             label={t('teamwork.drawings.refresh')}
             disabled={refreshing || isOfflineOrReadOnly}
-            onPress={() => void loadProjectList({ isRefresh: true })}
+            onPress={() =>
+              void loadProjectList({
+                isRefresh: true,
+                search: lastServerSearchRef.current || undefined,
+              })
+            }
           />
         </View>
 
