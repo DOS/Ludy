@@ -126,7 +126,7 @@ describe('CustomerTermsSection (#2544)', () => {
     expect(viHtml).toContain('Hạn riêng: 1 ngày (tổ chức: 30 ngày)');
     expect(viHtml).not.toContain('01/01/2026');
     expect(viHtml).toContain('aria-label="Sửa hạn thanh toán riêng của Công ty An Khang"');
-    expect(viHtml).toContain('aria-label="Bỏ hạn thanh toán riêng của Công ty An Khang"');
+    expect(viHtml).toContain('aria-label="Bỏ hạn riêng của Công ty An Khang"');
     expect(viHtml).toContain('max-md:min-h-11');
     expect(viHtml).toContain(viMessages.paymentReminders.customTerms.more);
 
@@ -136,7 +136,7 @@ describe('CustomerTermsSection (#2544)', () => {
     expect(enHtml).toContain('Own terms: 1 day (org default: 30 days)');
     expect(enHtml).toContain('Paused through 15/02/2027');
     expect(enHtml).toContain('aria-label="Edit own payment terms for Công ty An Khang"');
-    expect(enHtml).toContain('aria-label="Clear own payment terms for Công ty An Khang"');
+    expect(enHtml).toContain('aria-label="Clear own terms for Công ty An Khang"');
     expect(enHtml).toContain(en.paymentReminders.customTerms.more);
   });
 

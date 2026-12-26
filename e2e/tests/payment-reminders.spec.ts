@@ -94,7 +94,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
     await expect(row).toContainText('Chưa có email');
     await expect(row).toContainText(NOTICE);
     await expect(row).toContainText('1.980.000');
-    await row.getByRole('button', { name: `Xem và gửi nhắc nhở cho ${BUYER}` }).click();
+    await row.getByRole('button', { name: `Xem & gửi nhắc nhở cho ${BUYER}` }).click();
     const draft = page.getByTestId('reminder-draft');
     await expect(draft.getByText('Khách hàng này chưa có email nên chưa gửi được qua Email.')).toBeVisible();
     await expect(page.getByTestId('reminder-send')).toBeDisabled();
@@ -115,7 +115,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
     await openCustomers(page);
     await page.getByRole('link', { name: 'Nhắc thu nợ' }).click();
     const row = page.getByTestId('reminder-row').filter({ hasText: BUYER });
-    await row.getByRole('button', { name: `Xem và gửi nhắc nhở cho ${BUYER}` }).click();
+    await row.getByRole('button', { name: `Xem & gửi nhắc nhở cho ${BUYER}` }).click();
     const draft = page.getByTestId('reminder-draft');
     await expect(draft.getByLabel('Tiêu đề')).toHaveValue(SUBJECT);
     await expect(draft.getByText('Số 1', { exact: false }).first()).toBeVisible();
@@ -148,7 +148,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
   await test.step('the list shows the reminder, and a second send of the level asks to be confirmed', async () => {
     const row = page.getByTestId('reminder-row').filter({ hasText: BUYER });
     await expect(row).toContainText(NOTICE);
-    await row.getByRole('button', { name: `Xem và gửi nhắc nhở cho ${BUYER}` }).click();
+    await row.getByRole('button', { name: `Xem & gửi nhắc nhở cho ${BUYER}` }).click();
     await page.getByTestId('reminder-send').click();
     await expect(page.getByText(/đã được nhắc ở mức này trong 3 ngày qua/)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Gửi lại, tôi xác nhận' })).toBeVisible();
@@ -182,7 +182,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
 
   await test.step('raising a customer\'s own terms removes it from overdue reminders, lists it under own terms, and editing or clearing returns it (#2544)', async () => {
     const row = page.getByTestId('reminder-row').filter({ hasText: BUYER });
-    await row.getByRole('button', { name: `Xem và gửi nhắc nhở cho ${BUYER}` }).click();
+    await row.getByRole('button', { name: `Xem & gửi nhắc nhở cho ${BUYER}` }).click();
     const draft = page.getByTestId('reminder-draft');
     await draft.getByText('Hạn thanh toán riêng và tạm dừng nhắc khách này').click();
     await draft.getByLabel('Hạn thanh toán riêng của khách (ngày)').fill('365');
@@ -204,7 +204,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
     await expect(customTerms).toContainText('20 ngày');
     await expect(page.getByTestId('reminder-row').filter({ hasText: BUYER })).toBeVisible();
 
-    await customTerms.getByRole('button', { name: `Bỏ hạn thanh toán riêng của ${BUYER}` }).click();
+    await customTerms.getByRole('button', { name: `Bỏ hạn riêng của ${BUYER}` }).click();
     await expect(customTerms).toHaveCount(0);
     await expect(page.getByTestId('reminder-row').filter({ hasText: BUYER })).toBeVisible();
   });

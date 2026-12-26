@@ -1243,11 +1243,13 @@ export function FixedAssetsPage() {
     setSearchQuery('');
   };
 
+  // The table follows the deferred query; the export reads the live one, so a click right after typing never writes stale rows (#12463).
   const handleExportCsv = () => {
-    if (filteredRows.length === 0) return;
+    const exportRows = filterFixedAssets(rows, { tab: activeTab, status: statusFilter, query: searchQuery });
+    if (exportRows.length === 0) return;
     try {
       const csv = buildFixedAssetsCsv({
-        rows: filteredRows,
+        rows: exportRows,
         currency: bookCurrency,
         labels: {
           headers: {
@@ -1296,7 +1298,7 @@ export function FixedAssetsPage() {
         orgSlug: slug || getCurrentOrg() || undefined,
       });
       if (downloadFixedAssetsCsv(filename, csv)) {
-        toast(t('csv.exported', { count: String(filteredRows.length) }), 'success');
+        toast(t('csv.exported', { count: String(exportRows.length) }), 'success');
       } else {
         toast(t('csv.exportFailed'), 'error');
       }
@@ -1506,7 +1508,7 @@ export function FixedAssetsPage() {
                 variant="outline"
                 size="sm"
                 className="min-h-11"
-                disabled={filteredRows.length === 0}
+                disabled={filteredRows.length === 0 && searchQuery === deferredQuery}
                 aria-label={t('csv.exportAria')}
                 onClick={handleExportCsv}
                 data-testid="fixed-assets-export-csv"
