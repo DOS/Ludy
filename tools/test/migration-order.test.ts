@@ -76,7 +76,7 @@ describe('migration re-check after the base moves', () => {
 
   it('falls back to per-PR fetch when a batch fetch hits a missing remote ref', () => {
     const calls: string[][] = [];
-    const unavailable = fetchPrHeads(
+    const { unavailable, fetchErrors } = fetchPrHeads(
       [{ number: 13076 }, { number: 13081 }, { number: 13082 }],
       (args) => {
         calls.push(args);
@@ -88,6 +88,7 @@ describe('migration re-check after the base moves', () => {
     );
 
     expect([...unavailable]).toEqual([13081]);
+    expect(fetchErrors.size).toBe(0);
     // 1 batch attempt + 3 per-PR fallback attempts.
     expect(calls).toHaveLength(4);
     expect(calls[0]).toContain('+refs/pull/13076/head:refs/remotes/pull/13076/head');
@@ -97,13 +98,91 @@ describe('migration re-check after the base moves', () => {
 
   it('does not retry when the only open PR fails to fetch', () => {
     const calls: string[][] = [];
-    const unavailable = fetchPrHeads([{ number: 13081 }], (args) => {
+    const { unavailable, fetchErrors } = fetchPrHeads([{ number: 13081 }], (args) => {
       calls.push(args);
       throw new Error("fatal: couldn't find remote ref refs/pull/13081/head");
     });
 
     expect([...unavailable]).toEqual([13081]);
+    expect(fetchErrors.size).toBe(0);
     expect(calls).toHaveLength(1);
+  });
+
+  it('marks non-missing-ref fetch errors as failed while still rechecking remaining PRs', async () => {
+    const staleSha = '2'.repeat(40);
+    const failedSha = '3'.repeat(40);
+    const posts: string[][] = [];
+
+    const result = await runRecheck({
+      baseBranch: 'dev',
+      baseRef: 'HEAD',
+      repo: 'DOS/Ludy',
+      runGit: (args) => {
+        if (args[0] === 'fetch') {
+          if (args.some((a) => a.includes('refs/pull/13090/head'))) {
+            throw new Error('fatal: unable to access origin: Could not resolve host: github.com');
+          }
+          return [];
+        }
+        if (args[0] === 'rev-parse') return [staleSha];
+        if (args[0] === 'merge-base') return ['0'.repeat(40)];
+        throw new Error(`unexpected git call: ${args.join(' ')}`);
+      },
+      runGh: (args) => {
+        if (args[0] === 'api' && args[1] === '--paginate') {
+          return [`13076 ${staleSha}`, `13090 ${failedSha}`].join('\n');
+        }
+        if (args[0] === 'api' && args[1]?.includes('workflows/docs-check.yml/runs')) {
+          return JSON.stringify({ id: 9010, status: 'completed', conclusion: 'success' });
+        }
+        if (args[0] === 'api' && args[1] === 'repos/DOS/Ludy/actions/runs/9010/jobs') {
+          return 'yes';
+        }
+        if (args[0] === 'api' && args[1] === '-X' && args[2] === 'POST') {
+          posts.push(args);
+          return '';
+        }
+        throw new Error(`unexpected gh call: ${args.join(' ')}`);
+      },
+      listBaseMigrations: () => [m('20270609230000')],
+      listAddedMigrations: () => [m('20270609230000', 'ludy_stale')],
+    });
+
+    expect(result.failed).toBe(true);
+    expect(result.skipped).toEqual(['- PR #13090: fetch FAILED: fatal: unable to access origin: Could not resolve host: github.com; skipped.']);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain('repos/DOS/Ludy/actions/runs/9010/rerun');
+  });
+
+  it('fails loudly when a transport outage breaks fetching all open PRs', async () => {
+    const shaA = '4'.repeat(40);
+    const shaB = '5'.repeat(40);
+
+    const result = await runRecheck({
+      baseBranch: 'dev',
+      baseRef: 'HEAD',
+      repo: 'DOS/Ludy',
+      runGit: (args) => {
+        if (args[0] === 'fetch') {
+          throw new Error('fatal: unable to access origin: Could not resolve host: github.com');
+        }
+        throw new Error(`unexpected git call: ${args.join(' ')}`);
+      },
+      runGh: (args) => {
+        if (args[0] === 'api' && args[1] === '--paginate') {
+          return [`13076 ${shaA}`, `13077 ${shaB}`].join('\n');
+        }
+        throw new Error(`unexpected gh call: ${args.join(' ')}`);
+      },
+      listBaseMigrations: () => [m('20270609230000')],
+      listAddedMigrations: () => [],
+    });
+
+    expect(result.failed).toBe(true);
+    expect(result.skipped).toEqual([
+      '- PR #13076: fetch FAILED: fatal: unable to access origin: Could not resolve host: github.com; skipped.',
+      '- PR #13077: fetch FAILED: fatal: unable to access origin: Could not resolve host: github.com; skipped.',
+    ]);
   });
 
   it('rechecks other open PRs and reports a skipped PR when one PR head ref is missing', async () => {

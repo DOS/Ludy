@@ -89,36 +89,59 @@ function hasFallback(repo, sha, runGh = gh) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function errorText(error) {
+  if (!error || typeof error !== 'object') return String(error ?? '');
+  const parts = [];
+  if ('stderr' in error && error.stderr) parts.push(String(error.stderr));
+  if ('message' in error && error.message) parts.push(String(error.message));
+  return parts.join('\n');
+}
+
+function isMissingRemoteRef(error) {
+  return /couldn't find remote ref/i.test(errorText(error));
+}
+
+function firstErrorLine(error) {
+  const stderr = error && typeof error === 'object' && 'stderr' in error && error.stderr ? String(error.stderr).trim() : '';
+  if (stderr) return stderr.split('\n')[0];
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return message.split('\n')[0] || 'unknown error';
+}
+
 /**
  * Fetches pull/<n>/head refs for open PRs. Tries a single batch fetch first and falls back to
  * per-PR fetches when the batch fails (for example when one just-opened PR has no remote ref yet).
- * Returns the set of PR numbers whose head ref could not be fetched.
+ * Missing remote refs are recorded in `unavailable` (non-fatal); any other git fetch failure is
+ * recorded in `fetchErrors` so the caller still checks remaining PRs but fails the job loudly.
  *
  * @param {Array<{ number: number }>} prs
  * @param {(args: string[]) => string[]} [runGit]
- * @returns {Set<number>}
+ * @returns {{ unavailable: Set<number>, fetchErrors: Map<number, string> }}
  */
 export function fetchPrHeads(prs, runGit = git) {
   const unavailable = new Set();
-  if (prs.length === 0) return unavailable;
+  const fetchErrors = new Map();
+  if (prs.length === 0) return { unavailable, fetchErrors };
   const refspec = (number) => `+refs/pull/${number}/head:refs/remotes/pull/${number}/head`;
   try {
     runGit(['fetch', '--no-tags', '--quiet', 'origin', ...prs.map(({ number }) => refspec(number))]);
-    return unavailable;
-  } catch {
+    return { unavailable, fetchErrors };
+  } catch (error) {
     if (prs.length === 1) {
-      unavailable.add(prs[0].number);
-      return unavailable;
+      if (isMissingRemoteRef(error)) unavailable.add(prs[0].number);
+      else fetchErrors.set(prs[0].number, firstErrorLine(error));
+      return { unavailable, fetchErrors };
     }
   }
   for (const { number } of prs) {
     try {
       runGit(['fetch', '--no-tags', '--quiet', 'origin', refspec(number)]);
-    } catch {
-      unavailable.add(number);
+    } catch (error) {
+      if (isMissingRemoteRef(error)) unavailable.add(number);
+      else fetchErrors.set(number, firstErrorLine(error));
     }
   }
-  return unavailable;
+  return { unavailable, fetchErrors };
 }
 
 /**
@@ -150,12 +173,16 @@ export async function runRecheck({
   now = Date.now,
 }) {
   const prs = openPrs(repo, baseBranch, runGh);
-  const unavailable = fetchPrHeads(prs, runGit);
+  const { unavailable, fetchErrors } = fetchPrHeads(prs, runGit);
   const withAdded = [];
   const skipped = [];
   for (const { number, sha } of prs) {
     if (unavailable.has(number)) {
       skipped.push(`- PR #${number}: head ref unavailable; skipped.`);
+      continue;
+    }
+    if (fetchErrors.has(number)) {
+      skipped.push(`- PR #${number}: fetch FAILED: ${fetchErrors.get(number)}; skipped.`);
       continue;
     }
     const ref = `refs/remotes/pull/${number}/head`;
@@ -188,7 +215,7 @@ export async function runRecheck({
 
   const stale = stalePrs(listBaseMigrations(baseRef), withAdded);
   const lines = [`${prs.length} open PR(s) into ${baseBranch}; ${stale.length} add a migration that is not newer than ${baseBranch}.`, ...skipped];
-  let failed = false;
+  let failed = fetchErrors.size > 0;
   const deadline = now() + WAIT_TOTAL_MS;
   // One POST; returns whether it went through (always true in a dry run) and a note for the summary.
   const post = (args, what) => {
