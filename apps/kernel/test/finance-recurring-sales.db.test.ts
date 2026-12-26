@@ -614,7 +614,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
 
       // Re-run the forward unification migration SQL twice to prove 100% idempotency and zero data loss.
       const migrationSql = readFileSync(
-        fileURLToPath(new URL('../../../supabase/migrations/20270610030000_ludy_finance_unify_recurring_sales_invoices.sql', import.meta.url)),
+        fileURLToPath(new URL('../../../supabase/migrations/20270610060000_ludy_finance_unify_recurring_sales_invoices.sql', import.meta.url)),
         'utf8',
       );
       await c.query(migrationSql);
@@ -741,7 +741,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
       );
 
       const migrationSql = readFileSync(
-        fileURLToPath(new URL('../../../supabase/migrations/20270610030000_ludy_finance_unify_recurring_sales_invoices.sql', import.meta.url)),
+        fileURLToPath(new URL('../../../supabase/migrations/20270610060000_ludy_finance_unify_recurring_sales_invoices.sql', import.meta.url)),
         'utf8',
       );
       await c.query(migrationSql);
@@ -950,7 +950,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
         );
       }
       const migrationSql = readFileSync(
-        fileURLToPath(new URL('../../../supabase/migrations/20270610030000_ludy_finance_unify_recurring_sales_invoices.sql', import.meta.url)),
+        fileURLToPath(new URL('../../../supabase/migrations/20270610060000_ludy_finance_unify_recurring_sales_invoices.sql', import.meta.url)),
         'utf8',
       );
       await c.query(migrationSql);
