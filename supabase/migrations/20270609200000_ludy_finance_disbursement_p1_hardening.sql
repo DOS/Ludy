@@ -83,3 +83,116 @@ GRANT EXECUTE ON FUNCTION
   ludy_finance.disbursement_in_flight_items(integer),
   ludy_finance.disbursement_item_touch_polled(uuid, text)
 TO ludy_worker;
+
+-- ============================================================================
+-- 4. Webhook notice retry isolation (next_attempt_at / attempt_count) and
+--    eligible-only claim returning received_at so orphaned or failing notices
+--    never block other orgs or falsely trigger replay-window rejection on retry
+-- ============================================================================
+ALTER TABLE ludy_finance.disbursement_webhook_notice
+  ADD COLUMN IF NOT EXISTS next_attempt_at timestamptz,
+  ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0);
+
+-- ludy:contract adr=0039
+DROP FUNCTION IF EXISTS ludy_finance.disbursement_hook_claim(integer);
+CREATE FUNCTION ludy_finance.disbursement_hook_claim(p_limit integer)
+RETURNS TABLE (
+  org_id uuid,
+  hook_id uuid,
+  generation integer,
+  connection_id uuid,
+  provider text,
+  request_id text,
+  notice_timestamp text,
+  signature text,
+  body text,
+  received_at timestamptz
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+BEGIN
+  PERFORM ludy_finance.disbursement_hook_sweep();
+
+  -- Purge orphaned notices (stopped hook, inactive connection, or inactive/finance-off tenant)
+  -- before claiming so dead notices never terminate or stall a single-notice drain loop.
+  DELETE FROM ludy_finance.disbursement_webhook_notice n
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM ludy_finance.disbursement_webhook_hook h
+    JOIN ludy_kernel.channel_connection c
+      ON c.org_id = h.org_id AND c.id = h.channel_connection_id AND c.status = 'active'
+    JOIN ludy_kernel.tenant t
+      ON t.org_id = c.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance')
+    WHERE h.org_id = n.org_id AND h.id = n.hook_id AND h.stopped_at IS NULL
+  );
+
+  RETURN QUERY
+  WITH claimed AS (
+    DELETE FROM ludy_finance.disbursement_webhook_notice n
+    WHERE (n.org_id, n.id) IN (
+      SELECT q.org_id, q.id
+      FROM ludy_finance.disbursement_webhook_notice q
+      JOIN ludy_finance.disbursement_webhook_hook h
+        ON h.org_id = q.org_id AND h.id = q.hook_id AND h.stopped_at IS NULL
+      JOIN ludy_kernel.channel_connection c
+        ON c.org_id = h.org_id AND c.id = h.channel_connection_id AND c.status = 'active'
+      JOIN ludy_kernel.tenant t
+        ON t.org_id = c.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance')
+      WHERE q.next_attempt_at IS NULL OR q.next_attempt_at <= pg_catalog.clock_timestamp()
+      ORDER BY COALESCE(q.next_attempt_at, q.received_at) ASC, q.id ASC
+      LIMIT LEAST(GREATEST(COALESCE(p_limit, 1), 1), 1000)
+      FOR UPDATE OF q SKIP LOCKED
+    )
+    RETURNING n.org_id AS c_org, n.hook_id AS c_hook, n.request_id AS c_request,
+              n.notice_timestamp AS c_timestamp, n.signature AS c_signature, n.body AS c_body,
+              n.received_at AS c_received_at
+  )
+  SELECT cl.c_org, cl.c_hook, h.generation, h.channel_connection_id, c.provider,
+         cl.c_request, cl.c_timestamp, cl.c_signature, cl.c_body, cl.c_received_at
+  FROM claimed cl
+  JOIN ludy_finance.disbursement_webhook_hook h
+    ON h.org_id = cl.c_org AND h.id = cl.c_hook AND h.stopped_at IS NULL
+  JOIN ludy_kernel.channel_connection c
+    ON c.org_id = h.org_id AND c.id = h.channel_connection_id AND c.status = 'active'
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = c.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance');
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_finance.disbursement_hook_defer(
+  p_org_id uuid,
+  p_hook_id uuid,
+  p_request_id text
+)
+RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE ludy_finance.disbursement_webhook_notice
+  SET attempt_count = attempt_count + 1,
+      next_attempt_at = pg_catalog.clock_timestamp() + interval '30 seconds'
+  WHERE org_id = p_org_id
+    AND hook_id = p_hook_id
+    AND request_id = p_request_id
+$$;
+
+REVOKE ALL ON FUNCTION
+  ludy_finance.disbursement_hook_claim(integer),
+  ludy_finance.disbursement_hook_defer(uuid, uuid, text)
+FROM PUBLIC;
+DO $$
+DECLARE
+  v_role text;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' OR rolname LIKE 'crove\_%') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format(
+      'REVOKE ALL ON FUNCTION
+        ludy_finance.disbursement_hook_claim(integer),
+        ludy_finance.disbursement_hook_defer(uuid, uuid, text)
+      FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION
+  ludy_finance.disbursement_hook_claim(integer),
+  ludy_finance.disbursement_hook_defer(uuid, uuid, text)
+TO ludy_worker;

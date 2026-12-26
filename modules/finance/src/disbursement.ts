@@ -163,6 +163,7 @@ interface LockedPaymentRow {
 async function hasSufficientOpenApBalance(
   ctx: CommandContext,
   items: ReadonlyArray<{ purchaseDocumentId: string; amount: string }>,
+  excludeBatchId?: string,
 ): Promise<boolean> {
   if (items.length === 0) return false;
   const docIds = [...new Set(items.map((i) => i.purchaseDocumentId.toLowerCase()))].sort();
@@ -187,7 +188,27 @@ async function hasSufficientOpenApBalance(
   const docById = new Map(docs.map((d) => [d.id.toLowerCase(), d]));
   if (docById.size !== docIds.length) return false;
 
-  const namedPaid = await namedPaymentsByDocument(ctx, docIds);
+  const today = await vietnamToday(ctx.trx);
+  const apPrefixByEntity = new Map<string, string>();
+  const docIdsByPrefix = new Map<string, string[]>();
+  for (const doc of docs) {
+    let apPrefix = apPrefixByEntity.get(doc.legal_entity_id);
+    if (!apPrefix) {
+      const regime = regimeOf(await booksOn(ctx, doc.legal_entity_id, today));
+      apPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_payable') : '331';
+      apPrefixByEntity.set(doc.legal_entity_id, apPrefix);
+    }
+    const list = docIdsByPrefix.get(apPrefix) ?? [];
+    list.push(doc.id);
+    docIdsByPrefix.set(apPrefix, list);
+  }
+
+  const namedPaid = new Map<string, DecimalValue>();
+  for (const [apPrefix, prefixDocIds] of docIdsByPrefix) {
+    const partial = await namedPaymentsByDocument(ctx, prefixDocIds, undefined, apPrefix);
+    for (const [k, v] of partial) namedPaid.set(k, v);
+  }
+
   const batchByDoc = new Map<string, DecimalValue>();
   const batchByParty = new Map<string, { legalEntityId: string; keptPartyId: string; total: DecimalValue }>();
 
@@ -217,17 +238,11 @@ async function hasSufficientOpenApBalance(
     }
   }
 
-  // Also verify net AP control ledger balance (331 / international AP) per (legalEntityId, keptPartyId)
-  // so plain manual vouchers debiting 331 without explicit invoiceAllocations also fail closed.
-  const today = await vietnamToday(ctx.trx);
-  const apPrefixByEntity = new Map<string, string>();
+  // Verify net AP control ledger balance (331 / international AP) per (legalEntityId, keptPartyId)
+  // minus any other live disbursement items for that supplier whose voucher is not yet posted,
+  // so plain manual 331 vouchers and concurrent multi-batch payouts cannot overpay a supplier.
   for (const group of batchByParty.values()) {
-    let apPrefix = apPrefixByEntity.get(group.legalEntityId);
-    if (!apPrefix) {
-      const regime = regimeOf(await booksOn(ctx, group.legalEntityId, today));
-      apPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_payable') : '331';
-      apPrefixByEntity.set(group.legalEntityId, apPrefix);
-    }
+    const apPrefix = apPrefixByEntity.get(group.legalEntityId) ?? '331';
     const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${group.keptPartyId}::uuid OR pg.duplicate_of = ${group.keptPartyId}::uuid)`;
     const { rows: balRows } = await sql<{ balance: string }>`
       SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0)::text AS balance
@@ -237,8 +252,25 @@ async function hasSufficientOpenApBalance(
         AND ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)}
         AND l.party_id IN (${partyGroupIdsSql})
     `.execute(ctx.trx);
-    const ledgerBalance = money(balRows[0]?.balance ?? '0');
-    if (ledgerBalance.lt(group.total)) return false;
+    const { rows: unpostedRows } = await sql<{ unposted: string }>`
+      SELECT coalesce(pg_catalog.sum(i.amount), 0)::text AS unposted
+      FROM ludy_finance.disbursement_batch_item i
+      JOIN ludy_finance.supplier_payment sp
+        ON sp.org_id = i.org_id AND sp.id = i.supplier_payment_id
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND i.legal_entity_id = ${group.legalEntityId}::uuid
+        AND sp.party_id IN (${partyGroupIdsSql})
+        AND i.status IN ('queued', 'submitting', 'submitted', 'ambiguous', 'succeeded')
+        ${excludeBatchId ? sql`AND i.batch_id <> ${excludeBatchId}::uuid` : sql``}
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.cash_voucher cv
+          WHERE cv.org_id = i.org_id
+            AND i.voucher_proposal_id IS NOT NULL
+            AND cv.proposal_id = i.voucher_proposal_id
+        )
+    `.execute(ctx.trx);
+    const availableBalance = money(balRows[0]?.balance ?? '0').minus(money(unpostedRows[0]?.unposted ?? '0'));
+    if (availableBalance.lt(group.total)) return false;
   }
 
   return true;
@@ -805,6 +837,7 @@ export const disbursementBatchMarkSubmitting = defineCommand({
       !(await hasSufficientOpenApBalance(
         ctx,
         items.map((i) => ({ purchaseDocumentId: i.purchase_document_id, amount: i.amount })),
+        batch.id,
       ));
     if (anyInvalid) {
       await ctx.trx

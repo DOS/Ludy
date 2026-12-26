@@ -1249,14 +1249,16 @@ export async function relayDisbursementHookNotices(
   let processed = 0;
   let hadError = false;
   for (let i = 0; i < limit; i++) {
+    let failedNotice: { orgId: string; hookId: string; requestId: string } | null = null;
     try {
       const claimed = await deps.workerDb.transaction().execute(async (trx) => {
         const { rows } = await sql<DisbursementHookClaimedNotice>`
-          SELECT org_id, hook_id, generation, connection_id, provider, request_id, notice_timestamp, signature, body
+          SELECT org_id, hook_id, generation, connection_id, provider, request_id, notice_timestamp, signature, body, received_at
           FROM ludy_finance.disbursement_hook_claim(1::int)
         `.execute(trx);
         const notice = rows[0];
         if (!notice) return false;
+        failedNotice = { orgId: notice.org_id, hookId: notice.hook_id, requestId: notice.request_id };
 
         const provider = deps.providers[notice.provider];
         if (!provider) return true;
@@ -1274,11 +1276,16 @@ export async function relayDisbursementHookNotices(
           );
         }
 
-        const verdict = provider.verifyWebhook(secret, {
-          timestamp: notice.notice_timestamp,
-          signature: notice.signature,
-          rawBody: notice.body,
-        });
+        const receivedAt = notice.received_at instanceof Date ? notice.received_at : new Date(notice.received_at);
+        const verdict = provider.verifyWebhook(
+          secret,
+          {
+            timestamp: notice.notice_timestamp,
+            signature: notice.signature,
+            rawBody: notice.body,
+          },
+          receivedAt,
+        );
         if (!verdict.ok) {
           await sql`SELECT ludy_finance.disbursement_hook_reject(${notice.hook_id}::uuid, ${notice.generation}::int)`.execute(
             trx,
@@ -1308,7 +1315,15 @@ export async function relayDisbursementHookNotices(
     } catch (error) {
       hadError = true;
       console.error('[payment-disbursement-reconcile] notice failed:', error instanceof Error ? error.name : 'error');
-      break;
+      // Defer the rolled-back notice by 30s so a single failing org/notice never head-of-line blocks other orgs.
+      if (failedNotice) {
+        const { orgId, hookId, requestId } = failedNotice;
+        await sql`SELECT ludy_finance.disbursement_hook_defer(${orgId}::uuid, ${hookId}::uuid, ${requestId})`.execute(
+          deps.workerDb,
+        ).catch(() => undefined);
+      } else {
+        break;
+      }
     }
   }
   return { processed, hadError };

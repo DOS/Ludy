@@ -390,8 +390,15 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
       const rawKey = typeof parsed.clientTransactionId === 'string' ? parsed.clientTransactionId.trim() : '';
       const rawStatus = typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : '';
       const currency = typeof parsed.currency === 'string' ? parsed.currency.trim().toUpperCase() : 'VND';
-      if (!externalTxId || !rawKey || currency !== 'VND') {
+      if (!externalTxId || externalTxId.length > 128 || !rawKey || currency !== 'VND') {
         return { ok: false, reason: 'payload' };
+      }
+      let settledAt: string | undefined;
+      if (parsed.settledAt !== undefined && parsed.settledAt !== null) {
+        if (typeof parsed.settledAt !== 'string' || Number.isNaN(Date.parse(parsed.settledAt))) {
+          return { ok: false, reason: 'payload' };
+        }
+        settledAt = parsed.settledAt;
       }
       let safeKey: string;
       let amount: string;
@@ -421,7 +428,7 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
           amount,
           currency: 'VND',
           providerCode: typeof parsed.providerCode === 'string' ? sanitizeProviderCode(parsed.providerCode) : undefined,
-          settledAt: typeof parsed.settledAt === 'string' ? parsed.settledAt : undefined,
+          settledAt,
           signatureSha512,
         },
       };

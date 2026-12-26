@@ -414,6 +414,15 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       voucher_proposal_id: first.voucherProposalId,
     });
     expect(rows.batchStatus).toBe('ambiguous');
+
+    // Approving the pending voucher proposal after AMOUNT_MISMATCH MUST be refused (409 DISBURSEMENT_SETTLEMENT_BLOCKED).
+    await expect(
+      rt.execute(
+        'kernel.proposal.approve',
+        { id: first.voucherProposalId!, revision: 1 },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_SETTLEMENT_BLOCKED', status: 409 });
   });
 
   it('Fix 3: transactional webhook claim rolls back on transient error and preserves parked notice for retry', async () => {
@@ -478,15 +487,27 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     });
     expect(firstAttempt).toEqual({ processed: 0, hadError: true });
 
-    // Because the claim transaction rolled back, the parked notice MUST still be present!
-    const countAfterRollback = await admin(async (c) => {
-      const r = await c.query<{ cnt: string }>(
-        'SELECT count(*)::text AS cnt FROM ludy_finance.disbursement_webhook_notice WHERE org_id = $1',
+    // Because the claim transaction rolled back, the parked notice MUST still be present and deferred!
+    const afterRollback = await admin(async (c) => {
+      const r = await c.query<{ cnt: string; attempt_count: number; deferred: boolean }>(
+        `SELECT count(*)::text AS cnt,
+                coalesce(max(attempt_count), 0)::int AS attempt_count,
+                bool_or(next_attempt_at IS NOT NULL) AS deferred
+         FROM ludy_finance.disbursement_webhook_notice WHERE org_id = $1`,
         [org.orgId],
       );
-      return Number(r.rows[0]?.cnt ?? '0');
+      return r.rows[0]!;
     });
-    expect(countAfterRollback).toBe(1);
+    expect(Number(afterRollback.cnt)).toBe(1);
+    expect(afterRollback.attempt_count).toBe(1);
+    expect(afterRollback.deferred).toBe(true);
+
+    // Simulate 30s backoff elapsed so the deferred notice becomes eligible for retry.
+    await unguarded((c) =>
+      c.query('UPDATE ludy_finance.disbursement_webhook_notice SET next_attempt_at = NULL WHERE org_id = $1', [
+        org.orgId,
+      ]),
+    );
 
     // Next attempt with healthy runtime consumes the notice cleanly.
     const secondAttempt = await relayDisbursementHookNotices({
