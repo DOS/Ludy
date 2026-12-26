@@ -28,7 +28,14 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { acquireChannelLocks, acquireChannelLocksForStoredRow, acquireHubGrantLock, acquireOrgChannelHubLock } from './advisory-lock.ts';
+import {
+  acquireAdvisoryXactLock,
+  acquireChannelLocks,
+  acquireChannelLocksForStoredRow,
+  acquireHubGrantLock,
+  acquireOrgChannelHubLock,
+  advisoryLockKey,
+} from './advisory-lock.ts';
 import { eraseConnectionConversations } from './conversation-erase.ts';
 import { notifyMembers, ownersAndAdmins, TELEGRAM_CHAT_DISPLACED } from './notifications.ts';
 
@@ -149,6 +156,27 @@ export const channelConnect = defineCommand({
       await acquireHubGrantLock(ctx.trx, input.oauthHub.slug, input.oauthHub.connectionId);
     }
     await acquireChannelLocks(ctx.trx, ctx.orgId, input.provider, input.externalAccountId);
+    if (input.provider === 'disbursement_tingee') {
+      // Serialize concurrent Tingee disbursement connects per org inside the write transaction so two different
+      // clientIds cannot both pass the active-connection check and coexist in ludy_kernel.channel_connection.
+      await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy.disbursement_tingee', ctx.orgId.toLowerCase()));
+      const activeOther = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select(['id', 'external_account_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', '=', 'disbursement_tingee')
+        .where('status', '=', 'active')
+        .where('external_account_id', '<>', input.externalAccountId)
+        .limit(1)
+        .executeTakeFirst();
+      if (activeOther) {
+        throw new DomainError(
+          'DISBURSEMENT_CONNECTION_EXISTS',
+          409,
+          'Tổ chức đã có kết nối chi hộ Tingee đang hoạt động với Client ID khác; hãy ngắt kết nối cũ trước khi kết nối tài khoản mới',
+        );
+      }
+    }
     // Reconnecting a live connection of the same account keeps its row; a revoked one is history and stays. The
     // member who reconnects becomes its connector, so the credential lives on their membership from now on.
     const existing = await ctx.trx
