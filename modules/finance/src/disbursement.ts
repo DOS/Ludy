@@ -697,9 +697,9 @@ export const disbursementBatchPrepare = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tạo được đề xuất chi hộ');
     }
     assertDisbursementProviderEnabled(input.provider);
-    await assertActiveDisbursementConnection(ctx.trx, ctx.orgId, input.provider);
     // Lock org disbursement cap BEFORE party AP and supplier_payment locks to match mark_submitting lock order.
     await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
+    await assertActiveDisbursementConnection(ctx.trx, ctx.orgId, input.provider);
     const { payments, legalEntityId, totalAmount } = await lockAndVerifyPaymentsForDisbursement(
       ctx,
       input.supplierPaymentIds,
@@ -778,6 +778,8 @@ export const disbursementBatchApproveDispatch = defineCommand({
 
     // Lock org disbursement cap BEFORE party AP and supplier_payment locks to match mark_submitting lock order.
     await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
+    // Re-verify active Tingee connection under lockOrgDisbursementCap so disconnect_tingee cannot race approval.
+    await assertActiveDisbursementConnection(ctx.trx, ctx.orgId, input.provider);
     const { payments, legalEntityId, totalAmount } = await lockAndVerifyPaymentsForDisbursement(
       ctx,
       input.supplierPaymentIds,
@@ -1917,7 +1919,7 @@ export const disbursementDisconnectTingee = defineCommand({
     if (!hasFreshMfa(ctx.actor)) {
       throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để ngắt kết nối chi hộ Tingee');
     }
-    // Serialize with mark_submitting so a batch cannot enter submitting while disconnecting.
+    // Serialize with approve_dispatch and mark_submitting so a batch cannot be queued or enter submitting while disconnecting.
     await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
     const conn = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
@@ -1935,13 +1937,16 @@ export const disbursementDisconnectTingee = defineCommand({
         ON b.org_id = i.org_id AND b.id = i.batch_id
       WHERE i.org_id = ${ctx.orgId}::uuid
         AND b.provider = 'disbursement_tingee'
-        AND i.status IN ('submitting', 'submitted', 'ambiguous')
+        AND (
+          i.status IN ('queued', 'submitting', 'submitted', 'ambiguous')
+          OR b.status IN ('queued', 'submitting')
+        )
     `.execute(ctx.trx);
     if (Number(inFlightRows[0]?.n ?? '0') > 0) {
       throw new DomainError(
         'DISBURSEMENT_IN_FLIGHT',
         409,
-        'Đang có khoản chi hộ Tingee đang xử lý hoặc chờ đối soát; hãy hoàn tất hoặc xử lý đối soát trước khi ngắt kết nối',
+        'Đang có lô chi hộ Tingee chờ gửi, đang xử lý hoặc chờ đối soát; hãy hủy lô chờ hoặc hoàn tất đối soát trước khi ngắt kết nối',
       );
     }
     await ctx.run('kernel.channel.disconnect', { connectionId: conn.id });
@@ -2148,7 +2153,10 @@ export const disbursementConnectionGet = defineQuery({
         ON b.org_id = i.org_id AND b.id = i.batch_id
       WHERE i.org_id = ${ctx.orgId}::uuid
         AND b.provider = 'disbursement_tingee'
-        AND i.status IN ('submitting', 'submitted', 'ambiguous')
+        AND (
+          i.status IN ('queued', 'submitting', 'submitted', 'ambiguous')
+          OR b.status IN ('queued', 'submitting')
+        )
     `.execute(ctx.trx);
     return {
       connectionId: conn.id,
