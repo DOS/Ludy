@@ -80,6 +80,8 @@ export interface FreelancerPitPreview {
   readonly grossVnd: string | null;
   readonly pitWithholdingVnd: string | null;
   readonly netTransferVnd: string | null;
+  // Set with the amounts.
+  readonly payoutDate: string | null;
   readonly legalRef: typeof VN_FREELANCER_PIT_LEGAL_REF;
 }
 
@@ -470,6 +472,7 @@ export function computeFreelancerPitPreview(
     grossVnd: null,
     pitWithholdingVnd: null,
     netTransferVnd: null,
+    payoutDate: null,
     legalRef: VN_FREELANCER_PIT_LEGAL_REF,
   });
 
@@ -498,6 +501,7 @@ export function computeFreelancerPitPreview(
       grossVnd: gross.toFixed(0),
       pitWithholdingVnd: pit.toFixed(0),
       netTransferVnd: gross.minus(pit).toFixed(0),
+      payoutDate: day,
     };
   };
 
@@ -577,8 +581,8 @@ function freelancerPitLines(preview: FreelancerPitPreview, locale: 'vi' | 'en'):
   if (preview.grossVnd !== null) {
     lines.push(
       locale === 'en'
-        ? `This payout: gross ${preview.grossVnd} VND, PIT withheld ${preview.pitWithholdingVnd} VND, net transfer ${preview.netTransferVnd} VND`
-        : `Lần chi này: tổng ${preview.grossVnd} VND, khấu trừ thuế TNCN ${preview.pitWithholdingVnd} VND, thực chuyển ${preview.netTransferVnd} VND`,
+        ? `This payout (${preview.payoutDate}): gross ${preview.grossVnd} VND, PIT withheld ${preview.pitWithholdingVnd} VND, net transfer ${preview.netTransferVnd} VND`
+        : `Lần chi này (${preview.payoutDate}): tổng ${preview.grossVnd} VND, khấu trừ thuế TNCN ${preview.pitWithholdingVnd} VND, thực chuyển ${preview.netTransferVnd} VND`,
     );
   }
   return lines;
@@ -771,21 +775,30 @@ function envelopePath(slug: string, envelopeId: string): string {
   return cleanSlug ? `/${cleanSlug}/sign/envelopes/${envelopeId}` : `/sign/envelopes/${envelopeId}`;
 }
 
-export function expenseReminderMarker(envelopeId: string, certificateCode?: string | null | undefined): string {
-  const tag = certificateCode?.trim() || envelopeId.slice(0, 8);
-  return `[${tag}]`;
+export function expenseReminderMarker(
+  envelopeId: string,
+  certificateCode?: string | null | undefined,
+  pitPreview?: FreelancerPitPreview | undefined,
+): string {
+  const tag = `[${certificateCode?.trim() || envelopeId.slice(0, 8)}]`;
+  // A payout with figures has its own task, so another installment or corrected figures never resolve to an old one.
+  return pitPreview?.payoutDate
+    ? `${tag} [${pitPreview.payoutDate}: ${pitPreview.grossVnd} - ${pitPreview.pitWithholdingVnd} VND]`
+    : tag;
 }
 
 /**
  * Matches an existing open reminder task for the same envelope across locales using the stable
- * contract ref marker `[certificateCode]` or `[envelopeId.slice(0, 8)]` in the task title.
+ * contract ref marker `[certificateCode]` or `[envelopeId.slice(0, 8)]` in the task title, plus the payout figures
+ * when the preview has them.
  */
 export function findExistingExpenseReminderTask<T extends { id: string; title: string; status?: string }>(
   tasks: readonly T[],
   envelopeId: string,
   certificateCode?: string | null | undefined,
+  pitPreview?: FreelancerPitPreview | undefined,
 ): T | null {
-  const marker = expenseReminderMarker(envelopeId, certificateCode).toLowerCase();
+  const marker = expenseReminderMarker(envelopeId, certificateCode, pitPreview).toLowerCase();
   const closed = new Set(['done', 'cancelled']);
   for (const task of tasks) {
     if (task.status && closed.has(task.status)) continue;
@@ -817,7 +830,7 @@ export function buildExpenseReminderTaskInput(params: {
 }): SignObligationTaskInput {
   const { envelopeId, envelopeTitle, certificateCode, prefill, slug, timeZone, locale, voucherMemoOverride } = params;
   const cleanTitle = envelopeTitle.trim() || prefill.vendorName || envelopeId;
-  const marker = expenseReminderMarker(envelopeId, certificateCode);
+  const marker = expenseReminderMarker(envelopeId, certificateCode, prefill.pitPreview);
 
   let titlePrefix: string;
   if (locale === 'en') {
@@ -976,7 +989,7 @@ export function formatExpensePrefillClipboardText(
       );
     }
     if (prefill.amount) {
-      lines.push(`Amount: ${prefill.amount} ${prefill.currency}`);
+      lines.push(`Contract amount: ${prefill.amount} ${prefill.currency}`);
     }
     lines.push(...freelancerPitLines(prefill.pitPreview, 'en'));
     if (prefill.paymentDueDate) {
@@ -990,7 +1003,7 @@ export function formatExpensePrefillClipboardText(
       lines.push(`${prefill.vendorTaxCodeKind === 'individual' ? 'CCCD' : 'MST'}: ${prefill.vendorTaxCode}`);
     }
     if (prefill.amount) {
-      lines.push(`Số tiền: ${prefill.amount} ${prefill.currency}`);
+      lines.push(`Số tiền hợp đồng: ${prefill.amount} ${prefill.currency}`);
     }
     lines.push(...freelancerPitLines(prefill.pitPreview, 'vi'));
     if (prefill.paymentDueDate) {

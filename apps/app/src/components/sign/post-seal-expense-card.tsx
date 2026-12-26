@@ -180,7 +180,12 @@ export function PostSealExpenseCard({
         locale,
       });
       const existing = await client.tasks.list({ status: [...OPEN_TASK_STATUSES] });
-      const duplicateMatch = findExistingExpenseReminderTask(existing, envelope.id, envelope.certificateCode);
+      const duplicateMatch = findExistingExpenseReminderTask(
+        existing,
+        envelope.id,
+        envelope.certificateCode,
+        prefill.pitPreview,
+      );
       if (duplicateMatch) {
         return { duplicate: true as const, taskId: duplicateMatch.id };
       }
@@ -356,7 +361,7 @@ export function PostSealExpenseCard({
                 </NativeSelect>
               )}
             </Field>
-            {pitClassification === 'resident_service' ? (
+            {pitClassification === 'resident_service' && pit.reason !== 'non_vnd' ? (
               <>
                 <Field
                   label={t('expensePitPayoutAmountLabel')}

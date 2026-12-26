@@ -810,12 +810,29 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
       [{ id: 'task-1', title: taskVi.title, status: 'todo' }],
       '01900000-0000-7000-8000-000000000201',
       'SIGN-2026-088',
+      prefill.pitPreview,
     );
     expect(found?.id).toBe('task-1');
+
+    // Another installment, corrected figures or an earlier review task never hide this payout's task (#13153)
+    for (const facts of [{ payoutDate: '2027-01-26' }, { payoutAmount: '14000000' }]) {
+      expect(
+        findExistingExpenseReminderTask(
+          [
+            { id: 'task-1', title: taskVi.title, status: 'todo' },
+            { id: 'task-review', title: 'Review [SIGN-2026-088]', status: 'todo' },
+          ],
+          '01900000-0000-7000-8000-000000000201',
+          'SIGN-2026-088',
+          pit({ payoutAmount: '15000000', ...facts }),
+        ),
+      ).toBeNull();
+    }
 
     const clip = formatExpensePrefillClipboardText(prefill, 'vi');
     expect(clip).toContain('Nguyễn Minh Anh');
     expect(clip).toContain('CCCD: 079095001234');
+    expect(clip).toContain('Số tiền hợp đồng: 15000000 VND');
     expect(clip).toContain('1500000 VND');
     expect(clip).toContain('13500000 VND');
 
