@@ -24,7 +24,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, LIFECYCLE_REMINDER_KINDS, MCP_WRITE_SCOPE_IDS, MILESTONE_STATUSES, MONTH_CLOSE_ITEMS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpGiftCardsInput, zMcpGroupSessionsInput, zMcpLifecycleDueInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderMilestonesQuery, zMcpOrderReturnClaimsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, LIFECYCLE_REMINDER_KINDS, MCP_WRITE_SCOPE_IDS, MILESTONE_STATUSES, MONTH_CLOSE_ITEMS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpGiftCardsInput, zMcpGroupSessionsInput, zMcpLifecycleDueInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderMilestonesQuery, zMcpOrderReturnClaimsInput, zMcpRepStyleGetInput, zMcpRestockWaitlistInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailApiMessagesInput, zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailSequencesInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpAffiliatesInput, zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -2996,6 +2996,67 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       },
       annotations: READ_ONLY,
       read: run('crm.mcp.lifecycle_due'),
+      rows: (value) => rowCount(value.items),
+    },
+    {
+      name: 'ludy_crm_restock_waitlist',
+      title: 'Mini-catalog restock waitlist',
+      description:
+        'Lists opted-in restock waitlist entries and per-item waiting/emailable counts for sold-out or recently restocked mini-catalog items (optional pageId, catalogItemId, status: waiting | notified | cancelled, limit up to 100). Zero customer PII (IDs, status, hasEmail flag, Vietnam dates, and counts only; no names, emails, or phones). Use after engage.catalog_restocked wake events to identify waiting waitlistIds before proposing back-in-stock notices via ludy_crm_restock_waitlist_send_notice. Read only.',
+      module: 'crm',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pageId: { type: 'string', format: 'uuid' },
+          catalogItemId: { type: 'string', format: 'uuid' },
+          status: { enum: ['waiting', 'notified', 'cancelled'] },
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+        additionalProperties: false,
+      },
+      argsSchema: zMcpRestockWaitlistInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                waitlistId: { type: 'string' },
+                pageId: { type: 'string' },
+                catalogItemId: { type: 'string' },
+                partyId: { type: 'string' },
+                status: { enum: ['waiting', 'notified', 'cancelled', 'erased'] },
+                hasEmail: { type: 'boolean' },
+                consentedOn: { type: 'string' },
+                notifiedOn: NS,
+              },
+              required: ['waitlistId', 'pageId', 'catalogItemId', 'partyId', 'status', 'hasEmail', 'consentedOn', 'notifiedOn'],
+              additionalProperties: false,
+            },
+          },
+          byCatalogItem: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                pageId: { type: 'string' },
+                catalogItemId: { type: 'string' },
+                waitingCount: { type: 'integer' },
+                notifiedCount: { type: 'integer' },
+                emailableWaitingCount: { type: 'integer' },
+              },
+              required: ['pageId', 'catalogItemId', 'waitingCount', 'notifiedCount', 'emailableWaitingCount'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['items', 'byCatalogItem'],
+        additionalProperties: false,
+      },
+      annotations: READ_ONLY,
+      read: run('crm.mcp.restock_waitlist'),
       rows: (value) => rowCount(value.items),
     },
     {

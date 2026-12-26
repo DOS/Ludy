@@ -1040,6 +1040,7 @@ export const orderReturnClaimCreateReplacementDraft = defineCommand({
         vat_amount: '0',
         stock_item_id: origLine.stock_item_id,
         warranty_months: origLine.warranty_months,
+        catalog_item_id: null,
       })
       .execute();
 

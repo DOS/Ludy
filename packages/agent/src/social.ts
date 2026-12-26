@@ -38,6 +38,11 @@ import {
   type LandingCatalogCopyAiDraftCheckResult,
   type LandingCatalogCopyAiDraftInput,
 } from './social-landing-catalog-copy.ts';
+import {
+  draftLandingFlashCopyWithUy,
+  type LandingFlashCopyAiDraftCheckResult,
+  type LandingFlashCopyAiDraftInput,
+} from './social-landing-flash-copy.ts';
 import { draftPromoCopyWithUy, type PromoCopyAiDraftCheckResult, type PromoCopyAiDraftInput } from './social-promo-copy.ts';
 import {
   draftTestimonialQuoteWithUy,
@@ -592,6 +597,12 @@ export class SocialWriter {
   // transactions, metered under social.landing_catalog_copy_draft, fail-closed on injection or ungrounded figures.
   draftLandingCatalogCopy(input: LandingCatalogCopyAiDraftInput): Promise<LandingCatalogCopyAiDraftCheckResult> {
     return draftLandingCatalogCopyWithUy(this.aiConfig, input);
+  }
+
+  // Uy's grounded pre-drop teaser & last-call copy draft for flash sales and limited drops (#12849, Wave I5):
+  // strictly outside DB transactions, metered under social.landing_flash_copy_draft, always tainted=true.
+  draftLandingFlashCopy(input: LandingFlashCopyAiDraftInput): Promise<LandingFlashCopyAiDraftCheckResult> {
+    return draftLandingFlashCopyWithUy(this.aiConfig, input);
   }
 
   // Uy's placement-matched print-card headline & CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4):
