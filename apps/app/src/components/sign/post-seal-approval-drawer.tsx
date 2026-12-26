@@ -168,6 +168,25 @@ export function resolvePostSealDrawerCounterparty(input: {
   };
 }
 /**
+ * Returns whether the linked CRM quote or sales order is in a valid state to allow moving a deal to Won.
+ * Blocks expired/rejected quotes and cancelled/unconfirmed orders from marking a deal Won.
+ */
+export function isCrmSourceEligibleForDealWin(input: {
+  sourceKind: string;
+  quote: Pick<Quote, 'status' | 'expired'> | null;
+  order: Pick<SalesOrder, 'status'> | null;
+  canAcceptQuote: boolean;
+}): boolean {
+  if (input.sourceKind === 'crm_quote') {
+    return input.canAcceptQuote || input.quote?.status === 'accepted';
+  }
+  if (input.sourceKind === 'crm_order') {
+    return input.order?.status === 'confirmed';
+  }
+  return false;
+}
+
+/**
  * Computes stale-quote status from the nested `envelope` object of a SignEnvelopeDetail response.
  */
 export function isPostSealQuoteStale(
@@ -587,23 +606,25 @@ export interface ExecutePostSealBundleDeps {
       crmSyncedAt?: string | null;
       opsStatus?: 'pending' | 'completed' | 'skipped';
     }) => Promise<{ state: SignPostSealStateRecord }>;
-    upsertObligation: (input: {
-      envelopeId: string;
-      counterpartyName?: string | null;
-      counterpartyTaxCode?: string | null;
-      effectiveDate?: string | null;
-      expiryDate?: string | null;
-      renewalNoticeDays?: number | null;
-      autoRenew: boolean;
-      contractValue?: string | null;
-      currency: string;
-      obligations: Array<{
-        title: string;
-        dueDate?: string | null;
-        status?: 'pending' | 'completed';
-        pageNumber?: number | null;
-        quoteExcerpt?: string | null;
-        proposedByAi?: boolean;
+    batchConfirmObligations: (input: {
+      items: Array<{
+        envelopeId: string;
+        counterpartyName?: string | null;
+        counterpartyTaxCode?: string | null;
+        effectiveDate?: string | null;
+        expiryDate?: string | null;
+        renewalNoticeDays?: number | null;
+        autoRenew?: boolean;
+        contractValue?: string | null;
+        currency?: string;
+        obligations?: Array<{
+          title: string;
+          dueDate?: string | null;
+          status?: 'pending' | 'completed';
+          pageNumber?: number | null;
+          quoteExcerpt?: string | null;
+          proposedByAi?: boolean;
+        }>;
       }>;
     }) => Promise<unknown>;
     acceptQuote: (input: {
@@ -654,24 +675,30 @@ export async function executePostSealBundle(
   if (checked.confirmObligations && bundlePlan.confirmObligations.available && deps.obligation?.proposal) {
     try {
       const prop = deps.obligation.proposal;
-      await api.upsertObligation({
-        envelopeId: item.envelopeId,
-        counterpartyName: prop.counterpartyName ?? null,
-        counterpartyTaxCode: prop.counterpartyTaxCode ?? null,
-        effectiveDate: prop.effectiveDate ?? null,
-        expiryDate: prop.expiryDate ?? null,
-        renewalNoticeDays: prop.renewalNoticeDays ?? null,
-        autoRenew: Boolean(prop.autoRenew),
-        contractValue: prop.contractValue ?? null,
-        currency: prop.currency || 'VND',
-        obligations: prop.obligations.map((o) => ({
-          title: o.title,
-          dueDate: o.dueDate ?? null,
-          status: 'pending' as const,
-          pageNumber: o.pageNumber ?? null,
-          quoteExcerpt: o.quoteExcerpt ?? null,
-          proposedByAi: true,
-        })),
+      // Uses batch_confirm (which rejects already-confirmed, dismissed, or superseded rows with 409)
+      // so a stale drawer can never overwrite terms another member already edited and confirmed.
+      await api.batchConfirmObligations({
+        items: [
+          {
+            envelopeId: item.envelopeId,
+            counterpartyName: prop.counterpartyName ?? null,
+            counterpartyTaxCode: prop.counterpartyTaxCode ?? null,
+            effectiveDate: prop.effectiveDate ?? null,
+            expiryDate: prop.expiryDate ?? null,
+            renewalNoticeDays: prop.renewalNoticeDays ?? null,
+            autoRenew: Boolean(prop.autoRenew),
+            contractValue: prop.contractValue ?? null,
+            currency: prop.currency || 'VND',
+            obligations: prop.obligations.map((o) => ({
+              title: o.title,
+              dueDate: o.dueDate ?? null,
+              status: 'pending' as const,
+              pageNumber: o.pageNumber ?? null,
+              quoteExcerpt: o.quoteExcerpt ?? null,
+              proposedByAi: true,
+            })),
+          },
+        ],
       });
       if (
         !effectiveStandaloneAmount &&
@@ -680,11 +707,16 @@ export async function executePostSealBundle(
       ) {
         effectiveStandaloneAmount = prop.contractValue ?? null;
       }
-      if (!effectiveBuyerName && prop.counterpartyName?.trim()) {
-        effectiveBuyerName = prop.counterpartyName.trim();
+      const propName = prop.counterpartyName?.trim() || null;
+      if (!effectiveBuyerName && propName) {
+        effectiveBuyerName = propName;
       }
       if (!effectiveBuyerTaxCode && prop.counterpartyTaxCode?.trim()) {
-        effectiveBuyerTaxCode = prop.counterpartyTaxCode.trim();
+        const namesCompatible =
+          !effectiveBuyerName || !propName || effectiveBuyerName.toLowerCase() === propName.toLowerCase();
+        if (namesCompatible) {
+          effectiveBuyerTaxCode = prop.counterpartyTaxCode.trim();
+        }
       }
       reports.push({ key: 'confirmObligations', status: 'succeeded' });
     } catch (err) {
@@ -1182,7 +1214,19 @@ export function PostSealApprovalDrawer({
   );
 
   const canAcceptQuote = Boolean(hasCrm && canEdit && quote && quote.status === 'sent' && !quote.expired && !quoteIsStale);
-  const canWinDeal = Boolean(hasCrm && canEdit && deal && deal.stageKind === 'open' && wonStage);
+  const canWinDeal = Boolean(
+    hasCrm &&
+      canEdit &&
+      deal &&
+      deal.stageKind === 'open' &&
+      wonStage &&
+      isCrmSourceEligibleForDealWin({
+        sourceKind: item?.sourceKind ?? 'standalone',
+        quote,
+        order,
+        canAcceptQuote,
+      }),
+  );
 
   const willCreateOrderViaCrmSync = Boolean(
     canAcceptQuote && (!userTouchedKeys.has('syncCrmDeal') || checkedMap.syncCrmDeal),
@@ -1362,7 +1406,7 @@ export function PostSealApprovalDrawer({
         api: {
           getPostSealState: (id) => signApi.getPostSealState(id),
           recordPostSealAction: (input) => signApi.recordPostSealAction(input),
-          upsertObligation: (input) => signApi.upsertObligation(input),
+          batchConfirmObligations: (input) => signApi.batchConfirmObligations(input),
           acceptQuote: (input) => client.crm.quotes.accept(input),
           moveDeal: (input) => client.crm.deals.move(input),
           orderHandoff: (input) => client.crm.salesOrders.handoff(input),

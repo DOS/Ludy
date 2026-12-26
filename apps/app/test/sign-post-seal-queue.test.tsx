@@ -24,6 +24,7 @@ import {
   createPostSealExecutionState,
   executePostSealBundle,
   filterPendingPostSealItems,
+  isCrmSourceEligibleForDealWin,
   isEligiblePostSealApprovalItem,
   isPostSealQuoteStale,
   resolvePostSealDrawerCounterparty,
@@ -187,7 +188,7 @@ function makeBaseExecDeps(overrides: Partial<ExecutePostSealBundleDeps> = {}): E
       if (patch.opsStatus !== undefined) state.opsStatus = patch.opsStatus;
       return { state: { ...state, persisted: true } };
     }),
-    upsertObligation: vi.fn(async () => ({})),
+    batchConfirmObligations: vi.fn(async () => ({ confirmedCount: 1 })),
     acceptQuote: vi.fn(async () => ({ orderId: '01900000-0000-7000-8000-000000000501' })),
     moveDeal: vi.fn(async () => ({})),
     orderHandoff: vi.fn(async () => ({
@@ -607,30 +608,131 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     expect(deps.execState.frozenProjectDraft).toBeNull();
   });
 
-  it('derives stale-quote status from nested SignEnvelopeDetail.envelope', () => {
+  it('derives stale-quote status from nested SignEnvelopeDetail.envelope using sentAt and sentPdfSha256', () => {
     const staleQuote = {
       id: 'q-1',
       status: 'sent',
+      sentAt: '2026-12-26T10:00:00.000Z',
       updatedAt: '2026-12-26T10:00:00.000Z',
+      sentPdfSha256: 'hash-new',
+      hasSellerLogo: false,
     } as unknown as Quote;
     expect(
       isPostSealQuoteStale(staleQuote, {
         envelope: {
           status: 'completed',
           createdAt: '2026-12-25T08:00:00.000Z',
-          sourceSha256: 'abc123',
+          sourceSha256: 'hash-old',
         },
       }),
     ).toBe(true);
     expect(
-      isPostSealQuoteStale(staleQuote, {
-        envelope: {
-          status: 'completed',
-          createdAt: '2026-12-26T12:00:00.000Z',
-          sourceSha256: 'abc123',
+      isPostSealQuoteStale(
+        {
+          id: 'q-1',
+          status: 'sent',
+          sentAt: '2026-12-25T07:00:00.000Z',
+          updatedAt: '2026-12-25T07:00:00.000Z',
+          sentPdfSha256: 'hash-same',
+          hasSellerLogo: false,
+        } as unknown as Quote,
+        {
+          envelope: {
+            status: 'completed',
+            createdAt: '2026-12-25T08:00:00.000Z',
+            sourceSha256: 'hash-same',
+          },
         },
+      ),
+    ).toBe(false);
+  });
+
+  it('blocks win-only CRM sync for expired/rejected quotes and cancelled orders, and rejects already-confirmed obligation overwrites', async () => {
+    expect(
+      isCrmSourceEligibleForDealWin({
+        sourceKind: 'crm_quote',
+        quote: { status: 'sent', expired: true },
+        order: null,
+        canAcceptQuote: false,
       }),
     ).toBe(false);
+    expect(
+      isCrmSourceEligibleForDealWin({
+        sourceKind: 'crm_quote',
+        quote: { status: 'rejected', expired: false },
+        order: null,
+        canAcceptQuote: false,
+      }),
+    ).toBe(false);
+    expect(
+      isCrmSourceEligibleForDealWin({
+        sourceKind: 'crm_order',
+        quote: null,
+        order: { status: 'cancelled' },
+        canAcceptQuote: false,
+      }),
+    ).toBe(false);
+    expect(
+      isCrmSourceEligibleForDealWin({
+        sourceKind: 'crm_quote',
+        quote: { status: 'accepted', expired: false },
+        order: null,
+        canAcceptQuote: false,
+      }),
+    ).toBe(true);
+
+    // Obligation confirm race: batchConfirmObligations throws 409 when already confirmed by another user.
+    const racedObl = makeBaseExecDeps({
+      obligation: {
+        id: 'obl-1',
+        orgId: 'org-1',
+        envelopeId: '01900000-0000-7000-8000-000000000101',
+        counterpartyName: null,
+        counterpartyTaxCode: null,
+        effectiveDate: null,
+        expiryDate: null,
+        renewalNoticeDays: null,
+        autoRenew: false,
+        contractValue: null,
+        currency: 'VND',
+        obligations: [],
+        proposal: {
+          counterpartyName: 'Công ty ABC',
+          counterpartyTaxCode: '0101234567',
+          effectiveDate: '2026-12-25',
+          expiryDate: '2027-12-25',
+          renewalNoticeDays: 30,
+          autoRenew: false,
+          contractValue: '50000000',
+          currency: 'VND',
+          obligations: [],
+          citations: [],
+          proposedByAi: true,
+        },
+        status: 'proposed',
+        confirmedBy: null,
+        confirmedAt: null,
+        updatedAt: '2026-12-25T09:00:00Z',
+      },
+      bundlePlan: {
+        confirmObligations: { available: true, completed: false, defaultChecked: false, reason: 'ready' },
+        syncCrmDeal: { available: false, completed: false, defaultChecked: false, reason: 'not_applicable' },
+        createFinanceDraft: { available: false, completed: false, defaultChecked: false, reason: 'missing_amount_or_series' },
+        createProjectKickoff: { available: false, completed: false, defaultChecked: false, reason: 'module_disabled' },
+      },
+      checked: {
+        confirmObligations: true,
+        syncCrmDeal: false,
+        createFinanceDraft: false,
+        createProjectKickoff: false,
+      },
+    });
+    racedObl.api.batchConfirmObligations = vi.fn(async () => {
+      throw new Error('Already confirmed');
+    });
+    const res = await executePostSealBundle(racedObl);
+    expect(res.completedAll).toBe(false);
+    expect(res.reports[0]).toMatchObject({ key: 'confirmObligations', status: 'failed' });
   });
 
   it('re-records projectId on retry if recordPostSealAction failed right after createProject, and skips tasks on cross-tab race', async () => {
