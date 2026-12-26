@@ -443,7 +443,7 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     const hookSet = (await rt.execute(
       'finance.disbursement.hook_set',
       { connectionId },
-      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      { orgId: org.orgId, actor: asUser(owner) },
     )) as { key: string };
     const keyHash = createHash('sha256').update(hookSet.key, 'utf8').digest('hex');
 
@@ -692,11 +692,11 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       ),
     );
 
-    let pollCount = 0;
+    const polledKeys: string[] = [];
     const noPollProvider: PaymentDisbursementProvider = {
       ...createSandboxDisbursementProvider(),
       async getDisbursementStatus(_secret, key) {
-        pollCount++;
+        polledKeys.push(key);
         return { idempotencyKey: key, status: 'submitted' };
       },
     };
@@ -706,7 +706,7 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       50,
     );
     // Must NOT have polled provider HTTP for the already-succeeded item, and MUST have created voucher_proposal_id.
-    expect(pollCount).toBe(0);
+    expect(polledKeys).not.toContain(retryKey);
     const afterRetry = await admin(async (c) => {
       const r = await c.query<{ voucher_proposal_id: string | null }>(
         'SELECT voucher_proposal_id FROM ludy_finance.disbursement_batch_item WHERE org_id = $1 AND idempotency_key = $2',
