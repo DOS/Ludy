@@ -7,7 +7,6 @@ import { Link, useParams } from '@tanstack/react-router';
 import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
-  DEFAULT_HR_TIMEZONE,
   HR_CANDIDATE_PAGE_MAX,
   HR_CANDIDATE_SOURCE_CHANNELS,
   HR_CANDIDATE_SOURCES,
@@ -2220,8 +2219,7 @@ export function HrRecruitingContent() {
     boardOrgContext?.isGlobalPack ??
     (org.data?.localizationPack ? isGlobalPack(org.data.localizationPack) : false);
   const resolvedOrgTimezone =
-    boardOrgContext?.orgTimezone ??
-    (org.data ? resolveOrgTimezone(org.data) : DEFAULT_HR_TIMEZONE);
+    boardOrgContext?.orgTimezone ?? resolveOrgTimezone(org.data ?? {});
   const localToday =
     boardOrgContext?.localToday ?? localDateInTimeZone(new Date(), resolvedOrgTimezone);
 

@@ -563,7 +563,7 @@ export function HrRecruitingPipelineBoard({
                 onClick={() => startTransition(() => onFocusChange(mode))}
                 data-testid={`hr-pipeline-focus-${mode}`}
               >
-                {tb(`focus.${mode}`, { count: focusCounts[mode] })}
+                {tb(`focus.${mode}`, { count: f.number(focusCounts[mode]) })}
               </Button>
             );
           })}
@@ -578,6 +578,7 @@ export function HrRecruitingPipelineBoard({
           <Input
             type="search"
             value={searchInput}
+            maxLength={120}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={tb('searchPlaceholder')}
             aria-label={tb('searchAria')}
@@ -610,7 +611,7 @@ export function HrRecruitingPipelineBoard({
 
       {board?.summary.truncated && (
         <Alert data-testid="hr-pipeline-truncated-notice">
-          {tb('truncatedNotice', { limit: RECRUITING_PIPELINE_BOARD_MAX_CANDIDATES })}
+          {tb('truncatedNotice', { limit: f.number(RECRUITING_PIPELINE_BOARD_MAX_CANDIDATES) })}
         </Alert>
       )}
 
@@ -660,7 +661,7 @@ export function HrRecruitingPipelineBoard({
                 </div>
                 {col.slaBreachedCount > 0 && (
                   <Badge variant="destructive" className="tabular-nums" data-testid={`hr-kanban-sla-count-${col.stage}`}>
-                    {tb('slaColumnCount', { count: col.slaBreachedCount })}
+                    {tb('slaColumnCount', { count: f.number(col.slaBreachedCount) })}
                   </Badge>
                 )}
               </header>
@@ -726,15 +727,15 @@ export function HrRecruitingPipelineBoard({
                             data-testid={`hr-kanban-dwell-${card.candidateId}`}
                           >
                             {card.slaBreached
-                              ? tb('slaBreachedBadge', { days: RECRUITING_STAGE_SLA_DAYS })
-                              : tb('dwellDaysChip', { days: card.dwellDays })}
+                              ? tb('slaBreachedBadge', { days: f.number(RECRUITING_STAGE_SLA_DAYS) })
+                              : tb('dwellDaysChip', { days: f.number(card.dwellDays) })}
                           </Badge>
 
                           {card.scorecardCount > 0 && card.avgScore && (
                             <Badge variant="secondary" className="tabular-nums">
                               {tb('scorecardAvgBadge', {
                                 avg: f.decimal(card.avgScore, 1),
-                                count: card.scorecardCount,
+                                count: f.number(card.scorecardCount),
                               })}
                             </Badge>
                           )}

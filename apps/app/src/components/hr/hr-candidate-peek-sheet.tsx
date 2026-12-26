@@ -272,7 +272,11 @@ export function HrCandidatePeekSheet({
   const [activeTab, setActiveTab] = useState<CandidatePeekTab>('all');
   const [editing, setEditing] = useState(false);
   const [confirmErase, setConfirmErase] = useState(false);
-  const [latestBookingPath, setLatestBookingPath] = useState<string | null>(null);
+  const [latestBookingPath, setLatestBookingPath] = useState<{
+    candidateId: string;
+    startedOrg: string | null;
+    path: string;
+  } | null>(null);
   const [hiredResult, setHiredResult] = useState<{
     candidateId: string;
     startedOrg: string | null;
@@ -364,21 +368,23 @@ export function HrCandidatePeekSheet({
       }
       return ctx;
     },
-    onError: (err, _vars, context) => {
+    onError: (err, vars, context) => {
       const sameOrg = restoreCandidateOptimisticUpdate(context);
       if (!sameOrg) return;
-      if (mountedRef.current) setOptimisticPatch(null);
+      if (mountedRef.current) {
+        setOptimisticPatch((p) => (p?.candidateId === vars.candidate.id ? null : p));
+      }
       toast(t('toast.rollbackFailed', { message: errorMessage(err) }), 'error');
     },
     onSuccess: (_res, _vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
       toast(t('toast.candidateStageMoved'), 'success');
     },
-    onSettled: async (_res, _err, _vars, context) => {
+    onSettled: async (_res, _err, vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
       await refreshHrQueries();
       if (mountedRef.current && (!context || context.startedOrg === getCurrentOrg())) {
-        setOptimisticPatch(null);
+        setOptimisticPatch((p) => (p?.candidateId === vars.candidate.id ? null : p));
       }
     },
   });
@@ -397,24 +403,28 @@ export function HrCandidatePeekSheet({
       }
       return ctx;
     },
-    onError: (err, _vars, context) => {
+    onError: (err, vars, context) => {
       const sameOrg = restoreCandidateOptimisticUpdate(context);
       if (!sameOrg) return;
-      if (mountedRef.current) setOptimisticPatch(null);
+      if (mountedRef.current) {
+        setOptimisticPatch((p) => (p?.candidateId === vars.candidate.id ? null : p));
+      }
       if (!isStepUpRequired(err)) {
         toast(t('toast.rollbackFailed', { message: errorMessage(err) }), 'error');
       }
     },
-    onSuccess: (_res, _vars, context) => {
+    onSuccess: (_res, vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
-      if (mountedRef.current) setConfirmErase(false);
+      if (mountedRef.current && activeCandidateIdRef.current === vars.candidate.id) {
+        setConfirmErase(false);
+      }
       toast(t('toast.candidateErased'), 'success');
     },
-    onSettled: async (_res, _err, _vars, context) => {
+    onSettled: async (_res, _err, vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
       await refreshHrQueries();
       if (mountedRef.current && (!context || context.startedOrg === getCurrentOrg())) {
-        setOptimisticPatch(null);
+        setOptimisticPatch((p) => (p?.candidateId === vars.candidate.id ? null : p));
       }
     },
   });
@@ -481,6 +491,14 @@ export function HrCandidatePeekSheet({
     hiredResult.candidateId === candidateId &&
     hiredResult.startedOrg === currentOrg
       ? hiredResult.result
+      : null;
+
+  const scopedLatestBookingPath =
+    latestBookingPath &&
+    candidateId &&
+    latestBookingPath.candidateId === candidateId &&
+    latestBookingPath.startedOrg === currentOrg
+      ? latestBookingPath.path
       : null;
 
   const scopedSelfOnboardingLink =
@@ -554,8 +572,12 @@ export function HrCandidatePeekSheet({
 
   const handleCopySelfOnboarding = async () => {
     if (!fullSelfOnboardingUrl) return;
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      setCopiedSelfOnboarding(false);
+      return;
+    }
     try {
-      await navigator.clipboard?.writeText(fullSelfOnboardingUrl);
+      await navigator.clipboard.writeText(fullSelfOnboardingUrl);
       setCopiedSelfOnboarding(true);
       toast(tp('selfOnboarding.copiedBtn'), 'success');
     } catch {
@@ -570,7 +592,7 @@ export function HrCandidatePeekSheet({
 
   const positionLabel =
     peek && peek.total > 0 && peek.activeIndex >= 0
-      ? tp('positionLabel', { current: peek.activeIndex + 1, total: peek.total })
+      ? tp('positionLabel', { current: f.number(peek.activeIndex + 1), total: f.number(peek.total) })
       : undefined;
 
   const sheetBadges = activeCandidate ? (
@@ -584,7 +606,7 @@ export function HrCandidatePeekSheet({
         >
           {detail360.slaBreached
             ? tp('slaBreachedBadge')
-            : tp('dwellBadge', { days: detail360.dwellDays })}
+            : tp('dwellBadge', { days: f.number(detail360.dwellDays) })}
         </Badge>
       )}
       <ReturningApplicantBadge count={activeCandidate.returningCount} />
@@ -759,7 +781,7 @@ export function HrCandidatePeekSheet({
                           </div>
                           <div className="flex items-center gap-2 text-muted-foreground tabular-nums">
                             <Badge variant="outline" className="tabular-nums">
-                              {tp('stageHistoryDwell', { days: item.dwellDays })}
+                              {tp('stageHistoryDwell', { days: f.number(item.dwellDays) })}
                             </Badge>
                             <span>{f.dateTime(item.occurredAt)}</span>
                           </div>
@@ -886,7 +908,19 @@ export function HrCandidatePeekSheet({
               <InterviewBookingLinksPanel
                 candidate={activeCandidate}
                 interviewers={interviewersQuery.data ?? []}
-                onCreatedPath={(path) => setLatestBookingPath(path)}
+                onCreatedPath={(path) => {
+                  if (
+                    mountedRef.current &&
+                    activeCandidateIdRef.current === activeCandidate.id &&
+                    getCurrentOrg() === currentOrg
+                  ) {
+                    setLatestBookingPath({
+                      candidateId: activeCandidate.id,
+                      startedOrg: currentOrg,
+                      path,
+                    });
+                  }
+                }}
               />
               <InterviewScorecardsPanel
                 candidate={activeCandidate}
@@ -908,7 +942,7 @@ export function HrCandidatePeekSheet({
                 key={`email:${activeCandidate.id}`}
                 candidate={activeCandidate}
                 opening={opening}
-                latestBookingPath={latestBookingPath}
+                latestBookingPath={scopedLatestBookingPath}
               />
               {activeCandidate.stage !== 'hired' && activeCandidate.stage !== 'rejected' && (
                 <EngageInvitePanel candidate={activeCandidate} isGlobalOrg={effectiveIsGlobal} />
