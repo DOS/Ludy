@@ -20,6 +20,7 @@ import {
   type CommandContext,
 } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { assertUsableAccounts } from './accounts.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { lockFxPartyBalance } from './fx-settlement.ts';
@@ -162,6 +163,18 @@ interface LockedPaymentRow {
   entity_allowed: boolean;
 }
 
+function disbursementVoucherAccounts(regime: ReturnType<typeof regimeOf>): { cashAccount: string; apAccount: string } | null {
+  if (regime === 'tt133') return { cashAccount: '1121', apAccount: '331' };
+  if (regime === 'tt99') return { cashAccount: '112', apAccount: '331' };
+  if (isInternationalRegime(regime)) {
+    return {
+      cashAccount: accountFor(regime, 'bank_account'),
+      apAccount: accountFor(regime, 'accounts_payable'),
+    };
+  }
+  return null;
+}
+
 async function hasSufficientOpenApBalance(
   ctx: CommandContext,
   items: ReadonlyArray<{ purchaseDocumentId: string; amount: string }>,
@@ -191,18 +204,31 @@ async function hasSufficientOpenApBalance(
   if (docById.size !== docIds.length) return false;
 
   const today = await vietnamToday(ctx.trx);
-  const apPrefixByEntity = new Map<string, string>();
+  const accountsByEntity = new Map<string, { cashAccount: string; apAccount: string }>();
   const docIdsByPrefix = new Map<string, string[]>();
   for (const doc of docs) {
-    let apPrefix = apPrefixByEntity.get(doc.legal_entity_id);
-    if (!apPrefix) {
+    let accts = accountsByEntity.get(doc.legal_entity_id);
+    if (!accts) {
       const regime = regimeOf(await booksOn(ctx, doc.legal_entity_id, today));
-      apPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_payable') : '331';
-      apPrefixByEntity.set(doc.legal_entity_id, apPrefix);
+      const resolved = disbursementVoucherAccounts(regime);
+      if (!resolved) return false;
+      try {
+        await assertUsableAccounts(ctx, [resolved.cashAccount, resolved.apAccount], {
+          legalEntityId: doc.legal_entity_id,
+          date: today,
+        });
+      } catch (err) {
+        if (err instanceof DomainError && (err.code === 'UNKNOWN_ACCOUNT' || err.code === 'ACCOUNT_INACTIVE')) {
+          return false;
+        }
+        throw err;
+      }
+      accts = resolved;
+      accountsByEntity.set(doc.legal_entity_id, accts);
     }
-    const list = docIdsByPrefix.get(apPrefix) ?? [];
+    const list = docIdsByPrefix.get(accts.apAccount) ?? [];
     list.push(doc.id);
-    docIdsByPrefix.set(apPrefix, list);
+    docIdsByPrefix.set(accts.apAccount, list);
   }
 
   const namedPaid = new Map<string, DecimalValue>();
@@ -255,7 +281,7 @@ async function hasSufficientOpenApBalance(
   // (capped per item at its invoice's remaining open amount so an item settled via a separate
   // manual allocated voucher is never subtracted twice).
   for (const group of batchByParty.values()) {
-    const apPrefix = apPrefixByEntity.get(group.legalEntityId) ?? '331';
+    const apPrefix = accountsByEntity.get(group.legalEntityId)?.apAccount ?? '331';
     const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${group.keptPartyId}::uuid OR pg.duplicate_of = ${group.keptPartyId}::uuid)`;
     const { rows: balRows } = await sql<{ balance: string }>`
       SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0)::text AS balance
@@ -1035,6 +1061,8 @@ const RECOVERABLE_VOUCHER_PROPOSAL_ERRORS = new Set([
   'PERIOD_LOCKED',
   'BOOKS_NOT_CONFIGURED',
   'ACCOUNT_NOT_FOUND',
+  'UNKNOWN_ACCOUNT',
+  'ACCOUNT_INACTIVE',
   'VALIDATION',
   'INVOICE_ALLOCATION_OVERSETTLED',
   'INVOICE_ALLOCATION_INVALID',
@@ -1157,33 +1185,37 @@ export const disbursementReconcileStatus = defineCommand({
       if (payment) {
         const txRef = input.providerTxId ?? input.externalTxId ?? item.provider_tx_id ?? input.idempotencyKey;
         const entryDate = await vietnamToday(ctx.trx);
-        const wholeVnd = money(item.amount).toDecimalPlaces(0).toFixed(0);
-        const description = `Chi hộ Tingee thanh toán NCC (HĐ ${payment.invoice_number ?? ''}, ref ${txRef}, sp ${item.supplier_payment_id})`.slice(
-          0,
-          300,
-        );
-        const voucherRequest = {
-          type: 'bank_debit' as const,
-          legalEntityId: payment.legal_entity_id,
-          date: entryDate,
-          cashAccount: '1121',
-          partyId: payment.party_id,
-          description,
-          lines: [{ account: '331', amount: wholeVnd }],
-          invoiceAllocations: [{ documentId: item.purchase_document_id, amount: wholeVnd }],
-        };
-        const attempt = await ctx.tryRun<{ proposalId: string }>(
-          'kernel.proposal.request_system',
-          { command: VOUCHER_COMMAND, input: voucherRequest },
-          { recover: (refusal) => RECOVERABLE_VOUCHER_PROPOSAL_ERRORS.has(refusal.code) },
-        );
-        if (attempt.status === 'ok') {
-          voucherProposalId = attempt.value.proposalId;
-        } else if (
-          attempt.refusal.code === 'INVOICE_ALLOCATION_OVERSETTLED' ||
-          attempt.refusal.code === 'INVOICE_ALLOCATION_INVALID'
-        ) {
-          effectiveProviderCode = 'MANUAL_RECONCILE_REQUIRED';
+        const regime = regimeOf(await booksOn(ctx, payment.legal_entity_id, entryDate));
+        const voucherAccounts = disbursementVoucherAccounts(regime);
+        if (voucherAccounts) {
+          const wholeVnd = money(item.amount).toDecimalPlaces(0).toFixed(0);
+          const description = `Chi hộ Tingee thanh toán NCC (HĐ ${payment.invoice_number ?? ''}, ref ${txRef}, sp ${item.supplier_payment_id})`.slice(
+            0,
+            300,
+          );
+          const voucherRequest = {
+            type: 'bank_debit' as const,
+            legalEntityId: payment.legal_entity_id,
+            date: entryDate,
+            cashAccount: voucherAccounts.cashAccount,
+            partyId: payment.party_id,
+            description,
+            lines: [{ account: voucherAccounts.apAccount, amount: wholeVnd }],
+            invoiceAllocations: [{ documentId: item.purchase_document_id, amount: wholeVnd }],
+          };
+          const attempt = await ctx.tryRun<{ proposalId: string }>(
+            'kernel.proposal.request_system',
+            { command: VOUCHER_COMMAND, input: voucherRequest },
+            { recover: (refusal) => RECOVERABLE_VOUCHER_PROPOSAL_ERRORS.has(refusal.code) },
+          );
+          if (attempt.status === 'ok') {
+            voucherProposalId = attempt.value.proposalId;
+          } else if (
+            attempt.refusal.code === 'INVOICE_ALLOCATION_OVERSETTLED' ||
+            attempt.refusal.code === 'INVOICE_ALLOCATION_INVALID'
+          ) {
+            effectiveProviderCode = 'MANUAL_RECONCILE_REQUIRED';
+          }
         }
       }
     }

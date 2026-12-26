@@ -179,6 +179,12 @@ async function readBoundedResponse(response: Response): Promise<string> {
 const validIsoDate = (raw: unknown): string | undefined =>
   typeof raw === 'string' && !Number.isNaN(Date.parse(raw)) ? raw : undefined;
 
+const validProviderTxId = (raw: unknown): string | undefined => {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length >= 1 && trimmed.length <= 128 ? trimmed : undefined;
+};
+
 function mapProviderStatus(raw: unknown): 'pending' | 'submitted' | 'succeeded' | 'failed' | 'ambiguous' {
   const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (normalized === 'succeeded' || normalized === 'success' || normalized === 'completed') return 'succeeded';
@@ -290,12 +296,7 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
             });
             continue;
           }
-          const providerTxId =
-            typeof data?.transactionId === 'string'
-              ? data.transactionId
-              : typeof data?.providerTxId === 'string'
-                ? data.providerTxId
-                : undefined;
+          const providerTxId = validProviderTxId(data?.transactionId) ?? validProviderTxId(data?.providerTxId);
           const mapped = mapProviderStatus(data?.status ?? 'submitted');
           results.push({
             idempotencyKey: item.idempotencyKey,
@@ -338,12 +339,7 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
           providerCode: sanitizeProviderCode(code || `HTTP_${status}`),
         };
       }
-      const providerTxId =
-        typeof data?.transactionId === 'string'
-          ? data.transactionId
-          : typeof data?.providerTxId === 'string'
-            ? data.providerTxId
-            : undefined;
+      const providerTxId = validProviderTxId(data?.transactionId) ?? validProviderTxId(data?.providerTxId);
       return {
         idempotencyKey: safeKey,
         status: mapProviderStatus(data?.status),
