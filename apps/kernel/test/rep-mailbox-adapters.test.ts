@@ -17,7 +17,7 @@ import {
   sanitizeHeaderValue,
   type RepMailboxRequestFn,
 } from '../src/rep-mailbox-adapters.ts';
-import { runRepMailboxSyncJob } from '../src/rep-mailbox-sync.ts';
+import { runRepMailboxSyncJob, syncDueRepMailboxes } from '../src/rep-mailbox-sync.ts';
 
 interface RecordedCall {
   url: string;
@@ -1388,9 +1388,17 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
         }),
     } as unknown as CredentialBroker;
 
+    const unsharedWorkerDb = {
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: () => ({ sql: 'SELECT false AS shared', parameters: [] }),
+        executeQuery: async () => ({ rows: [{ shared: false }] }),
+      }),
+    } as unknown as Parameters<typeof runRepMailboxSyncJob>[0]['workerDb'];
+
     await expect(
       runRepMailboxSyncJob(
-        { runtime: fakeRuntime, broker: fakeBroker, adapters: { gmail: gmail503Revoke } },
+        { runtime: fakeRuntime, broker: fakeBroker, workerDb: unsharedWorkerDb, adapters: { gmail: gmail503Revoke } },
         { orgId: '00000000-0000-4000-8000-000000000001', connectionId: '00000000-0000-4000-8000-000000000010' },
         { now: () => new Date('2026-12-26T12:00:00.000Z') },
       ),
@@ -1399,7 +1407,7 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
 
     await expect(
       runRepMailboxSyncJob(
-        { runtime: fakeRuntime, broker: fakeBroker, adapters: {} },
+        { runtime: fakeRuntime, broker: fakeBroker, workerDb: unsharedWorkerDb, adapters: {} },
         { orgId: '00000000-0000-4000-8000-000000000001', connectionId: '00000000-0000-4000-8000-000000000010' },
         { now: () => new Date('2026-12-26T12:00:00.000Z') },
       ),
@@ -1407,7 +1415,7 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(finishCalls).toHaveLength(0);
 
     const gaveUp = await runRepMailboxSyncJob(
-      { runtime: fakeRuntime, broker: fakeBroker, adapters: { gmail: gmail503Revoke } },
+      { runtime: fakeRuntime, broker: fakeBroker, workerDb: unsharedWorkerDb, adapters: { gmail: gmail503Revoke } },
       { orgId: '00000000-0000-4000-8000-000000000001', connectionId: '00000000-0000-4000-8000-000000000010' },
       { now: () => new Date('2026-12-30T01:00:00.000Z') },
     );
@@ -1757,8 +1765,15 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
         return { url, status: 404, contentType: 'application/json', headers: {}, body: Buffer.from('{}'), truncated: false };
       },
     });
+    const retryWorkerDb = {
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: () => ({ sql: 'SELECT false AS shared', parameters: [] }),
+        executeQuery: async () => ({ rows: [{ shared: false }] }),
+      }),
+    } as unknown as Parameters<typeof runRepMailboxSyncJob>[0]['workerDb'];
     const retryRes = await runRepMailboxSyncJob(
-      { runtime: retry401Runtime, broker: retry401Broker, adapters: { gmail: retry401Adapter } },
+      { runtime: retry401Runtime, broker: retry401Broker, workerDb: retryWorkerDb, adapters: { gmail: retry401Adapter } },
       { orgId: '00000000-0000-4000-8000-000000000001', connectionId: '00000000-0000-4000-8000-000000000020' },
     );
     expect(retryRes).toEqual({ synced: true, sent: 1, ingested: 0, disconnected: false });
@@ -1875,5 +1890,165 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
         reason: 'grant_shared',
       },
     ]);
+  });
+
+  it('forwards workerDb inside syncDueRepMailboxes so orphan/offboarding sweeps skip remote revoke on shared Gmail grants', async () => {
+    const finishCalls: Array<Record<string, unknown>> = [];
+    let revokeCalled = false;
+    const sweepRuntime = {
+      query: async () => ({
+        connection: {
+          id: '00000000-0000-4000-8000-000000000061',
+          memberId: '00000000-0000-4000-8000-000000000010',
+          provider: 'gmail' as const,
+          mailboxEmail: 'shared-sweep@company.example',
+          displayName: 'Shared Sweep',
+          syncCursor: null,
+          status: 'disconnecting' as const,
+          sandboxMode: false,
+          expiresAt: null,
+          lastSyncedAt: null,
+          connectedAt: '2026-12-20T00:00:00.000Z',
+          updatedAt: new Date().toISOString(),
+        },
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed').toString('base64') },
+        pendingReplies: [],
+        sampleContacts: [],
+      }),
+      execute: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'crm.rep_mailbox.finish_disconnect') finishCalls.push(input);
+        return {};
+      },
+    } as unknown as Runtime;
+    const sweepWorkerDb = {
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: (node: unknown) => ({ sql: JSON.stringify(node), parameters: [] }),
+        executeQuery: async (compiled: { sql: string }) => {
+          if (compiled.sql.includes('rep_mailbox_fail_stale_sending')) return { rows: [{ failed: 0 }] };
+          if (compiled.sql.includes('rep_mailbox_fail_expired_pending')) return { rows: [{ failed: 0 }] };
+          if (compiled.sql.includes('rep_mailbox_drop_orphans')) return { rows: [{ dropped: 1 }] };
+          if (compiled.sql.includes('rep_mailbox_sync_due')) {
+            return {
+              rows: [
+                {
+                  org_id: '00000000-0000-4000-8000-000000000001',
+                  connection_id: '00000000-0000-4000-8000-000000000061',
+                },
+              ],
+            };
+          }
+          if (compiled.sql.includes('rep_mailbox_grant_shared')) return { rows: [{ shared: true }] };
+          return { rows: [] };
+        },
+      }),
+    } as unknown as Parameters<typeof syncDueRepMailboxes>[0]['workerDb'];
+    const sweepBroker = {
+      id: 'k1',
+      open: () =>
+        JSON.stringify({
+          accessToken: 'test-token',
+          refreshToken: 'test-refresh',
+          scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'],
+          expiresAt: null,
+        }),
+    } as unknown as CredentialBroker;
+    const sweepAdapter = {
+      revokeMailboxToken: async () => {
+        revokeCalled = true;
+        return { revoked: true, permanent: false, reason: 'ok' };
+      },
+    } as unknown as GmailMailboxAdapter;
+
+    const sweepRes = await syncDueRepMailboxes(
+      {
+        runtime: sweepRuntime,
+        broker: sweepBroker,
+        workerDb: sweepWorkerDb,
+        adapters: { gmail: sweepAdapter },
+      },
+      { resetCursor: true },
+    );
+    expect(sweepRes).toEqual({
+      orphansDropped: 1,
+      staleSendingFailed: 0,
+      expiredPendingFailed: 0,
+      synced: 0,
+      disconnected: 1,
+      failed: 0,
+    });
+    expect(revokeCalled).toBe(false);
+    expect(finishCalls).toEqual([
+      {
+        connectionId: '00000000-0000-4000-8000-000000000061',
+        revoked: false,
+        reason: 'grant_shared',
+      },
+    ]);
+  });
+
+  it('classifies Gmail messages with SENT label from a send-mail-as alias as outbound', async () => {
+    const aliasAdapter = new GmailMailboxAdapter({
+      clientId: 'gmail-cid',
+      clientSecret: 'gmail-secret',
+      requestFn: async (url) => {
+        if (url.endsWith('/profile')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ emailAddress: 'rep.primary@company.example', historyId: '5001' })),
+            truncated: false,
+          };
+        }
+        if (url.includes('/messages?')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ messages: [{ id: 'gm-alias-1', threadId: 'th-alias-1' }] })),
+            truncated: false,
+          };
+        }
+        if (url.includes('/messages/gm-alias-1')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(
+              JSON.stringify({
+                id: 'gm-alias-1',
+                threadId: 'th-alias-1',
+                labelIds: ['SENT'],
+                internalDate: String(Date.parse('2026-12-26T10:00:00.000Z')),
+                payload: {
+                  mimeType: 'text/plain',
+                  headers: [
+                    { name: 'From', value: 'Sales Alias <sales@brand-alias.example>' },
+                    { name: 'To', value: 'buyer@client.example' },
+                    { name: 'Subject', value: 'Follow-up from alias' },
+                  ],
+                  body: { data: Buffer.from('Sent via Gmail send-mail-as alias.', 'utf8').toString('base64url') },
+                },
+              }),
+            ),
+            truncated: false,
+          };
+        }
+        return { url, status: 404, contentType: 'application/json', headers: {}, body: Buffer.from('{}'), truncated: false };
+      },
+    });
+    const res = await aliasAdapter.syncDelta({
+      accessToken: 'test-token',
+      mailboxEmail: 'rep.primary@company.example',
+      cursor: null,
+    });
+    expect(res.messages).toHaveLength(1);
+    expect(res.messages[0]?.direction).toBe('outbound');
+    expect(res.messages[0]?.fromEmail).toBe('sales@brand-alias.example');
+    expect(res.messages[0]?.toEmails).toEqual(['buyer@client.example']);
   });
 });

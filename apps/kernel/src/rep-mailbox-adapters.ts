@@ -865,7 +865,9 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       const toEmails = extractEmailList([header('to'), header('cc')].filter(Boolean).join(', '));
       if (!fromEmail || toEmails.length === 0) continue;
 
-      const direction: 'inbound' | 'outbound' = fromEmail === ownEmail ? 'outbound' : 'inbound';
+      // Classify Gmail "Send mail as" aliases as outbound via the SENT label, falling back to fromEmail === ownEmail.
+      const isSentLabel = (d.labelIds ?? []).includes('SENT');
+      const direction: 'inbound' | 'outbound' = isSentLabel || fromEmail === ownEmail ? 'outbound' : 'inbound';
       const bodies = extractGmailBodies(d.payload);
       const sentMs = d.internalDate ? Number(d.internalDate) : Date.now();
       const sentAt = Number.isFinite(sentMs) ? new Date(sentMs).toISOString() : new Date().toISOString();
