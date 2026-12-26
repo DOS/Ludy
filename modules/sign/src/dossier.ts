@@ -50,7 +50,7 @@ const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu 
 const INVOICE_DIACRITIC_VAT_RE = /(?:^|[\s._/-])vat(?:$|[\s._/-])/i;
 const INVOICE_NON_TAX_VAT_RE = /\bvat[\s./_-]+(?:tu|lieu|dung|pham|chat|the)\b/i;
 const INVOICE_WEAK_RECEIPT_RE = /\b(?:receipt|bill)\b/i;
-const BANK_INVOICE_REF_STRIP_RE = /\b(?:thanh toan|payment|pay)\s+(?:cho\s+|for\s+)?(?:hoa don|hoadon|invoice|bill)\b/gi;
+const BANK_INVOICE_REF_STRIP_RE = /\b(?:thanh toan|chuyen khoan|ck|payment|pay)\s+(?:tien\s+)?(?:cho\s+|for\s+)?(?:(?:vat|gtgt)\s+)?(?:hoa don|hoadon|invoice|bill)(?:\s+(?:vat|gtgt))?\b/gi;
 const BANK_PROOF_ATTACHMENT_RE = /\b(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|giay bao no|giay bao co)\b/i;
 
 export function classifyTaxAttachmentEvidence(
@@ -65,11 +65,13 @@ export function classifyTaxAttachmentEvidence(
   const nfcLower = rawCombined.normalize('NFC').toLowerCase();
   const isBankProof = BANK_PROOF_ATTACHMENT_RE.test(desc);
   const descForInvoice = isBankProof ? desc.replace(BANK_INVOICE_REF_STRIP_RE, ' ') : desc;
-  // Require diacritic-preserving "vat" (so Vietnamese "vật tư"/"vật liệu" never match) and reject ASCII "vat tu/lieu/...".
+  // Require diacritic-preserving "vat" (so Vietnamese "vật tư"/"vật liệu" never match), reject ASCII "vat tu/lieu/...",
+  // and require "vat" to remain after stripping bank-transfer invoice references when isBankProof is true.
   const hasExplicitVat =
     INVOICE_DIACRITIC_VAT_RE.test(nfcLower) &&
     !INVOICE_NON_TAX_VAT_RE.test(nfcLower) &&
-    !INVOICE_NON_TAX_VAT_RE.test(desc);
+    !INVOICE_NON_TAX_VAT_RE.test(desc) &&
+    (!isBankProof || INVOICE_DIACRITIC_VAT_RE.test(descForInvoice));
   const isInvoice =
     INVOICE_STRONG_ATTACHMENT_RE.test(descForInvoice) ||
     hasExplicitVat ||
