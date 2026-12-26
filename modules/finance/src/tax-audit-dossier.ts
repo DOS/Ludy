@@ -80,7 +80,7 @@ const TB_EVIDENCE_LIMIT = 500;
 const DOSSIER_INVOICES_LIMIT = 2_000;
 const DOSSIER_RECEIPTS_LIMIT = 500;
 
-export const TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_FILE_SOURCES = ['upload', 'email', 'import'] as const;
+export const TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_FILE_SOURCES = ['upload', 'email', 'import', 'expense_receipt'] as const;
 export const TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_CONTENT_TYPES = [
   'application/pdf',
   'application/xml',

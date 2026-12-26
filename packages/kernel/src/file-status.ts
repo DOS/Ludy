@@ -147,6 +147,7 @@ const NON_DOCUMENT_SOURCES = [
   'sign_deposit_qr',
   'sign_template_docx',
   'agreement',
+  'expense_receipt',
 ] as const;
 
 const STATEMENT_SUMMARY_SQL = sql<unknown>`CASE WHEN x.method = 'unsupported' AND x.status = 'done' AND x.result ->> 'kind' = 'bank_statement' THEN x.result -> 'summary' END`;

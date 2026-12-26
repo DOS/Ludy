@@ -6,13 +6,15 @@
 // - All ledger postings flow through R3 proposals (inbox.request -> human approval in Finance Inbox).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ADVANCE_REFUND_COMMAND,
   EMPLOYEE_ADVANCE_LINE_MAX,
   EMPLOYEE_ADVANCE_LIST_MAX,
+  EXPENSE_RECEIPT_TYPES,
+  MAX_UPLOAD_BYTES,
   cashRootOf,
   isCalendarDate,
   isGlobalPack,
@@ -100,7 +102,7 @@ import {
   type ClaimPurchaseDocumentOption,
   type DraftExpenseClaimLine,
 } from '../lib/accounting-advances.ts';
-import { client, errorMessage, fetchFile, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, fetchFile, getCurrentOrg, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { canEnterVoucher, isVoucherAmount, minorUnitsOf, normalizeAmount, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
@@ -662,6 +664,8 @@ export function NewExpenseClaimSheet({
   ]);
   const [acknowledgeNonCashVatRisk, setAcknowledgeNonCashVatRisk] = useState(false);
   const [receiptErrors, setReceiptErrors] = useState<Record<string, string>>({});
+  const [uploadingLineIds, setUploadingLineIds] = useState<Record<string, boolean>>({});
+  const [draggingLineId, setDraggingLineId] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
@@ -669,7 +673,10 @@ export function NewExpenseClaimSheet({
   const sheetSessionRef = useRef(0);
   const editedAccountLineIdsRef = useRef<Set<string>>(new Set());
   const activeLineIdsRef = useRef<Set<string>>(new Set());
+  const receiptInputRefs = useRef<Map<string, HTMLInputElement | null>>(new Map());
+  const receiptUploadGenRef = useRef<Map<string, number>>(new Map());
   const claimFormRef = useRef<HTMLDivElement | null>(null);
+  const isAnyReceiptUploading = Object.values(uploadingLineIds).some(Boolean);
 
   useEffect(() => {
     activeLineIdsRef.current = new Set(lines.map((line) => line.localId));
@@ -719,11 +726,15 @@ export function NewExpenseClaimSheet({
     wasOpenRef.current = open;
     if (justClosed) {
       sheetSessionRef.current += 1;
+      receiptUploadGenRef.current.clear();
+      setUploadingLineIds({});
+      setDraggingLineId(null);
       return;
     }
     if (!justOpened) return;
     sheetSessionRef.current += 1;
     editedAccountLineIdsRef.current.clear();
+    receiptUploadGenRef.current.clear();
     setKind(initialKind);
     setAdvanceId(initialAdvance?.id ?? '');
     setPartyId(initialAdvance?.partyId ?? '');
@@ -734,6 +745,8 @@ export function NewExpenseClaimSheet({
     setLines([createEmptyClaimLine(defaultDate, defaultExpenseAccount, locale)]);
     setAcknowledgeNonCashVatRisk(false);
     setReceiptErrors({});
+    setUploadingLineIds({});
+    setDraggingLineId(null);
     setFieldErrors({});
     setSubmitError(null);
     setSubmittingMode(null);
@@ -857,6 +870,15 @@ export function NewExpenseClaimSheet({
     if (lines.length <= 1) return;
     activeLineIdsRef.current.delete(localId);
     editedAccountLineIdsRef.current.delete(localId);
+    receiptUploadGenRef.current.delete(localId);
+    receiptInputRefs.current.delete(localId);
+    setUploadingLineIds((prev) => {
+      if (!(localId in prev)) return prev;
+      const next = { ...prev };
+      delete next[localId];
+      return next;
+    });
+    setDraggingLineId((curr) => (curr === localId ? null : curr));
     setReceiptErrors((prev) => {
       if (!(localId in prev)) return prev;
       const next = { ...prev };
@@ -866,8 +888,27 @@ export function NewExpenseClaimSheet({
     setLines((prev) => prev.filter((line) => line.localId !== localId));
   };
 
+  const bumpReceiptUploadGen = (localId: string): number => {
+    const next = (receiptUploadGenRef.current.get(localId) ?? 0) + 1;
+    receiptUploadGenRef.current.set(localId, next);
+    return next;
+  };
+
   const handleSelectPurchaseDoc = (localId: string, nextDocId: string) => {
     const existingLine = lines.find((line) => line.localId === localId);
+    bumpReceiptUploadGen(localId);
+    setUploadingLineIds((prev) => {
+      if (!(localId in prev)) return prev;
+      const next = { ...prev };
+      delete next[localId];
+      return next;
+    });
+    setReceiptErrors((prev) => {
+      if (!(localId in prev)) return prev;
+      const next = { ...prev };
+      delete next[localId];
+      return next;
+    });
     if (!nextDocId) {
       updateLine(localId, {
         purchaseDocumentId: '',
@@ -926,6 +967,71 @@ export function NewExpenseClaimSheet({
     }
   };
 
+  const handleUploadReceipt = async (localId: string, file: File | null) => {
+    if (!file) return;
+    setReceiptErrors((prev) => {
+      if (!(localId in prev)) return prev;
+      const next = { ...prev };
+      delete next[localId];
+      return next;
+    });
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setReceiptErrors((prev) => ({ ...prev, [localId]: t('claims.receiptTooLarge') }));
+      return;
+    }
+    if (file.type && !EXPENSE_RECEIPT_TYPES.includes(file.type)) {
+      setReceiptErrors((prev) => ({ ...prev, [localId]: t('claims.receiptInvalidType') }));
+      return;
+    }
+    const gen = bumpReceiptUploadGen(localId);
+    const session = sheetSessionRef.current;
+    const orgSlug = getCurrentOrg();
+    setUploadingLineIds((prev) => ({ ...prev, [localId]: true }));
+    try {
+      const { files } = await uploadFiles([file], 'expense_receipt', orgSlug);
+      if (
+        sheetSessionRef.current !== session ||
+        getCurrentOrg() !== orgSlug ||
+        !activeLineIdsRef.current.has(localId) ||
+        receiptUploadGenRef.current.get(localId) !== gen
+      ) {
+        return;
+      }
+      const first = files[0];
+      if (!first?.fileId) {
+        setReceiptErrors((prev) => ({ ...prev, [localId]: t('claims.receiptUploadError') }));
+        return;
+      }
+      updateLine(localId, {
+        receiptFileId: first.fileId,
+        receiptFilename: file.name,
+        receiptFromDoc: false,
+      });
+    } catch (err) {
+      if (
+        sheetSessionRef.current !== session ||
+        getCurrentOrg() !== orgSlug ||
+        !activeLineIdsRef.current.has(localId) ||
+        receiptUploadGenRef.current.get(localId) !== gen
+      ) {
+        return;
+      }
+      setReceiptErrors((prev) => ({
+        ...prev,
+        [localId]: errorMessage(err) || t('claims.receiptUploadError'),
+      }));
+    } finally {
+      if (sheetSessionRef.current === session && receiptUploadGenRef.current.get(localId) === gen) {
+        setUploadingLineIds((prev) => {
+          if (!(localId in prev)) return prev;
+          const next = { ...prev };
+          delete next[localId];
+          return next;
+        });
+      }
+    }
+  };
+
   const validate = (submitForApproval: boolean): boolean => {
     const errors: Record<string, string> = {};
     if (kind === 'advance_settlement' && !advanceId) {
@@ -971,7 +1077,7 @@ export function NewExpenseClaimSheet({
   };
 
   const handleSave = async (submitForApproval: boolean) => {
-    if (accountsLoading) return;
+    if (accountsLoading || isAnyReceiptUploading) return;
     setSubmitError(null);
     if (!validate(submitForApproval)) return;
     const effectivePartyId = kind === 'advance_settlement' ? (selectedAdvance?.partyId ?? partyId) : partyId;
@@ -1274,7 +1380,12 @@ export function NewExpenseClaimSheet({
               const vendorId = `${fieldPrefix}-l${idx}-vendor`;
               const vendorTaxId = `${fieldPrefix}-l${idx}-vendor-tax`;
               const purchaseDocId = `${fieldPrefix}-l${idx}-purchase-doc`;
+              const receiptBtnId = `${fieldPrefix}-l${idx}-receipt-btn`;
+              const receiptHintId = `${fieldPrefix}-l${idx}-receipt-hint`;
+              const receiptErrId = `${fieldPrefix}-l${idx}-receipt-err`;
               const receiptErr = receiptErrors[line.localId];
+              const isUploadingLine = Boolean(uploadingLineIds[line.localId]);
+              const isDraggingLine = draggingLineId === line.localId;
               const receiptHref = safeReceiptFileHref(line.receiptFileId);
               const otherSelectedDocIds = new Set(
                 lines
@@ -1520,55 +1631,130 @@ export function NewExpenseClaimSheet({
                     </div>
                   </div>
 
-                  {receiptHref && line.receiptFileId && (
-                    <div className="space-y-1">
-                      <p className="text-xs font-medium text-muted-foreground">
-                        {t('fields.receiptAttachmentOptional')}
-                      </p>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={receiptBtnId}>{t('fields.receiptAttachmentOptional')}</Label>
+                    <div
+                      className={`rounded-lg border border-dashed p-3 transition-colors ${
+                        isDraggingLine
+                          ? 'border-primary bg-primary/5'
+                          : 'border-border bg-background/60'
+                      }`}
+                      onDragOver={(e: DragEvent<HTMLDivElement>) => {
+                        e.preventDefault();
+                        if (!isUploadingLine) setDraggingLineId(line.localId);
+                      }}
+                      onDragLeave={(e: DragEvent<HTMLDivElement>) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setDraggingLineId((curr) => (curr === line.localId ? null : curr));
+                        }
+                      }}
+                      onDrop={(e: DragEvent<HTMLDivElement>) => {
+                        e.preventDefault();
+                        setDraggingLineId((curr) => (curr === line.localId ? null : curr));
+                        if (isUploadingLine) return;
+                        const dropped = e.dataTransfer?.files?.[0] ?? null;
+                        void handleUploadReceipt(line.localId, dropped);
+                      }}
+                      data-testid={`claim-line-${lineNumber}-receipt-dropzone`}
+                    >
+                      <input
+                        ref={(el) => {
+                          if (el) {
+                            receiptInputRefs.current.set(line.localId, el);
+                          } else {
+                            receiptInputRefs.current.delete(line.localId);
+                          }
+                        }}
+                        type="file"
+                        accept="application/pdf,image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        disabled={isUploadingLine}
+                        onChange={(e) => {
+                          const picked = e.target.files?.[0] ?? null;
+                          e.target.value = '';
+                          void handleUploadReceipt(line.localId, picked);
+                        }}
+                        data-testid={`claim-line-${lineNumber}-receipt-input`}
+                      />
                       <div className="flex flex-wrap items-center gap-2">
-                        <a
-                          href={receiptHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex min-h-11 min-w-0 items-center text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            void handlePreviewReceipt(line.localId, line.receiptFileId!, line.receiptFilename);
-                          }}
-                          data-testid={`claim-line-${lineNumber}-receipt-link`}
-                        >
-                          {line.receiptFilename || t('claims.receiptUploaded')}
-                        </a>
                         <Button
+                          id={receiptBtnId}
                           type="button"
-                          variant="ghost"
+                          variant="outline"
                           size="sm"
-                          className="min-h-11 text-destructive"
-                          onClick={() => {
-                            updateLine(line.localId, {
-                              receiptFileId: '',
-                              receiptFilename: '',
-                              receiptFromDoc: false,
-                            });
-                            setReceiptErrors((prev) => {
-                              if (!(line.localId in prev)) return prev;
-                              const next = { ...prev };
-                              delete next[line.localId];
-                              return next;
-                            });
-                          }}
-                          data-testid={`claim-line-${lineNumber}-remove-receipt-btn`}
+                          className="min-h-11"
+                          loading={isUploadingLine}
+                          disabled={isUploadingLine}
+                          aria-describedby={receiptErr ? receiptErrId : receiptHref && line.receiptFileId ? undefined : receiptHintId}
+                          onClick={() => receiptInputRefs.current.get(line.localId)?.click()}
+                          data-testid={`claim-line-${lineNumber}-upload-receipt-btn`}
                         >
-                          {t('actions.removeReceipt')}
+                          {isUploadingLine
+                            ? t('claims.receiptUploading')
+                            : receiptHref && line.receiptFileId
+                              ? t('actions.replaceReceipt')
+                              : t('actions.uploadReceipt')}
                         </Button>
+                        {receiptHref && line.receiptFileId ? (
+                          <>
+                            <a
+                              href={receiptHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-11 min-w-0 items-center text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void handlePreviewReceipt(line.localId, line.receiptFileId!, line.receiptFilename);
+                              }}
+                              data-testid={`claim-line-${lineNumber}-receipt-link`}
+                            >
+                              {line.receiptFilename || t('claims.receiptUploaded')}
+                            </a>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="min-h-11 text-destructive"
+                              disabled={isUploadingLine}
+                              onClick={() => {
+                                bumpReceiptUploadGen(line.localId);
+                                updateLine(line.localId, {
+                                  receiptFileId: '',
+                                  receiptFilename: '',
+                                  receiptFromDoc: false,
+                                });
+                                setReceiptErrors((prev) => {
+                                  if (!(line.localId in prev)) return prev;
+                                  const next = { ...prev };
+                                  delete next[line.localId];
+                                  return next;
+                                });
+                              }}
+                              data-testid={`claim-line-${lineNumber}-remove-receipt-btn`}
+                            >
+                              {t('actions.removeReceipt')}
+                            </Button>
+                          </>
+                        ) : (
+                          <span id={receiptHintId} className="text-xs text-subtle-foreground">
+                            {t('claims.receiptDropHint')}
+                          </span>
+                        )}
                       </div>
-                      {receiptErr && (
-                        <p className="text-xs text-destructive" role="alert">
-                          {receiptErr}
-                        </p>
-                      )}
                     </div>
-                  )}
+                    {receiptErr && (
+                      <p
+                        id={receiptErrId}
+                        className="text-xs text-destructive"
+                        role="alert"
+                        data-testid={`claim-line-${lineNumber}-receipt-error`}
+                      >
+                        {receiptErr}
+                      </p>
+                    )}
+                  </div>
 
                   <div className="flex items-center gap-2">
                     <Checkbox
@@ -1675,7 +1861,7 @@ export function NewExpenseClaimSheet({
             variant="secondary"
             className="min-h-11"
             loading={submittingMode === 'draft'}
-            disabled={submittingMode !== null || accountsLoading}
+            disabled={submittingMode !== null || accountsLoading || isAnyReceiptUploading}
             onClick={() => void handleSave(false)}
             data-testid="claim-save-draft"
           >
@@ -1685,7 +1871,7 @@ export function NewExpenseClaimSheet({
             type="button"
             className="min-h-11"
             loading={submittingMode === 'approve'}
-            disabled={submittingMode !== null || accountsLoading}
+            disabled={submittingMode !== null || accountsLoading || isAnyReceiptUploading}
             onClick={() => void handleSave(true)}
             data-testid="claim-submit-approval"
           >

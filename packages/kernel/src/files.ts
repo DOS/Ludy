@@ -20,7 +20,8 @@ export const zIngestFile = z.object({
   // meeting_audio, meeting_video: encrypted meeting media (issue #2576, ADR-0047), never sent to extraction.
   // sign_document, sign_sealed, sign_certificate, sign_attachment, sign_deposit_qr, sign_template_docx: eSign PDFs, canonical certificate JSON, verified signer supporting attachments, org VietQR bank assets, and source .docx templates (#3323, #3818, #4723, #5436), never sent to Finance extraction.
   // agreement: the signed agreement of an e-invoice correction (#2504), an evidence file, never sent to extraction.
-  source: z.enum(['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement']),
+  // expense_receipt: a standalone receipt attached to a TK 141 expense claim (#13193), never sent to extraction.
+  source: z.enum(['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement', 'expense_receipt']),
   // A video's duration, read by the server from the file (#409).
   durationMs: z.number().int().min(0).max(86_400_000).optional(),
   // An image's size as shown, read by the server from its header (#636); both or neither.
@@ -116,7 +117,7 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     // a sha256 with it, and this path is the generic ingest, which refuses those sources.
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'source', 'original_deleted_at'])
+      .select(['id', 'source', 'original_deleted_at', 'upload_entity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('sha256', '=', input.sha256)
       .forUpdate()
@@ -149,10 +150,37 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     if ((isIsolatedSource(input.source) || (isIsolatedSource(existing.source) && input.source !== 'email')) && input.source !== existing.source) {
       throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này đã tồn tại với mục đích khác trong tổ chức; hãy dùng tệp khác');
     }
-    // A document whose bytes were first uploaded as a post image is still read as a document, once.
-    if (isDocumentSource(input.source) && existing.source === 'social') {
+    // Standalone expense-claim receipts (#13193) may reuse an existing receipt or accounting document (upload/email)
+    // without triggering extraction, while staying isolated from agreements, eSign artifacts, imports, and social media.
+    if (input.source === 'expense_receipt' && existing.source !== 'expense_receipt' && !isDocumentSource(existing.source)) {
+      throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này đã tồn tại với mục đích khác trong tổ chức; hãy dùng tệp khác');
+    }
+    // A document whose bytes were first uploaded as a post image or standalone expense receipt is still read as a document, once.
+    if (isDocumentSource(input.source) && (existing.source === 'social' || existing.source === 'expense_receipt')) {
       const read = await ctx.trx.selectFrom('ludy_kernel.extraction').select('id').where('org_id', '=', ctx.orgId).where('file_id', '=', existing.id).limit(1).executeTakeFirst();
-      if (!read) {
+      const received = read
+        ? read
+        : await ctx.trx
+            .selectFrom('ludy_kernel.activity')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('record_type', '=', 'kernel.file')
+            .where('record_id', '=', existing.id)
+            .where('kind', '=', 'file.received')
+            .limit(1)
+            .executeTakeFirst();
+      if (!received) {
+        if (input.legalEntityId !== undefined && existing.upload_entity_id === null) {
+          await sql`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true)`.execute(ctx.trx);
+          await sql`
+            UPDATE ludy_kernel.file
+               SET upload_entity_id = ${input.legalEntityId}::uuid
+             WHERE org_id = ${ctx.orgId}::uuid
+               AND id = ${existing.id}::uuid
+               AND upload_entity_id IS NULL
+          `.execute(ctx.trx);
+          await sql`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '', true)`.execute(ctx.trx);
+        }
         await ctx.activity('kernel.file', existing.id, 'file.received', 'Nhận chứng từ');
         await ctx.emit('kernel.file.ingested', { fileId: existing.id });
         return { fileId: existing.id, duplicate: false };
