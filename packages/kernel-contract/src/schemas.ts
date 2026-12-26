@@ -201,7 +201,8 @@ export const zCostObjectCode = z
     }
     return true;
   }, 'no control characters')
-  .transform((s) => s.toUpperCase());
+  .transform((s) => s.toUpperCase())
+  .refine((s) => s !== 'UNASSIGNED' && s !== 'OTHER_ASSIGNED', 'reserved cost object code');
 
 export const zCostObjectTag = z.strictObject({
   kind: zCostObjectKind,

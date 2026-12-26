@@ -27,7 +27,8 @@ export const OTHER_ASSIGNED_COST_OBJECT_CODE = 'OTHER_ASSIGNED';
 type DecimalNum = InstanceType<typeof Decimal>;
 
 const ZERO: DecimalNum = money('0');
-const VN_OPEX_PREFIXES = ['641', '642'] as const;
+const TT99_OPEX_PREFIXES = ['641', '642'] as const;
+const TT133_OPEX_PREFIXES = ['642'] as const;
 
 export interface ProjectPnlAccountPrefixes {
   readonly revenue: readonly string[];
@@ -58,7 +59,7 @@ export function projectPnlPrefixesFor(regime: AccountingRegime): ProjectPnlAccou
     salesDeductions: regime === 'tt99' ? [accountFor(regime, 'sales_deductions')] : [],
     cogs: [accountFor(regime, 'cost_of_goods_sold')],
     wip: [accountFor(regime, 'inventory_wip')],
-    opex: VN_OPEX_PREFIXES,
+    opex: regime === 'tt99' ? TT99_OPEX_PREFIXES : TT133_OPEX_PREFIXES,
     closing: accountFor(regime, 'pnl_summary'),
   };
 }
@@ -109,10 +110,10 @@ export interface RawProjectPnlRow {
 }
 
 export interface ProjectPnlPeriodTotals {
-  readonly revenue: string;
-  readonly cogs: string;
-  readonly wip: string;
-  readonly opex: string;
+  readonly b02NetRevenue: string;
+  readonly b02Cogs: string;
+  readonly b02Opex: string;
+  readonly wipMovement: string;
 }
 
 export interface BuildProjectPnlInput {
@@ -215,9 +216,9 @@ export function buildProjectPnlReport(input: BuildProjectPnlInput): CostingProje
       continue;
     }
 
-    const existing = assignedMap.get(code);
+    const bucketKey = JSON.stringify([row.costObjectKind, code]);
+    const existing = assignedMap.get(bucketKey);
     if (existing) {
-      if (existing.kind === null && row.costObjectKind !== null) existing.kind = row.costObjectKind;
       if (existing.id === null && row.costObjectId !== null) existing.id = row.costObjectId;
       existing.revenue = existing.revenue.plus(rev);
       existing.cogs = existing.cogs.plus(cogs);
@@ -225,7 +226,7 @@ export function buildProjectPnlReport(input: BuildProjectPnlInput): CostingProje
       existing.opex = existing.opex.plus(opex);
       existing.entryCount += row.entryCount;
     } else {
-      assignedMap.set(code, {
+      assignedMap.set(bucketKey, {
         kind: row.costObjectKind,
         code,
         id: row.costObjectId,
@@ -314,11 +315,11 @@ export function buildProjectPnlReport(input: BuildProjectPnlInput): CostingProje
   const totalRevStr = canonical(totalRevenue);
   const totalNetStr = canonical(totalNetProfit);
 
-  const periodRev = money(input.periodTotals.revenue);
-  const periodCogs = money(input.periodTotals.cogs);
-  const periodWip = money(input.periodTotals.wip);
+  const periodRev = money(input.periodTotals.b02NetRevenue);
+  const periodCogs = money(input.periodTotals.b02Cogs);
+  const periodWip = money(input.periodTotals.wipMovement);
   const periodDirect = periodCogs.plus(periodWip);
-  const periodOpex = money(input.periodTotals.opex);
+  const periodOpex = money(input.periodTotals.b02Opex);
   const periodOperatingProfit = periodRev.minus(periodDirect).minus(periodOpex);
 
   const revenueDiff = totalRevenue.minus(periodRev);

@@ -58,7 +58,7 @@ BEGIN
       WHERE c.conrelid = v_reg AND c.conname = v_short || '_cost_object_kind_check'
     ) THEN
       EXECUTE pg_catalog.format(
-        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_kind IS NULL OR cost_object_kind IN (''project'', ''contract'', ''department''))',
+        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_kind IS NULL OR cost_object_kind IN (''project'', ''contract'', ''department'')) NOT VALID',
         v_table,
         v_short || '_cost_object_kind_check'
       );
@@ -69,7 +69,7 @@ BEGIN
       WHERE c.conrelid = v_reg AND c.conname = v_short || '_cost_object_code_check'
     ) THEN
       EXECUTE pg_catalog.format(
-        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_code IS NULL OR (pg_catalog.char_length(cost_object_code) BETWEEN 1 AND 64))',
+        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_code IS NULL OR (pg_catalog.char_length(cost_object_code) BETWEEN 1 AND 64)) NOT VALID',
         v_table,
         v_short || '_cost_object_code_check'
       );
@@ -77,10 +77,9 @@ BEGIN
   END LOOP;
 END $$;
 
--- Partial index for Project/Contract/Department P&L lookups over tagged journal lines.
-CREATE INDEX IF NOT EXISTS journal_line_cost_object_code_idx
-  ON ludy_finance.journal_line (org_id, legal_entity_id, cost_object_code)
-  WHERE cost_object_code IS NOT NULL;
+-- Note: partial index journal_line_cost_object_code_idx is built concurrently in
+-- 20270610190001_ludy_finance_cost_object_code_idx.sql (-- ludy:concurrent-index) so
+-- ledger writes are never blocked by a SHARE lock.
 
 -- ---------------------------------------------------------------------------
 -- 2. ludy_finance.post_journal_entry() (same 8-arg signature, backwards-compatible)
@@ -177,7 +176,8 @@ BEGIN
         'amount', CASE WHEN v_bad.debit <> pg_catalog.round(v_bad.debit, v_minor) THEN v_bad.debit ELSE v_bad.credit END::text)::text;
   END IF;
 
-  -- Validate optional cost object tags before lock/insert.
+  -- Validate optional cost object tags (allowed kind, normalized code length, no control chars,
+  -- and pairing so kind/id are never orphaned without a code) before lock/insert.
   SELECT
     l.line_no,
     NULLIF(pg_catalog.btrim(COALESCE(l.cost_object_kind, l."costObjectKind")), '') AS co_kind,
@@ -188,7 +188,9 @@ BEGIN
     cost_object_kind text,
     "costObjectKind" text,
     cost_object_code text,
-    "costObjectCode" text
+    "costObjectCode" text,
+    cost_object_id uuid,
+    "costObjectId" uuid
   )
   WHERE (
     NULLIF(pg_catalog.btrim(COALESCE(l.cost_object_kind, l."costObjectKind")), '') IS NOT NULL
@@ -200,6 +202,18 @@ BEGIN
       pg_catalog.char_length(NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(l.cost_object_code, l."costObjectCode"))), '')) > 64
       OR NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(l.cost_object_code, l."costObjectCode"))), '') ~ '[[:cntrl:]]'
     )
+  )
+  OR (
+    COALESCE(l.cost_object_id, l."costObjectId") IS NOT NULL
+    AND NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(l.cost_object_code, l."costObjectCode"))), '') IS NULL
+  )
+  OR (
+    NULLIF(pg_catalog.btrim(COALESCE(l.cost_object_kind, l."costObjectKind")), '') IS NOT NULL
+    AND NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(l.cost_object_code, l."costObjectCode"))), '') IS NULL
+  )
+  OR (
+    NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(l.cost_object_code, l."costObjectCode"))), '') IS NOT NULL
+    AND NULLIF(pg_catalog.btrim(COALESCE(l.cost_object_kind, l."costObjectKind")), '') IS NULL
   )
   ORDER BY l.line_no
   LIMIT 1;

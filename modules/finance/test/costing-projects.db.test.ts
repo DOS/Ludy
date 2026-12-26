@@ -413,4 +413,209 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
     expect(jun.unassigned.opex).toBe('100');
     expect(jun.totals.netProfit).toBe('400');
   });
+
+  it('keeps distinct buckets for same code under different kinds and refuses unpaired cost object tags', async () => {
+    const org = await makeOrg('Kinds');
+    await configureBooksRegime(org, 'tt99', '2026-01-01');
+
+    // Unpaired costObjectKind without costObjectCode must fail with 22023.
+    await expect(
+      postEntryViaDefiner(org, {
+        date: '2026-07-02',
+        description: 'Unpaired tag',
+        lines: [
+          { line_no: 1, account_code: '111', debit: '100000', credit: '0' },
+          { line_no: 2, account_code: '511', debit: '0', credit: '100000', costObjectKind: 'project', costObjectCode: null },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: '22023' });
+
+    await postEntryViaDefiner(org, {
+      date: '2026-07-05',
+      description: 'Project A01 revenue',
+      lines: [
+        { line_no: 1, account_code: '111', debit: '50000000', credit: '0' },
+        { line_no: 2, account_code: '511', debit: '0', credit: '50000000', costObjectKind: 'project', costObjectCode: 'A01' },
+      ],
+    });
+    await postEntryViaDefiner(org, {
+      date: '2026-07-06',
+      description: 'Contract A01 revenue',
+      lines: [
+        { line_no: 1, account_code: '111', debit: '20000000', credit: '0' },
+        { line_no: 2, account_code: '511', debit: '0', credit: '20000000', costObjectKind: 'contract', costObjectCode: 'A01' },
+      ],
+    });
+
+    const july = await rt.query<CostingProjectPnlReportOut>(
+      'finance.costing.project_pnl',
+      { periodKind: 'month', period: '2026-07' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(july.tieOut.reconciled).toBe(true);
+    expect(july.projects).toHaveLength(2);
+    expect(july.projects.find((p) => p.costObjectKind === 'project')?.revenue).toBe('50000000');
+    expect(july.projects.find((p) => p.costObjectKind === 'contract')?.revenue).toBe('20000000');
+
+    const onlyContract = await rt.query<CostingProjectPnlReportOut>(
+      'finance.costing.project_pnl',
+      { periodKind: 'month', period: '2026-07', kind: 'contract', code: 'a01' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(onlyContract.projects).toHaveLength(1);
+    expect(onlyContract.projects[0]?.revenue).toBe('20000000');
+  });
+
+  it('propagates costObject tags through cash voucher, journal voucher, expense claim, and reversal commands', async () => {
+    const org = await makeOrg('CmdFlow');
+    await configureBooksRegime(org, 'tt99', '2026-01-01');
+    const member = await identity('member-cmdflow');
+    await adminQuery(
+      "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'member')",
+      [org.orgId, member],
+    );
+    const partyId = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
+       VALUES ($1::uuid, $2::uuid, 'person', 'Nguyen Van A')`,
+      [org.orgId, partyId],
+    );
+
+    // 1. Cash voucher where header tag PRJ-HDR is overridden on EVERY line (header stays NULL, lines keep PRJ-L1 / CTR-L2).
+    const cvReq = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.voucher.record',
+        input: {
+          type: 'cash_payment',
+          date: '2026-08-10',
+          cashAccount: '111',
+          description: 'Split project expenses',
+          costObject: { kind: 'project', code: 'prj-hdr' },
+          lines: [
+            { account: '642', amount: '300000', costObject: { kind: 'project', code: 'prj-l1' } },
+            { account: '642', amount: '200000', costObject: { kind: 'contract', code: 'ctr-l2' } },
+          ],
+        },
+      },
+      { actor: asUser(member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const cvApproved = await rt.execute<{ voucherId: string; journalEntryId: string }>(
+      'kernel.proposal.approve',
+      { id: cvReq.proposalId, revision: 1 },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const cvRows = await adminQuery<{ cost_object_code: string | null }>(
+      'SELECT cost_object_code FROM ludy_finance.cash_voucher WHERE org_id = $1::uuid AND id = $2::uuid',
+      [org.orgId, cvApproved.voucherId],
+    );
+    expect(cvRows[0]?.cost_object_code).toBeNull();
+    const cvJournalLines = await adminQuery<{ account_code: string; cost_object_kind: string | null; cost_object_code: string | null }>(
+      'SELECT account_code, cost_object_kind, cost_object_code FROM ludy_finance.journal_line WHERE org_id = $1::uuid AND entry_id = $2::uuid ORDER BY line_no',
+      [org.orgId, cvApproved.journalEntryId],
+    );
+    expect(cvJournalLines.some((l) => l.cost_object_kind === 'project' && l.cost_object_code === 'PRJ-L1')).toBe(true);
+    expect(cvJournalLines.some((l) => l.cost_object_kind === 'contract' && l.cost_object_code === 'CTR-L2')).toBe(true);
+
+    // 2. Journal voucher with costObject tags.
+    const jvReq = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.journal_voucher.record',
+        input: {
+          date: '2026-08-12',
+          description: 'Project revenue accrual',
+          lines: [
+            { account: '112', debit: '1000000', credit: '0' },
+            { account: '511', debit: '0', credit: '1000000', costObject: { kind: 'project', code: 'prj-l1' } },
+          ],
+        },
+      },
+      { actor: asUser(member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const jvApproved = await rt.execute<{ journalEntryId: string }>(
+      'kernel.proposal.approve',
+      { id: jvReq.proposalId, revision: 1 },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 3. Reversing the journal voucher mirrors its costObject tag and nets PRJ-L1 revenue back to 0.
+    const revReq = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.journal.reverse',
+        input: { entryId: jvApproved.journalEntryId, entryDate: '2026-08-15', reason: 'test reversal' },
+      },
+      { actor: asUser(member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const revApproved = await rt.execute<{ journalEntryId: string }>(
+      'kernel.proposal.approve',
+      { id: revReq.proposalId, revision: 1 },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const revLines = await adminQuery<{ account_code: string; cost_object_kind: string | null; cost_object_code: string | null }>(
+      "SELECT account_code, cost_object_kind, cost_object_code FROM ludy_finance.journal_line WHERE org_id = $1::uuid AND entry_id = $2::uuid AND account_code = '511'",
+      [org.orgId, revApproved.journalEntryId],
+    );
+    expect(revLines[0]).toEqual({ account_code: '511', cost_object_kind: 'project', cost_object_code: 'PRJ-L1' });
+
+    // 4. Direct reimbursement expense claim propagates costObject to expense_claim_line and journal_line.
+    const claim = await rt.execute<{ id: string }>(
+      'finance.expense_claim.create',
+      {
+        partyId,
+        kind: 'direct_reimbursement',
+        claimDate: '2026-08-20',
+        title: 'Field travel',
+        payoutAccount: '112',
+        lines: [
+          {
+            expenseDate: '2026-08-19',
+            description: 'Taxi for PRJ-L1',
+            expenseAccount: '642',
+            amountNet: '150000',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'bank',
+            costObject: { kind: 'project', code: 'prj-l1' },
+          },
+        ],
+      },
+      { actor: asUser(member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const claimReq = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.expense_claim.approve',
+        input: { claimId: claim.id, acknowledgeNonCashVatRisk: false },
+      },
+      { actor: asUser(member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const claimApproved = await rt.execute<{ settlementJournalEntryId: string }>(
+      'kernel.proposal.approve',
+      { id: claimReq.proposalId, revision: 1 },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const eclRows = await adminQuery<{ cost_object_kind: string | null; cost_object_code: string | null }>(
+      'SELECT cost_object_kind, cost_object_code FROM ludy_finance.expense_claim_line WHERE org_id = $1::uuid AND claim_id = $2::uuid',
+      [org.orgId, claim.id],
+    );
+    expect(eclRows[0]).toEqual({ cost_object_kind: 'project', cost_object_code: 'PRJ-L1' });
+    const claimJl = await adminQuery<{ cost_object_code: string | null }>(
+      "SELECT cost_object_code FROM ludy_finance.journal_line WHERE org_id = $1::uuid AND entry_id = $2::uuid AND account_code = '642'",
+      [org.orgId, claimApproved.settlementJournalEntryId],
+    );
+    expect(claimJl[0]?.cost_object_code).toBe('PRJ-L1');
+
+    const aug = await rt.query<CostingProjectPnlReportOut>(
+      'finance.costing.project_pnl',
+      { periodKind: 'month', period: '2026-08' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(aug.tieOut.reconciled).toBe(true);
+    const prjL1 = aug.projects.find((p) => p.costObjectKind === 'project' && p.costObjectCode === 'PRJ-L1');
+    expect(prjL1).toMatchObject({ revenue: '0', opex: '450000', netProfit: '-450000' });
+    const ctrL2 = aug.projects.find((p) => p.costObjectKind === 'contract' && p.costObjectCode === 'CTR-L2');
+    expect(ctrL2).toMatchObject({ revenue: '0', opex: '200000', netProfit: '-200000' });
+  });
 });

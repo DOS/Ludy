@@ -683,13 +683,12 @@ export async function recordVoucherPayload(
   }
 
   const lineCostObjects = payload.lines.map((l) => l.costObject ?? payload.costObject ?? null);
-  const firstTag = lineCostObjects.find((t) => t !== null) ?? null;
+  const firstTag = lineCostObjects[0] ?? null;
   const sharedTag =
-    payload.costObject ??
-    (firstTag !== null &&
+    firstTag !== null &&
     lineCostObjects.every((t) => t !== null && t.kind === firstTag.kind && t.code === firstTag.code && (t.id ?? null) === (firstTag.id ?? null))
       ? firstTag
-      : null);
+      : null;
 
   const voucher = await ctx.trx
     .insertInto('ludy_finance.cash_voucher')
@@ -745,11 +744,9 @@ export async function recordVoucherPayload(
     beforeOpening: payload.bankLineId ? 'fixed' : 'later_date',
     lines: journal.map((j) => {
       const lineTag =
-        j.voucherLineNo !== undefined && !j.isFxDiff && !j.isFeeLine
+        j.voucherLineNo !== undefined && !j.isFxDiff
           ? (lineCostObjects[j.voucherLineNo - 1] ?? null)
-          : j.isFeeLine && j.voucherLineNo !== undefined
-            ? (lineCostObjects[j.voucherLineNo - 1] ?? null)
-            : null;
+          : null;
       return {
         lineNo: j.lineNo,
         accountCode: j.accountCode,

@@ -155,15 +155,18 @@ interface TaggedJournalLineDraft extends JournalLineDraft {
   costObject?: CostObjectTag | null;
 }
 
-// When any invoice line carries a costObject tag, group by (account, costObject) instead of merging
-// different projects on the same account code so Project P&L attributes each line accurately (#13187).
-function buildTaggedInvoiceJournal(
+// When any invoice line carries a costObject tag, start from the canonical invoiceJournal(...)
+// output so every account code (including 1331/1332 fixed-asset VAT split, VN sales VAT 3331,
+// and TT99 521 / Global 4100 net-negative deduction mapping) and per-account total matches the
+// untagged journal 100%, then split only the non-VAT, non-counter lines by costObject (#13187).
+export function buildTaggedInvoiceJournal(
   direction: DocumentDirection,
   lines: ReadonlyArray<PurchaseProposal['lines'][number]>,
   vatTotal: string,
   memo: string,
   regime?: string,
 ): TaggedJournalLineDraft[] {
+  const canonicalJournal = invoiceJournal(direction, lines, vatTotal, memo, regime);
   const intl = regime !== undefined && isInternationalRegime(regime);
   const sale = direction === 'sale';
   const counterAccount = intl
@@ -171,94 +174,93 @@ function buildTaggedInvoiceJournal(
     : sale
       ? RECEIVABLE_ACCOUNT
       : PAYABLE_ACCOUNT;
-  const vatAccount = intl
-    ? accountFor(regime, sale ? 'vat_output' : 'vat_input')
-    : sale
-      ? '33311'
-      : '1331';
+  const vatPrefix = intl ? accountFor(regime, sale ? 'vat_output' : 'vat_input') : sale ? '3331' : '133';
   const revenueRoot = intl ? accountFor(regime, 'operating_revenue') : '511';
   const deductionAccount = intl ? accountFor(regime, 'sales_deductions') : regime === 'tt99' ? '521' : null;
 
-  const grouped = new Map<string, { account: string; costObject: CostObjectTag | null; value: ReturnType<typeof money> }>();
-  const keyOf = (account: string, tag: CostObjectTag | null) =>
-    tag ? `${account}|${tag.kind}|${tag.code.trim().toUpperCase()}|${tag.id ?? ''}` : `${account}|||`;
+  const isVatLine = (code: string) => (intl ? code === vatPrefix : code.startsWith(vatPrefix));
+  const normalizeTag = (raw: CostObjectTag | null | undefined): CostObjectTag | null =>
+    raw ? { kind: raw.kind, code: raw.code.trim().toUpperCase(), ...(raw.id ? { id: raw.id } : {}) } : null;
+  const tagKey = (tag: CostObjectTag | null) => JSON.stringify([tag?.kind ?? null, tag?.code ?? null, tag?.id ?? null]);
 
+  // Group input lines by effective account (matching canonicalJournal's net-negative deduction move).
+  const byAccount = new Map<string, Array<{ amount: ReturnType<typeof money>; costObject: CostObjectTag | null }>>();
+  const accountTotals = new Map<string, ReturnType<typeof money>>();
   for (const line of lines) {
-    const rawTag = line.costObject ?? null;
-    const tag: CostObjectTag | null = rawTag ? { ...rawTag, code: rawTag.code.trim().toUpperCase() } : null;
     const amt = money(line.amount);
-    const isDeduction = sale && deductionAccount !== null && line.account.startsWith(revenueRoot) && amt.isNegative();
-    const targetAccount = isDeduction ? deductionAccount : line.account;
-    const key = keyOf(targetAccount, tag);
-    const prev = grouped.get(key);
-    if (prev) {
-      prev.value = prev.value.plus(amt);
-    } else {
-      grouped.set(key, { account: targetAccount, costObject: tag, value: amt });
+    const list = byAccount.get(line.account) ?? [];
+    list.push({ amount: amt, costObject: normalizeTag(line.costObject) });
+    byAccount.set(line.account, list);
+    accountTotals.set(line.account, (accountTotals.get(line.account) ?? money(0)).plus(amt));
+  }
+
+  // Remap accounts whose net sum moved to the sales deduction account in canonicalJournal.
+  const effectiveLinesByAccount = new Map<string, Array<{ amount: ReturnType<typeof money>; costObject: CostObjectTag | null }>>();
+  for (const [acct, items] of byAccount.entries()) {
+    const net = accountTotals.get(acct) ?? money(0);
+    const movedToDeduction = sale && deductionAccount !== null && acct.startsWith(revenueRoot) && net.isNegative();
+    const targetAcct = movedToDeduction ? deductionAccount : acct;
+    const targetList = effectiveLinesByAccount.get(targetAcct) ?? [];
+    targetList.push(...items);
+    effectiveLinesByAccount.set(targetAcct, targetList);
+  }
+
+  const out: Array<Omit<TaggedJournalLineDraft, 'lineNo'>> = [];
+  for (const entry of canonicalJournal) {
+    if (entry.accountCode === counterAccount || isVatLine(entry.accountCode)) {
+      out.push({ accountCode: entry.accountCode, debit: entry.debit, credit: entry.credit, memo: entry.memo });
+      continue;
+    }
+
+    const candidates = effectiveLinesByAccount.get(entry.accountCode);
+    if (!candidates || candidates.length === 0) {
+      out.push({ accountCode: entry.accountCode, debit: entry.debit, credit: entry.credit, memo: entry.memo });
+      continue;
+    }
+
+    const byTag = new Map<string, { costObject: CostObjectTag | null; value: ReturnType<typeof money> }>();
+    for (const c of candidates) {
+      const k = tagKey(c.costObject);
+      const prev = byTag.get(k);
+      if (prev) prev.value = prev.value.plus(c.amount);
+      else byTag.set(k, { costObject: c.costObject, value: c.amount });
+    }
+
+    const nonZeroGroups = [...byTag.entries()]
+      .filter(([, g]) => !g.value.isZero())
+      .sort(([a], [b]) => a.localeCompare(b));
+
+    if (nonZeroGroups.length <= 1) {
+      const soleTag = nonZeroGroups[0]?.[1].costObject ?? null;
+      out.push({
+        accountCode: entry.accountCode,
+        debit: entry.debit,
+        credit: entry.credit,
+        memo: entry.memo,
+        ...(soleTag ? { costObject: soleTag } : {}),
+      });
+      continue;
+    }
+
+    // Split the canonical line across distinct cost objects while keeping exact per-account net parity.
+    for (const [, g] of nonZeroGroups) {
+      if (sale) {
+        out.push(
+          g.value.isNegative()
+            ? { accountCode: entry.accountCode, debit: toMoney(g.value.negated()), credit: '0', memo: entry.memo, ...(g.costObject ? { costObject: g.costObject } : {}) }
+            : { accountCode: entry.accountCode, debit: '0', credit: toMoney(g.value), memo: entry.memo, ...(g.costObject ? { costObject: g.costObject } : {}) },
+        );
+      } else {
+        out.push(
+          g.value.isNegative()
+            ? { accountCode: entry.accountCode, debit: '0', credit: toMoney(g.value.negated()), memo: entry.memo, ...(g.costObject ? { costObject: g.costObject } : {}) }
+            : { accountCode: entry.accountCode, debit: toMoney(g.value), credit: '0', memo: entry.memo, ...(g.costObject ? { costObject: g.costObject } : {}) },
+        );
+      }
     }
   }
 
-  const ordered = [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b));
-  const drafts: Array<Omit<TaggedJournalLineDraft, 'lineNo'>> = [];
-
-  if (sale) {
-    for (const [, entry] of ordered) {
-      if (entry.value.isZero()) continue;
-      drafts.push(
-        entry.value.isNegative()
-          ? { accountCode: entry.account, debit: toMoney(entry.value.negated()), credit: '0', memo, costObject: entry.costObject }
-          : { accountCode: entry.account, debit: '0', credit: toMoney(entry.value), memo, costObject: entry.costObject },
-      );
-    }
-    const vat = money(vatTotal);
-    if (!vat.isZero()) {
-      const vatMemo = intl ? `Tax ${memo}` : `Thuế GTGT ${memo}`;
-      drafts.push(
-        vat.isNegative()
-          ? { accountCode: vatAccount, debit: toMoney(vat.negated()), credit: '0', memo: vatMemo }
-          : { accountCode: vatAccount, debit: '0', credit: toMoney(vat), memo: vatMemo },
-      );
-    }
-    const net = sum(drafts.map((d) => money(d.credit).minus(money(d.debit))));
-    const receivable: Array<Omit<TaggedJournalLineDraft, 'lineNo'>> = net.isZero()
-      ? []
-      : [
-          net.isPositive()
-            ? { accountCode: counterAccount, debit: toMoney(net), credit: '0', memo }
-            : { accountCode: counterAccount, debit: '0', credit: toMoney(net.negated()), memo },
-        ];
-    return [...receivable, ...drafts].map((d, i) => ({ lineNo: i + 1, ...d }));
-  }
-
-  for (const [, entry] of ordered) {
-    if (entry.value.isZero()) continue;
-    drafts.push(
-      entry.value.isNegative()
-        ? { accountCode: entry.account, debit: '0', credit: toMoney(entry.value.negated()), memo, costObject: entry.costObject }
-        : { accountCode: entry.account, debit: toMoney(entry.value), credit: '0', memo, costObject: entry.costObject },
-    );
-  }
-  const vat = money(vatTotal);
-  if (!vat.isZero()) {
-    const inferredVatAccount = !intl
-      ? invoiceJournal(direction, lines, vatTotal, memo, regime).find((j) => j.accountCode.startsWith('133'))?.accountCode ?? vatAccount
-      : vatAccount;
-    const vatMemo = intl ? `Tax ${memo}` : `Thuế GTGT ${memo}`;
-    drafts.push(
-      vat.isNegative()
-        ? { accountCode: inferredVatAccount, debit: '0', credit: toMoney(vat.negated()), memo: vatMemo }
-        : { accountCode: inferredVatAccount, debit: toMoney(vat), credit: '0', memo: vatMemo },
-    );
-  }
-  const net = sum(drafts.map((d) => money(d.debit).minus(money(d.credit))));
-  if (!net.isZero()) {
-    drafts.push(
-      net.isPositive()
-        ? { accountCode: counterAccount, debit: '0', credit: toMoney(net), memo }
-        : { accountCode: counterAccount, debit: toMoney(net.negated()), credit: '0', memo },
-    );
-  }
-  return drafts.map((d, i) => ({ lineNo: i + 1, ...d }));
+  return out.map((d, i) => ({ lineNo: i + 1, ...d }));
 }
 
 // The books a document is posted under: the entity's books row in force on the day of the entry. A sale always names the regime (#3712 slice 4: a Circular 99 sale debits its revenue deductions to 521); a purchase only

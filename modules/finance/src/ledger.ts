@@ -103,8 +103,8 @@ export async function postJournalEntry(ctx: CommandContext, posting: Posting): P
       ) AS id`.execute(ctx.trx));
   } catch (error) {
     // An entry dated in a locked month, or on or before the opening entry (period-lock.ts), or an amount the book
-    // currency cannot hold, or a source revision the ledger refuses: say so instead of a system error.
-    throw postingGuardError(error, posting.beforeOpening) ?? amountScaleError(error) ?? sourceRevisionError(error) ?? legalEntityError(error) ?? error;
+    // currency cannot hold, or an invalid cost object tag, or a source revision the ledger refuses: say so instead of a system error.
+    throw postingGuardError(error, posting.beforeOpening) ?? amountScaleError(error) ?? costObjectError(error) ?? sourceRevisionError(error) ?? legalEntityError(error) ?? error;
   }
   const id = rows[0]?.id;
   if (!id) throw new DomainError('INTERNAL', 500, 'Không ghi được bút toán');
@@ -189,6 +189,27 @@ export function amountScaleError(error: unknown): DomainError | null {
     422,
     `${where}${amount === null ? '' : ` (${amount})`} lẻ hơn mức cho phép: ${rule}. Sổ không tự làm tròn; hãy sửa số tiền ở dòng đó thành số đã làm tròn rồi ghi lại.`,
     { lineNo, account, currency, minorUnits, amount },
+  );
+}
+
+// The definer's refusal of an invalid or unpaired cost object tag (22023 COST_OBJECT_INVALID, #13187), or null for any other error.
+export function costObjectError(error: unknown): DomainError | null {
+  const pg = error as { code?: string; message?: string; detail?: string } | null;
+  if (pg?.code !== '22023' || pg.message !== 'COST_OBJECT_INVALID') return null;
+  let detail: { lineNo?: unknown; costObjectKind?: unknown } = {};
+  try {
+    detail = JSON.parse(pg.detail ?? '{}') as typeof detail;
+  } catch {
+    detail = {};
+  }
+  return new DomainError(
+    'COST_OBJECT_INVALID',
+    422,
+    'Thẻ dự án / hợp đồng / phòng ban trên dòng hạch toán không hợp lệ; hãy chọn đủ loại và mã (tối đa 64 ký tự).',
+    {
+      lineNo: typeof detail.lineNo === 'number' ? detail.lineNo : null,
+      costObjectKind: typeof detail.costObjectKind === 'string' ? detail.costObjectKind : null,
+    },
   );
 }
 

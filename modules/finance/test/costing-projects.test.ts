@@ -11,6 +11,7 @@ import {
   projectPnlPrefixesFor,
   resolveProjectPnlRange,
 } from '../src/domain/costing-projects.ts';
+import { buildTaggedInvoiceJournal, invoiceJournal } from '../src/record.ts';
 import {
   buildSettlementJournalLines,
   computeClaimLinesDigest,
@@ -23,6 +24,8 @@ describe('cost object contract schemas (#13187)', () => {
     expect(() => zCostObjectCode.parse('A'.repeat(65))).toThrow();
     expect(() => zCostObjectCode.parse('PRJ\u0000BAD')).toThrow();
     expect(() => zCostObjectCode.parse('PRJ\nBAD')).toThrow();
+    expect(() => zCostObjectCode.parse('unassigned')).toThrow();
+    expect(() => zCostObjectCode.parse('OTHER_ASSIGNED')).toThrow();
 
     const parsed = zCostObjectTag.parse({
       kind: 'project',
@@ -45,7 +48,7 @@ describe('projectPnlPrefixesFor & resolveProjectPnlRange (#13187)', () => {
       salesDeductions: [],
       cogs: ['632'],
       wip: ['154'],
-      opex: ['641', '642'],
+      opex: ['642'],
       closing: '911',
     });
     expect(projectPnlPrefixesFor('tt99')).toEqual({
@@ -53,7 +56,7 @@ describe('projectPnlPrefixesFor & resolveProjectPnlRange (#13187)', () => {
       salesDeductions: ['521'],
       cogs: ['632'],
       wip: ['154'],
-      opex: ['641', '642'],
+      opex: ['642'],
       closing: '911',
     });
     expect(projectPnlPrefixesFor('us_gaap')).toEqual({
@@ -144,10 +147,10 @@ describe('buildProjectPnlReport (#13187)', () => {
         },
       ],
       periodTotals: {
-        revenue: '115000000',
-        cogs: '52000000',
-        wip: '10000000',
-        opex: '31000000',
+        b02NetRevenue: '115000000',
+        b02Cogs: '52000000',
+        wipMovement: '10000000',
+        b02Opex: '31000000',
       },
     });
 
@@ -207,7 +210,7 @@ describe('buildProjectPnlReport (#13187)', () => {
         { costObjectKind: 'project', costObjectCode: 'A', costObjectId: null, revenue: '0.10', cogs: '0.02', wip: '0', opex: '0.01', entryCount: 1 },
         { costObjectKind: 'project', costObjectCode: 'B', costObjectId: null, revenue: '0.20', cogs: '0.05', wip: '0', opex: '0.02', entryCount: 1 },
       ],
-      periodTotals: { revenue: '0.30', cogs: '0.07', wip: '0', opex: '0.03' },
+      periodTotals: { b02NetRevenue: '0.30', b02Cogs: '0.07', wipMovement: '0', b02Opex: '0.03' },
     });
 
     expect(report.truncated).toBe(true);
@@ -305,5 +308,52 @@ describe('buildProjectPnlReport (#13187)', () => {
       ],
     });
     expect(d1).not.toBe(d2);
+  });
+
+  it('keeps distinct project vs contract buckets when both share the same code', () => {
+    const report = buildProjectPnlReport({
+      periodKind: 'month',
+      period: '2026-07',
+      from: '2026-07-01',
+      to: '2026-07-31',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      regime: 'tt99',
+      projectsLookupAvailable: false,
+      rows: [
+        { costObjectKind: 'project', costObjectCode: 'A01', costObjectId: null, revenue: '100', cogs: '20', wip: '0', opex: '10', entryCount: 1 },
+        { costObjectKind: 'contract', costObjectCode: 'A01', costObjectId: null, revenue: '50', cogs: '10', wip: '0', opex: '5', entryCount: 1 },
+      ],
+      periodTotals: { b02NetRevenue: '150', b02Cogs: '30', wipMovement: '0', b02Opex: '15' },
+    });
+    expect(report.projects).toHaveLength(2);
+    expect(report.projects.find((p) => p.costObjectKind === 'project')?.revenue).toBe('100');
+    expect(report.projects.find((p) => p.costObjectKind === 'contract')?.revenue).toBe('50');
+    expect(report.tieOut.reconciled).toBe(true);
+  });
+
+  it('preserves exact account codes and VAT splits in buildTaggedInvoiceJournal', () => {
+    const mixedPurchase = [
+      { lineNo: 1, description: 'Goods', unit: 'cai', quantity: '1', unitPrice: '1000', amount: '1000', vatRate: '10%', reason: 'ok', account: '156', costObject: { kind: 'project' as const, code: 'PRJ-1' } },
+      { lineNo: 2, description: 'Laptop', unit: 'cai', quantity: '1', unitPrice: '2000', amount: '2000', vatRate: '10%', reason: 'ok', account: '211', costObject: { kind: 'project' as const, code: 'PRJ-2' } },
+    ];
+    const basePurchase = invoiceJournal('purchase', mixedPurchase, '300', 'inv');
+    const taggedPurchase = buildTaggedInvoiceJournal('purchase', mixedPurchase, '300', 'inv');
+    expect(taggedPurchase.map((l) => [l.accountCode, l.debit, l.credit])).toEqual(
+      basePurchase.map((l) => [l.accountCode, l.debit, l.credit]),
+    );
+    expect(taggedPurchase.some((l) => l.accountCode === '1331')).toBe(true);
+    expect(taggedPurchase.some((l) => l.accountCode === '1332')).toBe(true);
+
+    const tt99Sale = [
+      { lineNo: 1, description: 'Main', unit: 'goi', quantity: '1', unitPrice: '100', amount: '100', vatRate: '10%', reason: 'ok', account: '511', costObject: { kind: 'project' as const, code: 'PRJ-1' } },
+      { lineNo: 2, description: 'Discount', unit: 'goi', quantity: '1', unitPrice: '-10', amount: '-10', vatRate: '10%', reason: 'ok', account: '511', costObject: { kind: 'project' as const, code: 'PRJ-2' } },
+    ];
+    const baseSale = invoiceJournal('sale', tt99Sale, '9', 'sale', 'tt99');
+    const taggedSale = buildTaggedInvoiceJournal('sale', tt99Sale, '9', 'sale', 'tt99');
+    expect(taggedSale.some((l) => l.accountCode === '3331')).toBe(true);
+    expect(taggedSale.some((l) => l.accountCode === '33311')).toBe(false);
+    expect(taggedSale.some((l) => l.accountCode === '521')).toBe(baseSale.some((l) => l.accountCode === '521'));
+    expect(taggedSale.find((l) => l.costObject?.code === 'PRJ-1')?.credit).toBe('100');
+    expect(taggedSale.find((l) => l.costObject?.code === 'PRJ-2')?.debit).toBe('10');
   });
 });
