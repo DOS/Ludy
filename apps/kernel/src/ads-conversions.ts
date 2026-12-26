@@ -35,7 +35,7 @@ export const ADS_CONVERSION_DELIVER_EXPIRE_SECONDS = 60;
 const ACTOR = { type: 'system' as const, component: 'ads.conversions' };
 const SWEEP_LIMIT = 200;
 const ATTEMPT_MS = 10_000;
-const MAX_ANSWER_BYTES = 4 * 1024;
+const MAX_ANSWER_BYTES = 64 * 1024;
 
 export interface AdsConversionEnqueueJob {
   orgId: string;
@@ -141,6 +141,7 @@ export interface AdsConversionDeliverDeps {
   runtime: Runtime;
   workerDb: Db;
   broker?: CredentialBroker | null;
+  googleDeveloperToken?: string | null;
   egress?: Partial<EgressOptions>;
   now?: () => Date;
 }
@@ -185,6 +186,8 @@ export async function runAdsConversionDeliver(
 
   const now = deps.now ? deps.now() : new Date();
   const nextAttemptNumber = loaded.attemptCount + 1;
+  const transportMode: AdsConversionTransportMode =
+    loaded.testMode && !loaded.hasSecret ? 'stub' : loaded.testMode ? 'test_event' : 'live';
 
   // Local stub mode is strictly permitted ONLY when `testMode` is enabled and no secret is stored.
   if (!loaded.hasSecret) {
@@ -203,44 +206,60 @@ export async function runAdsConversionDeliver(
       );
       return 'failed';
     }
-    const mode: AdsConversionTransportMode = 'stub';
-    // Still build & validate the pinned vendor request shape to guarantee invariants even in stub mode.
-    const built = buildConversionVendorRequest({
-      platform: loaded.platform,
-      pixelOrDatasetId: loaded.pixelOrDatasetId,
-      conversionActionId: loaded.conversionActionId,
-      testMode: loaded.testMode,
-      testEventCode: loaded.testEventCode,
-      accessToken: 'stub-token',
-      eventId: loaded.eventId,
-      eventName: loaded.eventName,
-      eventTimeIso: loaded.eventTimeIso,
-      valueAmount: loaded.valueAmount,
-      currency: loaded.currency,
-      emailSha256: loaded.emailSha256,
-      phoneSha256: loaded.phoneSha256,
-      clickId: loaded.clickId,
-      clickIdKind: loaded.clickIdKind,
-      clickTouchedAtIso: loaded.clickTouchedAtIso,
-    });
-    assertPinnedVendorUrl(built.url, loaded.platform);
+    try {
+      // Still build & validate the pinned vendor request shape to guarantee invariants even in stub mode.
+      const built = buildConversionVendorRequest({
+        platform: loaded.platform,
+        pixelOrDatasetId: loaded.pixelOrDatasetId,
+        conversionActionId: loaded.conversionActionId,
+        testMode: loaded.testMode,
+        testEventCode: loaded.testEventCode,
+        accessToken: 'stub-token',
+        developerToken: deps.googleDeveloperToken,
+        eventId: loaded.eventId,
+        eventName: loaded.eventName,
+        eventTimeIso: loaded.eventTimeIso,
+        valueAmount: loaded.valueAmount,
+        currency: loaded.currency,
+        emailSha256: loaded.emailSha256,
+        phoneSha256: loaded.phoneSha256,
+        clickId: loaded.clickId,
+        clickIdKind: loaded.clickIdKind,
+        clickTouchedAtIso: loaded.clickTouchedAtIso,
+      });
+      assertPinnedVendorUrl(built.url, loaded.platform);
 
-    await deps.runtime.execute(
-      'ads.conversion.delivery_record',
-      {
-        eventLogId: loaded.eventLogId,
-        destinationId: loaded.destinationId,
-        outcome: 'sent',
-        transportMode: mode,
-        responseStatus: 200,
-        responseSummary: `stub_accepted:${loaded.platform}:${loaded.eventName}`,
-      },
-      ctx,
-    );
-    return 'sent';
+      await deps.runtime.execute(
+        'ads.conversion.delivery_record',
+        {
+          eventLogId: loaded.eventLogId,
+          destinationId: loaded.destinationId,
+          outcome: 'sent',
+          transportMode: 'stub',
+          responseStatus: 200,
+          responseSummary: `stub_accepted:${loaded.platform}:${loaded.eventName}`,
+        },
+        ctx,
+      );
+      return 'sent';
+    } catch (error) {
+      const code = error instanceof DomainError ? error.code : error instanceof Error ? error.message : 'STUB_INVALID';
+      await deps.runtime.execute(
+        'ads.conversion.delivery_record',
+        {
+          eventLogId: loaded.eventLogId,
+          destinationId: loaded.destinationId,
+          outcome: 'failed',
+          transportMode: 'stub',
+          errorCode: code.slice(0, 64),
+          responseSummary: sanitizeVendorResponseSummary(code),
+        },
+        ctx,
+      );
+      return 'failed';
+    }
   }
 
-  const transportMode: AdsConversionTransportMode = loaded.testMode ? 'test_event' : 'live';
   if (!deps.broker || deps.broker.id === 'none') {
     await deps.runtime.execute(
       'ads.conversion.delivery_record',
@@ -296,6 +315,7 @@ export async function runAdsConversionDeliver(
       testMode: loaded.testMode,
       testEventCode: loaded.testEventCode,
       accessToken,
+      developerToken: deps.googleDeveloperToken,
       eventId: loaded.eventId,
       eventName: loaded.eventName,
       eventTimeIso: loaded.eventTimeIso,
@@ -369,7 +389,8 @@ export async function runAdsConversionDeliver(
       (error instanceof DomainError && error.status < 500) ||
       rawMsg.startsWith('PINNED_HOST_') ||
       rawMsg.startsWith('INVALID_') ||
-      rawMsg === 'TEST_EVENT_CODE_REQUIRED';
+      rawMsg === 'TEST_EVENT_CODE_REQUIRED' ||
+      rawMsg === 'GOOGLE_DEVELOPER_TOKEN_REQUIRED';
     const canRetry = !isDeterministicConfigError && nextAttemptNumber < CONVERSION_MAX_ATTEMPTS;
     const backoffSec = computeConversionBackoffSeconds(nextAttemptNumber);
     const nextAttemptAt = canRetry ? new Date(now.getTime() + backoffSec * 1000).toISOString() : null;

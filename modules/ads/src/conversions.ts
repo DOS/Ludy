@@ -181,6 +181,9 @@ export const adsConversionDestinationSave = defineCommand({
       );
     }
 
+    const nextConversionActionId =
+      input.conversionActionId === undefined ? (existing?.conversion_action_id ?? null) : input.conversionActionId;
+
     if (input.platform === 'google_offline') {
       const stripped = input.pixelOrDatasetId.replace(/-/g, '');
       if (!/^\d{7,15}$/.test(stripped)) {
@@ -188,6 +191,13 @@ export const adsConversionDestinationSave = defineCommand({
           'INVALID_CUSTOMER_ID',
           422,
           'Google Customer ID phải gồm 7 đến 15 chữ số (có thể kèm dấu gạch ngang)',
+        );
+      }
+      if (!nextConversionActionId || nextConversionActionId.trim() === '') {
+        throw new DomainError(
+          'INVALID_CONVERSION_ACTION_ID',
+          422,
+          'Cần nhập Google Conversion Action ID cho đích Google Offline',
         );
       }
     }
@@ -201,6 +211,14 @@ export const adsConversionDestinationSave = defineCommand({
       : hasNewSecret;
     const nextTestEventCode =
       input.testEventCode === undefined ? (existing?.test_event_code ?? null) : input.testEventCode;
+
+    if (input.platform === 'google_offline' && (nextHasSecret || !input.testMode)) {
+      throw new DomainError(
+        'GOOGLE_OFFLINE_OAUTH_REQUIRED',
+        422,
+        'Google Offline Conversions cần OAuth refresh token và developer token nên hiện chỉ hỗ trợ chế độ thử nghiệm stub cục bộ',
+      );
+    }
 
     if (!input.testMode && !nextHasSecret) {
       throw new DomainError(
@@ -531,10 +549,12 @@ interface CrmConversionContextPayload {
   clickIdKind: AdsConversionClickIdKind | null;
 }
 
-function eventNameForSource(sourceType: 'sales_order' | 'deal' | 'booking', valueAmount: string): AdsConversionEventName {
+function eventNameForSource(sourceType: 'sales_order' | 'deal' | 'booking'): AdsConversionEventName {
   if (sourceType === 'sales_order') return 'Purchase';
   if (sourceType === 'booking') return 'Schedule';
-  return new Decimal(valueAmount).gt(0) ? 'Purchase' : 'Lead';
+  // Won deals are always sent as non-purchase Lead milestones so revenue is counted solely
+  // by `crm.sales_order.paid` (prevents double-counting Purchase revenue regardless of order timing).
+  return 'Lead';
 }
 
 // System command invoked by `ads-conversion-enqueue` worker (zero network egress).
@@ -624,8 +644,9 @@ export const adsConversionEnqueueFromEvent = defineCommand({
 
     const eventTime = input.eventTime ? new Date(input.eventTime) : ctx.now;
     const validEventTime = Number.isNaN(eventTime.getTime()) ? ctx.now : eventTime;
-    const safeAmount = new Decimal(input.valueAmount).toDecimalPlaces(4).toFixed(4);
-    const eventName = eventNameForSource(input.sourceType, safeAmount);
+    const safeAmount =
+      input.sourceType === 'deal' ? '0.0000' : new Decimal(input.valueAmount).toDecimalPlaces(4).toFixed(4);
+    const eventName = eventNameForSource(input.sourceType);
 
     let enqueued = 0;
     let skippedNoConsent = 0;

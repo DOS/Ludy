@@ -23,7 +23,8 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -110,6 +111,7 @@ export function AdsConversionsPanel({
   const t = useTranslations('ads.conversions');
   const locale = useLocale();
   const fmt = useFormat();
+  const coworkers = useCoworkerNames();
   const titleId = useId();
   const [days, setDays] = useState<HealthDays>(30);
   const [statusFilter, setStatusFilter] = useState<'all' | AdsConversionEventStatus>('all');
@@ -160,7 +162,7 @@ export function AdsConversionsPanel({
         toast(t('toastDeleted'));
         await refreshConversions();
       },
-      onError: (err) => toast(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -170,7 +172,7 @@ export function AdsConversionsPanel({
         toast(updated.enabled ? t('toastResumed') : t('toastPaused'));
         await refreshConversions();
       },
-      onError: (err) => toast(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -180,7 +182,7 @@ export function AdsConversionsPanel({
         toast(t('toastTestQueued'));
         await refreshConversions();
       },
-      onError: (err) => toast(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -190,7 +192,7 @@ export function AdsConversionsPanel({
         toast(t('toastRetryQueued'));
         await refreshConversions();
       },
-      onError: (err) => toast(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -215,7 +217,9 @@ export function AdsConversionsPanel({
       return;
     }
     setFormError(null);
-    const trimmedToken = form.accessToken.trim();
+    const isGoogleOffline = form.platform === 'google_offline';
+    const effectiveTestMode = isGoogleOffline ? true : form.testMode;
+    const trimmedToken = isGoogleOffline ? '' : form.accessToken.trim();
     const trimmedActionId = form.conversionActionId.trim();
     const trimmedTestCode = form.testEventCode.trim();
     saveMutation.mutate({
@@ -224,9 +228,9 @@ export function AdsConversionsPanel({
       platform: form.platform,
       label,
       pixelOrDatasetId,
-      conversionActionId: form.platform === 'google_offline' && trimmedActionId ? trimmedActionId : null,
-      testMode: form.testMode,
-      testEventCode: form.testMode && trimmedTestCode ? trimmedTestCode : null,
+      conversionActionId: isGoogleOffline && trimmedActionId ? trimmedActionId : null,
+      testMode: effectiveTestMode,
+      testEventCode: effectiveTestMode && trimmedTestCode ? trimmedTestCode : null,
       enabled: form.enabled,
       triggerSalesOrderPaid: form.triggerSalesOrderPaid,
       triggerDealWon: form.triggerDealWon,
@@ -330,7 +334,9 @@ export function AdsConversionsPanel({
       <Card className="p-4 space-y-3" data-testid="ads-conversions-advisor">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">
-            <h3 className="text-sm font-semibold text-foreground">{t('advisor.title')}</h3>
+            <h3 className="text-sm font-semibold text-foreground">
+              {t('advisor.title', { marketing: coworkers.marketing })}
+            </h3>
             <p className="text-xs text-muted-foreground">{t('advisor.hint')}</p>
           </div>
           <Button
@@ -404,11 +410,19 @@ export function AdsConversionsPanel({
                   <NativeSelect
                     {...control}
                     className="w-full"
+                    data-testid="ads-conversion-platform-select"
                     value={form.platform}
-                    disabled={saveMutation.isPending || form.destinationId !== null}
-                    onChange={(e) =>
-                      setForm({ ...form, platform: e.target.value as AdsConversionPlatform })
-                    }
+                    disabled={saveMutation.isPending || Boolean(form.destinationId)}
+                    onChange={(e) => {
+                      const next = e.target.value as AdsConversionPlatform;
+                      setForm({
+                        ...form,
+                        platform: next,
+                        ...(next === 'google_offline'
+                          ? { testMode: true, accessToken: '', clearSecret: false }
+                          : {}),
+                      });
+                    }}
                   >
                     {ADS_CONVERSION_PLATFORMS.map((p) => (
                       <NativeSelectOption key={p} value={p}>
@@ -476,14 +490,22 @@ export function AdsConversionsPanel({
                   )}
                 </Field>
               )}
-              <Field label={t('form.accessToken')} hint={t('form.accessTokenHint')}>
+              <Field
+                label={t('form.accessToken')}
+                hint={
+                  form.platform === 'google_offline'
+                    ? t('form.googleStubOnlyHint')
+                    : t('form.accessTokenHint')
+                }
+              >
                 {(control) => (
                   <Input
                     {...control}
                     type="password"
                     autoComplete="new-password"
+                    data-testid="ads-conversion-token-input"
                     value={form.accessToken}
-                    disabled={saveMutation.isPending}
+                    disabled={saveMutation.isPending || form.platform === 'google_offline'}
                     placeholder={form.destinationId ? t('form.tokenKeepPlaceholder') : t('form.tokenOptionalPlaceholder')}
                     onChange={(e) => setForm({ ...form, accessToken: e.target.value, clearSecret: false })}
                   />
@@ -544,8 +566,8 @@ export function AdsConversionsPanel({
             <div className="flex flex-wrap gap-4">
               <label className="inline-flex min-h-11 items-center gap-2 text-sm text-foreground cursor-pointer">
                 <Checkbox
-                  checked={form.testMode}
-                  disabled={saveMutation.isPending}
+                  checked={form.platform === 'google_offline' ? true : form.testMode}
+                  disabled={saveMutation.isPending || form.platform === 'google_offline'}
                   onCheckedChange={(checked) => setForm({ ...form, testMode: Boolean(checked) })}
                 />
                 <span>{t('form.testMode')}</span>
@@ -911,6 +933,7 @@ export function PartyConversionConsentCard({
               size="sm"
               variant="outline"
               className={TOUCH_BUTTON}
+              data-testid="ads-conversion-consent-grant"
               loading={setConsentMutation.isPending}
               onClick={() => setConsentMutation.mutate('granted')}
             >
@@ -923,6 +946,7 @@ export function PartyConversionConsentCard({
               size="sm"
               variant="outline"
               className={TOUCH_BUTTON}
+              data-testid="ads-conversion-consent-revoke"
               loading={setConsentMutation.isPending}
               onClick={() => setConsentMutation.mutate('revoked')}
             >

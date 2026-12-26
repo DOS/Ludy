@@ -58,11 +58,13 @@ export const ADS_CONVERSION_DESTINATIONS_MAX = 50;
 const zPixelOrDatasetId = z
   .string()
   .trim()
-  .regex(/^[A-Za-z0-9_.-]{1,128}$/, 'must be 1..128 alphanumeric/._- characters');
+  .regex(/^[A-Za-z0-9_.-]{1,128}$/, 'must be 1..128 alphanumeric/._- characters')
+  .refine((s) => !s.includes('..'), 'must not contain ..');
 const zConversionActionId = z
   .string()
   .trim()
-  .regex(/^[A-Za-z0-9_.:/-]{1,128}$/, 'must be 1..128 safe identifier characters');
+  .regex(/^[A-Za-z0-9_.:/-]{1,128}$/, 'must be 1..128 safe identifier characters')
+  .refine((s) => !s.includes('..'), 'must not contain ..');
 const zTestEventCode = z
   .string()
   .trim()

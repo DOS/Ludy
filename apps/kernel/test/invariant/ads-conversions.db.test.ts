@@ -420,7 +420,8 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       ),
     );
 
-    // 4. Re-grant, enqueue a new deal, then run PDPL erasure -> revokes consent and scrubs click_ids + queued events.
+    // 4. Re-grant, enqueue a new deal (always Lead with value_amount = 0.0000 so Purchase revenue
+    //    is never double-counted with crm.sales_order.paid), then run PDPL erasure.
     await runtime.execute(
       'ads.conversion.consent_set',
       { partyId: partyConsented, consentStatus: 'granted', consentSource: 'checkout' },
@@ -438,6 +439,11 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       },
       { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
     );
+    const dealLogBeforeErase = await sqlAdmin<{ event_name: string; value_amount: string }>(
+      `SELECT event_name, value_amount::text FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
+      [orgA, dealId],
+    );
+    expect(dealLogBeforeErase.rows[0]).toEqual({ event_name: 'Lead', value_amount: '0.0000' });
     await runtime.execute(
       'kernel.personal_data.erase',
       { value: canaryEmail },
@@ -522,6 +528,26 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
         { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
       ),
     );
+
+    // Google Offline rejects static pasted secrets / live mode until OAuth refresh + developer token is linked.
+    const googleErr = await refusal(
+      runtime.execute(
+        'ads.conversion.destination_save',
+        {
+          platform: 'google_offline',
+          label: 'Google Static Secret',
+          pixelOrDatasetId: '1234567890',
+          conversionActionId: '987654',
+          testMode: false,
+          enabled: true,
+          triggerSalesOrderPaid: true,
+          triggerDealWon: false,
+          triggerBookingScheduled: false,
+        },
+        { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(googleErr.code).toBe('GOOGLE_OFFLINE_OAUTH_REQUIRED');
 
     // Deleting a linked ad_account nulls ONLY ad_account_id and keeps the conversion_destination row intact.
     const channelConnId = randomUUID();

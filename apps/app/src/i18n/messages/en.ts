@@ -33880,6 +33880,7 @@ export const en = {
         adAccountNone: 'None (standalone)',
         accessToken: 'API access token (sealed)',
         accessTokenHint: 'Sealed at rest and never shown again. Leave blank in Test mode for local stub verification.',
+        googleStubOnlyHint: 'Google Offline runs in local stub mode until OAuth refresh and developer token setup is connected.',
         tokenKeepPlaceholder: 'Leave blank to keep existing sealed token',
         tokenOptionalPlaceholder: 'Optional in Test mode (runs local stub)',
         testEventCode: 'Test event code (optional)',

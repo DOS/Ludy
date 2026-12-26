@@ -162,6 +162,7 @@ export interface ConversionRequestPayloadInput {
   testMode: boolean;
   testEventCode: string | null;
   accessToken: string;
+  developerToken?: string | null | undefined;
   eventId: string;
   eventName: AdsConversionEventName;
   eventTimeIso: string;
@@ -275,13 +276,18 @@ export function buildConversionVendorRequest(input: ConversionRequestPayloadInpu
     if (!GOOGLE_CUSTOMER_DIGITS_RE.test(customerId)) {
       throw new Error('INVALID_CUSTOMER_ID');
     }
+    if (!input.conversionActionId || input.conversionActionId.trim() === '') {
+      throw new Error('INVALID_CONVERSION_ACTION_ID');
+    }
+    const developerToken = input.developerToken?.trim() ?? '';
+    if (input.accessToken !== 'stub-token' && !developerToken) {
+      throw new Error('GOOGLE_DEVELOPER_TOKEN_REQUIRED');
+    }
     const url = assertPinnedVendorUrl(
       `https://${PINNED_CAPI_HOSTS.google_offline}/${GOOGLE_ADS_API_VERSION}/customers/${encodeURIComponent(customerId)}:uploadClickConversions`,
       'google_offline',
     );
-    const actionId = input.conversionActionId
-      ? assertSafeIdentifier(input.conversionActionId, 'conversion_action_id', true)
-      : `customers/${customerId}/conversionActions/default`;
+    const actionId = assertSafeIdentifier(input.conversionActionId, 'conversion_action_id', true);
     const conversionAction = actionId.startsWith('customers/')
       ? actionId
       : `customers/${customerId}/conversionActions/${actionId}`;
@@ -313,6 +319,7 @@ export function buildConversionVendorRequest(input: ConversionRequestPayloadInpu
       method: 'POST',
       headers: {
         Authorization: `Bearer ${input.accessToken}`,
+        ...(developerToken ? { 'developer-token': developerToken } : {}),
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
@@ -399,9 +406,9 @@ export function parseConversionVendorResponse(
       parsed = candidate as Record<string, unknown>;
     }
   } catch {
-    return { ok: true, retryable: false };
+    return { ok: false, errorCode: 'UNPARSEABLE_RESPONSE', retryable: true };
   }
-  if (!parsed) return { ok: true, retryable: false };
+  if (!parsed) return { ok: false, errorCode: 'UNPARSEABLE_RESPONSE', retryable: true };
 
   if (platform === 'google_offline') {
     const partial = parsed.partialFailureError;

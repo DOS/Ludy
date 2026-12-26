@@ -702,25 +702,25 @@ export const dealMove = defineCommand({
       await revokeReferralRewardOnDealReopenInTrx(ctx, { dealId: input.dealId, userId });
     }
     if (!sameClosedKind && stage.kind === 'won') {
-      const linkedOrder = await ctx.trx
-        .selectFrom('ludy_crm.sales_order')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('deal_id', '=', input.dealId)
-        .where('status', '=', 'confirmed')
-        .limit(1)
-        .executeTakeFirst();
-      // Skip emitting `crm.deal.won` when a linked confirmed sales order already exists so revenue
-      // is not double-counted alongside `crm.sales_order.paid` in outbound Conversions API (#13108).
-      if (!linkedOrder) {
-        ctx.emit('crm.deal.won', {
-          deal_id: input.dealId,
-          party_id: before.party_id,
-          value_amount: before.amount !== null && money(before.amount).gt(0) ? money(before.amount).toFixed() : '0',
-          currency: before.currency,
-          won_at: ctx.now.toISOString(),
-        });
-        if (before.amount !== null && money(before.amount).gt(0)) {
+      // Won deals always emit a non-purchase Lead milestone (value 0) so actual collected revenue
+      // is attributed solely by `crm.sales_order.paid` without ever double-counting Purchase (#13108).
+      ctx.emit('crm.deal.won', {
+        deal_id: input.dealId,
+        party_id: before.party_id,
+        value_amount: '0',
+        currency: before.currency,
+        won_at: ctx.now.toISOString(),
+      });
+      if (before.amount !== null && money(before.amount).gt(0)) {
+        const linkedOrder = await ctx.trx
+          .selectFrom('ludy_crm.sales_order')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('deal_id', '=', input.dealId)
+          .where('status', '=', 'confirmed')
+          .limit(1)
+          .executeTakeFirst();
+        if (!linkedOrder) {
           await evaluateAndIssueReferralRewardInTrx(ctx, {
             sourceKind: 'deal',
             dealId: input.dealId,

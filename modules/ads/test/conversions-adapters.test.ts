@@ -159,6 +159,7 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
       pixelOrDatasetId: '123-456-7890',
       conversionActionId: '987654321',
       accessToken: 'secret-google-token',
+      developerToken: 'dev-tok-123',
       testMode: true,
       testEventCode: null,
       eventId,
@@ -172,6 +173,7 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
       clickIdKind: 'gclid',
     });
     expect(googleReq.url).toBe('https://googleads.googleapis.com/v26/customers/1234567890:uploadClickConversions');
+    expect(googleReq.headers['developer-token']).toBe('dev-tok-123');
     expect(googleReq.body.validateOnly).toBe(true);
     expect((googleReq.body.conversions as Array<Record<string, unknown>>)[0]?.conversionAction).toBe(
       'customers/1234567890/conversionActions/987654321',
@@ -182,8 +184,9 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
       buildConversionVendorRequest({
         platform: 'google_offline',
         pixelOrDatasetId: '---',
-        conversionActionId: null,
+        conversionActionId: '987654321',
         accessToken: 'secret-google-token',
+        developerToken: 'dev-tok-123',
         testMode: true,
         testEventCode: null,
         eventId,
@@ -197,6 +200,49 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
         clickIdKind: null,
       }),
     ).toThrow(/INVALID_CUSTOMER_ID/);
+
+    // Google Offline requires conversionActionId and developerToken for non-stub delivery.
+    expect(() =>
+      buildConversionVendorRequest({
+        platform: 'google_offline',
+        pixelOrDatasetId: '1234567890',
+        conversionActionId: null,
+        accessToken: 'secret-google-token',
+        developerToken: 'dev-tok-123',
+        testMode: true,
+        testEventCode: null,
+        eventId,
+        eventName: 'Purchase',
+        eventTimeIso: '2026-12-20T10:00:00Z',
+        valueAmount: '100',
+        currency: 'USD',
+        emailSha256: null,
+        phoneSha256: null,
+        clickId: null,
+        clickIdKind: null,
+      }),
+    ).toThrow(/INVALID_CONVERSION_ACTION_ID/);
+
+    expect(() =>
+      buildConversionVendorRequest({
+        platform: 'google_offline',
+        pixelOrDatasetId: '1234567890',
+        conversionActionId: '987654321',
+        accessToken: 'secret-google-token',
+        developerToken: null,
+        testMode: true,
+        testEventCode: null,
+        eventId,
+        eventName: 'Purchase',
+        eventTimeIso: '2026-12-20T10:00:00Z',
+        valueAmount: '100',
+        currency: 'USD',
+        emailSha256: null,
+        phoneSha256: null,
+        clickId: null,
+        clickIdKind: null,
+      }),
+    ).toThrow(/GOOGLE_DEVELOPER_TOKEN_REQUIRED/);
 
     const tiktokReq = buildConversionVendorRequest({
       platform: 'tiktok_events',
@@ -260,6 +306,11 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
     expect(
       parseConversionVendorResponse('meta_capi', 200, JSON.stringify({ error: { message: 'Invalid OAuth' } })),
     ).toEqual({ ok: false, errorCode: 'META_API_ERROR', retryable: false });
+    expect(parseConversionVendorResponse('meta_capi', 200, '<html>bad gateway</html>')).toEqual({
+      ok: false,
+      errorCode: 'UNPARSEABLE_RESPONSE',
+      retryable: true,
+    });
 
     expect(maskConversionTokenSuffix('short')).toBe('...hort');
     expect(maskConversionTokenSuffix('abc')).toBe('****');

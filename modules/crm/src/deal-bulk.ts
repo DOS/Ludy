@@ -289,6 +289,15 @@ export const dealBulkUpdate = defineCommand({
           if (stageKind === 'won' && d.referred_by_party_id !== null && d.referral_won_at === null) {
             await ctx.activity('kernel.party', d.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
           }
+          if (enteredClosedKind && stageKind === 'won') {
+            ctx.emit('crm.deal.won', {
+              deal_id: d.id,
+              party_id: d.party_id,
+              value_amount: '0',
+              currency: 'VND',
+              won_at: ctx.now.toISOString(),
+            });
+          }
         }
 
         if (stageKind === 'won' || stageKind === 'lost') {

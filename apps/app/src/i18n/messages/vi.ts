@@ -33907,6 +33907,7 @@ export const vi = {
         adAccountNone: 'Không liên kết (chạy độc lập)',
         accessToken: 'Mã truy cập API (mã hóa)',
         accessTokenHint: 'Được niêm phong và không bao giờ hiển thị lại. Có thể để trống ở chế độ Thử nghiệm để chạy mô phỏng cục bộ.',
+        googleStubOnlyHint: 'Google Offline hiện chạy chế độ mô phỏng cục bộ cho đến khi kết nối OAuth và developer token.',
         tokenKeepPlaceholder: 'Để trống để giữ nguyên mã đã niêm phong',
         tokenOptionalPlaceholder: 'Tùy chọn ở chế độ Thử nghiệm (chạy mô phỏng)',
         testEventCode: 'Mã sự kiện thử nghiệm (tùy chọn)',
