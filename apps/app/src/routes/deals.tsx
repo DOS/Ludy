@@ -26,6 +26,7 @@ import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
 import { DealRenewalsTab } from '../components/deal-renewals-tab.tsx';
+import { HotLeadsQueue } from '../components/hot-leads-queue.tsx';
 import { PromoCodesTab } from '../components/promo-codes-tab.tsx';
 import { ReferralProgramPanel } from '../components/referral-program-panel.tsx';
 import { ServicePacksTab } from '../components/service-packs-tab.tsx';
@@ -548,6 +549,9 @@ export function DealsPage() {
               <TabsList className="scroll-fade-x max-w-full justify-start overflow-x-auto" aria-label={t('view.label')}>
                 <TabsTrigger value="board">{t('view.board')}</TabsTrigger>
                 <TabsTrigger value="list">{t('view.list')}</TabsTrigger>
+                <TabsTrigger value="hot_leads" data-testid="hot-leads-tab">
+                  {t('view.hotLeads')}
+                </TabsTrigger>
                 <TabsTrigger value="next" data-testid="next-steps-tab">
                   {nextCount > 0 ? t('view.nextCount', { count: String(nextCount) }) : t('view.next')}
                 </TabsTrigger>
@@ -569,7 +573,7 @@ export function DealsPage() {
               </TabsList>
             </Tabs>
           )}
-          {hasMultiplePipelines && view !== 'next' && view !== 'renewals' && view !== 'promos' && view !== 'referrals' && view !== 'packs' && view !== 'pricing' && (
+          {hasMultiplePipelines && view !== 'hot_leads' && view !== 'next' && view !== 'renewals' && view !== 'promos' && view !== 'referrals' && view !== 'packs' && view !== 'pricing' && (
             <NativeSelect
               size="sm"
               aria-label={t('pipeline.switcherLabel')}
@@ -622,7 +626,9 @@ export function DealsPage() {
           )}
         </div>
       </header>
-      {view === 'next' ? (
+      {view === 'hot_leads' ? (
+        <HotLeadsQueue slug={slug} canEdit={canEdit} canManage={canManage} />
+      ) : view === 'next' ? (
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
       ) : view === 'renewals' ? (
         <DealRenewalsTab

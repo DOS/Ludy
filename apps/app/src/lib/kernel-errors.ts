@@ -223,6 +223,8 @@ export const KERNEL_ERROR_CODES = [
   'IMPORT_NOT_STAGED',
   // Deals and the pipeline of the crm module (#2225); quotes (#2693) follow the deal codes below.
   'DEAL_NOT_FOUND',
+  // Deterministic + AI lead scoring rules (#13109, Wave J2).
+  'LEAD_SCORE_DUPLICATE_RULE',
   // Manual CRM activity logs and unified deal timeline (#9550).
   'ACTIVITY_NOT_FOUND',
   'ACTIVITY_FORBIDDEN',

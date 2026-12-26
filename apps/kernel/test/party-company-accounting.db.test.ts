@@ -359,6 +359,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.lifecycle_reminder.party_id',
       // Restock waitlist entries (#12849, Wave I5) link to the canonical customer party without reading party.kind in SQL.
       'ludy_crm.restock_waitlist.party_id',
+      // Materialized lead score snapshots (#13109, Wave J2) attach to the canonical customer party (ON DELETE CASCADE) without reading party.kind in SQL.
+      'ludy_crm.lead_score_snapshot.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(
