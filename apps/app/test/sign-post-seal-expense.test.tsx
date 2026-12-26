@@ -144,6 +144,7 @@ function makeObligation(
 }
 
 function makeMatchedKycSlot(input: {
+  documentKind?: 'cccd' | 'dkkd' | 'poa' | 'other';
   expectedEntityName?: string | null;
   expectedTaxCode?: string | null;
   extractedTaxCodes?: string[];
@@ -151,6 +152,7 @@ function makeMatchedKycSlot(input: {
   fieldLabel?: string | null;
   filename?: string;
 }): SignKycAttachmentSlotContract {
+  const docKind = input.documentKind ?? (input.extractedNationalIds?.length ? 'cccd' : 'dkkd');
   return {
     fieldId: '01900000-0000-7000-8000-000000000401',
     signerId: '01900000-0000-7000-8000-000000000402',
@@ -173,7 +175,7 @@ function makeMatchedKycSlot(input: {
       fileId: '01900000-0000-7000-8000-000000000403',
       status: 'matched',
       findings: {
-        documentKind: input.extractedNationalIds?.length ? 'id_card' : 'business_license',
+        documentKind: docKind,
         mimeType: 'application/pdf',
         sizeBytes: 1024,
         sha256Verified: true,
@@ -290,6 +292,27 @@ describe('Wave 54B post-seal expense eligibility & subtype detection (#13040)', 
             extractedNationalIds: ['079095001234'],
             fieldLabel: 'CCCD người đại diện',
             filename: 'cccd-giam-doc.pdf',
+          }),
+        ],
+      }),
+    ).toMatchObject({
+      kind: 'vendor_contract',
+      isIndividualContractor: false,
+      detectedCccd: false,
+    });
+
+    // Company without keyword in name ("FPT Software") + 10-digit MST + dkkd KYC containing director's CCCD stays vendor_contract
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng dịch vụ tư vấn',
+        vendorName: 'FPT Software',
+        vendorTaxCode: '0101234567',
+        kycItems: [
+          makeMatchedKycSlot({
+            documentKind: 'dkkd',
+            expectedEntityName: 'FPT Software',
+            extractedTaxCodes: ['0101234567'],
+            extractedNationalIds: ['079095001234'],
           }),
         ],
       }),

@@ -229,7 +229,7 @@ export function resolveVendorTaxCode(input: {
     for (const extracted of item.check.findings.extractedTaxCodes) {
       candidates.push(extracted);
     }
-    if (!isOrgVendor) {
+    if (!isOrgVendor && item.check.findings.documentKind === 'cccd') {
       for (const nationalId of item.check.findings.extractedNationalIds) {
         candidates.push(nationalId);
       }
@@ -279,9 +279,11 @@ export function detectPostSealExpenseKind(input: {
   const titleMatchesRecurring = RECURRING_PAYMENT_PATTERNS.some((re) => re.test(foldedTitle));
 
   let detectedCccd = !isOrgOrBranch && parsedTax?.kind === 'individual';
-  if (!detectedCccd && !isOrgOrBranch && input.kycItems && input.kycItems.length > 0) {
+  const hasEnterpriseMst = parsedTax?.kind === 'enterprise';
+  if (!detectedCccd && !isOrgOrBranch && !hasEnterpriseMst && input.kycItems && input.kycItems.length > 0) {
     for (const item of input.kycItems) {
       if (item.check?.status !== 'matched') continue;
+      if (item.check.findings.documentKind !== 'cccd') continue;
       if (!isKycEntityCompatible(input.vendorName, item.check.findings.expectedEntityName)) continue;
       const nationalIds = item.check.findings.extractedNationalIds ?? [];
       const extractedTaxCodes = item.check.findings.extractedTaxCodes ?? [];
